@@ -17,7 +17,7 @@ use crate::engine::wasm::bindings::astrid::io::poll::{
     ErrorCode as PollErrorCode, Host as PollHost, HostPollable, Pollable,
 };
 use crate::engine::wasm::bindings::astrid::net::host::{ErrorCode, Host as _, HostTcpListener};
-use crate::engine::wasm::host_state::PollCallerStamp;
+use crate::engine::wasm::host_state::{HostState, PollCallerStamp};
 
 async fn refused_caller_keeps_reserved_socket(poll: bool) {
     let mut prepared = prepare().await;
@@ -211,6 +211,51 @@ async fn foreign_poll_keeps_the_session_until_retire() {
     let _ = (prepared.listener, pollable);
 }
 
+/// A cancelled caller the binding refuses records that denial and no other.
+///
+/// The permit closes an already-cancelled call before device admission. A
+/// binding refusal binds no session, so the denial is not skipped with it.
+/// `accept` and `poll-accept` both record it before taking the permit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelled_caller_records_the_binding_refusal() {
+    for poll in [false, true] {
+        let entry = if poll { "poll-accept" } else { "accept" };
+        let mut prepared = prepare_idle().await;
+        let endpoint = prepared.raw.local_addr().expect("listener").to_string();
+        let foreign = astrid_core::PrincipalId::new("other-listener").expect("principal");
+        prepared.state.caller_context = Some(
+            astrid_events::ipc::IpcMessage::new(
+                astrid_events::ipc::Topic::from_raw("net.v1.accept"),
+                astrid_events::ipc::IpcPayload::RawJson(serde_json::json!({})),
+                uuid::Uuid::new_v4(),
+            )
+            .with_principal(foreign.to_string()),
+        );
+        prepared.state.cancel_token.cancel();
+        let rep = prepared.rep;
+        let result = tokio::task::block_in_place(|| {
+            if poll {
+                HostTcpListener::poll_accept(&mut prepared.state, Resource::new_borrow(rep), 0)
+                    .map(|_| ())
+            } else {
+                HostTcpListener::accept(&mut prepared.state, Resource::new_borrow(rep)).map(|_| ())
+            }
+        });
+        let denials = prepared.audit.endpoint_denials();
+        assert!(
+            matches!(result, Err(ErrorCode::CapabilityDenied))
+                && denials
+                    == vec![(
+                        endpoint,
+                        "unaccepted".to_string(),
+                        "listener is bound to another caller".to_string(),
+                    )],
+            "{entry} returned {result:?} with denials {denials:?}"
+        );
+        let _ = prepared.listener;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refused_park_leaves_the_live_listener_ready() {
     let mut prepared = prepare().await;
@@ -310,12 +355,118 @@ impl wasmtime_wasi::p2::Pollable for ReadyNow {
     async fn ready(&mut self) {}
 }
 
-/// A device poll queued on the blocking semaphore must not publish its session
-/// first. `retire` finishes inside [`PARK_BOUND`] while that permit is still
-/// held; the poll completes once the permit is released.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn permit_wait_does_not_hold_the_device_session() {
-    let mut prepared = prepare_idle().await;
+/// Where a listener entry waits for its blocking permit before binding.
+#[derive(Clone, Copy, Debug)]
+enum PermitEntry {
+    Poll,
+    Block,
+    Ready,
+    Accept,
+    PollAccept,
+    DeliveryRecheck,
+}
+
+const PERMIT_ENTRIES: [PermitEntry; 6] = [
+    PermitEntry::Poll,
+    PermitEntry::Block,
+    PermitEntry::Ready,
+    PermitEntry::Accept,
+    PermitEntry::PollAccept,
+    PermitEntry::DeliveryRecheck,
+];
+
+impl PermitEntry {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Poll => "poll",
+            Self::Block => "block",
+            Self::Ready => "ready",
+            Self::Accept => "accept",
+            Self::PollAccept => "poll-accept",
+            Self::DeliveryRecheck => "delivery recheck",
+        }
+    }
+
+    fn needs_queued_peer(self) -> bool {
+        matches!(
+            self,
+            Self::Accept | Self::PollAccept | Self::DeliveryRecheck
+        )
+    }
+}
+
+async fn prepare_permit_entry(entry: PermitEntry) -> super::tcp_listener_device_tests::Prepared {
+    let mut prepared = if entry.needs_queued_peer() {
+        prepare().await
+    } else {
+        prepare_idle().await
+    };
+    if matches!(entry, PermitEntry::DeliveryRecheck) {
+        reserve_queued(&mut prepared.state, prepared.rep);
+    }
+    prepared
+}
+
+fn subscribe_ready_now(state: &mut HostState) -> u32 {
+    let ready_resource = state.resource_table.push(ReadyNow).expect("ready pollable");
+    wasmtime_wasi::p2::subscribe(&mut state.resource_table, ready_resource)
+        .expect("ready subscription")
+        .rep()
+}
+
+fn finish_permit_entry(
+    state: &mut HostState,
+    entry: PermitEntry,
+    listener_rep: u32,
+    poll_rep: Option<u32>,
+) -> Result<(), String> {
+    match entry {
+        PermitEntry::Poll => {
+            let indices = PollHost::poll(
+                state,
+                vec![Resource::new_borrow(poll_rep.expect("pollable"))],
+            )
+            .map_err(|error| format!("poll returned {error:?}"))?;
+            if indices != vec![0] {
+                return Err(format!("poll indices {indices:?}"));
+            }
+        },
+        PermitEntry::Block => {
+            HostPollable::block(state, Resource::new_borrow(poll_rep.expect("pollable")))
+                .map_err(|error| format!("block returned {error:?}"))?;
+        },
+        PermitEntry::Ready => {
+            if !HostPollable::ready(state, Resource::new_borrow(poll_rep.expect("pollable"))) {
+                return Err("ready returned false".to_string());
+            }
+        },
+        PermitEntry::Accept | PermitEntry::DeliveryRecheck => {
+            HostTcpListener::accept(state, Resource::new_borrow(listener_rep))
+                .map_err(|error| format!("{} returned {error:?}", entry.name()))?;
+        },
+        PermitEntry::PollAccept => {
+            let accepted =
+                HostTcpListener::poll_accept(state, Resource::new_borrow(listener_rep), 5_000)
+                    .map_err(|error| format!("poll-accept returned {error:?}"))?;
+            if accepted.is_none() {
+                return Err("poll-accept timed out".to_string());
+            }
+        },
+    }
+    Ok(())
+}
+
+/// Each listener entry queues for its blocking permit before it binds a device
+/// session. `retire` finishes inside [`PARK_BOUND`] while that permit is still
+/// held. The call must also finish inside that bound once the permit is released.
+async fn retire_finishes_during_permit_wait(entry: PermitEntry) {
+    let mut prepared = prepare_permit_entry(entry).await;
+    let poll_rep = match entry {
+        PermitEntry::Poll | PermitEntry::Block | PermitEntry::Ready => {
+            Some(subscribe_ready_now(&mut prepared.state))
+        },
+        PermitEntry::Accept | PermitEntry::PollAccept | PermitEntry::DeliveryRecheck => None,
+    };
     prepared.state.blocking_semaphore = Arc::new(tokio::sync::Semaphore::new(1));
     let held = prepared
         .state
@@ -323,47 +474,51 @@ async fn permit_wait_does_not_hold_the_device_session() {
         .clone()
         .try_acquire_owned()
         .expect("the only blocking permit");
-    let ready_resource = prepared
-        .state
-        .resource_table
-        .push(ReadyNow)
-        .expect("ready pollable");
-    let ready_pollable =
-        wasmtime_wasi::p2::subscribe(&mut prepared.state.resource_table, ready_resource)
-            .expect("ready subscription");
-    let poll_rep = ready_pollable.rep();
     let notice = Arc::new(tokio::sync::Notify::new());
     PollCallerStamp::arm_permit_wait(&prepared.state.poll_caller, Arc::clone(&notice));
     let sessions = prepared.state.device_sessions.clone();
     let principal = prepared.principal.clone();
     let key = prepared.key.clone();
+    let listener_rep = prepared.rep;
+    let site = entry.name();
     let mut state = prepared.state;
     let call = tokio::spawn(async move {
         tokio::task::block_in_place(|| {
-            PollHost::poll(&mut state, vec![Resource::new_borrow(poll_rep)])
+            finish_permit_entry(&mut state, entry, listener_rep, poll_rep)
         })
     });
     tokio::time::timeout(PARK_BOUND, notice.notified())
         .await
-        .expect("poll did not reach the permit wait");
+        .unwrap_or_else(|_| panic!("{site} did not reach the permit wait"));
     let retired = tokio::time::timeout(PARK_BOUND, sessions.retire(&principal, &key)).await;
-    // Release before asserting. A session published ahead of the permit keeps
+    // Release before asserting. A session bound ahead of the permit keeps
     // `retire` blocked inside `block_in_place`, and dropping the task does not
     // unblock that worker.
     drop(held);
-    let ended = call.await.expect("poll task");
-    let retired =
-        retired.expect("retire did not finish while the poll waited for a blocking permit");
-    retired.expect("retire device");
-    let indices = ended.expect("poll");
-    assert_eq!(indices, vec![0]);
-    let _ = (prepared.listener, ready_pollable);
+    let ended = tokio::time::timeout(PARK_BOUND, call)
+        .await
+        .unwrap_or_else(|_| panic!("{site} blocked past the park bound"))
+        .unwrap_or_else(|error| panic!("{site} task: {error}"));
+    ended.unwrap_or_else(|error| panic!("{site} did not finish after the permit: {error}"));
+    retired
+        .unwrap_or_else(|_| {
+            panic!("retire did not finish while {site} waited for a blocking permit")
+        })
+        .expect("retire device");
+    let _ = prepared.listener;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn permit_wait_does_not_hold_the_device_session() {
+    for entry in PERMIT_ENTRIES {
+        retire_finishes_during_permit_wait(entry).await;
+    }
 }
 
 /// Poll `retire` once, with this task's waker, so the signal is sent while
 /// `release` still holds the session. A noop waker would not wake the poll
 /// that waits for the session to drop.
-async fn release_after_retire_is_signalled<T>(
+pub(super) async fn release_after_retire_is_signalled<T>(
     retire: impl std::future::Future<Output = T>,
     release: impl FnOnce(),
 ) -> T {
@@ -485,4 +640,359 @@ async fn listener_effect_retired_before_the_race_is_denied() {
     prepared.state = state;
     connection_still_queued(&mut prepared).await;
     let _ = prepared.listener;
+}
+
+/// Signal device retirement without waiting for the held session to drop.
+///
+/// `retire` sends the signal before its first await. Polling once leaves the
+/// session marked retired while the poll that holds it can still finish.
+pub(super) fn signal_device_retirement(
+    sessions: astrid_core::profile::device_sessions::DeviceSessions,
+    principal: astrid_core::PrincipalId,
+    key: astrid_core::profile::DeviceKeyId,
+) {
+    let mut retire = std::pin::pin!(sessions.retire(&principal, &key));
+    let waker = std::task::Waker::noop();
+    let mut context = std::task::Context::from_waker(waker);
+    match std::future::Future::poll(retire.as_mut(), &mut context) {
+        std::task::Poll::Ready(result) => result.expect("retire device"),
+        std::task::Poll::Pending => {},
+    }
+}
+
+/// The lower listener takes a socket and drops it. The higher listener is
+/// then refused because that retirement already ended the session. Each
+/// denial keeps the endpoint of the listener the poll entered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_listener_poll_pairs_the_discarded_peer_with_its_endpoint() {
+    let mut prepared = prepare().await;
+    let lower_endpoint = prepared
+        .raw
+        .local_addr()
+        .expect("lower listener")
+        .to_string();
+    let peer = prepared
+        .client
+        .as_ref()
+        .expect("queued client")
+        .local_addr()
+        .expect("queued client address")
+        .to_string();
+    let upper = prepared
+        .state
+        .bind_tcp("127.0.0.1".into(), 0)
+        .expect("second listener");
+    let upper_rep = upper.rep();
+    let upper_endpoint = {
+        let slot = prepared
+            .state
+            .resource_table
+            .get::<super::TcpListenerSlot>(&Resource::new_borrow(upper_rep))
+            .expect("upper slot");
+        slot.listener
+            .local_addr()
+            .expect("upper listener")
+            .to_string()
+    };
+    let lower_pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.rep),
+    )
+    .expect("lower readiness");
+    let upper_pollable =
+        HostTcpListener::subscribe_readiness(&mut prepared.state, Resource::new_borrow(upper_rep))
+            .expect("upper readiness");
+    assert!(
+        lower_pollable.rep() < upper_pollable.rep(),
+        "lower listener is not visited first"
+    );
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    PollCallerStamp::arm_post_accept(&prepared.state.poll_caller, move || {
+        signal_device_retirement(sessions.clone(), principal.clone(), key.clone());
+    });
+    let lower_poll = lower_pollable.rep();
+    let upper_poll = upper_pollable.rep();
+    let lower_listener = prepared.rep;
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| {
+            PollHost::poll(
+                &mut state,
+                vec![
+                    Resource::new_borrow(lower_poll),
+                    Resource::new_borrow(upper_poll),
+                ],
+            )
+        });
+        (state, result)
+    });
+    let (state, result) = tokio::time::timeout(PARK_BOUND, call)
+        .await
+        .expect("two-listener poll did not finish")
+        .expect("poll task");
+    assert!(
+        matches!(result, Err(PollErrorCode::Unknown(ref message)) if message == "caller device is not current"),
+        "retired two-listener poll returned {result:?}"
+    );
+    assert!(
+        !pending_published(&state, lower_listener),
+        "the dropped socket was published"
+    );
+    let reason = "listener caller device is not current";
+    assert_eq!(
+        prepared.audit.endpoint_denials(),
+        vec![
+            (lower_endpoint, peer, reason.to_string()),
+            (upper_endpoint, "unaccepted".to_string(), reason.to_string(),),
+        ]
+    );
+    tokio::time::timeout(
+        PARK_BOUND,
+        state
+            .device_sessions
+            .retire(&prepared.principal, &prepared.key),
+    )
+    .await
+    .expect("retire did not finish after the poll dropped the session")
+    .expect("retire device");
+    let _ = (prepared.listener, upper, lower_pollable, upper_pollable);
+}
+
+/// Retirement after the kernel accept drops the socket it already took.
+/// The denial names that client. A stop before accept would say `unaccepted`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn readiness_stop_records_the_discarded_peer() {
+    let mut prepared = prepare().await;
+    let endpoint = prepared.raw.local_addr().expect("listener").to_string();
+    let peer = prepared
+        .client
+        .as_ref()
+        .expect("queued client")
+        .local_addr()
+        .expect("queued client address")
+        .to_string();
+    let pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.rep),
+    )
+    .expect("readiness");
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    PollCallerStamp::arm_post_accept(&prepared.state.poll_caller, move || {
+        signal_device_retirement(sessions.clone(), principal.clone(), key.clone());
+    });
+    let poll_rep = pollable.rep();
+    let listener_rep = prepared.rep;
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| {
+            PollHost::poll(&mut state, vec![Resource::new_borrow(poll_rep)])
+        });
+        (state, result)
+    });
+    let (state, result) = tokio::time::timeout(PARK_BOUND, call)
+        .await
+        .expect("readiness stop did not finish")
+        .expect("poll task");
+    assert!(
+        matches!(result, Err(PollErrorCode::Unknown(ref message)) if message == "caller device is not current"),
+        "readiness stop returned {result:?}"
+    );
+    assert!(
+        !pending_published(&state, listener_rep),
+        "the discarded socket was published"
+    );
+    assert_eq!(
+        prepared.audit.endpoint_denials(),
+        vec![(
+            endpoint,
+            peer,
+            "listener caller device is not current".to_string(),
+        )]
+    );
+    tokio::time::timeout(
+        PARK_BOUND,
+        state
+            .device_sessions
+            .retire(&prepared.principal, &prepared.key),
+    )
+    .await
+    .expect("retire did not finish after the poll dropped the session")
+    .expect("retire device");
+    let _ = (prepared.listener, pollable);
+}
+
+/// Retirement is signalled before the select observes a completed accept.
+///
+/// The denial names that client. The stop arms used to be polled first, so
+/// the old order recorded that socket as `unaccepted`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn completed_accept_is_named_when_already_retired() {
+    let mut prepared = prepare().await;
+    let endpoint = prepared.raw.local_addr().expect("listener").to_string();
+    let peer = prepared
+        .client
+        .as_ref()
+        .expect("queued client")
+        .local_addr()
+        .expect("queued client address")
+        .to_string();
+    let pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.rep),
+    )
+    .expect("readiness");
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    PollCallerStamp::arm_before_readiness_select(&prepared.state.poll_caller, move || {
+        signal_device_retirement(sessions.clone(), principal.clone(), key.clone());
+    });
+    let poll_rep = pollable.rep();
+    let listener_rep = prepared.rep;
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| {
+            PollHost::poll(&mut state, vec![Resource::new_borrow(poll_rep)])
+        });
+        (state, result)
+    });
+    let (state, result) = tokio::time::timeout(PARK_BOUND, call)
+        .await
+        .expect("completed accept did not finish")
+        .expect("poll task");
+    assert!(
+        matches!(result, Err(PollErrorCode::Unknown(ref message)) if message == "caller device is not current"),
+        "completed accept returned {result:?}"
+    );
+    assert!(
+        !pending_published(&state, listener_rep),
+        "the named socket was published"
+    );
+    assert_eq!(
+        prepared.audit.endpoint_denials(),
+        vec![(
+            endpoint,
+            peer,
+            "listener caller device is not current".to_string(),
+        )]
+    );
+    tokio::time::timeout(
+        PARK_BOUND,
+        state
+            .device_sessions
+            .retire(&prepared.principal, &prepared.key),
+    )
+    .await
+    .expect("retire did not finish after the poll dropped the session")
+    .expect("retire device");
+    let _ = (prepared.listener, pollable);
+}
+
+/// One listener reserves its queued client, then retirement wins the poll.
+///
+/// The open note is dropped with the reservation, so this poll records no
+/// retirement denial. Keeping the note would audit the peer as `unaccepted`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reserved_socket_is_not_a_retirement_denial() {
+    let mut prepared = prepare().await;
+    let pollable = HostTcpListener::subscribe_readiness(
+        &mut prepared.state,
+        Resource::new_borrow(prepared.rep),
+    )
+    .expect("readiness");
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    let stamp = std::sync::Arc::clone(&prepared.state.poll_caller);
+    PollCallerStamp::arm_after_reserved(&prepared.state.poll_caller, move || {
+        signal_device_retirement(sessions.clone(), principal.clone(), key.clone());
+        PollCallerStamp::retire_live(&stamp);
+    });
+    let poll_rep = pollable.rep();
+    let listener_rep = prepared.rep;
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let result = tokio::task::block_in_place(|| {
+            PollHost::poll(&mut state, vec![Resource::new_borrow(poll_rep)])
+        });
+        (state, result)
+    });
+    let (state, result) = tokio::time::timeout(PARK_BOUND, call)
+        .await
+        .expect("reserved readiness did not finish")
+        .expect("poll task");
+    assert!(
+        matches!(result, Err(PollErrorCode::Unknown(ref message)) if message == "caller device is not current"),
+        "retirement after reserve returned {result:?}"
+    );
+    assert!(
+        pending_published(&state, listener_rep),
+        "the reserved socket was dropped"
+    );
+    assert_eq!(
+        prepared.audit.endpoint_denials(),
+        Vec::<(String, String, String)>::new(),
+        "reserved socket was audited as a retirement denial"
+    );
+    tokio::time::timeout(
+        PARK_BOUND,
+        state
+            .device_sessions
+            .retire(&prepared.principal, &prepared.key),
+    )
+    .await
+    .expect("retire did not finish after the poll dropped the session")
+    .expect("retire device");
+    let _ = (prepared.listener, pollable);
+}
+
+/// Two readiness subscriptions of one listener record one denial.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_readiness_subscriptions_record_one_denial() {
+    let mut prepared = prepare_idle().await;
+    let rep = prepared.rep;
+    let mut reps = Vec::new();
+    for _ in 0..2 {
+        reps.push(
+            HostTcpListener::subscribe_readiness(&mut prepared.state, Resource::new_borrow(rep))
+                .expect("readiness")
+                .rep(),
+        );
+    }
+    let sessions = prepared.state.device_sessions.clone();
+    let principal = prepared.principal.clone();
+    let key = prepared.key.clone();
+    PollCallerStamp::arm_before_readiness_select(&prepared.state.poll_caller, move || {
+        signal_device_retirement(sessions.clone(), principal.clone(), key.clone());
+    });
+    let mut state = prepared.state;
+    let call = tokio::spawn(async move {
+        let resources = reps.into_iter().map(Resource::new_borrow).collect();
+        let result = tokio::task::block_in_place(|| PollHost::poll(&mut state, resources));
+        (state, result)
+    });
+    let (state, result) = tokio::time::timeout(PARK_BOUND, call)
+        .await
+        .expect("two subscriptions did not finish")
+        .expect("poll task");
+    assert!(
+        matches!(result, Err(PollErrorCode::Unknown(ref message)) if message == "caller device is not current"),
+        "two subscriptions returned {result:?}"
+    );
+    assert_eq!(
+        prepared.audit.denials(),
+        vec![unaccepted("listener caller device is not current")]
+    );
+    let registry = state.device_sessions.clone();
+    tokio::time::timeout(
+        PARK_BOUND,
+        registry.retire(&prepared.principal, &prepared.key),
+    )
+    .await
+    .expect("retire did not finish")
+    .expect("retire device");
 }

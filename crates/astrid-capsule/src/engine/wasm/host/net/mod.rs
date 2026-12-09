@@ -61,6 +61,8 @@ mod tcp_listener_device;
 #[cfg(test)]
 mod tcp_listener_device_follow_tests;
 #[cfg(test)]
+mod tcp_listener_device_notes_tests;
+#[cfg(test)]
 mod tcp_listener_device_tests;
 mod tcp_stream;
 mod udp_socket;
@@ -169,6 +171,12 @@ pub(super) struct TcpListenerBinding {
     generation: Option<u64>,
     cancel_tokens: PrincipalCancelTokens,
     poll_caller: Arc<std::sync::Mutex<PollCallerStamp>>,
+    /// Table rep of this listener slot.
+    ///
+    /// Readiness notes are keyed by it. Two slots can share one socket, so
+    /// the endpoint string does not name the listener. Set once the slot is
+    /// inserted, before any subscription can clone the binding.
+    listener_rep: u32,
     /// Deterministic pause after admission and before the kernel accept.
     /// Production builds omit it.
     #[cfg(test)]
@@ -804,8 +812,14 @@ impl net::Host for HostState {
                 return Err(ErrorCode::Unknown(reason));
             },
         };
+        let rep = res.rep();
+        self.resource_table
+            .get_mut::<TcpListenerSlot>(&Resource::new_borrow(rep))
+            .expect("listener slot inserted before its rep is stored")
+            .binding
+            .listener_rep = rep;
         audit_net_bind(self, &actual_addr, HostAuditOutcome::Allowed);
-        Ok(Resource::new_own(res.rep()))
+        Ok(Resource::new_own(rep))
     }
 
     fn connect_tcp(&mut self, host: String, port: u16) -> Result<Resource<TcpStream>, ErrorCode> {
