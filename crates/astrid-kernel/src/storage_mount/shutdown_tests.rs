@@ -169,10 +169,25 @@ async fn cancelled_mount_listener_drains_its_admitted_worker() {
         }
     };
     drop(listener);
+    // Drain the aborted connection while the backend remains held. Otherwise
+    // a pending revoke might only be waiting for the connection to exit.
+    let connection_drained = tokio::time::timeout(deadline, state.connections.close_and_drain())
+        .await
+        .is_ok();
     let mut revoke = std::pin::pin!(revoke_lease(&kernel, &caller, true, lease.mount_id));
     let acknowledgement =
         std::future::poll_fn(|context| std::task::Poll::Ready(revoke.as_mut().poll(context))).await;
+    let worker_retained = state.in_flight_mutations.load(Ordering::Acquire) == 1
+        && kernel.storage_mount_mutations.try_lock().is_err();
     gate.release.add_permits(1);
+    assert!(
+        connection_drained,
+        "the aborted connection must drain independently"
+    );
+    assert!(
+        worker_retained,
+        "the detached worker must retain serialization and accounting"
+    );
     assert!(
         worker_started,
         "the filesystem worker must have entered the held operation"
@@ -183,22 +198,18 @@ async fn cancelled_mount_listener_drains_its_admitted_worker() {
     );
     let lease_id = tokio::time::timeout(deadline, observer).await.unwrap();
     assert_eq!(lease_id, lease.mount_id);
-    assert_cancelled_mount_stream_closed(&mut stream, deadline).await;
-    let outcome = local_transport::connect_outcome(&path).await.unwrap();
-    assert!(matches!(
-        outcome,
-        local_transport::ConnectOutcome::Stale | local_transport::ConnectOutcome::Absent
-    ));
+    assert_cancelled_mount_transport_closed(&mut stream, &path, deadline).await;
     let receipt = tokio::time::timeout(deadline, revoke)
         .await
-        .expect("the cancelled listener's connection must drain")
+        .expect("the detached mount worker must drain")
         .unwrap();
     assert_eq!(receipt.mount_id(), lease.mount_id);
     assert!(state.dirty.load(Ordering::Acquire));
 }
 
-async fn assert_cancelled_mount_stream_closed(
+async fn assert_cancelled_mount_transport_closed(
     stream: &mut LocalStream,
+    path: &std::path::Path,
     deadline: std::time::Duration,
 ) {
     let mut trailing = [0_u8; 1];
@@ -219,6 +230,11 @@ async fn assert_cancelled_mount_stream_closed(
             ),
         "expected transport closure, got {read:?}"
     );
+    let outcome = local_transport::connect_outcome(path).await.unwrap();
+    assert!(matches!(
+        outcome,
+        local_transport::ConnectOutcome::Stale | local_transport::ConnectOutcome::Absent
+    ));
 }
 
 #[tokio::test]
