@@ -111,7 +111,9 @@ $RequiredMountTests = @(
     "storage_mount::tests::shutdown_tests::cancelled_mount_listener_drains_its_admitted_worker",
     "storage_mount::tests::shutdown_tests::another_leases_drain_evidence_cannot_authorize_mount_cleanup",
     "storage_mount::tests::shutdown_tests::failed_mount_cleanup_retains_the_sealed_lease_for_retry",
-    "storage_mount::tests::checked_mount_cleanup_preserves_manifest_while_transaction_needs_recovery"
+    "storage_mount::tests::checked_mount_cleanup_preserves_manifest_while_transaction_needs_recovery",
+    "storage_mount::tests::projection_snapshot_tests::foreign_shared_row_refuses_retirement_before_sealing_any_lease",
+    "storage_mount::tests::projection_snapshot_tests::projection_retirement_reports_cleanup_failure_after_draining_later_roles"
 )
 foreach ($Test in $RequiredMountTests) {
     $TestArgs = @(

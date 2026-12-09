@@ -109,12 +109,18 @@ jobs:
         run: |
           test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
             python3 scripts/ci/cargo_test_executable.py astrid_kernel)
-          required=storage_mount::tests::restart_tests::reopening_after_acknowledged_revocation_rejects_the_old_credential
-          discovered=$("$test_binary" "$required" --exact --list)
-          if ! grep -Fxq -- "$required: test" <<< "$discovered"; then
-            echo "::error::Required revocation restart test was not discovered: $required"
-            exit 1
-          fi
+          required=(
+            "storage_mount::tests::restart_tests::reopening_after_acknowledged_revocation_rejects_the_old_credential"
+            "storage_mount::tests::projection_snapshot_tests::foreign_shared_row_refuses_retirement_before_sealing_any_lease"
+            "storage_mount::tests::projection_snapshot_tests::projection_retirement_reports_cleanup_failure_after_draining_later_roles"
+          )
+          discovered=$("$test_binary" --list)
+          for test in "${required[@]}"; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required mount retirement test was not discovered: $test"
+              exit 1
+            fi
+          done
           cargo test --locked -p astrid-kernel --lib storage_mount::
 
       - name: Check restart mount identity in a private Linux namespace
