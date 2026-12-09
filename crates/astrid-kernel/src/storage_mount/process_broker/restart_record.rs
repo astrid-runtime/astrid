@@ -449,7 +449,8 @@ impl CapturedProviderMount {
             self.id,
             mounts.process_projection_mount_id(&self.path, lease),
             mounts.mount_has_nonshared_parent(self.id),
-            || astrid_core::platform_fs::linux_mount_id(&self.file),
+            &self.file,
+            astrid_core::platform_fs::linux_mount_id,
         )
     }
 }

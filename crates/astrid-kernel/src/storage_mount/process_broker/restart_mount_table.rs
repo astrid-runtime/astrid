@@ -378,19 +378,22 @@ mod tests {
             selected,
             Some(selected),
             true,
-            || Ok::<_, ()>(selected)
+            &selected,
+            |descriptor| Ok::<_, ()>(*descriptor)
         ));
         assert!(!confirms_retained_mount(
             selected,
             Some(selected),
             true,
-            || Ok::<_, ()>(different)
+            &different,
+            |descriptor| Ok::<_, ()>(*descriptor)
         ));
         assert!(!confirms_retained_mount(
             selected,
             Some(selected),
             true,
-            || Err("unavailable")
+            &selected,
+            |_| Err("unavailable")
         ));
         for (snapshot, nonshared) in [
             (None, true),
@@ -401,7 +404,8 @@ mod tests {
                 selected,
                 snapshot,
                 nonshared,
-                || -> Result<_, ()> {
+                &selected,
+                |_| -> Result<_, ()> {
                     panic!("must not query the descriptor when the snapshot refuses it")
                 }
             ));

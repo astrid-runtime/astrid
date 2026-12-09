@@ -108,7 +108,7 @@ def defects():
             source,
             "ensures confirmed ==> (snapshot matches Some(id) && id.get() == selected.get()) && nonshared\n"
             "        && (exists|result: Result<core::num::NonZeroU64, E>|\n"
-            "            read.ensures((), result) && (result matches Ok(id) && id.get() == selected.get())),",
+            "            read.ensures((descriptor,), result) && (result matches Ok(id) && id.get() == selected.get())),",
             "ensures confirmed ==> (snapshot matches Some(id) && id.get() == selected.get()) && nonshared,",
         ),
         Path("verification/hosted_projection_diagnostic.rs"),
