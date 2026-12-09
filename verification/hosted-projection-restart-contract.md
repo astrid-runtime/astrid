@@ -45,8 +45,9 @@ callback and guard from failed delivery through selection of the local fallback.
 decision returns that same guarded callback to inline cleanup if the worker is unready
 or disconnects. The checked worker sequence
 passes the exact received callback to execution and reports its exact
-outcome. The native executor catches panics and drops its runtime before
-returning that outcome. The checked waiter accepts only an explicit success
+outcome. Both native worker paths catch callback panics before disposing of
+their runtime. The detached worker logs failure and the waited worker returns
+the panic payload. The checked waiter accepts only an explicit success
 report, returns the exact panic payload for the waiter to resume, and rejects
 a missing report. After handoff, the callback owns the kernel and shutdown
 admission through completion even when the waiter is cancelled. The async closure and scheduler behavior remain

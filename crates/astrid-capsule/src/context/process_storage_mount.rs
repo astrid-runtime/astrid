@@ -182,18 +182,32 @@ fn drive_mount_cleanup(
     };
     cleanup_guard::run_and_report(
         cleanup,
-        |cleanup| {
-            // Keep the runtime alive until its context has exited, even if cleanup panics.
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                runtime.block_on(cleanup());
-            }));
-            drop(runtime);
-            outcome
-        },
+        |cleanup| execute_mount_cleanup(runtime, cleanup),
         |outcome| {
             let _ = done.send(outcome);
         },
     );
+}
+
+pub(super) fn execute_mount_cleanup(
+    runtime: tokio::runtime::Runtime,
+    cleanup: ProcessStorageMountCleanup,
+) -> CleanupReport {
+    // Keep runtime teardown outside the cleanup unwind while preserving the panic payload.
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.block_on(cleanup());
+    }));
+    drop(runtime);
+    outcome
+}
+
+fn run_detached_mount_cleanup(
+    runtime: tokio::runtime::Runtime,
+    cleanup: ProcessStorageMountCleanup,
+) {
+    if execute_mount_cleanup(runtime, cleanup).is_err() {
+        tracing::error!("detached process storage mount cleanup panicked");
+    }
 }
 
 async fn run_cleanup_inline(cleanup: Option<ProcessStorageMountCleanup>) {
@@ -218,12 +232,9 @@ pub(super) fn schedule_drop_cleanup(
                 return;
             };
             let runtime = build_runtime().ok();
-            cleanup_guard::execute_drop(
-                cleanup,
-                runtime,
-                |runtime, cleanup| runtime.block_on(cleanup()),
-                |cleanup| spawn_drop_fallback(worker_fallback, cleanup),
-            );
+            cleanup_guard::execute_drop(cleanup, runtime, run_detached_mount_cleanup, |cleanup| {
+                spawn_drop_fallback(worker_fallback, cleanup)
+            });
         });
     let ready = worker.is_ok();
     if let Some(cleanup) = cleanup_guard::deliver(cleanup, ready, |cleanup| {

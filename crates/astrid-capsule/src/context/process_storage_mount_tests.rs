@@ -114,6 +114,34 @@ async fn failed_drop_worker_runtime_schedules_cleanup_on_the_caller() {
 }
 
 #[test]
+fn cleanup_panic_preserves_its_payload_and_drops_the_worker_runtime() {
+    use super::process_storage_mount::execute_mount_cleanup;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("worker runtime");
+    let (retained, released) = std::sync::mpsc::channel::<()>();
+    runtime.spawn(async move {
+        std::future::pending::<()>().await;
+        drop(retained);
+    });
+    let outcome = execute_mount_cleanup(
+        runtime,
+        Box::new(|| Box::pin(async { std::panic::panic_any("cleanup panic payload") })),
+    );
+    let payload = outcome.expect_err("cleanup panic is reported");
+    assert_eq!(
+        payload.downcast_ref::<&str>(),
+        Some(&"cleanup panic payload")
+    );
+    assert_eq!(
+        released.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    );
+}
+
+#[test]
 fn mount_drop_cleanup_survives_a_caller_runtime_that_never_polls() {
     let (finished, completion) = std::sync::mpsc::channel();
     let (released, release) = std::sync::mpsc::channel();
