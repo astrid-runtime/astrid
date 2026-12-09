@@ -2,6 +2,30 @@
 
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn endpoint_removal_failure_preserves_mount_manifest_and_root() {
+    let temporary = tempfile::tempdir().expect("temporary directory");
+    let root = temporary.path().join("lease");
+    std::fs::create_dir(&root).expect("lease root");
+    let manifest = root.join(LEASE_MANIFEST_NAME);
+    std::fs::write(&manifest, b"retain until endpoint removal").expect("lease manifest");
+    let endpoint = root.join("control.endpoint");
+    std::fs::create_dir(&endpoint).expect("directory blocks endpoint unlink");
+
+    let error = remove_mount_resources(&root, &endpoint).expect_err("endpoint unlink must fail");
+    assert_ne!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(endpoint.is_dir());
+    assert_eq!(
+        std::fs::read(&manifest).expect("manifest remains"),
+        b"retain until endpoint removal"
+    );
+
+    std::fs::remove_dir(&endpoint).expect("clear the obstruction");
+    remove_mount_resources(&root, &endpoint).expect("retry removes remaining resources");
+    assert!(!root.exists());
+}
+
 #[tokio::test]
 async fn foreign_lifecycle_drain_preserves_live_mount_until_own_gate_drains() {
     let temporary = tempfile::tempdir().expect("temporary runtime home");
