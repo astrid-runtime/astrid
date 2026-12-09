@@ -299,8 +299,9 @@ mod tests {
                 // With one live dispatcher, the callsite registry rebuilds
                 // interest from the calling thread's default. Another test thread
                 // registering this callsite would then cache it as never. A second
-                // live dispatcher keeps every rebuild on the registry list, which
-                // includes this subscriber.
+                // live dispatcher makes a rebuild that starts after its
+                // registration consult the registry list, which includes this
+                // subscriber.
                 tracing::subscriber::with_default(
                     WarningCounter {
                         warnings: warnings.clone(),
