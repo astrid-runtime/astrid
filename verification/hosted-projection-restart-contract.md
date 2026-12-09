@@ -186,9 +186,9 @@ The checked startup handoff replays a newly prepared projection only
 after its intent write succeeds. It propagates an intent-write error
 without starting replay. Replaying an existing intent also requires a new
 claim for the exact projection in the scanner's per-pass set, after those
-same observations. The scanner passes its actual replay callback into the
-checked helper, which invokes it for that projection only after a fresh claim.
-The native adapter supplies the mount observations and set implementation. Removing the fixture
+same observations. The scanner passes the observation, claim and replay
+callbacks into the same checked helper. All three receive the exact parsed
+projection. The native adapter supplies the mount snapshot and set implementation. Removing the fixture
 mount lets the next scan reclaim the root through the normal
 startup path. The formal verification workflow runs this regression and the descriptor
 identity regressions in a private Linux mount namespace. The aggregate

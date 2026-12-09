@@ -746,7 +746,7 @@ fn observe_reclaim_entry(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let _ = super::restart_identity::replay_clear_reclaim(
         projection,
-        reclaim_observation_clear(canonical_directory, mounts, projection),
+        |projection| reclaim_observation_clear(canonical_directory, mounts, projection),
         |projection| seen_reclaims.insert(projection),
         |projection| report_reclaim_intent(directory, projection, canonical_directory),
     );

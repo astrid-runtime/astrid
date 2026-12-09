@@ -68,11 +68,19 @@ def consumer_defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
     )
     yield (
+        "projection replay loses its bound mount observation",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "observe.ensures((projection,), true) && claim.ensures((projection,), result.is_some())",
+            "claim.ensures((projection,), result.is_some())"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "projection replay loses the selected claim result",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
-            "        paths_clear ==> claim.ensures((projection,), result.is_some()),",
-            "        paths_clear ==> true,"),
+            "|| (observe.ensures((projection,), true) && claim.ensures((projection,), result.is_some())),",
+            "|| observe.ensures((projection,), true),"),
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (

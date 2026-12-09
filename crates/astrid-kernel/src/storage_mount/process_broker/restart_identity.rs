@@ -403,17 +403,21 @@ pub(super) fn reclaim_paths_clear(intent_clear: bool, original_clear: bool, move
 
 /// Run replay for the selected projection after a clear boundary and a fresh claim.
 #[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
-pub(super) fn replay_clear_reclaim<T: Copy, R, Claim, Replay>(
-    projection: T, paths_clear: bool, claim: Claim, replay: Replay,
+pub(super) fn replay_clear_reclaim<T: Copy, R, Observe, Claim, Replay>(
+    projection: T, observe: Observe, claim: Claim, replay: Replay,
 ) -> (result: Option<R>)
-    where Claim: FnOnce(T) -> bool, Replay: FnOnce(T) -> R,
-    requires paths_clear ==> claim.requires((projection,)),
-        paths_clear && claim.ensures((projection,), true) ==> replay.requires((projection,)),
+    where Observe: FnOnce(T) -> bool, Claim: FnOnce(T) -> bool, Replay: FnOnce(T) -> R,
+    requires observe.requires((projection,)),
+        observe.ensures((projection,), true) ==> claim.requires((projection,)),
+        observe.ensures((projection,), true) && claim.ensures((projection,), true)
+            ==> replay.requires((projection,)),
     ensures
-        !paths_clear ==> result.is_none(),
-        paths_clear ==> claim.ensures((projection,), result.is_some()),
+        result.is_none() && observe.ensures((projection,), false)
+        || (observe.ensures((projection,), true) && claim.ensures((projection,), result.is_some())),
         result matches Some(value) ==> replay.ensures((projection,), value),
 {
+    let paths_clear = observe(projection);
+    assert(observe.ensures((projection,), paths_clear));
     if !paths_clear {
         return None;
     }

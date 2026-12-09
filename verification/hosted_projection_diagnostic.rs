@@ -118,10 +118,12 @@ fn mounted_or_already_claimed_reclaim_is_not_replayed<T: Copy, R, Replay: FnOnce
         result matches Some(value) ==> replay.ensures((projection,), value),
 {
     use crate::process_restart_identity::{reclaim_paths_clear, replay_clear_reclaim};
-    let clear = reclaim_paths_clear(intent_clear, original_clear, moved_clear);
     replay_clear_reclaim(
         projection,
-        clear,
+        |selected: T| -> (clear: bool)
+            requires selected == projection
+            ensures clear == (intent_clear && original_clear && moved_clear)
+        { reclaim_paths_clear(intent_clear, original_clear, moved_clear) },
         |selected: T| -> (claimed: bool)
             requires selected == projection
             ensures claimed == new_claim
