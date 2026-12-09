@@ -202,7 +202,7 @@ impl CapsuleRuntimeLimits {
             instance_pool_size: instance_pool_size
                 .unwrap_or_else(host_instance_pool_size_default)
                 .max(1),
-            restart_quiesce_timeout: Duration::from_mins(1),
+            restart_quiesce_timeout: astrid_core::DEFAULT_RESTART_QUIESCE_TIMEOUT,
         }
     }
 
@@ -442,6 +442,10 @@ mod tests {
         assert_eq!(r.blocking_concurrency, host_blocking_concurrency_default());
         assert_eq!(r.io_concurrency, host_io_concurrency_default());
         assert_eq!(r.instance_pool_size, host_instance_pool_size_default());
+        assert_eq!(
+            r.restart_quiesce_timeout,
+            astrid_core::DEFAULT_RESTART_QUIESCE_TIMEOUT
+        );
     }
 
     #[test]

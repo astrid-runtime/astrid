@@ -631,7 +631,7 @@ impl Default for TimeoutsSection {
             // 10 minutes: layout-1 audit import on a multi-principal home
             // exceeds the old hardcoded 60s CLI killer.
             daemon_ready_secs: std::time::Duration::from_mins(10).as_secs(),
-            restart_quiesce_secs: 60,
+            restart_quiesce_secs: crate::quiesce::default_restart_quiesce_secs(),
         }
     }
 }
