@@ -141,8 +141,10 @@ recorded child. The adapter checks the child under the matched root,
 removes only empty directories, flushes the root, and accepts an absent
 child when replaying. The final inventory must contain only the recorded receipt names.
 The durable Unix checkpoint retains the exact authorized bytes after the
-recorded processes have exited and the mountpoints have been removed. Unix
-terminal replay uses the shared checked root decision and takes a fresh mount
+recorded processes have exited and the mountpoints have been removed. The
+checked handoff reopens receipt cleanup for the same projection only after a
+successful drain. It returns the drain or reopen error, or an explicit error
+if the checkpoint is missing. Unix terminal replay uses the shared checked root decision and takes a fresh mount
 snapshot before each removal. The checked mutation decision requires the
 parent, intent, original tree, relocated tree, and checkpoint to be clear in
 that snapshot. Replay then calls the shared checked parent fence, absence

@@ -185,6 +185,32 @@ fn reclaim_move_requires_recorded_intent<T, E, Persist, Move>(
     crate::process_restart_identity::persist_before_reclaim_move(target, persist, move_root)
 }
 
+fn reopen_drained_restart_receipts_preserves_the_outcome<T: Copy, R: Copy, E: Copy>(
+    target: T, drained: Result<(), E>, reopened: Result<Option<R>, E>, missing: E,
+) -> (result: Result<R, E>)
+    ensures result == match drained {
+        Err(error) => Err(error),
+        Ok(()) => match reopened {
+            Err(error) => Err(error),
+            Ok(None) => Err(missing),
+            Ok(Some(value)) => Ok(value),
+        },
+    },
+{
+    crate::process_restart_identity::drain_before_reopening_receipts(
+        target,
+        |selected: T| -> (outcome: Result<(), E>)
+            requires selected == target
+            ensures outcome == drained
+        { drained },
+        |selected: T| -> (outcome: Result<Option<R>, E>)
+            requires selected == target
+            ensures outcome == reopened
+        { reopened },
+        || -> (error: E) ensures error == missing { missing },
+    )
+}
+
 fn restart_record_retirement_requires_positive_absence<E: Copy>(
     fence: Result<(), E>, absence: Result<bool, E>, retirement: Result<(), E>, occupied: E,
 ) -> (result: Result<(), E>)

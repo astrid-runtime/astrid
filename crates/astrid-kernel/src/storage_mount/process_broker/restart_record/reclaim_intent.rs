@@ -330,9 +330,12 @@ fn drain_and_remove_unix_receipts(
     projection: uuid::Uuid,
     verify_mount_boundary: impl Fn() -> io::Result<()>,
 ) -> io::Result<ReclaimProgress> {
-    drain_unix_mountpoints(directory, projection, &verify_mount_boundary)?;
-    resume_unix_receipts(directory, projection, verify_mount_boundary)?
-        .ok_or_else(|| io::Error::other("durable Unix receipt checkpoint disappeared"))
+    super::super::restart_identity::drain_before_reopening_receipts(
+        projection,
+        |target| drain_unix_mountpoints(directory, target, &verify_mount_boundary).map(|_| ()),
+        |target| resume_unix_receipts(directory, target, &verify_mount_boundary),
+        || io::Error::other("durable Unix receipt checkpoint disappeared"),
+    )
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

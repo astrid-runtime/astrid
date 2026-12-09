@@ -629,6 +629,37 @@ pub(super) fn classify_reclaim_root(root_present: bool, intent_present: bool)
     }
 }
 
+/// Reopen receipt cleanup only after draining the selected projection.
+#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
+pub(super) fn drain_before_reopening_receipts<T: Copy, R, E, Drain, Reopen, Missing>(
+    target: T, drain: Drain, reopen: Reopen, missing: Missing,
+) -> (result: Result<R, E>)
+    where Drain: FnOnce(T) -> Result<(), E>, Reopen: FnOnce(T) -> Result<Option<R>, E>,
+        Missing: FnOnce() -> E,
+    requires drain.requires((target,)),
+        drain.ensures((target,), Ok(())) ==> reopen.requires((target,)),
+        reopen.ensures((target,), Ok(None)) ==> missing.requires(()),
+    ensures match result {
+        Ok(value) => drain.ensures((target,), Ok(()))
+            && reopen.ensures((target,), Ok(Some(value))),
+        Err(error) => drain.ensures((target,), Err(error))
+            || (drain.ensures((target,), Ok(())) && (
+                reopen.ensures((target,), Err(error))
+                || (reopen.ensures((target,), Ok(None)) && missing.ensures((), error))
+            )),
+    },
+{
+    let drained = drain(target);
+    assert(drain.ensures((target,), drained));
+    drained?;
+    let reopened = reopen(target);
+    assert(reopen.ensures((target,), reopened));
+    match reopened? {
+        Some(value) => Ok(value),
+        None => Err(missing()),
+    }
+}
+
 /// Admit terminal record removal only after fencing and rechecking root absence.
 #[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
 pub(super) fn retire_after_root_absence<E, Fence, Observe, Retire>(

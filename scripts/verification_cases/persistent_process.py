@@ -50,6 +50,15 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "restart receipts lose the successful drain requirement",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "Ok(value) => drain.ensures((target,), Ok(()))\n"
+            "            && reopen.ensures((target,), Ok(Some(value))),",
+            "Ok(value) => reopen.ensures((target,), Ok(Some(value))),"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "restart record retirement loses provenance for a failed absence check",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
