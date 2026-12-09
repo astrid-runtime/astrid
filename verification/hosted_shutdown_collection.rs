@@ -61,25 +61,35 @@ fn render_explicit_revocation<E: Copy>(
     )
 }
 
-// A different listener, an open callback gate, or an unconfirmed removal
-// must never reach the administrative success renderer.
+// Carry the native drain and registry observations through the production
+// receipt, request identity check, and administrative response selection.
 fn render_native_revocation<V>(
     callbacks: &crate::runtime_work_state::State,
     connections: &crate::runtime_work_state::State,
     requested: u64, lease: u64, listener: u64, exit: &Result<V, ()>,
     callback_matches: bool, connection_matches: bool, removed: bool,
-    drain_error: String, removal_error: String,
+    current: Option<u64>, drain_error: String, replaced: String,
+    cleanup: Result<(), String>, removal_error: String,
 ) -> (reply: Result<u64, String>)
     ensures reply == if callbacks.parts() != (true, 0usize)
         || connections.parts() != (true, 0usize) || !callback_matches
         || !connection_matches || exit.is_ok() || listener != lease {
         Err(drain_error)
-    } else if removed { Ok(requested) } else { Err(removal_error) },
+    } else {
+        match current {
+            None => Ok(requested),
+            Some(other) if other != lease => Err(replaced),
+            Some(_) => match cleanup {
+                Err(error) => Err(error),
+                Ok(()) => if removed { Ok(requested) } else { Err(removal_error) },
+            },
+        }
+    },
 {
     let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
         callbacks, connections, callback_matches, connection_matches,
-        requested, lease, listener, exit, Some(lease),
-        drain_error, String::new(), Ok(()), removed, removal_error,
+        requested, lease, listener, exit, current,
+        drain_error, replaced, cleanup, removed, removal_error,
     );
     let checked = crate::mount_shutdown::check_retirement(
         &requested, receipt,

@@ -185,6 +185,25 @@ mod tests {
         .await;
         assert!(denied(&revoke));
 
+        let retained = lease.resource_path.join("retained");
+        std::fs::write(&retained, b"keep").unwrap();
+        let blocked = dispatch(
+            &kernel,
+            &owner,
+            None,
+            AdminRequestKind::StorageMountRevoke {
+                mount_id: lease.mount_id,
+            },
+        )
+        .await;
+        assert!(matches!(
+            blocked,
+            AdminResponseBody::Error(message) if message.starts_with("clean up storage mount ")
+        ));
+        assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
+        assert_eq!(std::fs::read(&retained).unwrap(), b"keep");
+        std::fs::remove_file(retained).unwrap();
+
         let self_revoke = dispatch(
             &kernel,
             &owner,
