@@ -487,7 +487,10 @@ fn cleanup_retires_windows_mount_manifest_transaction_lock() {
 #[cfg(windows)]
 #[test]
 fn checked_mount_cleanup_preserves_manifest_while_transaction_needs_recovery() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
     use astrid_core::platform_fs;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("lease");
@@ -495,9 +498,20 @@ fn checked_mount_cleanup_preserves_manifest_while_transaction_needs_recovery() {
     let manifest = root.join(LEASE_MANIFEST_NAME);
     platform_fs::atomic_write_private_file(&manifest, b"lease").unwrap();
     let lock = root.join(platform_fs::PRIVATE_FILE_TRANSACTION_LOCK_NAME);
+    let endpoint = root.join("control.endpoint");
+    // The transaction writer shares reads and writes, but denies deletion.
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&lock)
+        .unwrap();
+    assert!(remove_mount_resources(&root, &endpoint).is_err());
+    assert_eq!(std::fs::read(&manifest).unwrap(), b"lease");
+    assert!(lock.is_file());
+    drop(held);
+
     let journal = root.join(".astrid-private-write.transaction.json");
     std::fs::write(&journal, b"pending recovery").unwrap();
-    let endpoint = root.join("control.endpoint");
 
     let error = remove_mount_resources(&root, &endpoint).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
