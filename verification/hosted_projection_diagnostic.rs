@@ -409,6 +409,21 @@ fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
     )
 }
 
+fn drained_checkpoint_requires_the_selected_launch_and_shared_receipt(
+    version: u8, recorded: u128, selected: u128, pid: u32, valid_start: bool,
+    within_limit: bool, shared: bool, expects_shared: bool, intent_matches: bool,
+) -> (accepted: bool)
+    ensures accepted == (
+        version == crate::process_restart_identity::RECORD_VERSION
+        && recorded == selected && pid > 1 && valid_start && within_limit
+        && shared == expects_shared && intent_matches
+    ),
+{
+    use crate::process_restart_identity::{matches, matches_drained_checkpoint};
+    let launch_valid = matches(version, recorded, selected, pid, valid_start, true);
+    matches_drained_checkpoint(launch_valid, within_limit, shared, expects_shared, intent_matches)
+}
+
 fn reopened_reclaim_root_requires_the_exact_intent_bytes<E: Copy>(
     observed: &[u8], intended: &[u8], relocated: bool, conflict: E,
 ) -> (result: Result<bool, E>)

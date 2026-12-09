@@ -144,6 +144,9 @@ removes only empty directories, flushes the root, and accepts an absent
 child when replaying. The final inventory must contain only the recorded receipt names.
 The durable Unix checkpoint retains the exact authorized bytes after the
 recorded processes have exited and the mountpoints have been removed. The
+checked checkpoint validation requires the selected launch identity, a
+bounded launch record, the exact presence of a Fleet receipt, and a matching
+intent when present. The
 checked mutation passes the selected checkpoint name and serialized bytes to
 persistence only after the final mount-boundary check succeeds. The checked
 persistence decision fences an observed matching record, passes the exact

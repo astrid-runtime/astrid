@@ -135,6 +135,15 @@ def defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
     )
     yield (
+        "drained checkpoint loses its exact shared receipt requirement",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "ensures accepted == (launch_valid && launch_within_limit\n"
+            "        && has_shared_receipt == expects_shared_receipt && intent_matches),",
+            "ensures accepted ==> launch_valid && launch_within_limit && intent_matches,"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "reopened restart root loses its intent byte mismatch refusal",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,

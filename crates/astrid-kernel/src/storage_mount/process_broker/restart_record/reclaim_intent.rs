@@ -121,15 +121,21 @@ impl DrainedReceipts {
             Some(intent) => serde_json::to_vec(&record).map_err(io::Error::other)? == intent,
             None => true,
         };
-        if self.launch.len() as u64 > super::MAX_RECORD_BYTES
-            || record.projection != projection
-            || record.version != super::RECORD_VERSION
-            || self.shared.is_some() != record.mountpoints.fleet_shared.is_some()
-            || record.parent_pid <= 1
-            || record.parent_start.is_empty()
-            || record.parent_start.chars().any(char::is_control)
-            || !matches_intent
-        {
+        let launch_valid = super::super::restart_identity::matches(
+            record.version,
+            record.projection.as_u128(),
+            projection.as_u128(),
+            record.parent_pid,
+            !record.parent_start.is_empty() && !record.parent_start.chars().any(char::is_control),
+            true,
+        );
+        if !super::super::restart_identity::matches_drained_checkpoint(
+            launch_valid,
+            self.launch.len() as u64 <= super::MAX_RECORD_BYTES,
+            self.shared.is_some(),
+            record.mountpoints.fleet_shared.is_some(),
+            matches_intent,
+        ) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "drained receipt checkpoint differs from reclaim intent",

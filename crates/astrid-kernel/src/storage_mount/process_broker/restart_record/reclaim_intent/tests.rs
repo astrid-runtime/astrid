@@ -263,6 +263,16 @@ fn drained_receipt_snapshot_binds_exact_bytes_and_exited_instances() {
     assert!(snapshot.len() as u64 <= DrainedReceipts::MAX_BYTES);
     let mut reopened: DrainedReceipts = serde_json::from_slice(&snapshot).unwrap();
     assert!(reopened.validate(projection, Some(&intent)).is_ok());
+    reopened.shared = Some(workspace);
+    let Err(unexpected_shared) = reopened.validate(projection, Some(&intent)) else {
+        panic!("unexpected Fleet receipt was accepted");
+    };
+    assert_eq!(unexpected_shared.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(
+        unexpected_shared.to_string(),
+        "drained receipt checkpoint differs from reclaim intent"
+    );
+    reopened.shared = None;
     assert!(
         reopened
             .validate(uuid::Uuid::new_v4(), Some(&intent))
