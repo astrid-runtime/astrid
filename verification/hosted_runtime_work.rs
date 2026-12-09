@@ -591,10 +591,10 @@ fn sealed_mount_listener_closes_accepted_stream<S, Close>(
 // The scheduling adapter puts authority in the queued task and gives the
 // caller only the waiter. Cancelling that waiter cannot drain a sealed gate.
 fn cancelled_mount_waiter_keeps_queued_admission<P, W>(
-    state: &mut State, payload: P, waiter: W,
+    state: &mut State, peers: usize, payload: P, waiter: W,
 ) -> (queued: P)
-    requires old(state).parts() == (false, 1usize),
-    ensures queued == payload, final(state).parts() == (true, 1usize),
+    requires !old(state).parts().0, old(state).parts().1 as int == peers as int + 1,
+    ensures queued == payload, final(state).parts() == (true, old(state).parts().1),
 {
     let (_cancelled_waiter, queued) = crate::worker::handoff(payload,
         |work: P| -> (scheduled: (W, P)) ensures scheduled == (waiter, work)
@@ -605,17 +605,27 @@ fn cancelled_mount_waiter_keeps_queued_admission<P, W>(
     queued
 }
 
-// A discarded job never acquires an effect permit. Releasing its callback
-// permit can complete a sealed drain exactly when no peer work remains.
-fn discard_queued_mount_callback(state: &mut State, peers: usize) -> (drained: bool)
-    requires old(state).parts().0, old(state).parts().1 as int == peers as int + 1,
-    ensures final(state).parts() == (true, peers), drained == (peers == 0),
+// The scheduler can discard the queued callback, or start it after sealing.
+// In either case no effect is admitted, and dropping the callback can wake a
+// revoker when the callback was the final counted permit.
+fn discard_queued_mount_callback<P, W, Notify: FnOnce()>(
+    state: &mut State, peers: usize, payload: P, waiter: W, notify: Notify,
+) -> (result: (P, bool))
+    requires
+        !old(state).parts().0,
+        old(state).parts().1 as int == peers as int + 1,
+        peers == 0 ==> notify.requires(()),
+    ensures
+        result == (payload, peers == 0),
+        final(state).parts() == (true, peers),
+        peers == 0 ==> notify.ensures((), ()),
 {
+    let queued = cancelled_mount_waiter_keeps_queued_admission(state, peers, payload, waiter);
     let permit = state.admit_permit(|| -> (live: bool) ensures live { true }, || ());
     assert(permit.is_none());
-    let notified = state.release_for_drain();
-    assert(notified == Some(peers == 0));
-    state.drained()
+    let released = state.release_and_notify(notify);
+    assert(released.is_some());
+    (queued, state.observe_drain().is_some())
 }
 
 fn last_mount_worker_release_notifies_retirement<Notify: FnOnce()>(state: &mut State, notify: Notify)
