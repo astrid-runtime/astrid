@@ -911,8 +911,16 @@ async fn undelivered_mount_cleanup_survives_owning_runtime_drop() {
 
 #[tokio::test]
 async fn saturated_projection_reference_count_refuses_another_handle() {
+    let cleanup_started = Arc::new(AtomicBool::new(false));
+    let cleanup_observer = Arc::clone(&cleanup_started);
     let projection = projection_with_cleanup(
-        Arc::new(|| Box::pin(async { panic!("failed retain cannot trigger cleanup") })),
+        Arc::new(move || {
+            let observer = Arc::clone(&cleanup_observer);
+            Box::pin(async move {
+                observer.store(true, Ordering::Release);
+                true
+            })
+        }),
         false,
     );
     projection.refs.store(u64::MAX, Ordering::Release);
@@ -928,6 +936,9 @@ async fn saturated_projection_reference_count_refuses_another_handle() {
     };
     assert!(error.contains("reference count is exhausted"), "{error}");
     assert_eq!(projection.refs.load(Ordering::Acquire), u64::MAX);
+    assert!(!cleanup_started.load(Ordering::Acquire));
+    assert!(!projection.closing.load(Ordering::Acquire));
+    assert!(!projection.cleanup_failed.load(Ordering::Acquire));
     assert!(Arc::ptr_eq(
         cache.lock().await.get(&key).expect("projection retained"),
         &projection,
