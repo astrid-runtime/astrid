@@ -130,6 +130,7 @@ jobs:
             python3 scripts/ci/cargo_test_executable.py astrid_kernel)
           required=(
             "capsule_adversarial_tests::restart_tests::restart_waits_for_whole_runtime_work_before_replacing_it"
+            "capsule_adversarial_tests::restart_tests::restart_drain_cannot_replace_a_newly_registered_generation"
             "capsule_adversarial_tests::restart_tests::quiescence_deadline_keeps_old_view_closed_until_retry_publishes"
           )
           discovered=$("$test_binary" --list)

@@ -396,6 +396,10 @@ impl Kernel {
             anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
         }
         if let Some(activation) = activation {
+            let observed = self.capsules.read().await.runtime_id_for(principal, id);
+            if drained.current(observed.as_ref()).is_none() {
+                return Ok(None);
+            }
             activation.authorize_environment_release(self).await?;
         }
         let mut registry = self.capsules.write().await;
