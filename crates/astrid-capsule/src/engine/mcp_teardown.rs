@@ -228,7 +228,6 @@ mod tests {
     ///
     /// Each event records the last `server` field visited on it, or `None`
     /// when that event named no server.
-    #[derive(Clone)]
     struct WarningCounter {
         warnings: Arc<AtomicUsize>,
         servers: Arc<Mutex<Vec<Option<String>>>>,
