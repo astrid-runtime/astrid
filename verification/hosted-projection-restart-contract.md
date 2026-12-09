@@ -146,7 +146,8 @@ The durable Unix checkpoint retains the exact authorized bytes after the
 recorded processes have exited and the mountpoints have been removed. The
 checked checkpoint validation requires the selected launch identity, a
 bounded launch record, the exact presence of a Fleet receipt, and a matching
-intent when present. The
+intent when present. Each provider receipt must fit its own byte limit before
+the checked validation calls the decoder with the exact role and saved bytes. The
 checked mutation passes the selected checkpoint name and serialized bytes to
 persistence only after the final mount-boundary check succeeds. The checked
 persistence decision fences an observed matching record, passes the exact

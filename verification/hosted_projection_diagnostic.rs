@@ -409,6 +409,21 @@ fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
     )
 }
 
+fn checkpoint_receipt_passes_the_original_role_and_bytes<Role, R, E: Copy, Decode>(
+    role: Role, bytes: &[u8], limit: u64, decode: Decode, oversized: E,
+) -> (result: Result<R, E>)
+    where Decode: FnOnce(Role, &[u8]) -> Result<R, E>,
+    requires bytes.len() <= limit ==> decode.requires((role, bytes)),
+    ensures
+        bytes.len() <= limit ==> decode.ensures((role, bytes), result),
+        bytes.len() > limit ==> result == Err(oversized),
+{
+    crate::process_restart_identity::validate_bounded_checkpoint_receipt(
+        role, bytes, limit, decode,
+        || -> (error: E) ensures error == oversized { oversized },
+    )
+}
+
 fn drained_checkpoint_requires_the_selected_launch_and_shared_receipt(
     version: u8, recorded: u128, selected: u128, pid: u32, valid_start: bool,
     within_limit: bool, shared: bool, expects_shared: bool, intent_matches: bool,

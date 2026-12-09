@@ -147,13 +147,20 @@ impl DrainedReceipts {
             (ProviderRole::Shared, self.shared.as_deref()),
         ] {
             let Some(bytes) = bytes else { continue };
-            if bytes.len() as u64 > super::MAX_PROVIDER_RECEIPT_BYTES {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "drained provider receipt exceeds read limit",
-                ));
-            }
-            super::decode_provider_receipt(&record, role, record.root_identity, bytes)?;
+            super::super::restart_identity::validate_bounded_checkpoint_receipt(
+                role,
+                bytes,
+                super::MAX_PROVIDER_RECEIPT_BYTES,
+                |role, bytes| {
+                    super::decode_provider_receipt(&record, role, record.root_identity, bytes)
+                },
+                || {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "drained provider receipt exceeds read limit",
+                    )
+                },
+            )?;
         }
         Ok(record)
     }

@@ -36,6 +36,25 @@ pub(super) fn matches_drained_checkpoint(
         && has_shared_receipt == expects_shared_receipt && intent_matches
 }
 
+/// Pass the exact saved role and bytes to decoding only within the limit.
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+pub(super) fn validate_bounded_checkpoint_receipt<Role, R, E, Decode, TooLarge>(
+    role: Role, bytes: &[u8], limit: u64, decode: Decode, too_large: TooLarge,
+) -> (result: Result<R, E>)
+    where Decode: FnOnce(Role, &[u8]) -> Result<R, E>, TooLarge: FnOnce() -> E,
+    requires
+        bytes.len() <= limit ==> decode.requires((role, bytes)),
+        bytes.len() > limit ==> too_large.requires(()),
+    ensures
+        bytes.len() <= limit ==> decode.ensures((role, bytes), result),
+        bytes.len() > limit ==> (result matches Err(error) && too_large.ensures((), error)),
+{
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
+    }
+    decode(role, bytes)
+}
+
 pub(super) const PROVIDER_RECEIPT_VERSION: u8 = 2;
 
 #[cfg(any(unix, test, verus_keep_ghost))]

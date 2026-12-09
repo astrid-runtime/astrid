@@ -273,6 +273,17 @@ fn drained_receipt_snapshot_binds_exact_bytes_and_exited_instances() {
         "drained receipt checkpoint differs from reclaim intent"
     );
     reopened.shared = None;
+    let oversized = vec![b' '; super::super::MAX_PROVIDER_RECEIPT_BYTES as usize + 1];
+    let saved_workspace = std::mem::replace(&mut reopened.workspace, oversized);
+    let Err(oversized_receipt) = reopened.validate(projection, Some(&intent)) else {
+        panic!("oversized provider receipt was accepted");
+    };
+    assert_eq!(oversized_receipt.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(
+        oversized_receipt.to_string(),
+        "drained provider receipt exceeds read limit"
+    );
+    reopened.workspace = saved_workspace;
     assert!(
         reopened
             .validate(uuid::Uuid::new_v4(), Some(&intent))
