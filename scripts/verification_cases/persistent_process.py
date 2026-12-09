@@ -187,6 +187,16 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "cached mount success loses the exact retained projection",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"),
+        lambda source: replace_once(
+            source,
+            "            && (result.is_ok() ==> retain.ensures((selected,), ()))",
+            "",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "cached mount retain loses the provider observation result",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"),
         lambda source: replace_once(

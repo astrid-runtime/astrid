@@ -37,6 +37,28 @@ fn provider_failure_refuses_cached_retain<P, E, Retain>(
     )
 }
 
+// An unfenced cache hit retains the same row that the provider check saw.
+fn healthy_cached_retain_uses_observed_projection<P, E, Retain>(
+    entry: P, fenced: bool, closed: E, retain: Retain,
+) -> (result: Option<Result<(), E>>)
+    where Retain: FnOnce(&P),
+    requires retain.requires((&entry,)),
+    ensures if fenced { result.is_none() } else {
+        result == Some(Ok(())) && retain.ensures((&entry,), ())
+    },
+{
+    let selected = crate::process_projection_release::reuse_projection(Some(entry), fenced)?;
+    Some(crate::process_projection_release::retain_live_projection(
+        &selected, false,
+        || -> (error: E) ensures error == closed { closed },
+        |row: &P| -> (observed: Result<(), E>)
+            requires row == &entry,
+            ensures observed == Ok(()),
+        { Ok(()) },
+        retain,
+    ))
+}
+
 // Cleanup removes only the selected entry, even if another entry is already healthy.
 fn cleanup_does_not_remove_replacement_projection(cleanup_ok: bool) -> (remove: bool)
     ensures !remove,
