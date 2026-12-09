@@ -484,6 +484,32 @@ fn cleanup_retires_windows_mount_manifest_transaction_lock() {
     assert!(!root.exists(), "the retired lease directory must be gone");
 }
 
+#[cfg(windows)]
+#[test]
+fn checked_mount_cleanup_preserves_manifest_while_transaction_needs_recovery() {
+    use astrid_core::platform_fs;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("lease");
+    platform_fs::ensure_private_directory(&root).unwrap();
+    let manifest = root.join(LEASE_MANIFEST_NAME);
+    platform_fs::atomic_write_private_file(&manifest, b"lease").unwrap();
+    let lock = root.join(platform_fs::PRIVATE_FILE_TRANSACTION_LOCK_NAME);
+    let journal = root.join(".astrid-private-write.transaction.json");
+    std::fs::write(&journal, b"pending recovery").unwrap();
+    let endpoint = root.join("control.endpoint");
+
+    let error = remove_mount_resources(&root, &endpoint).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(std::fs::read(&manifest).unwrap(), b"lease");
+    assert!(lock.is_file());
+    assert_eq!(std::fs::read(&journal).unwrap(), b"pending recovery");
+
+    std::fs::remove_file(journal).unwrap();
+    remove_mount_resources(&root, &endpoint).unwrap();
+    assert!(!root.exists());
+}
+
 #[tokio::test]
 async fn principal_home_subtree_cannot_reach_capsule_catalog() {
     let temporary = tempfile::tempdir().unwrap();

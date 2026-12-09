@@ -600,11 +600,14 @@ its registry slot only after successful cleanup. On failure the sealed lease
 remains registered for retry. Shutdown continues draining the remaining
 leases and records cleanup errors in the same storage custody used for
 finalization. The production adapter applies the same checked sequencing
-step between endpoint, manifest and directory cleanup. Both later stages receive the exact selected resource directory. The step returns
-the preceding error unchanged and does not call the next adapter after a
-failure. The checked retry step treats a path classified as missing as
-already cleaned. The composed proof preserves the first other error from
-endpoint, manifest or directory removal. The cleanup and acknowledgement
+step between endpoint, manifest and directory cleanup. Windows also retires
+the manifest transaction lock through that checked sequence, before removing
+the manifest. Each later stage receives the exact selected resource directory.
+A failure returns the preceding error unchanged and skips the next adapter.
+The checked retry step treats a path classified as missing as already cleaned.
+The composed proof preserves the first other error. A Windows regression
+checks that a pending transaction leaves the lock, recovery journal and
+manifest available, and that cleanup can complete after the journal is removed. The cleanup and acknowledgement
 use the same checked subject. A successful acknowledgement identifies the
 drained lease, and the selected registry entry requires both native cleanup
 and exact removal to succeed. Registry exclusion, filesystem cleanup and the platform's

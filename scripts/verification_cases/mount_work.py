@@ -225,6 +225,16 @@ def consumer_defects():
         consumer,
     )
     yield (
+        "mount cleanup loses the preceding failure",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(
+            source,
+            "Err(error) => result == Err(error),\n        Ok(()) => remove.ensures((path,), result),",
+            "Err(_) => true,\n        Ok(()) => remove.ensures((path,), result),",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount retirement receipt loses its cleanup error and identity guarantees",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda source: replace_once(

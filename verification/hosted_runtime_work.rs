@@ -297,13 +297,20 @@ fn failed_endpoint_preserves_mount_cleanup_error<E, Manifest, Directory>(
     crate::mount_retirement::remove_after(manifest_result, &root, directory)
 }
 
-fn successful_endpoint_forwards_root_to_manifest_and_directory(
-    root: u64, manifest: Result<(), String>, directory: Result<(), String>,
+fn successful_endpoint_forwards_root_through_windows_cleanup(
+    root: u64, lock: Result<(), String>, manifest: Result<(), String>, directory: Result<(), String>,
 ) -> (result: Result<(), String>)
-    ensures result == match manifest { Err(error) => Err(error), Ok(()) => directory },
+    ensures result == match lock {
+        Err(error) => Err(error),
+        Ok(()) => match manifest { Err(error) => Err(error), Ok(()) => directory },
+    },
 {
     use crate::mount_retirement::remove_after;
-    let removed = remove_after(Ok(()), &root, |selected: &u64| -> (out: Result<(), String>)
+    let lock_removed = remove_after(Ok(()), &root, |selected: &u64| -> (out: Result<(), String>)
+        requires *selected == root
+        ensures out == lock
+    { lock });
+    let removed = remove_after(lock_removed, &root, |selected: &u64| -> (out: Result<(), String>)
         requires *selected == root
         ensures out == manifest
     { manifest });
