@@ -532,8 +532,8 @@ fn bind_mount_restart_detaches_only_the_held_mount_in_a_private_namespace() {
     std::fs::create_dir(&sibling).unwrap();
     let _parent_mount = BindMount::attach(&parent).unwrap();
     let _sibling_mount = BindMount::attach(&sibling).unwrap();
-    let sibling_fd = open_projection_mount(&sibling).unwrap();
-    let sibling_id = astrid_core::platform_fs::linux_mount_id(&sibling_fd).unwrap();
+    let retained_neighbor = open_projection_mount(&sibling).unwrap();
+    let sibling_id = astrid_core::platform_fs::linux_mount_id(&retained_neighbor).unwrap();
 
     assert!(
         Command::new("mount")
