@@ -21,6 +21,14 @@ use crate::engine::wasm::host_state::{LISTENER_CALLER_DEVICE_NOT_CURRENT, PollCa
 /// Peer endpoint recorded for a refusal that happened before an accept.
 pub(super) const UNACCEPTED_PEER: &str = "unaccepted";
 
+/// Host-observed local endpoint of a listener, for an audit record.
+pub(super) fn listener_endpoint(listener: &tokio::net::TcpListener) -> String {
+    listener.local_addr().map_or_else(
+        |error| format!("unknown ({error})"),
+        |addr| addr.to_string(),
+    )
+}
+
 /// Test handshake that stops after admission and before the kernel accept.
 ///
 /// Parallel tests each arm their own gate. Production builds do not construct
@@ -69,7 +77,9 @@ impl AcceptGate {
 /// Accept future the device race polls.
 ///
 /// The park mark is the first thing this future does, before `accept` parks.
-/// A biased select that already sees retirement never polls it.
+/// The fresh-accept race polls retirement first, so that race never polls
+/// this future once retirement is already visible. Readiness does the
+/// opposite: a completed accept is polled before its stop arms.
 async fn parked_accept(
     binding: &TcpListenerBinding,
     listener: &tokio::net::TcpListener,
@@ -116,7 +126,7 @@ pub(super) fn admit_bound_listener(
     state: &mut HostState,
     binding: &TcpListenerBinding,
     pending: &Arc<PendingTcpConnection>,
-    local_addr: &str,
+    listener: &tokio::net::TcpListener,
     peer_addr: &str,
     permit: &crate::engine::wasm::host::util::BlockingPermit,
 ) -> Result<Option<DeviceSession>, ErrorCode> {
@@ -126,7 +136,7 @@ pub(super) fn admit_bound_listener(
         .refusal(&state.effective_principal(), state.runtime_generation)
         .is_some()
     {
-        return admit_listener_device(state, binding, local_addr, peer_addr);
+        return admit_listener_device(state, binding, &listener_endpoint(listener), peer_addr);
     }
     match state.begin_listener_device() {
         Ok(session) => Ok(session),
@@ -134,13 +144,32 @@ pub(super) fn admit_bound_listener(
             let released = release_reserved_listener_socket(state, pending, permit);
             deny(
                 state,
-                local_addr,
+                &listener_endpoint(listener),
                 released.as_deref().unwrap_or(peer_addr),
                 reason,
             );
             Err(ErrorCode::CapabilityDenied)
         },
     }
+}
+
+/// Record a binding refusal before the caller takes a blocking permit.
+///
+/// The refusal binds no device session and leaves a reserved socket queued,
+/// so an already-cancelled caller still records it. Device admission stays
+/// after the permit: a caller the binding admits, and whose token is already
+/// cancelled, closes there with no session and no denial.
+pub(super) fn record_binding_refusal(
+    state: &HostState,
+    binding: &TcpListenerBinding,
+    listener: &tokio::net::TcpListener,
+) -> Result<(), ErrorCode> {
+    let Some(reason) = binding.refusal(&state.effective_principal(), state.runtime_generation)
+    else {
+        return Ok(());
+    };
+    deny(state, &listener_endpoint(listener), UNACCEPTED_PEER, reason);
+    Err(ErrorCode::CapabilityDenied)
 }
 
 /// One denial for a fresh accept that retirement ended before a socket was taken.
@@ -262,8 +291,11 @@ async fn wait_for_accept(
 
 /// Readiness accept.
 ///
-/// Cancellation and retirement both stop without a socket. Retirement also
-/// drops the stamp's session so a parked poll does not hold the registry.
+/// A completed accept is observed before cancellation or retirement. Those
+/// arms stop without a socket, so the old order recorded that socket as
+/// `unaccepted`. The accept arm still stops when this caller is no longer
+/// admitted, and that stop names the peer. Retirement drops the stamp's
+/// session so a parked poll does not hold the registry.
 pub(super) async fn accept_for_readiness(
     binding: &TcpListenerBinding,
     cancel: &tokio_util::sync::CancellationToken,
@@ -274,32 +306,38 @@ pub(super) async fn accept_for_readiness(
     // entry cannot see the listener.
     PollCallerStamp::note_listener_endpoint(
         &binding.poll_caller,
-        listener.local_addr().map_or_else(
-            |error| format!("unknown ({error})"),
-            |addr| addr.to_string(),
-        ),
+        binding.listener_rep,
+        listener_endpoint(listener),
     );
     pause_for_test(binding).await;
+    // Synchronous, and only a test hook. Yielding here lets the poll entry's
+    // retirement select drop this future before a completed accept is observed.
+    PollCallerStamp::run_before_readiness_select(&binding.poll_caller);
     let retirement = PollCallerStamp::watch_retirement(&binding.poll_caller);
     tokio::select! {
         biased;
+        result = parked_accept(binding, listener) => {
+            // Accept has returned. Synchronous so the poll entry cannot drop
+            // this future before a discarded peer is paired with this listener.
+            PollCallerStamp::run_post_accept(&binding.poll_caller);
+            match result {
+                // This connection is already off the kernel queue. Completing the
+                // watch tells the guest; parking here would wait for instance
+                // teardown after the socket was dropped. The pre-accept branch stays
+                // pending so a later admitted poll can still take a queued socket.
+                Ok((stream, peer)) if cancel.is_cancelled() || !binding.admits_poll() => {
+                    drop(stream);
+                    PollCallerStamp::retire_live(&binding.poll_caller);
+                    ReadinessAccept::Stop { peer: Some(peer) }
+                },
+                Ok((stream, peer)) => ReadinessAccept::Stream(stream, peer),
+                Err(_error) => ReadinessAccept::Stop { peer: None },
+            }
+        },
         () = cancel.cancelled() => ReadinessAccept::Stop { peer: None },
         () = retirement => {
             PollCallerStamp::retire_live(&binding.poll_caller);
             ReadinessAccept::Stop { peer: None }
-        },
-        result = parked_accept(binding, listener) => match result {
-            // This connection is already off the kernel queue. Completing the
-            // watch tells the guest; parking here would wait for instance
-            // teardown after the socket was dropped. The pre-accept branch stays
-            // pending so a later admitted poll can still take a queued socket.
-            Ok((stream, peer)) if cancel.is_cancelled() || !binding.admits_poll() => {
-                drop(stream);
-                PollCallerStamp::retire_live(&binding.poll_caller);
-                ReadinessAccept::Stop { peer: Some(peer) }
-            },
-            Ok((stream, peer)) => ReadinessAccept::Stream(stream, peer),
-            Err(_error) => ReadinessAccept::Stop { peer: None },
         },
     }
 }
@@ -312,22 +350,27 @@ pub(super) async fn accept_for_readiness(
 /// other listeners. Device retirement has already finished the session, so
 /// the watch completes and the poll entry can name this listener. `true`
 /// means that retirement.
+///
+/// `reserved` says the slot holds a socket that an earlier subscription or
+/// poll already accepted. That peer was accepted, so retirement records no
+/// denial for it. The watch completes either way.
 pub(super) fn retirement_stopped_unadmitted_poll(
     binding: &TcpListenerBinding,
     listener: &tokio::net::TcpListener,
+    reserved: bool,
 ) -> bool {
     PollCallerStamp::retire_live(&binding.poll_caller);
     if !PollCallerStamp::ended_by_retirement(&binding.poll_caller) {
         PollCallerStamp::note_listener_park(&binding.poll_caller);
         return false;
     }
-    PollCallerStamp::note_listener_endpoint(
-        &binding.poll_caller,
-        listener.local_addr().map_or_else(
-            |error| format!("unknown ({error})"),
-            |addr| addr.to_string(),
-        ),
-    );
+    if !reserved {
+        PollCallerStamp::note_listener_endpoint(
+            &binding.poll_caller,
+            binding.listener_rep,
+            listener_endpoint(listener),
+        );
+    }
     true
 }
 
@@ -342,6 +385,7 @@ pub(super) fn take_blocking_permit(
     let runtime = state.runtime_handle.clone();
     let semaphore = Arc::clone(&state.blocking_semaphore);
     let cancel = state.effective_cancel_token();
+    PollCallerStamp::note_permit_wait(&state.poll_caller);
     crate::engine::wasm::host::util::blocking_permit_cancellable(&runtime, &semaphore, &cancel)
 }
 
