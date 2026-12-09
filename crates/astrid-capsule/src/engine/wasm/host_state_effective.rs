@@ -150,7 +150,9 @@ impl HostState {
                 Ok(record.registration_id)
             })
             .map_err(|error| match error {
-                DeviceSessionError::Retired => ListenerDeviceDeny::NotCurrent,
+                DeviceSessionError::Retired | DeviceSessionError::PrincipalRetiring => {
+                    ListenerDeviceDeny::NotCurrent
+                },
                 DeviceSessionError::Unavailable => ListenerDeviceDeny::Unavailable,
             })
     }
