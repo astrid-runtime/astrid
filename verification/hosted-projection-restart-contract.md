@@ -178,5 +178,14 @@ same observations. The native adapter supplies
 the mount observations and set implementation. Removing the fixture
 mount lets the next scan reclaim the root through the normal
 startup path. The test requires the existing private mount-namespace
-runner. A complete daemon boot with active filesystem providers and
+runner.
+
+A separate scanner regression occupies the selected intent path with a
+conflicting private record after every recorded process has exited. The
+failed preparation preserves the conflicting bytes, launch receipt, and
+workspace directory. Removing the conflicting intent allows a later scan
+to reclaim the original projection. This exercises error handling and
+retry through the startup scanner on an unmounted projection.
+
+A complete daemon boot with active filesystem providers and
 mounted-provider detachment remain end-to-end validation work.
