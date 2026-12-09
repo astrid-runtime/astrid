@@ -226,4 +226,59 @@ fn mount_volume_checks_both_permits(
     result
 }
 
+// The native adapter supplies the bound lease's gate and its sampled
+// deadline. A success keeps the reply identity through one transport poll.
+fn poll_bound_mount_success<L, Q, R, Poll>(
+    state: &crate::runtime_work_state::State, lease: L, request: Q,
+    outcome: crate::mount_wire_reply::StorageFilesystemSuccessV2, live: bool,
+    stale_message: &str, poll: Poll,
+) -> (result: Option<R>)
+    where Poll: FnOnce(L, Q, crate::mount_wire_reply::StorageFilesystemOutcomeV2) -> R,
+    requires !state.parts().0 && live ==> poll.requires(
+        (lease, request, crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(outcome)),
+    ),
+    ensures
+        result.is_some() == (!state.parts().0 && live),
+        result matches Some(value) ==> poll.ensures(
+            (lease, request, crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(outcome)), value,
+        ),
+{
+    use crate::mount_wire_reply::StorageFilesystemOutcomeV2 as Outcome;
+    use crate::storage_callback::{BoundReply, finish_reply_poll};
+    let (selected, (correlation, payload)) =
+        BoundReply::new(lease, (request, Outcome::Success(outcome))).into_parts();
+    let requires_live = payload.requires_live_lease(stale_message);
+    assert(requires_live);
+    let observed = state.while_open(|| -> (out: Option<R>)
+        requires !state.parts().0
+        ensures out.is_some() == live,
+            out matches Some(value) ==> poll.ensures(
+                (selected, correlation, Outcome::Success(outcome)), value,
+            ),
+    {
+        poll_success_on_live_observation(live,
+            || -> (value: R) requires live
+                ensures poll.ensures((selected, correlation, Outcome::Success(outcome)), value)
+            { poll(selected, correlation, payload) },
+        )
+    });
+    finish_reply_poll(observed)
+}
+
+fn poll_success_on_live_observation<R, Send: FnOnce() -> R>(
+    live: bool, send: Send,
+) -> (result: Option<R>)
+    requires live ==> send.requires(()),
+    ensures result.is_some() == live,
+        result matches Some(value) ==> send.ensures((), value),
+{
+    crate::storage_callback::poll_reply(true, send,
+        |selected: Send| -> (result: Option<R>)
+            requires live ==> selected.requires(())
+            ensures result.is_some() == live,
+                result matches Some(value) ==> selected.ensures((), value),
+        { if live { Some(selected()) } else { None } },
+    )
+}
+
 }
