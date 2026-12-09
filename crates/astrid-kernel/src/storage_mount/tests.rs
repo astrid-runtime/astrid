@@ -24,6 +24,10 @@ mod cleanup_tests;
 #[path = "restart_tests.rs"]
 mod restart_tests;
 
+#[cfg(any(unix, windows))]
+#[path = "projection_snapshot_tests.rs"]
+mod projection_snapshot_tests;
+
 #[path = "shutdown_tests.rs"]
 mod shutdown_tests;
 
