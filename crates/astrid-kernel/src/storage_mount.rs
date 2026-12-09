@@ -724,13 +724,13 @@ async fn retire_mount_snapshot(
             .lease_at(index)
             .expect("index into sealed mount snapshot");
         let id = lease.issued.scope.id;
-        let outcome = lease_authority::shutdown::check_retirement(
+        lease_authority::shutdown::record_checked_retirement(
+            &mut failures,
             &id,
             retire_lease(Some(kernel), lease).await,
             |receipt| receipt.mount_id,
             || format!("storage mount {id} retirement returned a different identity"),
         );
-        lease_authority::shutdown::record_retirement(&mut failures, outcome);
     }
     lease_authority::shutdown::finish_retirement(failures, |errors| errors.join("; "))
 }

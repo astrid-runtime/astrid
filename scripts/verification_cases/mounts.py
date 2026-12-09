@@ -17,6 +17,12 @@ from .common import (
 
 def consumer_defects():
     yield (
+        "Checked mount retirement may drop a mismatched receipt error",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda text: replace_once(text, "    record_retirement(failures, checked);", "    let _ = checked;"),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+    )
+    yield (
         "Sealed retirement traversal may skip the first lease",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
         lambda text: replace_once(
@@ -326,7 +332,16 @@ def defects():
         (
             "mount shutdown receipt mismatch disappears from the report",
             Path("verification/hosted_shutdown_collection.rs"),
-            lambda text: replace_once(text, "    crate::mount_shutdown::record_retirement(&mut failures, wrong);\n", ""),
+            lambda text: replace_once(
+                text,
+                "    crate::mount_shutdown::record_checked_retirement(\n"
+                "        &mut failures,\n"
+                "        &selected, Ok(received),\n"
+                "        |id: &u64| -> (subject: u64) ensures subject == *id { *id },\n"
+                "        || -> (error: E) ensures error == mismatch { mismatch },\n"
+                "    );\n",
+                "",
+            ),
         ),
         (
             "mount shutdown accepts retirement of a different lease",

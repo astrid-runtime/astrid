@@ -26,20 +26,19 @@ fn report_mismatched_mount_receipt<E, Report: FnOnce(Vec<E>) -> String>(
         errors@ == seq![mismatch] && report.ensures((errors,), message),
 {
     let mut failures = Vec::<E>::new();
-    let wrong = crate::mount_shutdown::check_retirement(
+    crate::mount_shutdown::record_checked_retirement(
+        &mut failures,
         &selected, Ok(received),
         |id: &u64| -> (subject: u64) ensures subject == *id { *id },
         || -> (error: E) ensures error == mismatch { mismatch },
     );
-    assert(wrong == Err(mismatch));
-    crate::mount_shutdown::record_retirement(&mut failures, wrong);
-    let exact = crate::mount_shutdown::check_retirement(
+    assert(failures@ == seq![mismatch]);
+    crate::mount_shutdown::record_checked_retirement(
+        &mut failures,
         &other, Ok(other),
         |id: &u64| -> (subject: u64) ensures subject == *id { *id },
         || -> (error: E) ensures error == unexpected { unexpected },
     );
-    assert(exact == Ok(other));
-    crate::mount_shutdown::record_retirement(&mut failures, exact);
     crate::mount_shutdown::finish_retirement(failures, report)
 }
 

@@ -53,6 +53,27 @@ pub(crate) fn record_retirement<R, E>(failures: &mut Vec<E>, result: Result<R,E>
     }
 }
 
+/// Record the result of retiring this exact snapshot entry.
+pub(crate) fn record_checked_retirement<I: Eq, R, E, Subject, Mismatch>(
+    failures: &mut Vec<E>, expected: &I, receipt: Result<R, E>, subject: Subject, mismatch: Mismatch,
+)
+    where Subject: FnOnce(&R) -> I, Mismatch: FnOnce() -> E,
+    requires vstd::laws_eq::obeys_concrete_eq::<I>(),
+        receipt matches Ok(ref value) ==> subject.requires((value,)),
+        receipt matches Ok(ref value) ==> forall|id: I| subject.ensures((value,), id)
+            && id != *expected ==> mismatch.requires(()),
+    ensures match receipt {
+        Err(error) => final(failures)@ == old(failures)@.push(error),
+        Ok(value) => exists|id: I| subject.ensures((&value,), id)
+            && if id == *expected { final(failures)@ == old(failures)@ }
+               else { exists|error: E| mismatch.ensures((), error)
+                   && final(failures)@ == old(failures)@.push(error) },
+    },
+{
+    let checked = check_retirement(expected, receipt, subject, mismatch);
+    record_retirement(failures, checked);
+}
+
 /// Report success only when every retirement completed successfully.
 pub(crate) fn finish_retirement<E, Report: FnOnce(Vec<E>) -> String>(
     failures: Vec<E>, report: Report,
