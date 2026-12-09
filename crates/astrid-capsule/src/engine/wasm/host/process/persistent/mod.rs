@@ -517,7 +517,14 @@ impl PersistentProcessRegistry {
         confirmed_exit(observed, r.os_pid).map(Into::into)
     }
 
-    /// Request termination, then remove the id once the monitor confirms exit.
+    /// Graceful terminal stop: SIGTERM → grace → SIGKILL, then remove the id
+    /// (frees the concurrent + retained slot) only after the monitor confirms
+    /// an exit.
+    ///
+    /// `wait-timeout` while the monitor is still open but never confirms an
+    /// exit; the entry stays. `unknown` when the monitor is gone or lost the
+    /// child: nothing is signalled, no exit is invented, and the row is left
+    /// for [`release`](Self::release).
     pub(in crate::engine::wasm::host::process) async fn stop(
         &self,
         id: &str,
