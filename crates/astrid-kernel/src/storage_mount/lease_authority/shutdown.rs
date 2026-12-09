@@ -241,6 +241,23 @@ pub(crate) struct SealedSnapshot<L> { leases: Vec<L> }
 impl<L> SealedSnapshot<L> {
     pub(crate) closed spec fn entries(&self) -> Seq<L> { self.leases@ }
 
+    /// Borrow the next exact allocation from the sealed retirement snapshot.
+    pub(crate) fn lease_at(&self, index: usize) -> (lease: Option<&L>)
+        ensures match lease {
+            Some(selected) => index < self.entries().len() && *selected == self.entries()[index as int],
+            None => index >= self.entries().len(),
+        },
+    {
+        if index < self.leases.len() { Some(&self.leases[index]) } else { None }
+    }
+
+    pub(crate) fn len(&self) -> (len: usize)
+        ensures len == self.entries().len(),
+    {
+        self.leases.len()
+    }
+
+    #[cfg(verus_keep_ghost)]
     pub(crate) fn into_leases(self) -> (leases: Vec<L>)
         ensures leases@ == self.entries(),
     {

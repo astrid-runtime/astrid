@@ -67,7 +67,9 @@ and error classification to retained finalization with successful storage close.
 The mount shutdown adapter checks the native lifecycle gate identity before
 selecting and sealing a mount snapshot. The native adapter and the proof both
 use the same checked snapshot operation, which seals exactly the leases that
-the kernel registry returns before retirement. The checked selector refuses a drain
+the kernel registry returns before retirement. Native shutdown walks the sealed
+snapshot through its checked indexed accessor. A composed proof visits every
+entry in the original order. The checked selector refuses a drain
 from another gate without running the selection callback. The native mount
 regression observes the original lease and its resources remain live on
 refusal, then retires them with the owning gate's receipt.

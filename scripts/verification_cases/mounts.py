@@ -17,6 +17,15 @@ from .common import (
 
 def consumer_defects():
     yield (
+        "Sealed retirement traversal may skip the first lease",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda text: replace_once(
+            text, "if index < self.leases.len() { Some(&self.leases[index]) } else { None }",
+            "if index != 0 && index < self.leases.len() { Some(&self.leases[index]) } else { None }",
+        ),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+    )
+    yield (
         "Foreign lifecycle drain may select a kernel mount snapshot",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda text: replace_once(

@@ -719,11 +719,14 @@ async fn retire_mount_snapshot(
     leases: lease_authority::shutdown::SealedSnapshot<Arc<StorageMountLeaseState>>,
 ) -> Result<(), String> {
     let mut failures = Vec::new();
-    for lease in leases.into_leases() {
+    for index in 0..leases.len() {
+        let lease = leases
+            .lease_at(index)
+            .expect("index into sealed mount snapshot");
         let id = lease.issued.scope.id;
         let outcome = lease_authority::shutdown::check_retirement(
             &id,
-            retire_lease(Some(kernel), &lease).await,
+            retire_lease(Some(kernel), lease).await,
             |receipt| receipt.mount_id,
             || format!("storage mount {id} retirement returned a different identity"),
         );

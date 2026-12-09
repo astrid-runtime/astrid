@@ -369,6 +369,28 @@ fn mismatched_projection_retirement_cannot_remove_root(
     remove_root(receipt, |_| Ok(()))
 }
 
+// Enumerate the exact sealed allocations in native retirement order.
+fn retirement_visits_every_sealed_lease(leases: crate::mount_shutdown::SealedSnapshot<u64>)
+    -> (visited: Vec<u64>)
+    ensures visited@ == leases.entries(),
+{
+    let mut visited = Vec::new();
+    let mut index = 0usize;
+    let count = leases.len();
+    while index < count
+        invariant count == leases.entries().len(), index <= count,
+            visited@ == leases.entries().take(index as int),
+        decreases leases.entries().len() - index,
+    {
+        let lease = leases.lease_at(index).unwrap();
+        visited.push(*lease);
+        assert(visited@ =~= leases.entries().take(index as int + 1));
+        index += 1;
+    }
+    assert(visited@ =~= leases.entries());
+    visited
+}
+
 // Model an arbitrary sequence of completed retirements. Later successes
 // cannot erase failures, which reach the shutdown reporter in input order.
 fn mount_retirement_failure_order<E: Copy, Report: FnOnce(Vec<E>) -> String>(
