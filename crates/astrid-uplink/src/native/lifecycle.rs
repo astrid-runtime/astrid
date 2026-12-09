@@ -43,7 +43,12 @@ impl Drop for ConnectedClient<'_> {
             self.principal,
             Some("socket closed"),
         );
-        tracing::info!(principal = %self.principal, "local client disconnected");
+        // Keep the native listener event target stable when this code moves.
+        tracing::info!(
+            target: "astrid_uplink::native",
+            principal = %self.principal,
+            "local client disconnected"
+        );
     }
 }
 
