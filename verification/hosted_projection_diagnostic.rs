@@ -166,6 +166,21 @@ fn reclaim_move_requires_recorded_intent<T, E, Persist, Move>(
     crate::process_restart_identity::persist_before_reclaim_move(target, persist, move_root)
 }
 
+fn restart_move_preserves_the_first_error<E: Copy>(
+    before: Result<(), E>, moved: Result<(), E>, after: Result<(), E>,
+) -> (result: Result<(), E>)
+    ensures result == match before {
+        Err(error) => Err(error),
+        Ok(()) => match moved { Err(error) => Err(error), Ok(()) => after },
+    },
+{
+    crate::process_restart_identity::move_under_rechecked_boundary(
+        || -> (result: Result<(), E>) ensures result == before { before },
+        || -> (result: Result<(), E>) ensures result == moved { moved },
+        || -> (result: Result<(), E>) ensures result == after { after },
+    )
+}
+
 fn only_a_fenced_observed_move_can_resume<T, E, Before, Fence, After, Changed>(
     target: &T, before: Before, fence: Fence, after: After, changed: Changed,
 ) -> (result: Result<bool, E>)

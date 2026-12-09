@@ -125,7 +125,9 @@ root names to be absent. Native Windows execution and crash durability of the
 OS operations and mounted-provider detachment remain open. For an already
 unmounted Unix projection, the checked relocation sequence requires a clear
 mount observation before moving the recorded child and another after the
-move. The adapter uses a no-replace sibling rename beneath the held private
+move. The checked sequence returns the first error from the pre-move
+observation, the relocation, or the post-move observation. The adapter
+uses a no-replace sibling rename beneath the held private
 parent and checks the recorded identity before and after. It fences and
 reopens the moved record on replay. Unix then passes each recorded role and
 identity to the checked removal sequence only after a new clear mount

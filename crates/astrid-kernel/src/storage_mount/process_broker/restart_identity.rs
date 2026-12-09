@@ -523,11 +523,13 @@ pub(super) fn move_under_rechecked_boundary<E, Before, Move, After>(
     where Before: FnOnce() -> Result<(), E>, Move: FnOnce() -> Result<(), E>,
         After: FnOnce() -> Result<(), E>,
     requires before.requires(()), move_root.requires(()), after.requires(()),
-    ensures result.is_ok() ==> (
-        (exists|out: Result<(), E>| out.is_ok() && before.ensures((), out))
-        && (exists|out: Result<(), E>| out.is_ok() && move_root.ensures((), out))
-        && after.ensures((), result)
-    ),
+    ensures
+        result.is_ok() ==> before.ensures((), Ok(())) && move_root.ensures((), Ok(()))
+            && after.ensures((), result),
+        result matches Err(error) ==> before.ensures((), Err(error))
+            || before.ensures((), Ok(())) && move_root.ensures((), Err(error))
+            || before.ensures((), Ok(())) && move_root.ensures((), Ok(()))
+                && after.ensures((), Err(error)),
 {
     let before_result = before();
     assert(before.ensures((), before_result));

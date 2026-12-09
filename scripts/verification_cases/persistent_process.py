@@ -42,6 +42,14 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "restart relocation loses the first mount or move error",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "        result matches Err(error) ==> before.ensures((), Err(error))",
+            "        result matches Err(error) ==> true || before.ensures((), Err(error))"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "restart move loses the receipt for the selected root",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source, "move_root.ensures((target,), result)", "true"),
