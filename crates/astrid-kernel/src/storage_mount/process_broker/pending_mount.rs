@@ -93,7 +93,10 @@ fn schedule_undelivered_mount(
             // `block_on` panics leave the runtime context entered. Catch the
             // panic, drop the runtime, then resume so the permit still drops.
             let teardown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                runtime.block_on(await_undelivered_mount(mount, kernel, work));
+                runtime.block_on(await_undelivered_mount(
+                    mount,
+                    CleanupAdmission::new(kernel, work),
+                ));
             }));
             drop(runtime);
             if let Err(payload) = teardown {
@@ -106,7 +109,10 @@ fn schedule_undelivered_mount(
     let ready = spawned.is_ok() && readiness.recv().is_ok();
     let retained = send_to_cleanup_worker(&send, ready, owned);
     if let Some((mount, kernel, work)) = retained {
-        executor.spawn(await_undelivered_mount(mount, kernel, work));
+        executor.spawn(await_undelivered_mount(
+            mount,
+            CleanupAdmission::new(kernel, work),
+        ));
     }
 }
 
@@ -120,14 +126,39 @@ fn send_to_cleanup_worker<T>(
     })
 }
 
+struct CleanupAdmission {
+    kernel: Arc<Kernel>,
+    _work: OwnedWorkPermit,
+    finished: bool,
+}
+
+impl CleanupAdmission {
+    fn new(kernel: Arc<Kernel>, work: OwnedWorkPermit) -> Self {
+        Self {
+            kernel,
+            _work: work,
+            finished: false,
+        }
+    }
+}
+
+impl Drop for CleanupAdmission {
+    fn drop(&mut self) {
+        if !self.finished {
+            // Publish the failure before dropping the permit that wakes shutdown.
+            self.kernel
+                .projection_cleanup_interrupted
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
 async fn await_undelivered_mount(
     mount: astrid_capsule::context::ProcessStorageMount,
-    kernel: Arc<Kernel>,
-    work: OwnedWorkPermit,
+    mut admission: CleanupAdmission,
 ) {
     mount.close_async().await;
-    drop(kernel);
-    drop(work);
+    admission.finished = true;
 }
 
 #[cfg(test)]

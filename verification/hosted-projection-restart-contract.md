@@ -27,8 +27,12 @@ production adapter. It compares the identities of the delivered and
 recovered values. A second required test injects runtime construction
 failure in the worker and observes that shutdown waits for cleanup on a
 live fallback executor. The readiness signal relies on the native thread and
-channel semantics. Cancellation or loss of the fallback executor remains a
-refinement obligation.
+channel semantics. A cleanup task dropped before observing completion
+records interruption before releasing its shutdown admission. Ordered
+shutdown reads that observation after draining and preserves the error in
+retained finalization. A native test drops an unpolled fallback executor
+and exercises this error through the finalizer. Eventual native cleanup
+after losing that executor remains a refinement obligation.
 
 The Unix daemon holds the home singleton while inspecting retained projection
 launch records. The Windows recovery adapter is exercised by native tests.

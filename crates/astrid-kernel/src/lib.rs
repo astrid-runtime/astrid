@@ -521,6 +521,9 @@ pub struct Kernel {
     principal_install_gate: principal_install_gate::PrincipalInstallGate,
     /// Admission fence for work that must finish before durable stores close.
     runtime_work: Arc<runtime_work::RuntimeWork>,
+    /// A projection cleanup task exited without observing its completion.
+    #[cfg(any(unix, windows))]
+    projection_cleanup_interrupted: std::sync::atomic::AtomicBool,
     gateway_principal_fences: astrid_storage::gateway_fences::PrincipalFences,
     gateway_device_fences: astrid_storage::gateway_fences::DeviceFences,
     native_device_fences: native_device_fences::NativeDeviceFences,
@@ -1500,6 +1503,8 @@ impl Kernel {
             admin_write_lock: Arc::new(Mutex::new(())),
             principal_install_gate: principal_install_gate::PrincipalInstallGate::default(),
             runtime_work: Arc::default(),
+            #[cfg(any(unix, windows))]
+            projection_cleanup_interrupted: std::sync::atomic::AtomicBool::new(false),
             gateway_principal_fences: Arc::default(),
             gateway_device_fences: Arc::default(),
             native_device_fences,
@@ -3715,6 +3720,8 @@ pub(crate) async fn test_kernel_with_home_and_limits(
         admin_write_lock: Arc::new(Mutex::new(())),
         principal_install_gate: principal_install_gate::PrincipalInstallGate::default(),
         runtime_work: Arc::default(),
+        #[cfg(any(unix, windows))]
+        projection_cleanup_interrupted: std::sync::atomic::AtomicBool::new(false),
         gateway_principal_fences: Arc::default(),
         gateway_device_fences: Arc::default(),
         native_device_fences: native_device_fences::NativeDeviceFences::default(),

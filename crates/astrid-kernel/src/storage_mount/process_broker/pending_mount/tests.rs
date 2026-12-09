@@ -221,3 +221,56 @@ async fn cleanup_runtime_start_failure_keeps_fallback_counted() {
         .await
         .expect("fallback releases admission after cleanup");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn lost_fallback_executor_reports_interrupted_projection_cleanup() {
+    use astrid_storage::principal_state::RuntimeLifecycleGuard;
+
+    let temporary = tempfile::tempdir().expect("temporary runtime home");
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let finalizer = RuntimeLifecycleGuard::acquire(&home).expect("runtime lifecycle guard");
+    let kernel = crate::test_kernel_with_home(home).await;
+    let work = kernel.runtime_work.admit_owned().expect("mount admission");
+    let worker_kernel = Arc::clone(&kernel);
+    let mount = astrid_capsule::context::ProcessStorageMount::new(
+        "workspace".into(),
+        "owner".into(),
+        || {},
+    );
+
+    tokio::task::spawn_blocking(move || {
+        let fallback = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("fallback runtime");
+        schedule_undelivered_mount(mount, worker_kernel, work, fallback.handle(), || {
+            Err(std::io::Error::other(
+                "injected cleanup runtime startup failure",
+            ))
+        });
+        // The queued fallback is destroyed without ever being polled.
+        drop(fallback);
+    })
+    .await
+    .expect("fallback runtime dropped");
+
+    let pending = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        kernel.shutdown_retain_pending(None),
+    )
+    .await
+    .expect("shutdown must finish draining")
+    .expect("retain finalization custody");
+    let receipt = pending
+        .handoff_for_finalization()
+        .expect("finalization receipt");
+    let error = finalizer
+        .finish_retained(receipt)
+        .expect_err("lost cleanup is reported");
+    assert!(
+        error
+            .to_string()
+            .contains("process storage projection cleanup was interrupted"),
+        "{error}"
+    );
+}

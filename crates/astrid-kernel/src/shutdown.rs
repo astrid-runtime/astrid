@@ -120,7 +120,14 @@ impl Kernel {
         let (mount_shutdown, mcp_shutdown) = tokio::join!(
             async {
                 let drained = self.runtime_work.close_and_drain().await;
-                crate::storage_mount::drain_shutdown_mounts(self, drained).await
+                let mounts = crate::storage_mount::drain_shutdown_mounts(self, drained).await;
+                #[cfg(any(unix, windows))]
+                let mounts = crate::storage_mount::combine_producer_results(
+                    mounts,
+                    self.check_projection_cleanup(),
+                    |first, second| combine_shutdown_errors(&first, &second),
+                );
+                mounts
             },
             self.mcp.shutdown(),
         );
@@ -181,12 +188,23 @@ impl Kernel {
         return crate::storage_mount::combine_producer_results(
             mount_shutdown,
             mcp_shutdown,
-            |mount, mcp| {
-                astrid_storage::StorageError::Internal(format!("{mount}; additionally: {mcp}"))
-            },
+            |first, second| combine_shutdown_errors(&first, &second),
         );
         #[cfg(target_family = "wasm")]
         mount_shutdown.and(mcp_shutdown)
+    }
+
+    #[cfg(any(unix, windows))]
+    fn check_projection_cleanup(&self) -> astrid_storage::StorageResult<()> {
+        if self
+            .projection_cleanup_interrupted
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(astrid_storage::StorageError::Internal(
+                "process storage projection cleanup was interrupted before completion".into(),
+            ));
+        }
+        Ok(())
     }
 
     #[cfg(unix)]
@@ -347,6 +365,14 @@ async fn close_shutdown_projections(
             )),
         );
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn combine_shutdown_errors(
+    first: &astrid_storage::StorageError,
+    second: &astrid_storage::StorageError,
+) -> astrid_storage::StorageError {
+    astrid_storage::StorageError::Internal(format!("{first}; additionally: {second}"))
 }
 
 fn record_close_error(
