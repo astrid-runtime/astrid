@@ -135,8 +135,10 @@ Before replacement publishes, the native restart path retires the selected
 generation under its current authority and waits for attached principal work,
 the whole instance, and process-monitor teardown. The locked instance fence
 refuses new invocation permits even for principals without a registered view.
-Pending candidate cleanup retains its work permit across cancellation. A timeout
-leaves the old generation fenced and the candidate unpublished. The final
+Pending candidate cleanup retains its work permit across cancellation. The
+same drain deadline bounds the final registry read, even when another task
+holds its write guard. A timeout leaves the old generation fenced and the
+candidate unpublished. The final
 viewer observation returns a checked receipt holding the lifecycle lock and
 the drained generation. The checked receipt method invokes the registry
 writer only if the current view still matches, passing the exact drained

@@ -570,6 +570,49 @@ async fn quiescence_deadline_keeps_old_view_closed_until_retry_publishes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_deadline_also_bounds_the_final_viewer_observation() {
+    let (_temporary, home) = scratch_home();
+    let limits = astrid_capsule_types::CapsuleRuntimeLimits {
+        restart_quiesce_timeout: std::time::Duration::from_secs(1),
+        ..Default::default()
+    };
+    let kernel = crate::test_kernel_with_home_and_limits(home, limits).await;
+    let principal = PrincipalId::default();
+    let id = CapsuleId::from_static("restart-deadline-registry-viewers");
+    let controls = HeldRuntimeControls {
+        whole_runtime: true,
+        ..HeldRuntimeControls::new()
+    };
+    let original = register_held_runtime(&kernel, &principal, &id, &controls).await;
+    let replacing = {
+        let kernel = Arc::clone(&kernel);
+        let principal = principal.clone();
+        let id = id.clone();
+        tokio::spawn(async move { kernel.restart_capsule(&id, &principal, None).await })
+    };
+    let bound = std::time::Duration::from_secs(5);
+    tokio::time::timeout(bound, controls.entered.notified())
+        .await
+        .expect("restart reached whole-runtime quiescence");
+    let registry = kernel.capsules.write().await;
+    controls.release.notify_one();
+
+    let error = tokio::time::timeout(bound, replacing)
+        .await
+        .expect("registry contention must not extend the restart deadline")
+        .unwrap()
+        .expect_err("restart cannot read the final viewers");
+    assert!(error.is::<crate::capsule_restart::RestartDrainTimeout>());
+    assert!(
+        error.to_string().contains("registry viewer observation"),
+        "{error}"
+    );
+    assert_eq!(registry.runtime_id_for(&principal, &id), Some(original));
+    assert!(controls.retired.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(kernel.capsule_load_lock.try_lock().is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_restart_preparation_unloads_candidate_and_keeps_old_view() {
     let barrier = crate::capsule_restart::preparation_test_hook::BARRIER.get_or_init(|| {
         crate::capsule_restart::preparation_test_hook::Barrier {

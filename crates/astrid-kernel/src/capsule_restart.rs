@@ -602,10 +602,14 @@ impl Kernel {
                         id: id.clone(),
                         phase: "lifecycle lock reacquisition",
                     })?;
-            let attached = self
-                .capsules
-                .read()
+            let remaining =
+                deadline.saturating_duration_since(astrid_runtime::time::Instant::now());
+            let attached = astrid_runtime::time::timeout(remaining, self.capsules.read())
                 .await
+                .map_err(|_| RestartDrainTimeout {
+                    id: id.clone(),
+                    phase: "registry viewer observation",
+                })?
                 .principals_viewing_runtime(current_runtime);
             viewers = drained_generation::pending_viewers(&attached, &drained)
                 .into_iter()
