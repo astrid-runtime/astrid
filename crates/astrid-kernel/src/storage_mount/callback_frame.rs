@@ -151,15 +151,10 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
     response: BoundReply<&StorageMountLeaseState, CallbackResponse>,
 ) -> Result<(), io::Error> {
     let (lease, response) = response.into_parts();
-    let (requires_live, encoded) = match response {
-        CallbackResponse::V1(response) => (
-            response.outcome.requires_live_lease(STALE_LEASE),
-            serde_json::to_vec(&response),
-        ),
-        CallbackResponse::V2(response) => (
-            response.outcome.requires_live_lease(STALE_LEASE),
-            serde_json::to_vec(&response),
-        ),
+    let requires_live = response.requires_live_lease(STALE_LEASE);
+    let encoded = match response {
+        CallbackResponse::V1(response) => serde_json::to_vec(&response),
+        CallbackResponse::V2(response) => serde_json::to_vec(&response),
     };
     let bytes = encoded.map_err(io::Error::other)?;
     let prefix = reply_frame_prefix(bytes.len(), MAX_CALLBACK_FRAME_BYTES).map_err(|error| {

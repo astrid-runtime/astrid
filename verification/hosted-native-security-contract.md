@@ -953,6 +953,11 @@ number of later attempts to admit a backend operation or poll a reply.
 Before sealing, the checked reply classifier permits only the exact fixed
 stale failure to bypass the idle deadline. Other failures, including those
 with the same code and a different message, still require a live lease.
+The production writer classifies both wire envelopes through the shared
+checked method. The restart refusal requires a live replacement lease
+and an open callback gate at each poll. The proof models the native
+deadline observation and callback gate together with the exact refusal
+payload. OS delivery and the native lock correspondence remain open.
 Prior filesystem effects and their recovery follow the storage durability
 contract. The remaining refinement connects these runtime observations,
 including worker permit lifetimes, to the verified lease trace.

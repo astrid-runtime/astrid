@@ -150,6 +150,22 @@ pub enum StorageFilesystemReply {
 }
 
 impl StorageFilesystemReply {
+    /// Require a live lease for every envelope except the exact stale notice.
+    #[must_use]
+    pub fn requires_live_lease(&self, stale_message: &str) -> (live: bool)
+        ensures live == match self {
+            Self::V1(frame) => !(frame.outcome matches StorageFilesystemOutcomeV1::Failure(error)
+                && error.code@ == "stale-lease"@ && error.message@ == stale_message@),
+            Self::V2(frame) => !(frame.outcome matches StorageFilesystemOutcomeV2::Failure(error)
+                && error.code@ == "stale-lease"@ && error.message@ == stale_message@),
+        },
+    {
+        match self {
+            Self::V1(frame) => frame.outcome.requires_live_lease(stale_message),
+            Self::V2(frame) => frame.outcome.requires_live_lease(stale_message),
+        }
+    }
+
     /// Build the selected envelope and preserve its request identity.
     pub fn for_request<Encode>(
         version: StorageFilesystemReplyVersion, request_id: String,

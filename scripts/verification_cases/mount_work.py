@@ -227,6 +227,21 @@ def consumer_defects():
         Path("verification/hosted_lease_model.rs"),
     )
     yield (
+        "mount refusal envelope can bypass the live lease check",
+        Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
+        lambda source: replace_once(
+            source,
+            "        ensures live == match self {\n"
+            "            Self::V1(frame) => !(frame.outcome matches StorageFilesystemOutcomeV1::Failure(error)\n"
+            '                && error.code@ == "stale-lease"@ && error.message@ == stale_message@),\n'
+            "            Self::V2(frame) => !(frame.outcome matches StorageFilesystemOutcomeV2::Failure(error)\n"
+            '                && error.code@ == "stale-lease"@ && error.message@ == stale_message@),\n'
+            "        },",
+            "        ensures true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
         "mount request protocol loses its checked reply version",
         Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
         lambda source: replace_once(

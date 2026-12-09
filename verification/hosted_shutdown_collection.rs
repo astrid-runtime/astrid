@@ -219,6 +219,30 @@ fn decoded_protocol_selects_restart_refusal<V>(
     )
 }
 
+// An exact refused credential reply can only reach a transport poll while
+// the selected replacement's callback admission is open and its lease live.
+fn poll_restart_credential_refusal(
+    replacement_gate: &crate::runtime_work_state::State,
+    reply: crate::mount_wire_reply::StorageFilesystemReply,
+    version: crate::mount_wire_reply::StorageFilesystemReplyVersion,
+    request: String, stale_message: &str, live: bool,
+) -> (result: Option<crate::mount_wire_reply::StorageFilesystemReply>)
+    requires crate::lease_model::exact_credential_refusal(reply, version, request),
+    ensures result == if !replacement_gate.parts().0 && live { Some(reply) } else { None },
+{
+    use crate::mount_wire_reply::StorageFilesystemReply;
+    let requires_live = reply.requires_live_lease(stale_message);
+    assert(requires_live);
+    let observed = replacement_gate.while_open(|| -> (result: Option<StorageFilesystemReply>)
+        ensures result == if live { Some(reply) } else { None },
+    {
+        crate::hosted_mount_listener::poll_success_on_live_observation(live,
+            || -> (value: StorageFilesystemReply) ensures value == reply { reply },
+        )
+    });
+    crate::storage_callback::finish_reply_poll(observed)
+}
+
 // Model an arbitrary sequence of completed retirements. Later successes
 // cannot erase failures, which reach the shutdown reporter in input order.
 fn mount_retirement_failure_order<E: Copy, Report: FnOnce(Vec<E>) -> String>(
