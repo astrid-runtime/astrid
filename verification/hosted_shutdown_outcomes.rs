@@ -54,6 +54,18 @@ fn detached_callback_retains_the_original_admission<C, G, F, Wrap, Complete>(
     crate::process_storage_cleanup_guard::retain(slot, guard, finish, wrap, complete);
 }
 
+// Failed native handoff returns the callback together with its captured guard.
+fn disconnected_capsule_cleanup_recovers_original_callback<C, G>(
+    callback: C, guard: G,
+) -> (returned: Option<(C, G)>)
+    ensures returned == Some((callback, guard)),
+{
+    crate::process_storage_cleanup_guard::deliver(
+        (callback, guard),
+        |owned: (C, G)| -> (sent: Result<(), (C, G)>) ensures sent == Err(owned) { Err(owned) },
+    )
+}
+
 // A bit per failing stage gives the report a distinguishable error value
 // for every combination of successful and failed shutdown operations.
 fn shutdown_failure_coverage(mount: bool, projection: bool, mcp: bool, pack: bool, close: bool)

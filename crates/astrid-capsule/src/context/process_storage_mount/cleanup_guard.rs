@@ -22,4 +22,23 @@ pub(super) fn retain<C, G, F, Wrap, Finish>(
     }
 }
 
+/// A disconnected worker gives the exact guarded callback back to inline cleanup.
+pub(super) fn deliver<C, Send: FnOnce(C) -> Result<(), C>>(
+    callback: C, send: Send,
+) -> (returned: Option<C>)
+    requires send.requires((callback,)),
+        forall|failed: C| send.ensures((callback,), Err(failed)) ==> failed == callback,
+    ensures returned matches Some(failed) ==> failed == callback && send.ensures((callback,), Err(failed)),
+        returned.is_none() ==> exists|result: Result<(), C>| result.is_ok() && send.ensures((callback,), result),
+{
+    let delivery = send(callback);
+    match delivery {
+        Ok(()) => {
+            assert(delivery.is_ok() && send.ensures((callback,), delivery));
+            None
+        },
+        Err(failed) => Some(failed),
+    }
+}
+
 }

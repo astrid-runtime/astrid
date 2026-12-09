@@ -125,7 +125,9 @@ impl ProcessStorageMount {
         let Some(cleanup) = self.cleanup.take() else {
             return;
         };
-        if let Err(std::sync::mpsc::SendError(cleanup)) = callback_tx.send(cleanup) {
+        if let Some(cleanup) = cleanup_guard::deliver(cleanup, |cleanup| {
+            callback_tx.send(cleanup).map_err(|error| error.0)
+        }) {
             run_cleanup_inline(Some(cleanup)).await;
             return;
         }

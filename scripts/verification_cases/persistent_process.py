@@ -7,6 +7,12 @@ from .common import edit_function, replace_once
 def defects():
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
+        "A disconnected capsule cleanup worker may lose the callback",
+        Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
+        lambda text: replace_once(text, "        Err(failed) => Some(failed),", "        Err(_failed) => None,"),
+        Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
+    )
+    yield (
         "Projection cleanup can discard the guard before callback handoff",
         Path("crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"),
         lambda text: replace_once(text, "        Some(callback) => *slot = Some(wrap(callback, guard, finish)),",
