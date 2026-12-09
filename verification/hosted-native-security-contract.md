@@ -759,7 +759,10 @@ the listener uses the checked operation that closes the endpoint before
 releasing its exit sender. The native adapter supplies handle destruction,
 the channel result and the gate identity comparisons.
 Administrative sync takes its success ID from the selected lease only after
-the backend reports success. The checked receipt constructor propagates a
+the backend reports success. The composed proof acquires fresh admission
+through the production worker before calling the checked flush and receipt
+helper with that lease's selected target and backing. The receipt
+constructor propagates a
 backend error without issuing an acknowledgement.
 The checked completion step passes the exact worker lease to the update
 callback only after successful sync. The native callback clears that

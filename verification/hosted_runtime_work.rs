@@ -55,7 +55,7 @@ fn mount_sync_selects_backing(id: u64, lease: &u64, target: u64, backing: u64, o
 
 // Administrative sync checks the backing lock, then obtains a fresh permit
 // for the same lease before it can produce a completion receipt.
-fn administrative_sync_receipt<E>(
+fn administrative_sync_receipt<E: Copy>(
     lease: u64, backing_lock: u64, guard: u64, live: bool, held_callback: u64,
     permit: Option<u64>, completion: Result<(), E>,
 ) -> (result: Option<Result<u64, E>>)
@@ -75,15 +75,27 @@ fn administrative_sync_receipt<E>(
         |admitted: &u64, destination: &((u64, u64), Op, OperationClass)| -> (matches: bool)
             ensures matches == (*admitted == destination.0.0)
         { *admitted == destination.0.0 })?;
-    worker.run_matching(permit,
+    let (_, receipt) = worker.acquire_and_run(
+        |destination: &((u64, u64), Op, OperationClass)| -> (fresh: Option<u64>)
+            requires destination.0 == (lease, backing_lock)
+            ensures fresh == permit
+        { permit },
         |admitted: &u64, destination: &((u64, u64), Op, OperationClass)| -> (matches: bool)
             ensures matches == (*admitted == destination.0.0)
         { *admitted == destination.0.0 },
         |_: &u64, _: &(Option<u64>, u64), destination: ((u64, u64), Op, OperationClass)|
             -> (receipt: Result<u64, E>)
             ensures receipt == match completion { Ok(()) => Ok(destination.0.0), Err(error) => Err(error) },
-        { crate::worker::sync_receipt(destination.0.0, &destination.0.0, completion, |_| ()) },
-    )
+        {
+            crate::worker::sync_selected(destination.0.0, &destination.0.0,
+                destination.0.0, destination.0.1,
+                |_: u64, _: u64| -> (flushed: Result<(), E>) ensures flushed == completion
+                { completion },
+                |_| (),
+            )
+        },
+    );
+    receipt
 }
 
 // The same lease reaches the backend and completion callback, and only
