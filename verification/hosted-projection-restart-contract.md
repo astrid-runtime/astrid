@@ -87,7 +87,10 @@ transaction lock. The composed receipt proof shows that a failed endpoint
 unlink cannot acknowledge a selected lease. The native revocation test retains
 the same sealed registry allocation and manifest until a successful retry. The retry proof treats a missing endpoint as already removed,
 then requires confirmed removal of the original registry allocation before
-returning that lease's receipt.
+returning that lease's receipt. If the slot instead holds a replacement allocation,
+the checked retry refuses before either resource cleanup or registry removal.
+The native test preserves the old manifest and the replacement's endpoint and
+registry allocation.
 A native test holds the callback open after cancelling the waiter and
 checks that shutdown still waits. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked

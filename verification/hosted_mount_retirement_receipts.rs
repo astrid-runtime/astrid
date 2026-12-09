@@ -72,6 +72,26 @@ fn retry_acknowledges_only_the_selected_mount(
     )
 }
 
+// A stale retry cannot touch either allocation once its registry slot was replaced.
+fn replaced_slot_refuses_mount_retry_before_resource_cleanup<Cleanup, Remove>(
+    id: u64, original: u64, replacement: u64, replaced: String,
+    cleanup: Cleanup, remove: Remove,
+) -> (receipt: Result<u64, String>)
+    where Cleanup: FnOnce(&u64) -> Result<(), String>,
+        Remove: FnOnce(&u64, &u64) -> Result<(), String>,
+    requires original != replacement,
+    ensures receipt == Err(replaced),
+{
+    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge};
+    let observed = RegistryObservation::observe(
+        Some(replacement),
+        &original,
+        |current: &u64, selected: &u64| -> (matches: bool)
+            ensures matches == (*current == *selected) { *current == *selected },
+    );
+    cleanup_and_acknowledge(id, &original, observed, replaced, cleanup, remove)
+}
+
 fn unconfirmed_native_removal_refuses_mount_receipt(
     id: u64, lease: u64, missing: String,
 ) -> (receipt: Result<u64, String>)
