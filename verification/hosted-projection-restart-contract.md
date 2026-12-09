@@ -77,9 +77,13 @@ from another gate without running the selection callback. The native mount
 regression observes the original lease and its resources remain live on
 refusal, then retires them with the owning gate's receipt. The per-lease
 retirement adapter also refuses a listener exit, callback drain, or connection
-drain belonging to another lease. The native regression checks that each
-refusal preserves the registered allocation and manifest until all three
-observations match. After endpoint removal the native adapter uses the
+drain belonging to another lease. The native path uses the checked retirement
+gate before registry access. The composed proof preserves the refusal for a
+mismatched listener or a missing callback or connection drain. A successful
+selected-slot receipt requires matching drain evidence, cleanup of the selected
+lease, and confirmation of that lease's removal. The native regression checks
+that each refusal preserves the registered allocation and manifest until all
+three observations match. After endpoint removal the native adapter uses the
 checked cleanup sequence for root preparation, manifest removal, and directory
 removal. The sequence carries the same root through each step and preserves
 the first failure. Windows uses the preparation step to retire the private

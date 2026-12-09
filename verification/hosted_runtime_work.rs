@@ -452,12 +452,13 @@ pub(super) fn native_mount_revocation_receipt<V>(
     },
 {
     use crate::mount_retirement::{
-        RegistryObservation, cleanup_and_acknowledge, confirm_registry_removal, observe_listener_exit, select_listener_exit,
+        RegistryObservation, cleanup_and_acknowledge, confirm_registry_removal, observe_listener_exit,
+        retire_after_drain, select_listener_exit,
     };
     let (listener, observed) = select_listener_exit(&listener,
         |_: &u64| -> (observed: &Result<V, ()>) ensures observed == exit { exit });
     let evidence = observe_listener_exit(*listener, observed);
-    let Some((confirmed, retired)) = crate::mount_retirement::acknowledge_listener_drain(
+    let drained = crate::mount_retirement::acknowledge_listener_drain(
         evidence == Some(lease), (id, lease),
         |subject: (u64, u64)| -> (result: Option<(u64, u64)>)
             requires subject == (id, lease),
@@ -468,25 +469,43 @@ pub(super) fn native_mount_revocation_receipt<V>(
                 callbacks, connections, callback_matches, connection_matches, subject,
             )
         },
-    ) else { return Err(drain_error); };
-    let observation = RegistryObservation::observe(current, &retired,
-        |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right)
-        { *left == *right });
-    let ghost expected_error = removal_error;
-    cleanup_and_acknowledge(confirmed, &retired, observation, replaced,
-        |selected: &u64| -> (out: Result<(), String>) requires *selected == lease
-            ensures out == cleanup
-        { cleanup },
-        |receipt_id: &u64, selected: &u64| -> (out: Result<(), String>)
-            requires *receipt_id == id, *selected == lease
-            ensures match out { Ok(()) => removed, Err(error) => !removed && error == expected_error }
+    );
+    let ghost expected_drain_error = drain_error;
+    retire_after_drain(
+        drained,
+        || -> (error: String) ensures error == expected_drain_error { drain_error },
+        |selected: (u64, u64)| -> (out: Result<u64, String>)
+            requires selected == (id, lease),
+            ensures out == match current {
+                    None => Ok(id),
+                    Some(other) if other != lease => Err(replaced),
+                    Some(_) => match cleanup {
+                        Err(error) => Err(error),
+                        Ok(()) => if removed { Ok(id) } else { Err(removal_error) },
+                    },
+                },
         {
-            confirm_registry_removal(receipt_id, selected,
-                |key: &u64, allocation: &u64| -> (observed: bool)
-                    requires *key == id, *allocation == lease
-                    ensures observed == removed
-                { removed },
-                || -> (error: String) ensures error == expected_error { removal_error })
+            let (confirmed, retired) = selected;
+            let observation = RegistryObservation::observe(current, &retired,
+                |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right)
+                { *left == *right });
+            let ghost expected_error = removal_error;
+            cleanup_and_acknowledge(confirmed, &retired, observation, replaced,
+                |selected: &u64| -> (out: Result<(), String>) requires *selected == lease
+                    ensures out == cleanup
+                { cleanup },
+                |receipt_id: &u64, selected: &u64| -> (out: Result<(), String>)
+                    requires *receipt_id == id, *selected == lease
+                    ensures match out { Ok(()) => removed, Err(error) => !removed && error == expected_error }
+                {
+                    confirm_registry_removal(receipt_id, selected,
+                        |key: &u64, allocation: &u64| -> (observed: bool)
+                            requires *key == id, *allocation == lease
+                            ensures observed == removed
+                        { removed },
+                        || -> (error: String) ensures error == expected_error { removal_error })
+                },
+            )
         },
     )
 }

@@ -72,6 +72,24 @@ pub(crate) fn acknowledge_listener_drain<T, Drain>(
     if listener_matches { drain(subject) } else { None }
 }
 
+/// Continue retirement only with drain evidence bound to the lease.
+pub(crate) fn retire_after_drain<T, R, E, Reject, Retire>(
+    drained: Option<T>, reject: Reject, retire: Retire,
+) -> (result: Result<R, E>)
+    where Reject: FnOnce() -> E, Retire: FnOnce(T) -> Result<R, E>,
+    requires drained.is_none() ==> reject.requires(()),
+        drained matches Some(subject) ==> retire.requires((subject,)),
+    ensures match drained {
+        None => result matches Err(error) && reject.ensures((), error),
+        Some(subject) => retire.ensures((subject,), result),
+    },
+{
+    match drained {
+        None => Err(reject()),
+        Some(subject) => retire(subject),
+    }
+}
+
 /// Keep a failed cleanup or registry removal from becoming a receipt.
 pub(crate) fn retirement_receipt<I, E>(id: I, result: Result<bool, E>) -> (receipt: Result<I, E>)
     ensures receipt == match result { Ok(_) => Ok(id), Err(error) => Err(error) },

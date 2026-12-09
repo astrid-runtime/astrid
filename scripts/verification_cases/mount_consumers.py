@@ -7,6 +7,13 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "A weakened drain gate can acknowledge retirement without drain evidence",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(text, "        None => result matches Err(error) && reject.ensures((), error),",
+                                  "        None => true,"),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "A weakened absent-slot receipt contract can lose idempotent retirement",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(text, "        RegistryObservation::Absent => receipt == Ok(id),",

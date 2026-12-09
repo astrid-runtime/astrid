@@ -822,9 +822,18 @@ fn remove_retired_lease(
     state: &Arc<StorageMountLeaseState>,
     drained: MountDrain<'_>,
 ) -> Result<MountRevocation, String> {
-    let (id, state) = drained
-        .acknowledge(state)
-        .ok_or_else(|| "mount retirement received drain evidence for another lease".to_owned())?;
+    lease_authority::retirement::retire_after_drain(
+        drained.acknowledge(state),
+        || "mount retirement received drain evidence for another lease".to_owned(),
+        |(id, selected)| remove_drained_lease(kernel, id, selected),
+    )
+}
+
+fn remove_drained_lease(
+    kernel: Option<&Kernel>,
+    id: StorageMountId,
+    state: &Arc<StorageMountLeaseState>,
+) -> Result<MountRevocation, String> {
     // Keep path cleanup ordered against reserving the same mount ID again.
     let _issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
     let observation = match kernel {
