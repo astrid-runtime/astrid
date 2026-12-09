@@ -18,11 +18,13 @@ from collections.abc import Callable
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
+VERIFIER_TIMEOUT_SECONDS = 600
 if __package__:
     from . import verification_cases as cases
 else:
@@ -71,7 +73,7 @@ def defects() -> list[tuple[str, Path, Callable[[str], str]]]:
 
 
 def verify(verus: str, tree: Path) -> tuple[int, str]:
-    result = subprocess.run(
+    with subprocess.Popen(
         [
             verus,
             "--edition=2024",
@@ -80,11 +82,22 @@ def verify(verus: str, tree: Path) -> tuple[int, str]:
             ENTRY.as_posix(),
         ],
         cwd=tree,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        check=False,
-    )
-    return result.returncode, result.stdout + result.stderr
+        start_new_session=True,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=VERIFIER_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            # Verus launches compiler and solver children that inherit its pipes.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
+            raise
+        return process.returncode, stdout + stderr
 
 
 def copy_inputs(source: Path, tree: Path) -> None:
@@ -103,7 +116,11 @@ def check_defect(verus: str, base: Path, name: str, relative: Path, defect, expe
     except ValueError as error:
         print(f"FAIL: {name}: {error}")
         return False
-    code, output = verify(verus, tree)
+    try:
+        code, output = verify(verus, tree)
+    except subprocess.TimeoutExpired as error:
+        print(f"FAIL: {name}: verifier timed out after {error.timeout:g}s")
+        raise
     counts = verified_counts(output)
     if counts is None:
         print(f"FAIL: {name}: verifier did not produce verification counts")
@@ -137,16 +154,21 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="astrid-verification-defects-") as scratch:
         base = Path(scratch)
         copy_inputs(ROOT, base)
-        code, output = verify(args.verus, base)
+        try:
+            code, output = verify(args.verus, base)
+        except subprocess.TimeoutExpired as error:
+            print(f"FAIL: unmodified sources: verifier timed out after {error.timeout:g}s")
+            return 1
         counts = verified_counts(output)
         if code != 0 or counts is None or counts[1] != 0:
             print("FAIL: the unmodified sources must verify with zero errors")
             print(output[-2000:])
             return 1
         print("PASS: unmodified sources verify with zero errors")
-        passed = sum(
-            check_defect(args.verus, base, *check) for check in checks
-        )
+        try:
+            passed = sum(check_defect(args.verus, base, *check) for check in checks)
+        except subprocess.TimeoutExpired:
+            return 1
     print(f"{passed} of {len(checks)} defects rejected")
     return 0 if passed == len(checks) else 1
 

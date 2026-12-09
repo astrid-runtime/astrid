@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import pathlib
 import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -122,6 +123,56 @@ class Results(unittest.TestCase):
         )
         self.assertFalse(checks.error_in(output, checks.MODEL))
         self.assertTrue(checks.error_in(output, checks.AUTHORITY))
+
+
+class VerifierTimeout(unittest.TestCase):
+    def test_timeout_kills_the_verifier_group_and_reaps_it(self) -> None:
+        expired = subprocess.TimeoutExpired(["verus"], checks.VERIFIER_TIMEOUT_SECONDS)
+        with patch.object(checks.subprocess, "Popen") as spawn, patch.object(checks.os, "killpg") as kill:
+            process = spawn.return_value.__enter__.return_value
+            process.pid = 1234
+            process.communicate.side_effect = [expired, ("", "")]
+            with self.assertRaises(subprocess.TimeoutExpired):
+                checks.verify("verus", pathlib.Path("."))
+            self.assertTrue(spawn.call_args.kwargs["start_new_session"])
+            kill.assert_called_once_with(1234, checks.signal.SIGKILL)
+            self.assertEqual(process.communicate.call_count, 2)
+
+    def test_baseline_timeout_stops_the_shard(self) -> None:
+        expired = subprocess.TimeoutExpired(["verus"], 600)
+        with (
+            patch.object(checks, "copy_inputs"),
+            patch.object(checks, "verify", side_effect=expired),
+            patch.object(checks, "check_defect") as run,
+            patch("sys.argv", ["checks"]),
+            patch("sys.stdout", new_callable=io.StringIO) as output,
+        ):
+            self.assertEqual(checks.main(), 1)
+            run.assert_not_called()
+            self.assertIn("unmodified sources: verifier timed out", output.getvalue())
+
+    def test_mutation_timeout_names_the_case_and_stops_the_shard(self) -> None:
+        relative = pathlib.Path("proof.rs")
+        cases = [(name, relative, str.upper) for name in ("stalled case", "next case")]
+
+        def copy_inputs(_source, destination):
+            destination.mkdir(exist_ok=True)
+            (destination / relative).write_text("source")
+
+        expired = subprocess.TimeoutExpired(["verus"], 600)
+        with (
+            patch.object(checks, "defects", return_value=cases),
+            patch.object(checks, "consumer_defects", return_value=[]),
+            patch.object(checks, "copy_inputs", side_effect=copy_inputs),
+            patch.object(checks, "verify", side_effect=[
+                (0, "verification results:: 1 verified, 0 errors"), expired,
+            ]) as verify,
+            patch("sys.argv", ["checks"]),
+            patch("sys.stdout", new_callable=io.StringIO) as output,
+        ):
+            self.assertEqual(checks.main(), 1)
+            self.assertEqual(verify.call_count, 2)
+            self.assertIn("stalled case: verifier timed out", output.getvalue())
 
 
 class Defects(unittest.TestCase):
