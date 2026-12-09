@@ -951,12 +951,8 @@ pub(super) fn replacement_mount_replies_to_old_credential_with_exact_refusal<L>(
         request, &lease, operation, replacement, replacement_digest, previous, previous_digest,
     ).unwrap();
     assert(admission is Unauthorized);
-    let failure = storage_callback::unauthorized_reply(
-        |code: &'static str, message: &'static str| -> (failure: StorageFilesystemFailureV1)
-            ensures failure.code@ == code@, failure.message@ == message@
-        { StorageFilesystemFailureV1 { code: code.to_owned(), message: message.to_owned() } },
-    );
-    let reply = storage_callback::convert_reply(received, StorageFilesystemOutcomeV1::Failure(failure),
+    let outcome = StorageFilesystemOutcomeV1::unauthorized_credential();
+    let reply = storage_callback::convert_reply(received, outcome,
         |outcome: StorageFilesystemOutcomeV1| -> (converted: StorageFilesystemOutcomeV2)
             ensures outcome matches StorageFilesystemOutcomeV1::Failure(error)
                 ==> converted == StorageFilesystemOutcomeV2::Failure(error)

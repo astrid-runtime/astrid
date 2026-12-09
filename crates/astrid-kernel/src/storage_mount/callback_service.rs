@@ -188,7 +188,7 @@ pub(super) async fn dispatch_request(
     );
     let outcome = match admission {
         Admission::Stale => failure("stale-lease", STALE_LEASE),
-        Admission::Unauthorized => lease_authority::callback::unauthorized_reply(failure),
+        Admission::Unauthorized => StorageFilesystemOutcomeV1::unauthorized_credential(),
         Admission::ReadOnly => {
             if let Some(_permit) = state.admit_effect() {
                 state.renew();

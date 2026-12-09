@@ -216,11 +216,13 @@ def consumer_defects():
     )
     yield (
         "mount credential refusal loses its fixed wire error",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
+        Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
         lambda source: replace_once(
             source,
-            'ensures render.ensures(("unauthorized", "storage mount lease token is invalid"), reply),',
-            "ensures true,",
+            '        ensures outcome matches Self::Failure(error)\n'
+            '            && error.code@ == "unauthorized"@\n'
+            '            && error.message@ == "storage mount lease token is invalid"@,',
+            "        ensures true,",
         ),
         Path("verification/hosted_lease_model.rs"),
     )

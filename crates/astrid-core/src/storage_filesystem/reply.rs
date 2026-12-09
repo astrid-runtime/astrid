@@ -133,6 +133,19 @@ impl StorageFilesystemOutcomeV2 {
 }
 
 impl StorageFilesystemOutcomeV1 {
+    /// Build the fixed refusal for a nonmatching mount credential.
+    #[must_use]
+    pub fn unauthorized_credential() -> (outcome: Self)
+        ensures outcome matches Self::Failure(error)
+            && error.code@ == "unauthorized"@
+            && error.message@ == "storage mount lease token is invalid"@,
+    {
+        Self::Failure(StorageFilesystemFailureV1 {
+            code: "unauthorized".to_owned(),
+            message: "storage mount lease token is invalid".to_owned(),
+        })
+    }
+
     /// All outcomes except the fixed stale notice require a live lease.
     #[must_use]
     pub fn requires_live_lease(&self, stale_message: &str) -> (live: bool)

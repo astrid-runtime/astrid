@@ -865,9 +865,9 @@ empty-table check to refusal before publication.
 The same regression sends all ten supported callback operations using
 the old credential against the replacement listener over both wire
 versions. Each request returns the fixed unauthorized response. A composed
-proof carries the refused request's identity and failure through V2 conversion
-and lease binding, conditional on distinct credential digests and the refusal
-adapter supplying that failure. The replacement credential permits sync even
+proof carries the refused request's identity and the failure built by the
+production wire outcome constructor through V2 conversion and lease binding,
+conditional on distinct credential digests. The replacement credential permits sync even
 on the same V1 connection, and the original stored bytes survive.
 The production management lookup passes the exact requested mount ID to
 the live registry adapter. A miss returns no lease before requester
