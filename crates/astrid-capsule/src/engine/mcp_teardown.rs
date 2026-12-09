@@ -58,10 +58,14 @@ impl TeardownState {
     fn lock_lifecycle(&self) -> MutexGuard<'_, Lifecycle> {
         self.lifecycle.lock().unwrap_or_else(|poisoned| {
             let guard = poisoned.into_inner();
-            warn!(
-                server = ?guard.phase.target(),
-                "MCP teardown lifecycle lock was poisoned; recovering"
-            );
+            if let Some(server) = guard.phase.target() {
+                warn!(
+                    server = %server,
+                    "MCP teardown lifecycle lock was poisoned; recovering"
+                );
+            } else {
+                warn!("MCP teardown lifecycle lock was poisoned; recovering");
+            }
             guard
         })
     }
@@ -221,8 +225,31 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// Counts every WARN event the current subscriber sees.
+    ///
+    /// Each event records the last `server` field visited on it, or `None`
+    /// when that event named no server.
     #[derive(Clone)]
-    struct WarningCounter(Arc<AtomicUsize>);
+    struct WarningCounter {
+        warnings: Arc<AtomicUsize>,
+        servers: Arc<Mutex<Vec<Option<String>>>>,
+    }
+
+    /// Last `server` value visited on one event.
+    struct ServerField(Option<String>);
+
+    impl tracing::field::Visit for ServerField {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "server" {
+                self.0 = Some(value.to_owned());
+            }
+        }
+
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "server" {
+                self.0 = Some(format!("{value:?}"));
+            }
+        }
+    }
 
     impl tracing::Subscriber for WarningCounter {
         fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
@@ -240,9 +267,16 @@ mod tests {
         fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
         fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
         fn event(&self, event: &tracing::Event<'_>) {
-            if *event.metadata().level() == tracing::Level::WARN {
-                self.0.fetch_add(1, Ordering::SeqCst);
+            if *event.metadata().level() != tracing::Level::WARN {
+                return;
             }
+            let mut server = ServerField(None);
+            event.record(&mut server);
+            self.warnings.fetch_add(1, Ordering::SeqCst);
+            self.servers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(server.0);
         }
         fn enter(&self, _: &tracing::span::Id) {}
         fn exit(&self, _: &tracing::span::Id) {}
@@ -255,37 +289,64 @@ mod tests {
             running: AtomicBool::new(true),
         }));
         let warnings = Arc::new(AtomicUsize::new(0));
-        tracing::subscriber::with_default(WarningCounter(warnings.clone()), || {
-            // With one live dispatcher, the callsite registry rebuilds
-            // interest from the calling thread's default. Another test thread
-            // registering this callsite would then cache it as never. A second
-            // live dispatcher keeps every rebuild on the registry list, which
-            // includes this subscriber.
-            tracing::subscriber::with_default(WarningCounter(warnings.clone()), || {
-                tracing::callsite::rebuild_interest_cache();
-                let activation = teardown.register("capsule:held".to_string());
-                assert!(activation.is_some());
-                assert_eq!(teardown.server_id().as_deref(), Some("capsule:held"));
-                assert!(!teardown.retirement_started());
-                assert_eq!(
-                    warnings.load(Ordering::SeqCst),
-                    0,
-                    "a healthy lock must not log a recovery"
+        let servers = Arc::new(Mutex::new(Vec::new()));
+        tracing::subscriber::with_default(
+            WarningCounter {
+                warnings: warnings.clone(),
+                servers: servers.clone(),
+            },
+            || {
+                // With one live dispatcher, the callsite registry rebuilds
+                // interest from the calling thread's default. Another test thread
+                // registering this callsite would then cache it as never. A second
+                // live dispatcher keeps every rebuild on the registry list, which
+                // includes this subscriber.
+                tracing::subscriber::with_default(
+                    WarningCounter {
+                        warnings: warnings.clone(),
+                        servers: servers.clone(),
+                    },
+                    || {
+                        tracing::callsite::rebuild_interest_cache();
+                        let activation = teardown.register("capsule:held".to_string());
+                        assert!(activation.is_some());
+                        assert_eq!(teardown.server_id().as_deref(), Some("capsule:held"));
+                        assert!(!teardown.retirement_started());
+                        assert_eq!(
+                            warnings.load(Ordering::SeqCst),
+                            0,
+                            "a healthy lock must not log a recovery"
+                        );
+                        let panicked =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                let _held =
+                                    teardown.state.lifecycle.lock().expect("lock before poison");
+                                panic!("poison the teardown lock");
+                            }));
+                        assert!(panicked.is_err());
+                        assert_eq!(teardown.server_id().as_deref(), Some("capsule:held"));
+                        assert_eq!(teardown.server_id().as_deref(), Some("capsule:held"));
+                        assert_eq!(
+                            warnings.load(Ordering::SeqCst),
+                            2,
+                            "each acquisition after the poison logs one recovery"
+                        );
+                        assert_eq!(
+                            servers
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .as_slice(),
+                            [
+                                Some(String::from("capsule:held")),
+                                Some(String::from("capsule:held")),
+                            ]
+                            .as_slice(),
+                            "each recovery names the server the phase still carries"
+                        );
+                    },
                 );
-                let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let _held = teardown.state.lifecycle.lock().expect("lock before poison");
-                    panic!("poison the teardown lock");
-                }));
-                assert!(panicked.is_err());
-                assert_eq!(teardown.server_id().as_deref(), Some("capsule:held"));
-                assert_eq!(teardown.server_id().as_deref(), Some("capsule:held"));
-                assert_eq!(
-                    warnings.load(Ordering::SeqCst),
-                    2,
-                    "each acquisition after the poison logs one recovery"
-                );
-            });
-        });
+            },
+        );
     }
 
     struct FailingOnceDisconnect {
