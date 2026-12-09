@@ -107,9 +107,14 @@ Invoke-NativeCargoTest -CargoArgs @(
     "--", "--nocapture"
 )
 
-Invoke-NativeCargoTest -CargoArgs @(
+$CancellationTest = "storage_mount::tests::shutdown_tests::cancelled_mount_listener_drains_its_admitted_worker"
+$CancellationArgs = @(
     "test", "--locked", "--target", $Target,
-    "-p", "astrid-kernel", "--lib",
-    "storage_mount::tests::shutdown_tests::cancelled_mount_listener_drains_its_admitted_worker",
+    "-p", "astrid-kernel", "--lib", $CancellationTest,
     "--", "--exact"
 )
+$DiscoveredTests = Invoke-NativeCargoTest -CargoArgs ($CancellationArgs + "--list")
+if ($DiscoveredTests -cnotcontains "${CancellationTest}: test") {
+    throw "Required Windows cancellation test was not discovered: $CancellationTest"
+}
+Invoke-NativeCargoTest -CargoArgs $CancellationArgs
