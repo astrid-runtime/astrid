@@ -549,7 +549,7 @@ impl DeviceSession {
     /// finishes only after that session and this future have both been dropped.
     #[must_use]
     pub fn watch_retired(&self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        let mut signal = self.0.clone();
+        let mut signal = self.signal.retirement.clone();
         Box::pin(async move {
             let _ = signal.wait_for(|retired| *retired).await;
         })
