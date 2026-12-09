@@ -880,10 +880,14 @@ pub(crate) fn projection_mount(
                 let matches_cache = projections
                     .get(&key)
                     .is_some_and(|current| Arc::ptr_eq(current, &cleanup_projection));
-                if !projection_release::begin_close(previous_refs, matches_cache) {
+                if !projection_release::fence_last_reference(
+                    &cleanup_projection,
+                    previous_refs,
+                    matches_cache,
+                    |selected| selected.closing.store(true, Ordering::Release),
+                ) {
                     return;
                 }
-                cleanup_projection.closing.store(true, Ordering::Release);
             }
             let cleanup_ok = (cleanup_projection.cleanup)().await;
             if !cleanup_ok {

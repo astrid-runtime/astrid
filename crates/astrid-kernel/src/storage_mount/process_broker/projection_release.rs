@@ -16,6 +16,21 @@ pub(super) fn begin_close(previous_refs: u64, matches_cache: bool) -> (admitted:
     previous_refs == 1 && matches_cache
 }
 
+/// Fence the original row before the native caller releases its cache guard.
+pub(super) fn fence_last_reference<P: ?Sized, Fence: FnOnce(&P)>(
+    selected: &P, previous_refs: u64, matches_cache: bool, fence: Fence,
+) -> (admitted: bool)
+    requires previous_refs == 1 && matches_cache ==> fence.requires((selected,)),
+    ensures admitted == (previous_refs == 1 && matches_cache),
+        admitted ==> fence.ensures((selected,), ()),
+{
+    if !begin_close(previous_refs, matches_cache) {
+        return false;
+    }
+    fence(selected);
+    true
+}
+
 /// Only a selected entry without a cleanup fence may be reused.
 pub(super) fn reuse_projection<P>(selected: Option<P>, cleanup_failed: bool)
     -> (reusable: Option<P>)

@@ -115,6 +115,19 @@ fn cached_handle_release_respects_both_registry_observations(
     (true, remove_closed_projection(cleanup_ok, after == Some(selected)))
 }
 
+// The close gate marks exactly the original installed row after the last release.
+fn last_projection_release_fences_its_original_row<Fence: FnOnce(&u64)>(
+    selected: u64, previous_refs: u64, current: Option<u64>, fence: Fence,
+) -> (admitted: bool)
+    requires previous_refs == 1 && current == Some(selected) ==> fence.requires((&selected,)),
+    ensures admitted == (previous_refs == 1 && current == Some(selected)),
+        admitted ==> fence.ensures((&selected,), ()),
+{
+    crate::process_projection_release::fence_last_reference(
+        &selected, previous_refs, current == Some(selected), fence,
+    )
+}
+
 // A completed teardown can evict only the row observed under the cache lock.
 fn projection_eviction_uses_completed_row<Evict>(
     key: u64, selected: u64, current: Option<u64>, cleanup_ok: bool, evict: Evict,
