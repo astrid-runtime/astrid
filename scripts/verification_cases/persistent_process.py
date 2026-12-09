@@ -237,6 +237,16 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "Windows junction confirmation loses the fresh absence observation",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
+        lambda source: replace_once(
+            source,
+            "        Ok(UnmountPoll::Complete) => inspect.ensures((mountpoint,), Ok(false)),",
+            "        Ok(UnmountPoll::Complete) => true,",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "Windows junction unlink loses the inspected mountpoint",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
         lambda source: replace_once(

@@ -84,6 +84,27 @@ pub(super) fn poll_unmount(still_mounted: bool, deadline_elapsed: bool) -> (next
     else { UnmountPoll::Pending }
 }
 
+/// Classify a fresh inspection of the exact mountpoint being detached.
+pub(super) fn inspect_unmount<P: ?Sized, E, Inspect, Deadline>(
+    mountpoint: &P, inspect: Inspect, deadline_elapsed: Deadline,
+) -> (result: Result<UnmountPoll, E>)
+    where Inspect: FnOnce(&P) -> Result<bool, E>, Deadline: FnOnce() -> bool,
+    requires inspect.requires((mountpoint,)),
+        inspect.ensures((mountpoint,), Ok(true)) || inspect.ensures((mountpoint,), Ok(false))
+            ==> deadline_elapsed.requires(()),
+    ensures match result {
+        Err(error) => inspect.ensures((mountpoint,), Err(error)),
+        Ok(UnmountPoll::Complete) => inspect.ensures((mountpoint,), Ok(false)),
+        Ok(UnmountPoll::Expired) => inspect.ensures((mountpoint,), Ok(true))
+            && deadline_elapsed.ensures((), true),
+        Ok(UnmountPoll::Pending) => inspect.ensures((mountpoint,), Ok(true))
+            && deadline_elapsed.ensures((), false),
+    },
+{
+    let mounted = inspect(mountpoint)?;
+    Ok(poll_unmount(mounted, deadline_elapsed()))
+}
+
 #[cfg(verus_keep_ghost)]
 fn cleanup_requires_each_native_observation(
     providers: bool, mounts: bool, leases: bool, root: bool,

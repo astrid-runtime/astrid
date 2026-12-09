@@ -140,6 +140,36 @@ fn junction_unlink_keeps_inspected_mountpoint<E, Unlink>(
     )
 }
 
+// After the unlink step, success still needs a fresh absence observation.
+fn junction_detachment_needs_fresh_inspection<E>(
+    path: u64, remains: bool, elapsed: bool,
+) -> (completed: bool)
+    ensures completed == !remains,
+{
+    use crate::process_cleanup_progress::{inspect_unmount, unlink_if_active, UnmountPoll};
+    let unlinked = unlink_if_active(
+        &path,
+        |selected: &u64| -> (observed: Result<bool, E>)
+            requires *selected == path,
+            ensures observed == Ok(true),
+        { Ok(true) },
+        |selected: &u64| -> (result: Result<(), E>)
+            requires *selected == path,
+            ensures result == Ok(()),
+        { Ok(()) },
+    );
+    if unlinked.is_err() { return false; }
+    let observed = inspect_unmount(
+        &path,
+        |selected: &u64| -> (observed: Result<bool, E>)
+            requires *selected == path,
+            ensures observed == Ok(remains),
+        { Ok(remains) },
+        || -> (expired: bool) ensures expired == elapsed { elapsed },
+    );
+    observed matches Ok(UnmountPoll::Complete)
+}
+
 fn authorized_catalog_read<P, R, F: FnOnce(([u8; 32], P)) -> R>(
     alias: &[u8],
     owner: &[u8; 32],

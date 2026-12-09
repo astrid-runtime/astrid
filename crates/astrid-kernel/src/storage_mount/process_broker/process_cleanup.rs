@@ -205,10 +205,11 @@ async fn ensure_unmounted(mountpoint: &Path) -> Result<(), String> {
         .checked_add(UNMOUNT_CONFIRM_TIMEOUT)
         .unwrap_or_else(tokio::time::Instant::now);
     loop {
-        match cleanup_progress::poll_unmount(
-            native_projection_mount_is_active(mountpoint)?,
-            tokio::time::Instant::now() >= deadline,
-        ) {
+        match cleanup_progress::inspect_unmount(
+            mountpoint,
+            native_projection_mount_is_active,
+            || tokio::time::Instant::now() >= deadline,
+        )? {
             cleanup_progress::UnmountPoll::Complete => return Ok(()),
             cleanup_progress::UnmountPoll::Expired => {
                 return Err(cfg_select! {

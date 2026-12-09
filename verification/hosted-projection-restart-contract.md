@@ -264,6 +264,8 @@ The Windows residual-junction cleanup passes one mountpoint to the
 checked inspection and unlink sequence. An inactive observation skips
 unlink. An inspection error is returned unchanged. A positive observation
 passes the same path to the native unlink adapter and preserves its result.
-The later unmount confirmation is separate. The checked sequence assumes
+The confirmation loop inspects that same mountpoint again before it can
+report detachment. A still-active observation waits or times out, and an
+inspection error is returned. The checked sequence assumes
 the native path still identifies the observed directory entry when unlink
 runs and relies on Windows to leave the junction target intact.
