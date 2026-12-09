@@ -323,7 +323,11 @@ Unix reader requires the full named parent to exist and checks that the
 opened receipt belongs to that parent's mount before reading its bytes. If
 the record matches, the checked confirmation passes that exact identity to
 the native recheck and preserves its result. The recheck reopens the named
-root and compares it to the identity from the held read. The checked boot decision classifies the host observation as
+root and compares it to the identity from the held read. Unix identity and
+inventory lookups require the full named directory to exist. The checked
+inventory decision passes the recorded root identity and exact expected entry
+names to the native adapter. Reclamation preparation requires a positive match
+from that adapter. The checked boot decision classifies the host observation as
 an exact start-identity match, a different identity, an observed absent PID,
 an exited original process, or an unavailable lookup. An absent PID requires both a missing start
 identity and a positive absence observation for that PID. On Unix the

@@ -153,12 +153,17 @@ impl LaunchRecord {
         };
         #[cfg(windows)]
         let expected = windows_names.as_slice();
-        astrid_core::platform_fs::observe_private_directory_inventory(
-            root,
-            self.root_identity,
+        super::restart_identity::observe_inventory(
+            &self.root_identity,
             expected,
+            |identity: &DirectoryIdentity, names: &[&str]| {
+                astrid_core::platform_fs::observe_private_directory_inventory(
+                    root, *identity, names,
+                )
+                .ok()
+            },
         )
-        .is_ok_and(|matches| matches)
+        .0
     }
 
     fn observe_parent(&self) -> ProcessObservation {

@@ -5,6 +5,14 @@ from .common import edit_function, replace_once
 
 
 def defects():
+    yield (
+        "restart inventory loses the exact native observation",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(
+            source, "ensures observe.ensures((root, names), result.1),", "ensures",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
     persistent = Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent")
     process_trace = Path("verification/hosted_process_selection.rs")
     disposal = persistent / "reap.rs"

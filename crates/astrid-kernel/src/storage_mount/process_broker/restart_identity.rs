@@ -189,6 +189,18 @@ pub(super) fn observe_mountpoint<I, N: ?Sized, Observe: FnOnce(&I, &N, &I) -> Op
     (classify_mountpoint(observation), observation)
 }
 
+/// Observe inventory on the recorded root using the exact expected names.
+pub(super) fn observe_inventory<I, N: ?Sized, Observe: FnOnce(&I, &N) -> Option<bool>>(
+    root: &I, names: &N, observe: Observe,
+) -> (result: (bool, Option<bool>))
+    requires observe.requires((root, names)),
+    ensures observe.ensures((root, names), result.1),
+        result.0 == (result.1 == Some(true)),
+{
+    let observed = observe(root, names);
+    (observed == Some(true), observed)
+}
+
 /// Read the selected record only when its root and leaf were observed clear.
 #[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
 pub(super) fn read_unmounted_record<P: ?Sized, R, Read: FnOnce(&P) -> R>(

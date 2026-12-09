@@ -54,4 +54,15 @@ fn guarded_reply<E, G>(
     crate::bus_publication::admit(event, admission)
 }
 
+// Success carries the observation for the recorded directory and exact inventory.
+fn recovery_uses_exact_inventory<I, N: ?Sized, Observe: FnOnce(&I, &N) -> Option<bool>>(
+    root: &I, names: &N, observe: Observe,
+) -> (result: (bool, Option<bool>))
+    requires observe.requires((root, names)),
+    ensures observe.ensures((root, names), result.1),
+        result.0 == (result.1 == Some(true)),
+{
+    crate::process_restart_identity::observe_inventory(root, names, observe)
+}
+
 }
