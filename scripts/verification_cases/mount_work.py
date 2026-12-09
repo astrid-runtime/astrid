@@ -64,6 +64,14 @@ def consumer_defects():
         Path("verification/hosted_runtime_work.rs"),
     )
     yield (
+        "mount acknowledgement loses the listener exit observation guarantee",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(source,
+            "ensures exited == match observation { Ok(_) => None, Err(()) => Some(lease) },",
+            "ensures true,"),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount drain wait loses the registration guarantee",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda source: replace_once(

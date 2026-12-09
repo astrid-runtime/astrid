@@ -750,6 +750,10 @@ remains an assumption.
 The runtime binds the drain observation to the specific gate, and removal
 requires the observation for the lease being retired. The administrative
 success response takes its mount ID from the completed revocation receipt.
+The receipt proof carries the selected listener's raw channel observation
+through exit classification and both drain checks. A channel value cannot
+authorize cleanup, even when both gates are drained. The native adapter
+supplies the channel result and the gate identity comparisons.
 Administrative sync takes its success ID from the selected lease only after
 the backend reports success. The checked receipt constructor propagates a
 backend error without issuing an acknowledgement.
