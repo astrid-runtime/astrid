@@ -35,6 +35,8 @@ pub(crate) fn confirm_fresh_tables<P, L, PendingEmpty, LiveEmpty>(
     requires pending_empty.requires((&pending,)), live_empty.requires((&live,)),
     ensures result.is_some() ==> result == Some((pending, live))
         && pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true),
+        result.is_none() ==> pending_empty.ensures((&pending,), false)
+            || pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), false),
 {
     if pending_empty(&pending) && live_empty(&live) {
         Some((pending, live))

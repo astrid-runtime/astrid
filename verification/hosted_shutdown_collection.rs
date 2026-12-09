@@ -127,6 +127,35 @@ fn render_revocation_lookup_refusal<L, Authorize>(
     )
 }
 
+// The confirmed administrative ID remains unavailable when the fresh boot
+// tables contain no mount issued by the previous process.
+fn acknowledged_revocation_refuses_old_id_after_restart<V, L, Authorize>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requested: u64, lease: u64, exit: &Result<V, ()>,
+    pending: Option<u64>, live: Option<L>, missing: u64, authorize: Authorize,
+) -> (result: Option<Result<L, u64>>)
+    where Authorize: FnOnce(L) -> Result<L, u64>,
+    requires callbacks.parts() == (true, 0usize),
+        connections.parts() == (true, 0usize), exit.is_err(),
+    ensures result == if pending.is_none() && live.is_none() {
+        Some(Err(missing))
+    } else { None },
+{
+    let confirmed = render_native_revocation(
+        callbacks, connections, requested, lease, lease, exit, true, true, true,
+        Some(lease), String::new(), String::new(), Ok(()), String::new(),
+    ).unwrap();
+    assert(confirmed == requested);
+    let (_, table) = crate::storage_lease_requester::confirm_fresh_tables(
+        pending, live,
+        |entry: &Option<u64>| -> (empty: bool) ensures empty == entry.is_none() { entry.is_none() },
+        |entry: &Option<L>| -> (empty: bool) ensures empty == entry.is_none() { entry.is_none() },
+    )?;
+    assert(table.is_none());
+    Some(render_revocation_lookup_refusal(confirmed, true, missing, missing, authorize))
+}
+
 // Model an arbitrary sequence of completed retirements. Later successes
 // cannot erase failures, which reach the shutdown reporter in input order.
 fn mount_retirement_failure_order<E: Copy, Report: FnOnce(Vec<E>) -> String>(

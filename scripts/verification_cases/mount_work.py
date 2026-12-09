@@ -215,6 +215,17 @@ def consumer_defects():
         consumer,
     )
     yield (
+        "mount boot loses the reason for refusing fresh tables",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+        lambda source: replace_once(
+            source,
+            "result.is_none() ==> pending_empty.ensures((&pending,), false)\n"
+            "            || pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), false),",
+            "result.is_none() ==> true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
         "mount boot loses the empty table guarantees",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
         lambda source: replace_once(
