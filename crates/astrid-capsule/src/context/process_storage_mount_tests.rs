@@ -1,6 +1,54 @@
 use super::ProcessStorageMount;
 
 #[tokio::test]
+async fn cancellation_before_worker_readiness_runs_the_guarded_drop_fallback() {
+    use std::future::Future;
+    use std::task::{Context, Waker};
+
+    let (completed, completion) = tokio::sync::oneshot::channel();
+    let (released, release) = tokio::sync::oneshot::channel();
+    let mut mount = ProcessStorageMount::new("workspace".into(), "home".into(), move || {
+        completed.send(()).expect("report cleanup");
+    });
+    mount.retain_cleanup_guard(released, |released| {
+        released.send(()).expect("report guard completion");
+    });
+    let (ready, readiness) = tokio::sync::oneshot::channel();
+    let (callback_tx, callbacks) = std::sync::mpsc::channel();
+    let (_done, result) = tokio::sync::oneshot::channel();
+
+    let mut close = Box::pin(mount.finish_close(readiness, callback_tx, result));
+    assert!(
+        close
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert!(matches!(
+        callbacks.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
+
+    drop(close);
+    assert!(ready.send(()).is_err());
+    assert!(matches!(
+        callbacks.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
+    let budget = std::time::Duration::from_secs(3);
+    expect_cleanup_signal(
+        tokio::time::timeout(budget, completion).await,
+        "drop fallback",
+        budget,
+    );
+    expect_cleanup_signal(
+        tokio::time::timeout(budget, release).await,
+        "guard completion",
+        budget,
+    );
+}
+
+#[tokio::test]
 async fn mount_cleanup_survives_cancellation_of_its_waiter() {
     let (started, start) = tokio::sync::oneshot::channel();
     let (release, wait) = tokio::sync::oneshot::channel();

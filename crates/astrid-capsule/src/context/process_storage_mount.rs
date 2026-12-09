@@ -117,6 +117,15 @@ impl ProcessStorageMount {
             },
         }
 
+        self.finish_close(ready_rx, callback_tx, done_rx).await;
+    }
+
+    pub(super) async fn finish_close(
+        mut self,
+        ready_rx: tokio::sync::oneshot::Receiver<()>,
+        callback_tx: std::sync::mpsc::Sender<ProcessStorageMountCleanup>,
+        done_rx: tokio::sync::oneshot::Receiver<CleanupReport>,
+    ) {
         // Keep cleanup on the mount until readiness resolves so the drop
         // fallback still owns it if the waiter is cancelled here.
         let ready = ready_rx.await.is_ok();
