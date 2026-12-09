@@ -76,6 +76,14 @@ def consumer_defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "projection reclaim loses the exact preparation decision",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "        gone && empty && inventory ==> check.ensures((&target,), result.is_some()),",
+            "        result.is_some() ==> check.ensures((&target,), true),"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "mount admission loses the minted permit identity",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda source: replace_once(

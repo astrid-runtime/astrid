@@ -97,7 +97,7 @@ fn reclaim_refuses_a_mounted_path<T, R, Persist: FnOnce(T) -> R>(
 ) -> (result: Option<R>)
     requires persist.requires((record,)),
     ensures
-        result.is_some() ==> gone && empty && inventory && intent_clear && original_clear && moved_clear,
+        result.is_some() == (gone && empty && inventory && intent_clear && original_clear && moved_clear),
         result matches Some(value) ==> persist.ensures((record,), value),
 {
     use crate::process_restart_identity::{prepare_reclaim_intent, reclaim_paths_clear};

@@ -23,8 +23,8 @@ def defects():
     )
     for name, condition, weaker in [
         ("mount observation",
-         "result.is_some() ==> (gone && empty && inventory && check.ensures((&target,), true)),",
-         "result.is_some() ==> (gone && empty && inventory),"),
+         "gone && empty && inventory ==> check.ensures((&target,), result.is_some()),",
+         "result.is_some() ==> gone && empty && inventory,"),
         ("selected receipt", "result matches Some(receipt) ==> persist.ensures((target,), receipt),", "true,"),
     ]:
         yield (

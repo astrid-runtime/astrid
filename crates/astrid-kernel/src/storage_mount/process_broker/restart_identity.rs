@@ -386,7 +386,8 @@ pub(super) fn prepare_reclaim_intent<T, R, Check: FnOnce(&T) -> bool, Persist: F
         check.ensures((&target,), true) && gone && empty && inventory
             ==> persist.requires((target,)),
     ensures
-        result.is_some() ==> (gone && empty && inventory && check.ensures((&target,), true)),
+        !(gone && empty && inventory) ==> result.is_none(),
+        gone && empty && inventory ==> check.ensures((&target,), result.is_some()),
         result matches Some(receipt) ==> persist.ensures((target,), receipt),
 {
     if !may_prepare_reclaim(gone, empty, inventory) || !check(&target) {
