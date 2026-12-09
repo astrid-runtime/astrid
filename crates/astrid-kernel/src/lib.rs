@@ -45,10 +45,10 @@ mod capsule_removal;
 mod capsule_removal_tests;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod capsule_restart;
-/// Automatic restart scheduling for the capsule health monitor.
-mod health_restart;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use capsule_restart::{RestartDrainTimeout, RestartOutcome};
+/// Automatic restart scheduling for the capsule health monitor.
+mod health_restart;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use health_restart::spawn_capsule_health_monitor;
 #[cfg(test)]
