@@ -4,7 +4,7 @@
 
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use astrid_core::principal::PrincipalId;
 
@@ -728,4 +728,36 @@ async fn lost_monitor_is_terminal_and_does_not_signal() {
         Err(ErrorCode::NoSuchProcess)
     ));
     assert_member_running(&mut member, "after release");
+    // A signal takes a little while to land, so one look right after the last
+    // call can miss it. Keep watching, and show that this watch does see a
+    // signalled child in the same window.
+    let budget = Duration::from_millis(500);
+    let deadline = Instant::now() + budget;
+    while Instant::now() < deadline {
+        assert_member_running(&mut member, "within the watch window");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mut control = std::process::Command::new("sleep")
+        .arg("60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn the control child");
+    let control_pid = nix::unistd::Pid::from_raw(i32::try_from(control.id()).expect("control pid"));
+    nix::sys::signal::kill(control_pid, nix::sys::signal::Signal::SIGTERM).expect("signal control");
+    let deadline = Instant::now() + budget;
+    loop {
+        match control.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "the watch must see a signalled child within the window"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            },
+            Err(error) => panic!("observe the control child: {error}"),
+        }
+    }
 }
