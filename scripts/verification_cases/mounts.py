@@ -88,16 +88,6 @@ def consumer_defects():
         Path("verification/hosted_lease_model.rs"),
     )
     yield (
-        "V2 mount reply can lose request correlation",
-        LEASE_CALLBACK,
-        lambda text: replace_once(
-            text,
-            "ensures reply.0 == request, convert.ensures((outcome,), reply.1),",
-            "ensures convert.ensures((outcome,), reply.1),",
-        ),
-        Path("verification/hosted_lease_model.rs"),
-    )
-    yield (
         "mount callback reply can lose its backend error",
         LEASE_CALLBACK,
         lambda text: replace_once(

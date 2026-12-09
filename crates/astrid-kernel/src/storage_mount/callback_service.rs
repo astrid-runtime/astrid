@@ -1,6 +1,6 @@
 //! Serve and dispatch callbacks against the selected live filesystem lease.
 
-use super::callback_frame::{CallbackRequest, CallbackResponse, response_v2};
+use super::callback_frame::{CallbackRequest, CallbackResponse, build_response};
 #[cfg(any(unix, windows))]
 use super::callback_frame::{read_request, write_response};
 use std::io;
@@ -19,9 +19,8 @@ use crate::{Kernel, runtime_work::OwnedWorkPermit};
 #[cfg(any(unix, windows))]
 use astrid_core::local_transport::{self, LocalListener, LocalStream};
 use astrid_core::storage_filesystem::{
-    STORAGE_FILESYSTEM_PROTOCOL_V1, STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemEntryKindV1,
-    StorageFilesystemEntryV1, StorageFilesystemFailureV1, StorageFilesystemOperationV1,
-    StorageFilesystemOutcomeV1, StorageFilesystemResponseV1, StorageFilesystemSuccessV1,
+    StorageFilesystemEntryKindV1, StorageFilesystemEntryV1, StorageFilesystemFailureV1,
+    StorageFilesystemOperationV1, StorageFilesystemOutcomeV1, StorageFilesystemSuccessV1,
 };
 use astrid_core::storage_provider::StorageProviderAccessV1;
 use astrid_storage::{
@@ -199,16 +198,7 @@ pub(super) async fn dispatch_request(
         },
         Admission::Accepted(operation) => execute_operation(operation).await,
     };
-    let response = StorageFilesystemResponseV1 {
-        protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
-        request_id,
-        outcome,
-    };
-    let reply = match callback.response_version {
-        STORAGE_FILESYSTEM_PROTOCOL_V1 => CallbackResponse::V1(response),
-        STORAGE_FILESYSTEM_PROTOCOL_V2 => CallbackResponse::V2(response_v2(response)),
-        _ => unreachable!("read_request validated the callback protocol version"),
-    };
+    let reply = build_response(callback.response_version, request_id, outcome);
     lease_authority::callback::BoundReply::new(state.as_ref(), reply)
 }
 

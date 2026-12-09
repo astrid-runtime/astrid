@@ -6,13 +6,13 @@ use astrid_core::storage_filesystem::{
     STORAGE_FILESYSTEM_MAX_IO_BYTES, STORAGE_FILESYSTEM_PROTOCOL_V1,
     STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemEntryKindV1, StorageFilesystemEntryV1,
     StorageFilesystemFailureV1, StorageFilesystemOperationV2, StorageFilesystemOutcomeV1,
-    StorageFilesystemOutcomeV2, StorageFilesystemRequestV1, StorageFilesystemRequestV2,
-    StorageFilesystemResponseV1, StorageFilesystemResponseV2, StorageFilesystemSuccessV1,
-    StorageFilesystemSuccessV2,
+    StorageFilesystemOutcomeV2, StorageFilesystemReplyVersion, StorageFilesystemRequestV1,
+    StorageFilesystemRequestV2, StorageFilesystemResponseV1, StorageFilesystemResponseV2,
+    StorageFilesystemSuccessV1, StorageFilesystemSuccessV2,
 };
 use base64::Engine as _;
 
-use super::callback_frame::{CallbackRequest, CallbackResponse, response_v2};
+use super::callback_frame::{CallbackRequest, CallbackResponse, build_response};
 use super::callback_service::dispatch_request;
 use super::*;
 
@@ -1611,7 +1611,7 @@ async fn dispatch_v1_operation(
         state,
         CallbackRequest {
             request,
-            response_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
+            response_version: StorageFilesystemReplyVersion::V1,
         },
     )
     .await

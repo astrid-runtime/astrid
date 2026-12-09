@@ -8,8 +8,8 @@ use astrid_core::local_transport::LocalStream;
 use astrid_core::storage_filesystem::{
     STORAGE_FILESYSTEM_MAX_IO_BYTES, STORAGE_FILESYSTEM_PROTOCOL_V1,
     STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemOperationV1, StorageFilesystemOperationV2,
-    StorageFilesystemOutcomeV1, StorageFilesystemRequestV1, StorageFilesystemRequestV2,
-    StorageFilesystemResponseV1, StorageFilesystemResponseV2,
+    StorageFilesystemOutcomeV1, StorageFilesystemReplyVersion, StorageFilesystemRequestV1,
+    StorageFilesystemRequestV2,
 };
 use base64::Engine as _;
 use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -21,7 +21,7 @@ use super::{MAX_CALLBACK_FRAME_BYTES, STALE_LEASE, StorageMountLeaseState};
 
 pub(super) struct CallbackRequest {
     pub(super) request: StorageFilesystemRequestV1,
-    pub(super) response_version: u16,
+    pub(super) response_version: StorageFilesystemReplyVersion,
 }
 
 #[derive(serde::Deserialize)]
@@ -29,10 +29,7 @@ struct ProtocolProbe {
     protocol_version: u16,
 }
 
-pub(super) enum CallbackResponse {
-    V1(StorageFilesystemResponseV1),
-    V2(StorageFilesystemResponseV2),
-}
+pub(super) use astrid_core::storage_filesystem::StorageFilesystemReply as CallbackResponse;
 
 #[cfg(any(unix, windows))]
 pub(super) async fn read_request(
@@ -74,14 +71,14 @@ pub(super) async fn read_request(
                 lease_token,
                 operation,
             },
-            response_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
+            response_version: StorageFilesystemReplyVersion::V2,
         }))
     } else if protocol == STORAGE_FILESYSTEM_PROTOCOL_V1 {
         let request = serde_json::from_slice::<StorageFilesystemRequestV1>(&bytes)
             .map_err(io::Error::other)?;
         Ok(Some(CallbackRequest {
             request,
-            response_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
+            response_version: StorageFilesystemReplyVersion::V1,
         }))
     } else {
         Err(io::Error::new(
@@ -206,19 +203,14 @@ async fn poll_reply<T>(
     .await
 }
 
-pub(super) fn response_v2(response: StorageFilesystemResponseV1) -> StorageFilesystemResponseV2 {
-    let (request_id, outcome) = super::lease_authority::callback::convert_reply(
-        response.request_id,
-        response.outcome,
-        |outcome: StorageFilesystemOutcomeV1| {
-            outcome.into_v2(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
-        },
-    );
-    StorageFilesystemResponseV2 {
-        protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
-        request_id,
-        outcome,
-    }
+pub(super) fn build_response(
+    version: StorageFilesystemReplyVersion,
+    request_id: String,
+    outcome: StorageFilesystemOutcomeV1,
+) -> CallbackResponse {
+    CallbackResponse::for_request(version, request_id, outcome, |bytes| {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    })
 }
 
 #[cfg(test)]
@@ -275,11 +267,13 @@ mod tests {
         ];
 
         for (outcome, expected) in cases {
-            let reply = response_v2(StorageFilesystemResponseV1 {
-                protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
-                request_id: "request-雪".to_owned(),
+            let CallbackResponse::V2(reply) = build_response(
+                StorageFilesystemReplyVersion::V2,
+                "request-雪".to_owned(),
                 outcome,
-            });
+            ) else {
+                panic!("expected V2 response");
+            };
             assert_eq!(
                 serde_json::to_value(reply).unwrap(),
                 json!({"protocol_version": 2, "request_id": "request-雪", "outcome": expected}),

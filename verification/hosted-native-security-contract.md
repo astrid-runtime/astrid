@@ -939,8 +939,11 @@ decoding and admission. Distinct digest bytes yield an unauthorized result
 on the live replacement before dispatch chooses an operation. The restart
 consumer also carries the confirmed revocation ID through fresh table
 admission and checks the missing-ID refusal. For the old credential on the
-replacement listener, it calls the production V2 refusal renderer and checks
-the listener and request ID, the `unauthorized` code and the exact diagnostic.
+replacement listener, it calls the shared production reply builder for the
+selected V1 or V2 response. It checks the protocol version, listener and
+request ID, the `unauthorized` code and the exact diagnostic. The proof
+takes the response version as input. Native frame decoding selects it
+and native transport performs delivery.
 The proof assumes native hash and token generation behavior and correctness
 of the constant-time comparison.
 After acknowledgement, the old gate remains sealed and empty for any

@@ -23,17 +23,6 @@ pub(crate) fn render_result<S, E, Reply, Success, Failure>(
     }
 }
 
-/// Keep the request correlation value alongside the converted outcome.
-pub(crate) fn convert_reply<Id, Input, Output, Convert>(
-    request: Id, outcome: Input, convert: Convert,
-) -> (reply: (Id, Output))
-    where Convert: FnOnce(Input) -> Output,
-    requires convert.requires((outcome,)),
-    ensures reply.0 == request, convert.ensures((outcome,), reply.1),
-{
-    (request, convert(outcome))
-}
-
 /// Keep a response attached to the exact lease that dispatched it.
 pub(crate) struct BoundReply<L, R> {
     lease: L,

@@ -7,6 +7,12 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Current private mount-service protocol version.
+pub const STORAGE_FILESYSTEM_PROTOCOL_V1: u16 = 1;
+
+/// Version-two framing encodes byte payloads as base64 strings.
+pub const STORAGE_FILESYSTEM_PROTOCOL_V2: u16 = 2;
+
 /// Provider-independent filesystem metadata.
 #[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize))]
 #[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
@@ -106,6 +112,62 @@ pub struct StorageFilesystemResponseV2 {
     pub request_id: String,
     /// Operation result.
     pub outcome: StorageFilesystemOutcomeV2,
+}
+
+/// Response protocol selected by the decoded request.
+#[derive(Clone, Copy)]
+pub enum StorageFilesystemReplyVersion {
+    /// Version one.
+    V1,
+    /// Version two.
+    V2,
+}
+
+/// Correlated response envelope for the selected callback protocol.
+pub enum StorageFilesystemReply {
+    /// Version-one envelope.
+    V1(StorageFilesystemResponseV1),
+    /// Version-two envelope.
+    V2(StorageFilesystemResponseV2),
+}
+
+impl StorageFilesystemReply {
+    /// Build the selected envelope and preserve its request identity.
+    pub fn for_request<Encode>(
+        version: StorageFilesystemReplyVersion, request_id: String,
+        outcome: StorageFilesystemOutcomeV1, encode: Encode,
+    ) -> (reply: Self)
+        where Encode: FnOnce(Vec<u8>) -> String,
+        requires match (version, outcome) {
+            (StorageFilesystemReplyVersion::V2,
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(bytes))) =>
+                encode.requires((bytes,)),
+            _ => true,
+        },
+        ensures match version {
+            StorageFilesystemReplyVersion::V1 => reply matches Self::V1(frame)
+                && frame.protocol_version == STORAGE_FILESYSTEM_PROTOCOL_V1
+                && frame.request_id == request_id && frame.outcome == outcome,
+            StorageFilesystemReplyVersion::V2 => reply matches Self::V2(frame)
+                && frame.protocol_version == STORAGE_FILESYSTEM_PROTOCOL_V2
+                && frame.request_id == request_id
+                && (outcome matches StorageFilesystemOutcomeV1::Failure(error)
+                    ==> frame.outcome == StorageFilesystemOutcomeV2::Failure(error)),
+        },
+    {
+        match version {
+            StorageFilesystemReplyVersion::V1 => Self::V1(StorageFilesystemResponseV1 {
+                protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
+                request_id,
+                outcome,
+            }),
+            StorageFilesystemReplyVersion::V2 => Self::V2(StorageFilesystemResponseV2 {
+                protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
+                request_id,
+                outcome: outcome.into_v2(encode),
+            }),
+        }
+    }
 }
 
 impl StorageFilesystemFailureV1 {

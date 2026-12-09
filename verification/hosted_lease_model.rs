@@ -37,7 +37,7 @@ fn decoded_mount_request_admits_original_operands<L, Compare>(
         && (admission matches Admission::Accepted(actual) ==> actual.binding()
             == (lease, operation, storage_callback::access_class(operation))),
 {
-    let decoded = v2_decode_preserves_callback_authority::<()>(request, token, operation);
+    let decoded = v2_decode_preserves_callback_authority::<(), _>(request, token, operation);
     let read = match decoded {
         Ok(value) => Ok(Some(value)),
         Err(error) => Err(error),
@@ -173,19 +173,12 @@ fn mount_completion_renders_the_original_backend_result<S, E, Account>(
     )
 }
 
-fn mount_reply_retains_request_and_backend_error<E>(
-    request: u64, error: E,
-) -> (reply: (u64, Result<(), E>))
-    ensures reply == (request, Err(error)),
+fn mount_reply_retains_backend_error<E>(error: E) -> (reply: Result<(), E>)
+    ensures reply == Err(error),
 {
-    let outcome = storage_callback::render_result(Err::<(), E>(error),
+    storage_callback::render_result(Err::<(), E>(error),
         |value: ()| -> (result: Result<(), E>) ensures result == Ok(value) { Ok(value) },
         |error: E| -> (result: Result<(), E>) ensures result == Err(error) { Err(error) },
-    );
-    storage_callback::convert_reply(request, outcome,
-        |outcome: Result<(), E>| -> (converted: Result<(), E>)
-            ensures converted == outcome
-        { outcome },
     )
 }
 
@@ -208,21 +201,14 @@ fn v1_v2_mount_reply_expiry_policy_agrees(
     converted
 }
 
-fn v2_mount_reply_preserves_written_length(request: u64, length: u64)
-    -> (reply: (u64, crate::mount_wire_reply::StorageFilesystemOutcomeV2))
-    ensures reply.0 == request,
-        reply.1 == crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(
-            crate::mount_wire_reply::StorageFilesystemSuccessV2::Written(length)),
+fn v2_mount_reply_preserves_written_length(length: u64)
+    -> (reply: crate::mount_wire_reply::StorageFilesystemOutcomeV2)
+    ensures reply == crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(
+        crate::mount_wire_reply::StorageFilesystemSuccessV2::Written(length)),
 {
     use crate::mount_wire_reply::*;
-    storage_callback::convert_reply(request,
-        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length)),
-        |outcome: StorageFilesystemOutcomeV1| -> (converted: StorageFilesystemOutcomeV2)
-            ensures outcome matches StorageFilesystemOutcomeV1::Success(
-                StorageFilesystemSuccessV1::Written(value)) ==>
-                converted == StorageFilesystemOutcomeV2::Success(StorageFilesystemSuccessV2::Written(value))
-        { outcome.into_v2(|_| String::new()) },
-    )
+    StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
+        .into_v2(|_| String::new())
 }
 
 fn decoded_volume_query_uses_its_own_backing(
@@ -311,9 +297,9 @@ fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: 
     accepted
 }
 
-fn v2_decode_preserves_callback_authority<E>(
-    request: u64, supplied_token: u64, operation: StorageFilesystemOperationV1,
-) -> (result: Result<(u64, u64, StorageFilesystemOperationV1), E>)
+fn v2_decode_preserves_callback_authority<E, Id>(
+    request: Id, supplied_token: u64, operation: StorageFilesystemOperationV1,
+) -> (result: Result<(Id, u64, StorageFilesystemOperationV1), E>)
     ensures result == Ok((request, supplied_token, operation)),
 {
     crate::storage_callback::decode_envelope(
@@ -889,14 +875,14 @@ pub(super) fn previous_credential_cannot_enter_fresh_listener<I, L, S: ?Sized, H
 // Follow the prior credential through the V2 envelope used by the restarted
 // listener. A live replacement returns unauthorized before choosing a sink.
 fn decoded_previous_mount_credential_is_refused<L>(
-    request: u64, lease: L, operation: StorageFilesystemOperationV1, live: bool,
+    request: String, lease: L, operation: StorageFilesystemOperationV1, live: bool,
     issued: [u8; 32], previous: u64, previous_digest: [u8; 32],
-) -> (result: Option<(u64, Admission<L, StorageFilesystemOperationV1>)>)
+) -> (result: Option<(String, Admission<L, StorageFilesystemOperationV1>)>)
     requires live ==> issued@ != previous_digest@,
     ensures result matches Some((received, admission)) && received == request
         && (admission is Unauthorized) == live && (admission is Stale) == !live,
 {
-    let decoded = v2_decode_preserves_callback_authority::<()>(request, previous, operation);
+    let decoded = v2_decode_preserves_callback_authority::<(), _>(request, previous, operation);
     let read = match decoded { Ok(value) => Ok(Some(value)), Err(error) => Err(error) };
     let (received, credential, action) = storage_callback::decoded_request(read)?;
     assert(credential == previous);
@@ -918,9 +904,9 @@ fn decoded_previous_mount_credential_is_refused<L>(
 // Bind the replacement token at issuance before considering the decoded old
 // credential. The boundary assumes the two native digests are distinct.
 fn issued_replacement_rejects_previous_mount_credential<L>(
-    request: u64, lease: L, operation: StorageFilesystemOperationV1,
+    request: String, lease: L, operation: StorageFilesystemOperationV1,
     replacement: u64, replacement_digest: [u8; 32], previous: u64, previous_digest: [u8; 32],
-) -> (result: Option<(u64, Admission<L, StorageFilesystemOperationV1>)>)
+) -> (result: Option<(String, Admission<L, StorageFilesystemOperationV1>)>)
     requires replacement_digest@ != previous_digest@,
     ensures result matches Some((received, admission)) && received == request
         && admission is Unauthorized,
@@ -934,17 +920,14 @@ fn issued_replacement_rejects_previous_mount_credential<L>(
     )
 }
 
-// Compose re-issuance, admission refusal, and response conversion. A native
-// digest mismatch is a premise and Base64 is unreachable in this trace.
+// Compose re-issuance, admission refusal, and production envelope selection.
 pub(super) fn replacement_mount_replies_to_old_credential_with_exact_refusal<L>(
-    request: u64, lease: L, operation: StorageFilesystemOperationV1,
+    request: String, lease: L, operation: StorageFilesystemOperationV1,
     replacement: u64, replacement_digest: [u8; 32], previous: u64, previous_digest: [u8; 32],
-
-) -> (reply: (L, (u64, crate::mount_wire_reply::StorageFilesystemOutcomeV2)))
+    version: crate::mount_wire_reply::StorageFilesystemReplyVersion,
+) -> (reply: (L, crate::mount_wire_reply::StorageFilesystemReply))
     requires replacement_digest@ != previous_digest@,
-    ensures reply.0 == lease, reply.1.0 == request,
-        reply.1.1 matches crate::mount_wire_reply::StorageFilesystemOutcomeV2::Failure(error)
-        && error.code@ == "unauthorized"@ && error.message@ == "storage mount lease token is invalid"@,
+    ensures reply.0 == lease, exact_credential_refusal(reply.1, version, request),
 {
     use crate::mount_wire_reply::*;
     let (received, admission) = issued_replacement_rejects_previous_mount_credential(
@@ -952,13 +935,27 @@ pub(super) fn replacement_mount_replies_to_old_credential_with_exact_refusal<L>(
     ).unwrap();
     assert(admission is Unauthorized);
     let outcome = StorageFilesystemOutcomeV1::unauthorized_credential();
-    let reply = storage_callback::convert_reply(received, outcome,
-        |outcome: StorageFilesystemOutcomeV1| -> (converted: StorageFilesystemOutcomeV2)
-            ensures outcome matches StorageFilesystemOutcomeV1::Failure(error)
-                ==> converted == StorageFilesystemOutcomeV2::Failure(error)
-        { outcome.into_v2(|_| String::new()) },
-    );
+    let reply = StorageFilesystemReply::for_request(version, received, outcome, |_| String::new());
     storage_callback::BoundReply::new(lease, reply).into_parts()
+}
+
+pub(super) open spec fn exact_credential_refusal(
+    reply: crate::mount_wire_reply::StorageFilesystemReply,
+    version: crate::mount_wire_reply::StorageFilesystemReplyVersion, request: String,
+) -> bool {
+    use crate::mount_wire_reply::*;
+    match version {
+        StorageFilesystemReplyVersion::V1 => reply matches StorageFilesystemReply::V1(frame)
+            && frame.protocol_version == STORAGE_FILESYSTEM_PROTOCOL_V1
+            && frame.request_id == request
+            && (frame.outcome matches StorageFilesystemOutcomeV1::Failure(error)
+                && error.code@ == "unauthorized"@ && error.message@ == "storage mount lease token is invalid"@),
+        StorageFilesystemReplyVersion::V2 => reply matches StorageFilesystemReply::V2(frame)
+            && frame.protocol_version == STORAGE_FILESYSTEM_PROTOCOL_V2
+            && frame.request_id == request
+            && (frame.outcome matches StorageFilesystemOutcomeV2::Failure(error)
+                && error.code@ == "unauthorized"@ && error.message@ == "storage mount lease token is invalid"@),
+    }
 }
 
 }

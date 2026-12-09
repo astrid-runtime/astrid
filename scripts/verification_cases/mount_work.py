@@ -227,12 +227,13 @@ def consumer_defects():
         Path("verification/hosted_lease_model.rs"),
     )
     yield (
-        "mount callback reply loses the original request correlation",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
+        "mount V2 envelope loses the original request correlation",
+        Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
         lambda source: replace_once(
             source,
-            "ensures reply.0 == request, convert.ensures((outcome,), reply.1),",
-            "ensures convert.ensures((outcome,), reply.1),",
+            "                && frame.request_id == request_id\n"
+            "                && (outcome matches",
+            "                && (outcome matches",
         ),
         Path("verification/hosted_lease_model.rs"),
     )

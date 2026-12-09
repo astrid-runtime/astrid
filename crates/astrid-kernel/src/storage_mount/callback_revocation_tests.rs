@@ -227,16 +227,12 @@ async fn mount_reply_stops_writing_after_expiry_or_revocation() {
         )
         .await;
         assert!(matches!(outcome, StorageFilesystemOutcomeV1::Success(_)));
-        let response = StorageFilesystemResponseV1 {
-            protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
-            request_id: "buffered-mount-reply".to_owned(),
-            outcome,
-        };
-        let response = if v2 {
-            CallbackResponse::V2(response_v2(response))
+        let version = if v2 {
+            StorageFilesystemReplyVersion::V2
         } else {
-            CallbackResponse::V1(response)
+            StorageFilesystemReplyVersion::V1
         };
+        let response = build_response(version, "buffered-mount-reply".to_owned(), outcome);
         // A zero prefix leaves the response unpolled. Otherwise backpressure
         // parks the writer after accepting part or all of the length.
         let (mut writer, mut reader) = tokio::io::duplex(prefix_bytes.max(1));

@@ -14,12 +14,6 @@ use uuid::Uuid;
 use crate::WorkspaceUid;
 use crate::storage_provider::{StorageMountId, StorageProviderAccessV1, StorageProviderViewV1};
 
-/// Current private mount-service protocol version.
-pub const STORAGE_FILESYSTEM_PROTOCOL_V1: u16 = 1;
-
-/// Version-two framing encodes byte payloads as base64 strings.
-pub const STORAGE_FILESYSTEM_PROTOCOL_V2: u16 = 2;
-
 /// Version of the private provider-service launch envelope.
 pub const STORAGE_FILESYSTEM_SERVICE_LAUNCH_SCHEMA_V1: u16 = 1;
 
@@ -215,9 +209,10 @@ pub use operation::{
     StorageFilesystemOperationV1, relative_path, starts_with_component,
 };
 pub use reply::{
-    StorageFilesystemEntryV1, StorageFilesystemFailureV1, StorageFilesystemOutcomeV1,
-    StorageFilesystemOutcomeV2, StorageFilesystemResponseV1, StorageFilesystemResponseV2,
-    StorageFilesystemSuccessV1, StorageFilesystemSuccessV2,
+    STORAGE_FILESYSTEM_PROTOCOL_V1, STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemEntryV1,
+    StorageFilesystemFailureV1, StorageFilesystemOutcomeV1, StorageFilesystemOutcomeV2,
+    StorageFilesystemReply, StorageFilesystemReplyVersion, StorageFilesystemResponseV1,
+    StorageFilesystemResponseV2, StorageFilesystemSuccessV1, StorageFilesystemSuccessV2,
 };
 
 /// One authenticated request on a private mount callback endpoint.

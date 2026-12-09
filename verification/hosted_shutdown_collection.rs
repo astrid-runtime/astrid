@@ -163,18 +163,17 @@ fn acknowledged_revocation_refuses_old_authority_after_restart<V>(
     connections: &crate::runtime_work_state::State,
     requested: u64, lease: u64, exit: &Result<V, ()>,
     pending: Option<u64>, live: Option<u64>, missing: u64,
-    request: u64, replacement: u64, replacement_digest: [u8; 32],
+    request: String, replacement: u64, replacement_digest: [u8; 32],
     previous: u64, previous_digest: [u8; 32],
     operation: crate::storage_filesystem::StorageFilesystemOperationV1,
-) -> (result: Option<(u64, (u64, crate::mount_wire_reply::StorageFilesystemOutcomeV2))>)
+    version: crate::mount_wire_reply::StorageFilesystemReplyVersion,
+) -> (result: Option<(u64, crate::mount_wire_reply::StorageFilesystemReply)>)
     requires callbacks.parts() == (true, 0usize),
         connections.parts() == (true, 0usize), exit.is_err(),
         replacement_digest@ != previous_digest@,
     ensures result.is_some() == (pending.is_none() && live.is_none()),
-        result matches Some((listener, (id, outcome))) ==>
-            listener == replacement && id == request
-            && (outcome matches crate::mount_wire_reply::StorageFilesystemOutcomeV2::Failure(error)
-                && error.code@ == "unauthorized"@ && error.message@ == "storage mount lease token is invalid"@),
+        result matches Some((listener, reply)) ==>
+            listener == replacement && crate::lease_model::exact_credential_refusal(reply, version, request),
 {
     let old_lookup = acknowledged_revocation_refuses_old_id_after_restart(
         callbacks, connections, requested, lease, exit, pending, live, missing,
@@ -183,7 +182,7 @@ fn acknowledged_revocation_refuses_old_authority_after_restart<V>(
     assert(old_lookup == Err(missing));
     Some(crate::lease_model::replacement_mount_replies_to_old_credential_with_exact_refusal(
         request, replacement, operation, replacement, replacement_digest,
-        previous, previous_digest,
+        previous, previous_digest, version,
     ))
 }
 
