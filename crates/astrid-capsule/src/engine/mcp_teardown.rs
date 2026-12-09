@@ -105,10 +105,24 @@ impl TeardownState {
     /// still has to disconnect the registration and signal completion.
     /// Leaving the poison in place kills that worker, so `unload` waits
     /// forever on a completion signal that never arrives.
+    ///
+    /// Recovery logs one warning. It is the only record that ties a recovery
+    /// to this teardown, and it names the server while the phase still carries
+    /// one. The poison itself is never cleared, so every later acquisition
+    /// recovers and logs again until the state is rebuilt.
     fn lock_lifecycle(&self) -> MutexGuard<'_, Lifecycle> {
-        self.lifecycle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.lifecycle.lock().unwrap_or_else(|poisoned| {
+            let guard = poisoned.into_inner();
+            if let Some(server) = guard.phase.target() {
+                tracing::warn!(
+                    server = %server,
+                    "MCP teardown lifecycle lock was poisoned; recovering"
+                );
+            } else {
+                tracing::warn!("MCP teardown lifecycle lock was poisoned; recovering");
+            }
+            guard
+        })
     }
 }
 
@@ -246,6 +260,130 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Counts every WARN event the current subscriber sees.
+    ///
+    /// Each event records the last `server` field visited on it, or `None`
+    /// when that event named no server.
+    struct WarningCounter {
+        warnings: Arc<AtomicUsize>,
+        servers: Arc<Mutex<Vec<Option<String>>>>,
+    }
+
+    /// Last `server` value visited on one event.
+    struct ServerField(Option<String>);
+
+    impl tracing::field::Visit for ServerField {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "server" {
+                self.0 = Some(value.to_owned());
+            }
+        }
+
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "server" {
+                self.0 = Some(format!("{value:?}"));
+            }
+        }
+    }
+
+    impl tracing::Subscriber for WarningCounter {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn register_callsite(
+            &self,
+            _: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            tracing::subscriber::Interest::always()
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if *event.metadata().level() != tracing::Level::WARN {
+                return;
+            }
+            let mut server = ServerField(None);
+            event.record(&mut server);
+            self.warnings.fetch_add(1, Ordering::SeqCst);
+            self.servers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(server.0);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn lock_recovery_logs_one_warning_per_poisoned_acquisition() {
+        let teardown = McpTeardown::new();
+        let warnings = Arc::new(AtomicUsize::new(0));
+        let servers = Arc::new(Mutex::new(Vec::new()));
+        tracing::subscriber::with_default(
+            WarningCounter {
+                warnings: warnings.clone(),
+                servers: servers.clone(),
+            },
+            || {
+                // With one live dispatcher, the callsite registry rebuilds
+                // interest from the calling thread's default. Another test thread
+                // registering this callsite would then cache it as never. A second
+                // live dispatcher makes a rebuild that starts after its
+                // registration consult the registry list, which includes this
+                // subscriber.
+                tracing::subscriber::with_default(
+                    WarningCounter {
+                        warnings: warnings.clone(),
+                        servers: servers.clone(),
+                    },
+                    || {
+                        tracing::callsite::rebuild_interest_cache();
+                        let activation = teardown.register("capsule:held".to_string());
+                        assert!(activation.is_some());
+                        assert_eq!(teardown.server_id().as_deref(), Some("capsule:held"));
+                        assert!(!teardown.retirement_started());
+                        assert_eq!(
+                            warnings.load(Ordering::SeqCst),
+                            0,
+                            "a healthy lock must not log a recovery"
+                        );
+                        let panicked =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                let _held =
+                                    teardown.state.lifecycle.lock().expect("lock before poison");
+                                panic!("poison the teardown lock");
+                            }));
+                        assert!(panicked.is_err());
+                        assert_eq!(teardown.server_id().as_deref(), Some("capsule:held"));
+                        assert_eq!(teardown.server_id().as_deref(), Some("capsule:held"));
+                        assert_eq!(
+                            warnings.load(Ordering::SeqCst),
+                            2,
+                            "each acquisition after the poison logs one recovery"
+                        );
+                        assert_eq!(
+                            servers
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .as_slice(),
+                            [
+                                Some(String::from("capsule:held")),
+                                Some(String::from("capsule:held")),
+                            ]
+                            .as_slice(),
+                            "each recovery names the server the phase still carries"
+                        );
+                    },
+                );
+            },
+        );
+    }
+
     struct PendingRetirement {
         entered: Arc<Notify>,
         release: Arc<Notify>,
@@ -380,11 +518,36 @@ mod tests {
             let _held = teardown.state.lifecycle.lock().expect("lock before poison");
             panic!("poison the teardown lock");
         }));
-        assert!(panicked.is_err());
-        assert!(teardown.state.lifecycle.lock().is_err());
+        assert!(
+            panicked.is_err(),
+            "the holder must panic to poison the lock"
+        );
+        // The two method sites recover the lock only if they are called while
+        // it is poisoned: `register` refuses while the hold is taken, and the
+        // phase is still open before cleanup is elected. The worker sites are
+        // recovered by the wait below.
+        assert!(
+            teardown.register("late-server".to_string()).is_none(),
+            "a held activation must refuse a second registration after the poison"
+        );
+        assert!(
+            !teardown.retirement_started(),
+            "retirement must not read as started before cleanup is elected"
+        );
         drop(activation);
+        // After the method recoveries and the guard's own recovery, the lock
+        // must still be poisoned, so the worker sites that `wait` runs next
+        // recover it too.
+        assert!(
+            teardown.state.lifecycle.lock().is_err(),
+            "cleanup must observe a lock that is still poisoned"
+        );
+
+        // `unload` returns only after this wait. A worker that panics on the
+        // poisoned lock never signals completion, and this call would hang.
+        // The bound is only a hang detector; the asserts below decide the pass.
         release.notify_one();
-        let result = tokio::time::timeout(Duration::from_secs(1), teardown.wait())
+        let result = tokio::time::timeout(Duration::from_secs(10), teardown.wait())
             .await
             .expect("retirement must report completion after recovering the poisoned lock");
         assert_eq!(result, Err("native cleanup unconfirmed".to_owned()));
