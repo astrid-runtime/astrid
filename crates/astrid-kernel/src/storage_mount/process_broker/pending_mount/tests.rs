@@ -92,3 +92,49 @@ async fn undelivered_mount_cleanup_survives_owning_runtime_drop() {
         "the kernel is released once, after cleanup"
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn claiming_a_mount_releases_only_its_own_shutdown_admission() {
+    let temporary = tempfile::tempdir().expect("temporary runtime home");
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let mount_work = kernel.runtime_work.admit_owned().expect("mount admission");
+    let peer_work = kernel.runtime_work.admit_owned().expect("peer admission");
+    let (cleanup_tx, mut cleanup_rx) = tokio::sync::oneshot::channel();
+    let mount = astrid_capsule::context::ProcessStorageMount::new(
+        "workspace".into(),
+        "owner".into(),
+        move || {
+            cleanup_tx.send(()).expect("cleanup observed");
+        },
+    );
+    let pending = PendingMount::new(
+        mount,
+        Arc::clone(&kernel),
+        mount_work,
+        tokio::runtime::Handle::current(),
+    );
+    let returned = pending.claim();
+    assert_eq!(returned.workspace_root, std::path::Path::new("workspace"));
+    assert_eq!(returned.home_root, std::path::Path::new("owner"));
+    assert_eq!(
+        cleanup_rx.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty),
+        "claim must transfer teardown custody with the mount"
+    );
+
+    let mut drain = std::pin::pin!(kernel.runtime_work.close());
+    std::future::poll_fn(|cx| {
+        assert!(drain.as_mut().poll(cx).is_pending(), "peer still has work");
+        std::task::Poll::Ready(())
+    })
+    .await;
+    drop(peer_work);
+    tokio::time::timeout(std::time::Duration::from_secs(3), drain)
+        .await
+        .expect("claim must have released its admission");
+    returned.close_async().await;
+    cleanup_rx
+        .await
+        .expect("delivered mount closes exactly once");
+}
