@@ -47,6 +47,20 @@ def defects():
         ),
         Path("verification/hosted_projection_diagnostic.rs"),
     )
+    yield (
+        "restart root selection loses the exact path passed to validation",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(
+            source,
+            "    ensures selected == match (source_exists, moved_exists) {\n"
+            "        (true, false) => Some((source, false)),\n"
+            "        (false, true) => Some((moved, true)),\n"
+            "        _ => None,\n"
+            "    },",
+            "    ensures selected.is_some() == (source_exists != moved_exists),",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
     persistent = Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent")
     process_trace = Path("verification/hosted_process_selection.rs")
     disposal = persistent / "reap.rs"

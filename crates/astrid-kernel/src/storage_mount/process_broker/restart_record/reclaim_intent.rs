@@ -197,16 +197,15 @@ pub(super) fn observe(directory: &Path, projection: uuid::Uuid) -> io::Result<Re
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     };
-    let (retained, progress) = match (exists(&source)?, exists(&destination)?) {
-        (true, false) => (source, ReclaimProgress::Prepared),
-        (false, true) => (destination, ReclaimProgress::Moved),
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "ambiguous reclaim root",
-            ));
-        },
-    };
+    let source_exists = exists(&source)?;
+    let destination_exists = exists(&destination)?;
+    let (retained, moved) = super::super::restart_identity::select_reclaim_root(
+        source,
+        destination,
+        source_exists,
+        destination_exists,
+    )
+    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "ambiguous reclaim root"))?;
     let observed = super::read_launch_at(&retained, projection)?;
     if serde_json::to_vec(&observed).map_err(io::Error::other)? != contents {
         return Err(io::Error::new(
@@ -214,7 +213,11 @@ pub(super) fn observe(directory: &Path, projection: uuid::Uuid) -> io::Result<Re
             "reclaim root differs from intent",
         ));
     }
-    Ok(progress)
+    Ok(if moved {
+        ReclaimProgress::Moved
+    } else {
+        ReclaimProgress::Prepared
+    })
 }
 
 /// Only a validated moved root needs to commit the parent namespace again.

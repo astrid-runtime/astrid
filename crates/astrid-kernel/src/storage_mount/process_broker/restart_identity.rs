@@ -355,6 +355,23 @@ pub(super) fn persist_before_reclaim_move<T, E, Persist, Move>(
     move_root(target)
 }
 
+/// Select the sole recorded name observed in the parent namespace.
+pub(super) fn select_reclaim_root<P>(
+    source: P, moved: P, source_exists: bool, moved_exists: bool,
+) -> (selected: Option<(P, bool)>)
+    ensures selected == match (source_exists, moved_exists) {
+        (true, false) => Some((source, false)),
+        (false, true) => Some((moved, true)),
+        _ => None,
+    },
+{
+    match (source_exists, moved_exists) {
+        (true, false) => Some((source, false)),
+        (false, true) => Some((moved, true)),
+        _ => None,
+    }
+}
+
 /// A prepared reclaim has no move to commit. A validated moved root needs the fence.
 /// A moved root may resume only after fencing and observing the same target again.
 #[cfg(any(windows, target_os = "linux", target_os = "macos", test, verus_keep_ghost))]

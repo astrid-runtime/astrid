@@ -121,4 +121,25 @@ fn only_a_fenced_observed_move_can_resume<T, E, Before, Fence, After, Changed>(
     crate::process_restart_identity::resume_reclaim_move(target, before, fence, after, changed)
 }
 
+fn replay_validates_only_the_selected_reclaim_root<P, R, Read: FnOnce(P) -> R>(
+    source: P, moved: P, source_exists: bool, moved_exists: bool, read: Read,
+) -> (result: Option<(R, bool)>)
+    requires
+        source_exists && !moved_exists ==> read.requires((source,)),
+        !source_exists && moved_exists ==> read.requires((moved,)),
+    ensures match result {
+        Some((value, relocated)) => if relocated {
+            !source_exists && moved_exists && read.ensures((moved,), value)
+        } else {
+            source_exists && !moved_exists && read.ensures((source,), value)
+        },
+        None => source_exists == moved_exists,
+    },
+{
+    let (root, relocated) = crate::process_restart_identity::select_reclaim_root(
+        source, moved, source_exists, moved_exists,
+    )?;
+    Some((read(root), relocated))
+}
+
 }

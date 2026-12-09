@@ -397,6 +397,8 @@ projection writer fences the file and parent on the selected backend. An exact
 retry reuses the record and a divergent record is refused. The intent survives
 changes to the projection's own namespace. Boot reopens the bounded intent and distinguishes a prepared root from a
 moved root only if the exact recorded directory and launch bytes still match.
+The checked selector passes the sole observed name to launch-record validation
+and refuses to select a path when both names are present or both are absent.
 On Windows the checked sequence forwards the same parent and record to the
 move only after the intent writer succeeds. A write failure returns its
 original error before the move. Windows moves the captured handle to a
