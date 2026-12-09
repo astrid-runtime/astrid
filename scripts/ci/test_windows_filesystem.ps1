@@ -109,6 +109,7 @@ Invoke-NativeCargoTest -CargoArgs @(
 
 $RequiredMountTests = @(
     "storage_mount::tests::shutdown_tests::cancelled_mount_listener_drains_its_admitted_worker",
+    "storage_mount::tests::shutdown_tests::another_leases_drain_evidence_cannot_authorize_mount_cleanup",
     "storage_mount::tests::shutdown_tests::failed_mount_cleanup_retains_the_sealed_lease_for_retry",
     "storage_mount::tests::checked_mount_cleanup_preserves_manifest_while_transaction_needs_recovery"
 )

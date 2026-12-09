@@ -459,6 +459,15 @@ def defects():
             ),
         ),
         (
+            "mount receipt accepts exit evidence for another listener",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(
+                text,
+                "if listener_matches { drain(subject) } else { None }",
+                "if listener_matches { drain(subject) } else { Some(subject) }",
+            ),
+        ),
+        (
             "mount receipt accepts a drain from another gate",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(text, "if current_matches && first_matches {\n", "if current_matches || first_matches {\n"),
