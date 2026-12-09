@@ -339,6 +339,29 @@ fn refuse_replaced_mount_registry_slot<Cleanup, Remove>(
     crate::mount_retirement::cleanup_before_removal(&retired, &retired, observation, replaced, cleanup, remove)
 }
 
+// The actual endpoint failure must reach the receipt boundary without registry removal.
+fn failed_endpoint_cannot_acknowledge_mount_retirement<Prepare, Manifest, Root, Remove>(
+    id: u64, root: u64, error: String, prepare: Prepare, manifest: Manifest,
+    directory: Root, remove: Remove,
+) -> (receipt: Result<u64, String>)
+    where Prepare: FnOnce(&u64) -> Result<(), String>, Manifest: FnOnce(&u64) -> Result<(), String>,
+        Root: FnOnce(&u64) -> Result<(), String>, Remove: FnOnce(&u64, &u64) -> Result<(), String>,
+    ensures receipt == Err(error),
+{
+    crate::mount_retirement::cleanup_and_acknowledge(
+        id, &root, crate::mount_retirement::RegistryObservation::Selected, String::new(),
+        |selected: &u64| -> (outcome: Result<(), String>)
+            requires *selected == root,
+            ensures outcome == Err(error),
+        {
+            crate::mount_retirement::finish_resource_cleanup(
+                Err(error), selected, prepare, manifest, directory,
+            )
+        },
+        remove,
+    )
+}
+
 fn unconfirmed_native_removal_refuses_mount_receipt(
     id: u64, lease: u64, missing: String,
 ) -> (receipt: Result<u64, String>)

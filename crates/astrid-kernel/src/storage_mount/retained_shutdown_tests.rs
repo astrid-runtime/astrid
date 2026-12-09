@@ -26,6 +26,67 @@ fn endpoint_removal_failure_preserves_mount_manifest_and_root() {
     assert!(!root.exists());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn blocked_endpoint_withholds_retirement_receipt_and_retains_lease_for_retry() {
+    let temporary = tempfile::tempdir().expect("temporary runtime home");
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .expect("issue a native mount");
+    let selected = Arc::clone(
+        kernel
+            .storage_mounts
+            .get(&lease.mount_id)
+            .expect("issued lease")
+            .value(),
+    );
+    let manifest = selected.resource_path.join(LEASE_MANIFEST_NAME);
+    let manifest_bytes = std::fs::read(&manifest).expect("read issued manifest");
+    // Leave the bound socket open, but make the endpoint pathname refuse unlink.
+    std::fs::remove_file(&selected.callback_path).expect("unlink original socket path");
+    std::fs::create_dir(&selected.callback_path).expect("place endpoint obstruction");
+
+    let error = revoke_lease(&kernel, &caller, false, lease.mount_id)
+        .await
+        .expect_err("blocked endpoint must withhold a retirement receipt");
+    assert!(
+        error.contains(&format!("clean up storage mount {}", lease.mount_id)),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read(&manifest).expect("manifest retained"),
+        manifest_bytes
+    );
+    {
+        let retained = kernel
+            .storage_mounts
+            .get(&lease.mount_id)
+            .expect("lease retained for retry");
+        assert!(Arc::ptr_eq(retained.value(), &selected));
+        assert!(!retained.is_live());
+    }
+
+    std::fs::remove_dir(&selected.callback_path).expect("clear endpoint obstruction");
+    let receipt = revoke_lease(&kernel, &caller, false, lease.mount_id)
+        .await
+        .expect("retry the original lease");
+    assert_eq!(receipt.mount_id, lease.mount_id);
+    assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+    assert!(!selected.resource_path.exists());
+}
+
 #[tokio::test]
 async fn foreign_lifecycle_drain_preserves_live_mount_until_own_gate_drains() {
     let temporary = tempfile::tempdir().expect("temporary runtime home");

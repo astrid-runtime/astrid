@@ -83,7 +83,9 @@ observations match. After endpoint removal the native adapter uses the
 checked cleanup sequence for root preparation, manifest removal, and directory
 removal. The sequence carries the same root through each step and preserves
 the first failure. Windows uses the preparation step to retire the private
-transaction lock.
+transaction lock. The composed receipt proof shows that a failed endpoint
+unlink cannot acknowledge a selected lease. The native revocation test retains
+the same sealed registry allocation and manifest until a successful retry.
 A native test holds the callback open after cancelling the waiter and
 checks that shutdown still waits. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked

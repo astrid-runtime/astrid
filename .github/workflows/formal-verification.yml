@@ -118,6 +118,7 @@ jobs:
             "storage_mount::process_broker::pending_mount::tests::unsuccessful_projection_teardown_records_interruption_before_draining"
             "storage_mount::tests::retained_shutdown_tests::foreign_lifecycle_drain_preserves_live_mount_until_own_gate_drains"
             "storage_mount::tests::retained_shutdown_tests::endpoint_removal_failure_preserves_mount_manifest_and_root"
+            "storage_mount::tests::retained_shutdown_tests::blocked_endpoint_withholds_retirement_receipt_and_retains_lease_for_retry"
             "storage_mount::tests::shutdown_tests::another_leases_drain_evidence_cannot_authorize_mount_cleanup"
             "storage_mount::process_broker::process_cache_tests::uncounted_projection_release_does_not_wrap_or_evict"
             "storage_mount::process_broker::process_cache_tests::saturated_projection_reference_count_refuses_another_handle"
