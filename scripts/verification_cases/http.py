@@ -197,6 +197,14 @@ def defects():
         lambda s: replace_once(s, "        if !done {\n            pending.push(viewer);", "        if done {\n            pending.push(viewer);"),
         drain,
     )
+    yield (
+        "restart registry writer may receive another generation",
+        drain,
+        lambda s: replace_once(
+            s, "out matches Some(value) ==> publish.ensures((&self.binding().0,), value)", "true",
+        ),
+        event_frame,
+    )
     yield from recovered_bearer_epoch()
     yield from principal_fence_record()
     yield from principal_fence_reply()

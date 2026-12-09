@@ -116,6 +116,22 @@ impl<I, G> DrainedGeneration<I, G> {
             _ => None,
         }
     }
+
+    /// Invoke the registry writer only with the generation this receipt drained.
+    pub(super) fn with_current<R, Publish: FnOnce(&I) -> R>(
+        &self, observed: Option<&I>, publish: Publish,
+    ) -> (out: Option<R>)
+        where I: Eq,
+        requires obeys_concrete_eq::<I>(),
+            (observed matches Some(candidate) && *candidate == self.binding().0)
+                ==> publish.requires((&self.binding().0,)),
+        ensures out.is_some() == (observed matches Some(candidate) && *candidate == self.binding().0),
+            out matches Some(value) ==> publish.ensures((&self.binding().0,), value),
+    {
+        let current = self.current(observed)?;
+        Some(publish(current))
+    }
+
 }
 
 }

@@ -211,10 +211,9 @@ fn drained_generation_matches_current(
 {
     let Ok(receipt) = crate::drained_generation::DrainedGeneration::after_viewer_check(drained, lock, pending)
         else { return None; };
-    match receipt.current(observed) {
-        Some(current) => Some(*current),
-        None => None,
-    }
+    receipt.with_current(observed, |current: &u64| -> (selected: u64)
+        ensures selected == *current,
+    { *current })
 }
 
 enum RouteStep {
