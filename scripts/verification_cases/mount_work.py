@@ -227,6 +227,17 @@ def consumer_defects():
         Path("verification/hosted_lease_model.rs"),
     )
     yield (
+        "projection snapshot accepts an unresolved shared role",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda source: replace_once(
+            source,
+            "            && (match shared { None => s.is_none(), Some(id) => read.ensures((id,), Ok(s)) })\n"
+            "            && rows@ == option_entries(b) + option_entries(o) + option_entries(s),",
+            "            && rows@ == option_entries(b) + option_entries(o) + option_entries(s),",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
         "projection snapshot row loses its requested lease identity",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
         lambda source: replace_once(

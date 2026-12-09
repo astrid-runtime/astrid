@@ -319,6 +319,30 @@ fn projection_slot_keeps_requested_identity(
     )
 }
 
+// A foreign row in a later slot prevents the complete retirement snapshot.
+fn projection_snapshot_refuses_foreign_shared_row(
+    branch: u64, shared: u64, foreign: u64, error: u64,
+) -> (result: Result<Vec<(u64, u64)>, u64>)
+    requires branch != shared, shared != foreign,
+    ensures result == Err(error),
+{
+    use crate::mount_shutdown::{check_projection_row, select_projection_snapshot};
+    select_projection_snapshot(branch, None, Some(shared),
+        |requested: u64| -> (result: Result<Option<(u64, u64)>, u64>)
+            requires requested == branch || requested == shared,
+            ensures result == if requested == branch {
+                Ok(Some((branch, 0u64)))
+            } else { Err(error) },
+        {
+            let row = if requested == branch { (branch, 0u64) } else { (foreign, 1u64) };
+            check_projection_row(&requested, Some(row),
+                |row: &(u64, u64)| -> (subject: u64) ensures subject == row.0 { row.0 },
+                || -> (failure: u64) ensures failure == error { error },
+            )
+        },
+    )
+}
+
 // A mismatched retirement receipt is still a refusal at root cleanup.
 fn mismatched_projection_retirement_cannot_remove_root(
     detached: crate::process_cleanup_progress::UnmountedProjection<u64>,

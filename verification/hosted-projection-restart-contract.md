@@ -299,3 +299,9 @@ the asynchronous retirement loop begins. The checked row adapter
 compares the allocation's embedded lease ID with the requested registry
 key and refuses a mismatch. Native code supplies the observed row and
 extracts its immutable identity.
+
+The production snapshot builder returns an error before handing any
+row to the sealing loop if an issued slot cannot be resolved safely.
+The verifier follows a valid workspace observation and a shared row
+with a foreign lease ID through this builder. No usable partial
+snapshot is returned.

@@ -137,6 +137,48 @@ pub(crate) fn check_projection_row<I: Eq, L, E, Subject, Mismatch>(
     }
 }
 
+/// Collect every issued slot before any selected row can be sealed.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn select_projection_snapshot<I: Copy, L, E, Read>(
+    branch: I, owner: Option<I>, shared: Option<I>, read: Read,
+) -> (result: Result<Vec<L>, E>)
+    where Read: Fn(I) -> Result<Option<L>, E>,
+    requires read.requires((branch,)),
+        owner matches Some(id) ==> read.requires((id,)),
+        shared matches Some(id) ==> read.requires((id,)),
+    ensures match result {
+        Err(error) => read.ensures((branch,), Err(error))
+            || (owner matches Some(id) && read.ensures((id,), Err(error)))
+            || (shared matches Some(id) && read.ensures((id,), Err(error))),
+        Ok(rows) => exists|b: Option<L>, o: Option<L>, s: Option<L>|
+            read.ensures((branch,), Ok(b))
+            && (match owner { None => o.is_none(), Some(id) => read.ensures((id,), Ok(o)) })
+            && (match shared { None => s.is_none(), Some(id) => read.ensures((id,), Ok(s)) })
+            && rows@ == option_entries(b) + option_entries(o) + option_entries(s),
+    },
+{
+    let ids = projection_ids(branch, owner, shared);
+    let branch_row = read(branch)?;
+    let owner_row = projection_slot(ids[1], |id: I| -> (result: Result<Option<L>, E>)
+        requires owner == Some(id),
+        ensures read.ensures((id,), result),
+    { read(id) })?;
+    let shared_row = projection_slot(ids[2], |id: I| -> (result: Result<Option<L>, E>)
+        requires shared == Some(id),
+        ensures read.ensures((id,), result),
+    { read(id) })?;
+    let rows = projection_snapshot(branch_row, owner_row, shared_row);
+    proof {
+        assert(exists|b: Option<L>, o: Option<L>, s: Option<L>|
+            read.ensures((branch,), Ok(b))
+            && (match owner { None => o.is_none(), Some(id) => read.ensures((id,), Ok(o)) })
+            && (match shared { None => s.is_none(), Some(id) => read.ensures((id,), Ok(s)) })
+            && rows@ == option_entries(b) + option_entries(o) + option_entries(s))
+            by { assert(rows@ == option_entries(branch_row) + option_entries(owner_row) + option_entries(shared_row)); }
+    }
+    Ok(rows)
+}
+
 /// Append every present lease in role order after a successful snapshot.
 pub(crate) fn projection_snapshot<L>(branch: Option<L>, owner: Option<L>, shared: Option<L>)
     -> (snapshot: Vec<L>)
