@@ -166,6 +166,26 @@ fn reclaim_move_requires_recorded_intent<T, E, Persist, Move>(
     crate::process_restart_identity::persist_before_reclaim_move(target, persist, move_root)
 }
 
+fn restart_record_retirement_requires_positive_absence<E: Copy>(
+    fence: Result<(), E>, absence: Result<bool, E>, retirement: Result<(), E>, occupied: E,
+) -> (result: Result<(), E>)
+    ensures result == match fence {
+        Err(error) => Err(error),
+        Ok(()) => match absence {
+            Err(error) => Err(error),
+            Ok(false) => Err(occupied),
+            Ok(true) => retirement,
+        },
+    },
+{
+    crate::process_restart_identity::retire_after_root_absence(
+        || -> (result: Result<(), E>) ensures result == fence { fence },
+        || -> (result: Result<bool, E>) ensures result == absence { absence },
+        || -> (result: Result<(), E>) ensures result == retirement { retirement },
+        occupied,
+    )
+}
+
 fn restart_removal_preserves_the_first_error<T: Copy, E: Copy, Remove>(
     target: T, boundary: Result<(), E>, removal: Result<(), E>, remove: Remove,
 ) -> (result: Result<(), E>)

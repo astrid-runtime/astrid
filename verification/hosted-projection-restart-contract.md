@@ -116,7 +116,10 @@ only with its matching reclaim intent. The native adapter matches the captured
 root identity, compares each receipt on its deletion handle, flushes the empty
 root, and removes it. The checked terminal sequence calls the parent fence
 and requires a subsequent positive absence observation for both names before
-entering the record cleanup. The checked record sequence invokes exact intent
+entering the record cleanup. A failed fence or absence lookup returns its
+original error. An occupied root returns the explicit refusal, and only a
+positive absence observation passes through the result of record cleanup.
+The checked record sequence invokes exact intent
 removal, requires the parent flush to succeed,
 then invokes exact checkpoint removal and the final parent flush. A failed
 removal or flush returns its error and stops the sequence. If interrupted

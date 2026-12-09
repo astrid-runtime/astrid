@@ -575,23 +575,22 @@ pub(super) fn retire_after_root_absence<E, Fence, Observe, Retire>(
         Retire: FnOnce() -> Result<(), E>,
     requires fence.requires(()), observe_absence.requires(()), retire.requires(()),
     ensures
-        result.is_ok() ==> (
-            (exists|out: Result<(), E>| out.is_ok() && fence.ensures((), out))
-            && (exists|out: Result<bool, E>| out == Ok(true) && observe_absence.ensures((), out))
-            && retire.ensures((), result)
-        ),
+        (result.is_err() && fence.ensures((), result))
+        || (fence.ensures((), Ok(())) && (
+            (result matches Err(error) && observe_absence.ensures((), Err(error)))
+            || (observe_absence.ensures((), Ok(false)) && result == Err(occupied))
+            || (observe_absence.ensures((), Ok(true)) && retire.ensures((), result))
+        )),
 {
     let synced = fence();
     assert(fence.ensures((), synced));
-    let ghost sync_outcome = synced;
     synced?;
-    assert(sync_outcome.is_ok());
     let observed = observe_absence();
     assert(observe_absence.ensures((), observed));
-    let ghost absence_outcome = observed;
     if observed? {
-        assert(absence_outcome == Ok(true));
-        retire()
+        let result = retire();
+        assert(retire.ensures((), result));
+        result
     } else {
         Err(occupied)
     }
