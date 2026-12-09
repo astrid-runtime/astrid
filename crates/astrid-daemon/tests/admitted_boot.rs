@@ -125,7 +125,7 @@ fn packed_public_daemon_restores_config_before_resolving_cli_limits() {
     )
     .unwrap();
     std::fs::write(home.root().join("etc/config.toml"),
-        "[capsule]\nhost_blocking_concurrency = 3\ninstance_pool_size = 7\n[http]\ndefault_timeout_secs = 47\n[logging]\nlevel = 'debug'\n").unwrap();
+        "[capsule]\nhost_blocking_concurrency = 3\ninstance_pool_size = 7\n[http]\ndefault_timeout_secs = 47\n[timeouts]\nrestart_quiesce_secs = 5\n[logging]\nlevel = 'debug'\n").unwrap();
     stop(&home, &mut daemon);
     drop(daemon);
     let log = root.path().join("restored.log");
@@ -136,6 +136,7 @@ fn packed_public_daemon_restores_config_before_resolving_cli_limits() {
         "blocking_concurrency=11",
         "io_concurrency=73",
         "instance_pool_size=7",
+        "restart_quiesce_secs=5",
         "http_timeout_secs=47",
     ] {
         assert!(text.contains(expected), "missing {expected}: {text}");

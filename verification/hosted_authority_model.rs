@@ -687,6 +687,19 @@ fn apply_tracker_event<K: Eq + std::hash::Hash + Clone>(
     admitted
 }
 
+/// Whole-instance retirement even refuses callers without a recorded view.
+fn retired_instance_refuses_unregistered_principal<K: Eq + std::hash::Hash + Clone>(
+    entries: &mut std::collections::HashMap<K, PrincipalInvocation>, caller: &K,
+) -> (guard: Option<K>)
+    requires vstd::std_specs::hash::hash_map_inv(old(entries)),
+        vstd::std_specs::hash::obeys_key_model::<K>(), vstd::laws_eq::obeys_concrete_eq::<K>(),
+        vstd::pervasive::obeys_clone_eq::<K>(),
+        !old(entries)@.contains_key(*caller),
+    ensures guard.is_none(), final(entries)@ == old(entries)@,
+{
+    crate::principal_invocation_state::acquire_for_instance(true, entries, caller)
+}
+
 /// The guard actually returned by admission drains the caller after retirement.
 /// The last drop leaves a closed zero-count entry; another caller is unaffected.
 fn drop_admitted_after_retirement<K: Eq + std::hash::Hash + Clone>(

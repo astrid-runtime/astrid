@@ -143,6 +143,24 @@ pub(super) fn active_locked<K: Eq + Hash>(entries: &HashMap<K,PrincipalInvocatio
     match entries.get(key) { Some(entry) => entry.active(), None => 0 }
 }
 
+/// Apply the instance fence before the principal's admission transition.
+pub(super) fn acquire_for_instance<K: Eq + Hash + Clone>(
+    closed: bool, entries: &mut HashMap<K,PrincipalInvocation>, principal: &K,
+) -> (guard: Option<K>)
+    requires hash_map_inv(old(entries)), obeys_key_model::<K>(), obeys_concrete_eq::<K>(),
+        vstd::pervasive::obeys_clone_eq::<K>(),
+    ensures hash_map_inv(final(entries)), ({
+        let (retired,n) = binding(old(entries)@,*principal);
+        let allowed = !closed && !retired && n < usize::MAX;
+        &&& guard == if closed { None } else if allowed { Some(*principal) } else { None }
+        &&& binding(final(entries)@,*principal) == (retired,n + if allowed {1int} else {0int})
+        &&& final(entries)@.remove(*principal) == old(entries)@.remove(*principal)
+        &&& (closed ==> final(entries)@ == old(entries)@)
+    }),
+{
+    if closed { None } else { acquire(entries, principal) }
+}
+
 pub(super) enum DrainAction { Finish, Resume }
 
 pub(super) fn drain_locked<K: Eq + Hash>(entries: &mut HashMap<K,PrincipalInvocation>, key: K, action: DrainAction)

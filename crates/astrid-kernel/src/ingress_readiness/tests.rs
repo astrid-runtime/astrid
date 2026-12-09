@@ -9,21 +9,28 @@ struct LoadBarrier {
 }
 static BARRIER: OnceLock<LoadBarrier> = OnceLock::new();
 const NAME: &str = "native-cancel-owned-load";
+static ABORT_BARRIER: OnceLock<LoadBarrier> = OnceLock::new();
+const ABORT_NAME: &str = "native-abort-owned-load";
 
 pub(crate) async fn pause_after_load(name: &str) {
-    if name != NAME {
-        return;
-    }
-    if let Some(barrier) = BARRIER.get() {
+    let barrier = match name {
+        NAME => BARRIER.get(),
+        ABORT_NAME => ABORT_BARRIER.get(),
+        _ => None,
+    };
+    if let Some(barrier) = barrier {
         barrier.loaded.notify_one();
         barrier.release.acquire().await.unwrap().forget();
     }
 }
 
 pub(crate) fn record_cleanup(name: &str) {
-    if name == NAME
-        && let Some(barrier) = BARRIER.get()
-    {
+    let barrier = match name {
+        NAME => BARRIER.get(),
+        ABORT_NAME => ABORT_BARRIER.get(),
+        _ => None,
+    };
+    if let Some(barrier) = barrier {
         barrier.cleaned.notify_one();
     }
 }
@@ -138,4 +145,90 @@ file = "main.wasm"
             .is_none()
     );
     kernel.shutdown(Some("cancelled socket wait".into())).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn aborted_kernel_load_joins_candidate_unload_before_shutdown() {
+    let root = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(root.path());
+    let kernel = crate::test_kernel_with_home(home).await;
+    let principal = astrid_core::PrincipalId::default();
+    let source = root.path().join("abort-source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(
+        source.join("Capsule.toml"),
+        format!(
+            r#"[package]
+name = "{ABORT_NAME}"
+version = "1.0.0"
+[[component]]
+id = "main"
+file = "main.wasm"
+[subscribe]
+"cli.v1.command.run.fixture" = {{ wit = "TODO" }}
+"#
+        ),
+    )
+    .unwrap();
+    let wasm = wat::parse_str(
+        r#"(component
+        (core module $m (func (export "run")))
+        (core instance $i (instantiate $m))
+        (func (export "run") (canon lift (core func $i "run"))))"#,
+    )
+    .unwrap();
+    let hash = blake3::hash(&wasm).to_hex().to_string();
+    kernel
+        .principal_store
+        .as_ref()
+        .unwrap()
+        .content()
+        .put(
+            &astrid_storage::StateOwner::System,
+            &astrid_storage::ContentName::new(format!("bin/{hash}.wasm")).unwrap(),
+            &wasm,
+        )
+        .unwrap();
+    std::fs::write(source.join("main.wasm"), wasm).unwrap();
+    crate::capsule_adversarial_tests::publish_without_running_lifecycle(
+        &kernel, &principal, &source,
+    )
+    .unwrap();
+    let path = kernel
+        .sorted_principal_capsules(&principal, None)
+        .into_iter()
+        .find(|(manifest, _)| manifest.package.name == ABORT_NAME)
+        .map(|(_, path)| path)
+        .expect("published test capsule must be discoverable");
+    let barrier = ABORT_BARRIER.get_or_init(|| LoadBarrier {
+        loaded: Notify::new(),
+        cleaned: Notify::new(),
+        release: Semaphore::new(0),
+    });
+    let loading = {
+        let kernel = Arc::clone(&kernel);
+        let principal = principal.clone();
+        tokio::spawn(async move { kernel.load_capsule(path, &principal).await })
+    };
+    tokio::time::timeout(Duration::from_secs(10), barrier.loaded.notified())
+        .await
+        .expect("load must reach the post-load cancellation boundary");
+    loading.abort();
+    assert!(loading.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(10), kernel.runtime_work.close())
+        .await
+        .expect("shutdown must join the abandoned candidate unload");
+    tokio::time::timeout(Duration::from_secs(1), barrier.cleaned.notified())
+        .await
+        .expect("candidate unload must complete");
+    let id = astrid_capsule_types::CapsuleId::new(ABORT_NAME).unwrap();
+    assert!(
+        kernel
+            .capsules
+            .read()
+            .await
+            .get_for(&principal, &id)
+            .is_none()
+    );
+    kernel.shutdown(Some("aborted candidate load".into())).await;
 }

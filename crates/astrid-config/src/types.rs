@@ -612,6 +612,11 @@ pub struct TimeoutsSection {
     /// instead of SIGKILL. Unlike `idle_secs` / `approval_secs`, workspace
     /// config may raise this value.
     pub daemon_ready_secs: u64,
+    /// Time budget for live restart drainage, and for both the view-lock and
+    /// response waits of manual unload and removal requests. Restart expiry
+    /// leaves the old generation retired so a later restart can retry.
+    /// Workspace config may only shorten this budget.
+    pub restart_quiesce_secs: u64,
 }
 
 impl Default for TimeoutsSection {
@@ -626,6 +631,7 @@ impl Default for TimeoutsSection {
             // 10 minutes: layout-1 audit import on a multi-principal home
             // exceeds the old hardcoded 60s CLI killer.
             daemon_ready_secs: std::time::Duration::from_mins(10).as_secs(),
+            restart_quiesce_secs: crate::quiesce::default_restart_quiesce_secs(),
         }
     }
 }
@@ -704,6 +710,8 @@ pub struct CapsuleSection {
     /// `block_on`: KV, identity, sys, fs, the net/process security gates, DNS,
     /// sockets). `None` → roughly `cores - 2`. Keep this near the worker-pool
     /// size; too high and blocking host work starves the tokio scheduler.
+    /// Restart preparation and detached reload, unload, and removal admission
+    /// derive from the resolved ceiling and stay at least 2.
     pub host_blocking_concurrency: Option<usize>,
     /// Ceiling on concurrent **async-I/O** host calls (HTTP, `ipc::recv` —
     /// calls that `.await` real I/O and free the worker). `None` →

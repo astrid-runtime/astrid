@@ -235,26 +235,20 @@ async fn graceful_shutdown_detaches_every_token_and_finishes_its_monitor() {
         let token = registry
             .spawn(params(&owner, "shared", child, stdout, stderr, pid, 1))
             .expect("register child");
-        let monitor = registry.lock()[&registry.key_of(&token)]
-            .monitor
-            .abort_handle();
-        assert!(!monitor.is_finished());
-        children.push((owner, token, monitor));
+        let exit = registry.lock()[&registry.key_of(&token)].exit_rx.clone();
+        assert!(exit.borrow().is_none());
+        children.push((owner, token, exit));
     }
+    tokio::time::timeout(Duration::from_secs(5), registry.shutdown_and_wait())
+        .await
+        .expect("shutdown joins the selected monitors");
     registry.shutdown();
-    registry.shutdown();
-    for (owner, token, monitor) in children {
+    for (owner, token, exit) in children {
         assert!(matches!(
             registry.status(&token, &owner, "shared"),
             Err(ErrorCode::NoSuchProcess)
         ));
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !monitor.is_finished() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("shutdown finishes the selected child's monitor");
+        assert!(exit.borrow().is_some(), "monitor observed child exit");
     }
 }
 
@@ -637,4 +631,50 @@ async fn host_stdin_write_unblocks_when_its_principal_is_cancelled() {
     assert!(matches!(result, Err(ErrorCode::Cancelled)));
     assert!(!core.lock().unwrap().stdin_open);
     registry.shutdown_for(&principal);
+}
+
+#[tokio::test]
+async fn instance_shutdown_joins_removed_process_cleanup_across_a_cancelled_waiter() {
+    use std::future::{Future as _, poll_fn};
+    use std::task::Poll;
+
+    let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
+    let principal = PrincipalId::new("non-view-caller").unwrap();
+    let (child, stdout, stderr, pid) = spawn_raw("sleep 30");
+    let mut spawn_params = params(&principal, "cap", child, stdout, stderr, pid, 1);
+
+    let (cleanup_started, started) = tokio::sync::oneshot::channel();
+    let (release_cleanup, released) = tokio::sync::oneshot::channel::<()>();
+    spawn_params.process_storage_mount = Some(crate::context::ProcessStorageMount::new_async(
+        std::path::PathBuf::new(),
+        std::path::PathBuf::new(),
+        move || {
+            Box::pin(async move {
+                let _ = cleanup_started.send(());
+                let _ = released.await;
+            })
+        },
+    ));
+    let id = registry.spawn(spawn_params).unwrap();
+    let resolved = registry.resolve(&id, &principal, "cap").unwrap();
+    registry.shutdown_for(&principal);
+    assert!(registry.resolve(&id, &principal, "cap").is_err());
+    tokio::time::timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap()
+        .unwrap();
+
+    {
+        let wait = registry.shutdown_and_wait();
+        tokio::pin!(wait);
+        assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_pending())).await);
+    }
+    let retry = registry.shutdown_and_wait();
+    tokio::pin!(retry);
+    assert!(poll_fn(|cx| Poll::Ready(retry.as_mut().poll(cx).is_pending())).await);
+    release_cleanup.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), &mut retry)
+        .await
+        .unwrap();
+    assert!(resolved.exit_rx.borrow().is_some());
 }

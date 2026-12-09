@@ -12,6 +12,7 @@ use std::time::Duration;
 enum RouteStep {
     Retired,
     Cancelled,
+    Drained,
     Resumed(PrincipalId),
     Published,
 }
@@ -77,6 +78,10 @@ impl Capsule for TestCapsule {
         self.steps.lock().unwrap().push(RouteStep::Cancelled);
     }
 
+    async fn quiesce_all(&self) {
+        self.steps.lock().unwrap().push(RouteStep::Drained);
+    }
+
     fn resume_for(&self, principal: &PrincipalId) {
         self.steps
             .lock()
@@ -130,6 +135,21 @@ impl ConcurrentWriter {
             Err(mpsc::RecvTimeoutError::Timeout)
         );
     }
+}
+
+fn assert_principal_replacement_handoff(steps: &[RouteStep], principal: PrincipalId) {
+    assert_eq!(
+        steps,
+        [
+            RouteStep::Retired,
+            RouteStep::Cancelled,
+            RouteStep::Drained,
+            RouteStep::Retired,
+            RouteStep::Cancelled,
+            RouteStep::Resumed(principal),
+            RouteStep::Published,
+        ],
+    );
 }
 
 #[tokio::test]
@@ -200,15 +220,7 @@ async fn installed_replacement_holds_owner_binding_and_package_through_route_pub
     let publication_steps = Arc::clone(&steps);
     let resumed_principal = principal.clone();
     *candidate.on_publish.lock().unwrap() = Some(Box::new(move || {
-        assert_eq!(
-            *publication_steps.lock().unwrap(),
-            [
-                RouteStep::Retired,
-                RouteStep::Cancelled,
-                RouteStep::Resumed(resumed_principal),
-                RouteStep::Published,
-            ],
-        );
+        assert_principal_replacement_handoff(&publication_steps.lock().unwrap(), resumed_principal);
         rebind.assert_waiting();
         removal.assert_waiting();
     }));
@@ -231,7 +243,7 @@ async fn installed_replacement_holds_owner_binding_and_package_through_route_pub
 
     alias_writer.join().unwrap();
     package_writer.join().unwrap();
-    assert_eq!(steps.lock().unwrap().len(), 4);
+    assert_eq!(steps.lock().unwrap().len(), 7);
     assert_eq!(
         kernel.principal_directory.alias_for(uid).unwrap().as_str(),
         "moved-owner"
@@ -417,6 +429,9 @@ async fn system_replacement_resumes_each_attached_view_before_publishing() {
 
     let steps = steps.lock().unwrap();
     let [
+        RouteStep::Retired,
+        RouteStep::Cancelled,
+        RouteStep::Drained,
         RouteStep::Retired,
         RouteStep::Cancelled,
         first,
@@ -678,7 +693,13 @@ async fn cancelled_replacement_waiter_leaves_the_retired_generation_in_shutdown_
     );
     assert_eq!(
         *steps.lock().unwrap(),
-        [RouteStep::Retired, RouteStep::Cancelled]
+        [
+            RouteStep::Retired,
+            RouteStep::Cancelled,
+            RouteStep::Drained,
+            RouteStep::Retired,
+            RouteStep::Cancelled,
+        ]
     );
     drop(outstanding);
     tokio::time::timeout(deadline, unloaded.notified())

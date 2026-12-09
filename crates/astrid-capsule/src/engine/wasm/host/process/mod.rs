@@ -314,7 +314,13 @@ impl process::Host for HostState {
         });
 
         self.ensure_audited_process_launch("astrid:process/host.spawn", &cmd_for_audit)?;
-        let child = match sandboxed_cmd.spawn() {
+        let mut sandboxed_cmd = tokio::process::Command::from(sandboxed_cmd);
+        sandboxed_cmd.kill_on_drop(true);
+        let spawned = {
+            let _runtime = handle.enter();
+            sandboxed_cmd.spawn()
+        };
+        let child = match spawned {
             Ok(child) => child,
             Err(e) => {
                 // Fork/exec failed — audit the attempt as Failed before
@@ -331,45 +337,30 @@ impl process::Host for HostState {
                 return result;
             },
         };
-        let pid = child.id();
+        let pid = child.id().expect("new foreground child has a PID");
         process_tracker.register_for_principal(pid, self.effective_principal(), call_id);
+        let output = util::bounded_block_on(
+            &handle,
+            &semaphore,
+            synchronous::wait_with_input(child, request.stdin, &cancel_token),
+        );
+        process_tracker.unregister(pid);
+        if let Some(mount) = process_mount {
+            util::bounded_block_on(&handle, &semaphore, mount.close_async());
+        }
 
-        let output_result =
-            util::bounded_block_on_cancellable(&handle, &semaphore, &cancel_token, async move {
-                tokio::task::spawn_blocking(move || {
-                    synchronous::wait_with_input(child, request.stdin)
-                })
-                .await
-                .map_err(std::io::Error::other)
-                .and_then(|r| r)
-            });
-
-        let result: Result<ProcessResult, ErrorCode> = match output_result {
-            Some(Ok(output)) => {
-                process_tracker.unregister(pid);
-                Ok(ProcessResult {
-                    stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-                    exit: ExitInfo {
-                        exit_code: output.status.code(),
-                        signal: None,
-                    },
-                })
-            },
-            Some(Err(e)) => {
-                process_tracker.unregister(pid);
-                Err(ErrorCode::Unknown(format!("exec failed: {e}")))
-            },
-            None => {
+        let result = match output {
+            Ok(Some(output)) => Ok(ProcessResult {
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                exit: ExitInfo {
+                    exit_code: output.status.code(),
+                    signal: None,
+                },
+            }),
+            Err(error) => Err(ErrorCode::Unknown(format!("exec failed: {error}"))),
+            Ok(None) => {
                 warn!(capsule_id = %self.capsule_id, pid, "process cancelled");
-                #[cfg(unix)]
-                if let Ok(raw) = i32::try_from(pid) {
-                    let _ = nix::sys::signal::kill(
-                        nix::unistd::Pid::from_raw(raw),
-                        nix::sys::signal::Signal::SIGKILL,
-                    );
-                }
-                process_tracker.unregister(pid);
                 Err(ErrorCode::Cancelled)
             },
         };
@@ -580,6 +571,7 @@ impl process::Host for HostState {
         let stderr_buf: Arc<Mutex<VecDeque<u8>>> = Arc::new(Mutex::new(VecDeque::new()));
         let mut managed = ManagedProcess {
             child: Some(child),
+            retirement: Some((handle.clone(), Arc::clone(&self.process_tracker))),
             stdout_buf: Arc::clone(&stdout_buf),
             stderr_buf: Arc::clone(&stderr_buf),
             command: command_str,
@@ -608,11 +600,8 @@ impl process::Host for HostState {
         let res = match self.resource_table.push(managed) {
             Ok(res) => res,
             Err(e) => {
-                // The child has ALREADY forked (and is registered/kill-on-drop
-                // via `managed`, which drops here). The spawn genuinely happened,
-                // so audit it as a Failed spawn rather than returning with no
-                // trace of the exec.
-                self.process_tracker.unregister(pid);
+                // ManagedProcess already transferred the child to the
+                // reaper. The fork occurred, so the audit records failure.
                 let result: Result<Resource<ProcessHandle>, ErrorCode> =
                     Err(ErrorCode::Unknown(format!("resource table: {e}")));
                 audit_spawn_result(

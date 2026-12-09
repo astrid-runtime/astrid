@@ -21,6 +21,7 @@ type TrackedProcesses = HashMap<u32, (astrid_core::PrincipalId, Option<String>)>
 #[derive(Debug, Default)]
 pub struct ProcessTracker {
     active_pids: Arc<Mutex<TrackedProcesses>>,
+    pub(super) reapers: tokio_util::task::TaskTracker,
 }
 
 #[cfg(unix)]
@@ -38,6 +39,12 @@ impl ProcessTracker {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Wait for cleanup transferred out of retired Stores.
+    pub(crate) async fn wait_for_reapers(&self) {
+        self.reapers.close();
+        self.reapers.wait().await;
     }
 
     /// Register a child process PID with an optional call ID.

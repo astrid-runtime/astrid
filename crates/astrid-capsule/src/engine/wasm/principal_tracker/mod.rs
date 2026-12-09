@@ -7,9 +7,14 @@ use state::PrincipalInvocation;
 
 #[derive(Default)]
 pub(in crate::engine) struct PrincipalInvocationTracker {
-    state:
-        std::sync::Mutex<std::collections::HashMap<astrid_core::PrincipalId, PrincipalInvocation>>,
+    state: std::sync::Mutex<TrackerState>,
     changed: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct TrackerState {
+    retired: bool,
+    entries: std::collections::HashMap<astrid_core::PrincipalId, PrincipalInvocation>,
 }
 
 pub(crate) struct PrincipalInvocationGuard {
@@ -32,7 +37,7 @@ impl PrincipalInvocationTracker {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let principal = state::acquire(&mut state, principal)?;
+        let principal = state::acquire_for_instance(state.retired, &mut state.entries, principal)?;
         Some(PrincipalInvocationGuard {
             tracker: Arc::clone(self),
             principal: Some(principal),
@@ -44,7 +49,33 @@ impl PrincipalInvocationTracker {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state::retire_locked(&mut state, principal.clone());
+        state::retire_locked(&mut state.entries, principal.clone());
+    }
+
+    pub(super) fn retire_all(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retired = true;
+    }
+
+    pub(super) async fn wait_for_all(&self) {
+        loop {
+            let notified = self.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entries
+                .values()
+                .all(|entry| entry.active() == 0)
+            {
+                return;
+            }
+            notified.await;
+        }
     }
 
     pub(super) fn resume(&self, principal: &astrid_core::PrincipalId) {
@@ -52,7 +83,11 @@ impl PrincipalInvocationTracker {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state::drain_locked(&mut state, principal.clone(), state::DrainAction::Resume);
+        state::drain_locked(
+            &mut state.entries,
+            principal.clone(),
+            state::DrainAction::Resume,
+        );
     }
 
     pub(super) fn active(&self, principal: &astrid_core::PrincipalId) -> usize {
@@ -60,7 +95,7 @@ impl PrincipalInvocationTracker {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state::active_locked(&state, principal)
+        state::active_locked(&state.entries, principal)
     }
 
     pub(super) async fn wait_for_quiescence(&self, principal: &astrid_core::PrincipalId) {
@@ -134,8 +169,38 @@ impl Drop for PrincipalInvocationGuard {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state::drain_locked(&mut state, principal, state::DrainAction::Finish);
+        state::drain_locked(&mut state.entries, principal, state::DrainAction::Finish);
         drop(state);
         self.tracker.changed.notify_waiters();
+    }
+}
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::PrincipalInvocationTracker;
+
+    #[tokio::test]
+    async fn instance_retirement_drains_unregistered_principals() {
+        let tracker = Arc::new(PrincipalInvocationTracker::default());
+        let caller = astrid_core::PrincipalId::new("unregistered-caller").unwrap();
+        let admitted = tracker.begin(&caller).unwrap();
+        tracker.retire_all();
+        assert!(tracker.begin(&caller).is_none());
+        assert!(
+            tracker
+                .begin(&astrid_core::PrincipalId::default())
+                .is_none()
+        );
+        let mut wait = Box::pin(tracker.wait_for_all());
+        assert!(
+            std::future::Future::poll(
+                wait.as_mut(),
+                &mut std::task::Context::from_waker(std::task::Waker::noop())
+            )
+            .is_pending()
+        );
+        drop(admitted);
+        wait.await;
     }
 }

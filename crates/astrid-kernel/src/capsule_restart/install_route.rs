@@ -206,6 +206,15 @@ impl<'a> InstallRoute<'a> {
         effect: impl FnOnce() -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
         self.require_environment_release()?;
+        self.with_current_package(kernel, effect)
+    }
+
+    /// Guard a synchronous pre-publication effect without releasing environment values.
+    pub(super) fn with_current_package<T>(
+        &self,
+        kernel: &Kernel,
+        effect: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
         let publish = |uid| {
             kernel
                 .principal_directory

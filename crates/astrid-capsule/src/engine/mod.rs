@@ -89,6 +89,12 @@ pub(crate) trait ExecutionEngine: Send + Sync {
         self.request_cancel_for(principal);
     }
 
+    /// Wait for every invocation admitted before instance retirement, including
+    /// callers that do not have a principal view in the registry.
+    async fn quiesce_all(&self) {
+        self.request_cancel();
+    }
+
     /// Extract the inbound receiver if this engine provides one.
     fn take_inbound_rx(
         &mut self,

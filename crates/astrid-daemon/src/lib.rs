@@ -137,7 +137,9 @@ pub struct Args {
 
     /// Override the blocking host-call concurrency ceiling for capsules (KV,
     /// fs, identity, sys, sockets). Highest-precedence override; defaults to a
-    /// host-derived value (≈ cores - 2).
+    /// host-derived value (≈ cores - 2). Restart preparation and detached
+    /// reload, unload, and removal admission derive from this ceiling and
+    /// stay at least 2.
     #[arg(long, value_parser = parse_nonzero_concurrency)]
     pub host_blocking_concurrency: Option<usize>,
 
@@ -214,14 +216,19 @@ fn resolve_capsule_limits(
     cfg: Option<&astrid_config::Config>,
 ) -> astrid_capsule::CapsuleRuntimeLimits {
     let capsule_cfg = cfg.map(|c| &c.capsule);
-    astrid_capsule::CapsuleRuntimeLimits::resolve(
+    let mut limits = astrid_capsule::CapsuleRuntimeLimits::resolve(
         args.host_blocking_concurrency
             .or_else(|| capsule_cfg.and_then(|c| c.host_blocking_concurrency)),
         args.host_io_concurrency
             .or_else(|| capsule_cfg.and_then(|c| c.host_io_concurrency)),
         args.instance_pool_size
             .or_else(|| capsule_cfg.and_then(|c| c.instance_pool_size)),
-    )
+    );
+    limits.restart_quiesce_timeout = std::time::Duration::from_secs(cfg.map_or_else(
+        || astrid_config::TimeoutsSection::default().restart_quiesce_secs,
+        |config| config.timeouts.restart_quiesce_secs,
+    ));
+    limits
 }
 
 /// Resolve the `astrid:http` operator host policy from the `[http]` config
@@ -372,6 +379,7 @@ async fn run_with_args(
                 blocking_concurrency = limits.blocking_concurrency,
                 io_concurrency = limits.io_concurrency,
                 instance_pool_size = limits.instance_pool_size,
+                restart_quiesce_secs = limits.restart_quiesce_timeout.as_secs(),
                 http_timeout_secs = http.default_total_timeout.as_secs(),
                 "Resolved native boot limits"
             );

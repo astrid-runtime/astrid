@@ -277,6 +277,9 @@ fn principal_generation_replacement_is_atomic_and_stale_safe() {
 #[path = "registry/system_replacement_tests.rs"]
 mod system_replacement_tests;
 
+#[path = "registry/principal_replacement_tests.rs"]
+mod principal_replacement_tests;
+
 struct MockCapsule {
     manifest_reads: Option<Arc<std::sync::atomic::AtomicUsize>>,
     id: CapsuleId,

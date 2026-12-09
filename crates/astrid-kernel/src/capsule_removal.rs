@@ -11,11 +11,25 @@ use crate::{
 };
 
 impl Kernel {
+    async fn lock_capsule_view_for_removal(
+        &self,
+        id: &CapsuleId,
+        principal: &PrincipalId,
+    ) -> Result<CapsuleViewGuard, anyhow::Error> {
+        astrid_runtime::time::timeout(
+            self.runtime_limits.restart_quiesce_timeout,
+            self.lock_capsule_view(principal, id),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("capsule '{id}' lifecycle is busy; retry unload or removal"))
+    }
+
     /// Unload a single capsule by id without a daemon restart.
     ///
     /// The keyed lifecycle fence remains held until the old view has quiesced,
     /// its final runtime has unloaded, and the refreshed capsule inventory has
-    /// been published.
+    /// been published. Internal principal reclamation waits for this fence
+    /// because it may run after the principal's identity was unlinked.
     ///
     /// # Errors
     ///
@@ -27,16 +41,33 @@ impl Kernel {
         principal: &PrincipalId,
     ) -> Result<bool, anyhow::Error> {
         let view_guard = Arc::new(self.lock_capsule_view(principal, id).await);
-        self.unload_one_capsule_with_view_guard(id, principal, &view_guard)
+        self.unload_one_capsule_with_view_guard(id, principal, &view_guard, None)
             .await
     }
 
     /// Unload one capsule while the caller retains its keyed lifecycle fence.
+    pub(crate) async fn unload_one_capsule_bound(
+        self: &Arc<Self>,
+        id: &CapsuleId,
+        principal: &PrincipalId,
+        expected_owner: Option<astrid_core::PrincipalUid>,
+    ) -> Result<bool, anyhow::Error> {
+        let identity_guard = self.admin_write_lock.lock().await;
+        let view_guard = Arc::new(self.lock_capsule_view_for_removal(id, principal).await?);
+        let current_owner = self.principal_directory.uid_for(principal)?;
+        if expected_owner != Some(current_owner) {
+            anyhow::bail!("principal binding changed before unloading capsule '{id}'");
+        }
+        self.unload_one_capsule_with_view_guard(id, principal, &view_guard, Some(identity_guard))
+            .await
+    }
+
     async fn unload_one_capsule_with_view_guard(
         self: &Arc<Self>,
         id: &CapsuleId,
         principal: &PrincipalId,
         view_guard: &Arc<CapsuleViewGuard>,
+        identity_guard: Option<tokio::sync::MutexGuard<'_, ()>>,
     ) -> Result<bool, anyhow::Error> {
         let retirement = RetirementAdmission::reserve(&self.runtime_work, ())?;
         let load_guard = self.capsule_load_lock.lock().await;
@@ -58,6 +89,7 @@ impl Kernel {
             (target, removed.removed_principals)
         };
         drop(load_guard);
+        drop(identity_guard);
 
         let kernel = Arc::clone(self);
         let id = id.clone();
@@ -69,6 +101,7 @@ impl Kernel {
                 RetirementTarget::View(runtime) => runtime.quiesce_for(&principal).await,
                 RetirementTarget::Runtime(runtime) => {
                     runtime.quiesce_for(&principal).await;
+                    runtime.quiesce_all().await;
                     if let Err(error) = unload_exclusive(runtime, || {}).await {
                         tracing::warn!(capsule_id = %id, %error, "Capsule unload failed during unload request");
                     }
@@ -94,18 +127,35 @@ impl Kernel {
     /// Returns an error when the durable store or owner mapping is unavailable,
     /// the registry mutation fails, the live view cannot be unloaded, or the
     /// selected capsule's KV namespace cannot be reclaimed.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(all(test, not(target_family = "wasm")))]
     pub(crate) async fn remove_one_capsule(
         self: &Arc<Self>,
         id: &CapsuleId,
         principal: &PrincipalId,
         purge: bool,
     ) -> Result<bool, anyhow::Error> {
+        self.remove_one_capsule_bound(
+            id,
+            principal,
+            purge,
+            self.principal_directory.uid_for(principal).ok(),
+        )
+        .await
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) async fn remove_one_capsule_bound(
+        self: &Arc<Self>,
+        id: &CapsuleId,
+        principal: &PrincipalId,
+        purge: bool,
+        expected_owner: Option<astrid_core::PrincipalUid>,
+    ) -> Result<bool, anyhow::Error> {
         // Identity mutations use the same barrier. Keep the mutable alias
         // bound to one immutable UID until every alias-addressed state
         // mutation below has committed.
         let _identity_guard = self.admin_write_lock.lock().await;
-        let view_guard = Arc::new(self.lock_capsule_view(principal, id).await);
+        let view_guard = Arc::new(self.lock_capsule_view_for_removal(id, principal).await?);
         let store = self
             .principal_store
             .clone()
@@ -114,6 +164,9 @@ impl Kernel {
             .principal_directory
             .uid_for(principal)
             .map_err(|error| anyhow::anyhow!("resolve durable owner for {principal}: {error}"))?;
+        if expected_owner != Some(uid) {
+            anyhow::bail!("principal binding changed before removing capsule '{id}'");
+        }
         let owner = astrid_storage::StateOwner::Principal(uid);
         let snapshot = store
             .capsules()
@@ -131,7 +184,7 @@ impl Kernel {
         // fails, the package remains authoritative and can be retried on the
         // next request; no live runtime is left without its registry source.
         let _ = self
-            .unload_one_capsule_with_view_guard(id, principal, &view_guard)
+            .unload_one_capsule_with_view_guard(id, principal, &view_guard, None)
             .await?;
         let removed = match store.capsules().remove_checked(
             &owner,
@@ -164,11 +217,12 @@ impl Kernel {
     }
 
     #[cfg(target_family = "wasm")]
-    pub(crate) async fn remove_one_capsule(
-        &self,
+    pub(crate) async fn remove_one_capsule_bound(
+        self: &Arc<Self>,
         _id: &CapsuleId,
         _principal: &PrincipalId,
         _purge: bool,
+        _expected_owner: Option<astrid_core::PrincipalUid>,
     ) -> Result<bool, anyhow::Error> {
         Err(anyhow::anyhow!(
             "durable capsule removal is unavailable on portable hosts"

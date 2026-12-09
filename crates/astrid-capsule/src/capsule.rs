@@ -208,6 +208,12 @@ pub trait Capsule: Send + Sync {
         self.request_cancel_for(principal);
     }
 
+    /// Wait for all work admitted on this instance before publication of a
+    /// replacement, including work without a registered principal view.
+    async fn quiesce_all(&self) {
+        self.request_cancel();
+    }
+
     /// Extract the inbound receiver for uplink messages.
     /// This is typically called exactly once by the OS router after loading.
     fn take_inbound_rx(
@@ -475,6 +481,12 @@ impl Capsule for CompositeCapsule {
     async fn quiesce_for(&self, principal: &astrid_core::principal::PrincipalId) {
         for engine in &self.engines {
             engine.quiesce_for(principal).await;
+        }
+    }
+
+    async fn quiesce_all(&self) {
+        for engine in &self.engines {
+            engine.quiesce_all().await;
         }
     }
 

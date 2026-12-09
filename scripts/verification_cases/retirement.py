@@ -217,6 +217,11 @@ def defects():
             Path("verification/hosted_retirement_recovery.rs") if "fence" in name else fences,
         )
     tracker = Path("crates/astrid-capsule/src/engine/wasm/principal_tracker/state.rs")
+    yield (
+        "instance retirement permits an invocation after sealing", tracker,
+        lambda s: replace_once(s, "if closed { None } else { acquire(entries, principal) }", "acquire(entries, principal)"),
+        tracker,
+    )
     for name, original, changed in [
         ("may retain a drained idle entry", "final(entries)@.contains_key(key) == (after.0 || after.1 > 0)", "(after.0 || after.1 > 0) ==> final(entries)@.contains_key(key)"),
         ("drain may erase another principal", "&&& final(entries)@.remove(key) == old(entries)@.remove(key)\n", "&&& true\n"),
