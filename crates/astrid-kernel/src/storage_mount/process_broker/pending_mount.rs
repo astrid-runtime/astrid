@@ -127,16 +127,14 @@ fn send_to_cleanup_worker<T>(
 }
 
 struct CleanupAdmission {
-    kernel: Option<Arc<Kernel>>,
-    work: Option<OwnedWorkPermit>,
+    custody: Option<(Arc<Kernel>, OwnedWorkPermit)>,
     finished: bool,
 }
 
 impl CleanupAdmission {
     fn new(kernel: Arc<Kernel>, work: OwnedWorkPermit) -> Self {
         Self {
-            kernel: Some(kernel),
-            work: Some(work),
+            custody: Some((kernel, work)),
             finished: false,
         }
     }
@@ -144,13 +142,9 @@ impl CleanupAdmission {
 
 impl Drop for CleanupAdmission {
     fn drop(&mut self) {
-        let Some(work) = self.work.take() else {
+        let Some((kernel, work)) = ownership::take(&mut self.custody) else {
             return;
         };
-        let kernel = self
-            .kernel
-            .take()
-            .expect("cleanup admission owns the kernel");
         crate::storage_mount::lease_authority::shutdown::release_projection_cleanup(
             work,
             kernel,

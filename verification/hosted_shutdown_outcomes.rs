@@ -22,6 +22,22 @@ fn interrupted_projection_records_before_release<P, K, Record, DropOwner, Releas
     crate::mount_shutdown::release_projection_cleanup(permit, owner, false, record, drop_owner, release);
 }
 
+// Taking the worker's original custody supplies both release operands once.
+fn interrupted_projection_releases_original_custody<P, K, Record, DropOwner, Release>(
+    slot: &mut Option<(K, P)>, record: Record, drop_owner: DropOwner, release: Release,
+)
+    where Record: FnOnce(&K), DropOwner: FnOnce(K), Release: FnOnce(P),
+    requires old(slot).is_some(),
+        record.requires((&(old(slot)->0).0,)),
+        record.ensures((&(old(slot)->0).0,), ()) ==> drop_owner.requires(((old(slot)->0).0,)),
+        drop_owner.ensures(((old(slot)->0).0,), ()) ==> release.requires(((old(slot)->0).1,)),
+    ensures final(slot).is_none(), record.ensures((&(old(slot)->0).0,), ()),
+        drop_owner.ensures(((old(slot)->0).0,), ()), release.ensures(((old(slot)->0).1,), ()),
+{
+    let (owner, permit) = crate::capsule_candidate_ownership::take(slot).unwrap();
+    crate::mount_shutdown::release_projection_cleanup(permit, owner, false, record, drop_owner, release);
+}
+
 // A bit per failing stage gives the report a distinguishable error value
 // for every combination of successful and failed shutdown operations.
 fn shutdown_failure_coverage(mount: bool, projection: bool, mcp: bool, pack: bool, close: bool)
