@@ -187,6 +187,16 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "projection reuse loses the cleanup-fence refusal",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures reusable == if cleanup_failed { None } else { selected },",
+            "ensures !cleanup_failed ==> reusable == selected,",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "provider observation loses the projection cleanup fence",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/cleanup_progress.rs"),
         lambda source: replace_once(

@@ -695,12 +695,14 @@ pub(crate) async fn admit_cached_process_projection<'cache>(
     ),
     String,
 > {
-    let Some(projection) = guard.get(&key).cloned() else {
+    let Some(projection) = guard.get(&key) else {
         return Ok((None, guard));
     };
-    if !projection.cleanup_failed.load(Ordering::Acquire) {
-        return Ok((Some(projection), guard));
+    let cleanup_failed = projection.cleanup_failed.load(Ordering::Acquire);
+    if let Some(reusable) = projection_release::reuse_projection(Some(projection), cleanup_failed) {
+        return Ok((Some(Arc::clone(reusable)), guard));
     }
+    let projection = Arc::clone(projection);
     // A failed last-close retains the projection so a later authenticated
     // mount can retry STOP/reap, lease revocation, and resource removal.
     // Do not hold this mutex across that await, and do not create a second
@@ -711,12 +713,12 @@ pub(crate) async fn admit_cached_process_projection<'cache>(
     }
     let guard = projections.lock().await;
     if let Some(current) = guard.get(&key).cloned() {
-        if current.cleanup_failed.load(Ordering::Acquire) {
-            return Err(
-                "native process storage projection requires administrative cleanup".to_owned(),
-            );
-        }
-        return Ok((Some(current), guard));
+        let cleanup_failed = current.cleanup_failed.load(Ordering::Acquire);
+        let reusable = projection_release::reuse_projection(Some(current), cleanup_failed)
+            .ok_or_else(|| {
+                "native process storage projection requires administrative cleanup".to_owned()
+            })?;
+        return Ok((Some(reusable), guard));
     }
     Ok((None, guard))
 }

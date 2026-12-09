@@ -9,6 +9,22 @@ use vstd::{
 
 verus! {
 
+// Inserting a rollback entry after a failed provider observation grants no handle.
+fn fenced_projection_cannot_be_reused<P, E>(entry: P, failure: E)
+    -> (reusable: Option<P>)
+    ensures reusable.is_none(),
+{
+    let (fenced, _) = crate::process_cleanup_progress::publication_state(Err(failure));
+    crate::process_projection_release::reuse_projection(Some(entry), fenced)
+}
+
+// Cleanup removes only the selected entry, even if another entry is already healthy.
+fn cleanup_does_not_remove_replacement_projection(cleanup_ok: bool) -> (remove: bool)
+    ensures !remove,
+{
+    crate::process_projection_release::remove_closed_projection(cleanup_ok, false)
+}
+
 // A provider observation failure keeps the cache entry fenced for rollback.
 fn failed_provider_observation_installs_projection_cleanup_fence<E>(error: E)
     -> (state: (bool, Result<(), E>))

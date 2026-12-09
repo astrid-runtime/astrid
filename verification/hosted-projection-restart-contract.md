@@ -5,7 +5,10 @@ owner and optional shared providers while holding the projection-cache lock.
 The checked transition carries that observation result unchanged and sets the
 cleanup fence exactly when the result is an error. Production installs a
 fenced entry for rollback on error and releases the cache lock before awaiting
-teardown. The host process observations establish liveness at the time of
+teardown. The checked reuse decision refuses a fenced entry both before
+cleanup and after reacquiring the cache lock. A successful cleanup can
+remove only the exact entry selected for teardown. The host process
+observations establish liveness at the time of
 each poll. Scheduler behavior and cache locking remain native obligations.
 
 The Unix daemon holds the home singleton while inspecting retained projection
