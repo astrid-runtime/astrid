@@ -187,6 +187,16 @@ def defects():
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (
+        "cached mount close loses the original registry identity",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"),
+        lambda source: replace_once(
+            source,
+            "    ensures admitted == (previous_refs == 1 && matches_cache),",
+            "    ensures admitted ==> previous_refs == 1,",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "cached mount handle loses the retained projection identity",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs"),
         lambda source: replace_once(

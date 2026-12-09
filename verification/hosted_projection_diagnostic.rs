@@ -88,6 +88,21 @@ fn cached_handle_uses_exact_retained_projection<E>(
     )
 }
 
+// Releasing the last handle can close only its original row. The cache is
+// observed again after cleanup, so an intervening replacement survives.
+fn cached_handle_release_respects_both_registry_observations(
+    selected: u64, previous_refs: u64, before: Option<u64>,
+    after: Option<u64>, cleanup_ok: bool,
+) -> (decision: (bool, bool))
+    ensures decision.0 == (previous_refs == 1 && before == Some(selected)),
+        decision.1 == (decision.0 && cleanup_ok && after == Some(selected)),
+{
+    use crate::process_projection_release::{begin_close, remove_closed_projection};
+    let close = begin_close(previous_refs, before == Some(selected));
+    if !close { return (false, false); }
+    (true, remove_closed_projection(cleanup_ok, after == Some(selected)))
+}
+
 // Cleanup removes only the selected entry, even if another entry is already healthy.
 fn cleanup_does_not_remove_replacement_projection(cleanup_ok: bool) -> (remove: bool)
     ensures !remove,
