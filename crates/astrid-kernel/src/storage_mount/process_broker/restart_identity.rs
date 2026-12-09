@@ -401,6 +401,16 @@ pub(super) fn reclaim_paths_clear(intent_clear: bool, original_clear: bool, move
     intent_clear && original_clear && moved_clear
 }
 
+/// A fresh mutation snapshot must clear the parent, projection, and checkpoint.
+#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
+pub(super) fn reclaim_mutation_boundary_clear(
+    parent_clear: bool, projection_clear: bool, checkpoint_clear: bool,
+) -> (clear: bool)
+    ensures clear == (parent_clear && projection_clear && checkpoint_clear),
+{
+    parent_clear && projection_clear && checkpoint_clear
+}
+
 /// Run replay for the selected projection after a clear boundary and a fresh claim.
 #[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
 pub(super) fn replay_clear_reclaim<T: Copy, R, Observe, Claim, Replay>(

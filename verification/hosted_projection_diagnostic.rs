@@ -108,6 +108,21 @@ fn reclaim_refuses_a_mounted_path<T, R, Persist: FnOnce(T) -> R>(
     )
 }
 
+fn reclaim_mutation_requires_every_mount_boundary(
+    parent_clear: bool, intent_clear: bool, original_clear: bool, moved_clear: bool,
+    checkpoint_clear: bool,
+) -> (clear: bool)
+    ensures clear == (parent_clear && intent_clear && original_clear && moved_clear
+        && checkpoint_clear),
+{
+    use crate::process_restart_identity::{reclaim_mutation_boundary_clear, reclaim_paths_clear};
+    reclaim_mutation_boundary_clear(
+        parent_clear,
+        reclaim_paths_clear(intent_clear, original_clear, moved_clear),
+        checkpoint_clear,
+    )
+}
+
 fn mounted_or_already_claimed_reclaim_is_not_replayed<T: Copy, R, Replay: FnOnce(T) -> R>(
     projection: T, intent_clear: bool, original_clear: bool, moved_clear: bool,
     new_claim: bool, replay: Replay,

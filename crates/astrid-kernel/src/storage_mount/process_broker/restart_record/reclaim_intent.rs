@@ -265,11 +265,12 @@ pub(super) fn reclaim_unmounted_unix(
 ) -> io::Result<ReclaimProgress> {
     let verify_mount_boundary = || {
         let mounts = super::MountTable::read()?;
-        if mounts.at(canonical_directory) != super::MountObservation::Absent
-            || !super::reclaim_observation_clear(canonical_directory, &mounts, projection)
-            || mounts.at(&canonical_directory.join(drained_name(projection)))
-                != super::MountObservation::Absent
-        {
+        if !super::super::restart_identity::reclaim_mutation_boundary_clear(
+            mounts.at(canonical_directory) == super::MountObservation::Absent,
+            super::reclaim_observation_clear(canonical_directory, &mounts, projection),
+            mounts.at(&canonical_directory.join(drained_name(projection)))
+                == super::MountObservation::Absent,
+        ) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "reclaim mount boundary changed",

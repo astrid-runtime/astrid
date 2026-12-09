@@ -142,9 +142,11 @@ removes only empty directories, flushes the root, and accepts an absent
 child when replaying. The final inventory must contain only the recorded receipt names.
 The durable Unix checkpoint retains the exact authorized bytes after the
 recorded processes have exited and the mountpoints have been removed. Unix
-terminal replay uses the shared checked root decision, checks the mount
-boundary before each removal, then calls the shared checked parent fence,
-absence observation, and ordered record retirement. The Unix provider adapter
+terminal replay uses the shared checked root decision and takes a fresh mount
+snapshot before each removal. The checked mutation decision requires the
+parent, intent, original tree, relocated tree, and checkpoint to be clear in
+that snapshot. Replay then calls the shared checked parent fence, absence
+observation, and ordered record retirement. The Unix provider adapter
 checks bytes and identity before unlinking under the private parent.
 Source-name stability within the private namespace during rename and removal,
 native Linux execution, and OS crash durability remain refinement obligations.

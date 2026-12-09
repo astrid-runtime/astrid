@@ -68,6 +68,14 @@ def consumer_defects():
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
     )
     yield (
+        "projection reclaim mutation loses the checkpoint mount observation",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "    ensures clear == (parent_clear && projection_clear && checkpoint_clear),",
+            "    ensures clear ==> parent_clear && projection_clear,"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "projection replay loses its bound mount observation",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
