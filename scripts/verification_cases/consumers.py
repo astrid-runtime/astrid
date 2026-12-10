@@ -74,6 +74,14 @@ def consumer_defects():
         ),
         Path("verification/hosted_audit_index.rs"),
     )
+    yield (
+        "audit replay mutation loses admission to its conditional projection",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(
+            text, "head matches Some(result) && apply.ensures((row,), result)", "head.is_some()",
+        ),
+        Path("verification/hosted_audit_replay.rs"),
+    )
     yield from device_authority.request_identity_defects()
     yield from authority.live_token_consumers()
     for label, clause in [

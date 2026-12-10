@@ -24,4 +24,26 @@ fn replay<'a>(ns: &'a str, key: &'a str, prior: Option<&'a [u8]>, desired: &'a [
         Some(current) => projection.confirms(current),
     }
 }
+// Connect the production admission gate to the same conditional projection
+// used by the writer. A missing or inconsistent intent yields no projection.
+fn admitted_replay<'a>(
+    row: (u128, u128), recorded: Option<(u128, u128)>,
+    ns: &'a str, key: &'a str, prior: Option<&'a [u8]>, desired: &'a [u8],
+    swapped: bool, observed: Option<&'a [u8]>,
+) -> (accepted: Option<bool>)
+    ensures accepted == if recorded == Some(row) {
+        Some(swapped || (observed matches Some(bytes) && bytes@ == desired@))
+    } else { None },
+{
+    crate::audit_binding::replay_head(row, recorded,
+        |entry: (u128, u128), head: (u128, u128)| -> (same: bool)
+            ensures same == (entry == head)
+        { entry == head },
+        |entry: (u128, u128)| -> (completed: bool)
+            requires entry == row
+            ensures completed == (swapped || (observed matches Some(bytes) && bytes@ == desired@))
+        { replay(ns, key, prior, desired, swapped, observed) },
+    )
+}
+
 }
