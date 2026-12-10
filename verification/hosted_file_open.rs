@@ -148,6 +148,18 @@ fn guest_write_success_requires_native_write_and_close<E>(
     crate::file_access::write_completion(written, closed)
 }
 
+fn guest_write_binds_audit_digest_to_bytes<'a>(bytes: &'a [u8])
+    -> (payload: crate::file_access::WritePayload<'a, usize>)
+    ensures payload.bytes == bytes, payload.digest == bytes@.len(),
+{
+    crate::file_access::bind_write_payload(bytes,
+        |input: &'a [u8]| -> (digest: usize)
+            requires input == bytes
+            ensures digest == input@.len()
+        { input.len() },
+    )
+}
+
 struct Flags(bool,bool,bool,bool);
 impl Options for Flags {
     closed spec fn flags(&self) -> (bool,bool,bool,bool) { (self.0,self.1,self.2,self.3) }

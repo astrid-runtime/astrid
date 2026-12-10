@@ -600,14 +600,15 @@ impl fs::Host for HostState {
         let access = FsAccess::Write(None);
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
-        let content_hash = Some(astrid_crypto::ContentHash::hash(&content));
+        let payload = access::bind_write_payload(&content, astrid_crypto::ContentHash::hash);
+        let content_hash = Some(payload.digest);
         let access = FsAccess::Write(content_hash);
         admit(self, access.event(&resolved.gate_path))?;
         let result = with_vfs_operation(
             self,
             access,
             &resolved.gate_path,
-            vfs_path.write_file(&content),
+            vfs_path.write_file(payload.bytes),
         )?
         .map_err(map_vfs_err);
         audit_fs_content(

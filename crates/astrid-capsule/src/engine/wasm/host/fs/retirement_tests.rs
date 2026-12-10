@@ -24,7 +24,9 @@ impl HostAuditSink for RetireBeforeWrite {
         event: HostAuditEvent<'_>,
     ) -> Result<(), HostAuditRefusal> {
         assert!(
-            matches!(event, HostAuditEvent::FileWrite {path,..} if std::path::Path::new(path) == self.path)
+            matches!(event, HostAuditEvent::FileWrite { path, content_hash: Some(digest) }
+                if std::path::Path::new(path) == self.path
+                    && digest == astrid_crypto::ContentHash::hash(b"admitted"))
         );
         assert_eq!(std::fs::read(&self.path).unwrap(), b"before");
         self.tracker.retire(principal);
@@ -39,7 +41,9 @@ impl HostAuditSink for RetireBeforeWrite {
         outcome: HostAuditOutcome<'_>,
     ) {
         assert!(
-            matches!(event, HostAuditEvent::FileWrite {path,..} if std::path::Path::new(path) == self.path)
+            matches!(event, HostAuditEvent::FileWrite { path, content_hash: Some(digest) }
+                if std::path::Path::new(path) == self.path
+                    && digest == astrid_crypto::ContentHash::hash(b"admitted"))
         );
         assert!(matches!(outcome, HostAuditOutcome::Allowed));
         assert_eq!(std::fs::read(&self.path).unwrap(), b"admitted");

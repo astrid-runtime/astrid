@@ -82,6 +82,21 @@ pub(super) fn fits_guest_read(size: u64, maximum: u64) -> (fits: bool)
     size <= maximum
 }
 
+/// Carry the immutable bytes and their audit digest as one value.
+pub(super) struct WritePayload<'a, H> {
+    pub(super) bytes: &'a [u8],
+    pub(super) digest: H,
+}
+
+pub(super) fn bind_write_payload<'a, H, Digest: FnOnce(&'a [u8]) -> H>(
+    bytes: &'a [u8], digest: Digest,
+) -> (payload: WritePayload<'a, H>)
+    requires digest.requires((bytes,)),
+    ensures payload.bytes == bytes, digest.ensures((bytes,), payload.digest),
+{
+    WritePayload { bytes, digest: digest(bytes) }
+}
+
 /// Close is attempted after every completed write. If both fail, keep the write error.
 pub(super) fn write_completion<E>(written: Result<(), E>, closed: Result<(), E>)
     -> (result: Result<(), E>)

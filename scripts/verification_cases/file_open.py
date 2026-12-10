@@ -74,6 +74,14 @@ def defects():
         ),
         consumer,
     )
+    yield (
+        "guest write digest may describe different bytes",
+        access,
+        lambda s: replace_once(s,
+            "    ensures payload.bytes == bytes, digest.ensures((bytes,), payload.digest),",
+            "    ensures payload.bytes == bytes,"),
+        consumer,
+    )
     flags = ["b.flags().0", "b.flags().1 == write", "b.flags().2 == write", "b.flags().3 == truncate"]
     for index, label in enumerate(("read", "write", "create", "truncate")):
         before = "ensures exists|b:B| b.flags() == (true,write,write,truncate)"
