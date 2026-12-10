@@ -769,6 +769,15 @@ async fn instance_shutdown_joins_removed_process_cleanup_across_a_cancelled_wait
 
 #[tokio::test]
 async fn stop_waits_for_the_monitor_cleanup_after_a_confirmed_exit() {
+    assert_confirmed_stop_retains_exit(false).await;
+}
+
+#[tokio::test]
+async fn stop_returns_the_confirmed_exit_when_cleanup_outlasts_the_wait() {
+    assert_confirmed_stop_retains_exit(true).await;
+}
+
+async fn assert_confirmed_stop_retains_exit(cleanup_times_out: bool) {
     use std::future::{Future as _, poll_fn};
     use std::task::Poll;
 
@@ -801,12 +810,23 @@ async fn stop_waits_for_the_monitor_cleanup_after_a_confirmed_exit() {
     // cleanup is still running. stop must not return before that cleanup.
     assert!(poll_fn(|cx| Poll::Ready(stop.as_mut().poll(cx).is_pending())).await);
     assert!(registry.resolve(&id, &principal, "cap").is_err());
-    release_cleanup.send(()).unwrap();
-    let exit = tokio::time::timeout(Duration::from_secs(5), &mut stop)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(exit.signal, Some(15));
+    if cleanup_times_out {
+        tokio::time::pause();
+        tokio::time::advance(super::MAX_STOP_GRACE).await;
+        let exit = tokio::time::timeout(Duration::from_secs(5), &mut stop)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(exit.signal, Some(15));
+        release_cleanup.send(()).unwrap();
+    } else {
+        release_cleanup.send(()).unwrap();
+        let exit = tokio::time::timeout(Duration::from_secs(5), &mut stop)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(exit.signal, Some(15));
+    }
 }
 
 #[cfg(unix)]

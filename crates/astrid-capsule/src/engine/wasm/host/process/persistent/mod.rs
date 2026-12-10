@@ -545,7 +545,8 @@ impl PersistentProcessRegistry {
     /// recording anything, its row stays running: `stop` reports `unknown`
     /// because its exit channel is closed, `release` refuses it, and the idle
     /// sweep removes it. After a confirmed exit, `stop` removes the row and
-    /// waits for the monitor to finish the cleanup it owns.
+    /// waits up to `MAX_STOP_GRACE` for the monitor's cleanup before returning
+    /// the confirmed exit. The monitor retains cleanup ownership on timeout.
     pub(in crate::engine::wasm::host::process) async fn stop(
         &self,
         id: &str,
@@ -611,11 +612,14 @@ impl PersistentProcessRegistry {
         // The monitor publishes exit before closing the projection, then
         // drops the sole sender when cleanup is finished.
         let mut exit_rx = r.exit_rx;
-        tokio::time::timeout(MAX_STOP_GRACE, async {
+        if tokio::time::timeout(MAX_STOP_GRACE, async {
             while exit_rx.changed().await.is_ok() {}
         })
         .await
-        .map_err(|_| ErrorCode::WaitTimeout)?;
+        .is_err()
+        {
+            tracing::warn!("persistent process cleanup outlasted the confirmed exit wait");
+        }
         Ok(exit.into())
     }
 
