@@ -220,6 +220,7 @@ jobs:
             "engine::wasm::host::http::regression::http_placeholder_streams_and_pollables_release_only_their_entries"
             "engine::wasm::host::http::regression::borrowed_http_destructors_keep_live_response_in_both_abis"
             "engine::wasm::host::http::audit_tests::stream_dropped_early_is_completed_incomplete"
+            "engine::wasm::host::http::audit_tests::missing_durable_audit_receipt_refuses_http_before_connection"
             "engine::wasm::host::stubs::tests::placeholder_readiness_releases_its_parent_without_using_the_source"
             "engine::wasm::host::stubs::tests::failed_subscription_releases_its_parent_slot"
             "engine::wasm::host::ipc::audit_scope_tests::subscription_drop_preserves_unrelated_entries_and_quota"

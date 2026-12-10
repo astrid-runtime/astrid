@@ -430,6 +430,14 @@ event-bus publication and eventual guest result remain refinement boundaries.
 
 ### HTTP 1.0 effect register
 
+Both HTTP ABIs share the per-hop transport adapter. When the kernel supplies an
+audit sink, every hop requires the entry ID returned by its request precommit
+before the adapter polls transport. The checked receipt selector preserves the
+exact entry ID and returns a refusal for an empty receipt. A loopback regression
+checks that an empty receipt opens no connection. The sink's durable-write
+contract, the native transport and abrupt restart reconciliation remain open.
+
+
 These rows exhaust `astrid:http/host@1.0.0`. The 1.0 adapter translates
 requests and handles to the shared 1.1 backend. The live response stream can
 hold transport and audit state across guest calls.

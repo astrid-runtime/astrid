@@ -237,10 +237,10 @@ pub trait HostAuditSink: Send + Sync + 'static {
     ///
     /// For records that must not be lost to queue pressure or must precede
     /// an effect: the HTTP host awaits this before a request leaves the host
-    /// and for the request's completion. A failed append must not fail the
-    /// caller; it returns a receipt without an `entry_id` and is logged. The
-    /// default enqueues the record through [`record`](Self::record) and
-    /// returns an empty receipt.
+    /// and for the request's completion. A failed append returns a receipt
+    /// without an `entry_id`. The HTTP host refuses to send when a configured
+    /// sink cannot supply that ID. The default enqueues through
+    /// [`record`](Self::record) and returns an empty receipt.
     fn commit<'a>(
         &'a self,
         principal: &'a astrid_core::PrincipalId,

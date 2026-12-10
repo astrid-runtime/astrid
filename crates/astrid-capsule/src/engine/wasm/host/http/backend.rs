@@ -318,7 +318,7 @@ impl HostState {
         let precommit =
             self.http_precommit(parsed, method, headers, body, redirect_hop, &injected.names);
         let mut exchange = match precommit {
-            Some(precommit) => precommit.commit().await,
+            Some(precommit) => precommit.commit().await?,
             None => HttpExchange::default(),
         };
 

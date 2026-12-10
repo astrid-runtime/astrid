@@ -15,6 +15,17 @@ fn matching(method:u8,url:u64, permitted_method:u8,permitted_url:u64, denial:u8)
     Ok(hop.request(request))
 }
 
+fn admitted_audited_request(method: u8, url: u64, entry: Option<u128>, unavailable: u8)
+    -> (out: Result<(u8, u64, u128), u8>)
+    ensures out == match entry { Some(id) => Ok((method, url, id)), None => Err(unavailable) },
+{
+    let (hop, _) = http_hop::admit(method, url,
+        |_: u8, _: u64| -> (result: Result<(), u8>) ensures result == Ok(()), { Ok(()) })?;
+    let id = http_hop::require_audit_entry(entry, unavailable)?;
+    Ok(hop.request(|m: u8, u: u64| -> (out: (u8, u64, u128))
+        ensures out == (m, u, id), { (m, u, id) }))
+}
+
 fn buffered_receipt(body: Vec<u8>, device_live: bool, invocation_live: bool,
     transport: Result<(),u8>, closed:u8) -> (out:Result<Vec<u8>,u8>)
     ensures

@@ -29,4 +29,15 @@ pub(super) fn admit<M:Copy,U:Copy,G,E,F:FnOnce(M,U)->Result<G,E>>(
     Ok((Admitted { method, url },grant))
 }
 
+/// Allow an audited hop to proceed only with the entry ID supplied by its sink.
+pub(super) fn require_audit_entry<I, E>(entry: Option<I>, unavailable: E)
+    -> (out: Result<I, E>)
+    ensures out == match entry { Some(id) => Ok(id), None => Err(unavailable) },
+{
+    match entry {
+        Some(id) => Ok(id),
+        None => Err(unavailable),
+    }
+}
+
 }

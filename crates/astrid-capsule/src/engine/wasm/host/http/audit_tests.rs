@@ -219,6 +219,7 @@ fn response_record(
 struct HttpSink {
     records: Mutex<Vec<Recorded>>,
     next: AtomicU64,
+    refuse_receipt: bool,
     server_hit: Arc<AtomicBool>,
 }
 
@@ -283,7 +284,7 @@ impl HostAuditSink for HttpSink {
             });
             HostAuditReceipt {
                 sequence: Some(sequence),
-                entry_id: Some(AuditEntryId::new()),
+                entry_id: (!self.refuse_receipt).then(AuditEntryId::new),
             }
         })
     }
@@ -340,6 +341,35 @@ const RESPONSE: &[u8] =
     b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nx-request-id: req_abc\r\n\r\nhello";
 
 // ── Buffered exchange ─────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn missing_durable_audit_receipt_refuses_http_before_connection() {
+    let sink = Arc::new(HttpSink {
+        refuse_receipt: true,
+        ..HttpSink::default()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut state = audited_state(addr.port(), &sink);
+    let limits = state.http_limits;
+    let request = state.http_request_backend(
+        post(format!("http://{addr}/"), "{}", &[]),
+        super::options::ResolvedOptions::v10_defaults(&limits),
+    );
+    let result = tokio::select! {
+        biased;
+        accepted = listener.accept() => panic!("HTTP connected without an audit receipt: {accepted:?}"),
+        result = request => result,
+    };
+    assert!(matches!(
+        result,
+        Err(super::ErrorCode::Unknown(reason)) if reason == "HTTP audit receipt unavailable"
+    ));
+    assert!(matches!(
+        sink.records().as_slice(),
+        [Recorded::Commit { .. }]
+    ));
+}
 
 /// The pre-commit resolves before the request reaches the server; the
 /// completion carries the pre-commit's sequence and entry id, the status,

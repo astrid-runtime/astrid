@@ -5,6 +5,13 @@ from .common import replace_once
 
 
 def defects():
+    yield (
+        "HTTP audit admission may substitute a different entry ID",
+        Path("verification/hosted_http_hop.rs"),
+        lambda text: replace_once(text,
+            "http_hop::require_audit_entry(entry, unavailable)?",
+            "http_hop::require_audit_entry(Some(0), unavailable)?"),
+    )
     yield from event_frame_poll()
     yield from bearer_lifetime()
     reservation = Path("crates/astrid-kernel/src/pair_token/reservation_plan.rs")

@@ -317,12 +317,20 @@ impl Precommit {
 
     /// Durably append the request entry, then return the exchange to
     /// complete once the response is known.
-    pub(super) async fn commit(self) -> HttpExchange {
+    pub(super) async fn commit(self) -> Result<HttpExchange, super::ErrorCode> {
         let receipt = self
             .sink
             .commit(&self.principal, self.event(), HostAuditOutcome::Allowed)
             .await;
-        HttpExchange {
+        let entry_id = super::hop::require_audit_entry(
+            receipt.entry_id,
+            super::ErrorCode::Unknown("HTTP audit receipt unavailable".into()),
+        )?;
+        let receipt = HostAuditReceipt {
+            entry_id: Some(entry_id),
+            sequence: receipt.sequence,
+        };
+        Ok(HttpExchange {
             inner: Some(ExchangeInner {
                 sink: self.sink,
                 principal: self.principal,
@@ -331,7 +339,7 @@ impl Precommit {
                 request_ids: Vec::new(),
                 body: None,
             }),
-        }
+        })
     }
 
     /// Record the request as refused before it was sent.
