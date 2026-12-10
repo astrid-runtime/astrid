@@ -462,12 +462,12 @@ fn every_action_variant_has_a_distinct_kind() {
         .collect();
     assert_eq!(
         kinds.len(),
-        31,
+        32,
         "sample_actions must list every AuditAction variant"
     );
     kinds.sort_unstable();
     kinds.dedup();
-    assert_eq!(kinds.len(), 31);
+    assert_eq!(kinds.len(), 32);
     assert!(kinds.contains(&"file_write".to_owned()));
 }
 
