@@ -436,10 +436,16 @@ async fn expiry_allows_only_the_fixed_stale_notice_until_sealed() {
         .unwrap();
 }
 
+#[tokio::test]
+async fn expiry_refuses_to_resume_a_partial_mount_refusal_body() {
+    check_pending_mount_reply(ReplyFence::BodyExpiry).await;
+}
+
 enum ReplyFence {
     Revocation,
     Expiry,
     PartialExpiry,
+    BodyExpiry,
 }
 
 #[derive(Default)]
@@ -447,7 +453,7 @@ struct PendingReplyWriter {
     bytes: Vec<u8>,
     flush_polls: usize,
     write_polls: usize,
-    partial: bool,
+    partial_at: Option<usize>,
 }
 
 impl tokio::io::AsyncWrite for PendingReplyWriter {
@@ -457,14 +463,14 @@ impl tokio::io::AsyncWrite for PendingReplyWriter {
         bytes: &[u8],
     ) -> std::task::Poll<io::Result<usize>> {
         self.write_polls = self.write_polls.strict_add(1);
-        if self.partial {
-            match self.write_polls {
-                1 => {
-                    self.bytes.push(bytes[0]);
-                    return std::task::Poll::Ready(Ok(1));
-                },
-                2 => return std::task::Poll::Pending,
-                _ => {},
+        if let Some(partial_at) = self.partial_at {
+            if self.write_polls == partial_at {
+                assert!(bytes.len() > 1);
+                self.bytes.push(bytes[0]);
+                return std::task::Poll::Ready(Ok(1));
+            }
+            if self.write_polls == partial_at.strict_add(1) {
+                return std::task::Poll::Pending;
             }
         }
         self.bytes.extend_from_slice(bytes);
@@ -519,13 +525,17 @@ async fn check_pending_mount_reply(fence: ReplyFence) {
             ReplyFence::Revocation => {
                 StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
             },
-            ReplyFence::Expiry | ReplyFence::PartialExpiry => {
+            ReplyFence::Expiry | ReplyFence::PartialExpiry | ReplyFence::BodyExpiry => {
                 StorageFilesystemOutcomeV1::unauthorized_credential()
             },
         },
     });
     let mut writer = PendingReplyWriter {
-        partial: matches!(fence, ReplyFence::PartialExpiry),
+        partial_at: match fence {
+            ReplyFence::PartialExpiry => Some(1),
+            ReplyFence::BodyExpiry => Some(2),
+            _ => None,
+        },
         ..PendingReplyWriter::default()
     };
     {
@@ -544,7 +554,7 @@ async fn check_pending_mount_reply(fence: ReplyFence) {
                     .await
                     .unwrap();
             },
-            ReplyFence::Expiry | ReplyFence::PartialExpiry => {
+            ReplyFence::Expiry | ReplyFence::PartialExpiry | ReplyFence::BodyExpiry => {
                 state.expire_for_test();
                 // The deadline alone must fence further polls while the gate is open.
                 assert_eq!(state.callbacks.while_open(|| ()), Some(()));
@@ -555,9 +565,10 @@ async fn check_pending_mount_reply(fence: ReplyFence) {
             io::ErrorKind::PermissionDenied
         );
     }
-    if writer.partial {
-        assert_eq!(writer.bytes.len(), 1);
-        assert_eq!(writer.write_polls, 2);
+    if let Some(partial_at) = writer.partial_at {
+        let expected = if partial_at == 1 { 1 } else { 5 };
+        assert_eq!(writer.bytes.len(), expected);
+        assert_eq!(writer.write_polls, partial_at.strict_add(1));
         assert_eq!(writer.flush_polls, 0);
     } else {
         let length = u32::from_be_bytes(writer.bytes[..4].try_into().unwrap()) as usize;

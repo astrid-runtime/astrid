@@ -170,8 +170,9 @@ under a live deadline, preserves the exact unconsumed suffix, and refuses
 the next poll after idle expiry even with the work gate still open. The
 body trace checks the same boundary after the entire length field and any
 nonempty strict prefix of the body have been accepted.
-The native writer regression parks after a one-byte prefix write, expires
-the deadline, and confirms that the transport gets no further write or flush.
+Native writer regressions park after either a one-byte prefix write or a
+complete prefix and one-byte body write. Expiry then prevents further
+transport writes and flushes.
 A composed poll proof also checks both credential-refusal wire versions:
 the original listener and envelope reach the transport only with an open
 gate and live deadline, and the terminal denial is returned otherwise. A native regression observes
