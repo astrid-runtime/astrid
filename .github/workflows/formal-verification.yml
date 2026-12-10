@@ -173,6 +173,7 @@ jobs:
             "engine::wasm::host::fs::retirement_tests::unsupported_guest_filesystem_calls_leave_files_and_handles_unchanged"
             "engine::wasm::host::fs::retirement_tests::admitted_read_retains_its_principal_through_native_completion"
             "engine::wasm::host::fs::retirement_tests::admitted_write_retains_its_principal_through_native_completion"
+            "engine::wasm::host::fs::retirement_tests::audit_admission_refusal_prevents_guest_filesystem_effects"
             "engine::wasm::host::fs::resolve::tests::file_reads_use_the_selected_mount_and_its_registered_handle"
             "engine::wasm::host::fs::resolve::tests::path_mutations_use_the_admitted_workspace"
             "engine::wasm::host::io::poll_retirement_tests::pending_poll_exits_when_invocation_is_cancelled"

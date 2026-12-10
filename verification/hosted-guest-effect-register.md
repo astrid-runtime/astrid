@@ -36,7 +36,11 @@ remaining rows describe source-observed adapter behavior. The live
 operations use `resolve_guest_path`, `admit_vfs` and `with_vfs_operation` in
 `fs/mod.rs`; the selected mount, path, native callback and final bytes remain
 refinement obligations. The live adapters also admit or publish audit events;
-their audit sink effects and error paths need the same correspondence. The
+their audit sink effects and error paths need the same correspondence. A native
+regression checks that refusal by the admission sink prevents the guest read,
+write, unlink and both mkdir variants from returning data or changing the
+mounted filesystem. Mapping the kernel sink acknowledgement and recovery to
+a durable record remains open. The
 implicit destructor releases a guest resource but does not perform native file
 I/O in its adapter.
 

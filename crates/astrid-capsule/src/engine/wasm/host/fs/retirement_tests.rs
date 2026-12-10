@@ -151,6 +151,63 @@ async fn admitted_read_retains_its_principal_through_native_completion() {
     ));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn audit_admission_refusal_prevents_guest_filesystem_effects() {
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Default)]
+    struct Refuse(AtomicUsize);
+
+    impl HostAuditSink for Refuse {
+        fn admit(
+            &self,
+            _principal: &astrid_core::PrincipalId,
+            _event: HostAuditEvent<'_>,
+        ) -> Result<(), HostAuditRefusal> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err(HostAuditRefusal::new("fixture audit unavailable"))
+        }
+
+        fn record(
+            &self,
+            _principal: &astrid_core::PrincipalId,
+            _event: HostAuditEvent<'_>,
+            _outcome: HostAuditOutcome<'_>,
+        ) {
+            panic!("the refusing sink owns its refusal record");
+        }
+    }
+
+    fn assert_refused<T>(result: Result<T, ErrorCode>) {
+        assert!(matches!(result, Err(ErrorCode::Unknown(reason)) if reason == "audit unavailable"));
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap();
+    std::fs::write(path.join("item"), b"original").unwrap();
+    let handle = astrid_capabilities::DirHandle::new();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.workspace_root = path.clone();
+    state.workspace = Some(PrincipalMount {
+        location: PrincipalMountLocation::Native(path.clone()),
+        vfs: Arc::new(astrid_vfs::HostVfs::with_registered_dir(handle.clone(), &path).unwrap()),
+        handle,
+    });
+    let sink = Arc::new(Refuse::default());
+    state.audit_sink = Some(sink.clone());
+
+    assert_refused(state.read_file("item".into()));
+    assert_refused(state.write_file("item".into(), b"replacement".to_vec()));
+    assert_refused(state.fs_unlink("item".into()));
+    assert_refused(state.fs_mkdir("single".into()));
+    assert_refused(state.fs_mkdir_all("nested/child".into()));
+
+    assert_eq!(sink.0.load(Ordering::Relaxed), 5);
+    assert_eq!(std::fs::read(path.join("item")).unwrap(), b"original");
+    assert!(!path.join("single").exists());
+    assert!(!path.join("nested").exists());
+}
+
 #[tokio::test]
 async fn unsupported_guest_filesystem_calls_leave_files_and_handles_unchanged() {
     use super::fs::{HostFileHandle, OpenMode};
