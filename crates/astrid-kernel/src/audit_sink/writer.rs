@@ -167,6 +167,7 @@ fn stop(shared: &Shared, reason: &str) {
         if lanes.lifecycle != Lifecycle::Abandoned {
             lanes.lifecycle = Lifecycle::Closed;
         }
+        lanes.release_http_completion_observers();
         lanes.take_admissions()
     };
     for ticket in tickets {
@@ -372,7 +373,7 @@ impl Writer<'_> {
                 Some("audit batch returned a partial result".to_owned())
             };
             let Some(error) = error else {
-                self.settle(&slots);
+                self.settle(slots);
                 return true;
             };
             attempt = attempt.saturating_add(1);
@@ -382,6 +383,13 @@ impl Writer<'_> {
             }
             self.shared
                 .note_error(format!("host-audit batch append failed: {error}"));
+            // Release callers on a failed append while retaining the exact
+            // completion for the writer's retry.
+            for slot in &mut slots {
+                if let SlotKind::HttpCompletion { committed, .. } = &mut slot.kind {
+                    committed.take();
+                }
+            }
             self.refuse_admissions(&mut slots, &error);
             if !self.backoff(attempt) {
                 return false;
@@ -401,7 +409,11 @@ impl Writer<'_> {
             },
             _ => true,
         });
-        tickets.extend(self.shared.lanes().take_admissions());
+        {
+            let mut lanes = self.shared.lanes();
+            lanes.release_http_completion_observers();
+            tickets.extend(lanes.take_admissions());
+        }
         for ticket in tickets {
             ticket.resolve(Err(error.to_owned()));
         }
@@ -442,7 +454,7 @@ impl Writer<'_> {
     }
 
     /// Account a durable batch and release its admissions.
-    fn settle(&mut self, slots: &[Slot]) {
+    fn settle(&mut self, slots: Vec<Slot>) {
         let settled: u64 = slots.iter().map(Slot::calls).sum();
         {
             let mut lanes = self.shared.lanes();
@@ -451,7 +463,13 @@ impl Writer<'_> {
         let mut health = self.shared.health();
         for slot in slots {
             let calls = slot.calls();
-            match &slot.kind {
+            match slot.kind {
+                SlotKind::HttpCompletion { committed, .. } => {
+                    health.persisted = health.persisted.saturating_add(1);
+                    if let Some(committed) = committed {
+                        let _ = committed.send(());
+                    }
+                },
                 SlotKind::Run { .. } => {
                     health.persisted = health.persisted.saturating_add(calls);
                     health.collapsed_repeats = health

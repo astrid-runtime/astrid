@@ -542,3 +542,56 @@ async fn detached_http_handoff_accounts_overflow_in_the_signed_chain() {
     )));
     assert!(log.verify_chain(&session).await.unwrap().valid);
 }
+
+#[tokio::test]
+async fn cancelling_http_completion_wait_preserves_the_signed_response() {
+    let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
+    let session = SessionId::new();
+    let sink = Arc::new(sink(&log, &session));
+    let principal = PrincipalId::default();
+    let receipt = sink
+        .commit(
+            &principal,
+            HostAuditEvent::HttpRequest(request("api.example.com")),
+            HostAuditOutcome::Allowed,
+        )
+        .await;
+    let request_id = receipt.entry_id.clone().unwrap();
+    let observer = Arc::clone(&sink).complete_http(
+        principal.clone(),
+        astrid_capsule::DetachedHttpCompletion {
+            request: receipt,
+            status: Some(206),
+            body_hash: Some(ContentHash::hash(b"partial")),
+            body_len: 7,
+            complete: false,
+            request_ids: Vec::new(),
+            failure: Some("stopped after reading bytes".into()),
+        },
+    );
+    assert_eq!(sink.health().accepted, 1);
+    drop(observer);
+    sink.shutdown_with_detached_http().await;
+    let entries = log
+        .get_principal_entries(&session, Some(&principal))
+        .await
+        .unwrap();
+    let responses: Vec<_> = entries
+        .iter()
+        .filter(|entry| {
+            matches!(
+                &entry.action,
+                AuditAction::HttpResponse {
+                    request_entry_id: Some(id), status: Some(206), body_hash: Some(hash),
+                    body_len: 7, complete: false, ..
+                } if *id == request_id && *hash == ContentHash::hash(b"partial")
+            )
+        })
+        .collect();
+    assert_eq!(responses.len(), 1);
+    assert!(matches!(
+        &responses[0].outcome,
+        AuditOutcome::Failure { error } if error == "stopped after reading bytes"
+    ));
+    assert!(log.verify_chain(&session).await.unwrap().valid);
+}

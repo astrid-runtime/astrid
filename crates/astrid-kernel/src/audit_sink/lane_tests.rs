@@ -76,6 +76,7 @@ fn read(path: &str, outcome: HostCallOutcome) -> Call {
 fn describe(slot: &Slot) -> String {
     let kind = match &slot.kind {
         SlotKind::Run { .. } => "run",
+        SlotKind::HttpCompletion { .. } => "http",
         SlotKind::Loss { .. } => "loss",
         SlotKind::Admit { .. } => "admit",
         SlotKind::Gap { .. } => "gap",
