@@ -75,6 +75,15 @@ def audit_and_peer_defects():
         trace,
     )
 
+    yield (
+        "DNS polling may lose the admitted input or operation",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "        out matches Some(value) && effect.ensures((input,),value)",
+            "        out.is_some()"),
+        trace,
+    )
+
 
 def bind_and_dial_defects():
     inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")

@@ -95,17 +95,65 @@ pub(super) fn lookup_dns(
     cancel: &tokio_util::sync::CancellationToken,
     resolve: impl Future<Output = Result<Vec<std::net::SocketAddr>, ErrorCode>>,
 ) -> Result<Vec<String>, ErrorCode> {
+    use std::task::Poll;
+
+    let principal = host.effective_principal();
+    let directory = &host.principal_directory;
+    let owner = directory
+        .bound_uid(
+            &principal,
+            host.invocation_storage_uid.or(host.runtime_owner_uid),
+        )
+        .map_err(|_| ErrorCode::Closed)?;
+    let device = host
+        .begin_device_operation()
+        .map_err(|()| ErrorCode::Closed)?;
     let result = super::util::bounded_block_on_cancellable(
         &host.runtime_handle,
         &host.blocking_semaphore,
         cancel,
         async {
-            resolve
-                .await
-                .map(|addresses| disclose_dns_answers(&addresses))
+            let mut resolve = std::pin::pin!(resolve);
+            let work = std::future::poll_fn(|cx| {
+                let poll = || {
+                    directory
+                        .with_bound_input(&principal, owner, cx, |cx| {
+                            super::destinations::dns_bound_effect(
+                                !cancel.is_cancelled(),
+                                cx,
+                                |cx| resolve.as_mut().poll(cx),
+                            )
+                            .unwrap_or(Poll::Ready(Err(ErrorCode::Closed)))
+                        })
+                        .unwrap_or(Poll::Ready(Err(ErrorCode::Closed)))
+                };
+                match &device {
+                    Some(device) => device
+                        .with_live_poll(poll)
+                        .unwrap_or(Poll::Ready(Err(ErrorCode::Closed))),
+                    None => poll(),
+                }
+            });
+            let addresses = match &device {
+                Some(device) => device.while_live(work).await.ok_or(ErrorCode::Closed)?,
+                None => work.await,
+            }?;
+            Ok(disclose_dns_answers(&addresses))
         },
     );
-    super::destinations::complete(result, cancel.is_cancelled(), ErrorCode::Closed)
+    let disclose = || {
+        directory
+            .with_bound_input(&principal, owner, result, |result| {
+                super::destinations::complete(result, cancel.is_cancelled(), ErrorCode::Closed)
+            })
+            .unwrap_or(Err(ErrorCode::Closed))
+    };
+    match &device {
+        Some(device) => device
+            .with_live_poll(disclose)
+            .unwrap_or(Err(ErrorCode::Closed)),
+        None => disclose(),
+    }
 }
 
 pub(super) fn disclose_dns_answers(answers: &[std::net::SocketAddr]) -> Vec<String> {

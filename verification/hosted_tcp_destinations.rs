@@ -284,6 +284,16 @@ fn finish_dns_observation(
     crate::tcp_destinations::complete(selected,cancelled,closed)
 }
 
+fn dns_poll_uses_bound_input<I,T,Effect>(bound:bool, live_device:bool, cancelled:bool, input:I, effect:Effect)
+    -> (out:Option<T>)
+    where Effect:FnOnce(I)->T,
+    requires bound && live_device && !cancelled ==> effect.requires((input,)),
+    ensures if !bound || !live_device || cancelled { out.is_none() }
+        else { out matches Some(value) && effect.ensures((input,),value) },
+{
+    crate::tcp_destinations::dns_bound_effect(bound && live_device && !cancelled,input,effect)
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),

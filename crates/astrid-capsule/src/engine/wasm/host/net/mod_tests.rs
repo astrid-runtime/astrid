@@ -394,6 +394,38 @@ async fn dns_cancellation_on_resolver_completion_refuses_disclosure() {
     assert!(matches!(result, Err(ErrorCode::Closed)));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn dns_alias_rebinding_stops_a_pending_resolver_before_its_next_poll() {
+    let state = minimal_host_state(tokio::runtime::Handle::current());
+    let principal = state.effective_principal();
+    let directory = state.principal_directory.clone();
+    let original = directory.uid_for(&principal).unwrap();
+    let (started, observed) = tokio::sync::oneshot::channel();
+    let (resume, resumed) = tokio::sync::oneshot::channel();
+    let rename = tokio::spawn(async move {
+        observed.await.unwrap();
+        directory
+            .rename(
+                original,
+                &principal,
+                astrid_core::PrincipalId::new("renamed-dns-caller").unwrap(),
+            )
+            .unwrap();
+        directory
+            .register(principal, astrid_core::PrincipalUid::from_bytes([47; 32]))
+            .unwrap();
+        resume.send(()).unwrap();
+    });
+    let cancel = state.effective_cancel_token();
+    let result = stream::lookup_dns(&state, &cancel, async {
+        started.send(()).unwrap();
+        resumed.await.unwrap();
+        panic!("a resolver must not be polled after its caller alias changes owners");
+    });
+    rename.await.unwrap();
+    assert!(matches!(result, Err(ErrorCode::Closed)));
+}
+
 #[tokio::test]
 async fn outbound_connect_checks_all_resolved_answers_before_dialling() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

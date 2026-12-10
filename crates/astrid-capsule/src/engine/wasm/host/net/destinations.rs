@@ -141,4 +141,16 @@ pub(super) fn disclose<A,T,Display>(answers:&[A], display:Display,
     assert(answers@.take(i as int) =~= answers@);
     out
 }
+
+/// Release an operation and its exact input only under the live caller binding.
+pub(super) fn dns_bound_effect<I,T,Effect>(live:bool, input:I, effect:Effect)
+    -> (out:Option<T>)
+    where Effect:FnOnce(I)->T,
+    requires live ==> effect.requires((input,)),
+    ensures if live {
+        out matches Some(value) && effect.ensures((input,),value)
+    } else { out.is_none() },
+{
+    if live { Some(effect(input)) } else { None }
+}
 }
