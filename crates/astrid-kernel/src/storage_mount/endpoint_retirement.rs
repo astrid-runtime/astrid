@@ -13,12 +13,12 @@ pub(super) async fn wait_until_absent(path: &Path) -> io::Result<()> {
         loop {
             // The probe may wait in Win32, so keep it off the runtime worker.
             let endpoint = path.to_owned();
-            let present = tokio::task::spawn_blocking(move || {
+            let observed = tokio::task::spawn_blocking(move || {
                 local_transport::endpoint_is_present(&endpoint)
             })
             .await
-            .map_err(io::Error::other)??;
-            if !present {
+            .map_err(io::Error::other)?;
+            if super::lease_authority::retirement::endpoint_absent(observed)? {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
