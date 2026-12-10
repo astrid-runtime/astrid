@@ -50,12 +50,12 @@ I/O in its adapter.
 | `file-handle.set-len` | Refuses; no truncate | `fs/file_handle.rs` | Prove no native truncate. |
 | `fs-open` | Refuses; no file handle allocated | `fs/mod.rs` | Prove no native open or resource insertion. |
 | `fs-exists` | Probes existence at the resolved VFS path | `fs/mod.rs` | Checked dispatch passes the admitted mount handle and relative path into the probe and returns true only for an affirmative backend result. Native path conversion and VFS/OS effects remain open. |
-| `fs-mkdir` | Probes parent then creates at the resolved VFS path | `fs/mod.rs` | Bind parent check and final create to the admitted target under races. |
-| `fs-mkdir-all` | Creates directories at the resolved VFS path | `fs/mod.rs` | Bind every created component to the admitted target. |
+| `fs-mkdir` | Probes parent then creates at the resolved VFS path | `fs/mod.rs` | Checked write dispatch uses the admitted directory handle and path. Parent lookup and native create correspondence under races remain open. |
+| `fs-mkdir-all` | Creates directories at the resolved VFS path | `fs/mod.rs` | Checked write dispatch uses the admitted directory handle and path. Native recursive creation still needs per-component correspondence. |
 | `fs-readdir` | Discloses names at the resolved VFS directory | `fs/mod.rs` | The checked probe binds the input to the admitted mount and path. The checked projection preserves the backend entry count and name at each position. Native enumeration and generation lifetime remain open. |
 | `fs-stat` | Discloses metadata at the resolved VFS path | `fs/mod.rs` | The checked probe binds the input to the admitted mount and path and passes the returned metadata to WIT conversion. The checked field mapping preserves the size and timestamp and derives the kind from the same flags. Native metadata, WIT timestamp representation and generation lifetime remain open. |
 | `fs-stat-symlink` | Refuses; no symlink metadata read | `fs/mod.rs` | Prove no native lstat or disclosure. |
-| `fs-unlink` | Deletes at the resolved VFS path | `fs/mod.rs` | Bind the actual deleted object to the admitted target under races. |
+| `fs-unlink` | Deletes at the resolved VFS path | `fs/mod.rs` | Checked delete dispatch uses the admitted directory handle and path. Native object identity under races remains open. |
 | `read-file` | Stats, opens, reads and closes the resolved VFS file | `fs/mod.rs` | Bind returned bytes and size limit to the selected object under races. |
 | `write-file` | Opens, writes and closes the resolved VFS file | `fs/mod.rs` | Bind bytes, audit hash and final object to the admitted target. |
 | `fs-append` | Refuses; no append | `fs/mod.rs` | Prove no native write. |

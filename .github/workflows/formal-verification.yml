@@ -172,6 +172,7 @@ jobs:
           required=(
             "engine::wasm::host::fs::retirement_tests::unsupported_guest_filesystem_calls_leave_files_and_handles_unchanged"
             "engine::wasm::host::fs::resolve::tests::file_reads_use_the_selected_mount_and_its_registered_handle"
+            "engine::wasm::host::fs::resolve::tests::path_mutations_use_the_admitted_workspace"
             "engine::wasm::host::io::poll_retirement_tests::pending_poll_exits_when_invocation_is_cancelled"
             "engine::wasm::host::io::poll_retirement_tests::pending_block_exits_when_invocation_is_cancelled"
             "engine::wasm::host::net::tcp_listener::tests::readiness_allocation_failure_releases_the_watcher"

@@ -464,7 +464,6 @@ impl fs::Host for HostState {
         // exists; the only TOCTOU window is between this check and
         // the mkdir call, which leaves the operation no less strict
         // than POSIX `mkdir(2)` against a concurrent mutator.
-        let relative = vfs_path.relative.to_string_lossy().to_string();
         if let Some(parent) = vfs_path.relative.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -485,10 +484,8 @@ impl fs::Host for HostState {
             }
         }
 
-        let result = with_vfs_operation(self, access, &resolved.gate_path, async {
-            vfs_path.vfs.mkdir(&vfs_path.handle, &relative).await
-        })?
-        .map_err(map_vfs_err);
+        let result = with_vfs_operation(self, access, &resolved.gate_path, vfs_path.mutate())?
+            .map_err(map_vfs_err);
         audit_fs(
             self,
             "astrid:fs/host.fs-mkdir",
@@ -512,16 +509,8 @@ impl fs::Host for HostState {
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
         admit(self, access.event(&resolved.gate_path))?;
-        let result = with_vfs_operation(self, access, &resolved.gate_path, async {
-            vfs_path
-                .vfs
-                .mkdir(
-                    &vfs_path.handle,
-                    vfs_path.relative.to_string_lossy().as_ref(),
-                )
-                .await
-        })?
-        .map_err(map_vfs_err);
+        let result = with_vfs_operation(self, access, &resolved.gate_path, vfs_path.mutate())?
+            .map_err(map_vfs_err);
         audit_fs(
             self,
             "astrid:fs/host.fs-mkdir-all",
@@ -564,16 +553,8 @@ impl fs::Host for HostState {
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
         admit(self, access.event(&resolved.gate_path))?;
-        let result = with_vfs_operation(self, access, &resolved.gate_path, async {
-            vfs_path
-                .vfs
-                .unlink(
-                    &vfs_path.handle,
-                    vfs_path.relative.to_string_lossy().as_ref(),
-                )
-                .await
-        })?
-        .map_err(map_vfs_err);
+        let result = with_vfs_operation(self, access, &resolved.gate_path, vfs_path.mutate())?
+            .map_err(map_vfs_err);
         audit_fs(
             self,
             "astrid:fs/host.fs-unlink",

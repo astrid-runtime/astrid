@@ -171,6 +171,29 @@ impl ResolvedVfsPath {
             .map_err(super::map_vfs_err)
     }
 
+    pub(super) async fn mutate(&self) -> astrid_vfs::VfsResult<()> {
+        use super::access::PathMutation;
+
+        let path = self.relative.to_string_lossy();
+        self.access
+            .mutate(
+                &self.handle,
+                path.as_ref(),
+                |dir, path, mutation| async move {
+                    match mutation {
+                        PathMutation::Mkdir => self.vfs.mkdir(dir, path).await,
+                        PathMutation::Unlink => self.vfs.unlink(dir, path).await,
+                    }
+                },
+            )
+            .ok_or_else(|| {
+                astrid_vfs::VfsError::PermissionDenied(
+                    "path mutation requires write or delete admission".into(),
+                )
+            })?
+            .await
+    }
+
     pub(super) async fn open(&self) -> astrid_vfs::VfsResult<astrid_capabilities::FileHandle> {
         let path = self.relative.to_string_lossy();
         self.access
@@ -312,6 +335,53 @@ pub(super) fn admit_vfs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn path_mutations_use_the_admitted_workspace() {
+        use crate::engine::wasm::{
+            bindings::astrid::fs::host::{ErrorCode, Host},
+            host_state::{PrincipalMount, PrincipalMountLocation},
+            test_fixtures::minimal_host_state,
+        };
+
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let mount = |root: &Path| {
+            let handle = astrid_capabilities::DirHandle::new();
+            PrincipalMount {
+                location: PrincipalMountLocation::Native(root.to_owned()),
+                vfs: Arc::new(
+                    astrid_vfs::HostVfs::with_registered_dir(handle.clone(), root).unwrap(),
+                ),
+                handle,
+            }
+        };
+        for root in [first.path(), second.path()] {
+            std::fs::write(root.join("remove"), b"marker").unwrap();
+        }
+        let mut state = minimal_host_state(tokio::runtime::Handle::current());
+        state.workspace_root = second.path().to_owned();
+        state.workspace = Some(mount(first.path()));
+        state.invocation_workspace = Some(mount(second.path()));
+
+        assert!(matches!(
+            state.fs_mkdir("nested/child".into()),
+            Err(ErrorCode::NotFound)
+        ));
+        assert!(!second.path().join("nested").exists());
+        state.fs_mkdir_all("nested/child".into()).unwrap();
+        state.fs_mkdir("nested/strict".into()).unwrap();
+        state.fs_unlink("remove".into()).unwrap();
+
+        assert!(second.path().join("nested/child").is_dir());
+        assert!(second.path().join("nested/strict").is_dir());
+        assert!(!second.path().join("remove").exists());
+        assert!(!first.path().join("nested").exists());
+        assert_eq!(
+            std::fs::read(first.path().join("remove")).unwrap(),
+            b"marker"
+        );
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn file_reads_use_the_selected_mount_and_its_registered_handle() {

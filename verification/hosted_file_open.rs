@@ -109,6 +109,27 @@ fn guest_readdir_preserves_backend_name_order<E>(
     )
 }
 
+// The backend adapter receives the admitted address and the operation for its access.
+fn guest_path_mutation_preserves_admitted_operation(
+    access: Access<u64>, mount: u64, relative: u64, mkdir_result: u8, unlink_result: u8,
+) -> (out: Option<u8>)
+    ensures out == match access {
+        Access::Write(_) => Some(mkdir_result),
+        Access::Delete => Some(unlink_result),
+        _ => None,
+    },
+{
+    use crate::file_access::PathMutation;
+    access.mutate(mount, relative,
+        |dir: u64, path: u64, mutation: PathMutation| -> (result: u8)
+            requires dir == mount, path == relative
+            ensures result == if mutation is Mkdir { mkdir_result } else { unlink_result }
+        {
+            match mutation { PathMutation::Mkdir => mkdir_result, PathMutation::Unlink => unlink_result }
+        },
+    )
+}
+
 struct Flags(bool,bool,bool,bool);
 impl Options for Flags {
     closed spec fn flags(&self) -> (bool,bool,bool,bool) { (self.0,self.1,self.2,self.3) }

@@ -50,6 +50,14 @@ def defects():
             "        true,"),
         consumer,
     )
+    yield (
+        "guest path mutation may substitute the admitted operation",
+        access,
+        lambda s: replace_once(s, "            out matches Some(result) ==> apply.ensures((dir,path,\n"
+                               "                if self is Write { PathMutation::Mkdir } else { PathMutation::Unlink }), result),",
+                               "            true,"),
+        consumer,
+    )
     flags = ["b.flags().0", "b.flags().1 == write", "b.flags().2 == write", "b.flags().3 == truncate"]
     for index, label in enumerate(("read", "write", "create", "truncate")):
         before = "ensures exists|b:B| b.flags() == (true,write,write,truncate)"

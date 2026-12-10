@@ -8,6 +8,8 @@ pub(super) enum Access<H> { Probe, Read, Write(Option<H>), Delete }
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub(super) enum Policy { Read, Write, Delete }
 
+pub(super) enum PathMutation { Mkdir, Unlink }
+
 impl<H> Access<H> {
     pub(super) open spec fn policy(&self) -> Policy {
         match self { Self::Probe | Self::Read => Policy::Read, Self::Write(_) => Policy::Write, Self::Delete => Policy::Delete }
@@ -50,6 +52,25 @@ impl<H> Access<H> {
             Self::Probe => Some(apply(dir, path)),
             _ => None,
         }
+    }
+
+
+    /// Dispatch the admitted path to the only mutation permitted by this access.
+    pub(super) fn mutate<D,P,R,F:FnOnce(D,P,PathMutation)->R>(
+        &self, dir:D, path:P, apply:F,
+    ) -> (out:Option<R>)
+        requires self is Write ==> apply.requires((dir,path,PathMutation::Mkdir)),
+            self is Delete ==> apply.requires((dir,path,PathMutation::Unlink)),
+        ensures out.is_some() == (self is Write || self is Delete),
+            out matches Some(result) ==> apply.ensures((dir,path,
+                if self is Write { PathMutation::Mkdir } else { PathMutation::Unlink }), result),
+    {
+        let mutation = match self {
+            Self::Write(_) => PathMutation::Mkdir,
+            Self::Delete => PathMutation::Unlink,
+            _ => return None,
+        };
+        Some(apply(dir, path, mutation))
     }
 
 }
