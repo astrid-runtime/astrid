@@ -91,6 +91,18 @@ def consumer_defects():
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
     )
     yield (
+        "retained finalization may reorder or lose sealed mount errors",
+        Path("verification/hosted_shutdown_collection.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures failures@ == Seq::new(receipts@.len(), |i: int|\n"
+            "        retirement_error(leases.entries()[i], receipts@[i], mismatch))\n"
+            "        .filter(|error: Option<u64>| error.is_some())\n"
+            "        .map_values(|error: Option<u64>| error.unwrap()),",
+            "    ensures true,",
+        ),
+    )
+    yield (
         "retained finalization loses an earlier mount error when storage fails",
         Path("crates/astrid-storage/src/principal_state/lifecycle/outcome.rs"),
         lambda text: replace_once(
