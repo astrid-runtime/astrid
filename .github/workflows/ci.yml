@@ -522,6 +522,18 @@ jobs:
           cargo test --locked --target ${{ matrix.target }} -p astrid-kernel
           storage_mount -- --nocapture --test-threads=1
 
+      - name: Check Windows callback endpoint retirement
+        shell: pwsh
+        run: |
+          $tests = cargo test --locked --target ${{ matrix.target }} -p astrid-kernel --lib storage_mount::endpoint_retirement::tests -- --list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($name in @("waits_for_the_endpoint_owner_to_close", "live_endpoint_times_out_without_removing_the_endpoint")) {
+            $test = "storage_mount::endpoint_retirement::tests::$name"
+            if ($tests -notcontains "${test}: test") { throw "Missing Windows endpoint retirement test: $test" }
+            cargo test --locked --target ${{ matrix.target }} -p astrid-kernel --lib $test -- --exact
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Run the native WinFsp filesystem round trip
         if: matrix.target == 'x86_64-pc-windows-msvc'
         env:
