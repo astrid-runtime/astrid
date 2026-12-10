@@ -31,6 +31,14 @@ def defects():
         consumer,
     )
     yield (
+        "guest read disclosure may substitute a different bounded buffer",
+        access,
+        lambda s: replace_once(s,
+            "        Ok(Some(bytes)) if bytes@.len() <= maximum => result == Ok(bytes),",
+            "        Ok(Some(bytes)) if bytes@.len() <= maximum => result.is_ok(),"),
+        consumer,
+    )
+    yield (
         "guest filesystem dispatch may lose the admitted path",
         access,
         lambda s: replace_once(s, "            && held == guard && start.ensures((subject,), future),",

@@ -197,6 +197,26 @@ fn guest_read_requires_both_sizes_to_fit(stat: u64, returned: u64, maximum: u64)
     fits_guest_read(stat, maximum) && fits_guest_read(returned, maximum)
 }
 
+// Compose the metadata limit with the production disclosure of the exact buffer.
+fn guest_read_discloses_only_the_bounded_native_bytes(
+    stat: u64, observed: Result<Vec<u8>, u8>, maximum: u64, too_large: u8,
+) -> (result: Result<Vec<u8>, u8>)
+    ensures result == if stat > maximum { Err(too_large) } else {
+        match observed {
+            Err(error) => Err(error),
+            Ok(bytes) => if bytes@.len() <= maximum { Ok(bytes) } else { Err(too_large) },
+        }
+    },
+{
+    use crate::file_access::{disclose_guest_read, fits_guest_read};
+    let backend = if fits_guest_read(stat, maximum) {
+        match observed { Ok(bytes) => Ok(Some(bytes)), Err(error) => Err(error) }
+    } else {
+        Ok(None)
+    };
+    disclose_guest_read(backend, maximum, || -> (error: u8) ensures error == too_large { too_large })
+}
+
 fn guest_write_success_requires_native_write_and_close<E>(
     written: Result<(), E>, closed: Result<(), E>,
 ) -> (result: Result<(), E>)

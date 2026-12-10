@@ -97,6 +97,27 @@ pub(super) fn fits_guest_read(size: u64, maximum: u64) -> (fits: bool)
     size <= maximum
 }
 
+/// Disclose the original bytes only if the returned buffer fits the guest limit.
+pub(super) fn disclose_guest_read<E, TooLarge: FnOnce() -> E>(
+    observed: Result<Option<Vec<u8>>, E>, maximum: u64, too_large: TooLarge,
+) -> (result: Result<Vec<u8>, E>)
+    requires match observed {
+        Ok(Some(bytes)) => bytes@.len() > maximum ==> too_large.requires(()),
+        Ok(None) => too_large.requires(()),
+        Err(_) => true,
+    },
+    ensures match observed {
+        Err(error) => result == Err(error),
+        Ok(Some(bytes)) if bytes@.len() <= maximum => result == Ok(bytes),
+        _ => result matches Err(error) && too_large.ensures((), error),
+    },
+{
+    match observed? {
+        Some(bytes) if fits_guest_read(bytes.len() as u64, maximum) => Ok(bytes),
+        _ => Err(too_large()),
+    }
+}
+
 /// Carry the immutable bytes and their audit digest as one value.
 pub(super) struct WritePayload<'a, H> {
     pub(super) bytes: &'a [u8],

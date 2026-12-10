@@ -604,21 +604,10 @@ impl fs::Host for HostState {
         let result = with_vfs_operation(self, access, &resolved.gate_path, &vfs_path, |path| {
             path.read_file(util::MAX_GUEST_PAYLOAD_LEN)
         })?
-        .map_err(map_vfs_err)
-        .and_then(|data| data.ok_or(ErrorCode::TooLarge));
-        // Post-read enforcement closes a TOCTOU window: the stat check
-        // above sees the size at `t0`, but the file can grow between
-        // stat and the open/read syscalls. The VFS read path has its
-        // own ceiling (currently 50 MiB) which is higher than ours, so
-        // a file that grew past 10 MiB but stayed below the VFS cap
-        // would otherwise be returned in full. Cap the final buffer
-        // here so the kernel's intended limit is the effective limit.
-        let result = result.and_then(|data| {
-            if !access::fits_guest_read(data.len() as u64, util::MAX_GUEST_PAYLOAD_LEN) {
-                Err(ErrorCode::TooLarge)
-            } else {
-                Ok(data)
-            }
+        .map_err(map_vfs_err);
+        // Recheck the returned bytes because the file may grow after stat.
+        let result = access::disclose_guest_read(result, util::MAX_GUEST_PAYLOAD_LEN, || {
+            ErrorCode::TooLarge
         });
         audit_fs(
             self,
