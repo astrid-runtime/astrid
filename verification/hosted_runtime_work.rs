@@ -241,7 +241,7 @@ fn shutdown_mounts_before_storage(
 
 // Once the production gate seals, an arbitrary number of existing
 // admissions can drain, and no intervening admission changes that count.
-fn drain_sealed_mount<T, Notify: FnOnce()>(
+pub(super) fn drain_sealed_mount<T, Notify: FnOnce()>(
     state: &mut State, mut remaining: usize, id: T, notify: Notify,
 ) -> (receipt: T)
     requires old(state).parts() == (true, remaining), remaining > 0 ==> notify.requires(()),

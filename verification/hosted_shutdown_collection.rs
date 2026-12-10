@@ -150,34 +150,32 @@ fn render_authorized_native_revocation<V>(
     )
 }
 
-// Losing the request waiter leaves the sealed counts in the listener's custody.
+// Losing the request waiter leaves any admitted work counted at both gates.
 fn listener_retires_after_waiter_cancellation<V>(
     callbacks: &mut crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
     requested: u64, lease: u64, exit: &Result<V, ()>,
 ) -> (result: Result<u64, String>)
-    requires old(callbacks).parts() == (false, 1usize),
-        old(connections).parts() == (false, 1usize), exit.is_err(),
+    requires exit.is_err(),
     ensures result == Ok(requested),
         final(callbacks).parts() == (true, 0usize),
         final(connections).parts() == (true, 0usize),
 {
+    use crate::hosted_runtime_work::drain_sealed_mount;
+    let admitted_callbacks = callbacks.active_count();
+    let admitted_connections = connections.active_count();
     callbacks.close();
     connections.close();
 
-    // Cancelling the waiter does not release either admitted operation.
     let callback_drain = callbacks.observe_drain();
     let connection_drain = connections.observe_drain();
-    assert(callback_drain.is_none() && connection_drain.is_none());
-    let late_callback = callbacks.admit();
-    let late_connection = connections.admit();
-    assert(!late_callback && !late_connection);
+    assert(callback_drain.is_some() == (admitted_callbacks == 0));
+    assert(connection_drain.is_some() == (admitted_connections == 0));
 
-    let callback_released = callbacks.release_and_notify(|| ());
-    let connection_released = connections.release_and_notify(|| ());
-    assert(callback_released.is_some() && connection_released.is_some());
+    let selected = drain_sealed_mount(callbacks, admitted_callbacks, lease, || ());
+    let selected = drain_sealed_mount(connections, admitted_connections, selected, || ());
     render_native_revocation(
-        callbacks, connections, requested, lease, lease, exit, true, true, true,
+        callbacks, connections, requested, selected, lease, exit, true, true, true,
         Some(lease), String::new(), String::new(), Ok(()), String::new(),
     )
 }

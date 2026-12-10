@@ -116,7 +116,8 @@ the lease remain sealed until the listener resumes, retire without a second
 request, and refuse a fresh revocation of the removed lease. A composed proof
 uses the production work gates and permit-release operation to check that a
 sealed gate with an admitted operation refuses a new operation and cannot
-yield drain evidence. After the final callback and connection permits release,
+yield drain evidence. The proof accepts any initial count at both gates.
+After the final callback and connection permits release,
 the listener can use both drain observations and its own exit to retire the
 same selected lease. Native scheduling and eventual progress remain
 refinement obligations. If the cleanup itself is dropped or

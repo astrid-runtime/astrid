@@ -13,6 +13,16 @@ def consumer_defects():
             text, "                && final(self).parts().1 as int == old(self).parts().1 as int - 1,",
             "                && true,",
         ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "A weakened drain contract loses the lease selected by the listener",
+        Path("verification/hosted_runtime_work.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures final(state).parts() == (true, 0usize), receipt == id,",
+            "    ensures final(state).parts() == (true, 0usize),",
+        ),
         Path("verification/hosted_shutdown_collection.rs"),
     )
     yield (
