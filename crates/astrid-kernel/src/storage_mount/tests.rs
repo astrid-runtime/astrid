@@ -28,6 +28,9 @@ mod restart_tests;
 #[path = "projection_snapshot_tests.rs"]
 mod projection_snapshot_tests;
 
+#[path = "retirement_retry_tests.rs"]
+mod retirement_retry_tests;
+
 #[path = "retained_shutdown_tests.rs"]
 mod retained_shutdown_tests;
 
