@@ -405,9 +405,10 @@ impl v10::HostProcessHandle for HostState {
     }
 
     fn drop(&mut self, rep: Resource<v10::ProcessHandle>) -> wasmtime::Result<()> {
-        // Own re-tag: the `@1.1.0` drop consumes the handle and deletes the
-        // backing `ManagedProcess` from the shared table by rep.
-        v11::HostProcessHandle::drop(self, Resource::new_own(rep.rep()))
+        let slot = super::super::io::release::owned_target(rep.rep(), rep.owned())
+            .ok_or_else(|| wasmtime::Error::msg("cannot drop a borrowed process handle"))?;
+        // Both versions use the same table. Transfer only the owned slot.
+        v11::HostProcessHandle::drop(self, Resource::new_own(slot))
     }
 }
 

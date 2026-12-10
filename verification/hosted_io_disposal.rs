@@ -76,4 +76,18 @@ fn tcp_stream_cleanup_target(table:u64, rep:u32, owned:bool, entry:Result<bool,u
     crate::io_disposal::owned_target(slot,released)
 }
 
+
+fn legacy_process_drop(table:u64, rep:u32, owned:bool, creator:bool, entry:Result<bool,u8>)
+    -> (out:Option<Result<(u64,u32),Refusal<u8>>>)
+    ensures out == if owned && creator { Some(match entry {
+        Err(e) => Err(Refusal::Table(e)), Ok(true) => Err(Refusal::HasChildren),
+        Ok(false) => Ok((table,rep)),
+    }) } else { None },
+{
+    match crate::io_disposal::owned_target(rep,owned) {
+        Some(slot) => process_owner_then_dispose(table,slot,creator,entry),
+        None => None,
+    }
+}
+
 }
