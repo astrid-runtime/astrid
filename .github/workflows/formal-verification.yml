@@ -263,6 +263,7 @@ jobs:
             audit_sink::http_tests::restart_reconciles_only_unanswered_http_requests_and_is_idempotent \
             audit_sink::http_tests::crash::restart_recovers_http_audit_after_process_kill \
             audit_sink::http_tests::off_runtime_http_completion_is_committed_before_return \
+            audit_sink::http_tests::detached_http_handoff_accounts_overflow_in_the_signed_chain \
             audit_sink::lane::tests::detached_http_completion_is_loss_accounted_at_lane_capacity; do
             if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
               echo "::error::Required HTTP audit drain test was not discovered: $test"
