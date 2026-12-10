@@ -63,6 +63,48 @@ fn coverage_records_stay_individual_and_overflow_commits_to_their_payload() {
 }
 
 #[test]
+fn recovered_http_completion_retains_its_record_at_lane_capacity() {
+    let now = Instant::now();
+    let principal = alice();
+    let mut lanes = Lanes::new(1, false);
+    let body_hash = ContentHash::hash(b"partial");
+    let call = || Call {
+        attribution: PrincipalAttribution::Resolve,
+        action: AuditAction::HttpResponse {
+            sequence: 7,
+            run_id: "fixture".into(),
+            request_entry_id: None,
+            status: Some(206),
+            body_hash: Some(body_hash),
+            body_len: 7,
+            complete: false,
+            provider_request_ids: Vec::new(),
+            actor: None,
+        },
+        outcome: HostCallOutcome::Ok,
+        detail: String::new(),
+        at: Timestamp::now(),
+    };
+    assert_eq!(lanes.push_call(&principal, call(), now), Pushed::Queued);
+    assert_eq!(
+        lanes.push_http_completion(&principal, call(), now),
+        Pushed::Queued
+    );
+    assert_eq!(lanes.queued_calls, 2);
+    assert_eq!(lanes.queue_full, 0);
+    let slots = lanes.take(2, now);
+    assert_eq!(slots.len(), 2);
+    for slot in slots {
+        assert!(matches!(
+            slot.request(&SessionId::SYSTEM).action,
+            AuditAction::HttpResponse {
+                sequence: 7, status: Some(206), body_hash: Some(hash), complete: false, ..
+            } if hash == body_hash
+        ));
+    }
+}
+
+#[test]
 fn mixed_generation_loss_keeps_one_slot_and_commits_to_both_uids() {
     let now = Instant::now();
     let at = Timestamp::now();

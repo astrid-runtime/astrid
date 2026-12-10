@@ -576,6 +576,31 @@ impl Lanes {
         }
     }
 
+    /// Take custody of one already-admitted detached HTTP response. Its
+    /// permit covers the handoff, and the lane keeps the response individual.
+    pub(super) fn push_http_completion(
+        &mut self,
+        principal: &PrincipalId,
+        call: Call,
+        now: Instant,
+    ) -> Pushed {
+        if self.lifecycle.refuses_calls() {
+            return Pushed::Closed;
+        }
+        self.accepted = self.accepted.saturating_add(1);
+        self.queued_calls = self.queued_calls.saturating_add(1);
+        self.push_back(
+            principal,
+            call.attribution,
+            SlotKind::Run {
+                key: RunKey::Individual,
+                calls: Summary::new(call),
+            },
+            now,
+        );
+        Pushed::Queued
+    }
+
     /// Queue a write-ahead admission. Admissions are bounded by concurrent
     /// host calls, so they may exceed the queue capacity.
     pub(super) fn push_admit(
