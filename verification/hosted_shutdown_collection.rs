@@ -42,6 +42,44 @@ fn report_mismatched_mount_receipt<E, Report: FnOnce(Vec<E>) -> String>(
     crate::mount_shutdown::finish_retirement(failures, report)
 }
 
+// A failed mount retirement remains in the final report even after a peer
+// retires, whether storage finalization succeeds or fails independently.
+fn retained_shutdown_preserves_mount_and_storage_errors<
+    MountReport: FnOnce(Vec<u64>) -> String,
+    CombinedReport: FnOnce(String, String) -> String,
+    EarlierReport: FnOnce(String) -> String,
+>(
+    blocked: u64, peer: u64, mount_error: u64, mismatch: u64,
+    storage: Result<(), String>, mount_report: MountReport,
+    combined: CombinedReport, earlier: EarlierReport,
+) -> (outcome: Result<(), String>)
+    requires
+        forall|errors: Vec<u64>| errors@ == seq![mount_error] ==> mount_report.requires((errors,)),
+        forall|errors: Vec<u64>, prior: String|
+            errors@ == seq![mount_error] && mount_report.ensures((errors,), prior)
+            ==> (match storage {
+                Ok(()) => earlier.requires((prior,)),
+                Err(error) => combined.requires((error, prior)),
+            }),
+    ensures outcome matches Err(message) && exists|errors: Vec<u64>, prior: String|
+        errors@ == seq![mount_error] && mount_report.ensures((errors,), prior)
+        && (match storage {
+            Ok(()) => earlier.ensures((prior,), message),
+            Err(error) => combined.ensures((error, prior), message),
+        }),
+{
+    use crate::mount_shutdown::{finish_retirement, record_checked_retirement};
+    let mut failures = Vec::new();
+    let subject = |receipt: &u64| -> (id: u64) ensures id == *receipt { *receipt };
+    let mismatch_error = || -> (error: u64) ensures error == mismatch { mismatch };
+    record_checked_retirement(&mut failures, &blocked, Err(mount_error), subject, mismatch_error);
+    record_checked_retirement(&mut failures, &peer, Ok(peer), subject, mismatch_error);
+    let ghost recorded = failures;
+    let mounts = finish_retirement(failures, mount_report);
+    assert(recorded@ == seq![mount_error]);
+    crate::retained_shutdown_outcome::finish(storage, mounts.err(), combined, earlier)
+}
+
 // The renderer receives the confirmed receipt or the exact mismatch error.
 fn render_explicit_revocation<E: Copy>(
     requested: u64, receipt: (u64, u64), mismatch: E,

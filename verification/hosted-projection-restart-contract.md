@@ -148,7 +148,9 @@ release function records interruption while the kernel is still held,
 drops cleanup's kernel reference, and then releases the original permit. Ordered
 shutdown reads that observation after draining and preserves the error in
 retained finalization. The verifier checks the production classification
-and composes it with mount and MCP drain, pack, and close outcomes. A native test drops an unpolled fallback executor
+and composes it with mount and MCP drain, pack, and close outcomes. A separate composition
+keeps the exact mount error after a peer retires and distinguishes successful
+storage finalization with an earlier failure from combined failures. A native test drops an unpolled fallback executor
 and exercises this error through the finalizer. Eventual native cleanup
 after losing that executor remains a refinement obligation.
 

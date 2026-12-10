@@ -91,6 +91,16 @@ def consumer_defects():
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
     )
     yield (
+        "retained finalization loses an earlier mount error when storage fails",
+        Path("crates/astrid-storage/src/principal_state/lifecycle/outcome.rs"),
+        lambda text: replace_once(
+            text,
+            "            && both.ensures((error,prior), reported),",
+            "            && true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
         "Cancelled Windows retirement may discard the endpoint observation error",
         Path("verification/hosted_shutdown_collection.rs"),
         lambda text: replace_once(
