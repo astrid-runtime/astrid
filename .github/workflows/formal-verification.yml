@@ -192,6 +192,7 @@ jobs:
             outbound_cancellation_after_confirmation_closes_socket_without_charging
             outbound_deadline_refuses_a_result_ready_at_the_cutoff
             unavailable_udp_calls_return_capability_denied
+            udp_stub_pollable_and_destructor_preserve_unrelated_resources
           )
           discovered=$("$test_binary" --list)
           for test in "${required[@]}"; do
