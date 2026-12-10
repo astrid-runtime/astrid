@@ -179,7 +179,9 @@ gate mutex spans the synchronous poll, releases afterward, and prevents
 any subsequent poll after sealing. A separate native writer regression checks
 that an expired lease can send only the fixed stale notice in either wire
 version while its work gate is open. A different notice and a sealed gate
-prevent the writer from emitting any bytes.
+prevent the writer from emitting any bytes. The checked framing consumer
+likewise allows a complete flush after expiry only for the exact fixed
+notice and an open work gate.
 Linux formal CI and both native Windows filesystem jobs require this test.
 The Windows jobs also require retry after partial cleanup and retry of
 manifest-lock retirement through the reconciled checked cleanup path.

@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount stale frame may flush a nonconstant notice after expiry",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(source,
+            "        storage_callback::poll_reply(requires_live,\n"
+            "            || -> (marker: u64) ensures marker == 1 { 1 },",
+            "        storage_callback::poll_reply(false,\n"
+            "            || -> (marker: u64) ensures marker == 1 { 1 },"),
+    )
+    yield (
         "mount credential refusal transport may replace its terminal denial",
         LEASE_CALLBACK,
         lambda source: replace_once(source,

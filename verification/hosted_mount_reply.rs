@@ -280,6 +280,39 @@ fn reply_partial_progress_cannot_bypass_later_expiry(
     (partial,later)
 }
 
+// An exact fixed stale notice can finish a frame on an expired lease
+// only while the listener gate is open. A similar notice remains gated.
+fn expired_mount_notice_flushes_only_if_fixed(
+    prefix: &[u8;4], body: &[u8], counts: &[usize],
+    gate: &crate::runtime_work_state::State,
+    code: String, message: String, stale: &str, v2: bool,
+) -> (out: Option<(u64, Ghost<Seq<u8>>)>)
+    ensures out matches Some((marker,sent)) ==>
+        marker == 1 && !gate.parts().0 && code@ == "stale-lease"@ && message@ == stale@
+        && sent@ == prefix@ + body@,
+        gate.parts().0 || code@ != "stale-lease"@ || message@ != stale@ ==> out.is_none(),
+{
+    use crate::mount_wire_reply::{StorageFilesystemFailureV1,StorageFilesystemOutcomeV1};
+    let notice = StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 {code,message});
+    let requires_live = if v2 {
+        v1_v2_mount_reply_expiry_policy_agrees(notice,stale)
+    } else {
+        notice.requires_live_lease(stale)
+    };
+    let (complete,sent) = mount_reply_write_trace(prefix,body,counts)?;
+    if !complete { return None; }
+    let observed = gate.while_open(|| -> (result: Option<u64>)
+        ensures result == if requires_live { None } else { Some(1u64) }
+    {
+        storage_callback::poll_reply(requires_live,
+            || -> (marker: u64) ensures marker == 1 { 1 },
+            |_| -> (blocked: Option<u64>) ensures blocked.is_none() { None },
+        )
+    });
+    let marker = storage_callback::finish_reply_poll(observed)?;
+    Some((marker,sent))
+}
+
 fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)
     ensures accepted == if length <= limit && length as int <= u32::MAX as int {
         Some(length)
