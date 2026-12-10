@@ -75,7 +75,7 @@ fn admitted_worker<'a>(tables:[&HashMap<u64,Arc<u64>>;3], handles:[u64;3],
 }
 // Follow the captured directory and relative path into the native metadata
 // observation, then project the returned flags, size and modification time.
-fn captured_stat_projects_observed_metadata(
+pub(super) fn captured_stat_projects_observed_metadata(
     directory: Arc<u64>, relative: &str, is_root: bool,
     root: Result<(bool,bool,u64,Option<u64>),u8>,
     entry: Result<(bool,bool,u64,Option<u64>),u8>,

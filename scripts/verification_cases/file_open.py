@@ -96,6 +96,22 @@ def defects():
         consumer,
     )
     yield (
+        "guest stat may substitute the observed modification time",
+        Path("verification/hosted_vfs_address.rs"),
+        lambda s: replace_once(s,
+            "    ensures out == match if is_root { root } else { entry } {\n"
+            "        Ok((is_dir,is_file,size,modified)) =>\n"
+            "            Ok((is_dir,is_file,size,match modified { Some(s) => s, None => 0 })),\n"
+            "        Err(error) => Err(error),\n"
+            "    },",
+            "    ensures match if is_root { root } else { entry } {\n"
+            "        Ok((is_dir,is_file,size,_)) =>\n"
+            "            out matches Ok((d,f,n,_)) && (d,f,n) == (is_dir,is_file,size),\n"
+            "        Err(error) => out == Err(error),\n"
+            "    },"),
+        consumer,
+    )
+    yield (
         "native stat may change the selected metadata observation",
         Path("crates/astrid-vfs/src/host_address.rs"),
         lambda s: replace_once(s,

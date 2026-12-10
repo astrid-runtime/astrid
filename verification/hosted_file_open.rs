@@ -72,10 +72,10 @@ fn guest_existence_uses_admitted_mount(
 
 // A probe retains the admitted address and forwards only that native result
 // to the metadata or enumeration projection.
-fn guest_probe_projects_admitted_observation<T, R, E, Query, Project>(
-    mount: u64, relative: u64, query: Query, project: Project,
+fn guest_probe_projects_admitted_observation<P, T, R, E, Query, Project>(
+    mount: u64, relative: P, query: Query, project: Project,
 ) -> (result: Result<R,E>)
-    where Query: FnOnce(u64,u64) -> Result<T,E>, Project: FnOnce(T) -> R,
+    where Query: FnOnce(u64,P) -> Result<T,E>, Project: FnOnce(T) -> R,
     requires query.requires((mount,relative)),
         forall|value:T| query.ensures((mount,relative),Ok(value)) ==> project.requires((value,)),
     ensures match result {
@@ -116,8 +116,8 @@ fn device_admits_guest_fs_probe<E>(
     )
 }
 
-fn guest_stat_preserves_metadata_fields<E>(
-    mount: u64, relative: u64, observed: Result<(bool, bool, u64, u64), E>,
+fn guest_stat_preserves_metadata_fields<P,E>(
+    mount: u64, relative: P, observed: Result<(bool, bool, u64, u64), E>,
 ) -> (out: Result<crate::file_access::GuestFileStat, E>)
     ensures match observed {
         Err(error) => out == Err(error),
@@ -131,7 +131,7 @@ fn guest_stat_preserves_metadata_fields<E>(
     use crate::file_access::{guest_file_stat, GuestFileStat};
     guest_probe_projects_admitted_observation(
         mount, relative,
-        |dir: u64, path: u64| -> (result: Result<(bool,bool,u64,u64),E>)
+        |dir: u64, path: P| -> (result: Result<(bool,bool,u64,u64),E>)
             requires dir == mount, path == relative
             ensures result == observed
         { observed },
@@ -173,6 +173,47 @@ fn device_admitted_stat_preserves_native_metadata<D, E>(
                     && fields.created.is_none() && fields.accessed.is_none(),
             },
         { guest_stat_preserves_metadata_fields(selected.0, selected.1, observed) },
+    )
+}
+
+// Connect the captured native address to the guest response inside the
+// admitted device dispatch. The OS observations remain callback inputs.
+fn device_admitted_native_stat_preserves_metadata(
+    device: Result<u64,u8>, directory: Arc<u64>, relative: &str, is_root: bool,
+    root: Result<(bool,bool,u64,Option<u64>),u8>,
+    entry: Result<(bool,bool,u64,Option<u64>),u8>,
+) -> (out: Result<(u64,Result<crate::file_access::GuestFileStat,u8>),u8>)
+    ensures match device {
+        Err(error) => out == Err(error),
+        Ok(guard) => out matches Ok((held, stat)) && held == guard
+            && match if is_root { root } else { entry } {
+                Err(error) => stat == Err(error),
+                Ok((dir,file,size,time)) => stat matches Ok(fields)
+                    && (fields.kind is Directory) == dir && (fields.kind is Regular) == (!dir && file)
+                    && fields.size == size && fields.mode == 0
+                    && fields.modified == Some(((match time { Some(seconds) => seconds, None => 0 }) as i64, 0u32))
+                    && fields.created.is_none() && fields.accessed.is_none(),
+            },
+    },
+{
+    use crate::file_access::{admit_device_operation,GuestFileStat};
+    use crate::hosted_vfs_address::captured_stat_projects_observed_metadata;
+    admit_device_operation(device, (directory,relative),
+        |(selected, path): (Arc<u64>, &str)| -> (stat: Result<GuestFileStat,u8>)
+            requires selected == directory, path == relative
+            ensures match if is_root { root } else { entry } {
+                Err(error) => stat == Err(error),
+                Ok((dir,file,size,time)) => stat matches Ok(fields)
+                    && (fields.kind is Directory) == dir && (fields.kind is Regular) == (!dir && file)
+                    && fields.size == size && fields.mode == 0
+                    && fields.modified == Some(((match time { Some(seconds) => seconds, None => 0 }) as i64, 0u32))
+                    && fields.created.is_none() && fields.accessed.is_none(),
+            },
+        {
+            let mount = *selected;
+            let observed = captured_stat_projects_observed_metadata(selected,path,is_root,root,entry);
+            guest_stat_preserves_metadata_fields(mount,path,observed)
+        },
     )
 }
 
