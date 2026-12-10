@@ -577,7 +577,6 @@ impl KernelAuditSink {
         self.stamp_http_sequence(principal, &mut action);
         let (outcome, detail) = Self::classify(outcome);
         let call = Call {
-            attribution: PrincipalAttribution::Resolve,
             action,
             outcome,
             detail,

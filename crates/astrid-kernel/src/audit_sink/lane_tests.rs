@@ -329,7 +329,6 @@ fn recovered_http_completion_retains_its_record_at_lane_capacity() {
     let mut lanes = Lanes::new(1, false);
     let body_hash = ContentHash::hash(b"partial");
     let call = || Call {
-        attribution: PrincipalAttribution::Resolve,
         action: AuditAction::HttpResponse {
             sequence: 7,
             run_id: "fixture".into(),
@@ -356,7 +355,7 @@ fn recovered_http_completion_retains_its_record_at_lane_capacity() {
     assert_eq!(slots.len(), 2);
     for slot in slots {
         assert!(matches!(
-            slot.request(&SessionId::SYSTEM).action,
+            slot.request(&SessionId::SYSTEM).2,
             AuditAction::HttpResponse {
                 sequence: 7, status: Some(206), body_hash: Some(hash), complete: false, ..
             } if hash == body_hash

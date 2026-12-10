@@ -576,7 +576,6 @@ impl Lanes {
         self.queued_calls = self.queued_calls.saturating_add(1);
         self.push_back(
             principal,
-            call.attribution,
             SlotKind::Run {
                 key: RunKey::Individual,
                 calls: Summary::new(call),

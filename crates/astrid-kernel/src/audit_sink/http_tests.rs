@@ -263,7 +263,7 @@ async fn committed_completion_is_durable_with_its_outcome() {
 }
 
 /// Shutdown must see the append even before the detached task's first poll.
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn shutdown_drains_an_http_completion_submitted_before_its_first_poll() {
     let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
     let session = SessionId::new();
@@ -387,7 +387,7 @@ fn unpolled_http_completion_passes_to_writer_on_runtime_drop() {
 }
 
 /// Exercise the real kernel shutdown ordering and reopen the stored audit log.
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn kernel_shutdown_persists_submitted_http_completion_before_close() {
     let temp = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temp.path().join(".astrid"));
