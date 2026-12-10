@@ -364,7 +364,8 @@ impl Drop for DetachedHttpWork {
             // The direct append never began. Transfer the original record
             // to the writer's lane while the shutdown permit still holds.
             let (event, outcome) = completion.borrow_event();
-            self.sink.record(&principal, event, outcome);
+            self.sink
+                .enqueue_recovered_http_completion(&principal, event, outcome);
         } else if !self.settled {
             // A polled append may already have committed. Do not duplicate it.
             self.sink
@@ -563,6 +564,34 @@ impl KernelAuditSink {
             .shared
             .lanes()
             .push_call(principal, call, Instant::now());
+        self.finish_enqueue(principal, pushed);
+    }
+
+    fn enqueue_recovered_http_completion(
+        &self,
+        principal: &PrincipalId,
+        event: HostAuditEvent<'_>,
+        outcome: HostAuditOutcome<'_>,
+    ) {
+        let mut action = Self::to_action(event, self.actor.as_deref().cloned());
+        self.stamp_http_sequence(principal, &mut action);
+        let (outcome, detail) = Self::classify(outcome);
+        let call = Call {
+            attribution: PrincipalAttribution::Resolve,
+            action,
+            outcome,
+            detail,
+            at: Timestamp::now(),
+        };
+        let pushed =
+            self.queue
+                .shared
+                .lanes()
+                .push_http_completion(principal, call, Instant::now());
+        self.finish_enqueue(principal, pushed);
+    }
+
+    fn finish_enqueue(&self, principal: &PrincipalId, pushed: Pushed) {
         match pushed {
             Pushed::Folded => {},
             Pushed::Queued | Pushed::Lost => self.queue.shared.wake.notify_one(),
