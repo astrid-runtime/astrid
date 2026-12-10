@@ -35,6 +35,28 @@ fn listener_exit_sender_follows_endpoint_close<S, E, Receipt, Close, Release>(
     crate::mount_retirement::close_before_release(endpoint, sender, close, release);
 }
 
+// Explicit close and subsequent drop consume the original pair only once.
+fn listener_transport_is_closed_once(
+    transport: &mut Option<(u64, u64)>,
+) -> (observed: (Option<(u64, u64)>, Option<(u64, u64)>))
+    ensures observed == (*old(transport), None), final(transport).is_none(),
+{
+    use crate::mount_retirement::close_listener_once;
+    let first = close_listener_once(
+        transport,
+        |socket: u64| -> (closed: u64) ensures closed == socket { socket },
+        |sender: u64, socket: u64| -> (pair: (u64, u64)) ensures pair == (socket, sender)
+        { (socket, sender) },
+    );
+    let second = close_listener_once(
+        transport,
+        |socket: u64| -> (closed: u64) ensures closed == socket { socket },
+        |sender: u64, socket: u64| -> (pair: (u64, u64)) ensures pair == (socket, sender)
+        { (socket, sender) },
+    );
+    (first, second)
+}
+
 fn renewal_overflow_closes_the_existing_deadline() -> (state: storage_callback::IdleDeadline<u64>)
     ensures state.monotonic.is_none(), state.epoch_secs == u64::MAX,
 {

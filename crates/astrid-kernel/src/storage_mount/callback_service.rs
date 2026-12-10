@@ -58,26 +58,18 @@ impl MountedListener {
         socket
     }
 
-    fn close<T>(&mut self, subject: T) -> T {
-        let Some((socket, exit)) = self.transport.take() else {
-            return subject;
-        };
-        lease_authority::retirement::close_before_release(
-            socket,
-            (exit, subject),
-            drop,
-            |(exit, subject), ()| {
-                drop(exit);
-                subject
-            },
-        )
+    fn close<T>(&mut self, subject: T) -> Option<T> {
+        lease_authority::retirement::close_listener_once(&mut self.transport, drop, |exit, ()| {
+            drop(exit);
+            subject
+        })
     }
 }
 
 #[cfg(any(unix, windows))]
 impl Drop for MountedListener {
     fn drop(&mut self) {
-        self.close(());
+        let _ = self.close(());
     }
 }
 
@@ -156,7 +148,9 @@ pub(super) async fn serve_listener(
             pause.release.acquire().await.unwrap().forget();
         }
     }
-    let retired = listener.close(&state);
+    let retired = listener
+        .close(&state)
+        .expect("running mount listener owns its transport");
     if let Err(error) = retire_lease(kernel.upgrade().as_deref(), retired).await {
         tracing::warn!(mount_id = %state.issued.scope.id, %error, "Mount listener could not finish cleanup");
     }

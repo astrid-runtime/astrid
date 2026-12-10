@@ -6,6 +6,12 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount listener close may leave transport available to close again",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(source, "    ensures final(transport).is_none(),", "    ensures true,"),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
         "mount worker loses fresh admission for the selected effect",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
         lambda source: replace_once(source, "            acquire.ensures((&self.binding().1,), result.0@),", "            true,"),

@@ -384,4 +384,27 @@ pub(crate) fn close_before_release<L, E, Receipt, R, Close, Signal>(
     signal(exit, receipt)
 }
 
+/// Consume the socket and exit signal before closing either one.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn close_listener_once<L, E, Receipt, R, Close, Signal>(
+    transport: &mut Option<(L, E)>, close: Close, signal: Signal,
+) -> (result: Option<R>)
+    where Close: FnOnce(L) -> Receipt, Signal: FnOnce(E, Receipt) -> R,
+    requires (*old(transport)) matches Some((socket, exit)) ==>
+        close.requires((socket,))
+        && forall|receipt: Receipt| close.ensures((socket,), receipt)
+            ==> signal.requires((exit, receipt)),
+    ensures final(transport).is_none(),
+        match *old(transport) {
+            None => result.is_none(),
+            Some((socket, exit)) => result matches Some(value)
+                && exists|receipt: Receipt| close.ensures((socket,), receipt)
+                    && signal.ensures((exit, receipt), value),
+        },
+{
+    let (socket, exit) = transport.take()?;
+    Some(close_before_release(socket, exit, close, signal))
+}
+
+
 }

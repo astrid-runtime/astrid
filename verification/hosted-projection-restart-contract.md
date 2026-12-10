@@ -124,6 +124,8 @@ checked close-and-release operation after dropping its socket and releasing
 the exit sender. The cancellation proof now consumes that returned subject
 and exit observation. On task cancellation the listener's drop handler
 consumes the same socket and exit sender through the checked close sequence.
+The verifier checks the guard's ownership transfer directly. Its first close
+takes the original pair, and a repeated close has no transport to release.
 The native regression observes connection and listener closure and checks
 that an admitted worker still holds its permit until it finishes.
 Native socket closure, channel semantics, scheduling
