@@ -99,6 +99,14 @@ pub(super) fn admit_device_operation<G, S, R, E, Start: FnOnce(S) -> R>(
     Ok((guard, start(subject)))
 }
 
+/// Return the original target only when a required parent was observed.
+pub(super) fn admit_mkdir_parent<T, E>(target: T, parent_exists: Option<bool>, missing: E)
+    -> (admitted: Result<T, E>)
+    ensures admitted == if parent_exists == Some(false) { Err(missing) } else { Ok(target) },
+{
+    if parent_exists == Some(false) { Err(missing) } else { Ok(target) }
+}
+
 /// Apply the same guest read ceiling to metadata and returned bytes.
 pub(super) fn fits_guest_read(size: u64, maximum: u64) -> (fits: bool)
     ensures fits == (size <= maximum),

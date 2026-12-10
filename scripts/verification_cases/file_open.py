@@ -31,6 +31,14 @@ def defects():
         consumer,
     )
     yield (
+        "strict guest mkdir may ignore a missing required parent",
+        access,
+        lambda s: replace_once(s,
+            "    ensures admitted == if parent_exists == Some(false) { Err(missing) } else { Ok(target) },",
+            "    ensures true,"),
+        consumer,
+    )
+    yield (
         "guest filesystem audit admission may substitute its target",
         access,
         lambda s: replace_once(s,

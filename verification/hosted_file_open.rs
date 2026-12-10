@@ -189,6 +189,30 @@ fn guest_path_mutation_preserves_admitted_operation(
     )
 }
 
+// A missing required parent withholds the exact audited mount and path
+// before device admission can produce a create dispatch.
+fn strict_guest_mkdir_requires_its_parent(
+    target: (u64, u64), audit: Result<(), u8>, parent_exists: Option<bool>,
+    device: Result<u64, u8>, missing: u8,
+) -> (dispatch: Result<(u64, (u64, u64)), u8>)
+    ensures dispatch == match audit {
+        Err(error) => Err(error),
+        Ok(()) => if parent_exists == Some(false) { Err(missing) } else {
+            match device { Err(error) => Err(error), Ok(guard) => Ok((guard, target)) }
+        },
+    },
+{
+    use crate::file_access::{admit_audited_target, admit_device_operation, admit_mkdir_parent};
+    let audited = admit_audited_target(audit, target)?;
+    let selected = admit_mkdir_parent(audited, parent_exists, missing)?;
+    admit_device_operation(device, selected,
+        |actual: (u64, u64)| -> (directory: (u64, u64))
+            requires actual == target
+            ensures directory == target
+        { actual },
+    )
+}
+
 // A small stat result does not authorize disclosing a subsequently larger buffer.
 fn guest_read_requires_both_sizes_to_fit(stat: u64, returned: u64, maximum: u64) -> (fits: bool)
     ensures fits == (stat <= maximum && returned <= maximum),

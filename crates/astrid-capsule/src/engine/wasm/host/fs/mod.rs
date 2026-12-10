@@ -472,20 +472,30 @@ impl fs::Host for HostState {
         // exists; the only TOCTOU window is between this check and
         // the mkdir call, which leaves the operation no less strict
         // than POSIX `mkdir(2)` against a concurrent mutator.
-        if let Some(parent) = vfs_path.mkdir_parent()
-            && !with_vfs_operation(self, access, &resolved.gate_path, &vfs_path, |path| {
-                path.mkdir_parent_exists(parent)
-            })?
-        {
-            let result: Result<(), ErrorCode> = Err(ErrorCode::NotFound);
-            audit_fs(
+        let parent_exists = match vfs_path.mkdir_parent() {
+            Some(parent) => Some(with_vfs_operation(
                 self,
-                "astrid:fs/host.fs-mkdir",
+                access,
                 &resolved.gate_path,
-                &result,
-            );
-            return result;
-        }
+                &vfs_path,
+                |path| path.mkdir_parent_exists(parent),
+            )?),
+            None => None,
+        };
+        let vfs_path =
+            match access::admit_mkdir_parent(vfs_path, parent_exists, ErrorCode::NotFound) {
+                Ok(path) => path,
+                Err(error) => {
+                    let result = Err(error);
+                    audit_fs(
+                        self,
+                        "astrid:fs/host.fs-mkdir",
+                        &resolved.gate_path,
+                        &result,
+                    );
+                    return result;
+                },
+            };
 
         let result = with_vfs_operation(
             self,
