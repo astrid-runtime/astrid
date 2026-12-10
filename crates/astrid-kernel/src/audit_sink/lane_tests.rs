@@ -63,7 +63,7 @@ fn coverage_records_stay_individual_and_overflow_commits_to_their_payload() {
 }
 
 #[test]
-fn recovered_http_completion_retains_its_record_at_lane_capacity() {
+fn detached_http_completion_retains_its_record_at_lane_capacity() {
     let now = Instant::now();
     let principal = alice();
     let mut lanes = Lanes::new(1, false);

@@ -256,11 +256,11 @@ jobs:
             python3 scripts/ci/cargo_test_executable.py astrid_kernel)
           discovered=$("$test_binary" --list)
           for test in \
-            audit_sink::http_tests::shutdown_drains_an_http_completion_submitted_before_its_first_poll \
-            audit_sink::http_tests::unpolled_http_completion_passes_to_writer_on_runtime_drop \
+            audit_sink::http_tests::shutdown_drains_an_http_completion_after_writer_handoff \
+            audit_sink::http_tests::http_completion_enters_writer_before_submitting_runtime_drop \
             audit_sink::http_tests::kernel_shutdown_persists_submitted_http_completion_before_close \
             audit_sink::http_tests::off_runtime_http_completion_is_committed_before_return \
-            audit_sink::lane::tests::recovered_http_completion_retains_its_record_at_lane_capacity; do
+            audit_sink::lane::tests::detached_http_completion_retains_its_record_at_lane_capacity; do
             if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
               echo "::error::Required HTTP audit drain test was not discovered: $test"
               exit 1
