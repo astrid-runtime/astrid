@@ -169,6 +169,9 @@ partial-write trace accepts the first byte under a live deadline and then
 refuses the next poll after idle expiry, even with the work gate still open.
 The native writer regression parks after a one-byte prefix write, expires
 the deadline, and confirms that the transport gets no further write or flush.
+Linux formal CI and both native Windows filesystem jobs require this test.
+The Windows jobs also require retry after partial cleanup and retry of
+manifest-lock retirement through the reconciled checked cleanup path.
 A failed endpoint observation returns its original error before either step.
 The native subprocess regression drops the revocation waiter with the
 listener paused, lets the listener finish, exits the first process, and
