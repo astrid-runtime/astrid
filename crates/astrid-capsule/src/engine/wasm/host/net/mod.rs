@@ -823,38 +823,7 @@ impl net::Host for HostState {
         })?;
         let cancel_token = self.effective_cancel_token();
 
-        if let Some(ref gate) = self.security {
-            let capsule_id = self.capsule_id.as_str().to_owned();
-            let host_for_check = host.clone();
-            let gate = gate.clone();
-            let rt = self.runtime_handle.clone();
-            let semaphore = self.blocking_semaphore.clone();
-            let check =
-                match util::bounded_block_on_cancellable(&rt, &semaphore, &cancel_token, async {
-                    gate.check_net_connect(&capsule_id, &host_for_check, port)
-                        .await
-                }) {
-                    Some(check) => check,
-                    None => {
-                        record_net_denied(
-                            self,
-                            HostAuditEvent::NetConnect { host: &host, port },
-                            "cancelled while waiting for manifest authorization",
-                        );
-                        return Err(ErrorCode::Closed);
-                    },
-                };
-            if let Err(reason) = check {
-                // Deny path: record before the early return — the
-                // success-path audit below is never reached (exactly-once).
-                record_net_denied(
-                    self,
-                    HostAuditEvent::NetConnect { host: &host, port },
-                    &reason,
-                );
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        }
+        stream::authorize_outbound_tcp(self, &host, port, &cancel_token)?;
 
         if self.capsule_net_stream_count.load(Ordering::Acquire) >= MAX_ACTIVE_STREAMS {
             let result: Result<Resource<TcpStream>, ErrorCode> = Err(ErrorCode::Quota);
