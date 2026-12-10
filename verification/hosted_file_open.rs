@@ -62,25 +62,28 @@ fn guest_probe_projects_admitted_observation<T, R, E, Query, Project>(
 
 fn guest_stat_preserves_metadata_fields<E>(
     mount: u64, relative: u64, observed: Result<(bool, bool, u64, u64), E>,
-) -> (out: Result<(crate::file_access::MetadataKind, u64, u64), E>)
+) -> (out: Result<(crate::file_access::MetadataKind, u64, (i64, u32)), E>)
     ensures match observed {
         Err(error) => out == Err(error),
         Ok((dir, file, size, time)) => out matches Ok(fields)
             && (fields.0 is Directory) == dir && (fields.0 is Regular) == (!dir && file)
-            && fields.1 == size && fields.2 == time,
+            && fields.1 == size && fields.2 == (time as i64, 0u32),
     },
 {
-    use crate::file_access::{metadata_fields, MetadataKind};
+    use crate::file_access::{metadata_fields, metadata_timestamp, MetadataKind};
     guest_probe_projects_admitted_observation(
         mount, relative,
         |dir: u64, path: u64| -> (result: Result<(bool,bool,u64,u64),E>)
             requires dir == mount, path == relative
             ensures result == observed
         { observed },
-        |(dir, file, size, time): (bool,bool,u64,u64)| -> (fields: (MetadataKind,u64,u64))
+        |(dir, file, size, time): (bool,bool,u64,u64)| -> (fields: (MetadataKind,u64,(i64,u32)))
             ensures (fields.0 is Directory) == dir, (fields.0 is Regular) == (!dir && file),
-                fields.1 == size, fields.2 == time
-        { metadata_fields(dir, file, size, time) },
+                fields.1 == size, fields.2 == (time as i64, 0u32)
+        {
+            let (kind, size, mtime) = metadata_fields(dir, file, size, time);
+            (kind, size, metadata_timestamp(mtime))
+        },
     )
 }
 

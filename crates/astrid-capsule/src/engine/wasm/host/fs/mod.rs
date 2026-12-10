@@ -405,9 +405,10 @@ fn to_file_stat(meta: &astrid_vfs::VfsMetadata) -> FileStat {
         access::MetadataKind::Regular => FileType::Regular,
         access::MetadataKind::Unknown => FileType::TypeUnknown,
     };
+    let (seconds, nanoseconds) = access::metadata_timestamp(mtime);
     let modified = Some(Datetime {
-        seconds: mtime as i64,
-        nanoseconds: 0,
+        seconds,
+        nanoseconds,
     });
     FileStat {
         size,

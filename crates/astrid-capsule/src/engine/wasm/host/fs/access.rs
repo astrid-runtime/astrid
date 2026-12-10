@@ -145,6 +145,13 @@ pub(super) fn metadata_fields(is_dir: bool, is_file: bool, size: u64, mtime: u64
 }
 
 
+/// Preserve the existing conversion of whole VFS seconds into signed WIT time.
+pub(super) fn metadata_timestamp(mtime: u64) -> (timestamp: (i64, u32))
+    ensures timestamp.0 == mtime as i64, timestamp.1 == 0,
+{
+    (mtime as i64, 0)
+}
+
 /// Project one name per backend entry in its original order.
 pub(super) fn directory_names<T, Name: Fn(T) -> String>(entries: Vec<T>, name: Name)
     -> (names: Vec<String>)

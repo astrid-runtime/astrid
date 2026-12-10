@@ -37,6 +37,13 @@ def defects():
         consumer,
     )
     yield (
+        "guest stat may change the signed timestamp",
+        access,
+        lambda s: replace_once(s, "    ensures timestamp.0 == mtime as i64, timestamp.1 == 0,",
+                               "    ensures timestamp.1 == 0,"),
+        consumer,
+    )
+    yield (
         "guest stat may change the backend metadata fields",
         access,
         lambda s: replace_once(s, "        size, mtime,\n    ),", "        fields.1, fields.2,\n    ),"),
