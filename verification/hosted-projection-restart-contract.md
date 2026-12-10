@@ -88,7 +88,9 @@ checked cleanup sequence for root preparation, manifest removal, and directory
 removal. The sequence carries the same root through each step and preserves
 the first failure. After listener and connection drain, Windows waits for
 a fresh observation that the named pipe is absent. The wait is bounded and
-runs outside the reservation mutex. Cleanup rechecks the endpoint before
+runs outside the reservation mutex. A checked gate forwards the exact
+listener and connection drain evidence on success and preserves a failed
+observation before registry access. Cleanup rechecks the endpoint before
 retiring the private transaction lock. If the wait or cleanup reports a
 failure, retirement withholds the receipt. The checked cleanup composition
 proves the same outcome for a selected lease when the endpoint adapter

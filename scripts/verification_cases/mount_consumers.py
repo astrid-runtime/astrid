@@ -91,6 +91,16 @@ def consumer_defects():
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
     )
     yield (
+        "Windows endpoint observation may discard its error or drain identity",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures outcome == match endpoint { Ok(()) => Ok(drain), Err(error) => Err(error) },",
+            "    ensures true,",
+        ),
+        Path("verification/hosted_mount_admission.rs"),
+    )
+    yield (
         "mount retirement may acknowledge a failed endpoint observation",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(

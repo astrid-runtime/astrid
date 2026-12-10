@@ -129,6 +129,19 @@ fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
     receipt
 }
 
+// The Windows pre-cleanup observation passes the exact listener and
+// connection evidence on success. A timeout or probe error stops the adapter.
+fn windows_endpoint_observation_preserves_drain(
+    endpoint: Result<(), String>, listener: u64, connections: u64,
+) -> (outcome: Result<(u64, u64), String>)
+    ensures match endpoint {
+        Ok(()) => outcome == Ok((listener, connections)),
+        Err(error) => outcome == Err(error),
+    },
+{
+    crate::mount_retirement::endpoint_observed(endpoint, (listener, connections))
+}
+
 // A timed-out or failed endpoint observation cannot produce a retirement
 // acknowledgement for a selected, still-registered lease.
 fn endpoint_refusal_withholds_retirement_receipt(

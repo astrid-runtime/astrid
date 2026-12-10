@@ -90,6 +90,18 @@ pub(crate) fn retire_after_drain<T, R, E, Reject, Retire>(
     }
 }
 
+/// Forward drain evidence only after the endpoint absence observation succeeds.
+#[cfg(any(windows, verus_keep_ghost))]
+pub(crate) fn endpoint_observed<D, E>(endpoint: Result<(), E>, drain: D)
+    -> (outcome: Result<D, E>)
+    ensures outcome == match endpoint { Ok(()) => Ok(drain), Err(error) => Err(error) },
+{
+    match endpoint {
+        Ok(()) => Ok(drain),
+        Err(error) => Err(error),
+    }
+}
+
 /// Keep a failed cleanup or registry removal from becoming a receipt.
 pub(crate) fn retirement_receipt<I, E>(id: I, result: Result<bool, E>) -> (receipt: Result<I, E>)
     ensures receipt == match result { Ok(_) => Ok(id), Err(error) => Err(error) },
