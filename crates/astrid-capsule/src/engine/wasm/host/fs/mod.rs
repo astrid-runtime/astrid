@@ -437,16 +437,7 @@ impl fs::Host for HostState {
         let access = FsAccess::Probe;
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
-        let exists = with_vfs_operation(self, access, &resolved.gate_path, async {
-            vfs_path
-                .vfs
-                .exists(
-                    &vfs_path.handle,
-                    vfs_path.relative.to_string_lossy().as_ref(),
-                )
-                .await
-        })?
-        .unwrap_or(false);
+        let exists = with_vfs_operation(self, access, &resolved.gate_path, vfs_path.exists())??;
         let result: Result<bool, ErrorCode> = Ok(exists);
         audit_fs(
             self,

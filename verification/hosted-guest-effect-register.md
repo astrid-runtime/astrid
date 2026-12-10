@@ -49,7 +49,7 @@ I/O in its adapter.
 | `file-handle.stat` | Refuses; no metadata read | `fs/file_handle.rs` | Prove no native stat or disclosure. |
 | `file-handle.set-len` | Refuses; no truncate | `fs/file_handle.rs` | Prove no native truncate. |
 | `fs-open` | Refuses; no file handle allocated | `fs/mod.rs` | Prove no native open or resource insertion. |
-| `fs-exists` | Probes existence at the resolved VFS path | `fs/mod.rs` | Bind returned boolean to the admitted path and mount. |
+| `fs-exists` | Probes existence at the resolved VFS path | `fs/mod.rs` | Checked dispatch passes the admitted mount handle and relative path into the probe and returns true only for an affirmative backend result. Native path conversion and VFS/OS effects remain open. |
 | `fs-mkdir` | Probes parent then creates at the resolved VFS path | `fs/mod.rs` | Bind parent check and final create to the admitted target under races. |
 | `fs-mkdir-all` | Creates directories at the resolved VFS path | `fs/mod.rs` | Bind every created component to the admitted target. |
 | `fs-readdir` | Discloses names at the resolved VFS directory | `fs/mod.rs` | Bind returned names to that directory and caller generation. |

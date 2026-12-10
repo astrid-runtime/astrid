@@ -23,6 +23,12 @@ def defects():
     ]:
         yield (f"guest file open loses {label}", access,
                lambda s, a=before, b=after: replace_once(s, a, b), consumer)
+    yield (
+        "guest existence may disclose a different backend result",
+        access,
+        lambda s: replace_once(s, "    ensures exists == (observed == Ok(true)),", "    ensures true,"),
+        consumer,
+    )
     flags = ["b.flags().0", "b.flags().1 == write", "b.flags().2 == write", "b.flags().3 == truncate"]
     for index, label in enumerate(("read", "write", "create", "truncate")):
         before = "ensures exists|b:B| b.flags() == (true,write,write,truncate)"

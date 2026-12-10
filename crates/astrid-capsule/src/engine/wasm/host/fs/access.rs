@@ -37,5 +37,28 @@ impl<H> Access<H> {
         let write = match self { Self::Read => false, Self::Write(_) => true, _ => return None };
         Some(apply(dir,path,write,write))
     }
+
+    /// Only a probe may dispatch through the existence adapter.
+    pub(super) fn probe<D,P,R,F:FnOnce(D,P)->R>(
+        &self, dir:D, path:P, apply:F,
+    ) -> (out:Option<R>)
+        requires self is Probe ==> apply.requires((dir,path)),
+        ensures out.is_some() == (self is Probe),
+            out matches Some(result) ==> apply.ensures((dir,path), result),
+    {
+        match self {
+            Self::Probe => Some(apply(dir, path)),
+            _ => None,
+        }
+    }
+
 }
+
+/// A native failure returns false. Keep the actual successful observation.
+pub(super) fn disclose_existence<E>(observed: Result<bool, E>) -> (exists: bool)
+    ensures exists == (observed == Ok(true)),
+{
+    matches!(observed, Ok(true))
+}
+
 }

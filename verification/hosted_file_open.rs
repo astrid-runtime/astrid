@@ -16,6 +16,32 @@ fn unsupported_guest_file_operation_refuses<R>(
     crate::guest_file_refusal::refuse(operation)
 }
 
+// Follow the exact admitted mount and path into the existence callback.
+fn guest_existence_uses_admitted_mount(
+    mounts: (Option<u64>, Option<u64>, Option<u64>), target: VfsTarget,
+    path: u64, observed: Result<bool,u8>,
+) -> (result: Result<bool,u8>)
+    ensures result == if target is Workspace && mounts.0.is_some()
+        || target is Home && mounts.1.is_some()
+        || target is Tmp && mounts.2.is_some()
+    { Ok(observed == Ok(true)) } else { Err(1u8) },
+{
+    let (_, mount, relative) = target.admitted(path, path, mounts, 1u8,
+        |gate: u64| -> (admission: Result<(),u8>) requires gate == path
+            ensures admission == Ok(()) { Ok(()) },
+    )?;
+    let probe = Access::<u64>::Probe;
+    let native = probe.probe(mount, relative,
+        |selected: u64, address: u64| -> (result: Result<bool,u8>)
+            requires address == path,
+                match target { VfsTarget::Workspace => mounts.0 == Some(selected),
+                    VfsTarget::Home => mounts.1 == Some(selected), VfsTarget::Tmp => mounts.2 == Some(selected) },
+            ensures result == observed
+        { observed },
+    ).unwrap();
+    Ok(crate::file_access::disclose_existence(native))
+}
+
 struct Flags(bool,bool,bool,bool);
 impl Options for Flags {
     closed spec fn flags(&self) -> (bool,bool,bool,bool) { (self.0,self.1,self.2,self.3) }

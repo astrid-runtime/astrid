@@ -134,6 +134,17 @@ pub(super) struct ResolvedVfsPath {
 }
 
 impl ResolvedVfsPath {
+    pub(super) async fn exists(&self) -> Result<bool, super::ErrorCode> {
+        let path = self.relative.to_string_lossy();
+        let operation = self
+            .access
+            .probe(&self.handle, path.as_ref(), |dir, path| {
+                self.vfs.exists(dir, path)
+            })
+            .ok_or(super::ErrorCode::CapabilityDenied)?;
+        Ok(super::access::disclose_existence(operation.await))
+    }
+
     pub(super) async fn open(&self) -> astrid_vfs::VfsResult<astrid_capabilities::FileHandle> {
         let path = self.relative.to_string_lossy();
         self.access
@@ -287,6 +298,7 @@ mod tests {
             let root = directory.path().join(name);
             std::fs::create_dir(&root).unwrap();
             std::fs::write(root.join("marker"), name).unwrap();
+            std::fs::write(root.join(name), b"mount-only").unwrap();
             let handle = astrid_capabilities::DirHandle::new();
             PrincipalMount {
                 vfs: Arc::new(
@@ -315,6 +327,10 @@ mod tests {
                     state.read_file(path.to_owned()).unwrap(),
                     format!("{prefix}{target}").as_bytes()
                 );
+                let exact = path.replace("marker", &format!("{prefix}{target}"));
+                let other = path.replace("marker", &format!("{prefix}other"));
+                assert!(state.fs_exists(exact).unwrap());
+                assert!(!state.fs_exists(other).unwrap());
             }
             state.invocation_workspace = None;
             state.invocation_home = None;
