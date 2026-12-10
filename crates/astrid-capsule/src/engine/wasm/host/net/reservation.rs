@@ -130,16 +130,17 @@ pub(super) fn finish_readiness_accept<S, P, E, Admit, Refuse>(
 
 /// Use the quota decision to audit and publish the same accepted connection.
 pub(super) fn reserve_readiness<S, Charge, Audit>(
-    accepted: S, quota: bool, charge: Charge, audit: Audit,
+    accepted: S, update: Result<usize, usize>, charge: Charge, audit: Audit,
 ) -> (reserved: Option<S>)
     where Charge: FnOnce(), Audit: FnOnce(&S, bool),
-    requires quota ==> charge.requires(()),
-        (!quota || charge.ensures((), ())) ==> audit.requires((&accepted, quota)),
+    requires update.is_ok() ==> charge.requires(()),
+        (update.is_err() || charge.ensures((), ())) ==> audit.requires((&accepted, update.is_ok())),
     ensures
-        reserved == if quota { Some(accepted) } else { None },
-        quota ==> charge.ensures((), ()),
-        audit.ensures((&accepted, quota), ()),
+        reserved == if update.is_ok() { Some(accepted) } else { None },
+        update.is_ok() ==> charge.ensures((), ()),
+        audit.ensures((&accepted, update.is_ok()), ()),
 {
+    let quota = update.is_ok();
     if quota {
         charge();
     }

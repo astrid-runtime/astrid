@@ -184,15 +184,15 @@ impl TcpListenerReadiness {
             local_addr,
             peer_addr: peer_addr.to_string(),
         };
-        let reserved = pending
-            .stream_count
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                super::reservation::reserve(count, MAX_ACTIVE_STREAMS)
-            })
-            .is_ok();
+        let update =
+            pending
+                .stream_count
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    super::reservation::reserve(count, MAX_ACTIVE_STREAMS)
+                });
         *slot = super::reservation::reserve_readiness(
             accepted,
-            reserved,
+            update,
             || {
                 pending.local_stream_count.fetch_add(1, Ordering::AcqRel);
             },

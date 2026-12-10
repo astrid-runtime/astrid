@@ -47,23 +47,32 @@ fn readiness_preserves_the_accepted_pair<S, P, E, Close>(
     )
 }
 
+// Refine one terminal observation of the native atomic update. Contention
+// can change the count before this observation, so no earlier load is used.
 fn readiness_reservation_audits_the_selected_peer<S, P, Charge, Audit>(
-    accepted: (S, P), quota: bool, charge: Charge, audit: Audit,
-) -> (reserved: Option<(S, P)>)
+    accepted: (S, P), count: usize, limit: usize, charge: Charge, audit: Audit,
+) -> (transition: (usize, Option<(S, P)>))
     where Charge: FnOnce(), Audit: FnOnce(&P, bool),
-    requires quota ==> charge.requires(()),
-        (!quota || charge.ensures((), ())) ==> audit.requires((&accepted.1, quota)),
-    ensures reserved == if quota { Some(accepted) } else { None },
-        quota ==> charge.ensures((), ()),
-        audit.ensures((&accepted.1, quota), ()),
+    requires count < limit ==> charge.requires(()),
+        (count >= limit || charge.ensures((), ())) ==> audit.requires((&accepted.1, count < limit)),
+    ensures
+        transition.0 as int == count as int + if count < limit { 1int } else { 0int },
+        transition.1 == if count < limit { Some(accepted) } else { None },
+        count < limit ==> charge.ensures((), ()),
+        audit.ensures((&accepted.1, count < limit), ()),
 {
-    crate::net_reservation::reserve_readiness(
-        accepted, quota, charge,
+    let (next, update) = match crate::net_reservation::reserve(count, limit) {
+        Some(next) => (next, Ok(count)),
+        None => (count, Err(count)),
+    };
+    let reserved = crate::net_reservation::reserve_readiness(
+        accepted, update, charge,
         |selected: &(S, P), allowed: bool|
-            requires *selected == accepted, allowed == quota, audit.requires((&selected.1, allowed)),
-            ensures audit.ensures((&accepted.1, quota), ()),
+            requires *selected == accepted, allowed == (count < limit), audit.requires((&selected.1, allowed)),
+            ensures audit.ensures((&accepted.1, count < limit), ()),
         { audit(&selected.1, allowed) },
-    )
+    );
+    (next, reserved)
 }
 
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)

@@ -150,7 +150,7 @@ def consumer_defects():
     yield (
         "TCP readiness reservation loses the audited connection",
         quota,
-        lambda s: replace_once(s, "        audit.ensures((&accepted, quota), ()),", "        true,"),
+        lambda s: replace_once(s, "        audit.ensures((&accepted, update.is_ok()), ()),", "        true,"),
         Path("verification/hosted_tcp_destinations.rs"),
     )
 
