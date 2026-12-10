@@ -129,4 +129,31 @@ fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
     receipt
 }
 
+// A timed-out or failed endpoint observation cannot produce a retirement
+// acknowledgement for a selected, still-registered lease.
+fn endpoint_refusal_withholds_retirement_receipt(
+    mount: u64, root: u64, endpoint: Result<(), String>,
+) -> (receipt: Result<u64, String>)
+    requires endpoint.is_err(),
+    ensures receipt == Err(endpoint.unwrap_err()),
+{
+    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge, finish_resource_cleanup};
+    cleanup_and_acknowledge(mount, &root, RegistryObservation::Selected, String::new(),
+        |path: &u64| -> (outcome: Result<(), String>)
+            requires path == &root
+            ensures outcome == endpoint
+        {
+            finish_resource_cleanup(endpoint, path,
+                |_: &u64| -> (result: Result<(), String>) ensures result == Ok(()) { Ok(()) },
+                |_: &u64| -> (result: Result<(), String>) ensures result == Ok(()) { Ok(()) },
+                |_: &u64| -> (result: Result<(), String>) ensures result == Ok(()) { Ok(()) },
+            )
+        },
+        |id: &u64, path: &u64| -> (removed: Result<(), String>)
+            requires id == &mount, path == &root
+            ensures removed == Ok(())
+        { Ok(()) },
+    )
+}
+
 }
