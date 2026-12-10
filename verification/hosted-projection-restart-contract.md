@@ -109,8 +109,12 @@ from that same requester-checked path into the empty startup tables and the
 old credential refusal. Native capability admission, registry and
 principal directory lookups, and the timing of those observations remain
 refinement boundaries.
-A native test holds the callback open after cancelling the waiter and
-checks that shutdown still waits. If the cleanup itself is dropped or
+A native test holds the callback open after cancelling its waiter and
+checks that shutdown still waits. A separate native test drops the revocation
+future after it has sealed the lease but before listener exit. It observes
+the lease remain sealed until the listener resumes, retire without a second
+request, and refuse a fresh revocation of the removed lease. The proof of
+drain and receipt decisions still relies on native listener scheduling. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked
 release function records interruption while the kernel is still held,
 drops cleanup's kernel reference, and then releases the original permit. Ordered

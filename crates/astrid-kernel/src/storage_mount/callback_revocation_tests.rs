@@ -4,6 +4,59 @@ use super::*;
 use crate::storage_mount::callback_frame::write_response;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_the_revocation_waiter_leaves_retirement_with_the_listener() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = Arc::new(crate::test_kernel_with_home(home).await);
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        true,
+        StorageProviderViewV1::Admin,
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let gate = Arc::new(WorkerTestGate {
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    *state.listener_exit_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let deadline = std::time::Duration::from_secs(5);
+
+    {
+        let mut revoke = std::pin::pin!(revoke_lease(&kernel, &caller, true, lease.mount_id));
+        tokio::select! {
+            receipt = &mut revoke => panic!("revocation completed before listener exit: {receipt:?}"),
+            reached = tokio::time::timeout(deadline, gate.entered.acquire()) => {
+                reached.expect("listener must reach exit").unwrap().forget();
+            }
+        }
+    }
+    assert!(!state.is_live());
+    assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
+
+    gate.release.add_permits(1);
+    tokio::time::timeout(deadline, async {
+        while kernel.storage_mounts.contains_key(&lease.mount_id) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("listener must retire the lease without the revocation waiter");
+    assert!(!state.resource_path.exists());
+    let error = revoke_lease(&kernel, &caller, true, lease.mount_id)
+        .await
+        .expect_err("a fresh revocation must refuse a removed lease");
+    assert!(error.contains("was not found"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn revoke_drains_an_in_flight_mutation_and_fences_new_mutation() {
     check_worker_drain(WorkerCase::Write).await;
 }
