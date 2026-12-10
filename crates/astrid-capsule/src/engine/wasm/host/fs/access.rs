@@ -76,18 +76,18 @@ impl<H> Access<H> {
 }
 
 /// Produce a backend future only while carrying the admitted device guard.
-pub(super) fn admit_device_operation<G, R, E, Start: FnOnce() -> R>(
-    admission: Result<G, E>, start: Start,
+pub(super) fn admit_device_operation<G, S, R, E, Start: FnOnce(S) -> R>(
+    admission: Result<G, E>, subject: S, start: Start,
 ) -> (operation: Result<(G, R), E>)
-    requires admission.is_ok() ==> start.requires(()),
+    requires admission.is_ok() ==> start.requires((subject,)),
     ensures match admission {
         Err(error) => operation == Err(error),
         Ok(guard) => operation matches Ok((held, future))
-            && held == guard && start.ensures((), future),
+            && held == guard && start.ensures((subject,), future),
     },
 {
     let guard = admission?;
-    Ok((guard, start()))
+    Ok((guard, start(subject)))
 }
 
 /// Apply the same guest read ceiling to metadata and returned bytes.

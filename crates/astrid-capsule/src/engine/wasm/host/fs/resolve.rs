@@ -171,18 +171,18 @@ impl ResolvedVfsPath {
             .map_err(super::map_vfs_err)
     }
 
-    /// The strict mkdir preflight probes the parent on the same admitted mount.
-    pub(super) fn mkdir_parent_probe(&self) -> Option<impl Future<Output = bool> + '_> {
-        let parent = self
-            .relative
+    pub(super) fn mkdir_parent(&self) -> Option<&Path> {
+        self.relative
             .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())?;
-        Some(async move {
-            self.vfs
-                .exists(&self.handle, parent.to_string_lossy().as_ref())
-                .await
-                .unwrap_or(false)
-        })
+            .filter(|parent| !parent.as_os_str().is_empty())
+    }
+
+    /// The strict mkdir preflight probes the parent on the same admitted mount.
+    pub(super) async fn mkdir_parent_exists(&self, parent: &Path) -> bool {
+        self.vfs
+            .exists(&self.handle, parent.to_string_lossy().as_ref())
+            .await
+            .unwrap_or(false)
     }
 
     /// Borrow the admitted path for the full sequence, including handle close.

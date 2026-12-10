@@ -36,7 +36,8 @@ remaining rows describe source-observed adapter behavior. The live
 operations use `resolve_guest_path`, `admit_vfs` and `with_vfs_operation` in
 `fs/mod.rs`. After acquiring execution capacity, the shared effect adapter
 uses a checked gate that only constructs the backend future on successful device
-admission, returns the same device guard, and awaits while the guard is held.
+admission, supplies the exact admitted path to backend dispatch, returns the
+same device guard, and awaits while the guard is held.
 The selected mount, path, native callback and final bytes remain
 refinement obligations. The live adapters also admit or publish audit events;
 their audit sink effects and error paths need the same correspondence. A native

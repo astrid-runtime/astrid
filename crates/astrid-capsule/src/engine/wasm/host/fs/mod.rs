@@ -38,7 +38,7 @@ use crate::engine::wasm::bindings::astrid::fs::host::{
 };
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
-use resolve::{ResolvedPath, admit_vfs};
+use resolve::{ResolvedPath, ResolvedVfsPath, admit_vfs};
 
 /// Audit envelope for path-based fs operations.
 ///
@@ -357,17 +357,18 @@ fn resolve_guest_path(
     resolve::resolve_path(state, path).map_err(map_resolve_err)
 }
 
-fn with_vfs_operation<F: Future>(
+fn with_vfs_operation<'a, F: Future>(
     state: &HostState,
     access: FsAccess,
     path: &str,
-    start: impl FnOnce() -> F,
+    admitted: &'a ResolvedVfsPath,
+    start: impl FnOnce(&'a ResolvedVfsPath) -> F,
 ) -> Result<F::Output, ErrorCode> {
     util::bounded_block_on(&state.runtime_handle, &state.blocking_semaphore, async {
         let admission = state
             .begin_device_operation()
             .map_err(|()| access.device_denied(state, path));
-        let (_device, operation) = access::admit_device_operation(admission, start)?;
+        let (_device, operation) = access::admit_device_operation(admission, admitted, start)?;
         Ok(operation.await)
     })
 }
@@ -437,7 +438,13 @@ impl fs::Host for HostState {
         let access = FsAccess::Probe;
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
-        let exists = with_vfs_operation(self, access, &resolved.gate_path, || vfs_path.exists())??;
+        let exists = with_vfs_operation(
+            self,
+            access,
+            &resolved.gate_path,
+            &vfs_path,
+            ResolvedVfsPath::exists,
+        )??;
         let result: Result<bool, ErrorCode> = Ok(exists);
         audit_fs(
             self,
@@ -464,8 +471,10 @@ impl fs::Host for HostState {
         // exists; the only TOCTOU window is between this check and
         // the mkdir call, which leaves the operation no less strict
         // than POSIX `mkdir(2)` against a concurrent mutator.
-        if let Some(parent_probe) = vfs_path.mkdir_parent_probe()
-            && !with_vfs_operation(self, access, &resolved.gate_path, || parent_probe)?
+        if let Some(parent) = vfs_path.mkdir_parent()
+            && !with_vfs_operation(self, access, &resolved.gate_path, &vfs_path, |path| {
+                path.mkdir_parent_exists(parent)
+            })?
         {
             let result: Result<(), ErrorCode> = Err(ErrorCode::NotFound);
             audit_fs(
@@ -477,8 +486,14 @@ impl fs::Host for HostState {
             return result;
         }
 
-        let result = with_vfs_operation(self, access, &resolved.gate_path, || vfs_path.mutate())?
-            .map_err(map_vfs_err);
+        let result = with_vfs_operation(
+            self,
+            access,
+            &resolved.gate_path,
+            &vfs_path,
+            ResolvedVfsPath::mutate,
+        )?
+        .map_err(map_vfs_err);
         audit_fs(
             self,
             "astrid:fs/host.fs-mkdir",
@@ -502,8 +517,14 @@ impl fs::Host for HostState {
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
         admit(self, access.event(&resolved.gate_path))?;
-        let result = with_vfs_operation(self, access, &resolved.gate_path, || vfs_path.mutate())?
-            .map_err(map_vfs_err);
+        let result = with_vfs_operation(
+            self,
+            access,
+            &resolved.gate_path,
+            &vfs_path,
+            ResolvedVfsPath::mutate,
+        )?
+        .map_err(map_vfs_err);
         audit_fs(
             self,
             "astrid:fs/host.fs-mkdir-all",
@@ -517,7 +538,13 @@ impl fs::Host for HostState {
         let access = FsAccess::Probe;
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
-        let result = with_vfs_operation(self, access, &resolved.gate_path, || vfs_path.readdir())?;
+        let result = with_vfs_operation(
+            self,
+            access,
+            &resolved.gate_path,
+            &vfs_path,
+            ResolvedVfsPath::readdir,
+        )?;
         audit_fs(
             self,
             "astrid:fs/host.fs-readdir",
@@ -531,7 +558,13 @@ impl fs::Host for HostState {
         let access = FsAccess::Probe;
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
-        let result = with_vfs_operation(self, access, &resolved.gate_path, || vfs_path.stat())?;
+        let result = with_vfs_operation(
+            self,
+            access,
+            &resolved.gate_path,
+            &vfs_path,
+            ResolvedVfsPath::stat,
+        )?;
         audit_fs(self, "astrid:fs/host.fs-stat", &resolved.gate_path, &result);
         result
     }
@@ -546,8 +579,14 @@ impl fs::Host for HostState {
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
         admit(self, access.event(&resolved.gate_path))?;
-        let result = with_vfs_operation(self, access, &resolved.gate_path, || vfs_path.mutate())?
-            .map_err(map_vfs_err);
+        let result = with_vfs_operation(
+            self,
+            access,
+            &resolved.gate_path,
+            &vfs_path,
+            ResolvedVfsPath::mutate,
+        )?
+        .map_err(map_vfs_err);
         audit_fs(
             self,
             "astrid:fs/host.fs-unlink",
@@ -562,8 +601,8 @@ impl fs::Host for HostState {
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
         admit(self, access.event(&resolved.gate_path))?;
-        let result = with_vfs_operation(self, access, &resolved.gate_path, || {
-            vfs_path.read_file(util::MAX_GUEST_PAYLOAD_LEN)
+        let result = with_vfs_operation(self, access, &resolved.gate_path, &vfs_path, |path| {
+            path.read_file(util::MAX_GUEST_PAYLOAD_LEN)
         })?
         .map_err(map_vfs_err)
         .and_then(|data| data.ok_or(ErrorCode::TooLarge));
@@ -601,8 +640,8 @@ impl fs::Host for HostState {
         let content_hash = Some(payload.digest);
         let access = FsAccess::Write(content_hash);
         admit(self, access.event(&resolved.gate_path))?;
-        let result = with_vfs_operation(self, access, &resolved.gate_path, || {
-            vfs_path.write_file(payload.bytes)
+        let result = with_vfs_operation(self, access, &resolved.gate_path, &vfs_path, |path| {
+            path.write_file(payload.bytes)
         })?
         .map_err(map_vfs_err);
         audit_fs_content(

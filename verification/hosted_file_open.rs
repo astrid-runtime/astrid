@@ -72,10 +72,13 @@ fn device_admits_guest_fs_probe<E>(
     },
 {
     crate::file_access::admit_device_operation(
-        admission,
-        || -> (result: Result<(u64, u64), E>) ensures result == observed {
+        admission, (mount, path),
+        |(dir, relative): (u64, u64)| -> (result: Result<(u64, u64), E>)
+            requires (dir, relative) == (mount, path)
+            ensures result == observed
+        {
             crate::file_access::Access::<u64>::Probe.probe(
-                mount, path,
+                dir, relative,
                 |dir: u64, relative: u64| -> (result: Result<(u64, u64), E>)
                     requires dir == mount, relative == path
                     ensures result == observed
