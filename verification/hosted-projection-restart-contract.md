@@ -119,8 +119,11 @@ sealed gate with an admitted operation refuses a new operation and cannot
 yield drain evidence. The proof accepts any initial count at both gates.
 After the final callback and connection permits release,
 the listener can use both drain observations and its own exit to retire the
-same selected lease. Native scheduling and eventual progress remain
-refinement obligations. If the cleanup itself is dropped or
+same selected lease. The listener takes its retirement subject from the
+checked close-and-release operation after dropping its socket and releasing
+the exit sender. The cancellation proof now consumes that returned subject
+and exit observation. Native socket closure, channel semantics, scheduling
+and eventual progress remain refinement obligations. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked
 release function records interruption while the kernel is still held,
 drops cleanup's kernel reference, and then releases the original permit. Ordered

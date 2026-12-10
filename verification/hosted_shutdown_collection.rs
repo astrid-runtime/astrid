@@ -174,8 +174,16 @@ fn listener_retires_after_waiter_cancellation<V>(
 
     let selected = drain_sealed_mount(callbacks, admitted_callbacks, lease, || ());
     let selected = drain_sealed_mount(connections, admitted_connections, selected, || ());
+    let retired = crate::mount_retirement::close_before_release(
+        selected, (selected, exit),
+        |endpoint_lease: u64| -> (closed: u64) ensures closed == endpoint_lease { endpoint_lease },
+        |sender_and_lease: (u64, &Result<V, ()>), closed: u64| -> (retired: (u64, &Result<V, ()>))
+            requires closed == sender_and_lease.0
+            ensures retired == sender_and_lease
+        { sender_and_lease },
+    );
     render_native_revocation(
-        callbacks, connections, requested, selected, lease, exit, true, true, true,
+        callbacks, connections, requested, retired.0, lease, retired.1, true, true, true,
         Some(lease), String::new(), String::new(), Ok(()), String::new(),
     )
 }

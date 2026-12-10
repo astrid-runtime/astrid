@@ -156,7 +156,7 @@ def consumer_defects():
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda source: replace_once(source,
             "    ensures exists|receipt: Receipt| close.ensures((listener,), receipt)\n"
-            "        && signal.ensures((exit, receipt), ()),",
+            "        && signal.ensures((exit, receipt), result),",
             "    ensures true,"),
         Path("verification/hosted_mount_listener.rs"),
     )

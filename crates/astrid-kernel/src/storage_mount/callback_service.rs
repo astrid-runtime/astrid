@@ -122,8 +122,16 @@ pub(super) async fn serve_listener(
         }
     }
     let MountedListener { socket, exit } = listener;
-    lease_authority::retirement::close_before_release(socket, exit, drop, |exit, ()| drop(exit));
-    if let Err(error) = retire_lease(kernel.upgrade().as_deref(), &state).await {
+    let retired = lease_authority::retirement::close_before_release(
+        socket,
+        (exit, &state),
+        drop,
+        |(exit, selected), ()| {
+            drop(exit);
+            selected
+        },
+    );
+    if let Err(error) = retire_lease(kernel.upgrade().as_deref(), retired).await {
         tracing::warn!(mount_id = %state.issued.scope.id, %error, "Mount listener could not finish cleanup");
     }
 }
