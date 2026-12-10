@@ -489,16 +489,23 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("borrowed process handle"));
+        let legacy =
+            crate::engine::wasm::bindings::astrid::process1_0_0::host::HostProcessHandle::drop(
+                &mut state,
+                Resource::new_borrow(resource.rep()),
+            )
+            .unwrap_err();
+        assert!(legacy.to_string().contains("borrowed process handle"));
         assert_eq!(state.process_tracker.active_pids_snapshot(), [pid]);
         assert_eq!(state.process_count_total, 1);
         assert_eq!(state.process_count_by_principal.get(&principal), Some(&1));
         assert!(state.resource_table.get(&resource).is_ok());
 
-        HostProcessHandle::drop(
+        crate::engine::wasm::bindings::astrid::process1_0_0::host::HostProcessHandle::drop(
             &mut state,
-            Resource::<ProcessHandle>::new_own(resource.rep()),
+            Resource::new_own(resource.rep()),
         )
-        .expect("creator may clean up after retirement");
+        .expect("creator may clean up through the legacy adapter after retirement");
         assert!(state.process_tracker.active_pids_snapshot().is_empty());
         assert_eq!(state.process_count_total, 0);
         assert!(!state.process_count_by_principal.contains_key(&principal));
