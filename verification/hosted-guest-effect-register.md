@@ -435,7 +435,14 @@ audit sink, every hop requires the entry ID returned by its request precommit
 before the adapter polls transport. The checked receipt selector preserves the
 exact entry ID and returns a refusal for an empty receipt. A loopback regression
 checks that an empty receipt opens no connection. The sink's durable-write
-contract, the native transport and abrupt restart reconciliation remain open.
+contract and the native transport remain open. Native boot scans retained
+principal chains before the audit writer and capsules start. It verifies a
+session before appending a signed incomplete response for an unanswered request.
+The checked matcher requires the original request ID, run, sequence, principal
+UID and capsule actor within the selected chain. It preserves previously signed
+responses. Reopening again finds the reconciliation response and emits no
+duplicate. Recovery reports an unknown outcome and never retries transport.
+Retention of unanswered requests and bounded startup work remain open.
 
 
 These rows exhaust `astrid:http/host@1.0.0`. The 1.0 adapter translates

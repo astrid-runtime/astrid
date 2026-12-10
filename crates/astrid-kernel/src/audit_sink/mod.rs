@@ -26,6 +26,10 @@
 //! recorded as a denial.
 
 mod admission_state;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod http_recovery;
+#[cfg(not(target_family = "wasm"))]
+mod http_recovery_binding;
 mod lane;
 mod marker;
 mod writer;

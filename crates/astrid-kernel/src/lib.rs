@@ -1281,6 +1281,15 @@ impl Kernel {
             )
             .await?;
 
+            #[cfg(not(target_family = "wasm"))]
+            if principal_store.is_some() {
+                crate::audit_sink::http_recovery::reconcile(&audit_log)
+                    .await
+                    .map_err(|error| {
+                        std::io::Error::other(format!("Recover HTTP audit exchanges: {error}"))
+                    })?;
+            }
+
             // The released profile, when present, is now represented by the
             // completed migration ledger. Apply the normal idempotent admin
             // seed before deriving the root principal identity from its key.

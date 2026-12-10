@@ -481,3 +481,140 @@ fn off_runtime_http_completion_is_committed_before_return() {
     assert_eq!(kernel_sink.health().failed, 0);
     kernel_sink.shutdown();
 }
+
+async fn audited_request(sink: &dyn HostAuditSink, principal: &PrincipalId) -> HostAuditReceipt {
+    sink.commit(
+        principal,
+        HostAuditEvent::HttpRequest(request("api.example.com")),
+        HostAuditOutcome::Allowed,
+    )
+    .await
+}
+
+#[test]
+fn restart_reconciles_only_unanswered_http_requests_and_is_idempotent() {
+    use astrid_core::dirs::{AstridHome, WorkspaceLayout};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(temp.path().join("runtime"));
+    let executor = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    let boot = || {
+        crate::Kernel::boot_configured_in_home(
+            home.clone(),
+            SessionId::new(),
+            temp.path().to_owned(),
+            std::collections::HashMap::new(),
+            WorkspaceLayout::default(),
+            |_| Ok(Default::default()),
+        )
+    };
+    let first_runtime = executor();
+    let (original, request_id, complete_id, reply_id) = first_runtime.block_on(async {
+        let (first, _) = boot().await.unwrap();
+        let actor = first
+            .audit_sink
+            .attributed(HostAuditActor {
+                capsule_id: "restart-fixture".to_owned(),
+                wasm_hash: Some(ContentHash::hash(b"restart-fixture")),
+            })
+            .unwrap();
+        let principal = PrincipalId::default();
+        let pending = audited_request(actor.as_ref(), &principal).await;
+        let complete = audited_request(actor.as_ref(), &principal).await;
+        let reply = actor
+            .commit(
+                &principal,
+                HostAuditEvent::HttpResponse(HostHttpResponse {
+                    request: &complete,
+                    status: Some(204),
+                    body_hash: None,
+                    body_len: 0,
+                    complete: true,
+                    provider_request_ids: &[],
+                }),
+                HostAuditOutcome::Allowed,
+            )
+            .await;
+        let request_id = pending.entry_id.unwrap();
+        let original = first.audit_log.get(&request_id).await.unwrap().unwrap();
+        let reply_id = reply.entry_id.unwrap();
+        let complete_id = complete.entry_id.unwrap();
+        drop(actor);
+        first.shutdown(None).await;
+        (original, request_id, complete_id, reply_id)
+    });
+    drop(first_runtime);
+
+    for _ in 0..2 {
+        executor().block_on(async {
+            let (reopened, _) = boot().await.unwrap();
+            assert_recovered_http_audit(&reopened, &original, &request_id, &complete_id, &reply_id)
+                .await;
+            reopened.shutdown(None).await;
+        });
+    }
+}
+
+async fn assert_recovered_http_audit(
+    reopened: &crate::Kernel,
+    original: &astrid_audit::AuditEntry,
+    request_id: &astrid_audit::AuditEntryId,
+    complete_id: &astrid_audit::AuditEntryId,
+    reply_id: &astrid_audit::AuditEntryId,
+) {
+    let principal = PrincipalId::default();
+    let entries = reopened
+        .audit_log
+        .get_principal_entries(&original.session_id, Some(&principal))
+        .await
+        .unwrap();
+    let linked = |id: astrid_audit::AuditEntryId| {
+        entries.iter().filter(move |entry| {
+            matches!(
+                &entry.action,
+                AuditAction::HttpResponse { request_entry_id: Some(link), .. } if *link == id
+            )
+        })
+    };
+    let mut recovered = linked(request_id.clone());
+    let marker = recovered.next().expect("unanswered request reconciled");
+    assert!(recovered.next().is_none(), "recovery must be idempotent");
+    assert!(matches!(
+        (&original.action, &marker.action),
+        (
+            AuditAction::HttpRequest { run_id, sequence, actor, .. },
+            AuditAction::HttpResponse {
+                run_id: recovered_run, sequence: recovered_seq, actor: recovered_actor,
+                complete: false, status: None, body_hash: None, body_len: 0, ..
+            },
+        ) if run_id == recovered_run && sequence == recovered_seq && actor == recovered_actor
+    ));
+    assert!(matches!(
+        &marker.outcome,
+        AuditOutcome::Failure { error } if error == "HTTP outcome unknown after runtime restart"
+    ));
+    assert_eq!(
+        marker.v2.as_ref().and_then(|seal| seal.principal_uid),
+        original.v2.as_ref().and_then(|seal| seal.principal_uid),
+    );
+    assert_eq!(
+        linked(complete_id.clone())
+            .map(|entry| &entry.id)
+            .collect::<Vec<_>>(),
+        [reply_id]
+    );
+    assert!(
+        reopened
+            .audit_log
+            .verify_chain(&original.session_id)
+            .await
+            .unwrap()
+            .valid
+    );
+}

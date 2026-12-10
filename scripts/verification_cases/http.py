@@ -12,6 +12,13 @@ def defects():
             "http_hop::require_audit_entry(entry, unavailable)?",
             "http_hop::require_audit_entry(Some(0), unavailable)?"),
     )
+    yield (
+        "HTTP restart response may ignore the original principal UID",
+        Path("crates/astrid-kernel/src/audit_sink/http_recovery_binding.rs"),
+        lambda text: replace_once(text,
+            "    reference == Some(request) && sequence == reply_sequence\n        && same_run && same_uid && same_actor",
+            "    reference == Some(request) && sequence == reply_sequence\n        && same_run && same_actor"),
+    )
     yield from event_frame_poll()
     yield from bearer_lifetime()
     reservation = Path("crates/astrid-kernel/src/pair_token/reservation_plan.rs")
