@@ -183,7 +183,7 @@ impl Kernel {
         // closing its audit projection. Retained mode publishes the final host
         // projection only after the host task runtime has stopped.
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        self.audit_sink.shutdown();
+        self.audit_sink.shutdown_with_detached_http().await;
         #[cfg(not(target_family = "wasm"))]
         return crate::storage_mount::combine_producer_results(
             mount_shutdown,

@@ -448,32 +448,20 @@ impl Completion {
         self.sink.commit(&self.principal, event, outcome).await;
     }
 
-    /// Append the completion from a synchronous context: on the current
-    /// runtime when there is one, else through the sink's queue.
+    /// Transfer the completion to the sink from a synchronous context.
     fn detach(self) {
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(self.commit());
+        self.sink.complete_http_detached(
+            self.principal,
+            crate::audit_sink::DetachedHttpCompletion {
+                request: self.receipt,
+                status: self.status,
+                body_hash: self.body_hash,
+                body_len: self.body_len,
+                complete: self.complete,
+                request_ids: self.request_ids,
+                failure: self.failure,
             },
-            Err(_) => {
-                let outcome = self
-                    .failure
-                    .as_deref()
-                    .map_or(HostAuditOutcome::Allowed, HostAuditOutcome::Failed);
-                self.sink.record(
-                    &self.principal,
-                    HostAuditEvent::HttpResponse(HostHttpResponse {
-                        request: &self.receipt,
-                        status: self.status,
-                        body_hash: self.body_hash,
-                        body_len: self.body_len,
-                        complete: self.complete,
-                        provider_request_ids: &self.request_ids,
-                    }),
-                    outcome,
-                );
-            },
-        }
+        );
     }
 }
 

@@ -169,7 +169,7 @@ pub enum HostAuditOutcome<'a> {
 /// decided allow/deny by the time it reports; [`record`](Self::record) is a
 /// side effect, never a gate. The only gate is [`admit`](Self::admit), and
 /// only for classes the operator configured as fail-closed.
-pub trait HostAuditSink: Send + Sync {
+pub trait HostAuditSink: Send + Sync + 'static {
     /// Record one sensitive host call against `principal`'s audit chain.
     fn record(
         &self,
@@ -212,6 +212,27 @@ pub trait HostAuditSink: Send + Sync {
         None
     }
 
+    /// Arrange a completion for a caller that cannot await its append.
+    /// Durable sinks can take ownership before returning.
+    fn complete_http_detached(
+        self: std::sync::Arc<Self>,
+        principal: astrid_core::PrincipalId,
+        completion: DetachedHttpCompletion,
+    ) {
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move {
+                    let (event, outcome) = completion.borrow_event();
+                    self.commit(&principal, event, outcome).await;
+                });
+            },
+            Err(_) => {
+                let (event, outcome) = completion.borrow_event();
+                self.record(&principal, event, outcome);
+            },
+        }
+    }
+
     /// Append one record and wait until it is durable.
     ///
     /// For records that must not be lost to queue pressure or must precede
@@ -228,6 +249,43 @@ pub trait HostAuditSink: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = HostAuditReceipt> + Send + 'a>> {
         self.record(principal, event, outcome);
         Box::pin(std::future::ready(HostAuditReceipt::default()))
+    }
+}
+
+/// Owned HTTP response audit data transferred by a synchronous destructor.
+pub struct DetachedHttpCompletion {
+    /// Receipt of the preceding request entry.
+    pub request: HostAuditReceipt,
+    /// Status observed before completion.
+    pub status: Option<u16>,
+    /// Hash over the observed bytes.
+    pub body_hash: Option<astrid_crypto::ContentHash>,
+    /// Number of observed bytes.
+    pub body_len: u64,
+    /// Whether the complete body was observed.
+    pub complete: bool,
+    /// Provider request identifiers observed on the response.
+    pub request_ids: Vec<(String, String)>,
+    /// Failure detail when the result was unsuccessful.
+    pub failure: Option<String>,
+}
+
+impl DetachedHttpCompletion {
+    /// Borrow the complete event and its outcome from the same record.
+    pub fn borrow_event(&self) -> (HostAuditEvent<'_>, HostAuditOutcome<'_>) {
+        (
+            HostAuditEvent::HttpResponse(HostHttpResponse {
+                request: &self.request,
+                status: self.status,
+                body_hash: self.body_hash,
+                body_len: self.body_len,
+                complete: self.complete,
+                provider_request_ids: &self.request_ids,
+            }),
+            self.failure
+                .as_deref()
+                .map_or(HostAuditOutcome::Allowed, HostAuditOutcome::Failed),
+        )
     }
 }
 

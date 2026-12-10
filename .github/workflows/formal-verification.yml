@@ -250,6 +250,17 @@ jobs:
             "$test_binary" --exact "$test"
           done
 
+      - name: Check detached HTTP audit drains before shutdown
+        run: |
+          test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_kernel)
+          test="audit_sink::http_tests::shutdown_drains_an_http_completion_submitted_before_its_first_poll"
+          if ! grep -Fxq -- "$test: test" <<< "$("$test_binary" --list)"; then
+            echo "::error::Required HTTP audit drain test was not discovered: $test"
+            exit 1
+          fi
+          "$test_binary" --exact "$test"
+
       - name: Check native restart drains before publication
         run: |
           test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |

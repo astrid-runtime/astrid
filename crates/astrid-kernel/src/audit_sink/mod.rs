@@ -318,6 +318,7 @@ pub struct KernelAuditSink {
     session_id: SessionId,
     /// Ordered lane and its writer. Producers never block on a full queue.
     queue: Arc<AuditQueue>,
+    detached_http: Arc<crate::runtime_work::RuntimeWork>,
     policy: HostAuditPolicy,
     /// Capsule code identity stamped on every entry this handle writes.
     /// `None` on the kernel's own handle; set on the per-capsule handles the
@@ -378,6 +379,7 @@ impl KernelAuditSink {
         Self {
             session_id: session_id.clone(),
             queue: AuditQueue::new(Arc::clone(&audit_log), session_id, policy, marker),
+            detached_http: Arc::default(),
             policy,
             actor: None,
             audit_log,
@@ -396,6 +398,19 @@ impl KernelAuditSink {
     /// lane run closed.
     pub fn shutdown(&self) {
         self.queue.shutdown();
+    }
+
+    /// Drain admitted detached HTTP appends before stopping the writer.
+    pub(crate) async fn shutdown_with_detached_http(&self) {
+        self.detached_http.close_and_drain().await;
+        self.shutdown();
+    }
+
+    fn note_detached_http_failure(&self, detail: &str) {
+        let mut health = self.queue.shared.health();
+        health.failed = health.failed.saturating_add(1);
+        health.last_error = Some(detail.to_owned());
+        warn!(security_event = true, %detail, "detached HTTP audit completion did not persist");
     }
 
     /// Map a neutral host event onto the internal audit action, stamped with
@@ -660,6 +675,38 @@ impl HostAuditSink for KernelAuditSink {
             actor: Some(Arc::new(coverage::to_capsule_actor(&actor))),
             ..self.clone()
         }))
+    }
+
+    fn complete_http_detached(
+        self: Arc<Self>,
+        principal: PrincipalId,
+        completion: astrid_capsule::DetachedHttpCompletion,
+    ) {
+        let Some(work) = self.detached_http.admit_owned() else {
+            self.note_detached_http_failure("audit is shutting down");
+            return;
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move {
+                    let _work = work;
+                    let (event, outcome) = completion.borrow_event();
+                    if self
+                        .commit(&principal, event, outcome)
+                        .await
+                        .entry_id
+                        .is_none()
+                    {
+                        self.note_detached_http_failure("no durable receipt");
+                    }
+                });
+            },
+            Err(_) => {
+                let _work = work;
+                let (event, outcome) = completion.borrow_event();
+                self.record(&principal, event, outcome);
+            },
+        }
     }
 
     fn commit<'a>(
