@@ -7,7 +7,7 @@ use crate::engine::wasm::bindings::astrid::identity::host::{
 };
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
-use crate::security::IdentityEffect;
+use crate::security::{IdentityDispatch, IdentityEffect};
 
 fn map_store_err(err: impl std::fmt::Display) -> ErrorCode {
     let s = err.to_string();
@@ -40,86 +40,95 @@ impl HostState {
         let security = self.security.clone().ok_or(ErrorCode::CapabilityDenied)?;
         let capsule_id = self.capsule_id.to_string();
 
+        let dispatch = IdentityDispatch::new(identity_store, effect);
         util::bounded_block_on(&self.runtime_handle, &self.blocking_semaphore, async move {
-            security
-                .check_identity(&capsule_id, effect.operation())
+            let permission = security
+                .check_identity(&capsule_id, dispatch.operation())
                 .await
-                .map_err(|e| ErrorCode::Unknown(format!("security: {e}")))?;
-
-            match effect {
-                IdentityEffect::Resolve {
-                    platform,
-                    platform_user_id,
-                } => {
-                    let user = identity_store
-                        .resolve(&platform, &platform_user_id)
-                        .await
-                        .map_err(map_store_err)?
-                        .ok_or(ErrorCode::LinkNotFound)?;
-                    Ok(IdentityOutput::Resolved(IdentityResolveResponse {
-                        user_id: user.id.to_string(),
-                        display_name: user.display_name,
-                    }))
-                },
-                IdentityEffect::Link {
-                    platform,
-                    platform_user_id,
-                    user_id,
-                    method,
-                } => {
-                    identity_store
-                        .link(
-                            &platform,
-                            &platform_user_id,
-                            uuid::Uuid::from_bytes(user_id),
-                            &method,
-                        )
-                        .await
-                        .map_err(map_store_err)?;
-                    Ok(IdentityOutput::Unit)
-                },
-                IdentityEffect::Unlink {
-                    platform,
-                    platform_user_id,
-                } => {
-                    let removed = identity_store
-                        .unlink(&platform, &platform_user_id)
-                        .await
-                        .map_err(map_store_err)?;
-                    if removed {
-                        Ok(IdentityOutput::Unit)
-                    } else {
-                        Err(ErrorCode::LinkNotFound)
-                    }
-                },
-                IdentityEffect::CreateUser { display_name } => {
-                    let user = identity_store
-                        .create_user(display_name.as_deref())
-                        .await
-                        .map_err(map_store_err)?;
-                    Ok(IdentityOutput::Created(IdentityCreateUserResponse {
-                        user_id: user.id.to_string(),
-                    }))
-                },
-                IdentityEffect::ListLinks { user_id } => {
-                    let links = identity_store
-                        .list_links(uuid::Uuid::from_bytes(user_id))
-                        .await
-                        .map_err(map_store_err)?;
-                    Ok(IdentityOutput::Links(
-                        links
-                            .into_iter()
-                            .map(|link| PlatformLink {
-                                platform: link.platform,
-                                platform_user_id: link.platform_user_id,
-                                linked_at: link.linked_at.to_rfc3339(),
-                                method: link.method,
-                            })
-                            .collect(),
-                    ))
-                },
-            }
+                .map_err(|e| ErrorCode::Unknown(format!("security: {e}")));
+            dispatch
+                .after_check(permission, dispatch_identity_store)?
+                .await
         })
+    }
+}
+
+async fn dispatch_identity_store(
+    identity_store: std::sync::Arc<dyn astrid_storage::IdentityStore>,
+    effect: IdentityEffect,
+) -> Result<IdentityOutput, ErrorCode> {
+    match effect {
+        IdentityEffect::Resolve {
+            platform,
+            platform_user_id,
+        } => {
+            let user = identity_store
+                .resolve(&platform, &platform_user_id)
+                .await
+                .map_err(map_store_err)?
+                .ok_or(ErrorCode::LinkNotFound)?;
+            Ok(IdentityOutput::Resolved(IdentityResolveResponse {
+                user_id: user.id.to_string(),
+                display_name: user.display_name,
+            }))
+        },
+        IdentityEffect::Link {
+            platform,
+            platform_user_id,
+            user_id,
+            method,
+        } => {
+            identity_store
+                .link(
+                    &platform,
+                    &platform_user_id,
+                    uuid::Uuid::from_bytes(user_id),
+                    &method,
+                )
+                .await
+                .map_err(map_store_err)?;
+            Ok(IdentityOutput::Unit)
+        },
+        IdentityEffect::Unlink {
+            platform,
+            platform_user_id,
+        } => {
+            let removed = identity_store
+                .unlink(&platform, &platform_user_id)
+                .await
+                .map_err(map_store_err)?;
+            if removed {
+                Ok(IdentityOutput::Unit)
+            } else {
+                Err(ErrorCode::LinkNotFound)
+            }
+        },
+        IdentityEffect::CreateUser { display_name } => {
+            let user = identity_store
+                .create_user(display_name.as_deref())
+                .await
+                .map_err(map_store_err)?;
+            Ok(IdentityOutput::Created(IdentityCreateUserResponse {
+                user_id: user.id.to_string(),
+            }))
+        },
+        IdentityEffect::ListLinks { user_id } => {
+            let links = identity_store
+                .list_links(uuid::Uuid::from_bytes(user_id))
+                .await
+                .map_err(map_store_err)?;
+            Ok(IdentityOutput::Links(
+                links
+                    .into_iter()
+                    .map(|link| PlatformLink {
+                        platform: link.platform,
+                        platform_user_id: link.platform_user_id,
+                        linked_at: link.linked_at.to_rfc3339(),
+                        method: link.method,
+                    })
+                    .collect(),
+            ))
+        },
     }
 }
 

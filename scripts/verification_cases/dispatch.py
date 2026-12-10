@@ -182,6 +182,11 @@ def defects():
             lambda source: replace_once(source, "while i < grants.len()", "while i < grants.len() && i == 0"),
         ),
         (
+            "identity store work may be constructed after permission denial",
+            Path("crates/astrid-capsule/src/security/identity.rs"),
+            lambda source: replace_once(source, "        permission?;\n        Ok(dispatch(self.store, self.effect))", "        Ok(dispatch(self.store, self.effect))"),
+        ),
+        (
             "identity link effect checks the resolve grant",
             Path("crates/astrid-capsule/src/security/identity.rs"),
             lambda source: edit_function(
