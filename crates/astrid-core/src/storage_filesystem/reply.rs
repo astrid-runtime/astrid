@@ -150,6 +150,25 @@ pub enum StorageFilesystemReply {
 }
 
 impl StorageFilesystemReply {
+    /// Pass the exact envelope to its wire-version serializer.
+    pub fn serialize_with<R, V1, V2>(self, v1: V1, v2: V2) -> (out: R)
+        where V1: FnOnce(StorageFilesystemResponseV1) -> R,
+            V2: FnOnce(StorageFilesystemResponseV2) -> R,
+        requires match self {
+            Self::V1(frame) => v1.requires((frame,)),
+            Self::V2(frame) => v2.requires((frame,)),
+        },
+        ensures match self {
+            Self::V1(frame) => v1.ensures((frame,), out),
+            Self::V2(frame) => v2.ensures((frame,), out),
+        },
+    {
+        match self {
+            Self::V1(frame) => v1(frame),
+            Self::V2(frame) => v2(frame),
+        }
+    }
+
     /// Require a live lease for every envelope except the exact stale notice.
     #[must_use]
     pub fn requires_live_lease(&self, stale_message: &str) -> (live: bool)

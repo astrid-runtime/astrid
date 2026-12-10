@@ -6,6 +6,14 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount wire serialization may replace the selected envelope output",
+        Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
+        lambda source: replace_once(source,
+            "            Self::V1(frame) => v1.ensures((frame,), out),",
+            "            Self::V1(_) => true,"),
+        Path("verification/hosted_mount_reply.rs"),
+    )
+    yield (
         "bound mount refusal may flush without its exact frame",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(source,

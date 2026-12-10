@@ -21,6 +21,34 @@ fn mount_reply_writer_receives_dispatch_lease<L, R>(lease: L, reply: R)
     storage_callback::BoundReply::new(lease, reply).into_parts()
 }
 
+// The bound reply selects the matching native serializer without changing
+// the correlated response supplied to it.
+fn bound_refusal_selects_exact_wire_serializer(
+    listener: u64, reply: crate::mount_wire_reply::StorageFilesystemReply,
+    version: crate::mount_wire_reply::StorageFilesystemReplyVersion, request: String,
+    v1: Result<Vec<u8>,u8>, v2: Result<Vec<u8>,u8>,
+) -> (out: (u64, Result<Vec<u8>,u8>))
+    requires crate::lease_model::exact_credential_refusal(reply, version, request),
+    ensures out == (listener, match version {
+        crate::mount_wire_reply::StorageFilesystemReplyVersion::V1 => v1,
+        crate::mount_wire_reply::StorageFilesystemReplyVersion::V2 => v2,
+    }),
+{
+    use crate::mount_wire_reply::{StorageFilesystemReply,StorageFilesystemResponseV1,StorageFilesystemResponseV2};
+    let (bound, envelope) = mount_reply_writer_receives_dispatch_lease(listener,reply);
+    let encoded = envelope.serialize_with(
+        |frame: StorageFilesystemResponseV1| -> (bytes: Result<Vec<u8>,u8>)
+            requires envelope == StorageFilesystemReply::V1(frame)
+            ensures bytes == v1
+        { v1 },
+        |frame: StorageFilesystemResponseV2| -> (bytes: Result<Vec<u8>,u8>)
+            requires envelope == StorageFilesystemReply::V2(frame)
+            ensures bytes == v2
+        { v2 },
+    );
+    (bound,encoded)
+}
+
 fn v1_v2_mount_reply_expiry_policy_agrees(
     outcome: crate::mount_wire_reply::StorageFilesystemOutcomeV1, stale: &str,
 ) -> (requires_live: bool)

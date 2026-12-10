@@ -158,8 +158,10 @@ idle and wall-clock deadlines to be live before handing the exact refusal
 to the writer. This observation cannot renew the deadline. The reply framing
 proof consumes the listener-bound refusal and a serializer observation. A
 flush requires the complete bounded frame with the exact computed prefix
-and body, and uses that same listener as its subject. The model assumes
-serializer correspondence and the reported native write counts.
+and body, and uses that same listener as its subject. The production writer
+uses checked dispatch to send the exact envelope to its version's serializer
+and take that serializer's result. The model assumes Serde's byte-level
+encoding and the reported native write counts.
 A failed endpoint observation returns its original error before either step.
 The native subprocess regression drops the revocation waiter with the
 listener paused, lets the listener finish, exits the first process, and

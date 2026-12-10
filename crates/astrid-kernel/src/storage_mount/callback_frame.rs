@@ -152,10 +152,10 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
 ) -> Result<(), io::Error> {
     let (lease, response) = response.into_parts();
     let requires_live = response.requires_live_lease(STALE_LEASE);
-    let encoded = match response {
-        CallbackResponse::V1(response) => serde_json::to_vec(&response),
-        CallbackResponse::V2(response) => serde_json::to_vec(&response),
-    };
+    let encoded = response.serialize_with(
+        |response| serde_json::to_vec(&response),
+        |response| serde_json::to_vec(&response),
+    );
     let bytes = encoded.map_err(io::Error::other)?;
     let prefix = reply_frame_prefix(bytes.len(), MAX_CALLBACK_FRAME_BYTES).map_err(|error| {
         let message = match error {
