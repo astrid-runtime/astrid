@@ -7,6 +7,21 @@ use super::{FrontendLink, IdentityError, KvIdentityStore, Uuid};
 use crate::StorageError;
 
 impl KvIdentityStore {
+    pub(super) fn bind_link_address(
+        key: &str,
+        link: FrontendLink,
+    ) -> Result<FrontendLink, StorageError> {
+        super::record_binding::bind_row(
+            link,
+            key,
+            StorageError::Serialization(format!(
+                "stored frontend link does not match address {key}"
+            )),
+            |row| Self::link_key(&row.platform, &row.platform_user_id),
+            |expected, actual| expected == actual.as_str(),
+        )
+    }
+
     pub(super) async fn scan_user_links(
         &self,
         user: Uuid,
@@ -37,6 +52,7 @@ impl KvIdentityStore {
                             "invalid stored frontend link {key}: {error}"
                         ))
                     })?;
+                    let link = Self::bind_link_address(key, link)?;
                     if link.astrid_user_id == user {
                         selected.lock().push((key.to_owned(), link));
                     }

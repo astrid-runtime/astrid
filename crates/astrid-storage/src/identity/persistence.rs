@@ -93,10 +93,22 @@ impl KvIdentityStore {
         &self,
         id: Uuid,
     ) -> Result<Option<PersistedUser>, IdentityError> {
-        self.kv
+        let record: Option<PersistedUser> = self
+            .kv
             .get_json(&Self::user_key(id))
             .await
-            .map_err(|error| IdentityError::Storage(error.to_string()))
+            .map_err(storage_error)?;
+        record
+            .map(|row| {
+                super::record_binding::bind_row(
+                    row,
+                    &id,
+                    IdentityError::Storage(format!("stored user does not match address {id}")),
+                    |record| record.user.id,
+                    |expected, actual| expected == actual,
+                )
+            })
+            .transpose()
     }
 
     pub(super) async fn index_display_name(

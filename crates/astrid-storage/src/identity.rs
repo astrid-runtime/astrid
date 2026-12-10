@@ -30,6 +30,7 @@ mod create_commit;
 mod deletion;
 mod links;
 mod persistence;
+mod record_binding;
 use persistence::PersistedUser;
 
 // Keep these established public items nominally in `identity` while their
@@ -402,7 +403,11 @@ impl IdentityStore for KvIdentityStore {
             .map_err(|e| IdentityError::Storage(e.to_string()))?;
 
         match link {
-            Some(l) => self.get_user(l.astrid_user_id).await,
+            Some(link) => {
+                let link = Self::bind_link_address(&key, link)
+                    .map_err(|error| IdentityError::Storage(error.to_string()))?;
+                self.get_user(link.astrid_user_id).await
+            },
             None => Ok(None),
         }
     }

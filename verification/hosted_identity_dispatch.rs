@@ -49,4 +49,14 @@ fn new_named_user_rows(user: u128, name: u64) -> (out: (u128, (u128, u64)))
     )
 }
 
+fn selected_identity_record(expected: u128, decoded: (u128,u64), mismatch: u8)
+    -> (out: Result<(u128,u64),u8>)
+    ensures out == if decoded.0 == expected { Ok(decoded) } else { Err(mismatch) },
+{
+    crate::identity_record_binding::bind_row(decoded, &expected, mismatch,
+        |row: &(u128,u64)| -> (id: u128) ensures id == row.0, { row.0 },
+        |expected: &u128, observed: &u128| -> (same: bool)
+            ensures same == (*expected == *observed), { *expected == *observed })
+}
+
 }

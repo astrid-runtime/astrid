@@ -488,3 +488,43 @@ async fn failed_conditional_cleanup_preserves_the_user_name_and_link() {
         Some(target)
     );
 }
+
+#[tokio::test]
+async fn identity_reads_refuse_records_stored_at_the_wrong_address() {
+    let scope = ScopedKvStore::new(Arc::new(MemoryKvStore::new()), "system:identity").unwrap();
+    let store = KvIdentityStore::new(scope.clone());
+    let user = store.create_user(Some("target")).await.unwrap();
+    let other = store.create_user(Some("other")).await.unwrap();
+    let link = store
+        .link("matrix", "target", user.id, "test")
+        .await
+        .unwrap();
+    let wrong_key = KvIdentityStore::link_key("matrix", "other");
+    scope.set_json(&wrong_key, &link).await.unwrap();
+
+    assert!(matches!(
+        store.resolve("matrix", "other").await,
+        Err(IdentityError::Storage(reason)) if reason.contains("does not match address")
+    ));
+    assert!(matches!(
+        store.list_links(user.id).await,
+        Err(IdentityError::Storage(reason)) if reason.contains("does not match address")
+    ));
+    assert_eq!(
+        store.resolve("matrix", "target").await.unwrap().unwrap().id,
+        user.id
+    );
+
+    let original_key = KvIdentityStore::user_key(user.id);
+    let other_key = KvIdentityStore::user_key(other.id);
+    let transplanted = scope.get(&other_key).await.unwrap().unwrap();
+    scope.set(&original_key, transplanted).await.unwrap();
+    assert!(matches!(
+        store.get_user(user.id).await,
+        Err(IdentityError::Storage(reason)) if reason.contains("does not match address")
+    ));
+    assert!(matches!(
+        store.resolve("matrix", "target").await,
+        Err(IdentityError::Storage(reason)) if reason.contains("does not match address")
+    ));
+}
