@@ -537,7 +537,10 @@ async fn lookup_host_audit_admission_and_completion_use_the_requested_hostname()
     let event = CapturedEvent::NetLookup("1.1.1.1".into());
     let (mut state, sink) = state_with_admitting_sink(false);
     assert!(state.lookup_host("1.1.1.1".into()).is_ok());
-    assert_eq!(*sink.admits.lock().unwrap(), [event.clone()]);
+    assert_eq!(
+        sink.admits.lock().unwrap().as_slice(),
+        std::slice::from_ref(&event)
+    );
     assert_eq!(
         sink.inner.snapshot(),
         [(
