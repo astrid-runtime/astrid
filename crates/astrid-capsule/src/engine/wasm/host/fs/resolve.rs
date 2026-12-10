@@ -421,16 +421,21 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn file_reads_use_the_selected_mount_and_its_registered_handle() {
-        use crate::engine::wasm::bindings::astrid::fs::host::{FileType, Host};
+        use crate::engine::wasm::bindings::astrid::fs::host::{ErrorCode, FileType, Host};
         use crate::engine::wasm::host_state::{PrincipalMount, PrincipalMountLocation};
         use crate::engine::wasm::test_fixtures::minimal_host_state;
 
+        use std::time::{Duration, UNIX_EPOCH};
+
         let directory = tempfile::tempdir().unwrap();
-        let mount = |name: &str| {
+        let mount = |name: &str, seconds: u64| {
             let root = directory.path().join(name);
             std::fs::create_dir(&root).unwrap();
             std::fs::write(root.join("marker"), name).unwrap();
-            std::fs::write(root.join(name), b"mount-only").unwrap();
+            let file = std::fs::File::create(root.join(name)).unwrap();
+            file.set_len(seconds % 17 + 1).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+                .unwrap();
             let handle = astrid_capabilities::DirHandle::new();
             PrincipalMount {
                 vfs: Arc::new(
@@ -441,20 +446,21 @@ mod tests {
             }
         };
         let mut state = minimal_host_state(tokio::runtime::Handle::current());
-        state.workspace = Some(mount("workspace"));
-        state.home = Some(mount("home"));
-        state.tmp = Some(mount("tmp"));
-        state.invocation_workspace = Some(mount("caller-workspace"));
-        state.invocation_home = Some(mount("caller-home"));
-        state.invocation_tmp = Some(mount("caller-tmp"));
+        state.workspace = Some(mount("workspace", 1_700_000_001));
+        state.home = Some(mount("home", 1_700_000_002));
+        state.tmp = Some(mount("tmp", 1_700_000_003));
+        state.invocation_workspace = Some(mount("caller-workspace", 1_700_000_004));
+        state.invocation_home = Some(mount("caller-home", 1_700_000_005));
+        state.invocation_tmp = Some(mount("caller-tmp", 1_700_000_006));
         for prefix in ["caller-", ""] {
             state.workspace_root = directory.path().join(format!("{prefix}workspace"));
-            for (path, target) in [
-                ("cwd://marker", "workspace"),
-                ("marker", "workspace"),
-                ("home://marker", "home"),
-                ("/tmp/marker", "tmp"),
+            for (path, target, base_seconds) in [
+                ("cwd://marker", "workspace", 1_700_000_001u64),
+                ("marker", "workspace", 1_700_000_001),
+                ("home://marker", "home", 1_700_000_002),
+                ("/tmp/marker", "tmp", 1_700_000_003),
             ] {
+                let seconds = base_seconds + if prefix.is_empty() { 0 } else { 3 };
                 assert_eq!(
                     state.read_file(path.to_owned()).unwrap(),
                     format!("{prefix}{target}").as_bytes()
@@ -462,10 +468,12 @@ mod tests {
                 let exact = path.replace("marker", &format!("{prefix}{target}"));
                 let other = path.replace("marker", &format!("{prefix}other"));
                 let stat = state.fs_stat(exact.clone()).unwrap();
-                assert_eq!(stat.size, 10);
+                assert_eq!(stat.size, seconds % 17 + 1);
                 assert!(matches!(stat.kind, FileType::Regular));
                 assert_eq!(stat.mode, 0);
-                assert_eq!(stat.modified.unwrap().nanoseconds, 0);
+                let modified = stat.modified.unwrap();
+                assert_eq!(modified.seconds, i64::try_from(seconds).unwrap());
+                assert_eq!(modified.nanoseconds, 0);
                 assert!(stat.created.is_none());
                 assert!(stat.accessed.is_none());
                 assert!(state.fs_exists(exact).unwrap());
@@ -476,7 +484,12 @@ mod tests {
                         .unwrap()
                         .contains(&format!("{prefix}{target}"))
                 );
-                assert!(!state.fs_exists(other).unwrap());
+                assert!(!state.fs_exists(other.clone()).unwrap());
+                assert!(matches!(state.fs_stat(other), Err(ErrorCode::NotFound)));
+                assert!(matches!(
+                    state.fs_stat(root.to_owned()).unwrap().kind,
+                    FileType::Directory
+                ));
             }
             state.invocation_workspace = None;
             state.invocation_home = None;
