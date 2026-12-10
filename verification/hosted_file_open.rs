@@ -239,6 +239,36 @@ fn guest_write_binds_audit_digest_to_bytes<'a>(bytes: &'a [u8])
     )
 }
 
+// The dispatched effect binds the post-admission mount, audited bytes,
+// and write/close outcome in one composition.
+fn guest_write_dispatches_the_audited_bytes<'a, E>(
+    target: u64, bytes: &'a [u8], admitted: Result<u64, E>,
+    written: Result<(), E>, closed: Result<(), E>,
+) -> (result: Result<(u64, u64, &'a [u8], Result<(), E>), E>)
+    ensures result == match admitted {
+        Err(error) => Err(error),
+        Ok(guard) => Ok((guard, target, bytes,
+            match written { Err(error) => Err(error), Ok(()) => closed })),
+    },
+{
+    use crate::file_access::{admit_device_operation, dispatch_write_payload, write_completion};
+    let payload = guest_write_binds_audit_digest_to_bytes(bytes);
+    let (guard, effect) = admit_device_operation(admitted, target,
+        |selected: u64| -> (effect: (u64, &'a [u8], Result<(), E>))
+            requires selected == target
+            ensures effect == (target, bytes, match written { Err(error) => Err(error), Ok(()) => closed })
+        {
+            dispatch_write_payload(selected, payload,
+                |actual: u64, content: &'a [u8]| -> (effect: (u64, &'a [u8], Result<(), E>))
+                    requires actual == target, content == bytes
+                    ensures effect == (target, bytes, match written { Err(error) => Err(error), Ok(()) => closed })
+                { (actual, content, write_completion(written, closed)) },
+            )
+        },
+    )?;
+    Ok((guard, effect.0, effect.1, effect.2))
+}
+
 struct Flags(bool,bool,bool,bool);
 impl Options for Flags {
     closed spec fn flags(&self) -> (bool,bool,bool,bool) { (self.0,self.1,self.2,self.3) }

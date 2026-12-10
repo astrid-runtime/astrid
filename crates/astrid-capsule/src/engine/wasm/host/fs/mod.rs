@@ -630,7 +630,7 @@ impl fs::Host for HostState {
         let access = FsAccess::Write(content_hash);
         admit(self, access.event(&resolved.gate_path))?;
         let result = with_vfs_operation(self, access, &resolved.gate_path, &vfs_path, |path| {
-            path.write_file(payload.bytes)
+            access::dispatch_write_payload(path, payload, ResolvedVfsPath::write_file)
         })?
         .map_err(map_vfs_err);
         audit_fs_content(

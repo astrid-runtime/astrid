@@ -31,6 +31,13 @@ def defects():
         consumer,
     )
     yield (
+        "guest write dispatch may change the audited payload",
+        access,
+        lambda s: replace_once(s, "    ensures write.ensures((target, payload.bytes), result),",
+                               "    ensures true,"),
+        consumer,
+    )
+    yield (
         "guest read disclosure may substitute a different bounded buffer",
         access,
         lambda s: replace_once(s,

@@ -133,6 +133,16 @@ pub(super) fn bind_write_payload<'a, H, Digest: FnOnce(&'a [u8]) -> H>(
     WritePayload { bytes, digest: digest(bytes) }
 }
 
+/// Let the write adapter use only the bytes whose digest was admitted.
+pub(super) fn dispatch_write_payload<'a, H, T, R, Write: FnOnce(T, &'a [u8]) -> R>(
+    target: T, payload: WritePayload<'a, H>, write: Write,
+) -> (result: R)
+    requires write.requires((target, payload.bytes)),
+    ensures write.ensures((target, payload.bytes), result),
+{
+    write(target, payload.bytes)
+}
+
 /// Close is attempted after every completed write. If both fail, keep the write error.
 pub(super) fn write_completion<E>(written: Result<(), E>, closed: Result<(), E>)
     -> (result: Result<(), E>)
