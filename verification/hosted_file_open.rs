@@ -16,30 +16,58 @@ fn unsupported_guest_file_operation_refuses<R>(
     crate::guest_file_refusal::refuse(operation)
 }
 
-// Follow the exact admitted mount and path into the existence callback.
+// Follow principal policy, mount selection and device admission into the
+// exact existence callback. The production adapter holds both guards.
 fn guest_existence_uses_admitted_mount(
     mounts: (Option<u64>, Option<u64>, Option<u64>), target: VfsTarget,
-    path: u64, observed: Result<bool,u8>,
-) -> (result: Result<bool,u8>)
-    ensures result == if target is Workspace && mounts.0.is_some()
-        || target is Home && mounts.1.is_some()
-        || target is Tmp && mounts.2.is_some()
-    { Ok(observed == Ok(true)) } else { Err(1u8) },
+    gate_path: u64, path: u64, principal: Result<u64, u8>, device: Result<u64, u8>,
+    observed: Result<bool, u8>, missing: u8,
+) -> (result: Result<(u64, u64, bool), u8>)
+    ensures result == match principal {
+        Err(error) => Err(error),
+        Ok(principal_guard) => if (match target {
+            VfsTarget::Workspace => mounts.0, VfsTarget::Home => mounts.1, VfsTarget::Tmp => mounts.2,
+        }).is_none() { Err(missing) } else {
+            match device {
+                Err(error) => Err(error),
+                Ok(device_guard) => Ok((principal_guard, device_guard, observed == Ok(true))),
+            }
+        },
+    },
 {
-    let (_, mount, relative) = target.admitted(path, path, mounts, 1u8,
-        |gate: u64| -> (admission: Result<(),u8>) requires gate == path
-            ensures admission == Ok(()) { Ok(()) },
+    let ((principal_guard, probe), mount, relative) = target.admitted(
+        gate_path, path, mounts, missing,
+        |gate: u64| -> (admission: Result<(u64, Access<u64>), u8>)
+            requires gate == gate_path
+            ensures admission == match principal {
+                Err(error) => Err(error), Ok(guard) => Ok((guard, Access::<u64>::Probe)),
+            }
+        {
+            Access::<u64>::Probe.authorize(gate,
+                |policy: Policy, spelling: u64| -> (out: Result<u64, u8>)
+                    requires policy == Policy::Read, spelling == gate_path
+                    ensures out == principal
+                { principal },
+            )
+        },
     )?;
-    let probe = Access::<u64>::Probe;
-    let native = probe.probe(mount, relative,
-        |selected: u64, address: u64| -> (result: Result<bool,u8>)
-            requires address == path,
-                match target { VfsTarget::Workspace => mounts.0 == Some(selected),
-                    VfsTarget::Home => mounts.1 == Some(selected), VfsTarget::Tmp => mounts.2 == Some(selected) },
+    let (device_guard, native) = crate::file_access::admit_device_operation(
+        device, (mount, relative),
+        |(dir, address): (u64, u64)| -> (result: Result<bool, u8>)
+            requires dir == mount, address == relative
             ensures result == observed
-        { observed },
-    ).unwrap();
-    Ok(crate::file_access::disclose_existence(native))
+        {
+            probe.probe(dir, address,
+                |selected: u64, address: u64| -> (result: Result<bool, u8>)
+                    requires address == path,
+                        match target { VfsTarget::Workspace => mounts.0 == Some(selected),
+                            VfsTarget::Home => mounts.1 == Some(selected), VfsTarget::Tmp => mounts.2 == Some(selected) },
+                    ensures result == observed
+                { observed },
+            ).unwrap()
+        },
+    )?;
+    Ok((principal_guard, device_guard, crate::file_access::disclose_existence(native)))
 }
 
 // A probe retains the admitted address and forwards only that native result

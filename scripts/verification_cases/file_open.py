@@ -24,6 +24,13 @@ def defects():
         yield (f"guest file open loses {label}", access,
                lambda s, a=before, b=after: replace_once(s, a, b), consumer)
     yield (
+        "guest probe admission may substitute its selected mount",
+        Path("crates/astrid-capsule/src/engine/wasm/mount_selection.rs"),
+        lambda s: replace_once(s, "                    && Some(mount) == selected && address == path,",
+                               "                    && address == path,"),
+        consumer,
+    )
+    yield (
         "guest filesystem dispatch may lose the admitted path",
         access,
         lambda s: replace_once(s, "            && held == guard && start.ensures((subject,), future),",

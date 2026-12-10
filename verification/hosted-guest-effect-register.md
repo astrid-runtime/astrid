@@ -69,7 +69,7 @@ I/O in its adapter.
 | `file-handle.stat` | Refuses; no metadata read | `fs/file_handle.rs` | Prove no native stat or disclosure. |
 | `file-handle.set-len` | Refuses; no truncate | `fs/file_handle.rs` | Prove no native truncate. |
 | `fs-open` | Refuses; no file handle allocated | `fs/mod.rs` | Prove no native open or resource insertion. |
-| `fs-exists` | Probes existence at the resolved VFS path | `fs/mod.rs` | Checked dispatch passes the admitted mount handle and relative path into the probe and returns true only for an affirmative backend result. Native path conversion and VFS/OS effects remain open. |
+| `fs-exists` | Probes existence at the resolved VFS path | `fs/mod.rs` | Checked dispatch passes the admitted mount handle and relative path into the probe and returns true only for an affirmative backend result. The existence proof composes principal policy and device admission through exact mount selection. Native path conversion and VFS/OS effects remain open. |
 | `fs-mkdir` | Probes parent then creates at the resolved VFS path | `fs/mod.rs` | Checked write dispatch uses the admitted directory handle and path. Parent lookup and native create correspondence under races remain open. |
 | `fs-mkdir-all` | Creates directories at the resolved VFS path | `fs/mod.rs` | Checked write dispatch uses the admitted directory handle and path. Native recursive creation still needs per-component correspondence. |
 | `fs-readdir` | Discloses names at the resolved VFS directory | `fs/mod.rs` | The checked probe binds the input to the admitted mount and path. The checked projection preserves the backend entry count and name at each position. Native enumeration and generation lifetime remain open. |
