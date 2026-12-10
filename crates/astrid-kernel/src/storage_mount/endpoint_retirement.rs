@@ -52,6 +52,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cleanup_without_kernel_preserves_manifest_until_pipe_retires() {
+        let work = tempfile::tempdir().unwrap();
+        let resource = work.path().join("lease");
+        std::fs::create_dir(&resource).unwrap();
+        let manifest = resource.join(super::super::LEASE_MANIFEST_NAME);
+        std::fs::write(&manifest, b"fixture").unwrap();
+        let endpoint = work.path().join("callback");
+        let listener = local_transport::bind(&endpoint).unwrap();
+
+        let error = super::super::cleanup_without_kernel(&resource, &endpoint)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(manifest.exists());
+        drop(listener);
+        super::super::cleanup_without_kernel(&resource, &endpoint)
+            .await
+            .unwrap();
+        assert!(!resource.exists());
+    }
+
+    #[tokio::test]
     async fn waits_for_the_endpoint_owner_to_close() {
         let work = tempfile::tempdir().unwrap();
         let endpoint = work.path().join("callback");

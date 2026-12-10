@@ -618,6 +618,13 @@ async fn retire_lease(kernel: &Kernel, state: &Arc<StorageMountLeaseState>) -> R
 }
 
 #[cfg(any(unix, windows))]
+async fn cleanup_without_kernel(resource: &Path, endpoint: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    endpoint_retirement::wait_until_absent(endpoint).await?;
+    remove_mount_resources(resource, endpoint)
+}
+
+#[cfg(any(unix, windows))]
 fn bind_private_listener(
     resource_path: &Path,
     callback_path: &Path,
@@ -743,7 +750,10 @@ async fn serve_listener(
         }
     } else {
         wait_for_callbacks(&state).await;
-        cleanup_resource(&state.resource_path, &state.callback_path);
+        if let Err(error) = cleanup_without_kernel(&state.resource_path, &state.callback_path).await
+        {
+            tracing::warn!(mount_id = %state.mount_id, %error, "Mount listener cleanup remains pending");
+        }
     }
 }
 
