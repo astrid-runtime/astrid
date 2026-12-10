@@ -10,6 +10,16 @@ use crate::engine::wasm::bindings::astrid::net::host::{Host as _, HostTcpListene
 use crate::engine::wasm::host_state::HostState;
 use crate::engine::wasm::test_fixtures::minimal_host_state;
 
+#[tokio::test(flavor = "multi_thread")]
+async fn lookup_host_returns_ip_literals_without_a_port() {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+
+    for ip in ["1.1.1.1", "2606:4700:4700::1111"] {
+        // Numeric inputs exercise the host import without querying external DNS.
+        assert_eq!(state.lookup_host(ip.into()).unwrap(), [ip]);
+    }
+}
+
 #[test]
 fn max_active_streams_pinned() {
     assert_eq!(MAX_ACTIVE_STREAMS, 8);
