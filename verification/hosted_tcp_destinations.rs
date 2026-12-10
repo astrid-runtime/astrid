@@ -189,6 +189,31 @@ fn admitted_tcp_peer_retains_socket<S>(
     out
 }
 
+// An unconfirmed socket leaves the table untouched. A confirmed socket
+// takes fresh quota and publishes under the handle returned by the table.
+fn publish_confirmed_outbound_tcp<S,H,E,B:crate::net_reservation::StreamTable<S,H,E>>(
+    table:&mut B, answers:&[(bool,u16,u128)], port:u16, peer:(bool,u16,u128), socket:S,
+) -> (out:Option<Result<H,crate::net_reservation::RegisterError<E>>>)
+    ensures ({
+        use crate::net_reservation::{Event, RegisterError};
+        let before = old(table).events();
+        let charged = before.push(Event::Reserve(true));
+        final(table).events() == match out {
+            None => before,
+            Some(Ok(handle)) => charged.push(Event::Publish(socket,Ok(handle))),
+            Some(Err(RegisterError::Table(error))) =>
+                charged.push(Event::Publish(socket,Err(error))).push(Event::Release),
+            Some(Err(RegisterError::Quota)) => before.push(Event::Reserve(false)),
+        }
+        && (out.is_some() ==> peer.0 && peer.1 == port
+            && exists|i:int| 0 <= i < answers.len() && #[trigger] answers@[i] == peer)
+    }),
+{
+    use crate::net_reservation::{register, StreamCharge};
+    let confirmed = admitted_tcp_peer_retains_socket(answers,port,peer,socket)?;
+    Some(register(table,confirmed,StreamCharge::Fresh))
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),

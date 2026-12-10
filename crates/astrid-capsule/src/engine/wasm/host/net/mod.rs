@@ -903,33 +903,7 @@ impl net::Host for HostState {
             },
         };
 
-        if !self.reserve_net_stream() {
-            drop(stream);
-            let result: Result<Resource<TcpStream>, ErrorCode> = Err(ErrorCode::Quota);
-            audit_net_connect(self, &host, port, &result);
-            return result;
-        }
-
-        let net_stream = NetStream::Tcp(TcpStreamSlot {
-            stream: Arc::new(tokio::sync::Mutex::new(stream)),
-            read_timeout: None,
-            write_timeout: None,
-        });
-        let res = match self.resource_table.push(net_stream) {
-            Ok(res) => res,
-            Err(e) => {
-                self.release_net_stream();
-                // The TCP connect ALREADY SUCCEEDED (the socket is open); the
-                // push consumes and drops the stream here, aborting the
-                // connection. Record the connect as having happened with a
-                // Failed outcome rather than returning silently via `?`.
-                let result: Result<Resource<TcpStream>, ErrorCode> =
-                    Err(ErrorCode::Unknown(format!("resource table: {e}")));
-                audit_net_connect(self, &host, port, &result);
-                return result;
-            },
-        };
-        let result: Result<Resource<TcpStream>, ErrorCode> = Ok(Resource::new_own(res.rep()));
+        let result = stream.publish(self);
         audit_net_connect(self, &host, port, &result);
         result
     }

@@ -8,12 +8,38 @@ use crate::engine::wasm::bindings::astrid::net::host::NetReadStatus;
 /// Bounded timeout on a `connect-tcp` outbound handshake.
 pub(super) const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+use super::reservation::{self, RegisterError, StreamCharge};
+use super::{ErrorCode, HostState, Resource, TcpStream};
+
+impl HostState {
+    pub(super) fn register_tcp_stream(
+        &mut self,
+        stream: tokio::net::TcpStream,
+        charge: StreamCharge,
+    ) -> Result<Resource<TcpStream>, ErrorCode> {
+        reservation::register(self, stream, charge).map_err(|error| match error {
+            RegisterError::Quota => ErrorCode::Quota,
+            RegisterError::Table(error) => ErrorCode::Unknown(format!("resource table: {error}")),
+        })
+    }
+}
+
+/// The peer was observed in the admitted dial list. Only this module can
+/// construct the value that the outbound host call can publish.
+pub(super) struct ConfirmedTcpStream(tokio::net::TcpStream);
+
+impl ConfirmedTcpStream {
+    pub(super) fn publish(self, host: &mut HostState) -> Result<Resource<TcpStream>, ErrorCode> {
+        host.register_tcp_stream(self.0, StreamCharge::Fresh)
+    }
+}
+
 /// Hand Tokio only the address slice accepted for this destination port.
 pub(super) async fn connect_resolved(
     answers: &[std::net::SocketAddr],
     port: u16,
     allowed_ip: impl Fn(std::net::IpAddr) -> bool,
-) -> Result<tokio::net::TcpStream, super::ErrorCode> {
+) -> Result<ConfirmedTcpStream, ErrorCode> {
     let socket = super::destinations::connect(
         answers,
         port,
@@ -32,7 +58,7 @@ pub(super) async fn connect_resolved(
 pub(super) fn confirm_connected_peer(
     answers: &[std::net::SocketAddr],
     socket: tokio::net::TcpStream,
-) -> Result<tokio::net::TcpStream, super::ErrorCode> {
+) -> Result<ConfirmedTcpStream, ErrorCode> {
     let peer = socket.peer_addr().map_err(super::map_io_err)?;
     super::destinations::confirm_peer(
         answers,
@@ -41,7 +67,8 @@ pub(super) fn confirm_connected_peer(
         PartialEq::eq,
         vstd::prelude::Ghost::assume_new(),
     )
-    .ok_or(super::ErrorCode::AirlockRejected)
+    .map(ConfirmedTcpStream)
+    .ok_or(ErrorCode::AirlockRejected)
 }
 
 /// Host-side cap on a single byte-stream read/peek buffer.

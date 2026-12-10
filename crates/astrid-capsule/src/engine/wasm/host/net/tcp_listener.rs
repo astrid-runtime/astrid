@@ -11,7 +11,7 @@ use wasmtime_wasi::p2::{DynPollable, Pollable};
 
 use astrid_core::profile::device_sessions::DeviceSession;
 
-use super::reservation::{self, RegisterError, StreamCharge, TcpAcceptAdmission};
+use super::reservation::{self, StreamCharge, TcpAcceptAdmission};
 use super::tcp_listener_device::{
     RacedListenerAccept, RacedPollAccept, ReadinessAccept, UNACCEPTED_PEER, accept_for_readiness,
     admit_bound_listener, admit_listener_device, listener_endpoint, race_listener_accept,
@@ -334,17 +334,6 @@ impl HostState {
         Ok((parts, device))
     }
 
-    fn register_accepted(
-        &mut self,
-        stream: tokio::net::TcpStream,
-        charge: StreamCharge,
-    ) -> Result<Resource<TcpStream>, ErrorCode> {
-        reservation::register(self, stream, charge).map_err(|error| match error {
-            RegisterError::Quota => ErrorCode::Quota,
-            RegisterError::Table(error) => ErrorCode::Unknown(format!("resource table: {error}")),
-        })
-    }
-
     /// Hold a reserved socket between removal and delivery so a test can retire
     /// the caller with `reserved == true`. Production builds do not call it.
     #[cfg(test)]
@@ -398,7 +387,7 @@ impl HostState {
         } else {
             StreamCharge::Fresh
         };
-        let result = self.register_accepted(accepted.stream, charge);
+        let result = self.register_tcp_stream(accepted.stream, charge);
         if !reserved {
             audit_net_accept(self, &local_addr, &peer_addr, &result);
         }

@@ -373,11 +373,23 @@ async fn outbound_connect_checks_all_resolved_answers_before_dialling() {
         .await
         .unwrap();
     let (accepted, _) = listener.accept().await.unwrap();
-    assert_eq!(connection.peer_addr().unwrap(), target);
-    assert_eq!(
-        accepted.peer_addr().unwrap(),
-        connection.local_addr().unwrap()
-    );
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let guest = connection.publish(&mut state).unwrap();
+    let NetStream::Tcp(slot) = net_stream(&state.resource_table, guest.rep()).unwrap() else {
+        panic!("outbound handle must identify the published TCP slot");
+    };
+    let stream = slot.stream.lock().await;
+    assert_eq!(stream.peer_addr().unwrap(), target);
+    assert_eq!(accepted.peer_addr().unwrap(), stream.local_addr().unwrap());
+    drop(stream);
+    drop(slot);
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 1);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 1);
+    assert_eq!(state.net_stream_count, 1);
+    net::HostTcpStream::drop(&mut state, guest).unwrap();
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.net_stream_count, 0);
 }
 
 #[tokio::test]
@@ -395,6 +407,34 @@ async fn outbound_peer_confirmation_rejects_socket_outside_offered_addresses() {
         stream::confirm_connected_peer(&[unoffered], connection),
         Err(ErrorCode::AirlockRejected)
     ));
+}
+
+#[tokio::test]
+async fn outbound_publication_failure_releases_charge_and_closes_socket() {
+    use tokio::io::AsyncReadExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = listener.local_addr().unwrap();
+    let connection = stream::connect_resolved(&[target], target.port(), |_| true)
+        .await
+        .unwrap();
+    let (mut peer, _) = listener.accept().await.unwrap();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.resource_table.set_max_capacity(0);
+
+    assert!(
+        matches!(connection.publish(&mut state), Err(ErrorCode::Unknown(message))
+        if message == format!("resource table: {}", wasmtime::component::ResourceTableError::Full))
+    );
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.net_stream_count, 0);
+    let mut byte = [0];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(1), peer.read(&mut byte))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

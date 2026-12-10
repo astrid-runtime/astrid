@@ -25,6 +25,16 @@ def audit_and_peer_defects():
         Path("verification/hosted_tcp_destinations.rs"),
     )
 
+    trace = Path("verification/hosted_tcp_destinations.rs")
+    yield (
+        "outbound TCP publication claims quota without a fresh reservation",
+        trace,
+        lambda source: replace_once(source,
+            "Some(register(table,confirmed,StreamCharge::Fresh))",
+            "Some(register(table,confirmed,StreamCharge::Reserved))"),
+        trace,
+    )
+
 
 def bind_and_dial_defects():
     inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")
