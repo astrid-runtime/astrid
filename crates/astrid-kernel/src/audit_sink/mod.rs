@@ -335,6 +335,22 @@ pub struct KernelAuditSink {
     run_id: Arc<str>,
 }
 
+/// Report an admitted completion that loses its task before settling.
+struct DetachedHttpWork {
+    sink: Arc<KernelAuditSink>,
+    _permit: crate::runtime_work::OwnedWorkPermit,
+    settled: bool,
+}
+
+impl Drop for DetachedHttpWork {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.sink
+                .note_detached_http_failure("detached append interrupted");
+        }
+    }
+}
+
 impl KernelAuditSink {
     /// Construct a sink over the kernel's audit log + session using default
     /// [`HostAuditPolicy`].
@@ -687,17 +703,26 @@ impl HostAuditSink for KernelAuditSink {
             return;
         };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            // Construct the guard before spawning so even an unpolled task
+            // reports interruption before letting shutdown proceed.
+            let mut work = DetachedHttpWork {
+                sink: self,
+                _permit: work,
+                settled: false,
+            };
             handle.spawn(async move {
-                let _work = work;
                 let (event, outcome) = completion.borrow_event();
-                if self
+                if work
+                    .sink
                     .commit(&principal, event, outcome)
                     .await
                     .entry_id
                     .is_none()
                 {
-                    self.note_detached_http_failure("no durable receipt");
+                    work.sink.note_detached_http_failure("no durable receipt");
                 }
+                work.settled = true;
+                drop(work);
             });
         } else {
             let _work = work;
