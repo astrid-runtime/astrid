@@ -65,4 +65,14 @@ fn audit_log_emits_ids_only_for_complete_storage_acknowledgements(
     crate::audit_batch_commit::complete(acknowledgements, count)
 }
 
+fn audit_log_receipts_keep_each_signed_id(
+    entries: Vec<(u64,u64)>,
+) -> (ids: Vec<Result<u64, u8>>)
+    ensures ids@.len() == entries@.len(),
+        forall|i: int| 0 <= i < ids@.len() ==> #[trigger] ids@[i] == Ok(entries@[i].1),
+{
+    crate::audit_batch_commit::receipts(entries,
+        |entry: (u64,u64)| -> (id: u64) ensures id == entry.1 { entry.1 })
+}
+
 }

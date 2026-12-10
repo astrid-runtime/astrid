@@ -42,6 +42,16 @@ def consumer_defects():
         ),
         Path("verification/hosted_guest_audit.rs"),
     )
+    yield (
+        "audit receipt may name a different signed entry",
+        Path("crates/astrid-audit/src/log/batch_commit.rs"),
+        lambda text: replace_once(
+            text,
+            "            && project.ensures((entries@[i],), id)),",
+            "            && true),",
+        ),
+        Path("verification/hosted_guest_audit.rs"),
+    )
     yield from device_authority.request_identity_defects()
     yield from authority.live_token_consumers()
     for label, clause in [

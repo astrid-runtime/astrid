@@ -88,11 +88,7 @@ impl AuditLog {
                 continue;
             }
             self.publish_batch_heads(&handles, signed.heads).await;
-            return signed
-                .entries
-                .into_iter()
-                .map(|(_, entry, _)| Ok(entry.id))
-                .collect();
+            return super::batch_commit::receipts(signed.entries, |(_, entry, _)| entry.id);
         }
     }
 
