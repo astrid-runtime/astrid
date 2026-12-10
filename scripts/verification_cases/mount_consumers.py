@@ -132,6 +132,16 @@ def consumer_defects():
         ),
     )
     yield (
+        "mount retirement may ignore a private transaction lock failure",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(
+            text,
+            "            && match prepared {\n                Err(error) => result == Err(error),",
+            "            && match prepared {\n                Err(_) => true,",
+        ),
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+    )
+    yield (
         "Windows cleanup retry may acknowledge a different allocation",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(

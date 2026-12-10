@@ -26,6 +26,33 @@ fn failed_endpoint_cannot_acknowledge_mount_retirement<Prepare, Manifest, Root, 
     )
 }
 
+// Once the endpoint is absent, failure to prepare the resource directory
+// still stops retirement. Windows uses this stage to retire the private lock.
+fn failed_transaction_lock_retirement_withholds_receipt<Manifest, Root, Remove>(
+    id: u64, root: u64, failure: String, manifest: Manifest, directory: Root, remove: Remove,
+) -> (receipt: Result<u64, String>)
+    where Manifest: FnOnce(&u64) -> Result<(), String>, Root: FnOnce(&u64) -> Result<(), String>,
+        Remove: FnOnce(&u64, &u64) -> Result<(), String>,
+    ensures receipt == Err(failure),
+{
+    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge, finish_resource_cleanup};
+    cleanup_and_acknowledge(id, &root, RegistryObservation::Selected, String::new(),
+        |selected: &u64| -> (outcome: Result<(), String>)
+            requires *selected == root
+            ensures outcome == Err(failure)
+        {
+            finish_resource_cleanup(Ok(()), selected,
+                |path: &u64| -> (prepared: Result<(), String>)
+                    requires *path == root
+                    ensures prepared == Err(failure)
+                { Err(failure) },
+                manifest, directory,
+            )
+        },
+        remove,
+    )
+}
+
 // An absent endpoint on retry permits cleanup of the same root and acknowledgement
 // only after removal of the selected registry allocation has been confirmed.
 fn retry_acknowledges_only_the_selected_mount(

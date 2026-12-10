@@ -100,7 +100,8 @@ withholds the receipt and leaves both admission gates sealed and drained.
 Linux containment and both Windows filesystem jobs require discovery and
 execution of the admitted-read cancellation regression.
 Cleanup rechecks the endpoint before
-retiring the private transaction lock. If the wait or cleanup reports a
+retiring the private transaction lock. The composed receipt proof retains
+a lock retirement error even when the endpoint is already absent. If the wait or cleanup reports a
 failure, retirement withholds the receipt. The checked cleanup composition
 proves the same outcome for a selected lease when the endpoint adapter
 returns an error. Native pipe liveness and completion of cancelled I/O
