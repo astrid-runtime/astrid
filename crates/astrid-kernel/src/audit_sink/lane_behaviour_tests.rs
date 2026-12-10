@@ -681,6 +681,69 @@ async fn fail_closed_call_waits_for_a_durable_write_ahead_entry() {
     assert!(log.verify_chain(&session).await.expect("verify").valid);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn acknowledged_file_write_recovers_the_same_audit_record() {
+    use astrid_core::dirs::AstridHome;
+    use astrid_storage::{KvQuotaResolver, StateOwner, open_runtime_principal_store};
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(directory.path());
+    let quota: Arc<dyn KvQuotaResolver<StateOwner>> = Arc::new(|_: &StateOwner| Ok(None));
+    let key = Arc::new(KeyPair::generate());
+    let session = SessionId::new();
+    let principal = principal();
+    let digest = astrid_crypto::ContentHash::hash(b"fixture payload");
+
+    let store = open_runtime_principal_store(&home, Arc::clone(&quota))
+        .await
+        .unwrap();
+    let log = Arc::new(AuditLog::open_with_kv_store(store.kv(), Arc::clone(&key)).unwrap());
+    let sink = KernelAuditSink::with_policy(
+        Arc::clone(&log),
+        session.clone(),
+        fail_closed_policy(&["file_write"]),
+    );
+    sink.admit(
+        &principal,
+        HostAuditEvent::FileWrite {
+            content_hash: Some(digest),
+            path: "/acknowledged",
+        },
+    )
+    .unwrap();
+    let admitted = log
+        .get_principal_entries(&session, Some(&principal))
+        .await
+        .unwrap();
+    assert_eq!(admitted.len(), 1);
+    let id = admitted[0].id.clone();
+
+    // Stop the writer before any graceful audit drain or checkpoint.
+    sink.abandon_for_test();
+    drop(sink);
+    drop(log);
+    drop(store);
+
+    let reopened = open_runtime_principal_store(&home, quota).await.unwrap();
+    let log = AuditLog::open_with_kv_store(reopened.kv(), key).unwrap();
+    let entries = log
+        .get_principal_entries(&session, Some(&principal))
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, id);
+    assert!(matches!(
+        &entries[0].action,
+        AuditAction::HostCallAdmitted { call }
+            if matches!(call.as_ref(), AuditAction::FileWrite {
+                path, content_hash: actual, ..
+            } if path == "/acknowledged" && *actual == digest)
+    ));
+    assert!(log.verify_chain(&session).await.unwrap().valid);
+    log.close().await.unwrap();
+    reopened.kv().close().await.unwrap();
+}
+
 /// When the write-ahead entry cannot be made durable, the call is refused
 /// and the refusal is queued as a denial.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
