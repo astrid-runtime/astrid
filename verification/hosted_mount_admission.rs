@@ -144,7 +144,7 @@ fn windows_endpoint_observation_preserves_drain(
 
 // Compose the Windows wait gate with the same receipt path used after
 // native drain. Success still requires matching observations for this lease.
-fn windows_mount_revocation_receipt<V>(
+pub(super) fn windows_mount_revocation_receipt<V>(
     endpoint: Result<(), String>, callbacks: &State, connections: &State,
     callback_matches: bool, connection_matches: bool,
     id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,

@@ -91,6 +91,16 @@ def consumer_defects():
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
     )
     yield (
+        "Windows revocation response may lose the endpoint observation error",
+        Path("verification/hosted_mount_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures receipt == match endpoint {\n        Err(error) => Err(error),\n        Ok(()) =>",
+            "    ensures endpoint.is_ok() ==> receipt == match endpoint {\n        Err(error) => Err(error),\n        Ok(()) =>",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
         "Windows endpoint observation may discard its error or drain identity",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(

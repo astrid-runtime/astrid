@@ -92,6 +92,8 @@ runs outside the reservation mutex. A checked gate forwards the exact
 listener and connection drain evidence on success and preserves a failed
 observation before registry access. A composed proof follows that gate
 through the same lease's drain checks, registry selection and receipt.
+The administrative response preserves the observation error for the
+authorized request, and restart reasoning starts from a confirmed receipt.
 Cleanup rechecks the endpoint before
 retiring the private transaction lock. If the wait or cleanup reports a
 failure, retirement withholds the receipt. The checked cleanup composition
