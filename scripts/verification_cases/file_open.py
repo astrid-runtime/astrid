@@ -115,6 +115,14 @@ def defects():
         consumer,
     )
     yield (
+        "device-admitted enumeration may change the returned names",
+        consumer,
+        lambda s: replace_once(s,
+            "        Ok(entries) => out matches Ok(names) && names@.len() == entries@.len()\n"
+            "            && forall|i: int| 0 <= i < names@.len() ==> (#[trigger] names@[i])@ == entries@[i]@,",
+            "        Ok(_) => out.is_ok(),"),
+    )
+    yield (
         "guest readdir may substitute a directory entry name",
         access,
         lambda s: replace_once(s,

@@ -168,6 +168,32 @@ fn guest_readdir_preserves_backend_name_order<E>(
     )
 }
 
+// Compose device admission with the native directory observation and
+// projection of every returned name from that exact admitted target.
+fn device_admitted_readdir_preserves_native_names<E>(
+    device: Result<u64, E>, target: (u64, u64), observed: Result<Vec<String>, E>,
+) -> (result: Result<(u64, Result<Vec<String>, E>), E>)
+    ensures match device {
+        Err(error) => result == Err(error),
+        Ok(guard) => result matches Ok((held, names)) && held == guard && match observed {
+            Err(error) => names == Err(error),
+            Ok(entries) => names matches Ok(projected) && projected@.len() == entries@.len()
+                && forall|i: int| 0 <= i < projected@.len() ==> (#[trigger] projected@[i])@ == entries@[i]@,
+        },
+    },
+{
+    crate::file_access::admit_device_operation(device, target,
+        |selected: (u64, u64)| -> (names: Result<Vec<String>, E>)
+            requires selected == target
+            ensures match observed {
+                Err(error) => names == Err(error),
+                Ok(entries) => names matches Ok(projected) && projected@.len() == entries@.len()
+                    && forall|i: int| 0 <= i < projected@.len() ==> (#[trigger] projected@[i])@ == entries@[i]@,
+            },
+        { guest_readdir_preserves_backend_name_order(selected.0, selected.1, observed) },
+    )
+}
+
 // The backend adapter receives the admitted address and the operation for its access.
 fn guest_path_mutation_preserves_admitted_operation(
     access: Access<u64>, mount: u64, relative: u64, mkdir_result: u8, unlink_result: u8,
