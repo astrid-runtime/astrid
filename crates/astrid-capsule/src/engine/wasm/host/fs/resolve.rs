@@ -179,10 +179,11 @@ impl ResolvedVfsPath {
 
     /// The strict mkdir preflight probes the parent on the same admitted mount.
     pub(super) async fn mkdir_parent_exists(&self, parent: &Path) -> bool {
-        self.vfs
-            .exists(&self.handle, parent.to_string_lossy().as_ref())
-            .await
-            .unwrap_or(false)
+        super::access::disclose_existence(
+            self.vfs
+                .exists(&self.handle, parent.to_string_lossy().as_ref())
+                .await,
+        )
     }
 
     /// Borrow the admitted path for the full sequence, including handle close.

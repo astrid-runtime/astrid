@@ -31,6 +31,13 @@ def defects():
         consumer,
     )
     yield (
+        "strict guest mkdir may accept a failed native parent observation",
+        consumer,
+        lambda s: replace_once(s,
+            "        Some(result) => Some(disclose_existence(result)),",
+            "        Some(_) => Some(true),"),
+    )
+    yield (
         "strict guest mkdir may ignore a missing required parent",
         access,
         lambda s: replace_once(s,

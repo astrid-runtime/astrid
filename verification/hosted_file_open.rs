@@ -213,6 +213,23 @@ fn strict_guest_mkdir_requires_its_parent(
     )
 }
 
+// The parent adapter accepts only a positive native existence observation.
+fn strict_guest_mkdir_requires_positive_native_parent_observation<E>(
+    target: (u64, u64), observed: Option<Result<bool, E>>, missing: u8,
+) -> (admitted: Result<(u64, u64), u8>)
+    ensures admitted == match observed {
+        None | Some(Ok(true)) => Ok(target),
+        _ => Err(missing),
+    },
+{
+    use crate::file_access::{admit_mkdir_parent, disclose_existence};
+    let parent_exists = match observed {
+        None => None,
+        Some(result) => Some(disclose_existence(result)),
+    };
+    admit_mkdir_parent(target, parent_exists, missing)
+}
+
 // A small stat result does not authorize disclosing a subsequently larger buffer.
 fn guest_read_requires_both_sizes_to_fit(stat: u64, returned: u64, maximum: u64) -> (fits: bool)
     ensures fits == (stat <= maximum && returned <= maximum),
