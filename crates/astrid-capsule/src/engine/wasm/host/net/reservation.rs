@@ -128,6 +128,25 @@ pub(super) fn finish_readiness_accept<S, P, E, Admit, Refuse>(
     }
 }
 
+/// Use the quota decision to audit and publish the same accepted connection.
+pub(super) fn reserve_readiness<S, Charge, Audit>(
+    accepted: S, quota: bool, charge: Charge, audit: Audit,
+) -> (reserved: Option<S>)
+    where Charge: FnOnce(), Audit: FnOnce(&S, bool),
+    requires quota ==> charge.requires(()),
+        (!quota || charge.ensures((), ())) ==> audit.requires((&accepted, quota)),
+    ensures
+        reserved == if quota { Some(accepted) } else { None },
+        quota ==> charge.ensures((), ()),
+        audit.ensures((&accepted, quota), ()),
+{
+    if quota {
+        charge();
+    }
+    audit(&accepted, quota);
+    if quota { Some(accepted) } else { None }
+}
+
 /// A readiness watcher is published only through a child of that exact entry.
 pub(super) trait ReadinessTable<W, P, C, E> {
     spec fn readiness_events(&self) -> Seq<ReadinessEvent<W, P, C, E>>;

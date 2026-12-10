@@ -179,42 +179,41 @@ impl TcpListenerReadiness {
             |error| format!("unknown ({error})"),
             |addr| addr.to_string(),
         );
-        let peer_addr = peer_addr.to_string();
-        if pending
+        let accepted = PendingTcpAccepted {
+            stream,
+            local_addr,
+            peer_addr: peer_addr.to_string(),
+        };
+        let reserved = pending
             .stream_count
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 super::reservation::reserve(count, MAX_ACTIVE_STREAMS)
             })
-            .is_err()
-        {
-            if let Some(sink) = &self.audit_sink {
-                sink.record(
-                    self.binding.principal(),
-                    HostAuditEvent::NetAccept {
-                        local_addr: &local_addr,
-                        peer_addr: &peer_addr,
-                    },
-                    HostAuditOutcome::Failed("network stream quota exceeded"),
-                );
-            }
-            return;
-        }
-        pending.local_stream_count.fetch_add(1, Ordering::AcqRel);
-        if let Some(sink) = &self.audit_sink {
-            sink.record(
-                self.binding.principal(),
-                HostAuditEvent::NetAccept {
-                    local_addr: &local_addr,
-                    peer_addr: &peer_addr,
-                },
-                HostAuditOutcome::Allowed,
-            );
-        }
-        *slot = Some(PendingTcpAccepted {
-            stream,
-            local_addr,
-            peer_addr,
-        });
+            .is_ok();
+        *slot = super::reservation::reserve_readiness(
+            accepted,
+            reserved,
+            || {
+                pending.local_stream_count.fetch_add(1, Ordering::AcqRel);
+            },
+            |accepted, reserved| {
+                if let Some(sink) = &self.audit_sink {
+                    let outcome = if reserved {
+                        HostAuditOutcome::Allowed
+                    } else {
+                        HostAuditOutcome::Failed("network stream quota exceeded")
+                    };
+                    sink.record(
+                        self.binding.principal(),
+                        HostAuditEvent::NetAccept {
+                            local_addr: &accepted.local_addr,
+                            peer_addr: &accepted.peer_addr,
+                        },
+                        outcome,
+                    );
+                }
+            },
+        );
     }
 }
 

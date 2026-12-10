@@ -148,6 +148,13 @@ def consumer_defects():
     inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")
     quota = inbound.with_name("reservation.rs")
     yield (
+        "TCP readiness reservation loses the audited connection",
+        quota,
+        lambda s: replace_once(s, "        audit.ensures((&accepted, quota), ()),", "        true,"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+
+    yield (
         "TCP readiness may discard a different peer",
         quota,
         lambda s: replace_once(s, "=> observed == Some(peer)",

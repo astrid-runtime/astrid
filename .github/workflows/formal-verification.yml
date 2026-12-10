@@ -178,6 +178,8 @@ jobs:
             "engine::wasm::host::net::tcp_listener_admission_tests::retired_during_readiness_drops_the_socket_without_audit"
             "engine::wasm::host::net::tcp_listener_device_follow_tests::readiness_stop_records_the_discarded_peer"
             "engine::wasm::host::net::tcp_listener_device_notes_tests::ready_retirement_keeps_an_earlier_poll_reservation_out_of_the_denial"
+            "engine::wasm::host::net::tcp_listener_device_notes_tests::quota_closed_accept_is_not_a_retirement_denial"
+            "engine::wasm::host::net::tcp_listener::tests::readiness_accepts_once_and_reserves_exactly_once"
           )
           discovered=$("$test_binary" --list)
           for test in "${required[@]}"; do
