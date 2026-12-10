@@ -373,4 +373,43 @@ fn mount_success_samples_deadline<Q, R, Poll, Deny>(
     transport_poll_result(observed, deny)
 }
 
+// An old-credential failure uses the live transport path on both wire
+// versions. A withheld poll becomes the adapter's terminal refusal.
+fn bound_credential_refusal_samples_deadline<R, Poll, Deny>(
+    state: &crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>, within_idle: bool, now: Option<u64>,
+    lease: u64, reply: crate::mount_wire_reply::StorageFilesystemReply,
+    version: crate::mount_wire_reply::StorageFilesystemReplyVersion,
+    request: String, stale_message: &str, poll: Poll, deny: Deny,
+) -> (result: R)
+    where Poll: FnOnce(u64, crate::mount_wire_reply::StorageFilesystemReply) -> R,
+        Deny: FnOnce() -> R,
+    requires crate::lease_model::exact_credential_refusal(reply, version, request),
+        poll.requires((lease,reply)), deny.requires(()),
+    ensures final(deadline).epoch_secs == old(deadline).epoch_secs,
+        state.parts().0 ==> final(deadline).monotonic == old(deadline).monotonic
+            && deny.ensures((),result),
+        !state.parts().0 ==> {
+            let live = old(deadline).monotonic.is_some() && (storage_callback::ClockObservation {
+                within_idle, now, expires: old(deadline).epoch_secs,
+            }).valid();
+            &&& final(deadline).monotonic == if live { old(deadline).monotonic } else { None }
+            &&& if live { poll.ensures((lease,reply),result) } else { deny.ensures((),result) }
+        },
+{
+    use crate::storage_callback::{BoundReply, transport_poll_result};
+    let (selected, envelope) = BoundReply::new(lease,reply).into_parts();
+    let requires_live = envelope.requires_live_lease(stale_message);
+    assert(requires_live);
+    let open = state.while_open(|| ()).is_some();
+    let observed = if open {
+        deadline.observe_then_poll(within_idle,now,
+            || -> (value: R) ensures poll.ensures((selected,envelope),value)
+            { poll(selected,envelope) },
+        )
+    } else { None };
+    transport_poll_result(observed,deny)
+}
+
+
 }

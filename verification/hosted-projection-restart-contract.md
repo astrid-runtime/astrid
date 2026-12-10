@@ -169,6 +169,9 @@ partial-write trace accepts the first byte under a live deadline and then
 refuses the next poll after idle expiry, even with the work gate still open.
 The native writer regression parks after a one-byte prefix write, expires
 the deadline, and confirms that the transport gets no further write or flush.
+A composed poll proof also checks both credential-refusal wire versions:
+the original listener and envelope reach the transport only with an open
+gate and live deadline, and the terminal denial is returned otherwise.
 Linux formal CI and both native Windows filesystem jobs require this test.
 The Windows jobs also require retry after partial cleanup and retry of
 manifest-lock retirement through the reconciled checked cleanup path.

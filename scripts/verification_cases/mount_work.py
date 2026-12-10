@@ -6,6 +6,14 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount credential refusal transport may replace its terminal denial",
+        LEASE_CALLBACK,
+        lambda source: replace_once(source,
+            "        None => deny.ensures((), result),",
+            "        None => true,"),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
         "partial mount reply may bypass a later idle expiry",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(source,
