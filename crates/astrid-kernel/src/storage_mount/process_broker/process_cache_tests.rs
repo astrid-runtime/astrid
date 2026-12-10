@@ -944,3 +944,26 @@ async fn saturated_projection_reference_count_refuses_another_handle() {
         &projection,
     ));
 }
+
+#[tokio::test]
+async fn uncounted_projection_release_does_not_wrap_or_evict() {
+    let projection = projection_with_cleanup(
+        Arc::new(|| Box::pin(async { panic!("uncounted guard cannot trigger cleanup") })),
+        false,
+    );
+    let key = test_key(0xC6);
+    let cache = Arc::new(tokio::sync::Mutex::new(ProjectionMap::new()));
+    cache.lock().await.insert(key, Arc::clone(&projection));
+
+    // Exercise the production close adapter with an inconsistent count.
+    projection_mount(Arc::clone(&projection), Arc::clone(&cache), key)
+        .close_async()
+        .await;
+
+    assert_eq!(projection.refs.load(Ordering::Acquire), 0);
+    assert!(!projection.closing.load(Ordering::Acquire));
+    assert!(Arc::ptr_eq(
+        cache.lock().await.get(&key).expect("projection retained"),
+        &projection,
+    ));
+}
