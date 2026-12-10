@@ -14,7 +14,7 @@ use base64::Engine as _;
 use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 use super::lease_authority::callback::{
-    BoundReply, ReplyCursor, ReplyFrameError, ReplyWriteError, reply_frame_prefix,
+    BoundReply, ReplyCursor, ReplyFrameError, ReplyWriteError, prepare_reply_frame,
 };
 use super::{MAX_CALLBACK_FRAME_BYTES, STALE_LEASE, StorageMountLeaseState};
 
@@ -157,13 +157,14 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
         |response| serde_json::to_vec(&response),
     );
     let bytes = encoded.map_err(io::Error::other)?;
-    let prefix = reply_frame_prefix(bytes.len(), MAX_CALLBACK_FRAME_BYTES).map_err(|error| {
-        let message = match error {
-            ReplyFrameError::Limit => "mount callback response exceeds limit",
-            ReplyFrameError::Unrepresentable => "mount callback response is too large",
-        };
-        io::Error::new(io::ErrorKind::InvalidData, message)
-    })?;
+    let (prefix, bytes) =
+        prepare_reply_frame(bytes, MAX_CALLBACK_FRAME_BYTES).map_err(|error| {
+            let message = match error {
+                ReplyFrameError::Limit => "mount callback response exceeds limit",
+                ReplyFrameError::Unrepresentable => "mount callback response is too large",
+            };
+            io::Error::new(io::ErrorKind::InvalidData, message)
+        })?;
     let mut cursor = ReplyCursor::new(&prefix, &bytes);
     while let Some(remaining) = cursor.next() {
         let written = poll_reply(lease, requires_live, stream.write(remaining)).await?;

@@ -49,6 +49,34 @@ fn bound_refusal_selects_exact_wire_serializer(
     (bound,encoded)
 }
 
+// A framing failure or a serializer error cannot produce a frame. Success
+// binds the bytes from the selected serializer to the computed prefix.
+fn bound_refusal_frames_selected_serializer_output(
+    listener: u64, reply: crate::mount_wire_reply::StorageFilesystemReply,
+    version: crate::mount_wire_reply::StorageFilesystemReplyVersion, request: String,
+    v1: Result<Vec<u8>,u8>, v2: Result<Vec<u8>,u8>, limit: usize,
+) -> (out: Result<(u64,[u8;4],Vec<u8>),u8>)
+    requires crate::lease_model::exact_credential_refusal(reply, version, request),
+    ensures match if version is V1 { v1 } else { v2 } {
+        Err(error) => out == Err(error),
+        Ok(body) => if body@.len() > limit || body@.len() > u32::MAX as int {
+            out == Err(0)
+        } else {
+            out matches Ok((bound,prefix,framed)) && bound == listener
+                && body@ == framed@ && prefix@ == storage_callback::frame_prefix(body@.len() as u32)
+        },
+    },
+{
+    let (bound, encoded) = bound_refusal_selects_exact_wire_serializer(
+        listener,reply,version,request,v1,v2,
+    );
+    let body = encoded?;
+    match storage_callback::prepare_reply_frame(body,limit) {
+        Ok((prefix,framed)) => Ok((bound,prefix,framed)),
+        Err(_) => Err(0),
+    }
+}
+
 fn v1_v2_mount_reply_expiry_policy_agrees(
     outcome: crate::mount_wire_reply::StorageFilesystemOutcomeV1, stale: &str,
 ) -> (requires_live: bool)

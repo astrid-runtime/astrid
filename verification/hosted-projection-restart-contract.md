@@ -160,8 +160,10 @@ proof consumes the listener-bound refusal and a serializer observation. A
 flush requires the complete bounded frame with the exact computed prefix
 and body, and uses that same listener as its subject. The production writer
 uses checked dispatch to send the exact envelope to its version's serializer
-and take that serializer's result. The model assumes Serde's byte-level
-encoding and the reported native write counts.
+and take that serializer's result. The checked production frame constructor
+keeps those same bytes and derives the prefix from their length, rejecting a
+serializer error or an excessive length before any write. The model assumes
+Serde's byte-level encoding and the reported native write counts.
 A failed endpoint observation returns its original error before either step.
 The native subprocess regression drops the revocation waiter with the
 listener paused, lets the listener finish, exits the first process, and

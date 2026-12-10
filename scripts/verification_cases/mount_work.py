@@ -6,6 +6,14 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount frame may substitute bytes from another serializer result",
+        LEASE_CALLBACK,
+        lambda source: replace_once(source,
+            "        Ok((prefix, framed)) => framed@ == body@ && body@.len() <= limit",
+            "        Ok((prefix, _)) => body@.len() <= limit"),
+        Path("verification/hosted_mount_reply.rs"),
+    )
+    yield (
         "mount wire serialization may replace the selected envelope output",
         Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
         lambda source: replace_once(source,

@@ -157,6 +157,20 @@ pub(crate) fn reply_frame_prefix(length: usize, limit: usize)
     }
 }
 
+/// Keep exactly the serialized bytes used to compute the frame prefix.
+pub(crate) fn prepare_reply_frame(body: Vec<u8>, limit: usize)
+    -> (out: Result<([u8; 4], Vec<u8>), ReplyFrameError>)
+    ensures match out {
+        Ok((prefix, framed)) => framed@ == body@ && body@.len() <= limit
+            && body@.len() <= u32::MAX as int && prefix@ == frame_prefix(body@.len() as u32),
+        Err(ReplyFrameError::Limit) => body@.len() > limit,
+        Err(ReplyFrameError::Unrepresentable) => body@.len() <= limit && body@.len() > u32::MAX as int,
+    },
+{
+    let prefix = reply_frame_prefix(body.len(), limit)?;
+    Ok((prefix, body))
+}
+
 /// Decode the four wire bytes in network order.
 pub(crate) fn decode_frame_prefix(bytes: [u8; 4]) -> (value: u32)
     ensures frame_prefix(value) == bytes@,
