@@ -314,6 +314,30 @@ fn dns_worker_start_respects_principal_retirement<I,T,Effect>(
 }
 
 // The UDP effect decision has no table, resolver, or socket input.
+fn publish_udp_ready_sentinel<P:Copy,C,E,B:crate::net_reservation::ReadinessTable<(),P,C,E>>(
+    table:&mut B,
+) -> (out:Result<C,E>)
+    ensures ({
+        use crate::net_reservation::ReadinessEvent;
+        let before = old(table).readiness_events();
+        let after = final(table).readiness_events();
+        ||| out matches Err(error) && after == before.push(ReadinessEvent::Insert((),Err(error)))
+        ||| exists|parent:P| after == #[trigger] before.push(ReadinessEvent::Insert((),Ok(parent)))
+            .push(ReadinessEvent::Subscribe(parent,out))
+            + if out.is_err() { seq![ReadinessEvent::Discard(parent)] } else { Seq::empty() }
+    }),
+{
+    crate::net_reservation::register_readiness(table,())
+}
+
+fn dispose_udp_only_selects_the_supplied_entry(rep:u32) -> (selected:u32)
+    ensures selected == rep,
+{
+    crate::tcp_destinations::dispose_udp(rep, |entry:u32| -> (out:u32)
+        ensures out == entry,
+    { entry })
+}
+
 fn unavailable_udp_returns_only_the_denial<T,E>(denial:E) -> (out:Result<T,E>)
     ensures out == Err(denial),
 {

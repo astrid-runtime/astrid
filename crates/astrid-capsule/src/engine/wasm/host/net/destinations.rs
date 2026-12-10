@@ -160,4 +160,13 @@ pub(super) fn deny_udp<T,E>(denial:E) -> (out:Result<T,E>)
 {
     Err(denial)
 }
+
+/// Dispose the exact UDP representation supplied by the resource destructor.
+pub(super) fn dispose_udp<T,Delete>(rep:u32, delete:Delete) -> (out:T)
+    where Delete:FnOnce(u32)->T,
+    requires delete.requires((rep,)),
+    ensures delete.ensures((rep,),out),
+{
+    delete(rep)
+}
 }

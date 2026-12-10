@@ -34,27 +34,3 @@ impl StreamTable<tokio::net::TcpStream, Resource<TcpStream>, ResourceTableError>
         self.release_net_stream();
     }
 }
-
-impl
-    super::reservation::ReadinessTable<
-        super::TcpListenerReadiness,
-        u32,
-        Resource<super::DynPollable>,
-        wasmtime::Error,
-    > for wasmtime::component::ResourceTable
-{
-    fn insert_watcher(&mut self, watcher: super::TcpListenerReadiness) -> wasmtime::Result<u32> {
-        Ok(self.push(watcher)?.rep())
-    }
-
-    fn subscribe_watcher(&mut self, parent: u32) -> wasmtime::Result<Resource<super::DynPollable>> {
-        wasmtime_wasi::p2::subscribe(
-            self,
-            Resource::<super::TcpListenerReadiness>::new_own(parent),
-        )
-    }
-
-    fn discard_watcher(&mut self, parent: u32) {
-        let _ = self.delete(Resource::<super::TcpListenerReadiness>::new_own(parent));
-    }
-}

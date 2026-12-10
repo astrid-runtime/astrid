@@ -27,7 +27,6 @@ use async_trait::async_trait;
 use wasmtime::component::Resource;
 use wasmtime_wasi::p2::{
     DynInputStream, DynOutputStream, DynPollable, InputStream, OutputStream, Pollable, StreamError,
-    subscribe,
 };
 
 /// Local alias for `wasmtime-wasi-io`'s `StreamResult` so this file
@@ -52,16 +51,7 @@ impl Pollable for AlwaysReadyPollable {
 pub(super) fn always_ready_pollable(
     table: &mut wasmtime::component::ResourceTable,
 ) -> wasmtime::Result<Resource<DynPollable>> {
-    let parent = table.push(AlwaysReadyPollable)?;
-    let parent_index = parent.rep();
-    match subscribe(table, parent) {
-        Ok(child) => Ok(child),
-        Err(error) => {
-            // Cleanup must not replace the allocation error the guest observes.
-            let _ = table.delete(Resource::<AlwaysReadyPollable>::new_own(parent_index));
-            Err(error)
-        },
-    }
+    super::net::register_pollable(table, AlwaysReadyPollable)
 }
 
 /// An input-stream sentinel that reports EOF on every read.

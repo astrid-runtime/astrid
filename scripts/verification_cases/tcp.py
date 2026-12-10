@@ -102,6 +102,15 @@ def audit_and_peer_defects():
         trace,
     )
 
+    yield (
+        "UDP disposal may select a different representation",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "    ensures delete.ensures((rep,),out),",
+            "    ensures true,"),
+        trace,
+    )
+
 
 def bind_and_dial_defects():
     inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")

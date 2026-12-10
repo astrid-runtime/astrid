@@ -68,6 +68,9 @@ mod tcp_stream;
 mod udp_socket;
 mod unix_listener;
 
+mod readiness_table;
+pub(super) use readiness_table::register_pollable;
+
 use stream::CONNECT_TIMEOUT;
 
 /// Maximum concurrent socket connections per capsule. Defense-in-depth
