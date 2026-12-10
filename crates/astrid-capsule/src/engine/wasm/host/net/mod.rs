@@ -47,6 +47,8 @@ pub(crate) mod client_lifecycle;
 pub(crate) use client_lifecycle::disconnect_remaining_clients;
 mod bind_target;
 mod destinations;
+#[cfg(not(verus_keep_ghost))]
+pub(super) use destinations::{closed_stream, publish_inert_stream};
 pub(crate) mod handshake;
 mod ingress_frame;
 mod reservation;

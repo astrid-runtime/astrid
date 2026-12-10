@@ -344,6 +344,21 @@ fn unavailable_udp_returns_only_the_denial<T,E>(denial:E) -> (out:Result<T,E>)
     crate::tcp_destinations::deny_udp(denial)
 }
 
+fn inert_tcp_stream_preserves_publication<H,E,Insert>(kind:bool, insert:Insert)
+    -> (out:Result<H,E>)
+    where Insert:FnOnce(bool)->Result<H,E>,
+    requires insert.requires((kind,)),
+    ensures insert.ensures((kind,),out),
+{
+    crate::tcp_destinations::publish_inert_stream(kind,insert)
+}
+
+fn inert_tcp_stream_cannot_return_data<T,E>(closed:E) -> (out:Result<T,E>)
+    ensures out == Err(closed),
+{
+    crate::tcp_destinations::closed_stream(closed)
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),

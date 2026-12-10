@@ -169,4 +169,20 @@ pub(super) fn dispose_udp<T,Delete>(rep:u32, delete:Delete) -> (out:T)
 {
     delete(rep)
 }
+
+/// Return the typed closed result without accessing a stream or its buffers.
+pub(crate) fn closed_stream<T,E>(closed:E) -> (out:Result<T,E>)
+    ensures out == Err(closed),
+{
+    Err(closed)
+}
+
+/// Publish the exact inert stream through the supplied table operation.
+pub(crate) fn publish_inert_stream<S,H,E,Insert>(stream:S, insert:Insert) -> (out:Result<H,E>)
+    where Insert:FnOnce(S)->Result<H,E>,
+    requires insert.requires((stream,)),
+    ensures insert.ensures((stream,),out),
+{
+    insert(stream)
+}
 }

@@ -23,6 +23,7 @@
 //! that handle EOF cleanly behave correctly without any special
 //! code path for our stub state.
 
+use super::net::{closed_stream, publish_inert_stream};
 use async_trait::async_trait;
 use wasmtime::component::Resource;
 use wasmtime_wasi::p2::{
@@ -66,7 +67,7 @@ impl Pollable for ClosedInputStream {
 
 impl InputStream for ClosedInputStream {
     fn read(&mut self, _size: usize) -> StreamResult<Bytes> {
-        Err(StreamError::Closed)
+        closed_stream(StreamError::Closed)
     }
 }
 
@@ -76,7 +77,7 @@ pub(super) fn closed_input_stream(
     table: &mut wasmtime::component::ResourceTable,
 ) -> wasmtime::Result<Resource<wasmtime_wasi::p2::bindings::sync::io::streams::InputStream>> {
     let boxed: DynInputStream = Box::new(ClosedInputStream);
-    let stream = table.push(boxed)?;
+    let stream = publish_inert_stream(boxed, |stream| table.push(stream))?;
     Ok(Resource::new_own(stream.rep()))
 }
 
@@ -93,15 +94,15 @@ impl Pollable for ClosedOutputStream {
 #[async_trait]
 impl OutputStream for ClosedOutputStream {
     fn write(&mut self, _bytes: Bytes) -> StreamResult<()> {
-        Err(StreamError::Closed)
+        closed_stream(StreamError::Closed)
     }
 
     fn flush(&mut self) -> StreamResult<()> {
-        Err(StreamError::Closed)
+        closed_stream(StreamError::Closed)
     }
 
     fn check_write(&mut self) -> StreamResult<usize> {
-        Err(StreamError::Closed)
+        closed_stream(StreamError::Closed)
     }
 }
 
@@ -110,7 +111,7 @@ pub(super) fn closed_output_stream(
     table: &mut wasmtime::component::ResourceTable,
 ) -> wasmtime::Result<Resource<wasmtime_wasi::p2::bindings::sync::io::streams::OutputStream>> {
     let boxed: DynOutputStream = Box::new(ClosedOutputStream);
-    let stream = table.push(boxed)?;
+    let stream = publish_inert_stream(boxed, |stream| table.push(stream))?;
     Ok(Resource::new_own(stream.rep()))
 }
 
