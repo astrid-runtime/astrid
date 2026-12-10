@@ -189,6 +189,38 @@ fn guest_path_mutation_preserves_admitted_operation(
     )
 }
 
+// Compose the audit and device gates with the delete-only native dispatch.
+fn guest_unlink_only_reaches_the_admitted_delete(
+    target: (u64, u64), audit: Result<(), u8>, device: Result<u64, u8>,
+    removed: Result<(), u8>,
+) -> (outcome: Result<(u64, (u64, u64), Result<(), u8>), u8>)
+    ensures outcome == match audit {
+        Err(error) => Err(error),
+        Ok(()) => match device {
+            Err(error) => Err(error),
+            Ok(guard) => Ok((guard, target, removed)),
+        },
+    },
+{
+    use crate::file_access::{admit_audited_target, admit_device_operation, PathMutation};
+    let audited = admit_audited_target(audit, target)?;
+    let (guard, (actual, result)) = admit_device_operation(device, audited,
+        |selected: (u64, u64)| -> (effect: ((u64, u64), Result<(), u8>))
+            requires selected == target
+            ensures effect == (target, removed)
+        {
+            Access::<u64>::Delete.mutate(selected.0, selected.1,
+                |mount: u64, path: u64, operation: PathMutation|
+                    -> (effect: ((u64, u64), Result<(), u8>))
+                    requires (mount, path) == target, operation is Unlink
+                    ensures effect == (target, removed)
+                { ((mount, path), removed) },
+            ).unwrap()
+        },
+    )?;
+    Ok((guard, actual, result))
+}
+
 // A missing required parent withholds the exact audited mount and path
 // before device admission can produce a create dispatch.
 fn strict_guest_mkdir_requires_its_parent(

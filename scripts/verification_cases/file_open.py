@@ -123,6 +123,13 @@ def defects():
         consumer,
     )
     yield (
+        "guest unlink may ignore audit refusal",
+        consumer,
+        lambda s: replace_once(s,
+            "    let audited = admit_audited_target(audit, target)?;\n    let (guard, (actual, result))",
+            "    let audited = target;\n    let (guard, (actual, result))"),
+    )
+    yield (
         "guest path mutation may substitute the admitted operation",
         access,
         lambda s: replace_once(s, "            out matches Some(result) ==> apply.ensures((dir,path,\n"
