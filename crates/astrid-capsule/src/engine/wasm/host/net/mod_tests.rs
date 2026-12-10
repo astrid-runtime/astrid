@@ -366,6 +366,34 @@ fn dns_disclosure_keeps_admitted_addresses_in_resolver_order() {
     assert!(stream::disclose_dns_answers(&[]).is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn dns_retired_principal_is_denied_before_resolver_dispatch() {
+    use crate::engine::wasm::PrincipalInvocationTracker;
+
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let tracker = Arc::new(PrincipalInvocationTracker::default());
+    let principal = state.effective_principal();
+    tracker.retire(&principal);
+    state.principal_invocations = Some(tracker);
+
+    assert!(matches!(
+        state.lookup_host("1.1.1.1".into()),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dns_cancellation_on_resolver_completion_refuses_disclosure() {
+    let state = minimal_host_state(tokio::runtime::Handle::current());
+    let cancel = state.effective_cancel_token();
+    let result = stream::lookup_dns(&state, &cancel, async {
+        cancel.cancel();
+        Ok(vec!["1.1.1.1:0".parse().unwrap()])
+    });
+
+    assert!(matches!(result, Err(ErrorCode::Closed)));
+}
+
 #[tokio::test]
 async fn outbound_connect_checks_all_resolved_answers_before_dialling() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

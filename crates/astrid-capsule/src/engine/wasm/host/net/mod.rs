@@ -904,6 +904,10 @@ impl net::Host for HostState {
         if !self.principal_egress_allows(&host, None) {
             return Err(ErrorCode::CapabilityDenied);
         }
+        let _admission = self
+            .begin_host_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let cancel = self.effective_cancel_token();
         if let Some(ref gate) = self.security {
             let capsule_id = self.capsule_id.as_str().to_owned();
             let host_for_check = host.clone();
@@ -920,27 +924,22 @@ impl net::Host for HostState {
             // connect-only entries. A dedicated `check_net_resolve`
             // gate method is tracked as a future refinement so this
             // overload of port 0 can be removed.
-            let check = util::bounded_block_on(&rt, &semaphore, async move {
+            let check = util::bounded_block_on_cancellable(&rt, &semaphore, &cancel, async move {
                 gate.check_net_connect(&capsule_id, &host_for_check, 0)
                     .await
-            });
+            })
+            .ok_or(ErrorCode::Closed)?;
             if check.is_err() {
                 return Err(ErrorCode::CapabilityDenied);
             }
         }
 
-        let rt = self.runtime_handle.clone();
-        let sem = self.blocking_semaphore.clone();
-        // Collect inside the closure so the borrow on `host` ends
-        // before the async block returns — the iterator from
-        // `tokio::net::lookup_host` borrows its host string.
-        let resolved: Vec<std::net::SocketAddr> = util::bounded_block_on(&rt, &sem, async move {
-            tokio::net::lookup_host((host.as_str(), 0))
+        stream::lookup_dns(self, &cancel, async move {
+            let addresses = tokio::net::lookup_host((host.as_str(), 0))
                 .await
-                .map(|it| it.collect::<Vec<_>>())
+                .map_err(|_| ErrorCode::NameUnresolvable)?;
+            Ok(addresses.collect())
         })
-        .map_err(|_| ErrorCode::NameUnresolvable)?;
-        Ok(stream::disclose_dns_answers(&resolved))
     }
 }
 

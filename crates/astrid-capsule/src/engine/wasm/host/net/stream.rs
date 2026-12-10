@@ -90,6 +90,24 @@ pub(super) fn confirm_connected_peer(
     .ok_or(ErrorCode::AirlockRejected)
 }
 
+pub(super) fn lookup_dns(
+    host: &HostState,
+    cancel: &tokio_util::sync::CancellationToken,
+    resolve: impl Future<Output = Result<Vec<std::net::SocketAddr>, ErrorCode>>,
+) -> Result<Vec<String>, ErrorCode> {
+    let result = super::util::bounded_block_on_cancellable(
+        &host.runtime_handle,
+        &host.blocking_semaphore,
+        cancel,
+        async {
+            resolve
+                .await
+                .map(|addresses| disclose_dns_answers(&addresses))
+        },
+    );
+    super::destinations::complete(result, cancel.is_cancelled(), ErrorCode::Closed)
+}
+
 pub(super) fn disclose_dns_answers(answers: &[std::net::SocketAddr]) -> Vec<String> {
     super::destinations::disclose(
         answers,

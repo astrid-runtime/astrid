@@ -265,6 +265,25 @@ fn disclose_dns_observation(
         Ghost(|answer:&(bool,u128)| if answer.0 { Some(answer.1) } else { None }))
 }
 
+fn finish_dns_observation(
+    observed:Option<Result<&[(bool,u128)],u8>>, cancelled:bool, closed:u8,
+) -> (out:Result<Vec<u128>,u8>)
+    ensures match observed {
+        Some(Err(error)) => out == Err(error),
+        Some(Ok(answers)) if !cancelled => out matches Ok(output)
+            && output@ == crate::tcp_destinations::disclosure(answers@,
+                |answer:&(bool,u128)| if answer.0 { Some(answer.1) } else { None }),
+        _ => out == Err(closed),
+    },
+{
+    let selected = match observed {
+        Some(Ok(answers)) => Some(Ok(disclose_dns_observation(answers))),
+        Some(Err(error)) => Some(Err(error)),
+        None => None,
+    };
+    crate::tcp_destinations::complete(selected,cancelled,closed)
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),

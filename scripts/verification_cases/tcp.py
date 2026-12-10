@@ -66,6 +66,15 @@ def audit_and_peer_defects():
         trace,
     )
 
+    yield (
+        "DNS completion may disclose after observed cancellation",
+        trace,
+        lambda source: replace_once(source,
+            "    crate::tcp_destinations::complete(selected,cancelled,closed)",
+            "    crate::tcp_destinations::complete(selected,false,closed)"),
+        trace,
+    )
+
 
 def bind_and_dial_defects():
     inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")
