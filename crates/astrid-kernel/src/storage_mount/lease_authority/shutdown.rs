@@ -272,6 +272,23 @@ impl<L> SealedSnapshot<L> {
         if index < self.leases.len() { Some(&self.leases[index]) } else { None }
     }
 
+    /// Advance once per selected allocation and stop at the end of the snapshot.
+    pub(crate) fn next_lease(&self, index: &mut usize) -> (lease: Option<&L>)
+        ensures match lease {
+            Some(selected) => *old(index) < self.entries().len()
+                && *selected == self.entries()[*old(index) as int]
+                && *final(index) as int == *old(index) as int + 1,
+            None => *old(index) >= self.entries().len() && *final(index) == *old(index),
+        },
+    {
+        let len = self.leases.len();
+        if *index >= len { return None; }
+        let selected = self.lease_at(*index)?;
+        *index = index.checked_add(1)?;
+        Some(selected)
+    }
+
+    #[cfg(verus_keep_ghost)]
     pub(crate) fn len(&self) -> (len: usize)
         ensures len == self.entries().len(),
     {

@@ -721,10 +721,8 @@ async fn retire_mount_snapshot(
     leases: lease_authority::shutdown::SealedSnapshot<Arc<StorageMountLeaseState>>,
 ) -> Result<(), String> {
     let mut failures = Vec::new();
-    for index in 0..leases.len() {
-        let lease = leases
-            .lease_at(index)
-            .expect("index into sealed mount snapshot");
+    let mut next = 0;
+    while let Some(lease) = leases.next_lease(&mut next) {
         let id = lease.issued.scope.id;
         lease_authority::shutdown::record_checked_retirement(
             &mut failures,

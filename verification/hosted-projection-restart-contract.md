@@ -68,8 +68,9 @@ The mount shutdown adapter checks the native lifecycle gate identity before
 selecting and sealing a mount snapshot. The native adapter and the proof both
 use the same checked snapshot operation, which seals exactly the leases that
 the kernel registry returns before retirement. Native shutdown walks the sealed
-snapshot through its checked indexed accessor. A composed proof visits every
-entry in the original order. The checked retirement recorder appends a failed
+snapshot through a checked cursor shared with the proof. The cursor advances
+exactly once per selected allocation and stops at the end. A composed proof
+visits every entry in the original order. The checked retirement recorder appends a failed
 retirement or a receipt for the wrong lease, and a valid receipt leaves prior
 failures intact. The composed proof checks that every rejected receipt becomes
 an error in snapshot order. The checked selector refuses a drain

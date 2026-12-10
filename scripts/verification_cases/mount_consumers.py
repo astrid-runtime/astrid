@@ -91,6 +91,16 @@ def consumer_defects():
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
     )
     yield (
+        "mount snapshot cursor may skip or repeat an allocation",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda text: replace_once(
+            text,
+            "                && *final(index) as int == *old(index) as int + 1,",
+            "                && true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
         "retained finalization may reorder or lose sealed mount errors",
         Path("verification/hosted_shutdown_collection.rs"),
         lambda text: replace_once(

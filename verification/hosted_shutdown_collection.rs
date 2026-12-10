@@ -514,10 +514,9 @@ fn retirement_visits_every_sealed_lease(leases: crate::mount_shutdown::SealedSna
             visited@ == leases.entries().take(index as int),
         decreases leases.entries().len() - index,
     {
-        let lease = leases.lease_at(index).unwrap();
+        let lease = leases.next_lease(&mut index).unwrap();
         visited.push(*lease);
-        assert(visited@ =~= leases.entries().take(index as int + 1));
-        index += 1;
+        assert(visited@ =~= leases.entries().take(index as int));
     }
     assert(visited@ =~= leases.entries());
     visited
@@ -550,9 +549,10 @@ fn sealed_mount_retirement_preserves_receipt_errors(
                 .map_values(|error: Option<u64>| error.unwrap()),
         decreases count - index,
     {
-        let lease = leases.lease_at(index).unwrap();
-        let receipt = receipts[index];
-        let ghost prefix = expected.take(index as int);
+        let current_index = index;
+        let lease = leases.next_lease(&mut index).unwrap();
+        let receipt = receipts[current_index];
+        let ghost prefix = expected.take(current_index as int);
         let ghost prior = failures@;
         crate::mount_shutdown::record_checked_retirement(
             &mut failures, lease, receipt,
@@ -560,22 +560,21 @@ fn sealed_mount_retirement_preserves_receipt_errors(
             || -> (error: u64) ensures error == mismatch { mismatch },
         );
         proof {
-            let current = expected[index as int];
+            let current = expected[current_index as int];
             assert(current == retirement_error(*lease, receipt, mismatch));
             assert(failures@ == if current.is_some() { prior.push(current.unwrap()) } else { prior });
-            assert(expected.take(index as int + 1) =~= prefix.push(current)) by {
-                assert forall|j: int| 0 <= j < index as int + 1 implies
-                    expected.take(index as int + 1)[j] == prefix.push(current)[j] by {
-                    if j < index as int {
+            assert(expected.take(index as int) =~= prefix.push(current)) by {
+                assert forall|j: int| 0 <= j < index as int implies
+                    expected.take(index as int)[j] == prefix.push(current)[j] by {
+                    if j < current_index as int {
                         assert(prefix[j] == expected[j]);
                     }
                 };
             }
             prefix.lemma_filter_push(current, |error: Option<u64>| error.is_some());
-            assert(failures@ =~= expected.take(index as int + 1).filter(|error: Option<u64>| error.is_some())
+            assert(failures@ =~= expected.take(index as int).filter(|error: Option<u64>| error.is_some())
                 .map_values(|error: Option<u64>| error.unwrap()));
         }
-        index += 1;
     }
     assert(expected.take(index as int) =~= expected);
     failures
