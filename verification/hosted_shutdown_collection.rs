@@ -189,9 +189,14 @@ fn acknowledged_revocation_refuses_old_id_after_restart<V, L, Authorize>(
         Some(Err(missing))
     } else { None },
 {
-    let confirmed = render_native_revocation(
-        callbacks, connections, requested, lease, lease, exit, true, true, true,
-        Some(lease), String::new(), String::new(), Ok(()), String::new(),
+    let grants = crate::mount_management_authority::MountGrants {
+        full: false, read: false, write: false,
+    };
+    let requester = [0u8; 32];
+    let confirmed = render_authorized_native_revocation(
+        callbacks, connections, requested, Some(lease), Some(lease),
+        Some(requester), Some(requester), &grants, lease, exit, true, true, true,
+        String::new(), String::new(), String::new(), String::new(), Ok(()), String::new(),
     ).unwrap();
     assert(confirmed == requested);
     let (_, table) = crate::storage_lease_requester::confirm_fresh_tables(

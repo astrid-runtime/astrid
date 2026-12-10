@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "A weakened authorized revocation receipt can lose the ID needed at restart",
+        Path("verification/hosted_shutdown_collection.rs"),
+        lambda text: replace_once(
+            text,
+            "if removed { Ok(requested) } else { Err(removal_error) },\n                    },",
+            "if removed { reply } else { Err(removal_error) },\n                    },",
+        ),
+    )
+    yield (
         "A weakened revocation target contract may substitute another allocation",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
