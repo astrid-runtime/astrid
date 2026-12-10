@@ -374,6 +374,15 @@ pub enum AuditAction {
         actor: Option<CapsuleActor>,
     },
 
+    /// Standalone hostname resolution by a capsule host call.
+    NetLookup {
+        /// The requested hostname.
+        host: String,
+        /// Code identity of the capsule that made the host call.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actor: Option<CapsuleActor>,
+    },
+
     /// Socket bind by a capsule host call (`astrid:net` bind).
     NetBind {
         /// Bind address.

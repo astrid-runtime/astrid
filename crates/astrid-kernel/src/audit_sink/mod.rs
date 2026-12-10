@@ -123,6 +123,7 @@ impl HostAuditPolicy {
             HostAuditEvent::NetBind { .. } => 4,
             HostAuditEvent::NetAccept { .. } => 5,
             HostAuditEvent::ProcessSpawn { .. } => 6,
+            HostAuditEvent::NetLookup { .. } => 7,
             HostAuditEvent::FileProbe { .. }
             | HostAuditEvent::HttpRequest(_)
             | HostAuditEvent::HttpResponse(_)
@@ -425,6 +426,10 @@ impl KernelAuditSink {
             HostAuditEvent::NetConnect { host, port } => AuditAction::NetConnect {
                 host: truncate_guest_str(host),
                 port,
+                actor,
+            },
+            HostAuditEvent::NetLookup { host } => AuditAction::NetLookup {
+                host: truncate_guest_str(host),
                 actor,
             },
             HostAuditEvent::NetBind { addr } => AuditAction::NetBind {

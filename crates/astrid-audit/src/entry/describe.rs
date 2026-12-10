@@ -47,6 +47,7 @@ impl AuditAction {
             Self::FileWrite { path, .. } => format!("Wrote file {path}"),
             Self::FileDelete { path, .. } => format!("Deleted file {path}"),
             Self::NetConnect { host, port, .. } => format!("Connected to {host}:{port}"),
+            Self::NetLookup { host, .. } => format!("DNS lookup for {host}"),
             Self::NetBind { addr, .. } => format!("Bound socket {addr}"),
             Self::NetAccept {
                 local_addr,
@@ -141,6 +142,7 @@ impl AuditAction {
             | Self::FileWrite { .. }
             | Self::FileDelete { .. }
             | Self::NetConnect { .. }
+            | Self::NetLookup { .. }
             | Self::NetBind { .. }
             | Self::NetAccept { .. }
             | Self::ProcessSpawn { .. }

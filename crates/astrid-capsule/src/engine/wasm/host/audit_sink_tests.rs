@@ -22,6 +22,7 @@ enum CapturedEvent {
     FileWrite(String, Option<astrid_crypto::ContentHash>),
     FileDelete(String),
     NetConnect(String, u16),
+    NetLookup(String),
     NetBind(String),
     NetAccept(String, String),
     ProcessSpawn(String),
@@ -39,6 +40,7 @@ impl CapturedEvent {
             },
             HostAuditEvent::FileDelete { path } => Self::FileDelete(path.to_owned()),
             HostAuditEvent::NetConnect { host, port } => Self::NetConnect(host.to_owned(), port),
+            HostAuditEvent::NetLookup { host } => Self::NetLookup(host.to_owned()),
             HostAuditEvent::NetBind { addr } => Self::NetBind(addr.to_owned()),
             HostAuditEvent::ProcessSpawn { command } => Self::ProcessSpawn(command.to_owned()),
             HostAuditEvent::NetAccept {
@@ -526,6 +528,80 @@ fn state_with_admitting_sink(refuse: bool) -> (HostState, Arc<AdmittingSink>) {
     state.principal = PrincipalId::new("alice").expect("valid principal");
     state.audit_sink = Some(sink.clone() as Arc<dyn HostAuditSink>);
     (state, sink)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lookup_host_audit_admission_and_completion_use_the_requested_hostname() {
+    use crate::engine::wasm::bindings::astrid::net::host::{ErrorCode, Host as _};
+
+    let event = CapturedEvent::NetLookup("1.1.1.1".into());
+    let (mut state, sink) = state_with_admitting_sink(false);
+    assert!(state.lookup_host("1.1.1.1".into()).is_ok());
+    assert_eq!(*sink.admits.lock().unwrap(), [event.clone()]);
+    assert_eq!(
+        sink.inner.snapshot(),
+        [(
+            PrincipalId::new("alice").unwrap(),
+            event.clone(),
+            CapturedOutcome::Allowed
+        )]
+    );
+
+    let (mut state, sink) = state_with_admitting_sink(true);
+    assert!(matches!(
+        state.lookup_host("1.1.1.1".into()),
+        Err(ErrorCode::Unknown(ref message)) if message == super::util::AUDIT_UNAVAILABLE
+    ));
+    assert_eq!(*sink.admits.lock().unwrap(), [event]);
+    assert!(sink.inner.snapshot().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lookup_host_audits_manifest_denial_without_requesting_admission() {
+    use crate::engine::wasm::bindings::astrid::net::host::{ErrorCode, Host as _};
+
+    let (mut state, sink) = state_with_admitting_sink(false);
+    state.security = Some(Arc::new(crate::security::DenyAllGate));
+    assert!(matches!(
+        state.lookup_host("1.1.1.1".into()),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(sink.admits.lock().unwrap().is_empty());
+    assert!(matches!(
+        sink.inner.snapshot().as_slice(),
+        [(principal, CapturedEvent::NetLookup(host), CapturedOutcome::Denied(_))]
+            if principal.as_str() == "alice" && host == "1.1.1.1"
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lookup_host_audit_records_cancelled_resolution_as_failed() {
+    use crate::engine::wasm::bindings::astrid::net::host::{ErrorCode, Host as _};
+
+    let (mut state, sink) = state_with_admitting_sink(false);
+    let slots = Arc::new(tokio::sync::Semaphore::new(0));
+    state.blocking_semaphore = slots.clone();
+    let cancel = state.effective_cancel_token();
+    let lookup = tokio::task::spawn_blocking(move || state.lookup_host("1.1.1.1".into()));
+    let span = std::time::Duration::from_secs(5);
+    let admitted = tokio::time::timeout(span, async {
+        while sink.admits.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    cancel.cancel();
+    let stopped = tokio::time::timeout(span, lookup).await;
+    if stopped.is_err() {
+        slots.add_permits(1);
+    }
+    admitted.unwrap();
+    assert!(matches!(stopped.unwrap().unwrap(), Err(ErrorCode::Closed)));
+    assert!(matches!(
+        sink.inner.snapshot().as_slice(),
+        [(principal, CapturedEvent::NetLookup(host), CapturedOutcome::Failed(_))]
+            if principal.as_str() == "alice" && host == "1.1.1.1"
+    ));
 }
 
 /// A gated connect asks for admission before it touches the network, and

@@ -68,6 +68,10 @@ fn sample_actions() -> Vec<AuditAction> {
             host: "h".into(),
             port: 443,
         },
+        AuditAction::NetLookup {
+            actor: None,
+            host: "example.org".into(),
+        },
         AuditAction::NetBind {
             actor: None,
             addr: "0.0.0.0:1".into(),
