@@ -241,6 +241,16 @@ fn finish_outbound_tcp<S,H,B:crate::net_reservation::StreamTable<S,H,u8>>(
     Ok(register(table,socket,StreamCharge::Fresh))
 }
 
+// A result observed at the cutoff cannot start any quota or table effect.
+fn expired_tcp_completion_has_no_effect<S,H,B:crate::net_reservation::StreamTable<S,H,u8>>(
+    table:&mut B, observed:Result<S,u8>, timeout:u8, closed:u8,
+) -> (out:Result<Result<H,crate::net_reservation::RegisterError<u8>>,u8>)
+    ensures out == Err(timeout), final(table).events() == old(table).events(),
+{
+    let selected = crate::tcp_destinations::timed_completion(observed,true).unwrap_or(Err(timeout));
+    finish_outbound_tcp(table,Some(selected),false,closed)
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),

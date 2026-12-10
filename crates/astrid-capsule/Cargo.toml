@@ -112,6 +112,9 @@ astrid-uplink = { workspace = true, features = ["test-support"] }
 wasm-encoder = { workspace = true, features = ["wasmparser"] }
 wat = { workspace = true }
 
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [lints.rust]
 unsafe_code = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)', 'cfg(verus_keep_ghost)', 'cfg(verus_verify_core)'] }

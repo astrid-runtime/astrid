@@ -468,6 +468,27 @@ async fn outbound_cancellation_after_confirmation_closes_socket_without_charging
     assert_eq!(read, 0);
 }
 
+#[tokio::test(start_paused = true)]
+async fn outbound_deadline_refuses_a_result_ready_at_the_cutoff() {
+    let span = std::time::Duration::from_secs(1);
+    let deadline = tokio::time::Instant::now() + span;
+    let result = stream::before_connect_deadline(deadline, async {
+        tokio::time::advance(span).await;
+        Ok(42)
+    })
+    .await;
+    assert!(matches!(result, Err(ErrorCode::Timeout)));
+
+    let result = stream::before_connect_deadline(
+        deadline,
+        std::future::poll_fn(|_| -> std::task::Poll<Result<(), ErrorCode>> {
+            panic!("expired work must not be polled");
+        }),
+    )
+    .await;
+    assert!(matches!(result, Err(ErrorCode::Timeout)));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn equivalent_ipv6_spellings_publish_the_same_worker_listener() {
     let probe = match std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)) {

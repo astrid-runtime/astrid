@@ -37,6 +37,22 @@ pub(super) fn finish_outbound(
     host.register_tcp_stream(socket.0, StreamCharge::Fresh)
 }
 
+/// Bound DNS, dialing and peer confirmation by one monotonic deadline.
+pub(super) async fn before_connect_deadline<T>(
+    deadline: tokio::time::Instant,
+    work: impl Future<Output = Result<T, ErrorCode>>,
+) -> Result<T, ErrorCode> {
+    if tokio::time::Instant::now() >= deadline {
+        return Err(ErrorCode::Timeout);
+    }
+    let observed = tokio::time::timeout_at(deadline, work)
+        .await
+        .map_err(|_| ErrorCode::Timeout)?;
+    // A ready future can complete on the same poll as Tokio's delay.
+    super::destinations::timed_completion(observed, tokio::time::Instant::now() >= deadline)
+        .ok_or(ErrorCode::Timeout)?
+}
+
 /// Hand Tokio only the address slice accepted for this destination port.
 pub(super) async fn connect_resolved(
     answers: &[std::net::SocketAddr],

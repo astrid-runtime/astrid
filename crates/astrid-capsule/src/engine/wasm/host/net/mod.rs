@@ -875,7 +875,8 @@ impl net::Host for HostState {
             &blocking_semaphore,
             &cancel_token,
             async {
-                tokio::time::timeout(CONNECT_TIMEOUT, async {
+                let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+                stream::before_connect_deadline(deadline, async {
                     let addrs: Vec<std::net::SocketAddr> =
                         tokio::net::lookup_host((host.as_str(), port))
                             .await
@@ -884,8 +885,6 @@ impl net::Host for HostState {
                     stream::connect_resolved(&addrs, port, is_safe_ip).await
                 })
                 .await
-                .map_err(|_| ErrorCode::Timeout)
-                .and_then(|inner| inner)
             },
         );
 

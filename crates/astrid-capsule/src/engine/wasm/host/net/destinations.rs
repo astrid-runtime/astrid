@@ -85,4 +85,11 @@ pub(super) fn complete<S,E>(observed:Option<Result<S,E>>, cancelled:bool, closed
         _ => Err(closed),
     }
 }
+
+/// A completion observed at or after the deadline cannot be delivered.
+pub(super) fn timed_completion<T>(observed:T, expired:bool) -> (out:Option<T>)
+    ensures out == if expired { None } else { Some(observed) },
+{
+    if expired { None } else { Some(observed) }
+}
 }
