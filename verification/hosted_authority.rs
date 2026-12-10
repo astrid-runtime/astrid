@@ -974,3 +974,6 @@ mod process_ready_identity;
 
 #[path = "../crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"]
 mod process_restart_identity;
+
+#[path = "../crates/astrid-kernel/src/audit_sink/admission_state.rs"]
+mod audit_admission_state;

@@ -12,6 +12,14 @@ from .common import (
 
 def consumer_defects():
     """Weaken a production guarantee and require its trace consumer to fail."""
+    yield (
+        "audit admission can be settled after abandonment",
+        Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
+        lambda text: replace_once(
+            text, "        } else { None },", "        } else { next },",
+        ),
+        Path("verification/hosted_guest_audit.rs"),
+    )
     yield from device_authority.request_identity_defects()
     yield from authority.live_token_consumers()
     for label, clause in [

@@ -25,6 +25,7 @@
 //! runs; if it cannot be recorded, the call is refused and the refusal is
 //! recorded as a denial.
 
+mod admission_state;
 mod lane;
 mod marker;
 mod writer;

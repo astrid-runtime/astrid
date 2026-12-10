@@ -31,6 +31,7 @@ use astrid_core::{PrincipalId, SessionId, Timestamp};
 use astrid_crypto::ContentHash;
 
 use super::MANIFEST_GATED_REASON;
+use super::admission_state::AdmitState;
 use super::marker::GapDuty;
 
 /// Authorization reason on entries the lane writes about itself (loss and
@@ -203,15 +204,6 @@ pub(super) struct AdmitTicket {
     resolved: Condvar,
 }
 
-#[derive(Clone)]
-enum AdmitState {
-    Pending,
-    Durable,
-    Failed(String),
-    /// The host call stopped waiting; a slot still queued is dropped.
-    Abandoned,
-}
-
 impl AdmitTicket {
     pub(super) fn new() -> Self {
         Self {
@@ -227,11 +219,8 @@ impl AdmitTicket {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if matches!(*state, AdmitState::Pending) {
-            *state = match result {
-                Ok(()) => AdmitState::Durable,
-                Err(error) => AdmitState::Failed(error),
-            };
+        if let Some(next) = state.settle(result) {
+            *state = next;
             self.resolved.notify_all();
         }
     }
@@ -263,8 +252,10 @@ impl AdmitTicket {
             let remaining = deadline.map_or(Duration::ZERO, |deadline| {
                 deadline.saturating_duration_since(Instant::now())
             });
-            if remaining.is_zero() {
-                *state = AdmitState::Abandoned;
+            if remaining.is_zero()
+                && let Some(next) = state.abandon()
+            {
+                *state = next;
                 return Err(format!(
                     "write-ahead entry not durable within {}ms",
                     timeout.as_millis()

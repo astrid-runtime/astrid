@@ -24,4 +24,26 @@ fn self_audit_admission(
         && accepts_audit(authenticated, false, owner, actor)
 }
 
+// Once a timeout wins the mutex, no late writer can admit the call.
+fn audit_admission_abandonment_is_terminal(written: Result<(), String>) -> (next: Option<crate::audit_admission_state::AdmitState>)
+    ensures next.is_none(),
+{
+    use crate::audit_admission_state::AdmitState;
+    match AdmitState::Pending.abandon() {
+        Some(abandoned) => abandoned.settle(written),
+        None => unreachable!(),
+    }
+}
+
+// Conversely, a timely settlement cannot be overwritten by timeout.
+fn audit_admission_settlement_is_terminal(written: Result<(), String>) -> (next: Option<crate::audit_admission_state::AdmitState>)
+    ensures next.is_none(),
+{
+    use crate::audit_admission_state::AdmitState;
+    match AdmitState::Pending.settle(written) {
+        Some(settled) => settled.abandon(),
+        None => unreachable!(),
+    }
+}
+
 }
