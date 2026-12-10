@@ -896,7 +896,7 @@ impl net::Host for HostState {
     fn udp_bind(&mut self, _host: String, _port: u16) -> Result<Resource<UdpSocket>, ErrorCode> {
         // UDP bind needs the per-call SSRF airlock + capability gate +
         // capsule UDP socket cap. Port-back lands alongside TcpListener.
-        Err(ErrorCode::CapabilityDenied)
+        destinations::deny_udp(ErrorCode::CapabilityDenied)
     }
 
     fn lookup_host(&mut self, host: String) -> Result<Vec<String>, ErrorCode> {

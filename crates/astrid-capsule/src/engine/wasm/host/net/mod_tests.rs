@@ -11,6 +11,58 @@ use crate::engine::wasm::host_state::HostState;
 use crate::engine::wasm::test_fixtures::minimal_host_state;
 
 #[test]
+fn unavailable_udp_calls_return_capability_denied() {
+    use super::net::{HostUdpSocket, UdpSocket};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut state = minimal_host_state(runtime.handle().clone());
+    let socket = || Resource::<UdpSocket>::new_borrow(u32::MAX);
+
+    assert!(matches!(
+        state.udp_bind("127.0.0.1".into(), 0),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        state.send_to(socket(), vec![1], "127.0.0.1".into(), 9),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        state.recv_from(socket(), 1),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        HostUdpSocket::connect(&mut state, socket(), "127.0.0.1".into(), 9),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        HostUdpSocket::disconnect(&mut state, socket()),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        HostUdpSocket::send(&mut state, socket(), vec![1]),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        HostUdpSocket::recv(&mut state, socket(), 1),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        HostUdpSocket::peer_addr(&mut state, socket()),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        HostUdpSocket::set_read_timeout(&mut state, socket(), Some(10)),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        HostUdpSocket::local_addr(&mut state, socket()),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+}
+
+#[test]
 fn max_active_streams_pinned() {
     assert_eq!(MAX_ACTIVE_STREAMS, 8);
     assert_eq!(MAX_ACTIVE_TCP_LISTENERS, 4);
