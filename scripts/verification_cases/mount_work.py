@@ -6,6 +6,13 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "bound mount refusal may flush without its exact frame",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(source,
+            "        !gate.parts().0 && sent@ == prefix@ + body@ && flush.ensures((), result),",
+            "        !gate.parts().0 && flush.ensures((), result),"),
+    )
+    yield (
         "replacement mount may send a restart refusal past its deadline",
         Path("verification/hosted_shutdown_collection.rs"),
         lambda source: replace_once(source,

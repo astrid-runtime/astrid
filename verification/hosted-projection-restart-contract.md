@@ -155,7 +155,11 @@ credential in either supported reply version, under the distinct-credential
 digest premise. Unsupported protocol versions yield no reply from this path. The transport
 composition requires the replacement work gate to remain open and its
 idle and wall-clock deadlines to be live before handing the exact refusal
-to the writer. This observation cannot renew the deadline.
+to the writer. This observation cannot renew the deadline. The reply framing
+proof consumes the listener-bound refusal and a serializer observation. A
+flush requires the complete bounded frame with the exact computed prefix
+and body, and uses that same listener as its subject. The model assumes
+serializer correspondence and the reported native write counts.
 A failed endpoint observation returns its original error before either step.
 Native socket closure, channel semantics, scheduling
 and eventual progress remain refinement obligations. If the cleanup itself is dropped or
