@@ -173,6 +173,35 @@ jobs:
           done
           "$test_binary" context::process_storage_mount_tests::
 
+      - name: Check native guest DNS and outbound TCP authority
+        run: |
+          test_binary=$(cargo test --locked -p astrid-capsule --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_capsule)
+          prefix="engine::wasm::host::net::tests::"
+          required=(
+            dns_live_caller_gets_addresses_and_releases_admission
+            dns_retired_principal_is_denied_before_resolver_dispatch
+            dns_cancellation_on_resolver_completion_refuses_disclosure
+            dns_alias_rebinding_stops_a_pending_resolver_before_its_next_poll
+            dns_device_retirement_wakes_the_pending_resolver_and_waits_for_drop
+            dns_native_worker_keeps_its_slot_after_guest_cancellation
+            dns_worker_refuses_to_start_if_principal_retires_after_submission
+            outbound_connect_checks_all_resolved_answers_before_dialling
+            outbound_peer_confirmation_rejects_socket_outside_offered_addresses
+            outbound_publication_failure_releases_charge_and_closes_socket
+            outbound_cancellation_after_confirmation_closes_socket_without_charging
+            outbound_deadline_refuses_a_result_ready_at_the_cutoff
+          )
+          discovered=$("$test_binary" --list)
+          for test in "${required[@]}"; do
+            expected="${prefix}${test}"
+            if ! grep -Fxq -- "$expected: test" <<< "$discovered"; then
+              echo "::error::Required native network authority test was not discovered: $expected"
+              exit 1
+            fi
+            "$test_binary" --exact "$expected"
+          done
+
       - name: Check guest poll and filesystem effects
         run: |
           test_binary=$(cargo test --locked -p astrid-capsule --lib --no-run --message-format=json |
