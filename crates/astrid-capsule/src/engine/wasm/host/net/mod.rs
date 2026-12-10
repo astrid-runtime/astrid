@@ -836,9 +836,12 @@ impl net::Host for HostState {
                 }) {
                     Some(check) => check,
                     None => {
-                        let result = Err(ErrorCode::Closed);
-                        audit_net_connect(self, &host, port, &result);
-                        return result;
+                        record_net_denied(
+                            self,
+                            HostAuditEvent::NetConnect { host: &host, port },
+                            "cancelled while waiting for manifest authorization",
+                        );
+                        return Err(ErrorCode::Closed);
                     },
                 };
             if let Err(reason) = check {

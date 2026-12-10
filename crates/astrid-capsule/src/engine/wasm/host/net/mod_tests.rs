@@ -104,8 +104,9 @@ async fn outbound_tcp_manifest_wait_releases_principal_guard_after_cancel() {
     assert!(
         matches!(
             records.as_slice(),
-            [(actor, CapturedEvent::NetConnect(host, 443), CapturedOutcome::Failed(_))]
+            [(actor, CapturedEvent::NetConnect(host, 443), CapturedOutcome::Denied(reason))]
                 if *actor == principal && host == "1.1.1.1"
+                    && reason == "cancelled while waiting for manifest authorization"
         ),
         "{records:?}"
     );
