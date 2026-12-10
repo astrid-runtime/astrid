@@ -131,6 +131,7 @@ jobs:
             "storage_mount::tests::callback_revocation_tests::dropping_the_revocation_waiter_leaves_retirement_with_the_listener"
             "storage_mount::tests::callback_revocation_tests::cancelled_revocation_still_drains_an_admitted_read"
             "storage_mount::tests::restart_tests::reopening_after_acknowledged_revocation_rejects_the_old_credential"
+            "storage_mount::tests::restart_tests::reopening_after_cancelled_revocation_rejects_the_old_credential"
             "storage_mount::tests::projection_snapshot_tests::foreign_shared_row_refuses_retirement_before_sealing_any_lease"
             "storage_mount::tests::projection_snapshot_tests::projection_retirement_reports_cleanup_failure_after_draining_later_roles"
           )

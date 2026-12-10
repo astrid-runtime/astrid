@@ -7,6 +7,27 @@ use super::*;
 const CHILD_HOME: &str = "ASTRID_MOUNT_RESTART_TEST_HOME";
 const CHILD_SYSTEM_MOUNT: &str = "ASTRID_MOUNT_RESTART_TEST_SYSTEM";
 const CHILD_REVOKE: &str = "ASTRID_MOUNT_RESTART_TEST_REVOKE";
+#[derive(Clone, Copy)]
+enum BeforeExit {
+    Published,
+    Acknowledged,
+    Cancelled,
+}
+
+impl BeforeExit {
+    fn argument(self) -> &'static str {
+        match self {
+            Self::Published => "no",
+            Self::Acknowledged => "yes",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    fn retired(self) -> bool {
+        !matches!(self, Self::Published)
+    }
+}
+
 const ISSUED: i32 = 75;
 const UNRELATED: &str = "unrelated-host-edit.txt";
 const FILE: &str = "synced-before-process-exit.txt";
@@ -138,8 +159,13 @@ async fn exit_with_a_published_mount() {
     if system {
         assert_eq!(std::fs::read(home.root().join(FILE)).unwrap(), BYTES);
     }
-    if std::env::var_os(CHILD_REVOKE).is_some_and(|value| value == "yes") {
-        save_and_revoke_mount(&kernel, &root, system, &lease).await;
+    match std::env::var(CHILD_REVOKE).as_deref() {
+        Ok("yes") => save_and_revoke_mount(&kernel, &root, system, &lease).await,
+        Ok("cancelled") => {
+            cancel_revocation_and_wait_for_listener(&kernel, &root, system, &lease).await;
+        },
+        Ok("no") => {},
+        _ => panic!("mount restart subprocess requires a revocation mode"),
     }
     std::process::exit(ISSUED);
 }
@@ -173,6 +199,48 @@ async fn save_and_revoke_mount(
     assert_eq!(confirmed, lease.mount_id);
     std::fs::write(root.join("revoked-id"), confirmed.to_string()).unwrap();
     assert!(lease_status(kernel, &PrincipalId::default(), system, lease.mount_id).is_err());
+}
+
+async fn cancel_revocation_and_wait_for_listener(
+    kernel: &Arc<Kernel>,
+    root: &Path,
+    system: bool,
+    lease: &StorageMountLeaseV1,
+) {
+    std::fs::copy(
+        lease.resource_path.join(LEASE_MANIFEST_NAME),
+        root.join("revoked-lease.json"),
+    )
+    .unwrap();
+    seed_operator(kernel).await;
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let gate = Arc::new(WorkerTestGate {
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    *state.listener_exit_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let deadline = std::time::Duration::from_secs(5);
+    let caller = PrincipalId::default();
+    {
+        let mut revoke = std::pin::pin!(revoke_lease(kernel, &caller, system, lease.mount_id));
+        tokio::select! {
+            result = &mut revoke => panic!("revocation finished before cancellation: {result:?}"),
+            entered = tokio::time::timeout(deadline, gate.entered.acquire()) => {
+                entered.expect("listener reaches the exit gate").unwrap().forget();
+            }
+        }
+    }
+    assert!(!state.is_live());
+    assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
+    gate.release.add_permits(1);
+    tokio::time::timeout(deadline, async {
+        while kernel.storage_mounts.contains_key(&lease.mount_id) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("listener finishes retirement without the waiter");
+    assert!(!lease.resource_path.exists());
 }
 
 async fn mount_request_through_router(
@@ -377,8 +445,14 @@ async fn system_mount_recovers_rename_after_host_move_before_receipt() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reopening_after_acknowledged_revocation_rejects_the_old_credential() {
-    check_mount_restart_with_revocation(false, "", true).await;
-    check_mount_restart_with_revocation(true, "", true).await;
+    check_mount_restart_with_revocation(false, "", BeforeExit::Acknowledged).await;
+    check_mount_restart_with_revocation(true, "", BeforeExit::Acknowledged).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopening_after_cancelled_revocation_rejects_the_old_credential() {
+    check_mount_restart_with_revocation(false, "", BeforeExit::Cancelled).await;
+    check_mount_restart_with_revocation(true, "", BeforeExit::Cancelled).await;
 }
 
 #[tokio::test]
@@ -432,12 +506,13 @@ async fn delayed_retirement_preserves_a_replaced_registry_entry() {
 }
 
 async fn check_mount_restart(system: bool, interrupt: &str) {
-    check_mount_restart_with_revocation(system, interrupt, false).await;
+    check_mount_restart_with_revocation(system, interrupt, BeforeExit::Published).await;
 }
 
-async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, revoke: bool) {
+async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode: BeforeExit) {
+    let revoke = mode.retired();
     let root = tempfile::tempdir().unwrap();
-    let old = run_mount_subprocess(root.path(), system, interrupt, revoke);
+    let old = run_mount_subprocess(root.path(), system, interrupt, mode);
     let home = astrid_core::dirs::AstridHome::from_path(root.path().join("runtime"));
     let file = home.root().join(FILE);
     check_host_before_restart(home.root(), &file, interrupt);
@@ -639,7 +714,7 @@ fn run_mount_subprocess(
     root: &Path,
     system: bool,
     interrupt: &str,
-    revoke: bool,
+    mode: BeforeExit,
 ) -> StorageMountLeaseV1 {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -649,7 +724,7 @@ fn run_mount_subprocess(
             "--nocapture",
         ])
         .env(CHILD_HOME, root)
-        .env(CHILD_REVOKE, if revoke { "yes" } else { "no" })
+        .env(CHILD_REVOKE, mode.argument())
         .env(CHILD_SYSTEM_MOUNT, if system { "yes" } else { "no" })
         .env(admin_projection::INTERRUPT_AFTER_LOGICAL_EDIT, interrupt)
         .output()
@@ -667,7 +742,7 @@ fn run_mount_subprocess(
     let id = std::fs::read_to_string(root.join("issued-id")).unwrap();
     let id: StorageMountId = id.parse().unwrap();
     let resource = private_mount_resource_path(id).unwrap();
-    let manifest = if revoke {
+    let manifest = if mode.retired() {
         root.join("revoked-lease.json")
     } else {
         resource.join(LEASE_MANIFEST_NAME)
@@ -675,7 +750,7 @@ fn run_mount_subprocess(
     let old: StorageMountLeaseV1 =
         serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
     assert_eq!(old.mount_id, id);
-    if revoke {
+    if matches!(mode, BeforeExit::Acknowledged) {
         let confirmed = std::fs::read_to_string(root.join("revoked-id")).unwrap();
         let confirmed: StorageMountId = confirmed.parse().unwrap();
         assert_eq!(confirmed, old.mount_id);

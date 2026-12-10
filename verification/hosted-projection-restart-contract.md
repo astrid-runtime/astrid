@@ -161,6 +161,11 @@ flush requires the complete bounded frame with the exact computed prefix
 and body, and uses that same listener as its subject. The model assumes
 serializer correspondence and the reported native write counts.
 A failed endpoint observation returns its original error before either step.
+The native subprocess regression drops the revocation waiter with the
+listener paused, lets the listener finish, exits the first process, and
+boots a fresh kernel. It checks that the retired ID is unavailable and
+that the replacement listener rejects the old credential over both wire
+versions for every callback operation, for principal and system mounts.
 Native socket closure, channel semantics, scheduling
 and eventual progress remain refinement obligations. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked
