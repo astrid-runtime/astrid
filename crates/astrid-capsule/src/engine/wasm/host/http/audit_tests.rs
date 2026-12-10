@@ -573,30 +573,43 @@ async fn stream_dropped_early_is_completed_incomplete() {
         )
         .await
         .expect("stream opens");
-    super::backend::stream_drop(&mut state, stream.rep());
+    use super::{http_v10, http_v11};
+    use wasmtime::component::Resource;
+
+    let rep = stream.rep();
+    http_v10::HostHttpStream::drop(&mut state, Resource::new_borrow(rep)).unwrap();
+    assert!(state.active_http_streams.contains_key(&u64::from(rep)));
+    http_v11::HostHttpStream::close(&mut state, Resource::new_borrow(rep)).unwrap();
+    http_v10::HostHttpStream::drop(&mut state, Resource::new_own(rep)).unwrap();
+    assert!(state.active_http_streams.is_empty());
+    assert!(state.resource_table.is_empty());
     let _ = server.await;
 
     // A drop is synchronous, so the durable append runs as a task.
-    let completions = loop {
-        let completions: Vec<_> = sink
-            .records()
-            .iter()
-            .filter_map(|r| match r {
-                Recorded::Response {
-                    body_len,
-                    complete,
-                    failed,
-                    durable,
-                    ..
-                } => Some((*body_len, *complete, *failed, *durable)),
-                _ => None,
-            })
-            .collect();
-        if !completions.is_empty() {
-            break completions;
+    let completions = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let completions: Vec<_> = sink
+                .records()
+                .iter()
+                .filter_map(|r| match r {
+                    Recorded::Response {
+                        body_len,
+                        complete,
+                        failed,
+                        durable,
+                        ..
+                    } => Some((*body_len, *complete, *failed, *durable)),
+                    _ => None,
+                })
+                .collect();
+            if !completions.is_empty() {
+                break completions;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    })
+    .await
+    .expect("incomplete response audit");
     assert_eq!(completions, vec![(0, false, false, true)]);
 }
 

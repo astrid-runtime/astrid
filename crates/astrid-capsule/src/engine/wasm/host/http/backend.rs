@@ -916,12 +916,10 @@ fn with_exchange(audit: &std::sync::Mutex<HttpExchange>, f: impl FnOnce(&mut Htt
 /// terminator), so the completion is successful but marked incomplete.
 fn close_stream_exchange(stream: &ActiveHttpStream) {
     with_exchange(&stream.audit, |exchange| {
-        let outcome = if stream.lifetime.live_now() {
-            HostAuditOutcome::Allowed
-        } else {
-            HostAuditOutcome::Failed("authority retired")
-        };
-        exchange.finish_detached(false, outcome);
+        let (complete, failure) =
+            super::body::early_close(stream.lifetime.live_now(), "authority retired");
+        let outcome = failure.map_or(HostAuditOutcome::Allowed, HostAuditOutcome::Failed);
+        exchange.finish_detached(complete, outcome);
     });
 }
 

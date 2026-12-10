@@ -65,4 +65,18 @@ fn owned_destructor(streams:&mut HashMap<u64,u64>, rep:u32, owned:bool, selected
     }
 }
 
+
+fn complete_early_once(
+    pending:&mut Option<u64>, live:bool, retired:u8,
+) -> (out:(Option<u64>,bool,Option<u8>))
+    ensures out == (*old(pending),false,if live { None } else { Some(retired) }),
+        final(pending).is_none(),
+{
+    let (complete,failure) = crate::http_body::early_close(live,retired);
+    let selected = crate::http_body::take_exchange(pending);
+    let repeat = crate::http_body::take_exchange(pending);
+    assert(repeat.is_none());
+    (selected,complete,failure)
+}
+
 }
