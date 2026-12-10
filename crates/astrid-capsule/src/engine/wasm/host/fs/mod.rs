@@ -436,6 +436,10 @@ fn to_file_stat(meta: &astrid_vfs::VfsMetadata) -> FileStat {
     }
 }
 
+fn unsupported<R>(operation: refusal::Unsupported) -> Result<R, ErrorCode> {
+    refusal::refuse_with(operation, |reason| ErrorCode::Unknown(reason.to_owned()))
+}
+
 impl fs::Host for HostState {
     fn fs_open(
         &mut self,
@@ -446,8 +450,7 @@ impl fs::Host for HostState {
         // set-len) lands in a follow-up. Capsules calling fs-open today
         // see `unknown("not yet implemented")` and can fall back to
         // read-file / write-file.
-        refusal::refuse(refusal::Unsupported::FsOpen)
-            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
+        unsupported(refusal::Unsupported::FsOpen)
     }
 
     fn fs_exists(&mut self, path: String) -> Result<bool, ErrorCode> {
@@ -596,8 +599,7 @@ impl fs::Host for HostState {
     }
 
     fn fs_stat_symlink(&mut self, _path: String) -> Result<FileStat, ErrorCode> {
-        refusal::refuse(refusal::Unsupported::FsStatSymlink)
-            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
+        unsupported(refusal::Unsupported::FsStatSymlink)
     }
 
     fn fs_unlink(&mut self, path: String) -> Result<(), ErrorCode> {
@@ -671,37 +673,30 @@ impl fs::Host for HostState {
     }
 
     fn fs_append(&mut self, _path: String, _content: Vec<u8>) -> Result<(), ErrorCode> {
-        refusal::refuse(refusal::Unsupported::FsAppend)
-            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
+        unsupported(refusal::Unsupported::FsAppend)
     }
 
     fn fs_copy(&mut self, _src: String, _dst: String) -> Result<(), ErrorCode> {
-        refusal::refuse(refusal::Unsupported::FsCopy)
-            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
+        unsupported(refusal::Unsupported::FsCopy)
     }
 
     fn fs_rename(&mut self, _src: String, _dst: String) -> Result<(), ErrorCode> {
-        refusal::refuse(refusal::Unsupported::FsRename)
-            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
+        unsupported(refusal::Unsupported::FsRename)
     }
 
     fn fs_remove_dir_all(&mut self, _path: String) -> Result<u64, ErrorCode> {
-        refusal::refuse(refusal::Unsupported::FsRemoveDirAll)
-            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
+        unsupported(refusal::Unsupported::FsRemoveDirAll)
     }
 
     fn fs_canonicalize(&mut self, _path: String) -> Result<String, ErrorCode> {
-        refusal::refuse(refusal::Unsupported::FsCanonicalize)
-            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
+        unsupported(refusal::Unsupported::FsCanonicalize)
     }
 
     fn fs_read_link(&mut self, _path: String) -> Result<String, ErrorCode> {
-        refusal::refuse(refusal::Unsupported::FsReadLink)
-            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
+        unsupported(refusal::Unsupported::FsReadLink)
     }
 
     fn fs_hard_link(&mut self, _src: String, _link_path: String) -> Result<(), ErrorCode> {
-        refusal::refuse(refusal::Unsupported::FsHardLink)
-            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
+        unsupported(refusal::Unsupported::FsHardLink)
     }
 }

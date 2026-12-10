@@ -22,10 +22,8 @@ pub(super) enum Unsupported {
     HandleSetLen,
 }
 
-pub(super) fn refuse<R>(operation: Unsupported) -> (result: Result<R, &'static str>)
-    ensures result.is_err(),
-{
-    Err(match operation {
+fn refusal_reason(operation: Unsupported) -> &'static str {
+    match operation {
         Unsupported::FsOpen => "fs-open: FileHandle resource port pending",
         Unsupported::FsStatSymlink => "fs-stat-symlink: lstat port pending",
         Unsupported::FsAppend => "fs-append: append-mode port pending",
@@ -41,7 +39,17 @@ pub(super) fn refuse<R>(operation: Unsupported) -> (result: Result<R, &'static s
         Unsupported::HandleSyncAll => "FileHandle.sync-all: fsync port pending",
         Unsupported::HandleStat => "FileHandle.stat: fstat port pending",
         Unsupported::HandleSetLen => "FileHandle.set-len: ftruncate port pending",
-    })
+    }
+}
+
+/// Produce the guest error without accepting a success or backend callback.
+pub(super) fn refuse_with<R, E, Map: FnOnce(&'static str) -> E>(
+    operation: Unsupported, map: Map,
+) -> (result: Result<R,E>)
+    requires forall|reason: &'static str| map.requires((reason,)),
+    ensures result.is_err(),
+{
+    Err(map(refusal_reason(operation)))
 }
 
 }

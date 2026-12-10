@@ -10,10 +10,13 @@ verus! {
 // The host stubs cannot return an opened resource or positional result.
 fn unsupported_guest_file_operation_refuses<R>(
     operation: crate::guest_file_refusal::Unsupported,
-) -> (result: Result<R, &'static str>)
+) -> (result: Result<R, (u64, &'static str)>)
     ensures result.is_err(),
 {
-    crate::guest_file_refusal::refuse(operation)
+    crate::guest_file_refusal::refuse_with(operation,
+        |reason: &'static str| -> (error: (u64, &'static str))
+            ensures error == (1,reason)
+        { (1,reason) })
 }
 
 // Follow principal policy, mount selection and device admission into the

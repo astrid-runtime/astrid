@@ -9,7 +9,7 @@ def defects():
     options = Path("crates/astrid-vfs/src/open_options.rs")
     consumer = Path("verification/hosted_file_open.rs")
     yield (
-        "unsupported guest file operation may return success",
+        "unsupported guest file import may return success after error mapping",
         access.with_name("refusal.rs"),
         lambda s: replace_once(s, "    ensures result.is_err(),", "    ensures true,"),
         consumer,
