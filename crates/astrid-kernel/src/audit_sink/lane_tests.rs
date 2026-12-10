@@ -323,7 +323,7 @@ fn chain_with_a_waiting_admission_is_taken_first() {
 }
 
 #[test]
-fn recovered_http_completion_retains_its_record_at_lane_capacity() {
+fn detached_http_completion_retains_its_record_at_lane_capacity() {
     let now = Instant::now();
     let principal = alice();
     let mut lanes = Lanes::new(1, false);

@@ -262,9 +262,9 @@ async fn committed_completion_is_durable_with_its_outcome() {
     kernel_sink.shutdown();
 }
 
-/// Shutdown must see the append even before the detached task's first poll.
+/// Shutdown drains the writer after sealing detached completion admission.
 #[tokio::test(flavor = "current_thread")]
-async fn shutdown_drains_an_http_completion_submitted_before_its_first_poll() {
+async fn shutdown_drains_an_http_completion_after_writer_handoff() {
     let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
     let session = SessionId::new();
     let kernel_sink = Arc::new(sink(&log, &session));
@@ -289,7 +289,6 @@ async fn shutdown_drains_an_http_completion_submitted_before_its_first_poll() {
             failure: None,
         },
     );
-    // This runtime has one thread. The detached task has not been polled yet.
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
         kernel_sink.shutdown_with_detached_http(),
@@ -331,9 +330,9 @@ async fn shutdown_drains_an_http_completion_submitted_before_its_first_poll() {
     );
 }
 
-/// An unpolled append transfers its response to the writer on runtime drop.
+/// The writer takes custody while the submitting runtime cannot poll tasks.
 #[test]
-fn unpolled_http_completion_passes_to_writer_on_runtime_drop() {
+fn http_completion_enters_writer_before_submitting_runtime_drop() {
     let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
     let session = SessionId::new();
     let kernel_sink = Arc::new(sink(&log, &session));
@@ -363,6 +362,11 @@ fn unpolled_http_completion_passes_to_writer_on_runtime_drop() {
             },
         );
     }
+    assert_eq!(
+        kernel_sink.health().accepted,
+        1,
+        "writer already owns the completion"
+    );
     drop(runtime);
     kernel_sink.shutdown();
 
