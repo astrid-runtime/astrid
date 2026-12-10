@@ -91,6 +91,15 @@ def consumer_defects():
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
     )
     yield (
+        "Cancelled Windows retirement may discard the endpoint observation error",
+        Path("verification/hosted_shutdown_collection.rs"),
+        lambda text: replace_once(
+            text,
+            "Some(lease), String::new(), String::new(), Ok(()), String::new(), endpoint,",
+            "Some(lease), String::new(), String::new(), Ok(()), String::new(), Ok(()),",
+        ),
+    )
+    yield (
         "Windows revocation response may lose the endpoint observation error",
         Path("verification/hosted_mount_admission.rs"),
         lambda text: replace_once(

@@ -153,14 +153,15 @@ fn render_authorized_native_revocation<V>(
     )
 }
 
-// Losing the request waiter leaves any admitted work counted at both gates.
+// Losing the request waiter leaves admitted work counted at both gates.
+// A later endpoint failure leaves both gates sealed and withholds the receipt.
 fn listener_retires_after_waiter_cancellation<V>(
     callbacks: &mut crate::runtime_work_state::State,
     connections: &mut crate::runtime_work_state::State,
-    requested: u64, lease: u64, exit: &Result<V, ()>,
+    requested: u64, lease: u64, exit: &Result<V, ()>, endpoint: Result<(), String>,
 ) -> (result: Result<u64, String>)
     requires exit.is_err(),
-    ensures result == Ok(requested),
+    ensures result == match endpoint { Ok(()) => Ok(requested), Err(error) => Err(error) },
         final(callbacks).parts() == (true, 0usize),
         final(connections).parts() == (true, 0usize),
 {
@@ -187,7 +188,7 @@ fn listener_retires_after_waiter_cancellation<V>(
     );
     render_native_revocation(
         callbacks, connections, requested, retired.0, lease, retired.1, true, true, true,
-        Some(lease), String::new(), String::new(), Ok(()), String::new(), Ok(()),
+        Some(lease), String::new(), String::new(), Ok(()), String::new(), endpoint,
     )
 }
 

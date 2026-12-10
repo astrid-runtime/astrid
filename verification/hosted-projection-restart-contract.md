@@ -94,6 +94,8 @@ observation before registry access. A composed proof follows that gate
 through the same lease's drain checks, registry selection and receipt.
 The administrative response preserves the observation error for the
 authorized request, and restart reasoning starts from a confirmed receipt.
+Even after cancellation of the original waiter, a failed observation
+withholds the receipt and leaves both admission gates sealed and drained.
 Cleanup rechecks the endpoint before
 retiring the private transaction lock. If the wait or cleanup reports a
 failure, retirement withholds the receipt. The checked cleanup composition
