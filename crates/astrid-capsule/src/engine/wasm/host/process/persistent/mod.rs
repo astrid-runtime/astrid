@@ -589,10 +589,10 @@ impl PersistentProcessRegistry {
                         } else {
                             refuse_if_unobserved(&r.core)?;
                             let _ = send_signal(r.os_pid, HostSignal::Kill);
-                            confirmed_exit(
-                                tokio::time::timeout(MAX_STOP_GRACE, wait_for_exit(&mut rx)).await,
-                                r.os_pid,
-                            )?
+                            let observation =
+                                tokio::time::timeout(MAX_STOP_GRACE, wait_for_exit(&mut rx)).await;
+                            refuse_if_unobserved(&r.core)?;
+                            confirmed_exit(observation, r.os_pid)?
                         }
                     },
                     observation => {

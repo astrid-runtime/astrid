@@ -832,6 +832,11 @@ async fn assert_confirmed_stop_retains_exit(cleanup_times_out: bool) {
 #[cfg(unix)]
 #[tokio::test]
 async fn lost_monitor_keeps_its_cleanup_until_the_row_is_released() {
+    use std::future::{Future as _, poll_fn};
+    use std::task::Poll;
+
+    use crate::engine::wasm::bindings::astrid::process1_1_0::host::ErrorCode;
+
     use super::entry::Phase;
 
     let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
@@ -851,6 +856,17 @@ async fn lost_monitor_keeps_its_cleanup_until_the_row_is_released() {
         },
     ));
     let id = registry.spawn(spawn_params).unwrap();
+
+    let wait = registry.wait(&id, &principal, "cap", Duration::from_secs(30));
+    tokio::pin!(wait);
+    assert!(poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx).is_pending())).await);
+    let observed = tokio::time::timeout(Duration::from_secs(2), &mut wait)
+        .await
+        .expect("monitor loss wakes the existing waiter");
+    assert!(matches!(
+        observed,
+        Err(ErrorCode::Unknown(message)) if message == "persistent process monitor lost the child"
+    ));
 
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {

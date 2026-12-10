@@ -212,11 +212,14 @@ pub(super) fn spawn_monitor(
                         state.stdin = None;
                         state.stdin_open = false;
                     }
-                    tracing::warn!(?os_pid, %error, "Failed to observe persistent child exit");
                     // `wait` failed, so this pid may already have been reaped and
                     // recycled. Dropping `child` would run `kill_on_drop` and
                     // SIGKILL whatever now owns it. Forget the handle instead.
                     std::mem::forget(child);
+                    // Wake existing waiters after publishing the loss. The monitor
+                    // still owns cleanup until the retained row is released.
+                    drop(exit_tx);
+                    tracing::warn!(?os_pid, %error, "Failed to observe persistent child exit");
                     // Nothing is signalled from here. The row keeps its resources
                     // until it is released or swept: that cancels `terminate`, and
                     // this task then finishes the cleanup it owns.
