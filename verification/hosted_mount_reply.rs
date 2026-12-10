@@ -247,37 +247,38 @@ fn expired_mount_refusal_cannot_flush<R, Flush>(
 // The first admitted poll can make partial progress. A later observation
 // still controls the next transport poll and cannot refresh the deadline.
 fn reply_partial_progress_cannot_bypass_later_expiry(
-    prefix: &[u8;4], body: &[u8],
+    prefix: &[u8;4], body: &[u8], progress: usize,
     open: &crate::runtime_work_state::State,
     deadline: &mut storage_callback::IdleDeadline<u64>,
     first_now: Option<u64>, later_now: Option<u64>,
-) -> (out: (bool, Option<u64>))
-    requires !open.parts().0,
+) -> (out: (Ghost<Seq<u8>>, Option<u64>))
+    requires !open.parts().0, 0 < progress < 4,
         old(deadline).monotonic.is_some(),
         (storage_callback::ClockObservation {
             within_idle: true, now: first_now, expires: old(deadline).epoch_secs,
         }).valid(),
-    ensures out == (true,None),
+    ensures out.0@ == (prefix@ + body@).skip(progress as int), out.1.is_none(),
         final(deadline).epoch_secs == old(deadline).epoch_secs,
         final(deadline).monotonic.is_none(),
 {
-    // The initial live observation admits the first write poll. Report one
-    // byte so the writer still has a remaining prefix on its next poll.
+    // The initial live observation admits a write that leaves a prefix suffix.
     let is_open = open.while_open(|| ());
     assert(is_open.is_some());
-    let first = deadline.observe_then_poll(true,first_now,|| -> (written: u64) ensures written == 1 { 1 });
-    assert(first == Some(1u64));
+    let first = deadline.observe_then_poll(true,first_now,
+        || -> (written: usize) ensures written == progress { progress },
+    );
+    assert(first == Some(progress));
     let accepted = first.unwrap();
-    let Ok(cursor) = storage_callback::ReplyCursor::new(prefix,body).accept_write(accepted as usize) else {
+    let Ok(cursor) = storage_callback::ReplyCursor::new(prefix,body).accept_write(accepted) else {
         assert(false);
-        return (false,None);
+        return (Ghost(Seq::empty()),None);
     };
-    let partial = cursor.next().is_some();
-    assert(partial);
+    let ghost remaining = cursor.remaining();
+    assert(remaining.len() > 0);
     let is_open = open.while_open(|| ());
     assert(is_open.is_some());
     let later = deadline.observe_then_poll(false,later_now,|| 2u64);
-    (partial,later)
+    (Ghost(remaining),later)
 }
 
 // An exact fixed stale notice can finish a frame on an expired lease

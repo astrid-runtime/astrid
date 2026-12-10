@@ -165,8 +165,9 @@ and take that serializer's result. The checked production frame constructor
 keeps those same bytes and derives the prefix from their length, rejecting a
 serializer error or an excessive length before any write. The model assumes
 Serde's byte-level encoding and the reported native write counts. The checked
-partial-write trace accepts the first byte under a live deadline and then
-refuses the next poll after idle expiry, even with the work gate still open.
+partial-write trace accepts any nonempty strict prefix of the length field
+under a live deadline, preserves the exact unconsumed suffix, and refuses
+the next poll after idle expiry even with the work gate still open.
 The native writer regression parks after a one-byte prefix write, expires
 the deadline, and confirms that the transport gets no further write or flush.
 A composed poll proof also checks both credential-refusal wire versions:

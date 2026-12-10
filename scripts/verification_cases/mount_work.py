@@ -6,6 +6,13 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "partial mount reply may advance by a different byte count",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(source,
+            "ReplyCursor::new(prefix,body).accept_write(accepted)",
+            "ReplyCursor::new(prefix,body).accept_write(1)"),
+    )
+    yield (
         "mount stale frame may flush a nonconstant notice after expiry",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(source,
