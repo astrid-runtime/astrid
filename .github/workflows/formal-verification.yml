@@ -181,6 +181,7 @@ jobs:
             "engine::wasm::host::net::tcp_listener_device_notes_tests::quota_closed_accept_is_not_a_retirement_denial"
             "engine::wasm::host::net::tcp_listener::tests::readiness_accepts_once_and_reserves_exactly_once"
             "engine::wasm::host::net::tcp_listener::tests::dropping_unclaimed_reservation_releases_its_budget"
+            "engine::wasm::host::net::tcp_listener_admission_tests::retired_reserved_delivery_releases_the_pending_reservation"
           )
           discovered=$("$test_binary" --list)
           for test in "${required[@]}"; do

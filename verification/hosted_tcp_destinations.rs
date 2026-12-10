@@ -97,6 +97,23 @@ fn dropping_pending_tcp_releases_its_quota<S>(
     )
 }
 
+fn denied_ready_socket_never_reaches_stream_publication<S, D, E, H, B, Refuse>(
+    table: &mut B, accepted: S, error: E, refuse: Refuse,
+) -> (outcome: Result<(H, D), E>)
+    where B: crate::net_reservation::StreamTable<S,H,E>, Refuse: FnOnce(S),
+    requires refuse.requires((accepted,)),
+    ensures outcome == Err(error), refuse.ensures((accepted,), ()),
+        final(table).events() == old(table).events(),
+{
+    use crate::net_reservation::{authorize_tcp_delivery, register, StreamCharge};
+    let (socket, admission) = authorize_tcp_delivery(accepted, Err(error), refuse)?;
+    match register(table, socket, StreamCharge::Reserved) {
+        Ok(handle) => Ok((handle, admission)),
+        Err(crate::net_reservation::RegisterError::Table(error)) => Err(error),
+        Err(crate::net_reservation::RegisterError::Quota) => { assert(false); unreachable!() },
+    }
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),

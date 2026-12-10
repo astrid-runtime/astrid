@@ -171,6 +171,26 @@ pub(super) fn reserve_readiness<S, Charge, Audit>(
     if quota { Some(accepted) } else { None }
 }
 
+/// Refuse an accepted connection before handing it to stream registration.
+pub(super) fn authorize_tcp_delivery<S, D, E, Refuse>(
+    accepted: S, rechecked: Result<D, E>, refuse: Refuse,
+) -> (delivery: Result<(S, D), E>)
+    where Refuse: FnOnce(S),
+    requires rechecked.is_err() ==> refuse.requires((accepted,)),
+    ensures match rechecked {
+        Ok(admitted) => delivery == Ok((accepted, admitted)),
+        Err(error) => delivery == Err(error) && refuse.ensures((accepted,), ()),
+    },
+{
+    match rechecked {
+        Ok(admitted) => Ok((accepted, admitted)),
+        Err(error) => {
+            refuse(accepted);
+            Err(error)
+        }
+    }
+}
+
 /// A readiness watcher is published only through a child of that exact entry.
 pub(super) trait ReadinessTable<W, P, C, E> {
     spec fn readiness_events(&self) -> Seq<ReadinessEvent<W, P, C, E>>;

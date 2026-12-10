@@ -384,14 +384,12 @@ impl HostState {
         // The recheck binds its own session. Reserved accept and poll-accept
         // also keep the pre-accept session until this returns. A fresh accept
         // has already dropped that session inside the race.
-        let _rechecked =
-            match admit_listener_device(self, binding, &accepted.local_addr, &accepted.peer_addr) {
-                Ok(device) => device,
-                Err(error) => {
-                    self.discard_unadmitted_tcp(accepted);
-                    return Err(error);
-                },
-            };
+        let rechecked =
+            admit_listener_device(self, binding, &accepted.local_addr, &accepted.peer_addr);
+        let (accepted, _rechecked) =
+            reservation::authorize_tcp_delivery(accepted, rechecked, |refused| {
+                self.discard_unadmitted_tcp(refused);
+            })?;
         let reserved = accepted.reserved;
         let local_addr = accepted.local_addr;
         let peer_addr = accepted.peer_addr;

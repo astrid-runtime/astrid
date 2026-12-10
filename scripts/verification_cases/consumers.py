@@ -147,6 +147,9 @@ def consumer_defects():
     yield from runtime_residency.defects()
     inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")
     quota = inbound.with_name("reservation.rs")
+    yield ("denied TCP delivery may skip closing its accepted socket", quota,
+           lambda s: replace_once(s, "delivery == Err(error) && refuse.ensures((accepted,), ())", "delivery == Err(error)"),
+           Path("verification/hosted_tcp_destinations.rs"))
     yield ("pending TCP release may retain its reservation", quota,
            lambda s: replace_once(s, "    ensures final(slot).is_none(),\n        match *old(slot)", "    ensures true,\n        match *old(slot)"),
            Path("verification/hosted_tcp_destinations.rs"))
