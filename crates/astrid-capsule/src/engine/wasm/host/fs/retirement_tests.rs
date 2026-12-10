@@ -208,6 +208,33 @@ async fn audit_admission_refusal_prevents_guest_filesystem_effects() {
     assert!(!path.join("nested").exists());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn strict_mkdir_requires_the_parent_on_the_admitted_mount() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap();
+    let handle = astrid_capabilities::DirHandle::new();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.workspace_root = path.clone();
+    state.workspace = Some(PrincipalMount {
+        location: PrincipalMountLocation::Native(path.clone()),
+        vfs: Arc::new(astrid_vfs::HostVfs::with_registered_dir(handle.clone(), &path).unwrap()),
+        handle,
+    });
+
+    assert!(matches!(
+        state.fs_mkdir("parent/child".into()),
+        Err(ErrorCode::NotFound)
+    ));
+    assert!(!path.join("parent").exists());
+
+    state.fs_mkdir("parent".into()).unwrap();
+    state.fs_mkdir("parent/child".into()).unwrap();
+    assert!(path.join("parent/child").is_dir());
+
+    state.fs_mkdir_all("recursive/child".into()).unwrap();
+    assert!(path.join("recursive/child").is_dir());
+}
+
 #[tokio::test]
 async fn unsupported_guest_filesystem_calls_leave_files_and_handles_unchanged() {
     use super::fs::{HostFileHandle, OpenMode};
