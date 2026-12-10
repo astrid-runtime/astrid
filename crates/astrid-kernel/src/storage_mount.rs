@@ -656,14 +656,19 @@ fn lookup_lease(
                 .requester
                 .uid()
                 .map(|uid| *uid.as_bytes());
-            lease_authority::select_management_lease(state, issued, allow_cross_owner, || {
-                kernel
-                    .principal_directory
-                    .uid_for(caller)
-                    .ok()
-                    .map(|uid| *uid.as_bytes())
-            })
-            .ok_or_else(|| "storage mount lease belongs to another principal".to_owned())
+            lease_authority::authorize_management_lease(
+                state,
+                issued,
+                allow_cross_owner,
+                || {
+                    kernel
+                        .principal_directory
+                        .uid_for(caller)
+                        .ok()
+                        .map(|uid| *uid.as_bytes())
+                },
+                || "storage mount lease belongs to another principal".to_owned(),
+            )
         },
     )
 }

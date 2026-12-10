@@ -119,4 +119,25 @@ pub(crate) fn select_management_lease<L, Resolve: FnOnce() -> Option<[u8; 32]>>(
     if cross_owner || same_requester(issued, resolve()) { Some(lease) } else { None }
 }
 
+/// Preserve the registry allocation on authorization and preserve the refusal on denial.
+pub(crate) fn authorize_management_lease<L, E, Resolve, Denied>(
+    lease: L, issued: Option<[u8; 32]>, cross_owner: bool, resolve: Resolve, denied: Denied,
+) -> (selected: Result<L, E>)
+    where Resolve: FnOnce() -> Option<[u8; 32]>, Denied: FnOnce() -> E,
+    requires !cross_owner ==> resolve.requires(()), denied.requires(()),
+    ensures
+        cross_owner ==> selected == Ok(lease),
+        selected matches Ok(allowed) ==> allowed == lease,
+        selected matches Err(error) ==> denied.ensures((), error),
+        !cross_owner ==> exists|caller: Option<[u8; 32]>|
+            #[trigger] resolve.ensures((), caller) &&
+            (selected.is_ok() == (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@)),
+{
+    match select_management_lease(lease, issued, cross_owner, resolve) {
+        Some(allowed) => Ok(allowed),
+        None => Err(denied()),
+    }
+}
+
+
 }

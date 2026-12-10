@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "A weakened requester contract may change the explicit revocation refusal",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+        lambda text: replace_once(
+            text, "        selected matches Err(error) ==> denied.ensures((), error),",
+            "        true,",
+        ),
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+    )
+    yield (
         "A weakened drain gate can acknowledge retirement without drain evidence",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(text, "        None => result matches Err(error) && reject.ensures((), error),",

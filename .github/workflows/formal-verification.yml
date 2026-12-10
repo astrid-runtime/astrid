@@ -110,6 +110,7 @@ jobs:
           test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
             python3 scripts/ci/cargo_test_executable.py astrid_kernel)
           required=(
+            "kernel_router::admin::storage_mount_handlers::tests::read_authority_inspects_but_cannot_manage_another_lease"
             "storage_mount::process_broker::pending_mount::tests::claiming_a_mount_releases_only_its_own_shutdown_admission"
             "storage_mount::process_broker::pending_mount::tests::cleanup_channel_transfers_or_returns_the_original_custody"
             "storage_mount::process_broker::pending_mount::tests::cleanup_runtime_start_failure_keeps_fallback_counted"
@@ -139,6 +140,8 @@ jobs:
             fi
           done
           cargo test --locked -p astrid-kernel --lib storage_mount::
+          cargo test --locked -p astrid-kernel --lib -- \
+            --exact kernel_router::admin::storage_mount_handlers::tests::read_authority_inspects_but_cannot_manage_another_lease
 
       - name: Check projection cleanup across worker handoff
         run: |

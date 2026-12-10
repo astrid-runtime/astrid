@@ -10,8 +10,8 @@ pub(super) mod shutdown;
 pub(super) mod subtree;
 pub(super) mod worker;
 pub(super) use requester::{
-    confirm_fresh_tables, render_status, require_live_entry, resolve_live_entry,
-    select_management_lease,
+    authorize_management_lease, confirm_fresh_tables, render_status, require_live_entry,
+    resolve_live_entry,
 };
 use subtree::{BoundSubtree, Owner, Subtree};
 

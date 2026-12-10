@@ -95,8 +95,12 @@ returning that lease's receipt. If the slot instead holds a replacement allocati
 the checked retry refuses before either resource cleanup or registry removal.
 The native test preserves the old manifest and the replacement's endpoint and
 registry allocation. A worker finishing an already selected lease can acknowledge
-an absent slot without further cleanup. A fresh explicit revocation still
-requires the registry lookup to select a lease.
+an absent slot without further cleanup. For explicit revocation the checked
+lookup and requester gate preserve the observed registry allocation through
+selection. A missing row returns the not-found error. A present row requires
+matching registered requester UIDs or admitted cross-owner authority. A
+failed requester check returns its denial before selecting a retirement target.
+The native registry and principal directory provide the observations.
 A native test holds the callback open after cancelling the waiter and
 checks that shutdown still waits. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked
