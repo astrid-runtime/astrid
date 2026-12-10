@@ -170,32 +170,23 @@ impl PollCallerStamp {
         guard.dropped_listeners.clear();
     }
 
-    /// Compare under the lock. Read `principal` and `generation` only through
-    /// this method; an unlocked field read could admit against a stale caller.
-    pub(crate) fn matches(
+    /// Read the caller identity and its device decision from one publication.
+    pub(crate) fn admission(
         stamp: &Mutex<Self>,
         principal: &astrid_core::principal::PrincipalId,
         generation: Option<u64>,
-    ) -> bool {
+    ) -> (bool, bool) {
         let guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        &guard.principal == principal && guard.generation == generation
-    }
-
-    /// Whether the published device session still admits a listener effect.
-    ///
-    /// The session stays in the stamp. A denied bind or a retired session does
-    /// not admit. `Ok(None)` does, so principal-only callers keep working.
-    pub(crate) fn device_admitted(stamp: &Mutex<Self>) -> bool {
-        let guard = stamp
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match &guard.device {
-            PollDevice::Absent => true,
-            PollDevice::Denied | PollDevice::Retired => false,
-            PollDevice::Live(session) => !session.is_retired(),
-        }
+        let matches = &guard.principal == principal && guard.generation == generation;
+        let device_admitted = matches
+            && match &guard.device {
+                PollDevice::Absent => true,
+                PollDevice::Denied | PollDevice::Retired => false,
+                PollDevice::Live(session) => !session.is_retired(),
+            };
+        (matches, device_admitted)
     }
 
     /// Tell a test that this listener poll is parked before accept.

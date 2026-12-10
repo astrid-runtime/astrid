@@ -82,6 +82,18 @@ pub(super) fn register<S,H,E,B:StreamTable<S,H,E>>(table: &mut B, socket: S, cha
         Err(error) => { table.release(); Err(RegisterError::Table(error)) },
     }
 }
+/// Both the published caller and the watcher owner must remain admitted.
+pub(super) fn admit_readiness<Retired: FnOnce() -> bool>(
+    caller_matches: bool, device_admitted: bool, retired: Retired,
+) -> (allowed: bool)
+    requires caller_matches && device_admitted ==> retired.requires(()),
+    ensures
+        (!caller_matches || !device_admitted) ==> !allowed,
+        caller_matches && device_admitted ==> retired.ensures((), !allowed),
+{
+    caller_matches && device_admitted && !retired()
+}
+
 /// A readiness watcher is published only through a child of that exact entry.
 pub(super) trait ReadinessTable<W, P, C, E> {
     spec fn readiness_events(&self) -> Seq<ReadinessEvent<W, P, C, E>>;

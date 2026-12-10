@@ -90,9 +90,9 @@ impl TcpListenerBinding {
 
     /// Pollable future. The stamp is whatever `astrid:io/poll` last published.
     pub(super) fn admits_poll(&self) -> bool {
-        PollCallerStamp::matches(&self.poll_caller, &self.principal, self.generation)
-            && PollCallerStamp::device_admitted(&self.poll_caller)
-            && !self.bound_principal_retired()
+        let (matches, device) =
+            PollCallerStamp::admission(&self.poll_caller, &self.principal, self.generation);
+        reservation::admit_readiness(matches, device, || self.bound_principal_retired())
     }
 
     /// A missing map entry is not retirement. Only a cancelled token for the

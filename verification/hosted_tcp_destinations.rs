@@ -14,6 +14,19 @@ fn publish_tcp_readiness<W, P: Copy, C, E, B: crate::net_reservation::ReadinessT
     crate::net_reservation::register_readiness(table, watcher)
 }
 
+// The same readiness guard runs before accepting and before reserving the
+// accepted connection. Either denied observation prevents the reservation.
+fn readiness_accept_requires_both_admissions(
+    before: (bool, bool, bool), after: (bool, bool, bool),
+) -> (reserve: bool)
+    ensures reserve == (before.0 && before.1 && !before.2
+        && after.0 && after.1 && !after.2),
+{
+    use crate::net_reservation::admit_readiness;
+    admit_readiness(before.0, before.1, || -> (retired: bool) ensures retired == before.2 { before.2 })
+        && admit_readiness(after.0, after.1, || -> (retired: bool) ensures retired == after.2 { after.2 })
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),
