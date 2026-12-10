@@ -129,6 +129,22 @@ fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
     receipt
 }
 
+// An individual probe cannot authorize removal on presence or error.
+fn windows_pipe_probe_hands_off_absence(
+    observation: Result<bool,u8>, lease:u64,
+) -> (outcome: Result<Option<u64>,u8>)
+    ensures outcome == match observation {
+        Ok(false) => Ok(Some(lease)), Ok(true) => Ok(None), Err(error) => Err(error),
+    },
+{
+    let absent = crate::mount_retirement::endpoint_absent(observation)?;
+    if absent {
+        crate::mount_retirement::endpoint_observed(Ok(()), Some(lease))
+    } else {
+        Ok(None)
+    }
+}
+
 // The Windows pre-cleanup observation passes the exact listener and
 // connection evidence on success. A timeout or probe error stops the adapter.
 fn windows_endpoint_observation_preserves_drain(

@@ -90,6 +90,14 @@ pub(crate) fn retire_after_drain<T, R, E, Reject, Retire>(
     }
 }
 
+/// A Windows probe finishes the wait only when it reports absence.
+#[cfg(any(windows, verus_keep_ghost))]
+pub(crate) fn endpoint_absent<E>(observed: Result<bool,E>) -> (out:Result<bool,E>)
+    ensures out == match observed { Ok(present) => Ok(!present), Err(error) => Err(error) },
+{
+    match observed { Ok(present) => Ok(!present), Err(error) => Err(error) }
+}
+
 /// Forward drain evidence only after the endpoint absence observation succeeds.
 #[cfg(any(windows, verus_keep_ghost))]
 pub(crate) fn endpoint_observed<D, E>(endpoint: Result<(), E>, drain: D)

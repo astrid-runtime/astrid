@@ -169,6 +169,16 @@ def consumer_defects():
         ),
     )
     yield (
+        "Windows pipe probe may lose the distinction between presence and absence",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(
+            text,
+            "ensures out == match observed { Ok(present) => Ok(!present), Err(error) => Err(error) },",
+            "ensures observed.is_ok() ==> out.is_ok(),",
+        ),
+        Path("verification/hosted_mount_admission.rs"),
+    )
+    yield (
         "Windows revocation response may lose the endpoint observation error",
         Path("verification/hosted_mount_admission.rs"),
         lambda text: replace_once(
