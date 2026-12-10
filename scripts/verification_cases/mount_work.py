@@ -6,6 +6,21 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cancelled mount restart may lose the fresh-table condition",
+        Path("verification/hosted_shutdown_collection.rs"),
+        lambda source: replace_once(source,
+            "        out == match endpoint {\n"
+            "            Err(error) => Err(error),\n"
+            "            Ok(()) => Ok(if pending.is_none() && live.is_none() {\n"
+            "                Some(Err(missing))\n"
+            "            } else { None }),\n"
+            "        },",
+            "        match endpoint {\n"
+            "            Err(error) => out == Err(error),\n"
+            "            Ok(()) => out.is_ok(),\n"
+            "        },"),
+    )
+    yield (
         "cancelled mount retirement may lose the selected receipt before restart",
         Path("verification/hosted_shutdown_collection.rs"),
         lambda source: replace_once(source,

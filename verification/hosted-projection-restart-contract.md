@@ -150,7 +150,10 @@ The native regression observes connection and listener closure and checks
 that an admitted worker still holds its permit until it finishes.
 A composed restart proof carries the listener's actual retirement receipt
 after waiter cancellation into the fresh boot's lookup of that same ID.
-A failed endpoint observation returns its original error before that lookup.
+The same proof then checks that the replacement listener refuses the old
+credential in either supported reply version, under the distinct-credential
+digest premise. Unsupported protocol versions yield no reply from this path.
+A failed endpoint observation returns its original error before either step.
 Native socket closure, channel semantics, scheduling
 and eventual progress remain refinement obligations. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked

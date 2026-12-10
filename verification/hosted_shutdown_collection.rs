@@ -328,6 +328,50 @@ fn cancelled_mount_revocation_refuses_old_id_after_restart<V>(
     ))
 }
 
+// Use the ID lookup after listener-owned retirement before dispatching
+// an old credential to a replacement lease under the decoded protocol.
+fn cancelled_mount_revocation_refuses_old_credential_after_restart<V>(
+    callbacks: &mut crate::runtime_work_state::State,
+    connections: &mut crate::runtime_work_state::State,
+    requested: u64, lease: u64, exit: &Result<V, ()>, endpoint: Result<(), String>,
+    pending: Option<u64>, live: Option<u64>, missing: u64,
+    request: String, replacement: u64, replacement_digest: [u8; 32],
+    previous: u64, previous_digest: [u8; 32],
+    operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+    protocol: u16,
+) -> (out: Result<Option<(u64, crate::mount_wire_reply::StorageFilesystemReply)>, String>)
+    requires exit.is_err(), replacement_digest@ != previous_digest@,
+    ensures final(callbacks).parts() == (true, 0usize),
+        final(connections).parts() == (true, 0usize),
+        match endpoint {
+            Err(error) => out == Err(error),
+            Ok(()) => out matches Ok(refusal)
+                && refusal.is_some() == (pending.is_none() && live.is_none()
+                    && (protocol == crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V1
+                        || protocol == crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V2))
+                && (refusal matches Some((listener, reply)) ==>
+                    listener == replacement && crate::lease_model::exact_credential_refusal(reply,
+                        if protocol == crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V1 {
+                            crate::mount_wire_reply::StorageFilesystemReplyVersion::V1
+                        } else { crate::mount_wire_reply::StorageFilesystemReplyVersion::V2 },
+                        request)),
+        },
+{
+    use crate::mount_wire_reply::StorageFilesystemReplyVersion;
+    let old_lookup = cancelled_mount_revocation_refuses_old_id_after_restart(
+        callbacks, connections, requested, lease, exit, endpoint, pending, live, missing,
+    )?;
+    let Some(refused) = old_lookup else { return Ok(None); };
+    assert(refused == Err(missing));
+    let Some(version) = StorageFilesystemReplyVersion::from_request_protocol(protocol) else {
+        return Ok(None);
+    };
+    Ok(Some(crate::lease_model::replacement_mount_replies_to_old_credential_with_exact_refusal(
+        request, replacement, operation, replacement, replacement_digest,
+        previous, previous_digest, version,
+    )))
+}
+
 // After a confirmed revocation and fresh boot, the old ID is missing and
 // the old callback credential cannot use the newly issued listener.
 fn acknowledged_revocation_refuses_old_authority_after_restart<V>(
