@@ -92,4 +92,53 @@ pub(super) fn timed_completion<T>(observed:T, expired:bool) -> (out:Option<T>)
 {
     if expired { None } else { Some(observed) }
 }
+
+pub(super) open spec fn disclosure<A,T>(answers:Seq<A>, display:spec_fn(&A)->Option<T>) -> Seq<T>
+    decreases answers.len(),
+{
+    if answers.len() == 0 { Seq::empty() } else {
+        let prefix = disclosure(answers.drop_last(),display);
+        match display(&answers.last()) {
+            Some(text) => prefix.push(text),
+            None => prefix,
+        }
+    }
+}
+
+/// Map only admitted DNS answers, preserving resolver order and duplicates.
+pub(super) fn disclose<A,T,Display>(answers:&[A], display:Display,
+    Ghost(project):Ghost<spec_fn(&A)->Option<T>>)
+    -> (out:Vec<T>)
+    where Display:Fn(&A)->Option<T>,
+    requires forall|answer:&A| #[trigger] display.requires((answer,)),
+        forall|answer:&A, result:Option<T>| #[trigger] display.ensures((answer,),result)
+            ==> result == project(answer),
+    ensures out@ == disclosure(answers@,project),
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < answers.len()
+        invariant i <= answers.len(),
+            forall|answer:&A| #[trigger] display.requires((answer,)),
+            forall|answer:&A, result:Option<T>| #[trigger] display.ensures((answer,),result)
+                ==> result == project(answer),
+            out@ == disclosure(answers@.take(i as int),project),
+        decreases answers.len() - i,
+    {
+        let rendered = display(&answers[i]);
+        assert(rendered == project(&answers@[i as int]));
+        if let Some(text) = rendered {
+            out.push(text);
+        }
+        proof {
+            let next = answers@.take(i as int + 1);
+            assert(next.drop_last() =~= answers@.take(i as int));
+            assert(next.last() == answers@[i as int]);
+            reveal_with_fuel(disclosure, 2);
+        }
+        i += 1;
+    }
+    assert(answers@.take(i as int) =~= answers@);
+    out
+}
 }

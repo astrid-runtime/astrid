@@ -931,23 +931,16 @@ impl net::Host for HostState {
 
         let rt = self.runtime_handle.clone();
         let sem = self.blocking_semaphore.clone();
-        let host_owned = host.clone();
-        // Collect inside the closure so the borrow on `host_owned` ends
+        // Collect inside the closure so the borrow on `host` ends
         // before the async block returns — the iterator from
         // `tokio::net::lookup_host` borrows its host string.
         let resolved: Vec<std::net::SocketAddr> = util::bounded_block_on(&rt, &sem, async move {
-            tokio::net::lookup_host((host_owned.as_str(), 0))
+            tokio::net::lookup_host((host.as_str(), 0))
                 .await
                 .map(|it| it.collect::<Vec<_>>())
         })
         .map_err(|_| ErrorCode::NameUnresolvable)?;
-        let mut out = Vec::new();
-        for addr in resolved {
-            if is_safe_ip(addr.ip()) {
-                out.push(addr.to_string());
-            }
-        }
-        Ok(out)
+        Ok(stream::disclose_dns_answers(&resolved))
     }
 }
 

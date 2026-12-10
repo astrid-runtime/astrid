@@ -90,6 +90,14 @@ pub(super) fn confirm_connected_peer(
     .ok_or(ErrorCode::AirlockRejected)
 }
 
+pub(super) fn disclose_dns_answers(answers: &[std::net::SocketAddr]) -> Vec<String> {
+    super::destinations::disclose(
+        answers,
+        |address| super::is_safe_ip(address.ip()).then(|| address.to_string()),
+        vstd::prelude::Ghost::assume_new(),
+    )
+}
+
 /// Host-side cap on a single byte-stream read/peek buffer.
 pub(super) const MAX_BYTES_PER_CALL: usize = 10 * 1024 * 1024;
 

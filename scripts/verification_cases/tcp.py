@@ -57,6 +57,15 @@ def audit_and_peer_defects():
         trace,
     )
 
+    yield (
+        "DNS address disclosure may lose the exact selected sequence",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "    ensures out@ == disclosure(answers@,project),",
+            "    ensures out@.len() <= answers@.len(),"),
+        trace,
+    )
+
 
 def bind_and_dial_defects():
     inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")

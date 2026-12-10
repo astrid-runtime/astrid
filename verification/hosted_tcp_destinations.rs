@@ -251,6 +251,20 @@ fn expired_tcp_completion_has_no_effect<S,H,B:crate::net_reservation::StreamTabl
     finish_outbound_tcp(table,Some(selected),false,closed)
 }
 
+// The native projection supplies one optional display value per address.
+fn disclose_dns_observation(
+    answers:&[(bool,u128)],
+) -> (out:Vec<u128>)
+    ensures out@ == crate::tcp_destinations::disclosure(answers@,
+        |answer:&(bool,u128)| if answer.0 { Some(answer.1) } else { None }),
+{
+    crate::tcp_destinations::disclose(answers,
+        |answer:&(bool,u128)| -> (text:Option<u128>)
+            ensures text == if answer.0 { Some(answer.1) } else { None },
+        { if answer.0 { Some(answer.1) } else { None } },
+        Ghost(|answer:&(bool,u128)| if answer.0 { Some(answer.1) } else { None }))
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),

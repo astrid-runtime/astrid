@@ -349,6 +349,23 @@ fn loopback_bind_host_rejects_non_loopback() {
     assert!(bind_target("", 0).is_none());
 }
 
+#[test]
+fn dns_disclosure_keeps_admitted_addresses_in_resolver_order() {
+    let first: std::net::SocketAddr = "1.1.1.1:0".parse().unwrap();
+    let second: std::net::SocketAddr = "[2606:4700:4700::1111]:0".parse().unwrap();
+    let local = "127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap();
+    let mut expected = vec![second.to_string(), first.to_string(), second.to_string()];
+    // The native airlock has an operator-controlled development bypass.
+    if is_safe_ip(local.ip()) {
+        expected.insert(1, local.to_string());
+    }
+    assert_eq!(
+        stream::disclose_dns_answers(&[second, local, first, second]),
+        expected,
+    );
+    assert!(stream::disclose_dns_answers(&[]).is_empty());
+}
+
 #[tokio::test]
 async fn outbound_connect_checks_all_resolved_answers_before_dialling() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
