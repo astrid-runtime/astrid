@@ -42,6 +42,14 @@ def defects():
         lambda s: replace_once(s, "        size, mtime,\n    ),", "        fields.1, fields.2,\n    ),"),
         consumer,
     )
+    yield (
+        "guest readdir may substitute a directory entry name",
+        access,
+        lambda s: replace_once(s,
+            "        forall|i: int| 0 <= i < names@.len() ==> name.ensures((entries@[i],), names[i]),",
+            "        true,"),
+        consumer,
+    )
     flags = ["b.flags().0", "b.flags().1 == write", "b.flags().2 == write", "b.flags().3 == truncate"]
     for index, label in enumerate(("read", "write", "create", "truncate")):
         before = "ensures exists|b:B| b.flags() == (true,write,write,truncate)"

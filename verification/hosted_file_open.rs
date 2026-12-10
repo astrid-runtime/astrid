@@ -84,6 +84,31 @@ fn guest_stat_preserves_metadata_fields<E>(
     )
 }
 
+fn guest_readdir_preserves_backend_name_order<E>(
+    mount: u64, relative: u64, observed: Result<Vec<String>, E>,
+) -> (out: Result<Vec<String>, E>)
+    ensures match observed {
+        Err(error) => out == Err(error),
+        Ok(entries) => out matches Ok(names) && names@.len() == entries@.len()
+            && forall|i: int| 0 <= i < names@.len() ==> (#[trigger] names@[i])@ == entries@[i]@,
+    },
+{
+    guest_probe_projects_admitted_observation(
+        mount, relative,
+        |dir: u64, path: u64| -> (result: Result<Vec<String>,E>)
+            requires dir == mount, path == relative
+            ensures result == observed
+        { observed },
+        |entries: Vec<String>| -> (names: Vec<String>)
+            ensures names@.len() == entries@.len()
+                && forall|i: int| 0 <= i < names@.len() ==> (#[trigger] names@[i])@ == entries@[i]@
+        {
+            crate::file_access::directory_names(entries,
+                |entry: String| -> (name: String) ensures name == entry { entry })
+        },
+    )
+}
+
 struct Flags(bool,bool,bool,bool);
 impl Options for Flags {
     closed spec fn flags(&self) -> (bool,bool,bool,bool) { (self.0,self.1,self.2,self.3) }

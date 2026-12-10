@@ -154,7 +154,7 @@ impl ResolvedVfsPath {
             })
             .ok_or(super::ErrorCode::CapabilityDenied)?;
         super::access::project_probe(operation.await, |entries| {
-            entries.into_iter().map(|entry| entry.name).collect()
+            super::access::directory_names(entries, |entry| entry.name)
         })
         .map_err(super::map_vfs_err)
     }
