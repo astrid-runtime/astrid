@@ -145,7 +145,7 @@ pub struct AuditSinkHealth {
     pub persisted: u64,
     /// Calls counted by durable loss entries instead of their own entry.
     pub lost: u64,
-    /// Failed durable append attempts (each is retried).
+    /// Failed durable append attempts or interrupted detached writes.
     pub failed: u64,
     /// Calls that met a full queue and went into a loss entry.
     pub queue_full: u64,
@@ -699,7 +699,12 @@ impl HostAuditSink for KernelAuditSink {
         completion: astrid_capsule::DetachedHttpCompletion,
     ) {
         let Some(work) = self.detached_http.admit_owned() else {
-            self.note_detached_http_failure("audit is shutting down");
+            let mut health = self.queue.shared.health();
+            health.dropped_after_shutdown = health.dropped_after_shutdown.saturating_add(1);
+            warn!(
+                security_event = true,
+                "detached HTTP audit completion reported after shutdown"
+            );
             return;
         };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {

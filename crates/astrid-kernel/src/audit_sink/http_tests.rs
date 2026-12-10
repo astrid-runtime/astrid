@@ -320,7 +320,8 @@ async fn shutdown_drains_an_http_completion_submitted_before_its_first_poll() {
             failure: None,
         },
     );
-    assert_eq!(kernel_sink.health().failed, 1);
+    assert_eq!(kernel_sink.health().dropped_after_shutdown, 1);
+    assert_eq!(kernel_sink.health().failed, 0);
     assert_eq!(
         log.get_session_entries(&session)
             .await
@@ -362,4 +363,56 @@ fn interrupted_http_completion_is_visible_before_drain_releases() {
         Some("detached append interrupted")
     );
     kernel_sink.shutdown();
+}
+
+/// Exercise the real kernel shutdown ordering and reopen the stored audit log.
+#[tokio::test]
+async fn kernel_shutdown_persists_submitted_http_completion_before_close() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temp.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home.clone()).await;
+    let principal = PrincipalId::default();
+    let receipt = kernel
+        .audit_sink
+        .commit(
+            &principal,
+            HostAuditEvent::HttpRequest(request("api.example.com")),
+            HostAuditOutcome::Allowed,
+        )
+        .await;
+    let request_id = receipt.entry_id.clone().expect("durable request");
+    Arc::clone(&kernel.audit_sink).complete_http_detached(
+        principal,
+        astrid_capsule::DetachedHttpCompletion {
+            request: receipt,
+            status: Some(200),
+            body_hash: None,
+            body_len: 0,
+            complete: false,
+            request_ids: Vec::new(),
+            failure: None,
+        },
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(10), kernel.shutdown(None))
+        .await
+        .expect("kernel closes after the audit drain");
+    drop(kernel);
+    let reopened = crate::test_kernel_with_home(home).await;
+    let entries = reopened
+        .audit_log
+        .get_session_entries(&SessionId::SYSTEM)
+        .await
+        .unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| matches!(
+                &entry.action,
+                AuditAction::HttpResponse { request_entry_id: Some(id), complete: false, .. }
+                    if *id == request_id
+            ))
+            .count(),
+        1
+    );
+    reopened.shutdown(None).await;
 }
