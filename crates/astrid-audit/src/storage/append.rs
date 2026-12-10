@@ -10,6 +10,7 @@ use super::{
 use crate::entry::AuditEntry;
 use crate::error::{AuditError, AuditResult};
 use astrid_capabilities::AuditEntryId;
+use astrid_crypto::ContentHash;
 
 struct Preparation {
     head_key: ChainKey,
@@ -47,9 +48,11 @@ struct AppendIntent {
 
 fn replay_head<'a>(
     entry: &'a AuditEntryId,
+    entry_hash: ContentHash,
     recorded: Option<&AuditEntryId>,
+    recorded_hash: ContentHash,
 ) -> AuditResult<&'a AuditEntryId> {
-    if recorded == Some(entry) {
+    if recorded == Some(entry) && recorded_hash == entry_hash {
         return Ok(entry);
     }
     Err(AuditError::StorageError(
@@ -132,7 +135,12 @@ impl KvAuditStorage {
         };
         let intent: AppendIntent = serde_json::from_slice(&bytes)
             .map_err(|error| AuditError::SerializationError(error.to_string()))?;
-        let head = replay_head(&intent.entry.id, intent.next_metadata.head.as_ref())?;
+        let head = replay_head(
+            &intent.entry.id,
+            intent.entry.content_hash(),
+            intent.next_metadata.head.as_ref(),
+            intent.next_metadata.head_hash,
+        )?;
         self.commit_entry_projection(&intent).await?;
 
         self.store
