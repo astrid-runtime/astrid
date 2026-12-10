@@ -42,6 +42,24 @@ fn guest_existence_uses_admitted_mount(
     Ok(crate::file_access::disclose_existence(native))
 }
 
+// A probe retains the admitted address and forwards only that native result
+// to the metadata or enumeration projection.
+fn guest_probe_projects_admitted_observation<T, R, E, Query, Project>(
+    mount: u64, relative: u64, query: Query, project: Project,
+) -> (result: Result<R,E>)
+    where Query: FnOnce(u64,u64) -> Result<T,E>, Project: FnOnce(T) -> R,
+    requires query.requires((mount,relative)),
+        forall|value:T| query.ensures((mount,relative),Ok(value)) ==> project.requires((value,)),
+    ensures match result {
+        Err(error) => query.ensures((mount,relative), Err(error)),
+        Ok(mapped) => exists|value:T| #[trigger] query.ensures((mount,relative),Ok(value))
+            && project.ensures((value,),mapped),
+    },
+{
+    let observed = Access::<u64>::Probe.probe(mount,relative,query).unwrap();
+    crate::file_access::project_probe(observed, project)
+}
+
 struct Flags(bool,bool,bool,bool);
 impl Options for Flags {
     closed spec fn flags(&self) -> (bool,bool,bool,bool) { (self.0,self.1,self.2,self.3) }

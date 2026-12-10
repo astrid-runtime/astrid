@@ -52,8 +52,8 @@ I/O in its adapter.
 | `fs-exists` | Probes existence at the resolved VFS path | `fs/mod.rs` | Checked dispatch passes the admitted mount handle and relative path into the probe and returns true only for an affirmative backend result. Native path conversion and VFS/OS effects remain open. |
 | `fs-mkdir` | Probes parent then creates at the resolved VFS path | `fs/mod.rs` | Bind parent check and final create to the admitted target under races. |
 | `fs-mkdir-all` | Creates directories at the resolved VFS path | `fs/mod.rs` | Bind every created component to the admitted target. |
-| `fs-readdir` | Discloses names at the resolved VFS directory | `fs/mod.rs` | Bind returned names to that directory and caller generation. |
-| `fs-stat` | Discloses metadata at the resolved VFS path | `fs/mod.rs` | Bind returned metadata to that path and caller generation. |
+| `fs-readdir` | Discloses names at the resolved VFS directory | `fs/mod.rs` | The checked probe binds the input to the admitted mount and path and passes the returned entries to the name projection. Native enumeration and generation lifetime remain open. |
+| `fs-stat` | Discloses metadata at the resolved VFS path | `fs/mod.rs` | The checked probe binds the input to the admitted mount and path and passes the returned metadata to WIT conversion. Native metadata and generation lifetime remain open. |
 | `fs-stat-symlink` | Refuses; no symlink metadata read | `fs/mod.rs` | Prove no native lstat or disclosure. |
 | `fs-unlink` | Deletes at the resolved VFS path | `fs/mod.rs` | Bind the actual deleted object to the admitted target under races. |
 | `read-file` | Stats, opens, reads and closes the resolved VFS file | `fs/mod.rs` | Bind returned bytes and size limit to the selected object under races. |

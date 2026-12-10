@@ -535,17 +535,7 @@ impl fs::Host for HostState {
         let access = FsAccess::Probe;
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
-        let result = with_vfs_operation(self, access, &resolved.gate_path, async {
-            vfs_path
-                .vfs
-                .readdir(
-                    &vfs_path.handle,
-                    vfs_path.relative.to_string_lossy().as_ref(),
-                )
-                .await
-        })?
-        .map(|entries| entries.into_iter().map(|e| e.name).collect::<Vec<_>>())
-        .map_err(map_vfs_err);
+        let result = with_vfs_operation(self, access, &resolved.gate_path, vfs_path.readdir())?;
         audit_fs(
             self,
             "astrid:fs/host.fs-readdir",
@@ -559,17 +549,7 @@ impl fs::Host for HostState {
         let access = FsAccess::Probe;
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
-        let result = with_vfs_operation(self, access, &resolved.gate_path, async {
-            vfs_path
-                .vfs
-                .stat(
-                    &vfs_path.handle,
-                    vfs_path.relative.to_string_lossy().as_ref(),
-                )
-                .await
-        })?
-        .map(|m| to_file_stat(&m))
-        .map_err(map_vfs_err);
+        let result = with_vfs_operation(self, access, &resolved.gate_path, vfs_path.stat())?;
         audit_fs(self, "astrid:fs/host.fs-stat", &resolved.gate_path, &result);
         result
     }

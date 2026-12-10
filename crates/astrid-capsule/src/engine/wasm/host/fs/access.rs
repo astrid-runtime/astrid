@@ -61,4 +61,21 @@ pub(super) fn disclose_existence<E>(observed: Result<bool, E>) -> (exists: bool)
     matches!(observed, Ok(true))
 }
 
+/// Transform only the successful backend observation and preserve its error.
+pub(super) fn project_probe<T, R, E, Project: FnOnce(T) -> R>(
+    observed: Result<T,E>, project: Project,
+) -> (result: Result<R,E>)
+    requires observed matches Ok(value) ==> project.requires((value,)),
+    ensures match observed {
+        Err(error) => result == Err(error),
+        Ok(value) => result matches Ok(mapped) && project.ensures((value,), mapped),
+    },
+{
+    match observed {
+        Ok(value) => Ok(project(value)),
+        Err(error) => Err(error),
+    }
+}
+
+
 }

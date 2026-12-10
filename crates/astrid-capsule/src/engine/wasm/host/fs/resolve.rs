@@ -145,6 +145,32 @@ impl ResolvedVfsPath {
         Ok(super::access::disclose_existence(operation.await))
     }
 
+    pub(super) async fn readdir(&self) -> Result<Vec<String>, super::ErrorCode> {
+        let path = self.relative.to_string_lossy();
+        let operation = self
+            .access
+            .probe(&self.handle, path.as_ref(), |dir, path| {
+                self.vfs.readdir(dir, path)
+            })
+            .ok_or(super::ErrorCode::CapabilityDenied)?;
+        super::access::project_probe(operation.await, |entries| {
+            entries.into_iter().map(|entry| entry.name).collect()
+        })
+        .map_err(super::map_vfs_err)
+    }
+
+    pub(super) async fn stat(&self) -> Result<super::FileStat, super::ErrorCode> {
+        let path = self.relative.to_string_lossy();
+        let operation = self
+            .access
+            .probe(&self.handle, path.as_ref(), |dir, path| {
+                self.vfs.stat(dir, path)
+            })
+            .ok_or(super::ErrorCode::CapabilityDenied)?;
+        super::access::project_probe(operation.await, |metadata| super::to_file_stat(&metadata))
+            .map_err(super::map_vfs_err)
+    }
+
     pub(super) async fn open(&self) -> astrid_vfs::VfsResult<astrid_capabilities::FileHandle> {
         let path = self.relative.to_string_lossy();
         self.access
@@ -329,7 +355,15 @@ mod tests {
                 );
                 let exact = path.replace("marker", &format!("{prefix}{target}"));
                 let other = path.replace("marker", &format!("{prefix}other"));
+                assert_eq!(state.fs_stat(exact.clone()).unwrap().size, 10);
                 assert!(state.fs_exists(exact).unwrap());
+                let root = path.trim_end_matches("marker");
+                assert!(
+                    state
+                        .fs_readdir(root.to_owned())
+                        .unwrap()
+                        .contains(&format!("{prefix}{target}"))
+                );
                 assert!(!state.fs_exists(other).unwrap());
             }
             state.invocation_workspace = None;

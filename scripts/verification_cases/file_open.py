@@ -29,6 +29,13 @@ def defects():
         lambda s: replace_once(s, "    ensures exists == (observed == Ok(true)),", "    ensures true,"),
         consumer,
     )
+    yield (
+        "guest metadata projection may substitute backend data",
+        access,
+        lambda s: replace_once(s, "Ok(value) => result matches Ok(mapped) && project.ensures((value,), mapped),",
+                               "Ok(value) => result.is_ok(),"),
+        consumer,
+    )
     flags = ["b.flags().0", "b.flags().1 == write", "b.flags().2 == write", "b.flags().3 == truncate"]
     for index, label in enumerate(("read", "write", "create", "truncate")):
         before = "ensures exists|b:B| b.flags() == (true,write,write,truncate)"
