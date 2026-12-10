@@ -67,6 +67,21 @@ pub(super) fn bind_principal<R, Accept: FnOnce(&R) -> bool>(
     if accept(&row) { Some(row) } else { None }
 }
 
+/// Replay can advance only to the original signed row recorded by the intent.
+pub(super) fn replay_head<I: Copy>(
+    row: I, recorded: Option<I>, same: impl FnOnce(I, I) -> bool,
+) -> (head: Option<I>)
+    requires forall|id: I| recorded == Some(id) ==> same.requires((row, id)),
+    ensures match recorded {
+        None => head.is_none(),
+        Some(id) => (head == Some(row) && same.ensures((row, id), true))
+            || (head.is_none() && same.ensures((row, id), false)),
+    },
+{
+    let id = recorded?;
+    if same(row, id) { Some(row) } else { None }
+}
+
 /// Derive the stored key and encoded value from the same signed row.
 pub(super) fn encode_row<R, K, V, E, Key, Encode>(
     row: &R, key: Key, encode: Encode,

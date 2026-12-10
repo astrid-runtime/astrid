@@ -57,4 +57,14 @@ fn principal_lookup<'a>(
     ))
 }
 
+fn replay_retains_only_the_recorded_signed_entry(row: u128, recorded: Option<u128>)
+    -> (head: Option<u128>)
+    ensures head == if recorded == Some(row) { Some(row) } else { None },
+{
+    crate::audit_binding::replay_head(row, recorded,
+        |id: u128, head: u128| -> (matches: bool) ensures matches == (id == head)
+        { id == head },
+    )
+}
+
 }

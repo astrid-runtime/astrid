@@ -120,20 +120,21 @@ impl KvAuditStorage {
         };
         let intent: AppendIntent = serde_json::from_slice(&bytes)
             .map_err(|error| AuditError::SerializationError(error.to_string()))?;
+        let head = super::binding::replay_head(
+            intent.entry.id.0,
+            intent.next_metadata.head.as_ref().map(|id| id.0),
+            |row, recorded| row == recorded,
+        )
+        .ok_or_else(|| {
+            AuditError::StorageError("audit append intent head does not match its entry".to_owned())
+        })?;
         let entry_key = self.commit_entry_projection(&intent).await?;
 
         self.store
             .set(NS_COMMITTED_ENTRIES, &entry_key, vec![1])
             .await
             .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        let next_head = intent
-            .next_metadata
-            .head
-            .as_ref()
-            .map(|head| head.0.to_string().into_bytes())
-            .ok_or_else(|| {
-                AuditError::StorageError("audit append intent lacks a head".to_owned())
-            })?;
+        let next_head = head.to_string().into_bytes();
         self.recover_cas(
             NS_CHAIN_HEADS,
             intent.head_key.as_str(),
