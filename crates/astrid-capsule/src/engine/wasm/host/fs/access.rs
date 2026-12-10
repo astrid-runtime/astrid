@@ -77,5 +77,20 @@ pub(super) fn project_probe<T, R, E, Project: FnOnce(T) -> R>(
     }
 }
 
+pub(super) enum MetadataKind { Directory, Regular, Unknown }
+
+pub(super) fn metadata_fields(is_dir: bool, is_file: bool, size: u64, mtime: u64)
+    -> (fields: (MetadataKind, u64, u64))
+    ensures fields == (
+        if is_dir { MetadataKind::Directory } else if is_file { MetadataKind::Regular }
+        else { MetadataKind::Unknown },
+        size, mtime,
+    ),
+{
+    let kind = if is_dir { MetadataKind::Directory }
+        else if is_file { MetadataKind::Regular } else { MetadataKind::Unknown };
+    (kind, size, mtime)
+}
+
 
 }

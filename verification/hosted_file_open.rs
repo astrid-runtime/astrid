@@ -60,6 +60,30 @@ fn guest_probe_projects_admitted_observation<T, R, E, Query, Project>(
     crate::file_access::project_probe(observed, project)
 }
 
+fn guest_stat_preserves_metadata_fields<E>(
+    mount: u64, relative: u64, observed: Result<(bool, bool, u64, u64), E>,
+) -> (out: Result<(crate::file_access::MetadataKind, u64, u64), E>)
+    ensures match observed {
+        Err(error) => out == Err(error),
+        Ok((dir, file, size, time)) => out matches Ok(fields)
+            && (fields.0 is Directory) == dir && (fields.0 is Regular) == (!dir && file)
+            && fields.1 == size && fields.2 == time,
+    },
+{
+    use crate::file_access::{metadata_fields, MetadataKind};
+    guest_probe_projects_admitted_observation(
+        mount, relative,
+        |dir: u64, path: u64| -> (result: Result<(bool,bool,u64,u64),E>)
+            requires dir == mount, path == relative
+            ensures result == observed
+        { observed },
+        |(dir, file, size, time): (bool,bool,u64,u64)| -> (fields: (MetadataKind,u64,u64))
+            ensures (fields.0 is Directory) == dir, (fields.0 is Regular) == (!dir && file),
+                fields.1 == size, fields.2 == time
+        { metadata_fields(dir, file, size, time) },
+    )
+}
+
 struct Flags(bool,bool,bool,bool);
 impl Options for Flags {
     closed spec fn flags(&self) -> (bool,bool,bool,bool) { (self.0,self.1,self.2,self.3) }

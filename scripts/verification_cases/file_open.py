@@ -36,6 +36,12 @@ def defects():
                                "Ok(value) => result.is_ok(),"),
         consumer,
     )
+    yield (
+        "guest stat may change the backend metadata fields",
+        access,
+        lambda s: replace_once(s, "        size, mtime,\n    ),", "        fields.1, fields.2,\n    ),"),
+        consumer,
+    )
     flags = ["b.flags().0", "b.flags().1 == write", "b.flags().2 == write", "b.flags().3 == truncate"]
     for index, label in enumerate(("read", "write", "create", "truncate")):
         before = "ensures exists|b:B| b.flags() == (true,write,write,truncate)"

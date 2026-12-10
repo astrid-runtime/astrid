@@ -398,19 +398,19 @@ pub(super) fn authorize_process_write_path(
 /// exposes size / is_dir / mtime today; created/accessed timestamps and
 /// POSIX mode bits land as defaults until the VFS surfaces them.
 fn to_file_stat(meta: &astrid_vfs::VfsMetadata) -> FileStat {
-    let kind = if meta.is_dir {
-        FileType::Directory
-    } else if meta.is_file {
-        FileType::Regular
-    } else {
-        FileType::TypeUnknown
+    let (kind, size, mtime) =
+        access::metadata_fields(meta.is_dir, meta.is_file, meta.size, meta.mtime);
+    let kind = match kind {
+        access::MetadataKind::Directory => FileType::Directory,
+        access::MetadataKind::Regular => FileType::Regular,
+        access::MetadataKind::Unknown => FileType::TypeUnknown,
     };
     let modified = Some(Datetime {
-        seconds: meta.mtime as i64,
+        seconds: mtime as i64,
         nanoseconds: 0,
     });
     FileStat {
-        size: meta.size,
+        size,
         kind,
         mode: 0,
         modified,
