@@ -14,10 +14,15 @@ def defects():
     )
     yield (
         "HTTP restart response may ignore the original principal UID",
-        Path("crates/astrid-kernel/src/audit_sink/http_recovery_binding.rs"),
+        Path("crates/astrid-audit/src/entry/http_binding.rs"),
         lambda text: replace_once(text,
             "    reference == Some(request) && sequence == reply_sequence\n        && same_run && same_uid && same_actor",
             "    reference == Some(request) && sequence == reply_sequence\n        && same_run && same_actor"),
+    )
+    yield (
+        "audit prune may admit an unanswered HTTP request",
+        Path("crates/astrid-audit/src/entry/http_binding.rs"),
+        lambda text: replace_once(text, "    pending == 0", "    true"),
     )
     yield from event_frame_poll()
     yield from bearer_lifetime()

@@ -19,6 +19,10 @@ pub enum AuditError {
     #[error("audit prune would remove unanchored history: {0}")]
     UnanchoredPrune(String),
 
+    /// A prune would remove the only durable evidence of an unanswered HTTP request.
+    #[error("audit prune would remove an unanswered HTTP request")]
+    PendingHttpPrune,
+
     /// An anchor mark does not match the chain it names, or would lower its
     /// watermark.
     #[error("audit anchor mark rejected: {0}")]

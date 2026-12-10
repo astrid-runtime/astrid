@@ -15,4 +15,11 @@ pub(super) fn linked(
         && same_run && same_uid && same_actor
 }
 
+/// A deletion plan may be published only after every selected request is matched.
+pub(crate) fn allow_prune(pending: usize) -> (allowed: bool)
+    ensures allowed == (pending == 0),
+{
+    pending == 0
+}
+
 }

@@ -444,7 +444,7 @@ responses. Reopening again finds the reconciliation response and emits no
 duplicate. Recovery reports an unknown outcome and never retries transport. A native test
 kills a separate kernel process after observing its real durable receipt and
 verifies the linked signed record on boot.
-Retention of unanswered requests and bounded startup work remain open.
+The audit storage checks the selected prune prefix under the append lock. It refuses deletion if the prefix contains a request with no matching response in the chain. The checked decision requires an empty pending set. Bounded startup work remains open.
 
 
 These rows exhaust `astrid:http/host@1.0.0`. The 1.0 adapter translates

@@ -15,6 +15,8 @@ use crate::host_call::HostCallSummary;
 
 mod coverage;
 mod describe;
+pub(crate) mod http_binding;
+mod http_exchange;
 #[cfg(test)]
 mod tests;
 

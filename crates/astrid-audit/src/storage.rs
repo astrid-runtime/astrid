@@ -24,6 +24,7 @@ mod frozen;
 mod global;
 mod heads_page;
 mod helpers;
+mod http_retention;
 mod key_registry;
 mod key_types;
 mod metadata;
@@ -320,6 +321,8 @@ pub(crate) struct PrunePlan {
     segment_key: Option<String>,
     #[serde(default)]
     segment_accounted: bool,
+    #[serde(default)]
+    http_checked: bool,
 }
 
 static DURABLE_APPEND_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

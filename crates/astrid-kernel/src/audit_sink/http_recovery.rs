@@ -30,39 +30,12 @@ impl Pending {
         else {
             return None;
         };
-        if !matches!(entry.outcome, AuditOutcome::Success { .. })
-            || matches!(entry.authorization, AuthorizationProof::Denied { .. })
-        {
-            return None;
-        }
         Some(Self {
             run_id: run_id.clone(),
             sequence: *sequence,
             uid: entry.v2.as_ref().and_then(|seal| seal.principal_uid),
             actor: actor.clone(),
         })
-    }
-
-    fn matches_response(&self, id: &AuditEntryId, entry: &AuditEntry) -> bool {
-        let AuditAction::HttpResponse {
-            request_entry_id,
-            run_id,
-            sequence,
-            actor,
-            ..
-        } = &entry.action
-        else {
-            return false;
-        };
-        super::http_recovery_binding::linked(
-            id.0.as_u128(),
-            request_entry_id.as_ref().map(|entry| entry.0.as_u128()),
-            self.sequence,
-            *sequence,
-            self.run_id == *run_id,
-            self.uid == entry.v2.as_ref().and_then(|seal| seal.principal_uid),
-            self.actor == *actor,
-        )
     }
 
     fn into_response(
@@ -98,9 +71,9 @@ async fn pending_in_chain(
     log: &AuditLog,
     session: &SessionId,
     principal: &PrincipalId,
-) -> AuditResult<HashMap<AuditEntryId, Pending>> {
+) -> AuditResult<HashMap<AuditEntryId, AuditEntry>> {
     let mut cursor = None;
-    let mut pending = HashMap::<AuditEntryId, Pending>::new();
+    let mut pending = HashMap::<AuditEntryId, AuditEntry>::new();
     loop {
         let page = log
             .chain_entries_page(session, Some(principal), cursor.as_deref(), READ_PAGE)
@@ -109,15 +82,15 @@ async fn pending_in_chain(
             return Ok(pending);
         }
         for (next, entry) in page {
-            if let Some(request) = Pending::from_request(&entry) {
-                pending.insert(entry.id, request);
+            if entry.is_http_request_requiring_completion() {
+                pending.insert(entry.id.clone(), entry);
             } else if let AuditAction::HttpResponse {
                 request_entry_id: Some(request),
                 ..
             } = &entry.action
                 && pending
                     .get(request)
-                    .is_some_and(|candidate| candidate.matches_response(request, &entry))
+                    .is_some_and(|candidate| candidate.is_completed_by_http_response(&entry))
             {
                 pending.remove(request);
             }
@@ -148,7 +121,12 @@ pub(crate) async fn reconcile(log: &AuditLog) -> AuditResult<()> {
             )));
         }
         if log.entry_format() == AuditEntryFormat::V1
-            && pending.values().any(|request| request.uid.is_some())
+            && pending.values().any(|request| {
+                request
+                    .v2
+                    .as_ref()
+                    .is_some_and(|seal| seal.principal_uid.is_some())
+            })
         {
             return Err(AuditError::StorageError(
                 "HTTP recovery requires format v2 to preserve the original principal UID"
@@ -162,7 +140,11 @@ pub(crate) async fn reconcile(log: &AuditLog) -> AuditResult<()> {
             let batch: Vec<_> = pending
                 .by_ref()
                 .take(READ_PAGE)
-                .map(|(id, request)| request.into_response(id, &chain.session_id, &principal))
+                .map(|(id, request)| {
+                    Pending::from_request(&request)
+                        .expect("pending records are HTTP requests")
+                        .into_response(id, &chain.session_id, &principal)
+                })
                 .collect();
             if batch.is_empty() {
                 break;
