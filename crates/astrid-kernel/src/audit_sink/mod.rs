@@ -339,15 +339,13 @@ pub struct KernelAuditSink {
 struct DetachedHttpWork {
     sink: Arc<KernelAuditSink>,
     _permit: crate::runtime_work::OwnedWorkPermit,
+    pending: Option<(PrincipalId, astrid_capsule::DetachedHttpCompletion)>,
     settled: bool,
 }
 
 impl DetachedHttpWork {
-    async fn append(
-        mut self,
-        principal: PrincipalId,
-        completion: astrid_capsule::DetachedHttpCompletion,
-    ) {
+    async fn append(mut self) {
+        let (principal, completion) = self.pending.take().expect("admitted HTTP completion");
         let (event, outcome) = completion.borrow_event();
         if self
             .sink
@@ -364,7 +362,13 @@ impl DetachedHttpWork {
 
 impl Drop for DetachedHttpWork {
     fn drop(&mut self) {
-        if !self.settled {
+        if let Some((principal, completion)) = self.pending.take() {
+            // The direct append never began. Transfer the original record
+            // to the writer's lane while the shutdown permit still holds.
+            let (event, outcome) = completion.borrow_event();
+            self.sink.record(&principal, event, outcome);
+        } else if !self.settled {
+            // A polled append may already have committed. Do not duplicate it.
             self.sink
                 .note_detached_http_failure("detached append interrupted");
         }
@@ -733,10 +737,11 @@ impl HostAuditSink for KernelAuditSink {
         let work = DetachedHttpWork {
             sink: self,
             _permit: work,
+            pending: Some((principal, completion)),
             settled: false,
         };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(work.append(principal, completion));
+            handle.spawn(work.append());
         } else {
             // Outside Tokio, complete on this thread. Enqueuing to the
             // bounded host-call lane could replace the response with a loss record.
@@ -744,11 +749,9 @@ impl HostAuditSink for KernelAuditSink {
                 .enable_all()
                 .build()
             {
-                Ok(runtime) => runtime.block_on(work.append(principal, completion)),
+                Ok(runtime) => runtime.block_on(work.append()),
                 Err(error) => {
-                    let mut work = work;
                     work.sink.note_detached_http_failure(&error.to_string());
-                    work.settled = true;
                 },
             }
         }
