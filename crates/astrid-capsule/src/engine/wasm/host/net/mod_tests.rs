@@ -374,7 +374,8 @@ async fn outbound_connect_checks_all_resolved_answers_before_dialling() {
         .unwrap();
     let (accepted, _) = listener.accept().await.unwrap();
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
-    let guest = connection.publish(&mut state).unwrap();
+    let cancel = state.effective_cancel_token();
+    let guest = stream::finish_outbound(&mut state, Some(Ok(connection)), &cancel).unwrap();
     let NetStream::Tcp(slot) = net_stream(&state.resource_table, guest.rep()).unwrap() else {
         panic!("outbound handle must identify the published TCP slot");
     };
@@ -422,10 +423,40 @@ async fn outbound_publication_failure_releases_charge_and_closes_socket() {
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
     state.resource_table.set_max_capacity(0);
 
+    let cancel = state.effective_cancel_token();
     assert!(
-        matches!(connection.publish(&mut state), Err(ErrorCode::Unknown(message))
+        matches!(stream::finish_outbound(&mut state, Some(Ok(connection)), &cancel), Err(ErrorCode::Unknown(message))
         if message == format!("resource table: {}", wasmtime::component::ResourceTableError::Full))
     );
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.net_stream_count, 0);
+    let mut byte = [0];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(1), peer.read(&mut byte))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read, 0);
+}
+
+#[tokio::test]
+async fn outbound_cancellation_after_confirmation_closes_socket_without_charging() {
+    use tokio::io::AsyncReadExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = listener.local_addr().unwrap();
+    let connection = stream::connect_resolved(&[target], target.port(), |_| true)
+        .await
+        .unwrap();
+    let (mut peer, _) = listener.accept().await.unwrap();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let cancel = state.effective_cancel_token();
+    cancel.cancel();
+
+    assert!(matches!(
+        stream::finish_outbound(&mut state, Some(Ok(connection)), &cancel),
+        Err(ErrorCode::Closed)
+    ));
     assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 0);
     assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 0);
     assert_eq!(state.net_stream_count, 0);

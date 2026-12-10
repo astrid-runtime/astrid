@@ -28,10 +28,13 @@ impl HostState {
 /// construct the value that the outbound host call can publish.
 pub(super) struct ConfirmedTcpStream(tokio::net::TcpStream);
 
-impl ConfirmedTcpStream {
-    pub(super) fn publish(self, host: &mut HostState) -> Result<Resource<TcpStream>, ErrorCode> {
-        host.register_tcp_stream(self.0, StreamCharge::Fresh)
-    }
+pub(super) fn finish_outbound(
+    host: &mut HostState,
+    observed: Option<Result<ConfirmedTcpStream, ErrorCode>>,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Resource<TcpStream>, ErrorCode> {
+    let socket = super::destinations::complete(observed, cancel.is_cancelled(), ErrorCode::Closed)?;
+    host.register_tcp_stream(socket.0, StreamCharge::Fresh)
 }
 
 /// Hand Tokio only the address slice accepted for this destination port.

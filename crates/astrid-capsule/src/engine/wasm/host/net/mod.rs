@@ -889,21 +889,7 @@ impl net::Host for HostState {
             },
         );
 
-        let stream = match connect_result {
-            Some(Ok(s)) => s,
-            Some(Err(e)) => {
-                let result: Result<Resource<TcpStream>, ErrorCode> = Err(e);
-                audit_net_connect(self, &host, port, &result);
-                return result;
-            },
-            None => {
-                let result: Result<Resource<TcpStream>, ErrorCode> = Err(ErrorCode::Closed);
-                audit_net_connect(self, &host, port, &result);
-                return result;
-            },
-        };
-
-        let result = stream.publish(self);
+        let result = stream::finish_outbound(self, connect_result, &cancel_token);
         audit_net_connect(self, &host, port, &result);
         result
     }

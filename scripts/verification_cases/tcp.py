@@ -35,6 +35,19 @@ def audit_and_peer_defects():
         trace,
     )
 
+    yield (
+        "outbound TCP completion may disregard cancellation",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "    ensures out == match observed {\n"
+            "        Some(Err(error)) => Err(error),\n"
+            "        Some(Ok(socket)) if !cancelled => Ok(socket),\n"
+            "        _ => Err(closed),\n"
+            "    },",
+            "    ensures observed matches Some(Err(error)) ==> out == Err(error),"),
+        trace,
+    )
+
 
 def bind_and_dial_defects():
     inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")

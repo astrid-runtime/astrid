@@ -69,4 +69,20 @@ pub(super) fn confirm_peer<A,S,Matches>(answers:&[A], peer:&A, socket:S, matches
     }
     None
 }
+
+/// Preserve a dial error, or accept its socket only while cancellation is absent.
+pub(super) fn complete<S,E>(observed:Option<Result<S,E>>, cancelled:bool, closed:E)
+    -> (out:Result<S,E>)
+    ensures out == match observed {
+        Some(Err(error)) => Err(error),
+        Some(Ok(socket)) if !cancelled => Ok(socket),
+        _ => Err(closed),
+    },
+{
+    match observed {
+        Some(Err(error)) => Err(error),
+        Some(Ok(socket)) if !cancelled => Ok(socket),
+        _ => Err(closed),
+    }
+}
 }
