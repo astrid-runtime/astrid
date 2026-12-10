@@ -531,6 +531,25 @@ async fn dns_native_worker_keeps_its_slot_after_guest_cancellation() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dns_worker_refuses_to_start_if_principal_retires_after_submission() {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let tracker = Arc::new(crate::engine::wasm::PrincipalInvocationTracker::default());
+    state.principal_invocations = Some(Arc::clone(&tracker));
+    let principal = state.effective_principal();
+    let admission = state.begin_host_operation().unwrap();
+    let cancel = state.effective_cancel_token();
+    let result = stream::lookup_dns(&state, &cancel, admission, |work| {
+        // The captured observer is still live, but retirement has won by
+        // the time the submitted native worker checks its start authority.
+        tracker.retire(&principal);
+        stream::run_dns_worker(work, || Ok(vec!["1.1.1.1:0".parse().unwrap()]))
+    });
+
+    assert!(matches!(result, Err(ErrorCode::Closed)));
+    assert_eq!(tracker.active(&principal), 0);
+}
+
 #[tokio::test]
 async fn outbound_connect_checks_all_resolved_answers_before_dialling() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

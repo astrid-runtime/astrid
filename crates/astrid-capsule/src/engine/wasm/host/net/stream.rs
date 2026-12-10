@@ -92,13 +92,17 @@ pub(super) fn confirm_connected_peer(
 
 /// The observer and native worker share one admission until both have exited.
 struct DnsAdmission {
-    _principal: Option<crate::engine::wasm::PrincipalInvocationGuard>,
+    principal: Option<crate::engine::wasm::PrincipalInvocationGuard>,
     device: Option<astrid_core::profile::device_sessions::DeviceSession>,
 }
 
 pub(super) struct DnsWork {
     _permit: tokio::sync::OwnedSemaphorePermit,
-    _admission: std::sync::Arc<DnsAdmission>,
+    admission: std::sync::Arc<DnsAdmission>,
+    caller: astrid_core::PrincipalId,
+    owner: astrid_core::PrincipalUid,
+    directory: astrid_storage::PrincipalDirectory,
+    cancel: tokio_util::sync::CancellationToken,
 }
 
 pub(super) fn lookup_dns<Resolve>(
@@ -121,7 +125,7 @@ where
         )
         .map_err(|_| ErrorCode::Closed)?;
     let admission = std::sync::Arc::new(DnsAdmission {
-        _principal: principal_guard,
+        principal: principal_guard,
         device: host
             .begin_device_operation()
             .map_err(|()| ErrorCode::Closed)?,
@@ -135,7 +139,11 @@ where
             let mut resolve = std::pin::pin!(async {
                 resolve(DnsWork {
                     _permit: permit,
-                    _admission: std::sync::Arc::clone(&admission),
+                    admission: std::sync::Arc::clone(&admission),
+                    caller: principal.clone(),
+                    owner,
+                    directory: directory.clone(),
+                    cancel: cancel.clone(),
                 })
                 .await
             });
@@ -181,14 +189,38 @@ where
     }
 }
 
+impl DnsWork {
+    /// Sample all start conditions before entering the OS resolver. The
+    /// operation and device guards remain owned until that resolver returns.
+    fn may_start(&self) -> bool {
+        let bound =
+            || {
+                self.directory
+                    .with_bound_input(&self.caller, self.owner, (), |()| {
+                        !self.cancel.is_cancelled()
+                            && self.admission.principal.as_ref().is_none_or(
+                                crate::engine::wasm::PrincipalInvocationGuard::may_start,
+                            )
+                    })
+                    .unwrap_or(false)
+            };
+        match &self.admission.device {
+            Some(device) => device.with_live_poll(bound).unwrap_or(false),
+            None => bound(),
+        }
+    }
+}
+
 /// Capacity and authority stay with the blocking worker until it exits.
 pub(super) async fn run_dns_worker<T: Send + 'static>(
     work: DnsWork,
     resolve: impl FnOnce() -> Result<T, ErrorCode> + Send + 'static,
 ) -> Result<T, ErrorCode> {
     let task = tokio::task::spawn_blocking(move || {
-        let _work = work;
-        resolve()
+        // OS resolution can block. Keep the owned authority, but release
+        // the synchronous start checks before entering the resolver.
+        super::destinations::dns_bound_effect(work.may_start(), (), |()| resolve())
+            .unwrap_or(Err(ErrorCode::Closed))
     });
     tokio_util::task::AbortOnDropHandle::new(task)
         .await

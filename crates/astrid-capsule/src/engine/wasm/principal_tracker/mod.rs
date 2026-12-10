@@ -144,6 +144,19 @@ impl PrincipalInvocationTracker {
 }
 
 impl PrincipalInvocationGuard {
+    /// Admit a worker start against the same retirement lock as this guard.
+    pub(super) fn may_start(&self) -> bool {
+        let Some(principal) = self.principal.as_ref() else {
+            return false;
+        };
+        let state = self
+            .tracker
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state::may_start_locked(state.retired, &state.entries, principal)
+    }
+
     pub(super) fn belongs_to(
         &self,
         tracker: &Arc<PrincipalInvocationTracker>,

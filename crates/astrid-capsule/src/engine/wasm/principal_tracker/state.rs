@@ -136,6 +136,18 @@ pub(super) fn retire_locked<K: Eq + Hash>(entries: &mut HashMap<K,PrincipalInvoc
     entries.entry(key).or_insert(PrincipalInvocation::new()).retire();
 }
 
+pub(super) fn may_start_locked<K: Eq + Hash>(
+    closed:bool, entries:&HashMap<K,PrincipalInvocation>, key:&K,
+) -> (allowed:bool)
+    requires hash_map_inv(entries), obeys_key_model::<K>(), obeys_concrete_eq::<K>(),
+    ensures allowed == (!closed && !binding(entries@,*key).0),
+{
+    !closed && match entries.get(key) {
+        Some(entry) => !entry.retired,
+        None => true,
+    }
+}
+
 pub(super) fn active_locked<K: Eq + Hash>(entries: &HashMap<K,PrincipalInvocation>, key: &K) -> (n: usize)
     requires hash_map_inv(entries), obeys_key_model::<K>(), obeys_concrete_eq::<K>(),
     ensures n == binding(entries@,*key).1,

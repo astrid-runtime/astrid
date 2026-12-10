@@ -84,6 +84,15 @@ def audit_and_peer_defects():
         trace,
     )
 
+    yield (
+        "DNS worker start may ignore principal retirement",
+        Path("crates/astrid-capsule/src/engine/wasm/principal_tracker/state.rs"),
+        lambda source: replace_once(source,
+            "    ensures allowed == (!closed && !binding(entries@,*key).0),",
+            "    ensures closed ==> !allowed,"),
+        trace,
+    )
+
 
 def bind_and_dial_defects():
     inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")
