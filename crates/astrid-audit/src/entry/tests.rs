@@ -3,7 +3,7 @@
 use super::*;
 use astrid_crypto::KeyPair;
 
-/// AuditAction is append-only. Its internally tagged wire format uses names,
+/// `AuditAction` is append-only. Its internally tagged wire format uses names,
 /// so serialization round trips cannot detect a change in declaration order.
 #[test]
 fn audit_action_declaration_keeps_existing_variant_order() {
