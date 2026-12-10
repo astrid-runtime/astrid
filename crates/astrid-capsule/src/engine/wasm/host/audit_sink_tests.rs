@@ -578,6 +578,40 @@ async fn lookup_host_audits_manifest_denial_without_requesting_admission() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn cancelled_lookup_host_does_not_wait_for_manifest_capacity() {
+    use crate::engine::wasm::bindings::astrid::net::host::{ErrorCode, Host as _};
+
+    let (mut state, sink) = state_with_admitting_sink(false);
+    state.security = Some(Arc::new(crate::security::AllowAllGate));
+    let slots = Arc::new(tokio::sync::Semaphore::new(0));
+    state.blocking_semaphore = slots.clone();
+    state.install_invocation_cancel_token(Some(&PrincipalId::new("alice").unwrap()));
+    let instance_cancel = state.cancel_token.clone();
+    let cancel = state.effective_cancel_token();
+    let (started, entered) = tokio::sync::oneshot::channel();
+    let lookup = tokio::task::spawn_blocking(move || {
+        let _ = started.send(());
+        state.lookup_host("1.1.1.1".into())
+    });
+    entered.await.unwrap();
+    cancel.cancel();
+    let stopped = tokio::time::timeout(std::time::Duration::from_secs(5), lookup).await;
+    if stopped.is_err() {
+        // Permit the blocking worker to exit even when the regression fails.
+        slots.add_permits(1);
+    }
+    assert!(matches!(stopped.unwrap().unwrap(), Err(ErrorCode::Closed)));
+    assert!(!instance_cancel.is_cancelled());
+    assert!(sink.admits.lock().unwrap().is_empty());
+    assert!(matches!(
+        sink.inner.snapshot().as_slice(),
+        [(principal, CapturedEvent::NetLookup(host), CapturedOutcome::Denied(reason))]
+            if principal.as_str() == "alice" && host == "1.1.1.1"
+                && reason == "cancelled while waiting for manifest authorization"
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lookup_host_audit_records_cancelled_resolution_as_failed() {
     use crate::engine::wasm::bindings::astrid::net::host::{ErrorCode, Host as _};
 

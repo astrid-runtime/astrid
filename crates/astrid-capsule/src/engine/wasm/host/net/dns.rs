@@ -31,12 +31,25 @@ pub(super) fn lookup_host(state: &HostState, host: &str) -> Result<Vec<String>, 
         // connect-only entries. A dedicated `check_net_resolve`
         // gate method is tracked as a future refinement so this
         // overload of port 0 can be removed.
-        let check = util::bounded_block_on(&rt, &semaphore, async move {
+        let cancel = state.effective_cancel_token();
+        let check = util::bounded_block_on_cancellable(&rt, &semaphore, &cancel, async move {
             gate.check_net_connect(&capsule_id, host, 0).await
         });
-        if let Err(reason) = check {
-            record_net_denied(state, event, &reason);
-            return Err(ErrorCode::CapabilityDenied);
+        match check {
+            Some(Ok(())) => {},
+            Some(Err(reason)) => {
+                record_net_denied(state, event, &reason);
+                return Err(ErrorCode::CapabilityDenied);
+            },
+            None => {
+                // A failed effect would assert that the manifest gate passed.
+                record_net_denied(
+                    state,
+                    event,
+                    "cancelled while waiting for manifest authorization",
+                );
+                return Err(ErrorCode::Closed);
+            },
         }
     }
 
