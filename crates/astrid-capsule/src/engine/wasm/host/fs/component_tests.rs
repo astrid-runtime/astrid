@@ -1,0 +1,92 @@
+use std::sync::Arc;
+
+use wasmtime::component::{Component, Linker};
+use wasmtime::{Engine, Store};
+
+use super::fs;
+use crate::engine::wasm::host_state::{PrincipalMount, PrincipalMountLocation};
+use crate::engine::wasm::test_fixtures::minimal_host_state;
+
+// The core guest inspects the canonical ABI return area. For success, the
+// aligned file-stat payload starts at byte 8. For errors it reads only the
+// nested variant tag, so details from unrelated errors cannot look like size.
+const COMPONENT: &str = r#"
+(component
+  (type $fs (instance
+    (type $file-type (enum "type-unknown" "regular" "directory" "symlink"
+      "block-device" "character-device" "fifo" "socket"))
+    (export "file-type" (type $kind (eq $file-type)))
+    (type $datetime (record (field "seconds" s64) (field "nanoseconds" u32)))
+    (export "datetime" (type $time (eq $datetime)))
+    (type $stat (record (field "size" u64) (field "kind" $kind) (field "mode" u32)
+      (field "modified" (option $time)) (field "created" (option $time))
+      (field "accessed" (option $time))))
+    (export "file-stat" (type $record (eq $stat)))
+    (type $error-code (variant (case "not-found") (case "access")
+      (case "capability-denied") (case "boundary-escape") (case "invalid-path")
+      (case "would-block") (case "is-directory") (case "not-directory") (case "not-empty")
+      (case "too-large") (case "quota") (case "cross-vfs") (case "already-exists")
+      (case "closed") (case "unknown" string)))
+    (export "error-code" (type $error (eq $error-code)))
+    (export "fs-stat" (func (param "path" string) (result (result $record (error $error)))))))
+  (import "astrid:fs/host@1.0.0" (instance $host (type $fs)))
+  (alias export $host "fs-stat" (func $stat))
+  (core module $data
+    (memory (export "memory") 1)
+    (data (i32.const 256) "itemmissing")
+    (func (export "realloc") (param i32 i32 i32 i32) (result i32) i32.const 512))
+  (core instance $d (instantiate $data))
+  (alias core export $d "memory" (core memory $mem))
+  (alias core export $d "realloc" (core func $alloc))
+  (core func $stat-abi (canon lower (func $stat) (memory $mem) (realloc $alloc)))
+  (core module $guest
+    (import "env" "memory" (memory 1))
+    (import "env" "stat" (func $stat (param i32 i32 i32)))
+    (func (export "read") (param $missing i32) (result i64)
+      local.get $missing
+      if
+        i32.const 260 i32.const 7 i32.const 0 call $stat
+      else
+        i32.const 256 i32.const 4 i32.const 0 call $stat
+      end
+      i32.const 0 i32.load8_u
+      if (result i64)
+        i64.const -1
+        i32.const 8 i64.load8_u
+        i64.sub
+      else
+        i32.const 8 i64.load
+      end))
+  (core instance $g (instantiate $guest (with "env" (instance
+    (export "memory" (memory $mem)) (export "stat" (func $stat-abi))))))
+  (alias core export $g "read" (core func $read))
+  (func (export "read") (param "missing" u32) (result s64)
+    (canon lift (core func $read))))
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guest_decodes_native_file_stat_and_typed_missing_error() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap();
+    std::fs::write(path.join("item"), b"guest metadata").unwrap();
+    let handle = astrid_capabilities::DirHandle::new();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.workspace_root = path.clone();
+    state.workspace = Some(PrincipalMount {
+        vfs: Arc::new(astrid_vfs::HostVfs::with_registered_dir(handle.clone(), &path).unwrap()),
+        location: PrincipalMountLocation::Native(path),
+        handle,
+    });
+
+    let engine = Engine::default();
+    let component = Component::new(&engine, COMPONENT).unwrap();
+    let mut linker = Linker::new(&engine);
+    fs::add_to_linker::<_, wasmtime::component::HasSelf<_>>(&mut linker, |state| state).unwrap();
+    let mut store = Store::new(&engine, state);
+    let instance = linker.instantiate(&mut store, &component).unwrap();
+    let read = instance
+        .get_typed_func::<(u32,), (i64,)>(&mut store, "read")
+        .unwrap();
+    assert_eq!(read.call(&mut store, (0,)).unwrap(), (14,));
+    assert_eq!(read.call(&mut store, (1,)).unwrap(), (-1,));
+}

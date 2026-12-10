@@ -23,6 +23,8 @@
 //! logical `home://<relative>` spelling because no host path exists.
 
 mod access;
+#[cfg(test)]
+mod component_tests;
 mod file_handle;
 mod physical;
 mod refusal;
