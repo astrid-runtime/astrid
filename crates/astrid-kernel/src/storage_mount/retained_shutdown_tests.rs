@@ -87,6 +87,67 @@ async fn blocked_endpoint_withholds_retirement_receipt_and_retains_lease_for_ret
     assert!(!selected.resource_path.exists());
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn held_manifest_lock_leaves_the_same_mount_sealed_for_retry() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    use astrid_core::platform_fs;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let selected = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let manifest = selected.resource_path.join(LEASE_MANIFEST_NAME);
+    let manifest_bytes = std::fs::read(&manifest).unwrap();
+    // Model an existing private transaction lock with an open, non-delete-sharing handle.
+    platform_fs::atomic_write_private_file(&manifest, &manifest_bytes).unwrap();
+    let lock = selected
+        .resource_path
+        .join(platform_fs::PRIVATE_FILE_TRANSACTION_LOCK_NAME);
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(lock)
+        .unwrap();
+
+    let error = revoke_lease(&kernel, &caller, false, lease.mount_id)
+        .await
+        .expect_err("a held lock must withhold retirement");
+    assert!(
+        error.contains(&format!("clean up storage mount {}", lease.mount_id)),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&manifest).unwrap(), manifest_bytes);
+    {
+        let retained = kernel.storage_mounts.get(&lease.mount_id).unwrap();
+        assert!(Arc::ptr_eq(retained.value(), &selected));
+        assert!(!retained.is_live());
+    }
+
+    drop(held);
+    let receipt = revoke_lease(&kernel, &caller, false, lease.mount_id)
+        .await
+        .unwrap();
+    assert_eq!(receipt.mount_id(), lease.mount_id);
+    assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+    assert!(!selected.resource_path.exists());
+}
+
 #[tokio::test]
 async fn foreign_lifecycle_drain_preserves_live_mount_until_own_gate_drains() {
     let temporary = tempfile::tempdir().expect("temporary runtime home");

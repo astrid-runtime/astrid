@@ -126,6 +126,7 @@ $RequiredMountTests = @(
     "storage_mount::tests::shutdown_tests::failed_mount_cleanup_retains_the_sealed_lease_for_retry",
     "storage_mount::tests::retained_shutdown_tests::retained_shutdown_reports_mount_cleanup_error_and_drains_other_leases",
     "storage_mount::tests::checked_mount_cleanup_preserves_manifest_while_transaction_needs_recovery",
+    "storage_mount::tests::retained_shutdown_tests::held_manifest_lock_leaves_the_same_mount_sealed_for_retry",
     "storage_mount::tests::projection_snapshot_tests::foreign_shared_row_refuses_retirement_before_sealing_any_lease",
     "storage_mount::tests::projection_snapshot_tests::projection_retirement_reports_cleanup_failure_after_draining_later_roles"
 )
