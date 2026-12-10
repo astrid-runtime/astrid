@@ -130,6 +130,14 @@ fn guest_path_mutation_preserves_admitted_operation(
     )
 }
 
+// A small stat result does not authorize disclosing a subsequently larger buffer.
+fn guest_read_requires_both_sizes_to_fit(stat: u64, returned: u64, maximum: u64) -> (fits: bool)
+    ensures fits == (stat <= maximum && returned <= maximum),
+{
+    use crate::file_access::fits_guest_read;
+    fits_guest_read(stat, maximum) && fits_guest_read(returned, maximum)
+}
+
 struct Flags(bool,bool,bool,bool);
 impl Options for Flags {
     closed spec fn flags(&self) -> (bool,bool,bool,bool) { (self.0,self.1,self.2,self.3) }

@@ -56,8 +56,8 @@ I/O in its adapter.
 | `fs-stat` | Discloses metadata at the resolved VFS path | `fs/mod.rs` | The checked probe binds the input to the admitted mount and path and passes the returned metadata to WIT conversion. The checked field mapping preserves the size and timestamp and derives the kind from the same flags. Native metadata, WIT timestamp representation and generation lifetime remain open. |
 | `fs-stat-symlink` | Refuses; no symlink metadata read | `fs/mod.rs` | Prove no native lstat or disclosure. |
 | `fs-unlink` | Deletes at the resolved VFS path | `fs/mod.rs` | Checked delete dispatch uses the admitted directory handle and path. Native object identity under races remains open. |
-| `read-file` | Stats, opens, reads and closes the resolved VFS file | `fs/mod.rs` | Bind returned bytes and size limit to the selected object under races. |
-| `write-file` | Opens, writes and closes the resolved VFS file | `fs/mod.rs` | Bind bytes, audit hash and final object to the admitted target. |
+| `read-file` | Stats, opens, reads and closes the resolved VFS file | `fs/mod.rs` | The admitted path owns the invocation guard and retains the mount through stat, open, read and close. Both the stat size and returned byte count must pass the checked guest limit. Native object identity and worker lifetime under races remain open. |
+| `write-file` | Opens, writes and closes the resolved VFS file | `fs/mod.rs` | The admitted path owns the invocation guard and retains the mount through open, write and close. Native worker lifetime and correspondence of the bytes, audit hash and final object remain open. |
 | `fs-append` | Refuses; no append | `fs/mod.rs` | Prove no native write. |
 | `fs-copy` | Refuses; no copy | `fs/mod.rs` | Prove no native read or write. |
 | `fs-rename` | Refuses; no rename | `fs/mod.rs` | Prove no native rename. |

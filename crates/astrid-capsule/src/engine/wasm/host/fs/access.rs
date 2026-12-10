@@ -75,6 +75,13 @@ impl<H> Access<H> {
 
 }
 
+/// Apply the same guest read ceiling to metadata and returned bytes.
+pub(super) fn fits_guest_read(size: u64, maximum: u64) -> (fits: bool)
+    ensures fits == (size <= maximum),
+{
+    size <= maximum
+}
+
 /// A native failure returns false. Keep the actual successful observation.
 pub(super) fn disclose_existence<E>(observed: Result<bool, E>) -> (exists: bool)
     ensures exists == (observed == Ok(true)),

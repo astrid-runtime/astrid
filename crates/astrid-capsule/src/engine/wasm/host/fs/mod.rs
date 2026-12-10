@@ -464,24 +464,17 @@ impl fs::Host for HostState {
         // exists; the only TOCTOU window is between this check and
         // the mkdir call, which leaves the operation no less strict
         // than POSIX `mkdir(2)` against a concurrent mutator.
-        if let Some(parent) = vfs_path.relative.parent()
-            && !parent.as_os_str().is_empty()
+        if let Some(parent_probe) = vfs_path.mkdir_parent_probe()
+            && !with_vfs_operation(self, access, &resolved.gate_path, parent_probe)?
         {
-            let parent_rel = parent.to_string_lossy().to_string();
-            let parent_exists = with_vfs_operation(self, access, &resolved.gate_path, async {
-                vfs_path.vfs.exists(&vfs_path.handle, &parent_rel).await
-            })?
-            .unwrap_or(false);
-            if !parent_exists {
-                let result: Result<(), ErrorCode> = Err(ErrorCode::NotFound);
-                audit_fs(
-                    self,
-                    "astrid:fs/host.fs-mkdir",
-                    &resolved.gate_path,
-                    &result,
-                );
-                return result;
-            }
+            let result: Result<(), ErrorCode> = Err(ErrorCode::NotFound);
+            audit_fs(
+                self,
+                "astrid:fs/host.fs-mkdir",
+                &resolved.gate_path,
+                &result,
+            );
+            return result;
         }
 
         let result = with_vfs_operation(self, access, &resolved.gate_path, vfs_path.mutate())?
@@ -569,37 +562,14 @@ impl fs::Host for HostState {
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
         admit(self, access.event(&resolved.gate_path))?;
-        // Sentinel string used to encode the "too large at stat time"
-        // case as a `PermissionDenied` payload so we can re-raise it
-        // as `TooLarge` outside the async block. Keep the marker on a
-        // local constant so the `map_err` matcher can compare against
-        // a single source of truth instead of an inline literal.
-        const TOO_LARGE_TAG: &str = "astrid-read-file:too-large";
-        let result = with_vfs_operation(self, access, &resolved.gate_path, async {
-            let metadata = vfs_path
-                .vfs
-                .stat(
-                    &vfs_path.handle,
-                    vfs_path.relative.to_string_lossy().as_ref(),
-                )
-                .await?;
-            if metadata.size > util::MAX_GUEST_PAYLOAD_LEN {
-                return Err(astrid_vfs::VfsError::PermissionDenied(
-                    TOO_LARGE_TAG.to_string(),
-                ));
-            }
-            let handle = vfs_path.open().await?;
-            let data = vfs_path.vfs.read(&handle).await;
-            let _ = vfs_path.vfs.close(&handle).await;
-            data
-        })?
-        .map_err(|e| {
-            if matches!(&e, astrid_vfs::VfsError::PermissionDenied(msg) if msg == TOO_LARGE_TAG) {
-                ErrorCode::TooLarge
-            } else {
-                map_vfs_err(e)
-            }
-        });
+        let result = with_vfs_operation(
+            self,
+            access,
+            &resolved.gate_path,
+            vfs_path.read_file(util::MAX_GUEST_PAYLOAD_LEN),
+        )?
+        .map_err(map_vfs_err)
+        .and_then(|data| data.ok_or(ErrorCode::TooLarge));
         // Post-read enforcement closes a TOCTOU window: the stat check
         // above sees the size at `t0`, but the file can grow between
         // stat and the open/read syscalls. The VFS read path has its
@@ -608,7 +578,7 @@ impl fs::Host for HostState {
         // would otherwise be returned in full. Cap the final buffer
         // here so the kernel's intended limit is the effective limit.
         let result = result.and_then(|data| {
-            if data.len() as u64 > util::MAX_GUEST_PAYLOAD_LEN {
+            if !access::fits_guest_read(data.len() as u64, util::MAX_GUEST_PAYLOAD_LEN) {
                 Err(ErrorCode::TooLarge)
             } else {
                 Ok(data)
@@ -633,13 +603,12 @@ impl fs::Host for HostState {
         let content_hash = Some(astrid_crypto::ContentHash::hash(&content));
         let access = FsAccess::Write(content_hash);
         admit(self, access.event(&resolved.gate_path))?;
-        let result = with_vfs_operation(self, access, &resolved.gate_path, async {
-            let handle = vfs_path.open().await?;
-            let write_result = vfs_path.vfs.write(&handle, &content).await;
-            let close_result = vfs_path.vfs.close(&handle).await;
-            write_result?;
-            close_result
-        })?
+        let result = with_vfs_operation(
+            self,
+            access,
+            &resolved.gate_path,
+            vfs_path.write_file(&content),
+        )?
         .map_err(map_vfs_err);
         audit_fs_content(
             self,

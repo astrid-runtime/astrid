@@ -128,9 +128,9 @@ pub(super) struct ResolvedPath {
 pub(super) struct ResolvedVfsPath {
     access: super::FsAccess,
     _operation: Option<crate::engine::wasm::PrincipalInvocationGuard>,
-    pub(super) relative: PathBuf,
-    pub(super) vfs: Arc<dyn astrid_vfs::Vfs>,
-    pub(super) handle: astrid_capabilities::DirHandle,
+    relative: PathBuf,
+    vfs: Arc<dyn astrid_vfs::Vfs>,
+    handle: astrid_capabilities::DirHandle,
 }
 
 impl ResolvedVfsPath {
@@ -171,6 +171,42 @@ impl ResolvedVfsPath {
             .map_err(super::map_vfs_err)
     }
 
+    /// The strict mkdir preflight probes the parent on the same admitted mount.
+    pub(super) fn mkdir_parent_probe(&self) -> Option<impl Future<Output = bool> + '_> {
+        let parent = self
+            .relative
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())?;
+        Some(async move {
+            self.vfs
+                .exists(&self.handle, parent.to_string_lossy().as_ref())
+                .await
+                .unwrap_or(false)
+        })
+    }
+
+    /// Borrow the admitted path for the full sequence, including handle close.
+    pub(super) async fn read_file(&self, max_size: u64) -> astrid_vfs::VfsResult<Option<Vec<u8>>> {
+        let relative = self.relative.to_string_lossy();
+        let metadata = self.vfs.stat(&self.handle, relative.as_ref()).await?;
+        if !super::access::fits_guest_read(metadata.size, max_size) {
+            return Ok(None);
+        }
+
+        let handle = self.open().await?;
+        let data = self.vfs.read(&handle).await;
+        let _ = self.vfs.close(&handle).await;
+        data.map(Some)
+    }
+
+    pub(super) async fn write_file(&self, content: &[u8]) -> astrid_vfs::VfsResult<()> {
+        let handle = self.open().await?;
+        let write_result = self.vfs.write(&handle, content).await;
+        let close_result = self.vfs.close(&handle).await;
+        write_result?;
+        close_result
+    }
+
     pub(super) async fn mutate(&self) -> astrid_vfs::VfsResult<()> {
         use super::access::PathMutation;
 
@@ -194,7 +230,7 @@ impl ResolvedVfsPath {
             .await
     }
 
-    pub(super) async fn open(&self) -> astrid_vfs::VfsResult<astrid_capabilities::FileHandle> {
+    async fn open(&self) -> astrid_vfs::VfsResult<astrid_capabilities::FileHandle> {
         let path = self.relative.to_string_lossy();
         self.access
             .open(&self.handle, path.as_ref(), |dir, path, write, truncate| {

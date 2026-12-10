@@ -58,6 +58,12 @@ def defects():
                                "            true,"),
         consumer,
     )
+    yield (
+        "guest read may accept an oversized observation",
+        access,
+        lambda s: replace_once(s, "    ensures fits == (size <= maximum),", "    ensures true,"),
+        consumer,
+    )
     flags = ["b.flags().0", "b.flags().1 == write", "b.flags().2 == write", "b.flags().3 == truncate"]
     for index, label in enumerate(("read", "write", "create", "truncate")):
         before = "ensures exists|b:B| b.flags() == (true,write,write,truncate)"
