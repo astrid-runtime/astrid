@@ -290,6 +290,8 @@ mod hosted_vfs_address;
 mod open_options;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/fs/access.rs"]
 mod file_access;
+#[path = "../crates/astrid-capsule/src/engine/wasm/host/fs/refusal.rs"]
+mod guest_file_refusal;
 mod hosted_file_open;
 
 #[path = "../crates/astrid-kernel/src/kernel_router/resume_receipt/validation.rs"]

@@ -338,6 +338,7 @@ INPUTS = [
     MOUNT,
     Path("crates/astrid-vfs/src/open_options.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/fs/access.rs"),
+    Path("crates/astrid-capsule/src/engine/wasm/host/fs/refusal.rs"),
     Path("verification/hosted_file_open.rs"),
     Path("crates/astrid-vfs/src/host_address.rs"),
     Path("verification/hosted_vfs_address.rs"),

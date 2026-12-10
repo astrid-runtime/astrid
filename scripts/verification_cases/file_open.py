@@ -8,6 +8,12 @@ def defects():
     access = Path("crates/astrid-capsule/src/engine/wasm/host/fs/access.rs")
     options = Path("crates/astrid-vfs/src/open_options.rs")
     consumer = Path("verification/hosted_file_open.rs")
+    yield (
+        "unsupported guest file operation may return success",
+        access.with_name("refusal.rs"),
+        lambda s: replace_once(s, "    ensures result.is_err(),", "    ensures true,"),
+        consumer,
+    )
     for label, before, after in [
         ("retained access", "access == self && check.ensures", "check.ensures"),
         ("policy acceptance", "check.ensures((self.policy(),path),Ok(guard))", "true"),

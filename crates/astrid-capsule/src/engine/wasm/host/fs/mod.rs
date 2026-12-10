@@ -7,14 +7,14 @@
 //!
 //! Live surface (the most-used legacy fns ported to typed errors):
 //!
-//! - fs-exists, fs-mkdir, fs-readdir, fs-stat, fs-unlink, read-file,
+//! - fs-exists, fs-mkdir, fs-mkdir-all, fs-readdir, fs-stat, fs-unlink, read-file,
 //!   write-file
 //!
 //! Stubbed (planned for follow-ups; all return Unknown so capsules can
 //! handle them as transient failures):
 //!
 //! - fs-open + FileHandle resource (positional pread/pwrite, fsync, etc.)
-//! - fs-mkdir-all, fs-stat-symlink, fs-append, fs-copy, fs-rename,
+//! - fs-stat-symlink, fs-append, fs-copy, fs-rename,
 //!   fs-remove-dir-all, fs-canonicalize, fs-read-link, fs-hard-link
 //!
 //! Audit: every path-based op emits `astrid.audit.fs` per call
@@ -25,6 +25,7 @@
 mod access;
 mod file_handle;
 mod physical;
+mod refusal;
 mod resolve;
 #[cfg(test)]
 mod retirement_tests;
@@ -428,9 +429,8 @@ impl fs::Host for HostState {
         // set-len) lands in a follow-up. Capsules calling fs-open today
         // see `unknown("not yet implemented")` and can fall back to
         // read-file / write-file.
-        Err(ErrorCode::Unknown(
-            "fs-open: FileHandle resource port pending".to_string(),
-        ))
+        refusal::refuse(refusal::Unsupported::FsOpen)
+            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
     }
 
     fn fs_exists(&mut self, path: String) -> Result<bool, ErrorCode> {
@@ -584,9 +584,8 @@ impl fs::Host for HostState {
     }
 
     fn fs_stat_symlink(&mut self, _path: String) -> Result<FileStat, ErrorCode> {
-        Err(ErrorCode::Unknown(
-            "fs-stat-symlink: lstat port pending".to_string(),
-        ))
+        refusal::refuse(refusal::Unsupported::FsStatSymlink)
+            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
     }
 
     fn fs_unlink(&mut self, path: String) -> Result<(), ErrorCode> {
@@ -701,44 +700,37 @@ impl fs::Host for HostState {
     }
 
     fn fs_append(&mut self, _path: String, _content: Vec<u8>) -> Result<(), ErrorCode> {
-        Err(ErrorCode::Unknown(
-            "fs-append: append-mode port pending".to_string(),
-        ))
+        refusal::refuse(refusal::Unsupported::FsAppend)
+            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
     }
 
     fn fs_copy(&mut self, _src: String, _dst: String) -> Result<(), ErrorCode> {
-        Err(ErrorCode::Unknown(
-            "fs-copy: VFS copy port pending".to_string(),
-        ))
+        refusal::refuse(refusal::Unsupported::FsCopy)
+            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
     }
 
     fn fs_rename(&mut self, _src: String, _dst: String) -> Result<(), ErrorCode> {
-        Err(ErrorCode::Unknown(
-            "fs-rename: VFS rename port pending".to_string(),
-        ))
+        refusal::refuse(refusal::Unsupported::FsRename)
+            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
     }
 
     fn fs_remove_dir_all(&mut self, _path: String) -> Result<u64, ErrorCode> {
-        Err(ErrorCode::Unknown(
-            "fs-remove-dir-all: recursive remove port pending".to_string(),
-        ))
+        refusal::refuse(refusal::Unsupported::FsRemoveDirAll)
+            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
     }
 
     fn fs_canonicalize(&mut self, _path: String) -> Result<String, ErrorCode> {
-        Err(ErrorCode::Unknown(
-            "fs-canonicalize: VFS-scheme canonicalization port pending".to_string(),
-        ))
+        refusal::refuse(refusal::Unsupported::FsCanonicalize)
+            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
     }
 
     fn fs_read_link(&mut self, _path: String) -> Result<String, ErrorCode> {
-        Err(ErrorCode::Unknown(
-            "fs-read-link: readlink port pending".to_string(),
-        ))
+        refusal::refuse(refusal::Unsupported::FsReadLink)
+            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
     }
 
     fn fs_hard_link(&mut self, _src: String, _link_path: String) -> Result<(), ErrorCode> {
-        Err(ErrorCode::Unknown(
-            "fs-hard-link: cross-scheme guard + hard-link port pending".to_string(),
-        ))
+        refusal::refuse(refusal::Unsupported::FsHardLink)
+            .map_err(|reason| ErrorCode::Unknown(reason.to_owned()))
     }
 }

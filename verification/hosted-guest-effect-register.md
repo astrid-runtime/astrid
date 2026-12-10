@@ -28,9 +28,11 @@ The function and implicit destructor counts below come from the resolved kernel 
 ### Filesystem effect register
 
 The following rows exhaust `astrid:fs/host@1.0.0` in the resolved kernel world.
-They describe source-observed adapter behavior, not verified refinement. A
-`refuses` row returns an error before the adapter calls the VFS; its absence of
-native effects still needs a machine-checked production argument. The live
+The fifteen `refuses` rows call the checked filesystem refusal routine
+directly. It returns an error without access to a backend or resource table.
+A native regression invokes those host methods with a mounted workspace and
+checks that the file, destination and resource table stay unchanged. The
+remaining rows describe source-observed adapter behavior. The live
 operations use `resolve_guest_path`, `admit_vfs` and `with_vfs_operation` in
 `fs/mod.rs`; the selected mount, path, native callback and final bytes remain
 refinement obligations. The live adapters also admit or publish audit events;

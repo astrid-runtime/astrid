@@ -165,11 +165,12 @@ jobs:
           done
           "$test_binary" context::process_storage_mount_tests::
 
-      - name: Check guest poll cancellation and readiness
+      - name: Check guest poll and filesystem effects
         run: |
           test_binary=$(cargo test --locked -p astrid-capsule --lib --no-run --message-format=json |
             python3 scripts/ci/cargo_test_executable.py astrid_capsule)
           required=(
+            "engine::wasm::host::fs::retirement_tests::unsupported_guest_filesystem_calls_leave_files_and_handles_unchanged"
             "engine::wasm::host::io::poll_retirement_tests::pending_poll_exits_when_invocation_is_cancelled"
             "engine::wasm::host::io::poll_retirement_tests::pending_block_exits_when_invocation_is_cancelled"
             "engine::wasm::host::net::tcp_listener::tests::readiness_allocation_failure_releases_the_watcher"
@@ -188,7 +189,7 @@ jobs:
           discovered=$("$test_binary" --list)
           for test in "${required[@]}"; do
             if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
-              echo "::error::Required guest poll test was not discovered: $test"
+              echo "::error::Required guest effect test was not discovered: $test"
               exit 1
             fi
             "$test_binary" --exact "$test"

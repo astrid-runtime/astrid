@@ -83,3 +83,69 @@ async fn admitted_write_retains_its_principal_through_native_completion() {
     ));
     assert_eq!(std::fs::read(&observer.path).unwrap(), b"admitted");
 }
+
+#[tokio::test]
+async fn unsupported_guest_filesystem_calls_leave_files_and_handles_unchanged() {
+    use super::fs::{HostFileHandle, OpenMode};
+    use wasmtime::component::Resource;
+
+    fn refused<T>(result: Result<T, ErrorCode>, operation: &str) {
+        assert!(
+            matches!(result, Err(ErrorCode::Unknown(message)) if message.starts_with(operation))
+        );
+    }
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    std::fs::write(root.join("original"), b"original contents").unwrap();
+    let handle = astrid_capabilities::DirHandle::new();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.workspace_root = root.clone();
+    state.workspace = Some(PrincipalMount {
+        location: PrincipalMountLocation::Native(root.clone()),
+        vfs: Arc::new(astrid_vfs::HostVfs::with_registered_dir(handle.clone(), &root).unwrap()),
+        handle,
+    });
+    let original = || "original".to_owned();
+    let target = || "target".to_owned();
+    for mode in [
+        OpenMode::Read,
+        OpenMode::Write,
+        OpenMode::Append,
+        OpenMode::ReadWrite,
+    ] {
+        refused(state.fs_open(original(), mode), "fs-open:");
+    }
+    refused(state.fs_stat_symlink(original()), "fs-stat-symlink:");
+    refused(
+        state.fs_append(original(), b"append".to_vec()),
+        "fs-append:",
+    );
+    refused(state.fs_copy(original(), target()), "fs-copy:");
+    refused(state.fs_rename(original(), target()), "fs-rename:");
+    refused(state.fs_remove_dir_all(original()), "fs-remove-dir-all:");
+    refused(state.fs_canonicalize(original()), "fs-canonicalize:");
+    refused(state.fs_read_link(original()), "fs-read-link:");
+    refused(state.fs_hard_link(original(), target()), "fs-hard-link:");
+
+    let supplied_handle = || Resource::new_borrow(0);
+    refused(
+        state.read_at(supplied_handle(), 0, 1),
+        "FileHandle.read-at:",
+    );
+    refused(
+        state.write_at(supplied_handle(), 0, vec![1]),
+        "FileHandle.write-at:",
+    );
+    refused(state.sync_data(supplied_handle()), "FileHandle.sync-data:");
+    refused(state.sync_all(supplied_handle()), "FileHandle.sync-all:");
+    refused(state.stat(supplied_handle()), "FileHandle.stat:");
+    refused(state.set_len(supplied_handle(), 0), "FileHandle.set-len:");
+
+    assert_eq!(
+        std::fs::read(root.join("original")).unwrap(),
+        b"original contents"
+    );
+    assert!(!root.join("target").exists());
+    assert!(state.resource_table.is_empty());
+}

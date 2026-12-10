@@ -7,6 +7,15 @@ use std::{collections::HashMap,sync::Arc};
 use vstd::prelude::*;
 
 verus! {
+// The host stubs cannot return an opened resource or positional result.
+fn unsupported_guest_file_operation_refuses<R>(
+    operation: crate::guest_file_refusal::Unsupported,
+) -> (result: Result<R, &'static str>)
+    ensures result.is_err(),
+{
+    crate::guest_file_refusal::refuse(operation)
+}
+
 struct Flags(bool,bool,bool,bool);
 impl Options for Flags {
     closed spec fn flags(&self) -> (bool,bool,bool,bool) { (self.0,self.1,self.2,self.3) }
