@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
@@ -7,9 +8,9 @@ use super::fs;
 use crate::engine::wasm::host_state::{PrincipalMount, PrincipalMountLocation};
 use crate::engine::wasm::test_fixtures::minimal_host_state;
 
-// The core guest inspects the canonical ABI return area. For success, the
-// aligned file-stat payload starts at byte 8. For errors it reads only the
-// nested variant tag, so details from unrelated errors cannot look like size.
+// The core guest inspects the canonical ABI return area. The aligned
+// file-stat payload starts at byte 8. Each optional datetime starts with
+// a presence tag and aligns its signed seconds on an eight-byte boundary.
 const COMPONENT: &str = r#"
 (component
   (type $fs (instance
@@ -42,6 +43,20 @@ const COMPONENT: &str = r#"
   (core module $guest
     (import "env" "memory" (memory 1))
     (import "env" "stat" (func $stat (param i32 i32 i32)))
+    (func $require (param $matches i32)
+      local.get $matches i32.eqz if unreachable end)
+    (func $read-metadata (result i64)
+      ;; File kind and mode.
+      i32.const 16 i32.load8_u i32.const 1 i32.eq call $require
+      i32.const 20 i32.load i32.eqz call $require
+      ;; Modified is present, with signed seconds and zero nanoseconds.
+      i32.const 24 i32.load8_u i32.const 1 i32.eq call $require
+      i32.const 32 i64.load i64.const 1700000123 i64.eq call $require
+      i32.const 40 i32.load i32.eqz call $require
+      ;; Created and accessed are absent.
+      i32.const 48 i32.load8_u i32.eqz call $require
+      i32.const 72 i32.load8_u i32.eqz call $require
+      i32.const 8 i64.load)
     (func (export "read") (param $missing i32) (result i64)
       local.get $missing
       if
@@ -55,7 +70,7 @@ const COMPONENT: &str = r#"
         i32.const 8 i64.load8_u
         i64.sub
       else
-        i32.const 8 i64.load
+        call $read-metadata
       end))
   (core instance $g (instantiate $guest (with "env" (instance
     (export "memory" (memory $mem)) (export "stat" (func $stat-abi))))))
@@ -68,7 +83,15 @@ const COMPONENT: &str = r#"
 async fn guest_decodes_native_file_stat_and_typed_missing_error() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().canonicalize().unwrap();
-    std::fs::write(path.join("item"), b"guest metadata").unwrap();
+    let item = path.join("item");
+    {
+        use std::io::Write;
+
+        let mut file = std::fs::File::create(item).unwrap();
+        file.write_all(b"guest metadata").unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_123))
+            .unwrap();
+    }
     let handle = astrid_capabilities::DirHandle::new();
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
     state.workspace_root = path.clone();
