@@ -60,6 +60,12 @@ def consumer_defects():
         ),
         Path("verification/hosted_audit_index.rs"),
     )
+    yield (
+        "audit principal readback may return a different signed row",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text, "retained == row && accept.ensures", "accept.ensures"),
+        Path("verification/hosted_audit_index.rs"),
+    )
     yield from device_authority.request_identity_defects()
     yield from authority.live_token_consumers()
     for label, clause in [

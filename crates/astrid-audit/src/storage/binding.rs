@@ -35,6 +35,38 @@ impl Index {
         if belongs { Ok(row) } else { Err(()) }
     }
 }
+pub(super) open spec fn principal_matches(actual: Option<&str>, expected: Option<&str>) -> bool {
+    match (actual, expected) {
+        (Some(actual), Some(expected)) => actual@ == expected@,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// A principal chain cannot include another owner or the system chain.
+pub(super) fn same_principal(actual: Option<&str>, expected: Option<&str>) -> (matches: bool)
+    ensures matches == principal_matches(actual, expected),
+{
+    match (actual, expected) {
+        (Some(actual), Some(expected)) => actual == expected,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Keep the original row when the principal selection accepts it.
+pub(super) fn bind_principal<R, Accept: FnOnce(&R) -> bool>(
+    row: R, accept: Accept,
+) -> (selected: Option<R>)
+    requires accept.requires((&row,)),
+    ensures match selected {
+        Some(retained) => retained == row && accept.ensures((&row,), true),
+        None => accept.ensures((&row,), false),
+    },
+{
+    if accept(&row) { Some(row) } else { None }
+}
+
 /// Derive the stored key and encoded value from the same signed row.
 pub(super) fn encode_row<R, K, V, E, Key, Encode>(
     row: &R, key: Key, encode: Encode,

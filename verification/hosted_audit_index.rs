@@ -39,4 +39,22 @@ fn signed_row_uses_its_own_key_and_encoding(row: &(u128, u64), serialized: Resul
     )
 }
 
+fn principal_lookup<'a>(
+    session: u128, entry: u128, owner: Option<&'a str>, decoded: Option<Record<'a>>,
+) -> (out: Result<Option<Record<'a>>, ()>)
+    ensures out == match decoded {
+        None => Ok(None),
+        Some(row) if row.entry != entry || row.session != session => Err(()),
+        Some(row) if crate::audit_binding::principal_matches(row.owner, owner) => Ok(Some(row)),
+        Some(_) => Ok(None),
+    },
+{
+    let Some(row) = lookup(session, entry, decoded)? else { return Ok(None); };
+    Ok(crate::audit_binding::bind_principal(row,
+        |candidate: &Record<'a>| -> (selected: bool)
+            ensures selected == crate::audit_binding::principal_matches(candidate.owner, owner)
+        { crate::audit_binding::same_principal(candidate.owner, owner) },
+    ))
+}
+
 }
