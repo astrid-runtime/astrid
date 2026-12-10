@@ -110,7 +110,8 @@ the same sealed registry allocation and manifest until a successful retry. The r
 then requires confirmed removal of the original registry allocation before
 returning that lease's receipt. On Windows the retry proof also requires a fresh
 successful endpoint observation before taking this path. If the slot instead holds a replacement allocation,
-the checked retry refuses before either resource cleanup or registry removal.
+the checked retry refuses before either resource cleanup or registry removal. A successful Windows
+endpoint observation does not replace this registry identity check.
 The native test preserves the old manifest and the replacement's endpoint and
 registry allocation. A worker finishing an already selected lease can acknowledge
 an absent slot without further cleanup. For explicit revocation the checked

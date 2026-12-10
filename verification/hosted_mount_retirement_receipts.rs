@@ -134,6 +134,25 @@ fn replaced_slot_refuses_mount_retry_before_resource_cleanup<Cleanup, Remove>(
     cleanup_and_acknowledge(id, &original, observed, replaced, cleanup, remove)
 }
 
+// A successful wait for the original pipe to disappear cannot authorize
+// removal when the registry now contains a different allocation.
+fn windows_endpoint_retry_refuses_replacement<Cleanup, Remove>(
+    endpoint: Result<(), String>, id: u64, original: u64, replacement: u64,
+    replaced: String, cleanup: Cleanup, remove: Remove,
+) -> (receipt: Result<u64, String>)
+    where Cleanup: FnOnce(&u64) -> Result<(), String>,
+        Remove: FnOnce(&u64, &u64) -> Result<(), String>,
+    requires original != replacement,
+    ensures receipt == match endpoint {
+        Err(error) => Err(error), Ok(()) => Err(replaced),
+    },
+{
+    let (id, original) = crate::mount_retirement::endpoint_observed(endpoint, (id, original))?;
+    replaced_slot_refuses_mount_retry_before_resource_cleanup(
+        id, original, replacement, replaced, cleanup, remove,
+    )
+}
+
 fn unconfirmed_native_removal_refuses_mount_receipt(
     id: u64, lease: u64, missing: String,
 ) -> (receipt: Result<u64, String>)

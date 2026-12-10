@@ -142,6 +142,15 @@ def consumer_defects():
         Path("verification/hosted_mount_retirement_receipts.rs"),
     )
     yield (
+        "Windows endpoint retry may ignore a replaced lease",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "    requires original != replacement,\n    ensures receipt == Err(replaced),",
+            "    requires original != replacement,\n    ensures receipt.is_err(),",
+        ),
+    )
+    yield (
         "Windows cleanup retry may acknowledge a different allocation",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
