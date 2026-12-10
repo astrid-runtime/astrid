@@ -315,9 +315,14 @@ impl HostUnixListener for HostState {
     }
 
     fn drop(&mut self, rep: Resource<UnixListener>) -> wasmtime::Result<()> {
-        let _ = self
-            .resource_table
-            .delete::<UnixListenerSlot>(Resource::new_own(rep.rep()));
+        if rep.owned() {
+            let slot = Resource::<UnixListenerSlot>::new_own(rep.rep());
+            let _ = super::super::io::release::from_table(
+                &mut self.resource_table,
+                slot,
+                |table, slot| table.delete(slot),
+            );
+        }
         Ok(())
     }
 }

@@ -2,7 +2,7 @@
 use super::disposal::{Refusal, dispose};
 use wasmtime::component::{Resource, ResourceTable, ResourceTableError};
 
-pub(super) fn from_table<'a, H: 'static, R>(
+pub(in crate::engine::wasm::host) fn from_table<'a, H: 'static, R>(
     table: &'a mut ResourceTable,
     handle: Resource<H>,
     remove: impl FnOnce(&'a mut ResourceTable, Resource<H>) -> R,

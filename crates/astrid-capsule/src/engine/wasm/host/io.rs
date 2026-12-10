@@ -13,7 +13,7 @@
 mod authority;
 mod dispatch;
 mod disposal;
-mod release;
+pub(super) mod release;
 mod splice;
 mod transfer;
 
