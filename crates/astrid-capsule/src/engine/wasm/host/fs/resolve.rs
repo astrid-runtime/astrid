@@ -203,8 +203,7 @@ impl ResolvedVfsPath {
         let handle = self.open().await?;
         let write_result = self.vfs.write(&handle, content).await;
         let close_result = self.vfs.close(&handle).await;
-        write_result?;
-        close_result
+        super::access::write_completion(write_result, close_result)
     }
 
     pub(super) async fn mutate(&self) -> astrid_vfs::VfsResult<()> {

@@ -138,6 +138,16 @@ fn guest_read_requires_both_sizes_to_fit(stat: u64, returned: u64, maximum: u64)
     fits_guest_read(stat, maximum) && fits_guest_read(returned, maximum)
 }
 
+fn guest_write_success_requires_native_write_and_close<E>(
+    written: Result<(), E>, closed: Result<(), E>,
+) -> (result: Result<(), E>)
+    ensures result.is_ok() == (written.is_ok() && closed.is_ok()),
+        written matches Err(error) ==> result == Err(error),
+        written.is_ok() ==> (closed matches Err(error) ==> result == Err(error)),
+{
+    crate::file_access::write_completion(written, closed)
+}
+
 struct Flags(bool,bool,bool,bool);
 impl Options for Flags {
     closed spec fn flags(&self) -> (bool,bool,bool,bool) { (self.0,self.1,self.2,self.3) }

@@ -82,6 +82,15 @@ pub(super) fn fits_guest_read(size: u64, maximum: u64) -> (fits: bool)
     size <= maximum
 }
 
+/// Close is attempted after every completed write. If both fail, keep the write error.
+pub(super) fn write_completion<E>(written: Result<(), E>, closed: Result<(), E>)
+    -> (result: Result<(), E>)
+    ensures result == match written { Err(error) => Err(error), Ok(()) => closed },
+{
+    written?;
+    closed
+}
+
 /// A native failure returns false. Keep the actual successful observation.
 pub(super) fn disclose_existence<E>(observed: Result<bool, E>) -> (exists: bool)
     ensures exists == (observed == Ok(true)),
