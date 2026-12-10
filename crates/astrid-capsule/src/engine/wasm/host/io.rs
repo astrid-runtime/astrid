@@ -230,15 +230,11 @@ impl astrid_poll::HostPollable for HostState {
         // The readiness future reads this stamp, so publish before it runs.
         let _hold = publish_poll_caller(self);
         let stamp = std::sync::Arc::clone(&self.poll_caller);
-        let ready = util::block_on_with_permit(&runtime_handle, &permit, async {
+        let observed = util::block_on_with_permit(&runtime_handle, &permit, async {
             PollCallerStamp::pause_ready_gate(&stamp).await;
             wasi_async_poll::HostPollable::ready(&mut self.resource_table, self_).await
-        })
-        .unwrap_or(false);
-        if ended_listener_retirement(self) {
-            return false;
-        }
-        ready
+        });
+        dispatch::poll_ready(observed, ended_listener_retirement(self))
     }
 
     fn block(&mut self, self_: Resource<Pollable>) -> Result<(), ErrorCode> {

@@ -88,6 +88,14 @@ def consumer_defects():
     splice = Path("crates/astrid-capsule/src/engine/wasm/host/io/splice.rs")
     splice_trace = Path("verification/hosted_io_splice.rs")
     yield (
+        "retired pollable may disclose immediate readiness",
+        Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
+        lambda s: replace_once(s, "    ensures ready == (!retired && observed == Ok(true)),",
+                               "    ensures true,"),
+        Path("verification/hosted_io_splice.rs"),
+    )
+
+    yield (
         "retired poll may disclose successful readiness",
         Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
         lambda s: replace_once(s, "        Some(Ok(_)) if retired => Err(retire()),\n", ""),

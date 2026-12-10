@@ -44,4 +44,12 @@ pub(super) fn poll_result<T, E, Cancelled, Retired>(
 }
 
 
+/// Ready may disclose only a successful, live native observation.
+pub(super) fn poll_ready<E>(observed: Result<bool, E>, retired: bool) -> (ready: bool)
+    ensures ready == (!retired && observed == Ok(true)),
+{
+    matches!(disclose(false, retired, observed), Some(Ok(true)))
+}
+
+
 }

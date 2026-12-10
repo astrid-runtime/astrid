@@ -21,6 +21,12 @@ fn disclose_poll_result<T, E>(
     )
 }
 
+fn disclose_immediate_readiness<E>(observed: Result<bool, E>, retired: bool) -> (ready: bool)
+    ensures ready == (!retired && observed == Ok(true)),
+{
+    crate::io_dispatch::poll_ready(observed, retired)
+}
+
 fn transfer_chunk(length: u64, permit: usize, payload: Vec<u8>) -> (out: crate::io_splice::Chunk<Vec<u8>>)
     ensures match out {
         crate::io_splice::Chunk::Empty => payload@.len() == 0,

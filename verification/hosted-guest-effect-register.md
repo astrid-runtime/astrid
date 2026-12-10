@@ -77,6 +77,9 @@ integrated here. Both paths use the checked result selector. A cancelled
 wait returns a cancellation error, an existing native error is preserved,
 and a successful result is withheld when listener retirement was observed.
 The final selection preserves ready indices when the caller remains live.
+The immediate `ready` path uses checked disclosure as well. Only an
+affirmative native result can return true, and an observed retirement
+forces false.
 Resource creation-time principal and generation, the exact underlying object,
 and Wasmtime table lookup correspondence remain open. The WIT also promises a possible
 per-principal cap below 256; the current adapter only applies the hard cap.

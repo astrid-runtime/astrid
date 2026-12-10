@@ -165,6 +165,24 @@ jobs:
           done
           "$test_binary" context::process_storage_mount_tests::
 
+      - name: Check guest poll cancellation and readiness
+        run: |
+          test_binary=$(cargo test --locked -p astrid-capsule --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_capsule)
+          required=(
+            "engine::wasm::host::io::poll_retirement_tests::pending_poll_exits_when_invocation_is_cancelled"
+            "engine::wasm::host::io::poll_retirement_tests::pending_block_exits_when_invocation_is_cancelled"
+            "engine::wasm::host::net::tcp_listener_device_notes_tests::ready_retirement_keeps_an_earlier_poll_reservation_out_of_the_denial"
+          )
+          discovered=$("$test_binary" --list)
+          for test in "${required[@]}"; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required guest poll test was not discovered: $test"
+              exit 1
+            fi
+            "$test_binary" --exact "$test"
+          done
+
       - name: Check native restart drains before publication
         run: |
           test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
