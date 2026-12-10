@@ -86,9 +86,14 @@ that each refusal preserves the registered allocation and manifest until all
 three observations match. After endpoint removal the native adapter uses the
 checked cleanup sequence for root preparation, manifest removal, and directory
 removal. The sequence carries the same root through each step and preserves
-the first failure. Windows uses the preparation step to retire the private
-transaction lock. The composed receipt proof shows that a failed endpoint
-unlink cannot acknowledge a selected lease. The native revocation test retains
+the first failure. After listener and connection drain, Windows waits for
+a fresh observation that the named pipe is absent. The wait is bounded and
+runs outside the reservation mutex. Cleanup rechecks the endpoint before
+retiring the private transaction lock. If the wait or cleanup reports a
+failure, retirement withholds the receipt. The checked cleanup composition
+proves the same outcome for a selected lease when the endpoint adapter
+returns an error. Native pipe liveness and completion of cancelled I/O
+remain platform obligations. The native revocation test retains
 the same sealed registry allocation and manifest until a successful retry. The retry proof treats a missing endpoint as already removed,
 then requires confirmed removal of the original registry allocation before
 returning that lease's receipt. If the slot instead holds a replacement allocation,
