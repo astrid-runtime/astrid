@@ -32,3 +32,28 @@ pub(super) async fn wait_until_absent(path: &Path) -> io::Result<()> {
         )
     })?
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn waits_for_the_endpoint_owner_to_close() {
+        let work = tempfile::tempdir().unwrap();
+        let endpoint = work.path().join("callback");
+        let listener = local_transport::bind(&endpoint).unwrap();
+        assert!(local_transport::endpoint_is_present(&endpoint).unwrap());
+
+        let waiter = wait_until_absent(&endpoint);
+        tokio::pin!(waiter);
+        tokio::select! {
+            biased;
+            result = &mut waiter => panic!("live endpoint was treated as retired: {result:?}"),
+            () = tokio::time::sleep(Duration::from_millis(75)) => {},
+        }
+
+        drop(listener);
+        waiter.await.unwrap();
+        assert!(!local_transport::endpoint_is_present(&endpoint).unwrap());
+    }
+}
