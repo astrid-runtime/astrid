@@ -329,3 +329,37 @@ async fn shutdown_drains_an_http_completion_submitted_before_its_first_poll() {
         entries.len()
     );
 }
+
+/// Dropping a runtime may discard the task without ever polling the append.
+#[test]
+fn interrupted_http_completion_is_visible_before_drain_releases() {
+    let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
+    let session = SessionId::new();
+    let kernel_sink = Arc::new(sink(&log, &session));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    {
+        let _entered = runtime.enter();
+        Arc::clone(&kernel_sink).complete_http_detached(
+            PrincipalId::new("alice").unwrap(),
+            astrid_capsule::DetachedHttpCompletion {
+                request: HostAuditReceipt::default(),
+                status: Some(200),
+                body_hash: None,
+                body_len: 0,
+                complete: false,
+                request_ids: Vec::new(),
+                failure: None,
+            },
+        );
+        assert_eq!(kernel_sink.health().failed, 0);
+    }
+    drop(runtime);
+    assert_eq!(kernel_sink.health().failed, 1);
+    assert_eq!(
+        kernel_sink.health().last_error.as_deref(),
+        Some("detached append interrupted")
+    );
+    kernel_sink.shutdown();
+}
