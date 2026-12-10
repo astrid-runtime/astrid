@@ -114,6 +114,34 @@ fn denied_ready_socket_never_reaches_stream_publication<S, D, E, H, B, Refuse>(
     }
 }
 
+// A successful recheck transfers the original socket into the production
+// registration sequence while preserving the admission through the call.
+fn admitted_tcp_delivery_preserves_socket_and_charge<S, D, E, H, B, Refuse>(
+    table: &mut B, accepted: S, admission: D, reserved: bool, refuse: Refuse,
+) -> (result: (Result<H, crate::net_reservation::RegisterError<E>>, D))
+    where B: crate::net_reservation::StreamTable<S,H,E>, Refuse: FnOnce(S),
+    ensures ({
+        use crate::net_reservation::{Event, RegisterError};
+        let before = old(table).events();
+        let charged = before.push(if reserved { Event::Claim } else { Event::Reserve(true) });
+        result.1 == admission &&
+        final(table).events() == match result.0 {
+            Ok(handle) => charged.push(Event::Publish(accepted, Ok(handle))),
+            Err(RegisterError::Table(error)) => charged.push(Event::Publish(accepted, Err(error))).push(Event::Release),
+            Err(RegisterError::Quota) => before.push(Event::Reserve(false)),
+        } && (result.0 matches Err(RegisterError::Quota) ==> !reserved)
+    }),
+{
+    use crate::net_reservation::{authorize_tcp_delivery, register, StreamCharge};
+    let Ok((socket, held)) = authorize_tcp_delivery(accepted, Ok::<D, E>(admission), refuse) else {
+        assert(false);
+        unreachable!()
+    };
+    let charge = if reserved { StreamCharge::Reserved } else { StreamCharge::Fresh };
+    let result = register(table, socket, charge);
+    (result, held)
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),
