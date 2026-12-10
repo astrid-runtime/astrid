@@ -97,6 +97,8 @@ The administrative response preserves the observation error for the
 authorized request, and restart reasoning starts from a confirmed receipt.
 Even after cancellation of the original waiter, a failed observation
 withholds the receipt and leaves both admission gates sealed and drained.
+Linux containment and both Windows filesystem jobs require discovery and
+execution of the admitted-read cancellation regression.
 Cleanup rechecks the endpoint before
 retiring the private transaction lock. If the wait or cleanup reports a
 failure, retirement withholds the receipt. The checked cleanup composition
