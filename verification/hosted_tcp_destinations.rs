@@ -75,6 +75,28 @@ fn readiness_reservation_audits_the_selected_peer<S, P, Charge, Audit>(
     (next, reserved)
 }
 
+// A pending reservation can release its original socket and both charges only once.
+fn dropping_pending_tcp_releases_its_quota<S>(
+    slot: &mut Option<S>, global: usize, local: usize,
+) -> (released: Option<(S, (Option<usize>, Option<usize>))>)
+    requires old(slot).is_some() ==> global > 0 && local > 0,
+    ensures final(slot).is_none(),
+        released == match *old(slot) {
+            None => None,
+            Some(socket) => Some((socket, (Some((global - 1) as usize), Some((local - 1) as usize)))),
+        },
+{
+    use crate::net_reservation::{release_count, take_pending_for_release};
+    take_pending_for_release(slot,
+        || -> (counts: (Option<usize>, Option<usize>))
+            ensures counts == (
+                if global > 0 { Some((global - 1) as usize) } else { None },
+                if local > 0 { Some((local - 1) as usize) } else { None },
+            )
+        { (release_count(global), release_count(local)) },
+    )
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),

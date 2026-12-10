@@ -238,20 +238,22 @@ pub(super) struct PendingTcpAccepted {
 
 impl Drop for PendingTcpConnection {
     fn drop(&mut self) {
-        if self.connection.get_mut().is_some() {
-            let decremented =
-                self.stream_count
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                        count.checked_sub(1)
-                    });
-            debug_assert!(decremented.is_ok(), "pending TCP quota underflow");
-            let local = self.local_stream_count.fetch_update(
+        let stream_count = &self.stream_count;
+        let local_stream_count = &self.local_stream_count;
+        let _ = reservation::take_pending_for_release(self.connection.get_mut(), || {
+            let global = stream_count.fetch_update(
                 Ordering::AcqRel,
                 Ordering::Acquire,
-                |count| count.checked_sub(1),
+                reservation::release_count,
+            );
+            debug_assert!(global.is_ok(), "pending TCP quota underflow");
+            let local = local_stream_count.fetch_update(
+                Ordering::AcqRel,
+                Ordering::Acquire,
+                reservation::release_count,
             );
             debug_assert!(local.is_ok(), "pending local TCP quota underflow");
-        }
+        });
     }
 }
 

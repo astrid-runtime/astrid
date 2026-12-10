@@ -10,6 +10,29 @@ pub(super) fn reserve(count: usize, limit: usize) -> (next: Option<usize>)
     if count < limit { Some(count + 1) } else { None }
 }
 
+/// A dropped reservation returns both of its charges before disposing of the socket.
+pub(super) fn take_pending_for_release<S, R, Release>(
+    slot: &mut Option<S>, release: Release,
+) -> (taken: Option<(S, R)>)
+    where Release: FnOnce() -> R,
+    requires old(slot).is_some() ==> release.requires(()),
+    ensures final(slot).is_none(),
+        match *old(slot) {
+            None => taken.is_none(),
+            Some(accepted) => taken matches Some((socket, receipt))
+                && socket == accepted && release.ensures((), receipt),
+        },
+{
+    let accepted = slot.take()?;
+    Some((accepted, release()))
+}
+
+pub(super) fn release_count(count: usize) -> (next: Option<usize>)
+    ensures next == if count == 0 { None } else { Some((count - 1) as usize) },
+{
+    count.checked_sub(1)
+}
+
 pub(super) enum TcpAcceptAdmission<T> {
     Reserved(T),
     Fresh,

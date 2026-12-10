@@ -147,6 +147,9 @@ def consumer_defects():
     yield from runtime_residency.defects()
     inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")
     quota = inbound.with_name("reservation.rs")
+    yield ("pending TCP release may retain its reservation", quota,
+           lambda s: replace_once(s, "    ensures final(slot).is_none(),\n        match *old(slot)", "    ensures true,\n        match *old(slot)"),
+           Path("verification/hosted_tcp_destinations.rs"))
     yield (
         "TCP readiness reservation loses the audited connection",
         quota,
@@ -193,7 +196,7 @@ def consumer_defects():
         ("loses published handle identity", quota, "Ok(handle) => charged.push(Event::Publish(socket,Ok(handle)))", "Ok(handle) => final(table).events()"),
         ("allows quota refusal for a claimed socket", quota, "==> charge is Fresh", "==> true"),
         ("forgets the accepted socket", quota, "*old(slot) == Some(value)", "old(slot).is_some()"),
-        ("retains a spent accept slot", quota, "final(slot).is_none()", "true"),
+        ("retains a spent accept slot", quota, "final(slot).is_none(),\n        match admission", "true,\n        match admission"),
         ("allows fresh accept at capacity", quota, "&& n < limit", "&& n <= limit"),
         ("loses the reserved unit", quota, "n as int == count as int + 1", "n > count"),
         ("loses full-capacity refusal", quota, "else { next.is_none() }", "else { true }"),
