@@ -96,6 +96,15 @@ def defects():
         consumer,
     )
     yield (
+        "device-admitted stat may change the observed file size",
+        consumer,
+        lambda s: replace_once(s,
+            "            && fields.size == size && fields.mode == 0\n"
+            "            && fields.modified == Some((time as i64, 0u32))",
+            "            && fields.mode == 0\n"
+            "            && fields.modified == Some((time as i64, 0u32))"),
+    )
+    yield (
         "guest stat may supply an unobserved access time",
         access,
         lambda s: replace_once(s, "        stat.accessed.is_none(),", "        true,"),

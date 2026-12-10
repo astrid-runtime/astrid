@@ -143,6 +143,39 @@ fn guest_stat_preserves_metadata_fields<E>(
     )
 }
 
+// Carry the device admission through the metadata response at the admitted
+// target, retaining both the guard and the native error or projected fields.
+fn device_admitted_stat_preserves_native_metadata<E>(
+    device: Result<u64, E>, target: (u64, u64), observed: Result<(bool, bool, u64, u64), E>,
+) -> (result: Result<(u64, Result<crate::file_access::GuestFileStat, E>), E>)
+    ensures match device {
+        Err(error) => result == Err(error),
+        Ok(guard) => result matches Ok((held, stat)) && held == guard && match observed {
+            Err(error) => stat == Err(error),
+            Ok((dir, file, size, time)) => stat matches Ok(fields)
+                && (fields.kind is Directory) == dir && (fields.kind is Regular) == (!dir && file)
+                && fields.size == size && fields.mode == 0
+                && fields.modified == Some((time as i64, 0u32))
+                && fields.created.is_none() && fields.accessed.is_none(),
+        },
+    },
+{
+    use crate::file_access::GuestFileStat;
+    crate::file_access::admit_device_operation(device, target,
+        |selected: (u64, u64)| -> (stat: Result<GuestFileStat, E>)
+            requires selected == target
+            ensures match observed {
+                Err(error) => stat == Err(error),
+                Ok((dir, file, size, time)) => stat matches Ok(fields)
+                    && (fields.kind is Directory) == dir && (fields.kind is Regular) == (!dir && file)
+                    && fields.size == size && fields.mode == 0
+                    && fields.modified == Some((time as i64, 0u32))
+                    && fields.created.is_none() && fields.accessed.is_none(),
+            },
+        { guest_stat_preserves_metadata_fields(selected.0, selected.1, observed) },
+    )
+}
+
 fn guest_readdir_preserves_backend_name_order<E>(
     mount: u64, relative: u64, observed: Result<Vec<String>, E>,
 ) -> (out: Result<Vec<String>, E>)
