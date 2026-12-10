@@ -377,8 +377,13 @@ fn with_vfs_operation<'a, F: Future>(
         let admission = state
             .begin_device_operation()
             .map_err(|()| access.device_denied(state, path));
-        let (_device, operation) = access::admit_device_operation(admission, admitted, start)?;
-        Ok(operation.await)
+        let (device, operation) = access::admit_device_operation(admission, admitted, start)?;
+        // The synchronous bridge drives the admitted backend future to completion
+        // even if the outer task is aborted. Keep the drain receiver through
+        // that wait, including joins with native blocking workers.
+        let result = operation.await;
+        drop(device);
+        Ok(result)
     })
 }
 

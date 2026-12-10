@@ -209,6 +209,69 @@ async fn audit_admission_refusal_prevents_guest_filesystem_effects() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_drain_waits_for_a_started_vfs_operation_after_caller_abort() {
+    use super::{FsAccess, admit_vfs, resolve_guest_path, with_vfs_operation};
+    use crate::engine::wasm::test_fixtures::register_stream_caller;
+    use std::{future::ready, time::Duration};
+    use tokio::{sync::oneshot, time::timeout};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap();
+    std::fs::write(path.join("item"), b"metadata subject").unwrap();
+    let handle = astrid_capabilities::DirHandle::new();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.workspace_root = path.clone();
+    state.workspace = Some(PrincipalMount {
+        location: PrincipalMountLocation::Native(path.clone()),
+        vfs: Arc::new(astrid_vfs::HostVfs::with_registered_dir(handle.clone(), &path).unwrap()),
+        handle,
+    });
+    let key = register_stream_caller(&mut state, &path);
+    let principal = state.effective_principal();
+    let sessions = state.device_sessions.clone();
+    let (started, observe_start) = oneshot::channel();
+    let (release, wait_for_release) = oneshot::channel();
+    let (completed, mut observe_completion) = oneshot::channel();
+    let bound = Duration::from_secs(5);
+
+    let caller = tokio::spawn(async move {
+        let access = FsAccess::Probe;
+        let resolved = resolve_guest_path(&state, "item", access).unwrap();
+        let selected = admit_vfs(&state, &resolved, access).unwrap();
+        with_vfs_operation(
+            &state,
+            access,
+            &resolved.gate_path,
+            &selected,
+            |target| async move {
+                started.send(()).unwrap();
+                wait_for_release.await.unwrap();
+                let stat = target.stat().await.unwrap();
+                completed.send(stat.size).unwrap();
+            },
+        )
+        .unwrap();
+    });
+    timeout(bound, observe_start).await.unwrap().unwrap();
+    caller.abort();
+
+    let mut retirement = std::pin::pin!(sessions.retire(&principal, &key));
+    tokio::select! {
+        biased;
+        result = &mut retirement => panic!("device drain finished before the admitted operation: {result:?}"),
+        () = ready(()) => {}
+    }
+
+    release.send(()).unwrap();
+    timeout(bound, retirement).await.unwrap().unwrap();
+    assert_eq!(observe_completion.try_recv().unwrap(), 16);
+    match timeout(bound, caller).await.unwrap() {
+        Ok(()) => {},
+        Err(error) => assert!(error.is_cancelled(), "{error}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn strict_mkdir_requires_the_parent_on_the_admitted_mount() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().canonicalize().unwrap();
