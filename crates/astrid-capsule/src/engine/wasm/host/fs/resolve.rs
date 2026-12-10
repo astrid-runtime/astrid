@@ -420,7 +420,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn file_reads_use_the_selected_mount_and_its_registered_handle() {
-        use crate::engine::wasm::bindings::astrid::fs::host::Host;
+        use crate::engine::wasm::bindings::astrid::fs::host::{FileType, Host};
         use crate::engine::wasm::host_state::{PrincipalMount, PrincipalMountLocation};
         use crate::engine::wasm::test_fixtures::minimal_host_state;
 
@@ -460,7 +460,13 @@ mod tests {
                 );
                 let exact = path.replace("marker", &format!("{prefix}{target}"));
                 let other = path.replace("marker", &format!("{prefix}other"));
-                assert_eq!(state.fs_stat(exact.clone()).unwrap().size, 10);
+                let stat = state.fs_stat(exact.clone()).unwrap();
+                assert_eq!(stat.size, 10);
+                assert!(matches!(stat.kind, FileType::Regular));
+                assert_eq!(stat.mode, 0);
+                assert_eq!(stat.modified.unwrap().nanoseconds, 0);
+                assert!(stat.created.is_none());
+                assert!(stat.accessed.is_none());
                 assert!(state.fs_exists(exact).unwrap());
                 let root = path.trim_end_matches("marker");
                 assert!(

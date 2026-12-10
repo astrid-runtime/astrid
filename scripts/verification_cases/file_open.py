@@ -37,6 +37,12 @@ def defects():
         consumer,
     )
     yield (
+        "guest stat may supply an unobserved access time",
+        access,
+        lambda s: replace_once(s, "        stat.accessed.is_none(),", "        true,"),
+        consumer,
+    )
+    yield (
         "guest stat may change the signed timestamp",
         access,
         lambda s: replace_once(s, "    ensures timestamp.0 == mtime as i64, timestamp.1 == 0,",

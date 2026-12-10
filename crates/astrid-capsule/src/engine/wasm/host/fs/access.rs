@@ -152,6 +152,36 @@ pub(super) fn metadata_timestamp(mtime: u64) -> (timestamp: (i64, u32))
     (mtime as i64, 0)
 }
 
+/// All fields supplied to the generated guest metadata record.
+pub(super) struct GuestFileStat {
+    pub kind: MetadataKind,
+    pub size: u64,
+    pub mode: u32,
+    pub modified: Option<(i64, u32)>,
+    pub created: Option<(i64, u32)>,
+    pub accessed: Option<(i64, u32)>,
+}
+
+pub(super) fn guest_file_stat(is_dir: bool, is_file: bool, size: u64, mtime: u64)
+    -> (stat: GuestFileStat)
+    ensures
+        (stat.kind is Directory) == is_dir,
+        (stat.kind is Regular) == (!is_dir && is_file),
+        stat.size == size,
+        stat.mode == 0,
+        stat.modified == Some((mtime as i64, 0u32)),
+        stat.created.is_none(),
+        stat.accessed.is_none(),
+{
+    let (kind, size, mtime) = metadata_fields(is_dir, is_file, size, mtime);
+    GuestFileStat {
+        kind, size, mode: 0,
+        modified: Some(metadata_timestamp(mtime)),
+        created: None,
+        accessed: None,
+    }
+}
+
 /// Project one name per backend entry in its original order.
 pub(super) fn directory_names<T, Name: Fn(T) -> String>(entries: Vec<T>, name: Name)
     -> (names: Vec<String>)
