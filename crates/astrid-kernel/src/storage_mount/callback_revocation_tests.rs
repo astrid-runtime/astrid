@@ -330,53 +330,77 @@ async fn mount_reply_stops_writing_after_expiry_or_revocation() {
 
 #[tokio::test]
 async fn revocation_refuses_to_resume_a_pending_mount_reply_flush() {
-    check_pending_mount_reply_flush(ReplyFence::Revocation).await;
+    check_pending_mount_reply(ReplyFence::Revocation).await;
 }
 
 #[tokio::test]
 async fn expiry_refuses_to_resume_a_pending_mount_refusal_flush() {
-    check_pending_mount_reply_flush(ReplyFence::Expiry).await;
+    check_pending_mount_reply(ReplyFence::Expiry).await;
+}
+
+#[tokio::test]
+async fn expiry_refuses_to_resume_a_partial_mount_refusal() {
+    check_pending_mount_reply(ReplyFence::PartialExpiry).await;
 }
 
 enum ReplyFence {
     Revocation,
     Expiry,
+    PartialExpiry,
 }
 
-async fn check_pending_mount_reply_flush(fence: ReplyFence) {
-    use std::pin::Pin;
-    use std::task::{Context, Poll};
+#[derive(Default)]
+struct PendingReplyWriter {
+    bytes: Vec<u8>,
+    flush_polls: usize,
+    write_polls: usize,
+    partial: bool,
+}
 
-    #[derive(Default)]
-    struct PendingFlush {
-        bytes: Vec<u8>,
-        flush_polls: usize,
-    }
-
-    impl tokio::io::AsyncWrite for PendingFlush {
-        fn poll_write(
-            mut self: Pin<&mut Self>,
-            _context: &mut Context<'_>,
-            bytes: &[u8],
-        ) -> Poll<io::Result<usize>> {
-            self.bytes.extend_from_slice(bytes);
-            Poll::Ready(Ok(bytes.len()))
-        }
-
-        fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-            self.flush_polls = self.flush_polls.strict_add(1);
-            if self.flush_polls == 1 {
-                context.waker().wake_by_ref();
-                Poll::Pending
-            } else {
-                Poll::Ready(Ok(()))
+impl tokio::io::AsyncWrite for PendingReplyWriter {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        _context: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        self.write_polls = self.write_polls.strict_add(1);
+        if self.partial {
+            match self.write_polls {
+                1 => {
+                    self.bytes.push(bytes[0]);
+                    return std::task::Poll::Ready(Ok(1));
+                },
+                2 => return std::task::Poll::Pending,
+                _ => {},
             }
         }
+        self.bytes.extend_from_slice(bytes);
+        std::task::Poll::Ready(Ok(bytes.len()))
+    }
 
-        fn poll_shutdown(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        self.flush_polls = self.flush_polls.strict_add(1);
+        if self.flush_polls == 1 {
+            context.waker().wake_by_ref();
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(Ok(()))
         }
     }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+async fn check_pending_mount_reply(fence: ReplyFence) {
+    use std::task::Poll;
 
     let temporary = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
@@ -402,10 +426,15 @@ async fn check_pending_mount_reply_flush(fence: ReplyFence) {
             ReplyFence::Revocation => {
                 StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
             },
-            ReplyFence::Expiry => StorageFilesystemOutcomeV1::unauthorized_credential(),
+            ReplyFence::Expiry | ReplyFence::PartialExpiry => {
+                StorageFilesystemOutcomeV1::unauthorized_credential()
+            },
         },
     });
-    let mut writer = PendingFlush::default();
+    let mut writer = PendingReplyWriter {
+        partial: matches!(fence, ReplyFence::PartialExpiry),
+        ..PendingReplyWriter::default()
+    };
     {
         let mut write = std::pin::pin!(write_response(
             &mut writer,
@@ -422,9 +451,9 @@ async fn check_pending_mount_reply_flush(fence: ReplyFence) {
                     .await
                     .unwrap();
             },
-            ReplyFence::Expiry => {
+            ReplyFence::Expiry | ReplyFence::PartialExpiry => {
                 state.expire_for_test();
-                // The deadline alone must fence the flush while the gate is open.
+                // The deadline alone must fence further polls while the gate is open.
                 assert_eq!(state.callbacks.while_open(|| ()), Some(()));
             },
         }
@@ -433,9 +462,15 @@ async fn check_pending_mount_reply_flush(fence: ReplyFence) {
             io::ErrorKind::PermissionDenied
         );
     }
-    let length = u32::from_be_bytes(writer.bytes[..4].try_into().unwrap()) as usize;
-    assert_eq!(writer.bytes.len(), length.strict_add(4));
-    assert_eq!(writer.flush_polls, 1);
+    if writer.partial {
+        assert_eq!(writer.bytes.len(), 1);
+        assert_eq!(writer.write_polls, 2);
+        assert_eq!(writer.flush_polls, 0);
+    } else {
+        let length = u32::from_be_bytes(writer.bytes[..4].try_into().unwrap()) as usize;
+        assert_eq!(writer.bytes.len(), length.strict_add(4));
+        assert_eq!(writer.flush_polls, 1);
+    }
     revoke_lease_if_present(&kernel, &caller, false, lease.mount_id)
         .await
         .unwrap();
