@@ -72,12 +72,13 @@ pollable's resource-table index is the immediate target, but the underlying
 readiness future may observe or mutate an IPC, network, HTTP or process object.
 In particular, TCP-listener readiness can accept a connection, reserve a stream
 slot, store that connection and emit an audit event before the `poll` import
-returns. Main-based
-PR #2607 fixes a reproduced cancellation stall in `poll` and `block`; until it
-lands and is integrated, the hosted proof branch still has the old synchronous
-wait. Even after that fix, the resource's creation-time principal and generation,
-the exact underlying object, and the correspondence of Wasmtime's table lookups
-to the checked authority model remain open. The WIT also promises a possible
+returns. PR #2607's cancellable poll and block bridge is on main and is
+integrated here. Both paths use the checked result selector. A cancelled
+wait returns a cancellation error, an existing native error is preserved,
+and a successful result is withheld when listener retirement was observed.
+The final selection preserves ready indices when the caller remains live.
+Resource creation-time principal and generation, the exact underlying object,
+and Wasmtime table lookup correspondence remain open. The WIT also promises a possible
 per-principal cap below 256; the current adapter only applies the hard cap.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |

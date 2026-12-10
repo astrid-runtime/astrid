@@ -119,15 +119,18 @@ impl astrid_poll::Host for HostState {
         let _hold = publish_poll_caller(self);
         let stamp = std::sync::Arc::clone(&self.poll_caller);
         let table = &mut self.resource_table;
-        let result = match util::block_on_cancellable_with_permit(
+        let observed = util::block_on_cancellable_with_permit(
             &runtime_handle,
             &permit,
             &cancel,
             wait_until_ready_or_retired(stamp, wasi_async_poll::Host::poll(table, pollables)),
-        ) {
-            None => Err(ErrorCode::Cancelled),
-            Some(inner) => inner,
-        };
+        );
+        let result = dispatch::poll_result(
+            observed,
+            false,
+            || ErrorCode::Cancelled,
+            || ErrorCode::Unknown(CALLER_DEVICE_NOT_CURRENT.to_string()),
+        );
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match &result {
@@ -204,10 +207,12 @@ fn device_retirement_denial<T>(
     state: &HostState,
     result: Result<T, ErrorCode>,
 ) -> Result<T, ErrorCode> {
-    if ended_listener_retirement(state) && result.is_ok() {
-        return Err(ErrorCode::Unknown(CALLER_DEVICE_NOT_CURRENT.to_string()));
-    }
-    result
+    dispatch::poll_result(
+        Some(result),
+        ended_listener_retirement(state),
+        || ErrorCode::Cancelled,
+        || ErrorCode::Unknown(CALLER_DEVICE_NOT_CURRENT.to_string()),
+    )
 }
 
 impl astrid_poll::HostPollable for HostState {
@@ -260,15 +265,18 @@ impl astrid_poll::HostPollable for HostState {
         let _hold = publish_poll_caller(self);
         let stamp = std::sync::Arc::clone(&self.poll_caller);
         let table = &mut self.resource_table;
-        let result = match util::block_on_cancellable_with_permit(
+        let observed = util::block_on_cancellable_with_permit(
             &runtime_handle,
             &permit,
             &cancel,
             wait_until_ready_or_retired(stamp, wasi_async_poll::HostPollable::block(table, self_)),
-        ) {
-            None => Err(ErrorCode::Cancelled),
-            Some(inner) => inner,
-        };
+        );
+        let result = dispatch::poll_result(
+            observed,
+            false,
+            || ErrorCode::Cancelled,
+            || ErrorCode::Unknown(CALLER_DEVICE_NOT_CURRENT.to_string()),
+        );
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match &result {

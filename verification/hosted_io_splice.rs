@@ -3,6 +3,24 @@ use crate::io_splice::{Mode, Request};
 use vstd::prelude::*;
 
 verus! {
+// A retired poll cannot publish ready indices. Preserve the earlier cancellation
+// or backend error, and return the original result when the caller is live.
+fn disclose_poll_result<T, E>(
+    observed: Option<Result<T, E>>, retired: bool, cancelled: E, denied: E,
+) -> (out: Result<T, E>)
+    ensures out == match observed {
+        None => Err(cancelled),
+        Some(Err(error)) => Err(error),
+        Some(Ok(value)) => if retired { Err(denied) } else { Ok(value) },
+    },
+{
+    crate::io_dispatch::poll_result(
+        observed, retired,
+        || -> (error: E) ensures error == cancelled { cancelled },
+        || -> (error: E) ensures error == denied { denied },
+    )
+}
+
 fn transfer_chunk(length: u64, permit: usize, payload: Vec<u8>) -> (out: crate::io_splice::Chunk<Vec<u8>>)
     ensures match out {
         crate::io_splice::Chunk::Empty => payload@.len() == 0,

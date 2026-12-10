@@ -87,6 +87,12 @@ def consumer_defects():
         )
     splice = Path("crates/astrid-capsule/src/engine/wasm/host/io/splice.rs")
     splice_trace = Path("verification/hosted_io_splice.rs")
+    yield (
+        "retired poll may disclose successful readiness",
+        Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
+        lambda s: replace_once(s, "        Some(Ok(_)) if retired => Err(retire()),\n", ""),
+    )
+
     for name, original, changed in [
         ("chunk loses effective limit", "limit as int == if", "limit as int <= if"),
         ("chunk forgets measured size", "=> measure.ensures((&bytes,), n) && 0", "=> 0"),
