@@ -416,3 +416,43 @@ async fn kernel_shutdown_persists_submitted_http_completion_before_close() {
     );
     reopened.shutdown(None).await;
 }
+
+#[test]
+fn off_runtime_http_completion_is_committed_before_return() {
+    let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
+    let session = SessionId::new();
+    let kernel_sink = Arc::new(sink(&log, &session));
+    let principal = PrincipalId::new("alice").unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let receipt = runtime.block_on(kernel_sink.commit(
+        &principal,
+        HostAuditEvent::HttpRequest(request("api.example.com")),
+        HostAuditOutcome::Allowed,
+    ));
+    let request_id = receipt.entry_id.clone().expect("durable request");
+    assert!(tokio::runtime::Handle::try_current().is_err());
+
+    Arc::clone(&kernel_sink).complete_http_detached(
+        principal,
+        astrid_capsule::DetachedHttpCompletion {
+            request: receipt,
+            status: Some(202),
+            body_hash: None,
+            body_len: 0,
+            complete: false,
+            request_ids: Vec::new(),
+            failure: None,
+        },
+    );
+    let entries = runtime.block_on(log.get_session_entries(&session)).unwrap();
+    assert!(entries.iter().any(|entry| matches!(
+        &entry.action,
+        AuditAction::HttpResponse { request_entry_id: Some(id), status: Some(202), .. }
+            if *id == request_id
+    )));
+    assert_eq!(kernel_sink.health().accepted, 0, "append bypasses the lane");
+    assert_eq!(kernel_sink.health().failed, 0);
+    kernel_sink.shutdown();
+}

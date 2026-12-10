@@ -340,6 +340,26 @@ struct DetachedHttpWork {
     settled: bool,
 }
 
+impl DetachedHttpWork {
+    async fn append(
+        mut self,
+        principal: PrincipalId,
+        completion: astrid_capsule::DetachedHttpCompletion,
+    ) {
+        let (event, outcome) = completion.borrow_event();
+        if self
+            .sink
+            .commit(&principal, event, outcome)
+            .await
+            .entry_id
+            .is_none()
+        {
+            self.sink.note_detached_http_failure("no durable receipt");
+        }
+        self.settled = true;
+    }
+}
+
 impl Drop for DetachedHttpWork {
     fn drop(&mut self) {
         if !self.settled {
@@ -675,32 +695,28 @@ impl HostAuditSink for KernelAuditSink {
             );
             return;
         };
+        // Create custody before submitting to either executor.
+        let work = DetachedHttpWork {
+            sink: self,
+            _permit: work,
+            settled: false,
+        };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            // Construct the guard before spawning so even an unpolled task
-            // reports interruption before letting shutdown proceed.
-            let mut work = DetachedHttpWork {
-                sink: self,
-                _permit: work,
-                settled: false,
-            };
-            handle.spawn(async move {
-                let (event, outcome) = completion.borrow_event();
-                if work
-                    .sink
-                    .commit(&principal, event, outcome)
-                    .await
-                    .entry_id
-                    .is_none()
-                {
-                    work.sink.note_detached_http_failure("no durable receipt");
-                }
-                work.settled = true;
-                drop(work);
-            });
+            handle.spawn(work.append(principal, completion));
         } else {
-            let _work = work;
-            let (event, outcome) = completion.borrow_event();
-            self.record(&principal, event, outcome);
+            // Outside Tokio, complete on this thread. Enqueuing to the
+            // bounded host-call lane could replace the response with a loss record.
+            match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime.block_on(work.append(principal, completion)),
+                Err(error) => {
+                    let mut work = work;
+                    work.sink.note_detached_http_failure(&error.to_string());
+                    work.settled = true;
+                },
+            }
         }
     }
 
