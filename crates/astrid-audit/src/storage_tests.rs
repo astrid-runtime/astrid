@@ -492,7 +492,7 @@ async fn assert_single_append_stage_reopens_canonical(
     let recovered = KvAuditStorage {
         store: Arc::clone(&fault_store),
     };
-    recovered.recover_append_intents().await.unwrap();
+    session_sequence::recover_with_stale_append(&recovered, &session_id, &keypair).await;
     let log = crate::AuditLog::with_test_storage(Box::new(recovered), keypair);
     let rows = log.get_session_entries(&session_id).await.unwrap();
     assert_eq!(rows.len(), setup_entries.saturating_add(1));

@@ -1,5 +1,33 @@
 use super::*;
 
+// Reopening for a conditional append must recover the pending intent before
+// declining an append that expects an empty chain.
+pub(super) async fn recover_with_stale_append(
+    storage: &KvAuditStorage,
+    session: &SessionId,
+    keypair: &KeyPair,
+) {
+    let probe = AuditEntry::create(
+        session.clone(),
+        AuditAction::ConfigReloaded,
+        AuthorizationProof::System {
+            reason: "observe recovered head".into(),
+        },
+        AuditOutcome::success(),
+        ContentHash::zero(),
+        keypair,
+    );
+    assert!(!storage.append_if_head(&probe, None).await.unwrap());
+    assert!(
+        storage
+            .store
+            .get(NS_APPEND_INTENTS, "current")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
 #[tokio::test]
 async fn direct_store_after_reopen_finishes_pending_append_before_reserving() {
     let backing = Arc::new(MemoryKvStore::new());
