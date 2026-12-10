@@ -172,6 +172,7 @@ jobs:
           required=(
             "engine::wasm::host::io::poll_retirement_tests::pending_poll_exits_when_invocation_is_cancelled"
             "engine::wasm::host::io::poll_retirement_tests::pending_block_exits_when_invocation_is_cancelled"
+            "engine::wasm::host::net::tcp_listener::tests::readiness_allocation_failure_releases_the_watcher"
             "engine::wasm::host::net::tcp_listener_device_notes_tests::ready_retirement_keeps_an_earlier_poll_reservation_out_of_the_denial"
           )
           discovered=$("$test_binary" --list)

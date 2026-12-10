@@ -147,6 +147,16 @@ def consumer_defects():
     yield from runtime_residency.defects()
     inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")
     quota = inbound.with_name("reservation.rs")
+    yield (
+        "readiness allocation loses the exact inserted watcher",
+        quota,
+        lambda s: replace_once(
+            s, "        ||| exists|parent: P| after",
+            "        ||| outcome.is_ok()\n        ||| exists|parent: P| after",
+        ),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+
     inbound_trace = Path("verification/hosted_tcp_destinations.rs")
     for name, source, original, changed in [
         ("loses the published observation", inbound, "Ok(observed)\n            } else { Err(observed) },", "out\n            } else { Err(observed) },"),

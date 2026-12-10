@@ -82,4 +82,46 @@ pub(super) fn register<S,H,E,B:StreamTable<S,H,E>>(table: &mut B, socket: S, cha
         Err(error) => { table.release(); Err(RegisterError::Table(error)) },
     }
 }
+/// A readiness watcher is published only through a child of that exact entry.
+pub(super) trait ReadinessTable<W, P, C, E> {
+    spec fn readiness_events(&self) -> Seq<ReadinessEvent<W, P, C, E>>;
+    fn insert_watcher(&mut self, watcher: W) -> (result: Result<P, E>)
+        ensures final(self).readiness_events()
+            == old(self).readiness_events().push(ReadinessEvent::Insert(watcher, result));
+    fn subscribe_watcher(&mut self, parent: P) -> (result: Result<C, E>)
+        ensures final(self).readiness_events()
+            == old(self).readiness_events().push(ReadinessEvent::Subscribe(parent, result));
+    fn discard_watcher(&mut self, parent: P)
+        ensures final(self).readiness_events()
+            == old(self).readiness_events().push(ReadinessEvent::Discard(parent));
+}
+
+#[cfg(verus_keep_ghost)]
+pub(super) ghost enum ReadinessEvent<W, P, C, E> {
+    Insert(W, Result<P, E>),
+    Subscribe(P, Result<C, E>),
+    Discard(P),
+}
+
+pub(super) fn register_readiness<W, P: Copy, C, E, B: ReadinessTable<W, P, C, E>>(
+    table: &mut B, watcher: W,
+) -> (outcome: Result<C, E>)
+    ensures ({
+        let before = old(table).readiness_events();
+        let after = final(table).readiness_events();
+        ||| outcome matches Err(error) && after == before.push(ReadinessEvent::Insert(watcher, Err(error)))
+        ||| exists|parent: P| after == #[trigger] before.push(ReadinessEvent::Insert(watcher, Ok(parent)))
+            .push(ReadinessEvent::Subscribe(parent, outcome))
+            + if outcome.is_err() { seq![ReadinessEvent::Discard(parent)] } else { Seq::empty() }
+    }),
+{
+    let parent = table.insert_watcher(watcher)?;
+    let outcome = table.subscribe_watcher(parent);
+    if outcome.is_err() {
+        table.discard_watcher(parent);
+    }
+    outcome
+}
+
+
 }

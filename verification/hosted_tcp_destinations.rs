@@ -3,6 +3,17 @@ use crate::tcp_destinations::{connect,Refusal};
 use vstd::prelude::*;
 
 verus! {
+// The guest receives the child minted from the watcher inserted by this call.
+fn publish_tcp_readiness<W, P: Copy, C, E, B: crate::net_reservation::ReadinessTable<W,P,C,E>>(
+    table: &mut B, watcher: W,
+) -> (outcome: Result<C, E>)
+    ensures outcome matches Ok(child) ==> exists|parent: P| final(table).readiness_events()
+        == #[trigger] old(table).readiness_events().push(crate::net_reservation::ReadinessEvent::Insert(watcher, Ok(parent)))
+            .push(crate::net_reservation::ReadinessEvent::Subscribe(parent, Ok(child))),
+{
+    crate::net_reservation::register_readiness(table, watcher)
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),

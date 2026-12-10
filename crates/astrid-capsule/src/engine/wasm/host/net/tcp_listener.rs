@@ -7,7 +7,7 @@ mod stream_table;
 
 use async_trait::async_trait;
 use wasmtime::component::Resource;
-use wasmtime_wasi::p2::{DynPollable, Pollable, subscribe};
+use wasmtime_wasi::p2::{DynPollable, Pollable};
 
 use astrid_core::profile::device_sessions::DeviceSession;
 
@@ -500,15 +500,7 @@ fn allocate_tcp_readiness(
     table: &mut wasmtime::component::ResourceTable,
     readiness: TcpListenerReadiness,
 ) -> wasmtime::Result<Resource<DynPollable>> {
-    let watcher = table.push(readiness)?;
-    let watcher_index = watcher.rep();
-    match subscribe(table, watcher) {
-        Ok(child) => Ok(child),
-        Err(error) => {
-            let _ = table.delete(Resource::<TcpListenerReadiness>::new_own(watcher_index));
-            Err(error)
-        },
-    }
+    reservation::register_readiness(table, readiness)
 }
 
 impl HostTcpListener for HostState {
@@ -800,7 +792,7 @@ mod tests {
                 ),
             })
             .unwrap();
-        let pollable = subscribe(&mut table, watcher).unwrap();
+        let pollable = wasmtime_wasi::p2::subscribe(&mut table, watcher).unwrap();
         drop(listener);
 
         table.delete(listener_resource).unwrap();
