@@ -416,8 +416,8 @@ impl ExchangeInner {
     }
 }
 
-/// A completion record ready to be written through the durable path, so
-/// queue pressure cannot drop it.
+/// A completion record ready for a direct append or detached sink handoff.
+/// A bounded sink can account for detached overflow in a signed loss entry.
 pub(super) struct Completion {
     sink: Arc<dyn HostAuditSink>,
     principal: PrincipalId,

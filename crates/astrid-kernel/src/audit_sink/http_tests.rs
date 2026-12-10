@@ -481,3 +481,64 @@ fn off_runtime_http_completion_is_committed_before_return() {
     assert_eq!(kernel_sink.health().failed, 0);
     kernel_sink.shutdown();
 }
+
+#[tokio::test]
+async fn detached_http_handoff_accounts_overflow_in_the_signed_chain() {
+    let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
+    let session = SessionId::new();
+    let sink = Arc::new(KernelAuditSink::with_policy(
+        Arc::clone(&log),
+        session.clone(),
+        HostAuditPolicy::from(&AuditConfig {
+            host_coalesce_ms: 60_000,
+            host_batch_max: 128,
+            host_queue_capacity: 64,
+            ..AuditConfig::default()
+        }),
+    ));
+    let principal = PrincipalId::default();
+    let receipt = sink
+        .commit(
+            &principal,
+            HostAuditEvent::HttpRequest(request("api.example.com")),
+            HostAuditOutcome::Allowed,
+        )
+        .await;
+    let request_id = receipt.entry_id.clone().unwrap();
+    for _ in 0..65 {
+        Arc::clone(&sink).complete_http_detached(
+            principal.clone(),
+            astrid_capsule::DetachedHttpCompletion {
+                request: receipt.clone(),
+                status: Some(206),
+                body_hash: None,
+                body_len: 0,
+                complete: false,
+                request_ids: Vec::new(),
+                failure: None,
+            },
+        );
+    }
+    assert_eq!(sink.health().queue_full, 1);
+    sink.shutdown_with_detached_http().await;
+    let entries = log
+        .get_principal_entries(&session, Some(&principal))
+        .await
+        .unwrap();
+    let individually_signed = entries
+        .iter()
+        .filter(|entry| {
+            matches!(
+                &entry.action,
+                AuditAction::HttpResponse { request_entry_id: Some(id), status: Some(206), .. }
+                    if *id == request_id
+            )
+        })
+        .count();
+    assert_eq!(individually_signed, 64);
+    assert!(entries.iter().any(|entry| matches!(
+        &entry.action,
+        AuditAction::HostCallLoss { calls, reason } if calls.count == 1 && reason == "queue_full"
+    )));
+    assert!(log.verify_chain(&session).await.unwrap().valid);
+}
