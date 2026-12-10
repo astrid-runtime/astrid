@@ -40,7 +40,9 @@ admission, supplies the exact admitted path to backend dispatch, returns the
 same device guard, and awaits while the guard is held.
 The selected mount, path, native callback and final bytes remain
 refinement obligations. The live adapters also admit or publish audit events;
-their audit sink effects and error paths need the same correspondence. A native
+their audit sink effects and error paths need the same correspondence. Read, write, unlink and both mkdir variants
+release the exact mount and path through the checked write-ahead audit gate.
+The write also carries the exact payload associated with its digest. A native
 regression checks that refusal by the admission sink prevents the guest read,
 write, unlink and both mkdir variants from returning data or changing the
 mounted filesystem. The kernel admission ticket uses checked state transitions under

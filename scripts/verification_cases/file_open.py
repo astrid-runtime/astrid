@@ -31,6 +31,14 @@ def defects():
         consumer,
     )
     yield (
+        "guest filesystem audit admission may substitute its target",
+        access,
+        lambda s: replace_once(s,
+            "    ensures result == match admission { Ok(()) => Ok(target), Err(error) => Err(error) },",
+            "    ensures result.is_ok() == admission.is_ok(),"),
+        consumer,
+    )
+    yield (
         "guest write dispatch may change the audited payload",
         access,
         lambda s: replace_once(s, "    ensures write.ensures((target, payload.bytes), result),",

@@ -157,9 +157,10 @@ pub(crate) fn record_fs_denied(
 
 /// Write-ahead admission for a gated fs effect (fail-closed classes only).
 /// The kernel records a refusal itself; the guest sees a generic `unknown`.
-fn admit(state: &HostState, event: HostAuditEvent<'_>) -> Result<(), ErrorCode> {
-    util::admit_effect(state, event)
-        .map_err(|_| ErrorCode::Unknown(util::AUDIT_UNAVAILABLE.to_owned()))
+fn admit<T>(state: &HostState, event: HostAuditEvent<'_>, target: T) -> Result<T, ErrorCode> {
+    let admission = util::admit_effect(state, event)
+        .map_err(|_| ErrorCode::Unknown(util::AUDIT_UNAVAILABLE.to_owned()));
+    access::admit_audited_target(admission, target)
 }
 
 /// Map a path-resolution error into an `ErrorCode`. Boundary escapes and
@@ -459,7 +460,7 @@ impl fs::Host for HostState {
         let access = FsAccess::Write(None);
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
-        admit(self, access.event(&resolved.gate_path))?;
+        let vfs_path = admit(self, access.event(&resolved.gate_path), vfs_path)?;
 
         // Strict-create semantics per `astrid:fs@1.0.0` (fs-mkdir
         // distinguished from fs-mkdir-all by failing when an
@@ -516,7 +517,7 @@ impl fs::Host for HostState {
         let access = FsAccess::Write(None);
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
-        admit(self, access.event(&resolved.gate_path))?;
+        let vfs_path = admit(self, access.event(&resolved.gate_path), vfs_path)?;
         let result = with_vfs_operation(
             self,
             access,
@@ -578,7 +579,7 @@ impl fs::Host for HostState {
         let access = FsAccess::Delete;
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
-        admit(self, access.event(&resolved.gate_path))?;
+        let vfs_path = admit(self, access.event(&resolved.gate_path), vfs_path)?;
         let result = with_vfs_operation(
             self,
             access,
@@ -600,7 +601,7 @@ impl fs::Host for HostState {
         let access = FsAccess::Read;
         let resolved = resolve_guest_path(self, &path, access)?;
         let vfs_path = admit_vfs(self, &resolved, access)?;
-        admit(self, access.event(&resolved.gate_path))?;
+        let vfs_path = admit(self, access.event(&resolved.gate_path), vfs_path)?;
         let result = with_vfs_operation(self, access, &resolved.gate_path, &vfs_path, |path| {
             path.read_file(util::MAX_GUEST_PAYLOAD_LEN)
         })?
@@ -628,7 +629,8 @@ impl fs::Host for HostState {
         let payload = access::bind_write_payload(&content, astrid_crypto::ContentHash::hash);
         let content_hash = Some(payload.digest);
         let access = FsAccess::Write(content_hash);
-        admit(self, access.event(&resolved.gate_path))?;
+        let (vfs_path, payload) =
+            admit(self, access.event(&resolved.gate_path), (vfs_path, payload))?;
         let result = with_vfs_operation(self, access, &resolved.gate_path, &vfs_path, |path| {
             access::dispatch_write_payload(path, payload, ResolvedVfsPath::write_file)
         })?

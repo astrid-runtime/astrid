@@ -75,6 +75,15 @@ impl<H> Access<H> {
 
 }
 
+/// Release the selected effect target only after write-ahead audit admission.
+pub(super) fn admit_audited_target<T, E>(admission: Result<(), E>, target: T)
+    -> (result: Result<T, E>)
+    ensures result == match admission { Ok(()) => Ok(target), Err(error) => Err(error) },
+{
+    admission?;
+    Ok(target)
+}
+
 /// Produce a backend future only while carrying the admitted device guard.
 pub(super) fn admit_device_operation<G, S, R, E, Start: FnOnce(S) -> R>(
     admission: Result<G, E>, subject: S, start: Start,

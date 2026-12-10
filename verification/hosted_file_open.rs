@@ -242,17 +242,21 @@ fn guest_write_binds_audit_digest_to_bytes<'a>(bytes: &'a [u8])
 // The dispatched effect binds the post-admission mount, audited bytes,
 // and write/close outcome in one composition.
 fn guest_write_dispatches_the_audited_bytes<'a, E>(
-    target: u64, bytes: &'a [u8], admitted: Result<u64, E>,
+    target: u64, bytes: &'a [u8], audit: Result<(), E>, admitted: Result<u64, E>,
     written: Result<(), E>, closed: Result<(), E>,
 ) -> (result: Result<(u64, u64, &'a [u8], Result<(), E>), E>)
-    ensures result == match admitted {
+    ensures result == match audit {
         Err(error) => Err(error),
-        Ok(guard) => Ok((guard, target, bytes,
-            match written { Err(error) => Err(error), Ok(()) => closed })),
+        Ok(()) => match admitted {
+            Err(error) => Err(error),
+            Ok(guard) => Ok((guard, target, bytes,
+                match written { Err(error) => Err(error), Ok(()) => closed })),
+        },
     },
 {
-    use crate::file_access::{admit_device_operation, dispatch_write_payload, write_completion};
+    use crate::file_access::{admit_audited_target, admit_device_operation, dispatch_write_payload, write_completion};
     let payload = guest_write_binds_audit_digest_to_bytes(bytes);
+    let (target, payload) = admit_audited_target(audit, (target, payload))?;
     let (guard, effect) = admit_device_operation(admitted, target,
         |selected: u64| -> (effect: (u64, &'a [u8], Result<(), E>))
             requires selected == target
