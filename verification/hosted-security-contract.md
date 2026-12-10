@@ -937,9 +937,23 @@ across host renames and physical cleanup durability remain native obligations.
 The native projection regressions exercise an invalid later registry row
 with no preceding seal, and an earlier cleanup failure with continued
 retirement and a successful retry. Linux containment and native Windows
-CI require those tests to be present. The acknowledged revocation restart
-regression runs on Linux and checks the old ID and credential after a fresh
-kernel boot. These regressions and the checked decisions cover the stated
-paths. Whole-runtime effect completeness and adapter refinement remain
-open. See the [projection restart contract](hosted-projection-restart-contract.md)
-for restart-specific obligations.
+CI require those tests to be present. Linux's native restart regressions
+exercise both acknowledged revocation and cancellation before listener
+exit. After retirement and fresh boot they test the old mount ID and
+credential against the management and callback paths. Both wire versions
+preserve each request ID and the exact refusal on a reused connection.
+
+The checked reply writer binds the selected listener, versioned envelope,
+serializer result and length-prefixed frame. Checked consumers require
+complete progress before flush and refuse a write or flush when a fresh
+deadline observation expires. Native tests exercise expiry during a partial
+write or a pending flush. The native Windows inventory also requires partial
+cleanup and manifest-lock retry, which keep the selected mount sealed.
+
+The proof relies on specified native observations at its boundaries. The
+adapter must still establish that locks span the real polls, clock samples
+refer to the same lease, Serde produces the stated wire encoding, and native
+transport operations have the observed effects. Whole-runtime effect
+completeness and production adapter refinement remain open. See the
+[projection restart contract](hosted-projection-restart-contract.md) for
+the detailed transitions, restart evidence, and persistence assumptions.
