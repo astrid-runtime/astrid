@@ -24,6 +24,13 @@ def defects():
         yield (f"guest file open loses {label}", access,
                lambda s, a=before, b=after: replace_once(s, a, b), consumer)
     yield (
+        "guest filesystem dispatch may substitute the admitted device guard",
+        access,
+        lambda s: replace_once(s, "            && held == guard && start.ensures((), future),",
+                               "            && start.ensures((), future),"),
+        consumer,
+    )
+    yield (
         "guest existence may disclose a different backend result",
         access,
         lambda s: replace_once(s, "    ensures exists == (observed == Ok(true)),", "    ensures true,"),

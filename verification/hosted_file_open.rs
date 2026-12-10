@@ -60,6 +60,31 @@ fn guest_probe_projects_admitted_observation<T, R, E, Query, Project>(
     crate::file_access::project_probe(observed, project)
 }
 
+// A device refusal cannot yield a dispatch, and an admitted dispatch
+// retains the exact guard and original backend observation.
+fn device_admits_guest_fs_probe<E>(
+    admission: Result<u64, E>, mount: u64, path: u64,
+    observed: Result<(u64, u64), E>,
+) -> (dispatch: Result<(u64, Result<(u64, u64), E>), E>)
+    ensures match admission {
+        Err(error) => dispatch == Err(error),
+        Ok(guard) => dispatch == Ok((guard, observed)),
+    },
+{
+    crate::file_access::admit_device_operation(
+        admission,
+        || -> (result: Result<(u64, u64), E>) ensures result == observed {
+            crate::file_access::Access::<u64>::Probe.probe(
+                mount, path,
+                |dir: u64, relative: u64| -> (result: Result<(u64, u64), E>)
+                    requires dir == mount, relative == path
+                    ensures result == observed
+                { observed },
+            ).unwrap()
+        },
+    )
+}
+
 fn guest_stat_preserves_metadata_fields<E>(
     mount: u64, relative: u64, observed: Result<(bool, bool, u64, u64), E>,
 ) -> (out: Result<crate::file_access::GuestFileStat, E>)
