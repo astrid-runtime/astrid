@@ -64,6 +64,7 @@ fn replay_retains_only_the_recorded_signed_entry(row: u128, recorded: Option<u12
     crate::audit_binding::replay_head(row, recorded,
         |id: u128, head: u128| -> (matches: bool) ensures matches == (id == head)
         { id == head },
+        |id: u128| -> (retained: u128) ensures retained == id { id },
     )
 }
 
@@ -76,6 +77,8 @@ fn replay_checks_id_and_hash(
         |entry: (u128, u128), metadata: (u128, u128)| -> (matches: bool)
             ensures matches == (entry == metadata)
         { entry == metadata },
+        |entry: (u128, u128)| -> (retained: (u128, u128)) ensures retained == entry
+        { entry },
     )
 }
 

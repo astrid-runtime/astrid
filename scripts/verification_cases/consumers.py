@@ -70,7 +70,7 @@ def consumer_defects():
         "audit intent may replay a different recorded head",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(
-            text, "head == Some(row) && same.ensures((row, id), true)", "head.is_some()",
+            text, "head matches Some(result) && apply.ensures((row,), result)", "head.is_some()",
         ),
         Path("verification/hosted_audit_index.rs"),
     )
