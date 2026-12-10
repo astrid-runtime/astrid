@@ -1,6 +1,6 @@
 //! Adapt Wasmtime ownership, typed lookup and child edges to checked disposal.
-pub(in crate::engine::wasm::host) use super::disposal::remaining_count;
 use super::disposal::{Refusal, dispose};
+pub(in crate::engine::wasm::host) use super::disposal::{owned_target, remaining_count};
 use wasmtime::component::{Resource, ResourceTable, ResourceTableError};
 
 pub(in crate::engine::wasm::host) fn from_table<'a, H: 'static, R>(

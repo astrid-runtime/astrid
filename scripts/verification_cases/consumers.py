@@ -159,6 +159,12 @@ def consumer_defects():
     disposal = Path("crates/astrid-capsule/src/engine/wasm/host/io/disposal.rs")
     disposal_trace = Path("verification/hosted_io_disposal.rs")
     yield (
+        "process disposal loses the caller ownership decision", disposal,
+        lambda s: replace_once(s,
+            "ensures out == if owner_matches { Some(slot) } else { None },",
+            "ensures out.is_none() || out == Some(slot),"), disposal_trace,
+    )
+    yield (
         "subscription disposal loses the release-on-removal guarantee", disposal,
         lambda s: replace_once(s,
             "ensures out == if removed && count > 0 { (count - 1) as usize } else { count },",

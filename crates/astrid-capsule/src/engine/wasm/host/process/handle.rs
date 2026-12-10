@@ -345,6 +345,11 @@ impl HostProcessHandle for HostState {
     }
 
     fn drop(&mut self, rep: Resource<ProcessHandle>) -> wasmtime::Result<()> {
+        if !rep.owned() {
+            return Err(wasmtime::Error::msg(
+                "cannot drop a borrowed process handle",
+            ));
+        }
         // A destructor only removes its creator's already-owned resource.
         // Keep cleanup available after retirement so the child is reaped and
         // an active PID is removed from the cancellation tracker.
@@ -362,19 +367,20 @@ impl HostProcessHandle for HostState {
             .resource_table
             .get::<ManagedProcess>(&resource)
             .map_err(|_| wasmtime::Error::msg("process handle closed"))?;
-        if managed.creator != principal {
-            return Err(wasmtime::Error::msg(
-                "process handle belongs to a different principal",
-            ));
-        }
+        let slot =
+            super::super::io::release::owned_target(resource.rep(), principal == managed.creator)
+                .ok_or_else(|| {
+                wasmtime::Error::msg("process handle belongs to a different principal")
+            })?;
         // Pull the entry out of the table first so the cancellation
         // tracker can be updated *before* `ManagedProcess::Drop` kills
         // the child — otherwise a `tool.v1.request.cancel` event
         // landing simultaneously would chase a freshly-reused PID.
-        if let Ok(mut managed) = self
-            .resource_table
-            .delete::<ManagedProcess>(Resource::new_own(rep.rep()))
-        {
+        if let Ok(Ok(mut managed)) = super::super::io::release::from_table(
+            &mut self.resource_table,
+            Resource::<ManagedProcess>::new_own(slot),
+            wasmtime::component::ResourceTable::delete,
+        ) {
             if let Some(pid) = managed.child.as_ref().and_then(tokio::process::Child::id) {
                 self.process_tracker.unregister(pid);
             }
@@ -472,7 +478,22 @@ mod tests {
         state
             .process_tracker
             .register_for_principal(pid, principal.clone(), None);
+        state.process_count_total = 1;
+        state
+            .process_count_by_principal
+            .insert(principal.clone(), 1);
         tracker.retire(&principal);
+
+        let error = HostProcessHandle::drop(
+            &mut state,
+            Resource::<ProcessHandle>::new_borrow(resource.rep()),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("borrowed process handle"));
+        assert_eq!(state.process_tracker.active_pids_snapshot(), [pid]);
+        assert_eq!(state.process_count_total, 1);
+        assert_eq!(state.process_count_by_principal.get(&principal), Some(&1));
+        assert!(state.resource_table.get(&resource).is_ok());
 
         HostProcessHandle::drop(
             &mut state,
@@ -480,6 +501,8 @@ mod tests {
         )
         .expect("creator may clean up after retirement");
         assert!(state.process_tracker.active_pids_snapshot().is_empty());
+        assert_eq!(state.process_count_total, 0);
+        assert!(!state.process_count_by_principal.contains_key(&principal));
         assert!(
             state
                 .resource_table

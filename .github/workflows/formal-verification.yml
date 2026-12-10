@@ -222,6 +222,7 @@ jobs:
             "engine::wasm::host::stubs::tests::failed_subscription_releases_its_parent_slot"
             "engine::wasm::host::ipc::audit_scope_tests::subscription_drop_preserves_unrelated_entries_and_quota"
             "engine::wasm::host::stubs::tests::unavailable_capacity_returns_an_allocation_error"
+            "engine::wasm::host::process::handle::tests::retired_creator_can_drop_and_reap_their_process"
             "engine::wasm::host::io::poll_retirement_tests::pending_poll_exits_when_invocation_is_cancelled"
             "engine::wasm::host::io::poll_retirement_tests::pending_block_exits_when_invocation_is_cancelled"
             "engine::wasm::host::net::tcp_listener::tests::readiness_allocation_failure_releases_the_watcher"

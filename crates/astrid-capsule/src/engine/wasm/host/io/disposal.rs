@@ -37,4 +37,12 @@ pub(crate) fn remaining_count(count:usize, removed:bool) -> (out:usize)
         count
     }
 }
+
+/// Preserve the selected slot only for its creator.
+pub(crate) fn owned_target(slot:u32, owner_matches:bool) -> (out:Option<u32>)
+    ensures out == if owner_matches { Some(slot) } else { None },
+{
+    if owner_matches { Some(slot) } else { None }
+}
+
 }
