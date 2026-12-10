@@ -1,7 +1,5 @@
 //! Reconcile retained request records before the native runtime starts accepting work.
 
-use std::collections::{HashMap, HashSet};
-
 use astrid_audit::{
     AuditAction, AuditEntry, AuditEntryFormat, AuditEntryId, AuditError, AuditLog, AuditOutcome,
     AuditResult, AuthorizationProof, CapsuleActor, PrincipalAttribution, PrincipalAuditEntry,
@@ -67,99 +65,42 @@ impl Pending {
     }
 }
 
-async fn pending_in_chain(
-    log: &AuditLog,
-    session: &SessionId,
-    principal: &PrincipalId,
-) -> AuditResult<HashMap<AuditEntryId, AuditEntry>> {
-    let mut cursor = None;
-    let mut pending = HashMap::<AuditEntryId, AuditEntry>::new();
-    loop {
-        let page = log
-            .chain_entries_page(session, Some(principal), cursor.as_deref(), READ_PAGE)
-            .await?;
-        if page.is_empty() {
-            return Ok(pending);
-        }
-        for (next, entry) in page {
-            if entry.is_http_request_requiring_completion() {
-                pending.insert(entry.id.clone(), entry);
-            } else if let AuditAction::HttpResponse {
-                request_entry_id: Some(request),
-                ..
-            } = &entry.action
-                && pending
-                    .get(request)
-                    .is_some_and(|candidate| candidate.is_completed_by_http_response(&entry))
-            {
-                pending.remove(request);
-            }
-            cursor = Some(next);
-        }
-    }
-}
-
-/// Runs under the native singleton, before the audit writer, retention
-/// worker or capsule engines can touch these chains. A second restart sees
-/// previously committed reconciliation entries as ordinary matched responses.
+/// Runs before native audit producers start. A committed completion removes
+/// its request from the index in the same append, including through a restart.
 pub(crate) async fn reconcile(log: &AuditLog) -> AuditResult<()> {
-    let mut verified = HashSet::new();
-    for chain in log.heads_snapshot().await? {
-        let Some(principal) = chain.principal else {
-            continue;
+    log.prepare_http_pending_index().await?;
+    let mut after = None;
+    loop {
+        let page = log.http_pending_page(after.as_ref(), READ_PAGE).await?;
+        let Some(last) = page.last() else {
+            return Ok(());
         };
-        let pending = pending_in_chain(log, &chain.session_id, &principal).await?;
-        if pending.is_empty() {
-            continue;
-        }
-        if verified.insert(chain.session_id.clone())
-            && !log.verify_chain(&chain.session_id).await?.valid
-        {
-            return Err(AuditError::StorageError(format!(
-                "HTTP recovery refused unverifiable audit session {}",
-                chain.session_id,
-            )));
-        }
-        if log.entry_format() == AuditEntryFormat::V1
-            && pending.values().any(|request| {
-                request
-                    .v2
-                    .as_ref()
-                    .is_some_and(|seal| seal.principal_uid.is_some())
-            })
-        {
-            return Err(AuditError::StorageError(
-                "HTTP recovery requires format v2 to preserve the original principal UID"
-                    .to_owned(),
-            ));
-        }
-        let mut pending: Vec<_> = pending.into_iter().collect();
-        pending.sort_unstable_by_key(|(id, _)| id.0);
-        let mut pending = pending.into_iter();
-        loop {
-            let batch: Vec<_> = pending
-                .by_ref()
-                .take(READ_PAGE)
-                .map(|(id, request)| {
-                    Pending::from_request(&request)
-                        .expect("pending records are HTTP requests")
-                        .into_response(id, &chain.session_id, &principal)
-                })
-                .collect();
-            if batch.is_empty() {
-                break;
-            }
-            let count = batch.len();
-            let results = log.append_batch_with_attribution(batch).await;
-            if results.len() != count {
+        after = Some(last.id.clone());
+        let mut batch = Vec::with_capacity(page.len());
+        for request in page {
+            let pending = Pending::from_request(&request).ok_or_else(|| {
+                AuditError::StorageError("HTTP recovery received a different audit event".into())
+            })?;
+            if log.entry_format() == AuditEntryFormat::V1 && pending.uid.is_some() {
                 return Err(AuditError::StorageError(
-                    "HTTP recovery received the wrong number of append results".to_owned(),
+                    "HTTP recovery requires format v2 to preserve the original principal UID"
+                        .into(),
                 ));
             }
-            for result in results {
-                result?;
-            }
+            let principal = request.principal.as_ref().ok_or_else(|| {
+                AuditError::StorageError("HTTP request pending recovery has no principal".into())
+            })?;
+            batch.push(pending.into_response(request.id, &request.session_id, principal));
+        }
+        let count = batch.len();
+        let results = log.append_batch_with_attribution(batch).await;
+        if results.len() != count {
+            return Err(AuditError::StorageError(
+                "HTTP recovery received the wrong number of append results".into(),
+            ));
+        }
+        for result in results {
+            result?;
         }
     }
-    Ok(())
 }

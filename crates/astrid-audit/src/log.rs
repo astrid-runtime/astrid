@@ -44,6 +44,8 @@ mod append_batch;
 #[path = "log/archive.rs"]
 mod archive;
 mod batch_commit;
+#[path = "log/http_recovery.rs"]
+mod http_recovery;
 mod principal_uid;
 
 /// Durable UID attribution for an audit append.

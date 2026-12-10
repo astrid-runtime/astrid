@@ -22,4 +22,13 @@ pub(crate) fn allow_prune(pending: usize) -> (allowed: bool)
     pending == 0
 }
 
+/// The last relevant signed event determines whether the request is pending.
+pub(crate) fn project(prior: bool, request: bool, linked_response: bool)
+    -> (pending: bool)
+    requires !(request && linked_response),
+    ensures pending == (request || (prior && !linked_response)),
+{
+    if request { true } else if linked_response { false } else { prior }
+}
+
 }

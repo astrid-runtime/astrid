@@ -1,3 +1,4 @@
+use super::http_pending::{NS_HTTP_PENDING, PendingChange};
 use super::key_types::SessionSequence;
 use super::{
     AuditStorage, ChainMetadata, DEFAULT_SEGMENT_MAX_BYTES, DEFAULT_SEGMENT_MAX_ENTRIES,
@@ -5,7 +6,7 @@ use super::{
     NS_COMMITTED_ENTRIES, NS_ENTRIES, NS_GLOBAL_METADATA, NS_SEGMENT_INDEX, NS_SESSION_ENTRIES,
     NS_SESSION_SEQUENCE, chain_head_key, parse_sequence,
 };
-use crate::entry::AuditEntry;
+use crate::entry::{AuditAction, AuditEntry, http_binding::project};
 use crate::error::{AuditError, AuditResult};
 use astrid_capabilities::AuditEntryId;
 use astrid_storage::{KvBatchCondition, KvBatchMutation, KvEntryKey, KvMutationBatch};
@@ -36,6 +37,7 @@ struct PreparedBatch {
     entries: Vec<StoredValue>,
     session_indexes: Vec<StoredValue>,
     committed_entries: Vec<StoredValue>,
+    http_pending: HashMap<AuditEntryId, bool>,
     global_expected: Option<Vec<u8>>,
     global: GlobalMetadata,
 }
@@ -48,6 +50,7 @@ impl PreparedBatch {
             entries: Vec::with_capacity(capacity),
             session_indexes: Vec::with_capacity(capacity),
             committed_entries: Vec::with_capacity(capacity),
+            http_pending: HashMap::new(),
             global_expected,
             global,
         }
@@ -60,6 +63,7 @@ impl PreparedBatch {
             entries,
             session_indexes,
             committed_entries,
+            http_pending,
             global_expected,
             global,
         } = self;
@@ -70,6 +74,17 @@ impl PreparedBatch {
         append_stored_values(&mut mutations, NS_ENTRIES, entries)?;
         append_stored_values(&mut mutations, NS_SESSION_ENTRIES, session_indexes)?;
         append_stored_values(&mut mutations, NS_COMMITTED_ENTRIES, committed_entries)?;
+        for (id, pending) in http_pending {
+            let key = kv_key(NS_HTTP_PENDING, &id.0.to_string())?;
+            mutations.push(if pending {
+                KvBatchMutation::Set {
+                    key,
+                    value: vec![1],
+                }
+            } else {
+                KvBatchMutation::Delete { key }
+            });
+        }
         append_global_change(&mut conditions, &mut mutations, global_expected, &global)?;
         KvMutationBatch::new(conditions, mutations)
             .map_err(|error| AuditError::StorageError(error.to_string()))
@@ -135,6 +150,7 @@ impl KvAuditStorage {
         let hold = global.retention_hold.clone();
         let mut prepared = PreparedBatch::new(global_expected, global, entries.len());
         let mut seen_entries = HashSet::with_capacity(entries.len());
+        let mut staged_http = HashMap::new();
         for (entry, expected) in entries {
             validate_unique_entry(&mut seen_entries, entry)?;
             let chain_key = chain_head_key(&entry.session_id, entry.principal.as_ref());
@@ -149,6 +165,25 @@ impl KvAuditStorage {
                 .await?
             {
                 return Ok(None);
+            }
+            let earlier = match &entry.action {
+                AuditAction::HttpResponse {
+                    request_entry_id: Some(id),
+                    ..
+                } => staged_http.get(id).copied(),
+                _ => None,
+            };
+            match self.http_pending_change(entry, earlier).await? {
+                Some(PendingChange::Insert(id)) => {
+                    staged_http.insert(id.clone(), *entry);
+                    prepared
+                        .http_pending
+                        .insert(id, project(false, true, false));
+                },
+                Some(PendingChange::Remove(id)) => {
+                    prepared.http_pending.insert(id, project(true, false, true));
+                },
+                None => {},
             }
         }
         if prepared.global.total_count > prepared.global.cap_entries

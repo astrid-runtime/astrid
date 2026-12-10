@@ -435,16 +435,18 @@ audit sink, every hop requires the entry ID returned by its request precommit
 before the adapter polls transport. The checked receipt selector preserves the
 exact entry ID and returns a refusal for an empty receipt. A loopback regression
 checks that an empty receipt opens no connection. The sink's durable-write
-contract and the native transport remain open. Native boot scans retained
-principal chains before the audit writer and capsules start. It verifies a
-session before appending a signed incomplete response for an unanswered request.
-The checked matcher requires the original request ID, run, sequence, principal
-UID and capsule actor within the selected chain. It preserves previously signed
-responses. Reopening again finds the reconciliation response and emits no
-duplicate. Recovery reports an unknown outcome and never retries transport. A native test
-kills a separate kernel process after observing its real durable receipt and
-verifies the linked signed record on boot.
-The audit storage checks the selected prune prefix under the append lock. It refuses deletion if the prefix contains a request with no matching response in the chain. The checked decision requires an empty pending set. Bounded startup work remains open.
+contract and the native transport remain open. Native boot reconciles the pending HTTP index before the audit writer and
+capsules start. The index is populated once from retained history on upgrade,
+then updated in the same atomic append batch or recovered append intent as the
+signed request and response. Boot pages only pending requests and verifies each
+selected signed entry against the audit verification policy before appending
+its unknown outcome. The checked matcher requires the original request ID,
+run, sequence, principal UID and capsule actor within the selected chain.
+Reopening again finds no pending row for a committed reconciliation response.
+Recovery never retries transport. A native test kills a kernel after observing
+its durable receipt and checks the linked signed record on boot. The audit
+store also checks the selected prune prefix under the append lock and refuses
+deletion if it contains a request with no matching response.
 
 
 These rows exhaust `astrid:http/host@1.0.0`. The 1.0 adapter translates

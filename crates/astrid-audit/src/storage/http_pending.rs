@@ -1,0 +1,151 @@
+//! Maintain pending HTTP request IDs alongside the signed append.
+use astrid_capabilities::AuditEntryId;
+
+use super::{AuditError, AuditResult, AuditStorage, KvAuditStorage};
+use crate::entry::{AuditAction, AuditEntry};
+
+pub(super) const NS_HTTP_PENDING: &str = "audit:http_pending";
+
+/// A request enters the index. Only a response linked to its signed record
+/// may clear it. Repeating either transition during append-intent replay is safe.
+pub(super) enum PendingChange {
+    Insert(AuditEntryId),
+    Remove(AuditEntryId),
+}
+
+impl KvAuditStorage {
+    pub(super) async fn http_pending_change(
+        &self,
+        entry: &AuditEntry,
+        earlier_in_batch: Option<&AuditEntry>,
+    ) -> AuditResult<Option<PendingChange>> {
+        if entry.is_http_request_requiring_completion() {
+            return Ok(Some(PendingChange::Insert(entry.id.clone())));
+        }
+        let AuditAction::HttpResponse {
+            request_entry_id: Some(id),
+            ..
+        } = &entry.action
+        else {
+            return Ok(None);
+        };
+        let stored;
+        let request = if let Some(request) = earlier_in_batch {
+            request
+        } else {
+            stored = self.get(id).await?;
+            let Some(request) = stored.as_ref() else {
+                return Ok(None);
+            };
+            request
+        };
+        Ok(request
+            .is_completed_by_http_response(entry)
+            .then(|| PendingChange::Remove(id.clone())))
+    }
+
+    pub(super) async fn apply_http_pending_change(&self, entry: &AuditEntry) -> AuditResult<()> {
+        match self.http_pending_change(entry, None).await? {
+            Some(PendingChange::Insert(id)) => self
+                .store
+                .set(NS_HTTP_PENDING, &id.0.to_string(), vec![1])
+                .await
+                .map_err(|error| AuditError::StorageError(error.to_string())),
+            Some(PendingChange::Remove(id)) => self
+                .store
+                .delete(NS_HTTP_PENDING, &id.0.to_string())
+                .await
+                .map(|_| ())
+                .map_err(|error| AuditError::StorageError(error.to_string())),
+            None => Ok(()),
+        }
+    }
+}
+
+const NS_HTTP_PENDING_META: &str = "audit:http_pending_meta";
+const VERSION_KEY: &str = "version";
+const VERSION: &[u8] = b"1";
+
+impl KvAuditStorage {
+    /// Initialize the index for a pre-index audit store. Native boot holds the
+    /// singleton; the append lock also serializes compatibility writers.
+    pub(crate) async fn prepare_http_pending_index(&self) -> AuditResult<()> {
+        let _guard = super::DURABLE_APPEND_LOCK.lock().await;
+        self.recover_append_intents().await?;
+        match self
+            .store
+            .get(NS_HTTP_PENDING_META, VERSION_KEY)
+            .await
+            .map_err(storage_error)?
+        {
+            Some(version) if version == VERSION => return Ok(()),
+            Some(_) => {
+                return Err(AuditError::StorageError(
+                    "unsupported HTTP audit index version".into(),
+                ));
+            },
+            None => {},
+        }
+
+        // Replaying the retained signed sequence from the beginning also
+        // repairs any prefix applied by an interrupted initialization.
+        self.store
+            .clear_namespace(NS_HTTP_PENDING)
+            .await
+            .map_err(storage_error)?;
+        for session in self.list_sessions().await? {
+            let mut after = None;
+            loop {
+                let page = self
+                    .get_session_entries_page(&session, after.as_deref(), 128)
+                    .await?;
+                if page.is_empty() {
+                    break;
+                }
+                for (cursor, entry) in page {
+                    self.apply_http_pending_change(&entry).await?;
+                    after = Some(cursor);
+                }
+            }
+        }
+        self.store
+            .set(NS_HTTP_PENDING_META, VERSION_KEY, VERSION.to_vec())
+            .await
+            .map_err(storage_error)
+    }
+
+    pub(crate) async fn http_pending_page(
+        &self,
+        after: Option<&AuditEntryId>,
+        limit: usize,
+    ) -> AuditResult<Vec<AuditEntry>> {
+        let after = after.map(|id| id.0.to_string());
+        let keys = self
+            .store
+            .list_keys_with_prefix_page(NS_HTTP_PENDING, "", after.as_deref(), limit)
+            .await
+            .map_err(storage_error)?;
+        let mut entries = Vec::with_capacity(keys.len());
+        for key in keys {
+            let id = AuditEntryId(uuid::Uuid::parse_str(&key).map_err(storage_error)?);
+            let entry = self
+                .get(&id)
+                .await?
+                .ok_or_else(|| AuditError::EntryNotFound {
+                    entry_id: id.to_string(),
+                })?;
+            if !entry.is_http_request_requiring_completion() {
+                return Err(AuditError::IntegrityViolation {
+                    entry_id: id.to_string(),
+                    reason: "HTTP pending index references a different audit event".into(),
+                });
+            }
+            entries.push(entry);
+        }
+        Ok(entries)
+    }
+}
+
+fn storage_error(error: impl std::fmt::Display) -> AuditError {
+    AuditError::StorageError(error.to_string())
+}

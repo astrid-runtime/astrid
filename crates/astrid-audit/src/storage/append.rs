@@ -105,6 +105,7 @@ impl KvAuditStorage {
         self.persist_sealed_segment(segment_key.as_ref(), &transition.next)
             .await?;
         self.persist_append_global(&global).await?;
+        self.apply_http_pending_change(entry).await?;
         self.remove_append_intent().await?;
         Ok(true)
     }
@@ -173,6 +174,7 @@ impl KvAuditStorage {
             &next_global,
         )
         .await?;
+        self.apply_http_pending_change(&intent.entry).await?;
         self.remove_append_intent().await?;
         Ok(())
     }

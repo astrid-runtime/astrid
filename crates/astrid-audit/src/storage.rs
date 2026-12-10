@@ -24,6 +24,7 @@ mod frozen;
 mod global;
 mod heads_page;
 mod helpers;
+mod http_pending;
 mod http_retention;
 mod key_registry;
 mod key_types;
