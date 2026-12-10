@@ -654,26 +654,23 @@ impl HostAuditSink for KernelAuditSink {
             self.note_detached_http_failure("audit is shutting down");
             return;
         };
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(async move {
-                    let _work = work;
-                    let (event, outcome) = completion.borrow_event();
-                    if self
-                        .commit(&principal, event, outcome)
-                        .await
-                        .entry_id
-                        .is_none()
-                    {
-                        self.note_detached_http_failure("no durable receipt");
-                    }
-                });
-            },
-            Err(_) => {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
                 let _work = work;
                 let (event, outcome) = completion.borrow_event();
-                self.record(&principal, event, outcome);
-            },
+                if self
+                    .commit(&principal, event, outcome)
+                    .await
+                    .entry_id
+                    .is_none()
+                {
+                    self.note_detached_http_failure("no durable receipt");
+                }
+            });
+        } else {
+            let _work = work;
+            let (event, outcome) = completion.borrow_event();
+            self.record(&principal, event, outcome);
         }
     }
 
