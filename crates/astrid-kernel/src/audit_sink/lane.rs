@@ -734,6 +734,17 @@ impl Lanes {
         taken.push(slot);
     }
 
+    /// Release waits queued behind a failed write while retaining their records.
+    pub(super) fn release_http_completion_observers(&mut self) {
+        for lane in self.chains.values_mut() {
+            for slot in &mut lane.fifo {
+                if let SlotKind::HttpCompletion { committed, .. } = &mut slot.kind {
+                    committed.take();
+                }
+            }
+        }
+    }
+
     /// Remove every queued admission, for failing them while the log is
     /// unavailable.
     pub(super) fn take_admissions(&mut self) -> Vec<Arc<AdmitTicket>> {

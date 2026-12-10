@@ -168,6 +168,7 @@ fn stop(shared: &Shared, reason: &str) {
         if lanes.lifecycle != Lifecycle::Abandoned {
             lanes.lifecycle = Lifecycle::Closed;
         }
+        lanes.release_http_completion_observers();
         lanes.take_admissions()
     };
     for ticket in tickets {
@@ -409,7 +410,11 @@ impl Writer<'_> {
             },
             _ => true,
         });
-        tickets.extend(self.shared.lanes().take_admissions());
+        {
+            let mut lanes = self.shared.lanes();
+            lanes.release_http_completion_observers();
+            tickets.extend(lanes.take_admissions());
+        }
         for ticket in tickets {
             ticket.resolve(Err(error.to_owned()));
         }
