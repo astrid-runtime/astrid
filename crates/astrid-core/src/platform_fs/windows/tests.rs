@@ -29,6 +29,8 @@ mod authority_tests;
 mod captured_directory_tests;
 #[path = "tests/projection_session/mod.rs"]
 mod projection_session_tests;
+#[path = "tests/transaction_lock.rs"]
+mod transaction_lock;
 
 static NATIVE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

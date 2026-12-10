@@ -76,11 +76,14 @@ libproc = "0.14.11"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_System_Threading",
 ] }
 
 [dev-dependencies]
+astrid-capsule = { workspace = true, features = ["test-support"] }
 astrid-core = { workspace = true, features = ["test-support"] }
+astrid-uplink = { workspace = true, features = ["test-support"] }
 async-trait = { workspace = true }
 astrid-build = { workspace = true }
 astrid-storage = { workspace = true, features = ["crash-replay", "test-support"] }

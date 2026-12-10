@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use astrid_capsule::context::WorkspaceSource;
 use astrid_capsule::registry::{RuntimeScope, WasmHash};
@@ -24,6 +24,7 @@ use astrid_storage::CapsulePackage;
 struct CapturedContext {
     workspace_source: WorkspaceSource,
     sessions: astrid_core::profile::device_sessions::DeviceSessions,
+    client_lifecycle: Option<Arc<astrid_events::ClientLifecyclePublisher>>,
 }
 
 static CONTEXT_CAPTURE: Mutex<Option<CapturedContext>> = Mutex::new(None);
@@ -38,8 +39,19 @@ pub(super) fn record_capsule_context(
             .expect("capsule context capture lock") = Some(CapturedContext {
             workspace_source: ctx.workspace_source.clone(),
             sessions: ctx.device_sessions.clone(),
+            client_lifecycle: ctx.client_lifecycle_publisher().cloned(),
         });
     }
+}
+
+fn assert_kernel_lifecycle_handoff(kernel: &crate::Kernel, captured: &CapturedContext) {
+    assert!(
+        captured
+            .client_lifecycle
+            .as_ref()
+            .is_some_and(|publisher| Arc::ptr_eq(publisher, &kernel.client_lifecycle_publisher())),
+        "capsule runtime must install the kernel lifecycle publisher on the context"
+    );
 }
 
 pub(super) fn publish_without_running_lifecycle(
@@ -281,12 +293,14 @@ async fn workspace_portal_discovery_and_runtime_keep_the_selected_hosted_portal(
         )
         .unwrap();
 
+    let work = kernel.runtime_work.admit_owned().unwrap();
     let runtime = kernel
         .build_capsule_runtime(
             manifest,
             &portal_capsule,
             Some(&PrincipalId::default()),
             runtime_id,
+            &work,
         )
         .await;
     let captured = CONTEXT_CAPTURE
@@ -294,6 +308,7 @@ async fn workspace_portal_discovery_and_runtime_keep_the_selected_hosted_portal(
         .unwrap()
         .take()
         .expect("constructed runtime context");
+    assert_kernel_lifecycle_handoff(&kernel, &captured);
     let principal = PrincipalId::default();
     let key = astrid_core::DeviceKeyId::new("abcdef0123456789".to_owned()).unwrap();
     let challenge = captured.sessions.challenge(principal.clone()).unwrap();
@@ -321,7 +336,7 @@ async fn workspace_portal_discovery_and_runtime_keep_the_selected_hosted_portal(
             panic!("workspace runtime must retain the selected HostedPortal, got {other:?}")
         },
     }
-    capsule.unload().await.expect("unload static test capsule");
+    capsule.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -765,6 +780,8 @@ async fn materialized_child_symlink_is_rejected() {
         .unwrap_err();
     assert!(error.to_string().contains("redirect"), "{error:#}");
 }
+
+mod restart_tests;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn same_runtime_durable_upgrade_materializes_a_new_live_source() {

@@ -545,8 +545,8 @@ async fn private_mount_manifest_and_callback_endpoint_are_owner_scoped() {
     };
 
     let manifest_path = private_root.join("lease.json");
-    write_private_manifest(&manifest_path, &lease).unwrap();
-    let listener = bind_private_listener(&lease.callback_path).unwrap();
+    publish_issued_manifest(&manifest_path, &lease).unwrap();
+    let listener = bind_private_listener(&lease.resource_path, &lease.callback_path).unwrap();
 
     astrid_core::platform_fs::validate_private_file(&manifest_path).unwrap();
     let manifest = std::fs::symlink_metadata(&manifest_path).unwrap();
@@ -562,6 +562,9 @@ async fn private_mount_manifest_and_callback_endpoint_are_owner_scoped() {
 
     #[cfg(windows)]
     {
+        let mut entries = std::fs::read_dir(&private_root).unwrap();
+        assert_eq!(entries.next().unwrap().unwrap().path(), manifest_path);
+        assert!(entries.next().is_none());
         let exchange = async {
             let client = async {
                 let mut client =
@@ -585,6 +588,33 @@ async fn private_mount_manifest_and_callback_endpoint_are_owner_scoped() {
             .expect("Windows callback endpoint exchange timed out");
     }
     drop(listener);
+    #[cfg(windows)]
+    {
+        cleanup_resource(&private_root, &lease.callback_path);
+        assert!(!private_root.exists());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn cleanup_retires_windows_mount_manifest_transaction_lock() {
+    use astrid_core::platform_fs;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("lease");
+    platform_fs::ensure_private_directory(&root).unwrap();
+    let manifest = root.join(LEASE_MANIFEST_NAME);
+    platform_fs::atomic_write_private_file(&manifest, b"lease").unwrap();
+    let endpoint = root.join("control.endpoint");
+    let unknown = root.join("unknown");
+    std::fs::write(&unknown, b"preserve").unwrap();
+
+    cleanup_resource(&root, &endpoint);
+    assert!(!manifest.exists());
+    assert_eq!(std::fs::read(&unknown).unwrap(), b"preserve");
+    std::fs::remove_file(unknown).unwrap();
+    cleanup_resource(&root, &endpoint);
+    assert!(!root.exists(), "the retired lease directory must be gone");
 }
 
 #[tokio::test]
@@ -687,6 +717,7 @@ async fn process_projection_cache_reuses_one_pair_until_last_close() {
     let cleanup_count = Arc::new(AtomicU64::new(0));
     let cleanup_count_for_projection = Arc::clone(&cleanup_count);
     let projection = Arc::new(CachedProcessProjection {
+        observe_providers: Box::new(|| Ok(())),
         workspace_mountpoint: PathBuf::from("/private/workspace"),
         home_mountpoint: PathBuf::from("/private/home"),
         fleet_shared_mountpoint: None,
@@ -753,6 +784,7 @@ async fn last_close_refuses_remount_while_projection_is_closing() {
     let release = Arc::new(tokio::sync::Notify::new());
     let entered = Arc::new(tokio::sync::Notify::new());
     let projection = Arc::new(CachedProcessProjection {
+        observe_providers: Box::new(|| Ok(())),
         workspace_mountpoint: PathBuf::from("/private/workspace-close"),
         home_mountpoint: PathBuf::from("/private/home-close"),
         fleet_shared_mountpoint: None,
@@ -805,6 +837,7 @@ async fn failed_projection_cleanup_retries_before_new_mount() {
     let attempts = Arc::new(AtomicU64::new(0));
     let attempts_for_projection = Arc::clone(&attempts);
     let projection = Arc::new(CachedProcessProjection {
+        observe_providers: Box::new(|| Ok(())),
         workspace_mountpoint: PathBuf::from("/private/workspace-retry"),
         home_mountpoint: PathBuf::from("/private/home-retry"),
         fleet_shared_mountpoint: None,

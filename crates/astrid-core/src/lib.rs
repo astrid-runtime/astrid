@@ -93,3 +93,15 @@ pub use uplink::{
     InboundMessage, MAX_UPLINKS_PER_CAPSULE, UplinkCapabilities, UplinkDescriptor, UplinkError,
     UplinkId, UplinkProfile, UplinkResult, UplinkSource,
 };
+
+/// Default budget for live restart drainage and for the view-lock and reply
+/// waits of manual unload and removal.
+///
+/// Operator config records this same budget in whole seconds
+/// (`timeouts.restart_quiesce_secs`). One minute lets a view holder finish a
+/// management call without leaving a retired runtime pinned open-endedly.
+///
+/// Cross-crate plumbing for the config default and the runtime limit. Not a
+/// guest or operator ABI.
+#[doc(hidden)]
+pub const DEFAULT_RESTART_QUIESCE_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(1);

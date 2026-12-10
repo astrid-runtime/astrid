@@ -21,6 +21,10 @@ mod signed_socket;
 pub use signed_socket::SignedSocket;
 pub(crate) use signed_socket::SocketAuthority;
 
+#[path = "host_state_poll_caller.rs"]
+mod poll_caller;
+pub(crate) use poll_caller::PollCallerStamp;
+
 /// An active network stream owned by a capsule.
 ///
 /// Holds either an inbound host-local connection (accepted from the
@@ -67,9 +71,14 @@ pub struct TcpStreamSlot {
 /// One bound loopback TCP listener plus the number of live guest slots
 /// holding it. The last slot drop evicts the registry entry so the OS
 /// socket actually closes.
+///
+/// `principal` is the caller that bound the socket. Every slot that joins
+/// the entry inherits that authority, so a worker that re-binds under a
+/// peer's event holds a slot the peer cannot accept from.
 pub struct SharedTcpListener {
     pub listener: Arc<tokio::net::TcpListener>,
     pub holders: std::sync::atomic::AtomicUsize,
+    pub principal: astrid_core::principal::PrincipalId,
 }
 
 /// The lifecycle phase a capsule is currently executing in.
@@ -313,6 +322,9 @@ pub struct HostState {
     /// Kernel-reserved runtime incarnation; absent test/compatibility state
     /// cannot publish a selected native broker reply.
     pub(crate) runtime_generation: Option<u64>,
+    /// Caller published by `astrid:io/poll` before a pollable future runs.
+    /// Each store owns a fresh stamp; pooled stores must not share one.
+    pub(crate) poll_caller: Arc<std::sync::Mutex<PollCallerStamp>>,
     /// Workspace root directory (file operations are confined here).
     ///
     /// For a non-git workspace this is the copy-on-write **merged** path (an
@@ -450,6 +462,10 @@ pub struct HostState {
     pub invocation_env_overlay: Option<HashMap<String, String>>,
     /// System Event Bus for IPC publish/subscribe.
     pub event_bus: astrid_events::EventBus,
+    /// Listener lifecycle authority. Absent publishers record no connection.
+    /// Engine load in `engine/wasm/mod.rs` copies the context field here: it
+    /// reads the context, then places that publisher in the host-state literal.
+    pub(crate) client_lifecycle: Option<Arc<astrid_events::ClientLifecyclePublisher>>,
     /// Private secret replies; unset until an authenticated responder is bound.
     pub secret_elicits: Option<Arc<crate::elicitation::PendingSecretElicits>>,
     /// Shared generation-publication fence for every routed subscription this
@@ -810,6 +826,8 @@ pub struct HostState {
     /// Distinct from [`connection_principals`](Self::connection_principals),
     /// which stores only authenticated principals (absence ⇒ `publish-as`
     /// anonymous fallback). The owning Store pairs accept with teardown.
+    /// Discarding the Store releases unsigned entries still in this map; a
+    /// reused Store sweeps them when its table is reset.
     pub client_connections: dashmap::DashMap<u32, astrid_core::principal::PrincipalId>,
     /// Bound loopback TCP listeners shared across a run-loop capsule's worker
     /// Stores, keyed by `(host, port)`. When `bind_workers > 1`, each of the N
@@ -965,6 +983,7 @@ mod connection;
 pub(crate) use connection::IngressPublication;
 #[path = "host_state_effective.rs"]
 mod effective;
+pub(crate) use effective::LISTENER_CALLER_DEVICE_NOT_CURRENT;
 #[path = "host_state_fallback.rs"]
 mod fallback;
 #[path = "host_state_hook.rs"]

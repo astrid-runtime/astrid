@@ -324,12 +324,12 @@ async fn issue_bound_lease(
     });
 
     #[cfg(any(unix, windows))]
-    let listener = bind_private_listener(&callback_path)?;
+    let listener = bind_private_listener(&resource_path, &callback_path)?;
     #[cfg(not(any(unix, windows)))]
     return Err("native mount callback transport is not implemented on this platform".to_owned());
 
     let lease = state.public_lease(token);
-    if let Err(error) = write_private_manifest(&resource_path.join(LEASE_MANIFEST_NAME), &lease) {
+    if let Err(error) = publish_issued_manifest(&resource_path.join(LEASE_MANIFEST_NAME), &lease) {
         drop(listener);
         cleanup_resource(&resource_path, &callback_path);
         return Err(format!("write private mount manifest: {error}"));
@@ -607,17 +607,24 @@ async fn retire_lease(kernel: &Kernel, state: &Arc<StorageMountLeaseState>) -> R
 }
 
 #[cfg(any(unix, windows))]
-fn bind_private_listener(callback_path: &Path) -> Result<LocalListener, String> {
-    let listener = local_transport::bind(callback_path)
-        .map_err(|error| format!("bind private mount callback endpoint: {error}"))?;
+fn bind_private_listener(
+    resource_path: &Path,
+    callback_path: &Path,
+) -> Result<LocalListener, String> {
+    let listener = local_transport::bind(callback_path).map_err(|error| {
+        // This attempt did not acquire the endpoint. Remove only its empty
+        // resource directory, which may be separate from the endpoint.
+        let _ = std::fs::remove_dir(resource_path);
+        format!("bind private mount callback endpoint: {error}")
+    })?;
 
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        std::fs::set_permissions(callback_path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|error| format!("restrict private mount callback socket: {error}"))?;
-        validate_private_listener(callback_path)?;
+    if let Err(error) = validate_private_listener(callback_path) {
+        // The transport already applied mode 0600 and this attempt owns the
+        // bound socket. Close it before removing its path and directory.
+        drop(listener);
+        cleanup_resource(resource_path, callback_path);
+        return Err(error);
     }
 
     Ok(listener)
@@ -959,14 +966,24 @@ fn requires_mutation_serialization(operation: &StorageFilesystemOperationV1) -> 
     is_mutation(operation) || matches!(operation, StorageFilesystemOperationV1::Sync)
 }
 
-fn write_private_manifest(path: &Path, lease: &StorageMountLeaseV1) -> io::Result<()> {
+fn publish_issued_manifest(path: &Path, lease: &StorageMountLeaseV1) -> io::Result<()> {
     let mut bytes = serde_json::to_vec(lease).map_err(io::Error::other)?;
     bytes.push(b'\n');
-    astrid_core::platform_fs::atomic_write_private_file(path, &bytes)
+    cfg_select! {
+        windows => astrid_core::platform_fs::atomic_create_private_file(path, &bytes),
+        _ => astrid_core::platform_fs::atomic_write_private_file(path, &bytes),
+    }
 }
 
 fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
     let _ = local_transport::remove_endpoint(callback_path);
+    #[cfg(windows)]
+    if let Err(error) =
+        astrid_core::platform_fs::retire_private_file_transaction_lock(resource_path)
+    {
+        tracing::warn!(directory = %resource_path.display(), %error, "storage mount transaction lock retirement deferred");
+        return;
+    }
     let _ = std::fs::remove_file(resource_path.join(LEASE_MANIFEST_NAME));
     let _ = std::fs::remove_dir(resource_path);
     // The parent is shared across leases (and Unix daemon processes). Another

@@ -19,7 +19,7 @@ use wasmtime_wasi::p2::bindings::sync::io::poll as wasi_poll;
 
 use crate::engine::wasm::bindings::astrid::io::poll::{self as astrid_poll, ErrorCode, Pollable};
 use crate::engine::wasm::host::util;
-use crate::engine::wasm::host_state::HostState;
+use crate::engine::wasm::host_state::{HostState, PollCallerStamp};
 
 /// Hard cap on the number of pollables in a single `poll` call.
 ///
@@ -30,6 +30,41 @@ use crate::engine::wasm::host_state::HostState;
 /// the profile dial may lower the effective cap for less-trusted
 /// capsules but never raise it above this hard ceiling.
 const MAX_POLL_LIST: usize = 256;
+
+/// Guest error when the published device session is retired during a wait.
+///
+/// Not the listener audit sentence, which is "listener caller device is not
+/// current". The guest poll error and that audit reason differ on purpose.
+const CALLER_DEVICE_NOT_CURRENT: &str = "caller device is not current";
+
+fn publish_poll_caller(state: &HostState) -> PollDeviceHold {
+    // The caller already holds its blocking permit. Take the session only
+    // after that queue, and before the pollable future runs. `Pollable::ready`
+    // cannot see `HostState`. Retirement drops a listener's session when it
+    // wins. A refused park keeps that session until this call returns, and
+    // every other poll drops it then too. `Ok(None)` stays admitted.
+    let device = state.begin_device_operation();
+    let stamp = std::sync::Arc::clone(&state.poll_caller);
+    PollCallerStamp::publish(
+        &stamp,
+        state.effective_principal(),
+        state.runtime_generation,
+        device,
+    );
+    PollDeviceHold { stamp }
+}
+
+/// Releases the device session when the poll call that published it returns.
+#[must_use = "dropping the hold releases the device session before the pollable runs"]
+struct PollDeviceHold {
+    stamp: std::sync::Arc<std::sync::Mutex<PollCallerStamp>>,
+}
+
+impl Drop for PollDeviceHold {
+    fn drop(&mut self) {
+        PollCallerStamp::release_device(&self.stamp);
+    }
+}
 
 /// Map a wasmtime error from the underlying wasmtime-wasi-io machinery
 /// into our typed `astrid:io/poll` error.
@@ -51,23 +86,40 @@ impl astrid_poll::Host for HostState {
         let count = pollables.len();
         let started = Instant::now();
 
+        // Resume on a run-loop store deletes the tombstone without passing
+        // through `ipc::recv`; rearm before this check so the next poll is
+        // not stuck on the cancelled clone.
+        self.rearm_resumed_invocation_token();
         // The guest fiber resumes on a Tokio worker that has already
         // entered the runtime. `wasmtime_wasi::runtime::in_tokio` calls
         // `Handle::enter` and `Handle::block_on` there and panics. Drive
         // the async poll on the host bridge instead: it leaves the runtime
         // with `block_in_place`. `None` means cancellation won, including
         // when readiness is observed in the same wake.
+        //
+        // Take the permit before publishing the device session. A worker
+        // queued for the semaphore must not be the session `retire` waits
+        // on. Already cancelled returns without a session.
         let runtime_handle = self.runtime_handle.clone();
-        let blocking_semaphore = self.blocking_semaphore.clone();
+        let blocking_semaphore = std::sync::Arc::clone(&self.blocking_semaphore);
         let cancel = self.effective_cancel_token();
-        let result = match util::bounded_block_on_cancellable(
+        PollCallerStamp::note_permit_wait(&self.poll_caller);
+        let Some(permit) =
+            util::blocking_permit_cancellable(&runtime_handle, &blocking_semaphore, &cancel)
+        else {
+            return Err(ErrorCode::Cancelled);
+        };
+        let _hold = publish_poll_caller(self);
+        let stamp = std::sync::Arc::clone(&self.poll_caller);
+        let table = &mut self.resource_table;
+        let result = match util::block_on_cancellable_with_permit(
             &runtime_handle,
-            &blocking_semaphore,
+            &permit,
             &cancel,
-            wasi_async_poll::Host::poll(&mut self.resource_table, pollables),
+            wait_until_ready_or_retired(stamp, wasi_async_poll::Host::poll(table, pollables)),
         ) {
             None => Err(ErrorCode::Cancelled),
-            Some(inner) => inner.map_err(map_inner_err),
+            Some(inner) => inner,
         };
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -94,24 +146,87 @@ impl astrid_poll::Host for HostState {
             ),
         }
 
-        result
+        device_retirement_denial(self, result)
     }
+}
+
+/// End a parked poll when the published device retires.
+///
+/// Retirement is biased over readiness. A caller with no device watches a
+/// future that never fires, so this does not change that wait. The session
+/// itself stays in the stamp until [`PollCallerStamp::retire_live`] or the
+/// call's [`PollDeviceHold`] drops it.
+async fn wait_until_ready_or_retired<T>(
+    stamp: std::sync::Arc<std::sync::Mutex<PollCallerStamp>>,
+    wait: impl std::future::Future<Output = Result<T, wasmtime::Error>>,
+) -> Result<T, ErrorCode> {
+    let retirement = PollCallerStamp::watch_retirement(&stamp);
+    tokio::select! {
+        biased;
+        () = retirement => {
+            PollCallerStamp::retire_live(&stamp);
+            Err(ErrorCode::Unknown(CALLER_DEVICE_NOT_CURRENT.to_string()))
+        }
+        result = wait => result.map_err(map_inner_err),
+    }
+}
+
+/// Record one listener denial per readiness this poll entered, when retirement ended it.
+///
+/// Returns whether the published session was dropped because retirement won.
+/// A poll that never noted a listener records nothing. Each note is emitted
+/// once, and the endpoint stays with the peer that listener discarded.
+fn ended_listener_retirement(state: &HostState) -> bool {
+    let ended = PollCallerStamp::ended_by_retirement(&state.poll_caller);
+    let notes = PollCallerStamp::take_listener_notes(&state.poll_caller);
+    if ended {
+        for (endpoint, discarded) in notes {
+            super::net::record_listener_readiness_denial(state, &endpoint, discarded.as_deref());
+        }
+    }
+    ended
+}
+
+/// A listener readiness that retirement completed is not a ready index.
+///
+/// The outer select can return the retirement error before the listener
+/// future records anything, and the listener future can complete `Ok` after
+/// it has already dropped the session. Either result records one denial per
+/// listener this poll entered, and only when it entered one.
+fn device_retirement_denial<T>(
+    state: &HostState,
+    result: Result<T, ErrorCode>,
+) -> Result<T, ErrorCode> {
+    if ended_listener_retirement(state) && result.is_ok() {
+        return Err(ErrorCode::Unknown(CALLER_DEVICE_NOT_CURRENT.to_string()));
+    }
+    result
 }
 
 impl astrid_poll::HostPollable for HostState {
     fn ready(&mut self, self_: Resource<Pollable>) -> bool {
-        // Non-blocking and not audit-recorded. The sync shim calls
-        // `in_tokio`, which panics on this entered worker. The async
-        // future is `poll_immediate`, so the bridge returns without
-        // waiting or observing cancellation.
+        // The sync shim calls `in_tokio`, which panics on this entered
+        // worker. The future is `poll_immediate`, so production does not
+        // wait on I/O. The permit is taken before the session is published.
+        // A listener readiness that this poll already saw retirement stop is
+        // not ready, and it records one denial. The test pause sits between
+        // that publish and the poll; production leaves it disarmed.
         let runtime_handle = self.runtime_handle.clone();
-        let blocking_semaphore = self.blocking_semaphore.clone();
-        util::bounded_block_on(
-            &runtime_handle,
-            &blocking_semaphore,
-            wasi_async_poll::HostPollable::ready(&mut self.resource_table, self_),
-        )
-        .unwrap_or(false)
+        let blocking_semaphore = std::sync::Arc::clone(&self.blocking_semaphore);
+        PollCallerStamp::note_permit_wait(&self.poll_caller);
+        let permit = util::blocking_permit(&runtime_handle, &blocking_semaphore);
+        // The readiness future reads this stamp, so publish before it runs.
+        let _hold = publish_poll_caller(self);
+        let stamp = std::sync::Arc::clone(&self.poll_caller);
+        let ready = util::block_on_with_permit(&runtime_handle, &permit, async {
+            PollCallerStamp::pause_ready_gate(&stamp).await;
+            wasi_async_poll::HostPollable::ready(&mut self.resource_table, self_).await
+        })
+        .unwrap_or(false);
+        if ended_listener_retirement(self) {
+            return false;
+        }
+        ready
     }
 
     fn block(&mut self, self_: Resource<Pollable>) -> Result<(), ErrorCode> {
@@ -119,20 +234,33 @@ impl astrid_poll::HostPollable for HostState {
         let principal = self.effective_principal();
         let started = Instant::now();
 
+        // Same rearm as `poll`: a resumed run-loop principal must be able to
+        // block again without a fresh `ipc::recv`.
+        self.rearm_resumed_invocation_token();
         // Same entered-runtime constraint as `poll`: retirement has to
         // win while this worker is inside the runtime, which `in_tokio`
-        // cannot do.
+        // cannot do. The permit is taken first, as in `poll`, so the queue
+        // does not hold a device session. Already cancelled returns without one.
         let runtime_handle = self.runtime_handle.clone();
-        let blocking_semaphore = self.blocking_semaphore.clone();
+        let blocking_semaphore = std::sync::Arc::clone(&self.blocking_semaphore);
         let cancel = self.effective_cancel_token();
-        let result = match util::bounded_block_on_cancellable(
+        PollCallerStamp::note_permit_wait(&self.poll_caller);
+        let Some(permit) =
+            util::blocking_permit_cancellable(&runtime_handle, &blocking_semaphore, &cancel)
+        else {
+            return Err(ErrorCode::Cancelled);
+        };
+        let _hold = publish_poll_caller(self);
+        let stamp = std::sync::Arc::clone(&self.poll_caller);
+        let table = &mut self.resource_table;
+        let result = match util::block_on_cancellable_with_permit(
             &runtime_handle,
-            &blocking_semaphore,
+            &permit,
             &cancel,
-            wasi_async_poll::HostPollable::block(&mut self.resource_table, self_),
+            wait_until_ready_or_retired(stamp, wasi_async_poll::HostPollable::block(table, self_)),
         ) {
             None => Err(ErrorCode::Cancelled),
-            Some(inner) => inner.map_err(map_inner_err),
+            Some(inner) => inner,
         };
 
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -156,7 +284,7 @@ impl astrid_poll::HostPollable for HostState {
             ),
         }
 
-        result
+        device_retirement_denial(self, result)
     }
 
     fn drop(&mut self, rep: Resource<Pollable>) -> WResult<()> {
