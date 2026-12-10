@@ -763,7 +763,8 @@ mod tests {
         let listener_count = Arc::new(std::sync::atomic::AtomicUsize::new(1));
         let stream_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let pending = pending(&stream_count);
-        let mut table = wasmtime::component::ResourceTable::new();
+        let mut state = minimal_host_state(tokio::runtime::Handle::current());
+        let table = &mut state.resource_table;
         let listener_resource = table
             .push(TcpListenerSlot {
                 listener: Arc::clone(&listener),
@@ -777,8 +778,9 @@ mod tests {
                 listener_count: Some(Arc::clone(&listener_count)),
             })
             .unwrap();
-        let watcher = table
-            .push(TcpListenerReadiness {
+        let pollable = allocate_tcp_readiness(
+            table,
+            TcpListenerReadiness {
                 listener: Arc::downgrade(&listener),
                 pending: Arc::downgrade(&pending),
                 cancel_token: tokio_util::sync::CancellationToken::new(),
@@ -787,14 +789,23 @@ mod tests {
                     astrid_core::principal::PrincipalId::default(),
                     None,
                 ),
-            })
-            .unwrap();
-        let pollable = wasmtime_wasi::p2::subscribe(&mut table, watcher).unwrap();
-        drop(listener);
+            },
+        )
+        .unwrap();
+        let listener_ref = Arc::downgrade(&listener);
+        let pending_ref = Arc::downgrade(&pending);
+        drop((listener, pending));
 
         table.delete(listener_resource).unwrap();
         assert_eq!(listener_count.load(Ordering::Acquire), 0);
-        table.delete(pollable).unwrap();
+        assert!(listener_ref.upgrade().is_none() && pending_ref.upgrade().is_none());
+        assert!(!table.is_empty());
+        crate::engine::wasm::bindings::astrid::io::poll::HostPollable::drop(&mut state, pollable)
+            .unwrap();
+        assert!(
+            state.resource_table.is_empty(),
+            "guest drop must also remove the owned watcher"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

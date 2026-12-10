@@ -173,6 +173,7 @@ jobs:
             "engine::wasm::host::io::poll_retirement_tests::pending_poll_exits_when_invocation_is_cancelled"
             "engine::wasm::host::io::poll_retirement_tests::pending_block_exits_when_invocation_is_cancelled"
             "engine::wasm::host::net::tcp_listener::tests::readiness_allocation_failure_releases_the_watcher"
+            "engine::wasm::host::net::tcp_listener::tests::readiness_pollable_does_not_keep_listener_or_quota_alive"
             "engine::wasm::host::net::tcp_listener_admission_tests::foreign_caller_readiness_does_not_accept"
             "engine::wasm::host::net::tcp_listener_admission_tests::restarted_generation_readiness_does_not_accept"
             "engine::wasm::host::net::tcp_listener_admission_tests::retired_during_readiness_drops_the_socket_without_audit"

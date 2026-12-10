@@ -89,7 +89,7 @@ per-principal cap below 256; the current adapter only applies the hard cap.
 | `poll` | Polls the supplied representations and reveals ready indices; a TCP-listener future may accept and reserve a connection | `io.rs` | Bind every representation to its creating principal, generation and underlying object; prove callback effects, returned indices and cancellation under retirement. |
 | `pollable.ready` | Checks one resource-table entry; an immediately ready TCP listener may accept and reserve a connection | `io.rs` | Bind the callback target and caller before its effect; reject retired authority before disclosure. |
 | `pollable.block` | Waits on one entry; a TCP-listener future may accept and reserve a connection | `io.rs` | Bind its creating principal and generation; prove callback effects, cancellation and no late readiness after retirement. |
-| `[drop]pollable` | Deletes the pollable and possibly its owned parent resource | `io.rs` | Bind child/parent disposal to the exact table entry and account for any native cleanup effect. |
+| `[drop]pollable` | Deletes the pollable and possibly its owned parent resource | `io.rs` | The TCP readiness regression uses guest disposal to remove both pollable and owned watcher after the listener and its quota have been released. Native table disposal and remaining resource kinds still require refinement. |
 
 ### IO stream effect register
 
