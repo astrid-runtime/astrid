@@ -90,7 +90,9 @@ the first failure. After listener and connection drain, Windows waits for
 a fresh observation that the named pipe is absent. The wait is bounded and
 runs outside the reservation mutex. A checked gate forwards the exact
 listener and connection drain evidence on success and preserves a failed
-observation before registry access. Cleanup rechecks the endpoint before
+observation before registry access. A composed proof follows that gate
+through the same lease's drain checks, registry selection and receipt.
+Cleanup rechecks the endpoint before
 retiring the private transaction lock. If the wait or cleanup reports a
 failure, retirement withholds the receipt. The checked cleanup composition
 proves the same outcome for a selected lease when the endpoint adapter

@@ -142,6 +142,40 @@ fn windows_endpoint_observation_preserves_drain(
     crate::mount_retirement::endpoint_observed(endpoint, (listener, connections))
 }
 
+// Compose the Windows wait gate with the same receipt path used after
+// native drain. Success still requires matching observations for this lease.
+fn windows_mount_revocation_receipt<V>(
+    endpoint: Result<(), String>, callbacks: &State, connections: &State,
+    callback_matches: bool, connection_matches: bool,
+    id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
+    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool,
+    removal_error: String,
+) -> (receipt: Result<u64, String>)
+    ensures receipt == match endpoint {
+        Err(error) => Err(error),
+        Ok(()) => if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
+            || !callback_matches || !connection_matches || exit.is_ok() || listener != lease {
+                Err(drain_error)
+            } else {
+                match current {
+                    None => Ok(id),
+                    Some(other) if other != lease => Err(replaced),
+                    Some(_) => match cleanup {
+                        Err(error) => Err(error),
+                        Ok(()) => if removed { Ok(id) } else { Err(removal_error) },
+                    },
+                }
+            },
+    },
+{
+    let (listener, connections) =
+        crate::mount_retirement::endpoint_observed(endpoint, (listener, connections))?;
+    crate::hosted_runtime_work::native_mount_revocation_receipt(
+        callbacks, connections, callback_matches, connection_matches, id, lease, listener,
+        exit, current, drain_error, replaced, cleanup, removed, removal_error,
+    )
+}
+
 // A timed-out or failed endpoint observation cannot produce a retirement
 // acknowledgement for a selected, still-registered lease.
 fn endpoint_refusal_withholds_retirement_receipt(
