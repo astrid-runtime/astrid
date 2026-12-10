@@ -488,14 +488,19 @@ async fn assert_single_append_stage_reopens_canonical(
         "stage {stage:?} must leave a durable append intent for recovery"
     );
 
-    // A fresh log view models process restart.  It must recover the durable
-    // successor (including any post-commit fault) before appending again.
-    let reopened = crate::AuditLog::with_test_storage(
-        Box::new(KvAuditStorage {
-            store: Arc::clone(&fault_store),
-        }),
-        keypair,
-    );
+    // Observe the recovered head before another append can replace it.
+    let recovered = KvAuditStorage {
+        store: Arc::clone(&fault_store),
+    };
+    recovered.recover_append_intents().await.unwrap();
+    let log = crate::AuditLog::with_test_storage(Box::new(recovered), keypair);
+    let rows = log.get_session_entries(&session_id).await.unwrap();
+    assert_eq!(rows.len(), setup_entries.saturating_add(1));
+    let last = rows.last().unwrap();
+    let head = log.chain_stats(&session_id, None).await.unwrap().unwrap();
+    assert_eq!(head.head.as_ref(), Some(&last.id), "stage {stage:?}");
+    assert_eq!(head.head_hash, last.content_hash(), "stage {stage:?}");
+    let reopened = log;
     let restarted = tokio::time::timeout(
         std::time::Duration::from_secs(2),
         reopened.append(
