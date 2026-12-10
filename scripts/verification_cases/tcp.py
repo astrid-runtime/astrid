@@ -111,6 +111,15 @@ def audit_and_peer_defects():
         trace,
     )
 
+    yield (
+        "inert TCP publication may lose the exact insertion result",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "    ensures insert.ensures((stream,),out),",
+            "    ensures true,"),
+        trace,
+    )
+
 
 def bind_and_dial_defects():
     inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")

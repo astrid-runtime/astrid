@@ -200,8 +200,8 @@ readiness can accept and reserve a connection through the IO poll imports.
 | `tcp-stream.set-reuseaddr` | Changes address reuse on the selected TCP socket | `net/tcp_stream.rs` | Bind value and actual socket to admission. |
 | `tcp-stream.reuseaddr` | Discloses address reuse on the selected TCP socket | `net/tcp_stream.rs` | Bind returned value and socket to current caller. |
 | `tcp-stream.subscribe-readable` | Publishes an always-ready pollable | `net/tcp_stream.rs` | Prove sentinel allocation has no native read; bind child disposal. |
-| `tcp-stream.read-stream` | Publishes a closed input-stream sentinel | `net/tcp_stream.rs` | Prove sentinel cannot read the underlying socket; bind child disposal. |
-| `tcp-stream.write-stream` | Publishes a closed output-stream sentinel | `net/tcp_stream.rs` | Prove sentinel cannot write to the underlying socket; bind child disposal. |
+| `tcp-stream.read-stream` | Publishes a closed input-stream sentinel | `net/tcp_stream.rs` | The host constructs a closed input sentinel without passing a socket. The checked publication retains the exact insertion result and the sentinel always returns Closed. Native table and child disposal correspondence remain trusted. |
+| `tcp-stream.write-stream` | Publishes a closed output-stream sentinel | `net/tcp_stream.rs` | The host constructs a closed output sentinel without passing a socket. The checked publication retains the exact insertion result and the sentinel always returns Closed. Native table and child disposal correspondence remain trusted. |
 | `udp-socket.send-to` | Refuses; no UDP send | `net/udp_socket.rs` | The host import returns the checked denial without passing a resource or calling a native UDP operation. |
 | `udp-socket.recv-from` | Refuses; no UDP receive | `net/udp_socket.rs` | The host import returns the checked denial without passing a resource or calling a native UDP operation. |
 | `udp-socket.connect` | Refuses; no UDP connect | `net/udp_socket.rs` | The host import returns the checked denial without passing a resource or calling a native UDP operation. |

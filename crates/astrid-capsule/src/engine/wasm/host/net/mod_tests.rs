@@ -33,6 +33,41 @@ async fn udp_stub_pollable_and_destructor_preserve_unrelated_resources() {
     assert!(state.resource_table.is_empty());
 }
 
+#[tokio::test]
+async fn tcp_stub_halves_are_closed_and_release_their_exact_entries() {
+    use super::net::HostTcpStream;
+    use crate::engine::wasm::bindings::astrid::io::streams::{HostInputStream, HostOutputStream};
+    use wasmtime_wasi::p2::{DynInputStream, DynOutputStream, StreamError};
+
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let unrelated = state.resource_table.push("keep").unwrap();
+    // Disabled halves do not need to resolve the source socket.
+    let source = || Resource::<TcpStream>::new_borrow(u32::MAX);
+    let read = HostTcpStream::read_stream(&mut state, source()).unwrap();
+    let write = HostTcpStream::write_stream(&mut state, source()).unwrap();
+    let input = Resource::<DynInputStream>::new_borrow(read.rep());
+    let output = Resource::<DynOutputStream>::new_borrow(write.rep());
+
+    assert!(matches!(
+        state.resource_table.get_mut(&input).unwrap().read(1),
+        Err(StreamError::Closed)
+    ));
+    let writer = state.resource_table.get_mut(&output).unwrap();
+    assert!(matches!(writer.check_write(), Err(StreamError::Closed)));
+    assert!(matches!(
+        writer.write(bytes::Bytes::from_static(b"data")),
+        Err(StreamError::Closed)
+    ));
+    assert!(matches!(writer.flush(), Err(StreamError::Closed)));
+
+    HostInputStream::drop(&mut state, read).await.unwrap();
+    HostOutputStream::drop(&mut state, write).await.unwrap();
+    assert!(state.resource_table.get(&input).is_err());
+    assert!(state.resource_table.get(&output).is_err());
+    assert_eq!(state.resource_table.delete(unrelated).unwrap(), "keep");
+    assert!(state.resource_table.is_empty());
+}
+
 #[test]
 fn unavailable_udp_calls_return_capability_denied() {
     use super::net::{HostUdpSocket, UdpSocket};
