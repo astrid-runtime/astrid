@@ -7,6 +7,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "A weakened revocation target contract may substitute another allocation",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures target == match current {",
+            "    ensures target.is_ok() == (match current {",
+        ).replace("    },\n{\n    use crate::storage_lease_requester", "    }).is_ok(),\n{\n    use crate::storage_lease_requester", 1),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
         "A weakened requester contract may change the explicit revocation refusal",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
         lambda text: replace_once(

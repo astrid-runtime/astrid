@@ -102,6 +102,54 @@ fn render_native_revocation<V>(
     )
 }
 
+// Follow the request from its first registry observation to the administrative
+// response. The later registry observation is independently sampled.
+fn render_authorized_native_revocation<V>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requested: u64, initial: Option<u64>, current: Option<u64>,
+    issued: Option<[u8; 32]>, caller: Option<[u8; 32]>,
+    grants: &crate::mount_management_authority::MountGrants,
+    listener: u64, exit: &Result<V, ()>,
+    callback_matches: bool, connection_matches: bool, removed: bool,
+    missing: String, denied: String, drain_error: String, replaced: String,
+    cleanup: Result<(), String>, removal_error: String,
+) -> (reply: Result<u64, String>)
+    ensures reply == match initial {
+        None => Err(missing),
+        Some(lease) => {
+            if !(grants.full || grants.write
+                || (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@))
+            {
+                Err(denied)
+            } else if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
+                || !callback_matches || !connection_matches || exit.is_ok() || listener != lease
+            {
+                Err(drain_error)
+            } else {
+                match current {
+                    None => Ok(requested),
+                    Some(other) if other != lease => Err(replaced),
+                    Some(_) => match cleanup {
+                        Err(error) => Err(error),
+                        Ok(()) => if removed { Ok(requested) } else { Err(removal_error) },
+                    },
+                }
+            }
+        },
+    },
+{
+    let cross_owner = grants.allows_cross_owner(true);
+    let lease = crate::hosted_mount_retirement_receipts::resolve_explicit_revocation_target(
+        requested, initial, issued, caller, cross_owner, missing, denied,
+    )?;
+    render_native_revocation(
+        callbacks, connections, requested, lease, listener, exit,
+        callback_matches, connection_matches, removed, current,
+        drain_error, replaced, cleanup, removal_error,
+    )
+}
+
 // If the initial registry lookup cannot select a lease, the response carries
 // its refusal. An absent lookup never invokes the authorization adapter.
 fn render_revocation_lookup_refusal<L, Authorize>(

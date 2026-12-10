@@ -100,7 +100,13 @@ lookup and requester gate preserve the observed registry allocation through
 selection. A missing row returns the not-found error. A present row requires
 matching registered requester UIDs or admitted cross-owner authority. A
 failed requester check returns its denial before selecting a retirement target.
-The native registry and principal directory provide the observations.
+A composed proof follows the initial request through the write-sensitive
+cross-owner grant decision, requester lookup, and receipt rendering. It uses
+the selected allocation for drain validation and cleanup even when the later
+registry observation differs. A read grant alone cannot authorize retirement
+of another requester's lease. Native capability admission, registry and
+principal directory lookups, and the timing of those observations remain
+refinement boundaries.
 A native test holds the callback open after cancelling the waiter and
 checks that shutdown still waits. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked

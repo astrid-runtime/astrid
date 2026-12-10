@@ -150,10 +150,10 @@ fn absent_retry_preserves_internal_receipt_but_refuses_explicit_request<L, Clean
 
 // Only the exact registry allocation bound to the caller may become an
 // explicit retirement target. An authorized cross-owner request still needs a row.
-fn resolve_explicit_revocation_target<L>(
+pub(super) fn resolve_explicit_revocation_target<L, E>(
     id: u64, current: Option<L>, issued: Option<[u8; 32]>, caller: Option<[u8; 32]>,
-    cross_owner: bool, missing: u64, denied: u64,
-) -> (target: Result<L, u64>)
+    cross_owner: bool, missing: E, denied: E,
+) -> (target: Result<L, E>)
     ensures target == match current {
         None => Err(missing),
         Some(lease) => if cross_owner
@@ -166,7 +166,7 @@ fn resolve_explicit_revocation_target<L>(
         &id,
         |requested: &u64| -> (row: Option<L>) requires *requested == id
             ensures row == current { current },
-        |observed: L| -> (out: Result<L, u64>)
+        |observed: L| -> (out: Result<L, E>)
             ensures out == if cross_owner
                 || (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@)
             { Ok(observed) } else { Err(denied) },
@@ -174,14 +174,13 @@ fn resolve_explicit_revocation_target<L>(
             authorize_management_lease(
                 observed, issued, cross_owner,
                 || -> (resolved: Option<[u8; 32]>) ensures resolved == caller { caller },
-                || -> (error: u64) ensures error == denied { denied },
+                || -> (error: E) ensures error == denied { denied },
             )
         },
     );
     crate::mount_retirement::retirement_target(
-        selected, || -> (error: u64) ensures error == missing { missing },
+        selected, || -> (error: E) ensures error == missing { missing },
     )
 }
-
 
 }
