@@ -158,6 +158,12 @@ def consumer_defects():
         )
     disposal = Path("crates/astrid-capsule/src/engine/wasm/host/io/disposal.rs")
     disposal_trace = Path("verification/hosted_io_disposal.rs")
+    yield (
+        "subscription disposal loses the release-on-removal guarantee", disposal,
+        lambda s: replace_once(s,
+            "ensures out == if removed && count > 0 { (count - 1) as usize } else { count },",
+            "ensures out <= count,"), disposal_trace,
+    )
     for name, original, changed in [
         ("loses borrowed refusal", "Err(Refusal::Borrowed) => owned.ensures((&handle,),false)", "Err(Refusal::Borrowed) => true"),
         ("loses the lookup error", "children.ensures((&table,&handle),Err(e))", "true"),

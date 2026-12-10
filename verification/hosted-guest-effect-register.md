@@ -352,7 +352,7 @@ receiver notification channel.
 | `publish-as` | Ignores the guest principal argument; derives principal and device from ingress and attempts publication through the selected socket | `ipc.rs` | Bind authenticated ingress, live socket UID, request owner, actual queue frame and audit to the admitted call. |
 | `subscribe` | Creates a routed receiver for a topic pattern and principal scope, inserts it into the resource table and increments the count | `ipc.rs` | Bind ACL decision, route scope, capsule generation, table entry and audit firehose policy across later reads and drop. |
 | `get-interceptor-bindings` | Discloses the Store's captured interceptor handle, action and topic metadata | `ipc.rs` | Bind the snapshot to this capsule generation and prevent stale or foreign metadata disclosure. |
-| `[drop]subscription` | Deletes the selected resource-table entry and decrements the subscription count after success | `ipc/subscription.rs` | Bind the exact receiver disposal and count to its owner; account for concurrent delivery and cancellation. |
+| `[drop]subscription` | Deletes the selected resource-table entry and decrements the subscription count after success | `ipc/subscription.rs` | Checked disposal validates ownership, type and child edges under the same exclusive table borrow. The composed quota transition releases one charge only after successful removal of the selected receiver. Host regression exercises the selected and peer routes and preserves unrelated rows and charges across refusals. Receiver deregistration and Wasmtime identity across Store reset remain refinement obligations. |
 
 ### Guest identity effect register
 
