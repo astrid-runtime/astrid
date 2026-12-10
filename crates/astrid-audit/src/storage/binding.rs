@@ -35,4 +35,19 @@ impl Index {
         if belongs { Ok(row) } else { Err(()) }
     }
 }
+/// Derive the stored key and encoded value from the same signed row.
+pub(super) fn encode_row<R, K, V, E, Key, Encode>(
+    row: &R, key: Key, encode: Encode,
+) -> (stored: Result<(K, V), E>)
+    where Key: FnOnce(&R) -> K, Encode: FnOnce(&R) -> Result<V,E>,
+    requires key.requires((row,)), encode.requires((row,)),
+    ensures match stored {
+        Ok((k,v)) => key.ensures((row,), k) && encode.ensures((row,), Ok(v)),
+        Err(e) => encode.ensures((row,), Err(e)),
+    },
+{
+    let value = encode(row)?;
+    Ok((key(row), value))
+}
+
 }

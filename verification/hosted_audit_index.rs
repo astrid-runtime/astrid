@@ -28,4 +28,15 @@ fn lookup<'a>(session: u128, entry: u128, decoded: Option<Record<'a>>) -> (out: 
     let selected = Index::Session(session).bind(stored, coordinates)?;
     Ok(Some(selected))
 }
+fn signed_row_uses_its_own_key_and_encoding(row: &(u128, u64), serialized: Result<u64, u8>)
+    -> (stored: Result<(u128, u64), u8>)
+    ensures stored == match serialized { Ok(value) => Ok((row.0, value)), Err(error) => Err(error) },
+{
+    crate::audit_binding::encode_row(row,
+        |entry: &(u128,u64)| -> (key: u128) requires entry == row ensures key == entry.0 { entry.0 },
+        |entry: &(u128,u64)| -> (value: Result<u64,u8>) requires entry == row
+            ensures value == serialized { serialized },
+    )
+}
+
 }

@@ -263,10 +263,14 @@ impl KvAuditStorage {
         chain_key: &str,
         entry: &AuditEntry,
     ) -> AuditResult<bool> {
-        let entry_data = serde_json::to_vec(entry)
-            .map_err(|error| AuditError::SerializationError(error.to_string()))?;
+        let (entry_key, entry_data) =
+            super::binding::encode_row(entry, |row| row.id.0.to_string(), serde_json::to_vec)
+                .map_err(|error| AuditError::SerializationError(error.to_string()))?;
         let entry_bytes = u64::try_from(entry_data.len()).unwrap_or(u64::MAX);
-        prepared.entries.push((entry.id.0.to_string(), entry_data));
+        prepared
+            .committed_entries
+            .push((entry_key.clone(), vec![1]));
+        prepared.entries.push((entry_key, entry_data));
         let session_key = entry.session_id.0.to_string();
         let sequence = self
             .allocate_session_sequence(&mut prepared.sequences, &session_key)
@@ -275,9 +279,6 @@ impl KvAuditStorage {
             format!("{session_key}:{:020}:{}", sequence.value(), entry.id.0),
             vec![1],
         ));
-        prepared
-            .committed_entries
-            .push((entry.id.0.to_string(), vec![1]));
         let state = prepared.chains.get_mut(chain_key).ok_or_else(|| {
             AuditError::StorageError("audit batch chain state disappeared".to_owned())
         })?;

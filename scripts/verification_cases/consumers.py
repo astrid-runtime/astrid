@@ -52,6 +52,14 @@ def consumer_defects():
         ),
         Path("verification/hosted_guest_audit.rs"),
     )
+    yield (
+        "audit storage row may use a different entry key",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(
+            text, "key.ensures((row,), k) && encode.ensures", "encode.ensures",
+        ),
+        Path("verification/hosted_audit_index.rs"),
+    )
     yield from device_authority.request_identity_defects()
     yield from authority.live_token_consumers()
     for label, clause in [
