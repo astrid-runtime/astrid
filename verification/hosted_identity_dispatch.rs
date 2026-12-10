@@ -36,4 +36,17 @@ fn denied_link_does_not_dispatch(
     }, grants, denied)
 }
 
+fn new_named_user_rows(user: u128, name: u64) -> (out: (u128, (u128, u64)))
+    ensures out == (user, (user, name)),
+{
+    crate::identity_create_commit::named_rows(
+        &user, name,
+        |id: &u128| -> (row: u128) ensures row == *id, { *id },
+        |id: &u128, key: u64| -> (index: (u128, u64))
+            ensures index == (*id, key), { (*id, key) },
+        |row: u128, index: (u128,u64)| -> (batch: (u128,(u128,u64)))
+            ensures batch == (row,index), { (row,index) },
+    )
+}
+
 }

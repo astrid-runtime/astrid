@@ -182,6 +182,12 @@ def defects():
             lambda source: replace_once(source, "while i < grants.len()", "while i < grants.len() && i == 0"),
         ),
         (
+            "named identity batch may lose its user-row correspondence",
+            Path("crates/astrid-storage/src/identity/create_commit.rs"),
+            lambda source: replace_once(source, "        user_row.ensures((user,), row) && name_row.ensures", "        name_row.ensures"),
+            Path("verification/hosted_identity_dispatch.rs"),
+        ),
+        (
             "identity store work may be constructed after permission denial",
             Path("crates/astrid-capsule/src/security/identity.rs"),
             lambda source: replace_once(source, "        permission?;\n        Ok(dispatch(self.store, self.effect))", "        Ok(dispatch(self.store, self.effect))"),

@@ -208,3 +208,65 @@ async fn checkpoint_reuses_unchanged_chunked_values() {
     assert!(store.list_keys(namespace).await.unwrap().is_empty());
     store.close().await.unwrap();
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn named_identity_creation_survives_abrupt_exit_as_one_batch() {
+    use crate::{IdentityStore, KvIdentityStore, ScopedKvStore};
+
+    const CHILD: &str = "ASTRID_NAMED_IDENTITY_BATCH_FIXTURE";
+    const TEST: &str = "kv::tree_tests::chunked_value_tests::named_identity_creation_survives_abrupt_exit_as_one_batch";
+    const COMMITTED: i32 = 76;
+
+    let open = |root: &std::path::Path| {
+        let engine = Arc::new(
+            DurableEngine::open(
+                root,
+                TestIdentity,
+                Utf8Codec,
+                RecoveryLimits::process_addressable(),
+            )
+            .unwrap(),
+        );
+        let backend =
+            TreeKvStore::<String, TestIdentity, Resolver, _>::from_engine(engine, Resolver);
+        let scope = ScopedKvStore::new(Arc::new(backend), "alice:capsule:identity").unwrap();
+        KvIdentityStore::new(scope)
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    if let Some(path) = std::env::var_os(CHILD) {
+        runtime.block_on(async {
+            let store = open(std::path::Path::new(&path));
+            store.create_user(Some("named fixture")).await.unwrap();
+            // Do not run destructors, checkpoint, or close the store.
+            std::process::exit(COMMITTED);
+        });
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", TEST])
+        .env(CHILD, temp.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        child.status.code(),
+        Some(COMMITTED),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+
+    runtime.block_on(async {
+        let store = open(temp.path());
+        let from_name = store
+            .get_user_by_name("named fixture")
+            .await
+            .unwrap()
+            .unwrap();
+        let from_id = store.get_user(from_name.id).await.unwrap().unwrap();
+        assert_eq!(from_name.id, from_id.id);
+        assert_eq!(from_id.display_name.as_deref(), Some("named fixture"));
+    });
+}

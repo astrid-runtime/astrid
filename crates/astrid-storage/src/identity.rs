@@ -26,6 +26,7 @@ use astrid_core::principal::PrincipalId;
 use crate::PrincipalDirectory;
 use crate::kv::ScopedKvStore;
 
+mod create_commit;
 mod deletion;
 mod links;
 mod persistence;
@@ -260,14 +261,7 @@ impl IdentityStore for KvIdentityStore {
             user = user.with_display_name(name);
         }
 
-        self.persist_user(&user).await?;
-
-        // Index by display name if provided.
-        // Note: this overwrites any existing name index entry. The name index is
-        // a best-effort lookup for config resolution, not a uniqueness constraint.
-        // Last writer wins - the most recently created user with a given name
-        // will be found by `get_user_by_name`.
-        self.index_display_name(&user).await?;
+        self.persist_frontend_user(&user).await?;
 
         Ok(user)
     }
