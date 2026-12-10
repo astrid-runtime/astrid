@@ -38,6 +38,20 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn live_endpoint_times_out_without_removing_the_endpoint() {
+        let work = tempfile::tempdir().unwrap();
+        let endpoint = work.path().join("callback");
+        let listener = local_transport::bind(&endpoint).unwrap();
+
+        let error = wait_until_absent(&endpoint).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(local_transport::endpoint_is_present(&endpoint).unwrap());
+
+        drop(listener);
+        wait_until_absent(&endpoint).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn waits_for_the_endpoint_owner_to_close() {
         let work = tempfile::tempdir().unwrap();
         let endpoint = work.path().join("callback");
