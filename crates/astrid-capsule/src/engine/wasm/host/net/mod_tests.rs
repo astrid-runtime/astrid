@@ -426,6 +426,48 @@ async fn dns_alias_rebinding_stops_a_pending_resolver_before_its_next_poll() {
     assert!(matches!(result, Err(ErrorCode::Closed)));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dns_device_retirement_wakes_the_pending_resolver_and_waits_for_drop() {
+    use crate::engine::wasm::test_fixtures::register_stream_caller;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let key = register_stream_caller(&mut state, temporary.path());
+    let principal = state.effective_principal();
+    let sessions = state.device_sessions.clone();
+    let cancel = state.effective_cancel_token();
+    let fallback_cancel = cancel.clone();
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (released, dropped) = tokio::sync::oneshot::channel::<()>();
+    let span = std::time::Duration::from_secs(5);
+
+    let lookup = tokio::task::spawn_blocking(move || {
+        stream::lookup_dns(&state, &cancel, async move {
+            let released = released;
+            entered.send(()).unwrap();
+            std::future::pending::<()>().await;
+            drop(released);
+            Ok(Vec::new())
+        })
+    });
+
+    let drained = tokio::time::timeout(span, async {
+        waiting.await.unwrap();
+        sessions.retire(&principal, &key).await.unwrap();
+        assert!(
+            dropped.await.is_err(),
+            "resolver must be dropped without completion"
+        );
+    })
+    .await;
+    if drained.is_err() {
+        fallback_cancel.cancel();
+    }
+    let result = lookup.await.unwrap();
+    drained.expect("device retirement must wake and drain the resolver");
+    assert!(matches!(result, Err(ErrorCode::Closed)));
+}
+
 #[tokio::test]
 async fn outbound_connect_checks_all_resolved_answers_before_dialling() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
