@@ -127,6 +127,7 @@ jobs:
             "storage_mount::process_broker::process_cleanup::tests::cleanup_retries_after_failed_root_removal"
             "storage_mount::process_broker::process_cleanup::tests::failed_fleet_stop_keeps_all_projection_leases_for_retry"
             "storage_mount::process_broker::pending_mount::tests::undelivered_mount_cleanup_survives_owning_runtime_drop"
+            "runtime_work::tests::synchronous_reply_poll_holds_work_gate_until_it_returns"
             "storage_mount::expiry::tests::reply_poll_holds_the_deadline_lock_and_never_renews_it"
             "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_pending_mount_refusal_flush"
             "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_partial_mount_refusal"
@@ -145,6 +146,8 @@ jobs:
             fi
           done
           cargo test --locked -p astrid-kernel --lib storage_mount::
+          cargo test --locked -p astrid-kernel --lib -- \
+            --exact runtime_work::tests::synchronous_reply_poll_holds_work_gate_until_it_returns
           cargo test --locked -p astrid-kernel --lib -- \
             --exact kernel_router::admin::storage_mount_handlers::tests::read_authority_inspects_but_cannot_manage_another_lease
 

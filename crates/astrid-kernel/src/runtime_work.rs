@@ -355,6 +355,27 @@ mod tests {
         .expect("the last permit must release both remaining drain waiters");
     }
 
+    #[test]
+    fn synchronous_reply_poll_holds_work_gate_until_it_returns() {
+        let gate = RuntimeWork::default();
+        assert_eq!(
+            gate.while_open(|| {
+                assert!(matches!(
+                    gate.state.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                11
+            }),
+            Some(11)
+        );
+        assert!(gate.state.try_lock().is_ok());
+        gate.seal();
+        assert_eq!(
+            gate.while_open(|| panic!("a sealed gate cannot poll the transport")),
+            None::<()>
+        );
+    }
+
     #[tokio::test]
     async fn cancelling_a_task_releases_its_work_permit_before_drain() {
         use std::sync::Arc;
