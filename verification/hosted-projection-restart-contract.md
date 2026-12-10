@@ -107,7 +107,8 @@ returns an error. Native pipe liveness and completion of cancelled I/O
 remain platform obligations. The native revocation test retains
 the same sealed registry allocation and manifest until a successful retry. The retry proof treats a missing endpoint as already removed,
 then requires confirmed removal of the original registry allocation before
-returning that lease's receipt. If the slot instead holds a replacement allocation,
+returning that lease's receipt. On Windows the retry proof also requires a fresh
+successful endpoint observation before taking this path. If the slot instead holds a replacement allocation,
 the checked retry refuses before either resource cleanup or registry removal.
 The native test preserves the old manifest and the replacement's endpoint and
 registry allocation. A worker finishing an already selected lease can acknowledge

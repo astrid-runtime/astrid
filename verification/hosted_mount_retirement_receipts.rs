@@ -72,6 +72,21 @@ fn retry_acknowledges_only_the_selected_mount(
     )
 }
 
+// The Windows retry must pass the fresh observation before taking the
+// already-absent endpoint path and removing the original registry allocation.
+fn windows_endpoint_retry_acknowledges_only_the_selected_mount(
+    endpoint: Result<(), String>, id: u64, lease: u64, removed: bool,
+) -> (receipt: Result<u64, String>)
+    ensures match endpoint {
+        Err(error) => receipt == Err(error),
+        Ok(()) => receipt.is_ok() == removed,
+    },
+    receipt matches Ok(confirmed) ==> confirmed == id,
+{
+    let (id, lease) = crate::mount_retirement::endpoint_observed(endpoint, (id, lease))?;
+    retry_acknowledges_only_the_selected_mount(id, lease, removed)
+}
+
 // A stale retry cannot touch either allocation once its registry slot was replaced.
 fn replaced_slot_refuses_mount_retry_before_resource_cleanup<Cleanup, Remove>(
     id: u64, original: u64, replacement: u64, replaced: String,

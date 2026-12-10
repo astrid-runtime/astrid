@@ -132,6 +132,15 @@ def consumer_defects():
         ),
     )
     yield (
+        "Windows cleanup retry may acknowledge a different allocation",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "        receipt matches Ok(confirmed) ==> confirmed == id,\n{",
+            "        true,\n{",
+        ),
+    )
+    yield (
         "Windows revocation response may lose the endpoint observation error",
         Path("verification/hosted_mount_admission.rs"),
         lambda text: replace_once(
