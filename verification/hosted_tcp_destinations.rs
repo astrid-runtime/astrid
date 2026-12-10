@@ -166,6 +166,29 @@ fn audited_tcp_resolution_retains_endpoint<'a,Resolve>(
     Ok((name,selected_port,dial(observed,selected_port)))
 }
 
+// Connect hands off only the admitted list. Confirming the observed peer
+// returns precisely the connected socket and requires membership in that list.
+fn admitted_tcp_peer_retains_socket<S>(
+    answers:&[(bool,u16,u128)], port:u16, peer:(bool,u16,u128), socket:S,
+) -> (out:Option<S>)
+    ensures out.is_some() ==> out == Some(socket) && peer.0 && peer.1 == port
+        && exists|i:int| 0 <= i < answers.len() && #[trigger] answers@[i] == peer,
+{
+    let Ok(selected) = dial(answers,port) else { return None; };
+    let same = |a:&(bool,u16,u128), b:&(bool,u16,u128)| -> (equal:bool)
+        ensures equal == (*a == *b),
+    { a.0 == b.0 && a.1 == b.1 && a.2 == b.2 };
+    let out = crate::tcp_destinations::confirm_peer(selected, &peer, socket, same,
+        Ghost(|a:&(bool,u16,u128), b:&(bool,u16,u128)| *a == *b));
+    proof {
+        if out.is_some() {
+            let i = choose|i:int| 0 <= i < selected.len() && #[trigger] selected@[i] == peer;
+            assert(selected@[i].0 && selected@[i].1 == port);
+        }
+    }
+    out
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),

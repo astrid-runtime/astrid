@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import audit_recovery, authority, device_authority, file_descriptor, file_open, http, mcp, mount_consumers, mount_work, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, workspace_commit
+from . import audit_recovery, authority, device_authority, file_descriptor, file_open, http, mcp, mount_consumers, mount_work, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, tcp, workspace_commit
 from .common import (
     AUTHORITY,
     MODEL,
@@ -15,14 +15,7 @@ def consumer_defects():
     yield from audit_recovery.audit_admission_consumers()
     yield from device_authority.request_identity_defects()
     yield from authority.live_token_consumers()
-    yield (
-        "outbound TCP audit may replace the DNS endpoint",
-        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
-        lambda source: replace_once(source,
-            "    ensures out == match audit { Ok(()) => Ok((host,port)), Err(error) => Err(error) },",
-            "    ensures out.is_ok() == audit.is_ok(),"),
-        Path("verification/hosted_tcp_destinations.rs"),
-    )
+    yield from tcp.audit_and_peer_defects()
     for label, clause in [
         ("writer identity", "ensures spells(id@, text@),"),
         ("reader identity", "ensures forall|id: [u8; 16]| #[trigger] spells(id@, text@) ==> out == Some(id),"),
@@ -154,81 +147,7 @@ def consumer_defects():
             lambda s, a=original, b=changed: replace_once(s, a, b), splice_trace,
         )
     yield from runtime_residency.defects()
-    inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")
-    quota = inbound.with_name("reservation.rs")
-    yield ("denied TCP delivery may skip closing its accepted socket", quota,
-           lambda s: replace_once(s, "delivery == Err(error) && refuse.ensures((accepted,), ())", "delivery == Err(error)"),
-           Path("verification/hosted_tcp_destinations.rs"))
-    yield ("pending TCP release may retain its reservation", quota,
-           lambda s: replace_once(s, "    ensures final(slot).is_none(),\n        match *old(slot)", "    ensures true,\n        match *old(slot)"),
-           Path("verification/hosted_tcp_destinations.rs"))
-    yield (
-        "TCP readiness reservation loses the audited connection",
-        quota,
-        lambda s: replace_once(s, "        audit.ensures((&accepted, update.is_ok()), ()),", "        true,"),
-        Path("verification/hosted_tcp_destinations.rs"),
-    )
-
-    yield (
-        "TCP readiness may discard a different peer",
-        quota,
-        lambda s: replace_once(s, "=> observed == Some(peer)",
-                               "=> true"),
-        Path("verification/hosted_tcp_destinations.rs"),
-    )
-
-    yield (
-        "TCP readiness may reserve after a denied device observation",
-        quota,
-        lambda s: replace_once(s, "        (!caller_matches || !device_admitted) ==> !allowed,",
-                               "        true,"),
-        Path("verification/hosted_tcp_destinations.rs"),
-    )
-
-    yield (
-        "readiness allocation loses the exact inserted watcher",
-        quota,
-        lambda s: replace_once(
-            s, "        ||| exists|parent: P| after",
-            "        ||| outcome.is_ok()\n        ||| exists|parent: P| after",
-        ),
-        Path("verification/hosted_tcp_destinations.rs"),
-    )
-
-    inbound_trace = Path("verification/hosted_tcp_destinations.rs")
-    for name, source, original, changed in [
-        ("loses the published observation", inbound, "Ok(observed)\n            } else { Err(observed) },", "out\n            } else { Err(observed) },"),
-        ("loses nonloopback refusal", inbound, "else { out.is_none() },", "else { true },"),
-        ("accepts a zero assigned port", inbound_trace, "target.confirm((actual,assigned),", "target.confirm((actual,if assigned == 0 { 1 } else { assigned }),"),
-        ("uses an unrelated fixed port", inbound_trace, "Target::admit(request, port)", "Target::admit(request, 0)"),
-        ("changes the admitted address", inbound, "t.requested() == (address, port)", "t.requested().1 == port"),
-        ("forgets the OS operand", inbound, "out == self.requested()", "out.1 == self.requested().1"),
-        ("permits a mismatched endpoint", inbound, "} else { Err(observed) },", "} else { out },"),
-        ("allows a missing table rollback", quota, "Err(RegisterError::Table(e)) => charged.push(Event::Publish(socket,Err(e))).push(Event::Release)", "Err(RegisterError::Table(e)) => final(table).events()"),
-        ("loses published handle identity", quota, "Ok(handle) => charged.push(Event::Publish(socket,Ok(handle)))", "Ok(handle) => final(table).events()"),
-        ("allows quota refusal for a claimed socket", quota, "==> charge is Fresh", "==> true"),
-        ("forgets the accepted socket", quota, "*old(slot) == Some(value)", "old(slot).is_some()"),
-        ("retains a spent accept slot", quota, "final(slot).is_none(),\n        match admission", "true,\n        match admission"),
-        ("allows fresh accept at capacity", quota, "&& n < limit", "&& n <= limit"),
-        ("loses the reserved unit", quota, "n as int == count as int + 1", "n > count"),
-        ("loses full-capacity refusal", quota, "else { next.is_none() }", "else { true }"),
-    ]:
-        yield (
-            f"inbound TCP {name}", source,
-            lambda s, a=original, b=changed: replace_once(s, a, b), inbound_trace,
-        )
-    tcp = Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs")
-    tcp_trace = Path("verification/hosted_tcp_destinations.rs")
-    for name, original, changed in [
-        ("loses empty-answer refusal", "(out matches Err(Refusal::Empty)) == (answers.len() == 0)", "answers.len() == 0 ==> (out matches Err(Refusal::Empty))"),
-        ("loses the rejected address", "&& #[trigger] check.ensures((&answers@[i],port),false)", "&& (#[trigger] check.ensures((&answers@[i],port),false) || port == 0)"),
-        ("loses a successful address check", "==> #[trigger] check.ensures((&answers@[i],port),true)", "==> (#[trigger] check.ensures((&answers@[i],port),true) || port == 0)"),
-        ("loses the exact dial list", "out matches Ok(r) ==> dial.ensures((answers,),r)", "out matches Ok(r) ==> true"),
-    ]:
-        yield (
-            f"TCP dial {name}", tcp,
-            lambda s, a=original, b=changed: replace_once(s, a, b), tcp_trace,
-        )
+    yield from tcp.bind_and_dial_defects()
     for name, original, changed in [
         ("loses the observed result", "ensures out == if cancelled || retired { None } else { Some(observed) }", "ensures out.is_some() == (!cancelled && !retired)"),
         ("loses the refusal", "ensures out == if cancelled || retired { None } else { Some(observed) }", "ensures !cancelled && !retired ==> out == Some(observed)"),

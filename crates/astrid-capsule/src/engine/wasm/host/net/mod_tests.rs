@@ -380,6 +380,23 @@ async fn outbound_connect_checks_all_resolved_answers_before_dialling() {
     );
 }
 
+#[tokio::test]
+async fn outbound_peer_confirmation_rejects_socket_outside_offered_addresses() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = listener.local_addr().unwrap();
+    let connection = tokio::net::TcpStream::connect(target).await.unwrap();
+    let mut unoffered = target;
+    unoffered.set_port(if target.port() == u16::MAX {
+        target.port() - 1
+    } else {
+        target.port() + 1
+    });
+    assert!(matches!(
+        stream::confirm_connected_peer(&[unoffered], connection),
+        Err(ErrorCode::AirlockRejected)
+    ));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn equivalent_ipv6_spellings_publish_the_same_worker_listener() {
     let probe = match std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)) {

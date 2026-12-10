@@ -38,4 +38,35 @@ pub(super) fn connect<'a,A,R,C,F>(answers: &'a [A], port:u16, check:C, dial:F)
     }
     Ok(dial(answers))
 }
+
+/// Retain the connected socket only if its observed peer was offered to the dial.
+pub(super) fn confirm_peer<A,S,Matches>(answers:&[A], peer:&A, socket:S, matches:Matches,
+    Ghost(same): Ghost<spec_fn(&A,&A)->bool>)
+    -> (out:Option<S>)
+    where Matches:Fn(&A,&A)->bool,
+    requires forall|answer:&A| #[trigger] matches.requires((answer,peer)),
+        forall|answer:&A, output:bool| #[trigger] matches.ensures((answer,peer),output)
+            ==> output == same(answer,peer),
+    ensures out == if exists|i:int| 0 <= i < answers.len() && #[trigger] same(&answers@[i],peer) {
+        Some(socket)
+    } else { None },
+{
+    let mut i = 0;
+    while i < answers.len()
+        invariant i <= answers.len(),
+            forall|answer:&A| #[trigger] matches.requires((answer,peer)),
+            forall|answer:&A, output:bool| #[trigger] matches.ensures((answer,peer),output)
+                ==> output == same(answer,peer),
+            forall|j:int| 0 <= j < i ==> !(#[trigger] same(&answers@[j],peer)),
+        decreases answers.len() - i,
+    {
+        if matches(&answers[i],peer) {
+            assert(same(&answers@[i as int],peer));
+            return Some(socket);
+        }
+        assert(!same(&answers@[i as int],peer));
+        i += 1;
+    }
+    None
+}
 }

@@ -14,7 +14,7 @@ pub(super) async fn connect_resolved(
     port: u16,
     allowed_ip: impl Fn(std::net::IpAddr) -> bool,
 ) -> Result<tokio::net::TcpStream, super::ErrorCode> {
-    super::destinations::connect(
+    let socket = super::destinations::connect(
         answers,
         port,
         |address, allowed_port| address.port() == allowed_port && allowed_ip(address.ip()),
@@ -25,7 +25,23 @@ pub(super) async fn connect_resolved(
         super::destinations::Refusal::Denied => super::ErrorCode::AirlockRejected,
     })?
     .await
-    .map_err(super::map_io_err)
+    .map_err(super::map_io_err)?;
+    confirm_connected_peer(answers, socket)
+}
+
+pub(super) fn confirm_connected_peer(
+    answers: &[std::net::SocketAddr],
+    socket: tokio::net::TcpStream,
+) -> Result<tokio::net::TcpStream, super::ErrorCode> {
+    let peer = socket.peer_addr().map_err(super::map_io_err)?;
+    super::destinations::confirm_peer(
+        answers,
+        &peer,
+        socket,
+        PartialEq::eq,
+        vstd::prelude::Ghost::assume_new(),
+    )
+    .ok_or(super::ErrorCode::AirlockRejected)
 }
 
 /// Host-side cap on a single byte-stream read/peek buffer.
