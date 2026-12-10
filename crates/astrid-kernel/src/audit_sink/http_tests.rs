@@ -261,3 +261,71 @@ async fn committed_completion_is_durable_with_its_outcome() {
     ));
     kernel_sink.shutdown();
 }
+
+/// Shutdown must see the append even before the detached task's first poll.
+#[tokio::test]
+async fn shutdown_drains_an_http_completion_submitted_before_its_first_poll() {
+    let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
+    let session = SessionId::new();
+    let kernel_sink = Arc::new(sink(&log, &session));
+    let principal = PrincipalId::new("alice").unwrap();
+    let receipt = kernel_sink
+        .commit(
+            &principal,
+            HostAuditEvent::HttpRequest(request("api.example.com")),
+            HostAuditOutcome::Allowed,
+        )
+        .await;
+    let request_entry_id = receipt.entry_id.clone().expect("durable request");
+    Arc::clone(&kernel_sink).complete_http_detached(
+        principal.clone(),
+        astrid_capsule::DetachedHttpCompletion {
+            request: receipt,
+            status: Some(200),
+            body_hash: None,
+            body_len: 0,
+            complete: false,
+            request_ids: Vec::new(),
+            failure: None,
+        },
+    );
+    // This runtime has one thread. The detached task has not been polled yet.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        kernel_sink.shutdown_with_detached_http(),
+    )
+    .await
+    .expect("audit drains");
+    let entries = log.get_session_entries(&session).await.expect("entries");
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| matches!(
+                &entry.action,
+                AuditAction::HttpResponse { request_entry_id: Some(id), complete: false, .. }
+                    if *id == request_entry_id
+            ))
+            .count(),
+        1
+    );
+    Arc::clone(&kernel_sink).complete_http_detached(
+        principal,
+        astrid_capsule::DetachedHttpCompletion {
+            request: HostAuditReceipt::default(),
+            status: None,
+            body_hash: None,
+            body_len: 0,
+            complete: false,
+            request_ids: Vec::new(),
+            failure: None,
+        },
+    );
+    assert_eq!(kernel_sink.health().failed, 1);
+    assert_eq!(
+        log.get_session_entries(&session)
+            .await
+            .expect("entries")
+            .len(),
+        entries.len()
+    );
+}
