@@ -262,7 +262,7 @@ jobs:
             audit_sink::http_tests::kernel_shutdown_persists_submitted_http_completion_before_close \
             audit_sink::http_tests::restart_reconciles_only_unanswered_http_requests_and_is_idempotent \
             audit_sink::http_tests::off_runtime_http_completion_is_committed_before_return \
-            audit_sink::lane::tests::detached_http_completion_retains_its_record_at_lane_capacity; do
+            audit_sink::lane::tests::detached_http_completion_is_loss_accounted_at_lane_capacity; do
             if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
               echo "::error::Required HTTP audit drain test was not discovered: $test"
               exit 1

@@ -63,7 +63,7 @@ fn coverage_records_stay_individual_and_overflow_commits_to_their_payload() {
 }
 
 #[test]
-fn detached_http_completion_retains_its_record_at_lane_capacity() {
+fn detached_http_completion_is_loss_accounted_at_lane_capacity() {
     let now = Instant::now();
     let principal = alice();
     let mut lanes = Lanes::new(1, false);
@@ -86,22 +86,23 @@ fn detached_http_completion_retains_its_record_at_lane_capacity() {
         at: Timestamp::now(),
     };
     assert_eq!(lanes.push_call(&principal, call(), now), Pushed::Queued);
-    assert_eq!(
-        lanes.push_http_completion(&principal, call(), now),
-        Pushed::Queued
-    );
-    assert_eq!(lanes.queued_calls, 2);
-    assert_eq!(lanes.queue_full, 0);
-    let slots = lanes.take(2, now);
-    assert_eq!(slots.len(), 2);
-    for slot in slots {
-        assert!(matches!(
-            slot.request(&SessionId::SYSTEM).action,
-            AuditAction::HttpResponse {
-                sequence: 7, status: Some(206), body_hash: Some(hash), complete: false, ..
-            } if hash == body_hash
-        ));
+    for _ in 0..10 {
+        assert_eq!(lanes.push_call(&principal, call(), now), Pushed::Lost);
     }
+    assert_eq!(lanes.queued_calls, 11);
+    assert_eq!(lanes.queue_full, 10);
+    let slots = lanes.take(11, now);
+    assert_eq!(slots.len(), 2);
+    assert!(matches!(
+        slots[0].request(&SessionId::SYSTEM).action,
+        AuditAction::HttpResponse {
+            sequence: 7, status: Some(206), body_hash: Some(hash), complete: false, ..
+        } if hash == body_hash
+    ));
+    assert!(matches!(
+        slots[1].request(&SessionId::SYSTEM).action,
+        AuditAction::HostCallLoss { calls, .. } if calls.count == 10
+    ));
 }
 
 #[test]
