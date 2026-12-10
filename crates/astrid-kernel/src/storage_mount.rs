@@ -409,10 +409,7 @@ fn publish_mount(
                 astrid_runtime::spawn(serve_listener(
                     Arc::downgrade(kernel),
                     published,
-                    MountedListener {
-                        socket: listener,
-                        exit: listener_exit,
-                    },
+                    MountedListener::new(listener, listener_exit),
                     shutdown_rx,
                 ));
             })

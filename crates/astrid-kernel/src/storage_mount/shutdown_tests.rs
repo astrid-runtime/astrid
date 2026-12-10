@@ -130,7 +130,7 @@ async fn cancelled_mount_listener_drains_its_admitted_worker() {
     let mut listener = Box::pin(serve_listener(
         Arc::downgrade(&kernel),
         Arc::clone(&state),
-        MountedListener { socket, exit },
+        MountedListener::new(socket, exit),
         shutdown_rx,
     ));
     let observer = observe_mount_listener_exit(lease.mount_id, receiver);

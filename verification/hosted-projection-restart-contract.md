@@ -122,7 +122,11 @@ the listener can use both drain observations and its own exit to retire the
 same selected lease. The listener takes its retirement subject from the
 checked close-and-release operation after dropping its socket and releasing
 the exit sender. The cancellation proof now consumes that returned subject
-and exit observation. Native socket closure, channel semantics, scheduling
+and exit observation. On task cancellation the listener's drop handler
+consumes the same socket and exit sender through the checked close sequence.
+The native regression observes connection and listener closure and checks
+that an admitted worker still holds its permit until it finishes.
+Native socket closure, channel semantics, scheduling
 and eventual progress remain refinement obligations. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked
 release function records interruption while the kernel is still held,

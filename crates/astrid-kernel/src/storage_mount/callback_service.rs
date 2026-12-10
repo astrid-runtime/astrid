@@ -42,15 +42,50 @@ use super::lease_token::token_matches;
 /// Drop the native listener before closing its completion channel.
 #[cfg(any(unix, windows))]
 pub(super) struct MountedListener {
-    pub(super) socket: LocalListener,
-    pub(super) exit: watch::Sender<()>,
+    transport: Option<(LocalListener, watch::Sender<()>)>,
+}
+
+#[cfg(any(unix, windows))]
+impl MountedListener {
+    pub(super) fn new(socket: LocalListener, exit: watch::Sender<()>) -> Self {
+        Self {
+            transport: Some((socket, exit)),
+        }
+    }
+
+    fn socket(&self) -> &LocalListener {
+        let (socket, _) = self.transport.as_ref().expect("mounted listener is open");
+        socket
+    }
+
+    fn close<T>(&mut self, subject: T) -> T {
+        let Some((socket, exit)) = self.transport.take() else {
+            return subject;
+        };
+        lease_authority::retirement::close_before_release(
+            socket,
+            (exit, subject),
+            drop,
+            |(exit, subject), ()| {
+                drop(exit);
+                subject
+            },
+        )
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl Drop for MountedListener {
+    fn drop(&mut self) {
+        self.close(());
+    }
 }
 
 #[cfg(any(unix, windows))]
 pub(super) async fn serve_listener(
     kernel: std::sync::Weak<Kernel>,
     state: Arc<StorageMountLeaseState>,
-    listener: MountedListener,
+    mut listener: MountedListener,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     use lease_authority::retirement::{ListenerPoll, accept_outcome, expiry_ends_listener};
@@ -65,7 +100,7 @@ pub(super) async fn serve_listener(
     // then pre-reads one byte before authenticating the client. Keep that one
     // future alive across harmless expiry ticks: recreating it on every
     // `select!` iteration could drop a claimed pipe and break a valid client.
-    let mut accepted = Box::pin(local_transport::accept(&listener.socket));
+    let mut accepted = Box::pin(local_transport::accept(listener.socket()));
     let mut connections = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
@@ -78,7 +113,7 @@ pub(super) async fn serve_listener(
             },
             Some(_) = connections.join_next(), if !connections.is_empty() => {},
             result = accepted.as_mut() => {
-                accepted.set(local_transport::accept(&listener.socket));
+                accepted.set(local_transport::accept(listener.socket()));
                 match accept_outcome(result, |error: &io::Error| {
                     matches!(error.kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::WouldBlock)
                 }) {
@@ -121,16 +156,7 @@ pub(super) async fn serve_listener(
             pause.release.acquire().await.unwrap().forget();
         }
     }
-    let MountedListener { socket, exit } = listener;
-    let retired = lease_authority::retirement::close_before_release(
-        socket,
-        (exit, &state),
-        drop,
-        |(exit, selected), ()| {
-            drop(exit);
-            selected
-        },
-    );
+    let retired = listener.close(&state);
     if let Err(error) = retire_lease(kernel.upgrade().as_deref(), retired).await {
         tracing::warn!(mount_id = %state.issued.scope.id, %error, "Mount listener could not finish cleanup");
     }
