@@ -45,6 +45,18 @@ struct AppendIntent {
     segment_key: Option<SegmentIndexKey>,
 }
 
+fn replay_head<'a>(
+    entry: &'a AuditEntryId,
+    recorded: Option<&AuditEntryId>,
+) -> AuditResult<&'a AuditEntryId> {
+    if recorded == Some(entry) {
+        return Ok(entry);
+    }
+    Err(AuditError::StorageError(
+        "audit append intent head does not match its entry".to_owned(),
+    ))
+}
+
 struct SessionSequenceWrite {
     sequence_key: SessionKey,
     expected: Option<SessionSequenceBytes>,
@@ -120,11 +132,7 @@ impl KvAuditStorage {
         };
         let intent: AppendIntent = serde_json::from_slice(&bytes)
             .map_err(|error| AuditError::SerializationError(error.to_string()))?;
-        if intent.next_metadata.head.as_ref() != Some(&intent.entry.id) {
-            return Err(AuditError::StorageError(
-                "audit append intent head does not match its entry".to_owned(),
-            ));
-        }
+        let head = replay_head(&intent.entry.id, intent.next_metadata.head.as_ref())?;
         self.commit_entry_projection(&intent).await?;
 
         self.store
@@ -135,7 +143,7 @@ impl KvAuditStorage {
             )
             .await
             .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        let next_head = intent.entry.id.0.to_string().into_bytes();
+        let next_head = head.0.to_string().into_bytes();
         self.recover_cas(
             NS_CHAIN_HEADS,
             intent.head_key.as_str(),
@@ -613,3 +621,7 @@ fn sealed_segment_key(
         })
         .transpose()
 }
+
+#[cfg(test)]
+#[path = "append_replay_tests.rs"]
+mod replay_tests;
