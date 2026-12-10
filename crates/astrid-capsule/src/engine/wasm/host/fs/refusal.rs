@@ -52,4 +52,8 @@ pub(super) fn refuse_with<R, E, Map: FnOnce(&'static str) -> E>(
     Err(map(refusal_reason(operation)))
 }
 
+/// The stub owns no native file and publishes no entry in the host table.
+pub(super) fn dispose_stub<H>(_handle: H) {}
+
+
 }

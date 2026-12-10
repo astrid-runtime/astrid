@@ -49,7 +49,8 @@ impl HostFileHandle for HostState {
         super::unsupported(super::refusal::Unsupported::HandleSetLen)
     }
 
-    fn drop(&mut self, _rep: Resource<FileHandle>) -> wasmtime::Result<()> {
+    fn drop(&mut self, rep: Resource<FileHandle>) -> wasmtime::Result<()> {
+        super::refusal::dispose_stub(rep);
         Ok(())
     }
 }

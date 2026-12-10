@@ -362,4 +362,9 @@ async fn unsupported_guest_filesystem_calls_leave_files_and_handles_unchanged() 
     );
     assert!(!root.join("target").exists());
     assert!(state.resource_table.is_empty());
+
+    // A stub representation is not a handle into the host's resource table.
+    let unrelated = state.resource_table.push(String::from("retained")).unwrap();
+    HostFileHandle::drop(&mut state, Resource::new_own(unrelated.rep())).unwrap();
+    assert_eq!(state.resource_table.get(&unrelated).unwrap(), "retained");
 }

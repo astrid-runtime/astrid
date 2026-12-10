@@ -87,7 +87,7 @@ I/O in its adapter.
 | `fs-canonicalize` | Refuses; no canonical path disclosure | `fs/mod.rs` | The production helper supplies only a refusal to the guest error mapper, with no backend callback. The host import regression exercises this refusal. Guest ABI handling remains open. |
 | `fs-read-link` | Refuses; no link-target disclosure | `fs/mod.rs` | The production helper supplies only a refusal to the guest error mapper, with no backend callback. The host import regression exercises this refusal. Guest ABI handling remains open. |
 | `fs-hard-link` | Refuses; no hard link | `fs/mod.rs` | The production helper supplies only a refusal to the guest error mapper, with no backend callback. The host import regression exercises this refusal. Guest ABI handling remains open. |
-| `[drop]file-handle` | Releases the guest resource; no native file I/O in adapter | `fs/file_handle.rs` | Bind resource-table disposal; prove no native file effect. |
+| `[drop]file-handle` | Consumes the stub representation without native I/O | `fs/file_handle.rs` | The checked production leaf takes only the stub handle and has no backend or host table access. The regression confirms a host table entry at the same representation survives. Wasmtime disposal remains an adapter assumption. |
 
 ### IO poll effect register
 
