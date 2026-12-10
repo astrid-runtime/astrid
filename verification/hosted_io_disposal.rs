@@ -53,4 +53,27 @@ fn process_owner_then_dispose(table:u64, rep:u32, matches_owner:bool, children:R
     }
 }
 
+
+fn tcp_stream_cleanup_target(table:u64, rep:u32, owned:bool, entry:Result<bool,u8>, removed:bool)
+    -> (out:Option<u32>)
+    ensures out == if owned && entry == Ok(false) && removed { Some(rep) } else { None },
+{
+    let Some(slot) = crate::io_disposal::owned_target(rep,owned) else { return None; };
+    let result = dispose(table,slot,
+        |_:&u32| -> (yes:bool) ensures yes, { true },
+        |_:&u64,_:&u32| -> (v:Result<bool,u8>) ensures v == entry, { entry },
+        |t:u64,h:u32| -> (r:bool) ensures r == (t == table && h == slot && removed),
+            { t == table && h == slot && removed });
+    let released = match result { Ok(done) => done, Err(_) => false };
+    assert(released == (entry == Ok(false) && removed)) by {
+        match result {
+            Ok(done) => { assert(done == removed); },
+            Err(Refusal::Borrowed) => { assert(false); },
+            Err(Refusal::Table(e)) => { assert(entry == Err(e)); },
+            Err(Refusal::HasChildren) => { assert(entry == Ok(true)); },
+        }
+    }
+    crate::io_disposal::owned_target(slot,released)
+}
+
 }

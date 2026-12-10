@@ -162,6 +162,43 @@ async fn framed_read_records_then_clears_verified_ingress_principal() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tcp_destructors_preserve_unrelated_rows_and_charge_only_owned_handles() {
+    use crate::engine::wasm::bindings::astrid::net::host::{Host as _, HostTcpListener};
+    use crate::engine::wasm::test_fixtures::minimal_host_state;
+    use std::sync::atomic::Ordering;
+
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let unrelated = state.resource_table.push("keep").unwrap();
+    assert!(HostTcpListener::drop(&mut state, Resource::new_own(unrelated.rep())).is_err());
+    assert_eq!(state.resource_table.get(&unrelated).unwrap(), &"keep");
+    HostTcpStream::drop(&mut state, Resource::new_own(unrelated.rep())).unwrap();
+    assert_eq!(state.resource_table.get(&unrelated).unwrap(), &"keep");
+
+    let listener = state.bind_tcp("127.0.0.1".into(), 0).unwrap();
+    assert!(HostTcpListener::drop(&mut state, Resource::new_borrow(listener.rep())).is_err());
+    assert_eq!(state.tcp_listener_count.load(Ordering::Acquire), 1);
+
+    let (stream, _peer) = framed_test_stream_pair().await.expect("loopback TCP pair");
+    assert!(state.reserve_net_stream());
+    let stream = state.resource_table.push(stream).unwrap();
+    HostTcpStream::drop(&mut state, Resource::new_borrow(stream.rep())).unwrap();
+    assert!(state.resource_table.get(&stream).is_ok());
+    assert_eq!(state.net_stream_count, 1);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 1);
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 1);
+
+    HostTcpStream::drop(&mut state, Resource::new_own(stream.rep())).unwrap();
+    assert!(state.resource_table.get(&stream).is_err());
+    assert_eq!(state.net_stream_count, 0);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 0);
+    HostTcpListener::drop(&mut state, listener).unwrap();
+    assert_eq!(state.tcp_listener_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.resource_table.delete(unrelated).unwrap(), "keep");
+    assert!(state.resource_table.is_empty());
+}
+
 /// Exercise stamp lifetime through the production host calls. Reacquire a
 /// frame before each operation so every check starts with live credentials.
 #[tokio::test(flavor = "multi_thread")]

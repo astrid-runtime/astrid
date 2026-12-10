@@ -530,14 +530,19 @@ impl HostTcpStream for HostState {
     }
 
     fn drop(&mut self, rep: Resource<TcpStream>) -> wasmtime::Result<()> {
-        let table_rep = rep.rep();
-        if self
-            .resource_table
-            .delete::<NetStream>(Resource::new_own(table_rep))
-            .is_err()
-        {
+        let Some(slot) = super::super::io::release::owned_target(rep.rep(), rep.owned()) else {
             return Ok(());
-        }
+        };
+        let removed = super::super::io::release::from_table(
+            &mut self.resource_table,
+            Resource::<NetStream>::new_own(slot),
+            |table, stream| table.delete(stream).is_ok(),
+        );
+        let Some(table_rep) =
+            super::super::io::release::owned_target(slot, removed.unwrap_or(false))
+        else {
+            return Ok(());
+        };
         self.release_net_stream();
         if self
             .connection_principals
