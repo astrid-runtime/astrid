@@ -244,6 +244,42 @@ fn expired_mount_refusal_cannot_flush<R, Flush>(
     }
 }
 
+// The first admitted poll can make partial progress. A later observation
+// still controls the next transport poll and cannot refresh the deadline.
+fn reply_partial_progress_cannot_bypass_later_expiry(
+    prefix: &[u8;4], body: &[u8],
+    open: &crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>,
+    first_now: Option<u64>, later_now: Option<u64>,
+) -> (out: (bool, Option<u64>))
+    requires !open.parts().0,
+        old(deadline).monotonic.is_some(),
+        (storage_callback::ClockObservation {
+            within_idle: true, now: first_now, expires: old(deadline).epoch_secs,
+        }).valid(),
+    ensures out == (true,None),
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        final(deadline).monotonic.is_none(),
+{
+    // The initial live observation admits the first write poll. Report one
+    // byte so the writer still has a remaining prefix on its next poll.
+    let is_open = open.while_open(|| ());
+    assert(is_open.is_some());
+    let first = deadline.observe_then_poll(true,first_now,|| -> (written: u64) ensures written == 1 { 1 });
+    assert(first == Some(1u64));
+    let accepted = first.unwrap();
+    let Ok(cursor) = storage_callback::ReplyCursor::new(prefix,body).accept_write(accepted as usize) else {
+        assert(false);
+        return (false,None);
+    };
+    let partial = cursor.next().is_some();
+    assert(partial);
+    let is_open = open.while_open(|| ());
+    assert(is_open.is_some());
+    let later = deadline.observe_then_poll(false,later_now,|| 2u64);
+    (partial,later)
+}
+
 fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)
     ensures accepted == if length <= limit && length as int <= u32::MAX as int {
         Some(length)

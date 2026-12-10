@@ -6,6 +6,13 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "partial mount reply may bypass a later idle expiry",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(source,
+            "    let later = deadline.observe_then_poll(false,later_now,|| 2u64);",
+            "    let later = deadline.observe_then_poll(true,first_now,|| 2u64);"),
+    )
+    yield (
         "mount flush may replace the selected serializer body",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(source,

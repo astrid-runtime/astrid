@@ -164,7 +164,9 @@ uses checked dispatch to send the exact envelope to its version's serializer
 and take that serializer's result. The checked production frame constructor
 keeps those same bytes and derives the prefix from their length, rejecting a
 serializer error or an excessive length before any write. The model assumes
-Serde's byte-level encoding and the reported native write counts.
+Serde's byte-level encoding and the reported native write counts. The checked
+partial-write trace accepts the first byte under a live deadline and then
+refuses the next poll after idle expiry, even with the work gate still open.
 A failed endpoint observation returns its original error before either step.
 The native subprocess regression drops the revocation waiter with the
 listener paused, lets the listener finish, exits the first process, and
