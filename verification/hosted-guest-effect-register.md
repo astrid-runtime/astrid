@@ -41,8 +41,10 @@ regression checks that refusal by the admission sink prevents the guest read,
 write, unlink and both mkdir variants from returning data or changing the
 mounted filesystem. The kernel admission ticket uses checked state transitions under
 its mutex. A timeout that abandons a pending ticket prevents a later writer result
-from granting admission. A settled ticket cannot be changed by a timeout. Mapping
-the kernel writer acknowledgement and recovery to a durable record remains open. The
+from granting admission. A settled ticket cannot be changed by a timeout. The
+writer uses a checked batch decision before releasing tickets: the append must
+return exactly one successful result per submitted slot. Binding those results
+to the exact records recovered from durable storage remains open. The
 implicit destructor releases a guest resource but does not perform native file
 I/O in its adapter.
 

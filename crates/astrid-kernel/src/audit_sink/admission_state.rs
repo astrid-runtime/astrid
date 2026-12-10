@@ -38,4 +38,33 @@ impl AdmitState {
     }
 }
 
+pub(super) enum BatchOutcome<E> {
+    Complete,
+    WrongCount,
+    Failed(E),
+}
+
+/// Require exactly one successful append result per submitted slot.
+pub(super) fn batch_outcome<T, E>(results: Vec<Result<T, E>>, expected: usize)
+    -> (outcome: BatchOutcome<E>)
+    ensures
+        (outcome is WrongCount) == (results@.len() != expected),
+        (outcome is Complete) ==> (results@.len() == expected
+            && forall|i: int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()),
+{
+    if results.len() != expected {
+        return BatchOutcome::WrongCount;
+    }
+    let ghost original = results@;
+    for result in iter: results
+        invariant iter.seq() == original, original.len() == expected,
+            forall|i: int| 0 <= i < iter.index() ==> (#[trigger] original[i]).is_ok(),
+    {
+        if let Err(error) = result {
+            return BatchOutcome::Failed(error);
+        }
+    }
+    BatchOutcome::Complete
+}
+
 }

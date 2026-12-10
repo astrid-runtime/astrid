@@ -46,4 +46,14 @@ fn audit_admission_settlement_is_terminal(written: Result<(), String>) -> (next:
     }
 }
 
+fn audit_batch_releases_only_exact_successes(
+    results: Vec<Result<(), u8>>, expected: usize,
+) -> (released: bool)
+    ensures released ==> (results@.len() == expected
+        && forall|i: int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()),
+{
+    matches!(crate::audit_admission_state::batch_outcome(results, expected),
+        crate::audit_admission_state::BatchOutcome::Complete)
+}
+
 }

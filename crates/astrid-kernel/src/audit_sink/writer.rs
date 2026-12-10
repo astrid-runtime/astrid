@@ -18,6 +18,7 @@ use astrid_storage::ScopedKvStore;
 use tracing::warn;
 
 use super::HostAuditPolicy;
+use super::admission_state::{BatchOutcome, batch_outcome};
 use super::lane::{AdmitTicket, Lanes, Lifecycle, Slot, SlotKind, gap_entry};
 use super::marker::{GapDuty, LaneMarker};
 
@@ -365,17 +366,13 @@ impl Writer<'_> {
                     .audit_log
                     .append_batch_with_attribution(requests),
             );
-            let error = if results.len() == slots.len() {
-                results
-                    .into_iter()
-                    .find_map(Result::err)
-                    .map(|error| error.to_string())
-            } else {
-                Some("audit batch returned a partial result".to_owned())
-            };
-            let Some(error) = error else {
-                self.settle(&slots);
-                return true;
+            let error = match batch_outcome(results, slots.len()) {
+                BatchOutcome::Complete => {
+                    self.settle(&slots);
+                    return true;
+                },
+                BatchOutcome::WrongCount => "audit batch returned a partial result".to_owned(),
+                BatchOutcome::Failed(error) => error.to_string(),
             };
             attempt = attempt.saturating_add(1);
             {

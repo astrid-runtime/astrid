@@ -20,6 +20,17 @@ def consumer_defects():
         ),
         Path("verification/hosted_guest_audit.rs"),
     )
+    yield (
+        "audit batch releases admissions despite failed appends",
+        Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
+        lambda text: replace_once(
+            text,
+            "(outcome is Complete) ==> (results@.len() == expected\n"
+            "            && forall|i: int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()),",
+            "(outcome is Complete) ==> results@.len() == expected,",
+        ),
+        Path("verification/hosted_guest_audit.rs"),
+    )
     yield from device_authority.request_identity_defects()
     yield from authority.live_token_consumers()
     for label, clause in [
