@@ -75,11 +75,11 @@ fn admitted_worker<'a>(tables:[&HashMap<u64,Arc<u64>>;3], handles:[u64;3],
 }
 // Follow the captured directory and relative path into the native metadata
 // observation, then project the returned flags, size and modification time.
-pub(super) fn captured_stat_projects_observed_metadata(
+pub(super) fn captured_stat_projects_observed_metadata<E>(
     directory: Arc<u64>, relative: &str, is_root: bool,
-    root: Result<(bool,bool,u64,Option<u64>),u8>,
-    entry: Result<(bool,bool,u64,Option<u64>),u8>,
-) -> (out: Result<(bool,bool,u64,u64),u8>)
+    root: Result<(bool,bool,u64,Option<u64>),E>,
+    entry: Result<(bool,bool,u64,Option<u64>),E>,
+) -> (out: Result<(bool,bool,u64,u64),E>)
     ensures out == match if is_root { root } else { entry } {
         Ok((is_dir,is_file,size,modified)) =>
             Ok((is_dir,is_file,size,match modified { Some(s) => s, None => 0 })),
@@ -89,7 +89,7 @@ pub(super) fn captured_stat_projects_observed_metadata(
     use crate::host_address::{metadata_values,observe_metadata};
     let target = Address::new(directory,relative,
         |path: &str| -> (actual: &str) ensures actual == path { path });
-    target.run(|retained: Arc<u64>, path: &str| -> (result: Result<(bool,bool,u64,u64),u8>)
+    target.run(|retained: Arc<u64>, path: &str| -> (result: Result<(bool,bool,u64,u64),E>)
         requires retained == directory, path == relative
         ensures result == match if is_root { root } else { entry } {
             Ok((is_dir,is_file,size,modified)) =>
@@ -98,10 +98,10 @@ pub(super) fn captured_stat_projects_observed_metadata(
         },
     {
         let (is_dir,is_file,size,modified) = observe_metadata(retained,path,is_root,
-            |dir: Arc<u64>| -> (observed: Result<(bool,bool,u64,Option<u64>),u8>)
+            |dir: Arc<u64>| -> (observed: Result<(bool,bool,u64,Option<u64>),E>)
                 requires dir == directory
                 ensures observed == root { root },
-            |dir: Arc<u64>, path: &str| -> (observed: Result<(bool,bool,u64,Option<u64>),u8>)
+            |dir: Arc<u64>, path: &str| -> (observed: Result<(bool,bool,u64,Option<u64>),E>)
                 requires dir == directory, path == relative
                 ensures observed == entry { entry },
         )?;

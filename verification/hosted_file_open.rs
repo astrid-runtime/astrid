@@ -178,11 +178,11 @@ fn device_admitted_stat_preserves_native_metadata<D, E>(
 
 // Connect the captured native address to the guest response inside the
 // admitted device dispatch. The OS observations remain callback inputs.
-fn device_admitted_native_stat_preserves_metadata(
+fn device_admitted_native_stat_preserves_metadata<E>(
     device: Result<u64,u8>, directory: Arc<u64>, relative: &str, is_root: bool,
-    root: Result<(bool,bool,u64,Option<u64>),u8>,
-    entry: Result<(bool,bool,u64,Option<u64>),u8>,
-) -> (out: Result<(u64,Result<crate::file_access::GuestFileStat,u8>),u8>)
+    root: Result<(bool,bool,u64,Option<u64>),E>,
+    entry: Result<(bool,bool,u64,Option<u64>),E>,
+) -> (out: Result<(u64,Result<crate::file_access::GuestFileStat,E>),u8>)
     ensures match device {
         Err(error) => out == Err(error),
         Ok(guard) => out matches Ok((held, stat)) && held == guard
@@ -199,7 +199,7 @@ fn device_admitted_native_stat_preserves_metadata(
     use crate::file_access::{admit_device_operation,GuestFileStat};
     use crate::hosted_vfs_address::captured_stat_projects_observed_metadata;
     admit_device_operation(device, (directory,relative),
-        |(selected, path): (Arc<u64>, &str)| -> (stat: Result<GuestFileStat,u8>)
+        |(selected, path): (Arc<u64>, &str)| -> (stat: Result<GuestFileStat,E>)
             requires selected == directory, path == relative
             ensures match if is_root { root } else { entry } {
                 Err(error) => stat == Err(error),
@@ -220,12 +220,13 @@ fn device_admitted_native_stat_preserves_metadata(
 // Compose the stat observation with the error classification used by the
 // host adapter. Device and backend refusals retain their distinct origins.
 fn guest_stat_preserves_refusal_class(
-    device: Result<u64, u8>, target: (u64, u64),
-    observed: Result<(bool, bool, u64, u64), crate::file_access::BackendFailure<u64>>,
+    device: Result<u64,u8>, directory: Arc<u64>, relative: &str, is_root: bool,
+    root: Result<(bool,bool,u64,Option<u64>),crate::file_access::BackendFailure<u64>>,
+    entry: Result<(bool,bool,u64,Option<u64>),crate::file_access::BackendFailure<u64>>,
 ) -> (out: Result<(u64, Option<crate::file_access::GuestFailure<u64>>), u8>)
     ensures match device {
         Err(error) => out == Err(error),
-        Ok(guard) => out == Ok((guard, match observed {
+        Ok(guard) => out == Ok((guard, match if is_root { root } else { entry } {
             Ok(_) => None,
             Err(failure) => Some(match failure {
                 crate::file_access::BackendFailure::NotFound => crate::file_access::GuestFailure::NotFound,
@@ -237,7 +238,8 @@ fn guest_stat_preserves_refusal_class(
         })),
     },
 {
-    let (guard, stat) = device_admitted_stat_preserves_native_metadata(device, target, observed)?;
+    let (guard, stat) =
+        device_admitted_native_stat_preserves_metadata(device,directory,relative,is_root,root,entry)?;
     Ok((guard, match stat {
         Ok(_) => None,
         Err(failure) => Some(failure.classify()),
