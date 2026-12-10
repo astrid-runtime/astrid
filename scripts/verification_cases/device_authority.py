@@ -48,7 +48,9 @@ def request_identity_defects():
         yield (
             f"device publication {label}", source,
             lambda s, a=original, b=changed: replace_once(s, a, b),
-            publication if label == "loses barrier success" else device_trace,
+            publication
+            if label in {"loses barrier failure", "loses the drained receipt", "loses barrier success"}
+            else device_trace,
         )
 
 
