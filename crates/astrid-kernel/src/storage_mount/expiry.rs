@@ -109,6 +109,32 @@ mod tests {
     }
 
     #[test]
+    fn reply_poll_holds_the_deadline_lock_and_never_renews_it() {
+        let expiry = LeaseExpiry::new().unwrap();
+        let epoch = expiry.epoch_secs();
+        assert_eq!(
+            expiry.while_live(|| {
+                assert!(matches!(
+                    expiry.0.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                7
+            }),
+            Some(7)
+        );
+        assert!(expiry.0.try_lock().is_ok());
+        assert_eq!(expiry.epoch_secs(), epoch);
+
+        expiry.elapse_idle_for_test();
+        assert_eq!(
+            expiry.while_live(|| panic!("an expired lease cannot poll the transport")),
+            None::<()>
+        );
+        assert!(expiry.0.try_lock().is_ok());
+        assert_eq!(expiry.epoch_secs(), epoch);
+    }
+
+    #[test]
     fn backward_wall_time_cannot_extend_idle_time_or_revive_a_lease() {
         let start = clock();
         let mut deadline = deadline(start).unwrap();
