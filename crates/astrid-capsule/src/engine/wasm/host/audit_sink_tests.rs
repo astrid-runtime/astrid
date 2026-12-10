@@ -16,7 +16,7 @@ use crate::engine::wasm::test_fixtures::minimal_host_state;
 
 /// An owned, comparable snapshot of a reported event.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum CapturedEvent {
+pub(super) enum CapturedEvent {
     FileRead(String),
     FileProbe(String),
     FileWrite(String, Option<astrid_crypto::ContentHash>),
@@ -56,7 +56,7 @@ impl CapturedEvent {
 
 /// An owned tag of a reported outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum CapturedOutcome {
+pub(super) enum CapturedOutcome {
     Allowed,
     Failed(String),
     Denied(String),
@@ -74,7 +74,7 @@ impl CapturedOutcome {
 
 /// Test double that records every reported call.
 #[derive(Default)]
-struct RecordingSink {
+pub(super) struct RecordingSink {
     records: Mutex<Vec<(PrincipalId, CapturedEvent, CapturedOutcome)>>,
 }
 
@@ -94,14 +94,14 @@ impl HostAuditSink for RecordingSink {
 }
 
 impl RecordingSink {
-    fn snapshot(&self) -> Vec<(PrincipalId, CapturedEvent, CapturedOutcome)> {
+    pub(super) fn snapshot(&self) -> Vec<(PrincipalId, CapturedEvent, CapturedOutcome)> {
         self.records.lock().expect("sink mutex").clone()
     }
 }
 
 /// Build a `HostState` with a recording sink installed under a known
 /// principal. Returns the state and a handle to the sink for assertions.
-fn state_with_sink(rt: tokio::runtime::Handle) -> (HostState, Arc<RecordingSink>) {
+pub(super) fn state_with_sink(rt: tokio::runtime::Handle) -> (HostState, Arc<RecordingSink>) {
     let sink = Arc::new(RecordingSink::default());
     let mut state = minimal_host_state(rt);
     state.principal = PrincipalId::new("alice").expect("valid principal");

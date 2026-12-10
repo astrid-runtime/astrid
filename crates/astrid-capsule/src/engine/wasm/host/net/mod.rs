@@ -829,11 +829,18 @@ impl net::Host for HostState {
             let gate = gate.clone();
             let rt = self.runtime_handle.clone();
             let semaphore = self.blocking_semaphore.clone();
-            let check = util::bounded_block_on_cancellable(&rt, &semaphore, &cancel_token, async {
-                gate.check_net_connect(&capsule_id, &host_for_check, port)
-                    .await
-            })
-            .ok_or(ErrorCode::Closed)?;
+            let check =
+                match util::bounded_block_on_cancellable(&rt, &semaphore, &cancel_token, async {
+                    gate.check_net_connect(&capsule_id, &host_for_check, port)
+                        .await
+                }) {
+                    Some(check) => check,
+                    None => {
+                        let result = Err(ErrorCode::Closed);
+                        audit_net_connect(self, &host, port, &result);
+                        return result;
+                    },
+                };
             if let Err(reason) = check {
                 // Deny path: record before the early return — the
                 // success-path audit below is never reached (exactly-once).

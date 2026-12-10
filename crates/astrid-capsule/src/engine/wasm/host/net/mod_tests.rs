@@ -67,8 +67,13 @@ impl crate::security::CapsuleSecurityGate for PendingTcpManifest {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outbound_tcp_manifest_wait_releases_principal_guard_after_cancel() {
     use crate::engine::wasm::PrincipalInvocationTracker;
+    use crate::engine::wasm::host::audit_sink_tests::{
+        CapturedEvent, CapturedOutcome, state_with_sink,
+    };
 
-    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let (mut state, sink) = state_with_sink(tokio::runtime::Handle::current());
+    let instance_cancel = state.cancel_token.clone();
+    state.invocation_cancel_token = Some(instance_cancel.child_token());
     let gate = Arc::new(PendingTcpManifest(tokio::sync::Notify::new()));
     state.security = Some(gate.clone());
     let tracker = Arc::new(PrincipalInvocationTracker::default());
@@ -94,6 +99,16 @@ async fn outbound_tcp_manifest_wait_releases_principal_guard_after_cancel() {
         "manifest authorization must retain the principal guard"
     );
     assert!(matches!(result, Err(ErrorCode::Closed)));
+    assert!(!instance_cancel.is_cancelled());
+    let records = sink.snapshot();
+    assert!(
+        matches!(
+            records.as_slice(),
+            [(actor, CapturedEvent::NetConnect(host, 443), CapturedOutcome::Failed(_))]
+                if *actor == principal && host == "1.1.1.1"
+        ),
+        "{records:?}"
+    );
     tokio::time::timeout(span, drained).await.unwrap();
 }
 
