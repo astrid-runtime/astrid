@@ -966,49 +966,8 @@ fn requires_mutation_serialization(operation: &StorageFilesystemOperationV1) -> 
     is_mutation(operation) || matches!(operation, StorageFilesystemOperationV1::Sync)
 }
 
-fn publish_issued_manifest(path: &Path, lease: &StorageMountLeaseV1) -> io::Result<()> {
-    let mut bytes = serde_json::to_vec(lease).map_err(io::Error::other)?;
-    bytes.push(b'\n');
-    cfg_select! {
-        windows => astrid_core::platform_fs::atomic_create_private_file(path, &bytes),
-        _ => astrid_core::platform_fs::atomic_write_private_file(path, &bytes),
-    }
-}
-
-fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
-    let _ = local_transport::remove_endpoint(callback_path);
-    #[cfg(windows)]
-    if let Err(error) =
-        astrid_core::platform_fs::retire_private_file_transaction_lock(resource_path)
-    {
-        tracing::warn!(directory = %resource_path.display(), %error, "storage mount transaction lock retirement deferred");
-        return;
-    }
-    let _ = std::fs::remove_file(resource_path.join(LEASE_MANIFEST_NAME));
-    let _ = std::fs::remove_dir(resource_path);
-    // The parent is shared across leases (and Unix daemon processes). Another
-    // creator may already hold it open before creating its UUID directory;
-    // unlinking the empty parent here would make that mkdirat fail with ENOENT.
-}
-
-fn remove_mount_resources(resource_path: &Path, callback_path: &Path) -> io::Result<()> {
-    let absent_ok = |result: io::Result<()>| {
-        result.or_else(|error| {
-            if error.kind() == io::ErrorKind::NotFound {
-                Ok(())
-            } else {
-                Err(error)
-            }
-        })
-    };
-    absent_ok(local_transport::remove_endpoint(callback_path))?;
-    #[cfg(windows)]
-    astrid_core::platform_fs::retire_private_file_transaction_lock(resource_path)?;
-    absent_ok(std::fs::remove_file(
-        resource_path.join(LEASE_MANIFEST_NAME),
-    ))?;
-    absent_ok(std::fs::remove_dir(resource_path))
-}
+mod resources;
+use resources::{cleanup_resource, publish_issued_manifest, remove_mount_resources};
 
 #[cfg(all(test, any(unix, windows)))]
 mod tests;
