@@ -43,6 +43,7 @@ pub use anchor::{AuditAnchorMarkResult, AuditAnchorWatermark, AuditChainAnchorSt
 mod append_batch;
 #[path = "log/archive.rs"]
 mod archive;
+mod batch_commit;
 mod principal_uid;
 
 /// Durable UID attribution for an audit append.

@@ -31,6 +31,17 @@ def consumer_defects():
         ),
         Path("verification/hosted_guest_audit.rs"),
     )
+    yield (
+        "audit log may publish ids after incomplete storage acknowledgement",
+        Path("crates/astrid-audit/src/log/batch_commit.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures committed == (acknowledgements@.len() == expected\n"
+            "        && forall|i: int| 0 <= i < acknowledgements@.len() ==> #[trigger] acknowledgements@[i]),",
+            "    ensures true,",
+        ),
+        Path("verification/hosted_guest_audit.rs"),
+    )
     yield from device_authority.request_identity_defects()
     yield from authority.live_token_consumers()
     for label, clause in [

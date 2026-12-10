@@ -83,9 +83,7 @@ impl AuditLog {
                     return batch_error(entries.len(), &error);
                 },
             };
-            if append_results.len() != signed.entries.len()
-                || append_results.iter().any(|committed| !committed)
-            {
+            if !super::batch_commit::complete(&append_results, signed.entries.len()) {
                 self.invalidate_batch_heads(&handles).await;
                 continue;
             }

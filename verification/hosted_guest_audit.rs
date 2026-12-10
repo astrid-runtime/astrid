@@ -56,4 +56,13 @@ fn audit_batch_releases_only_exact_successes(
         crate::audit_admission_state::BatchOutcome::Complete)
 }
 
+fn audit_log_emits_ids_only_for_complete_storage_acknowledgements(
+    acknowledgements: &[bool], count: usize,
+) -> (committed: bool)
+    ensures committed ==> (acknowledgements@.len() == count
+        && forall|i: int| 0 <= i < acknowledgements@.len() ==> #[trigger] acknowledgements@[i]),
+{
+    crate::audit_batch_commit::complete(acknowledgements, count)
+}
+
 }
