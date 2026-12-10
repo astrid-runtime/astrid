@@ -813,16 +813,27 @@ impl net::Host for HostState {
             return Err(ErrorCode::CapabilityDenied);
         }
 
+        let _admission = self.begin_host_operation().map_err(|()| {
+            record_net_denied(
+                self,
+                HostAuditEvent::NetConnect { host: &host, port },
+                "principal network operation is no longer admitted",
+            );
+            ErrorCode::CapabilityDenied
+        })?;
+        let cancel_token = self.effective_cancel_token();
+
         if let Some(ref gate) = self.security {
             let capsule_id = self.capsule_id.as_str().to_owned();
             let host_for_check = host.clone();
             let gate = gate.clone();
             let rt = self.runtime_handle.clone();
             let semaphore = self.blocking_semaphore.clone();
-            let check = util::bounded_block_on(&rt, &semaphore, async move {
+            let check = util::bounded_block_on_cancellable(&rt, &semaphore, &cancel_token, async {
                 gate.check_net_connect(&capsule_id, &host_for_check, port)
                     .await
-            });
+            })
+            .ok_or(ErrorCode::Closed)?;
             if let Err(reason) = check {
                 // Deny path: record before the early return — the
                 // success-path audit below is never reached (exactly-once).
@@ -844,8 +855,6 @@ impl net::Host for HostState {
 
         let rt_handle = self.runtime_handle.clone();
         let blocking_semaphore = self.blocking_semaphore.clone();
-        let cancel_token = self.effective_cancel_token();
-
         let connect_result = util::bounded_block_on_cancellable(
             &rt_handle,
             &blocking_semaphore,
