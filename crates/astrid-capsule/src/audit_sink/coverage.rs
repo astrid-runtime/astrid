@@ -75,6 +75,8 @@ pub struct HostHttpResponse<'a> {
 /// [`HostAuditSink::commit`](super::HostAuditSink::commit).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HostAuditReceipt {
+    /// Principal generation signed on the request, when known to the sink.
+    pub principal_uid: Option<astrid_core::PrincipalUid>,
     /// Sequence number the sink assigned to the record, when it assigns one
     /// (the kernel numbers HTTP requests per principal).
     pub sequence: Option<u64>,

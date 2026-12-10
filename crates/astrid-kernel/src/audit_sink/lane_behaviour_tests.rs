@@ -884,6 +884,7 @@ async fn storage_failure_releases_http_waiters_and_retries_the_records() {
             principal.clone(),
             astrid_capsule::DetachedHttpCompletion {
                 request: astrid_capsule::HostAuditReceipt {
+                    principal_uid: None,
                     sequence: Some(7),
                     entry_id: Some(request.clone()),
                 },

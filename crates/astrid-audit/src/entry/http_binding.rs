@@ -31,4 +31,12 @@ pub(crate) fn project(prior: bool, request: bool, linked_response: bool)
     if request { true } else if linked_response { false } else { prior }
 }
 
+/// A response's attribution comes from its request receipt, even if that
+/// receipt explicitly recorded an unresolved principal.
+pub fn response_attribution<T>(receipt: Option<T>) -> (pinned: Option<T>)
+    ensures pinned == receipt,
+{
+    receipt
+}
+
 }

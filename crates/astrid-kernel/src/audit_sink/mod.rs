@@ -538,11 +538,17 @@ impl KernelAuditSink {
         event: HostAuditEvent<'_>,
         outcome: HostAuditOutcome<'_>,
     ) -> Call {
+        let attribution = match &event {
+            HostAuditEvent::HttpResponse(response) => PrincipalAttribution::Pinned(
+                astrid_audit::http_response_attribution(response.request.principal_uid),
+            ),
+            _ => PrincipalAttribution::Resolve,
+        };
         let mut action = Self::to_action(event, self.actor.as_deref().cloned());
         self.stamp_http_sequence(principal, &mut action);
         let (outcome, detail) = Self::classify(outcome);
         Call {
-            attribution: PrincipalAttribution::Resolve,
+            attribution,
             action,
             outcome,
             detail,

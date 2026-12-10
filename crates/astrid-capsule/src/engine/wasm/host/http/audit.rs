@@ -326,6 +326,7 @@ impl Precommit {
             super::ErrorCode::Unknown("HTTP audit receipt unavailable".into()),
         )?;
         let receipt = HostAuditReceipt {
+            principal_uid: receipt.principal_uid,
             entry_id: Some(entry_id),
             sequence: receipt.sequence,
         };

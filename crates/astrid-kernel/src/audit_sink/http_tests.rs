@@ -854,3 +854,59 @@ async fn cancelling_http_completion_wait_preserves_the_signed_response() {
     ));
     assert!(log.verify_chain(&session).await.unwrap().valid);
 }
+
+#[tokio::test]
+async fn http_completion_preserves_the_request_uid_after_alias_reuse() {
+    let runtime_key = Arc::new(KeyPair::generate());
+    let log = Arc::new(AuditLog::in_memory(Arc::clone(&runtime_key)));
+    let session = SessionId::new();
+    let directory = astrid_storage::PrincipalDirectory::default();
+    let alias = PrincipalId::new("alice").unwrap();
+    let original_uid = astrid_core::PrincipalUid::from_bytes([1; 32]);
+    let replacement_uid = astrid_core::PrincipalUid::from_bytes([2; 32]);
+    directory.register(alias.clone(), original_uid).unwrap();
+    log.enable_entry_v2(astrid_audit::EntryV2Config {
+        audit_key: Arc::new(KeyPair::generate()),
+        genesis_roles: vec![(astrid_audit::KeyRole::AuditV1, runtime_key)],
+        principals: Some(Arc::new(directory.clone())),
+    })
+    .await
+    .unwrap();
+    log.prepare_http_pending_index().await.unwrap();
+    let sink = Arc::new(sink(&log, &session));
+    let first = audited_request(sink.as_ref(), &alias).await;
+    let second = audited_request(sink.as_ref(), &alias).await;
+    directory
+        .rename(original_uid, &alias, PrincipalId::new("renamed").unwrap())
+        .unwrap();
+    directory.register(alias.clone(), replacement_uid).unwrap();
+    let completion = |request: HostAuditReceipt| astrid_capsule::DetachedHttpCompletion {
+        request,
+        status: Some(206),
+        body_hash: None,
+        body_len: 0,
+        complete: false,
+        request_ids: Vec::new(),
+        failure: None,
+    };
+    Arc::clone(&sink)
+        .complete_http(alias.clone(), completion(first))
+        .await;
+    Arc::clone(&sink).complete_http_detached(alias.clone(), completion(second));
+    sink.shutdown_with_detached_http().await;
+
+    let entries = log
+        .get_principal_entries(&session, Some(&alias))
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 4);
+    assert!(
+        entries.iter().all(
+            |entry| entry.v2.as_ref().and_then(|seal| seal.principal_uid) == Some(original_uid)
+        )
+    );
+    assert!(entries[0].is_completed_by_http_response(&entries[2]));
+    assert!(entries[1].is_completed_by_http_response(&entries[3]));
+    assert!(log.http_pending_page(None, 128).await.unwrap().is_empty());
+    assert!(log.verify_chain(&session).await.unwrap().valid);
+}

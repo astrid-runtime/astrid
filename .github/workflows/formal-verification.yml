@@ -263,6 +263,7 @@ jobs:
             audit_sink::http_tests::restart_reconciles_only_unanswered_http_requests_and_is_idempotent \
             audit_sink::http_tests::crash::restart_recovers_http_audit_after_process_kill \
             audit_sink::http_tests::cancelling_http_completion_wait_preserves_the_signed_response \
+            audit_sink::http_tests::http_completion_preserves_the_request_uid_after_alias_reuse \
             audit_sink::tests::lane_behaviour::storage_failure_releases_http_waiters_and_retries_the_records \
             audit_sink::http_tests::off_runtime_http_completion_is_committed_before_return \
             audit_sink::http_tests::detached_http_handoff_accounts_overflow_in_the_signed_chain \

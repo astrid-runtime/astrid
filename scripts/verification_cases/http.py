@@ -34,6 +34,11 @@ def defects():
         Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
         lambda text: replace_once(text, "    if !durable { return false; }\n", ""),
     )
+    yield (
+        "HTTP response may discard its captured principal UID",
+        Path("crates/astrid-audit/src/entry/http_binding.rs"),
+        lambda text: replace_once(text, "    receipt\n", "    None\n"),
+    )
     yield from event_frame_poll()
     yield from bearer_lifetime()
     reservation = Path("crates/astrid-kernel/src/pair_token/reservation_plan.rs")

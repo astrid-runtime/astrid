@@ -531,6 +531,41 @@ impl AuditLog {
         .await
     }
 
+    /// Resolve the durable UID once for an operation and its later records.
+    #[must_use]
+    pub fn capture_principal_attribution(
+        &self,
+        principal: &astrid_core::PrincipalId,
+    ) -> Option<astrid_core::PrincipalUid> {
+        self.capture_principal_uid(Some(principal))
+    }
+
+    /// Append using the captured UID, including an explicitly unresolved one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the entry or chain head cannot be stored.
+    pub async fn append_with_pinned_attribution(
+        &self,
+        session_id: SessionId,
+        principal: astrid_core::PrincipalId,
+        uid: Option<astrid_core::PrincipalUid>,
+        action: AuditAction,
+        authorization: AuthorizationProof,
+        outcome: AuditOutcome,
+    ) -> AuditResult<AuditEntryId> {
+        self.append_inner(EntryRequest {
+            session_id,
+            principal_uid: uid,
+            principal: Some(principal),
+            actor: None,
+            action,
+            authorization,
+            outcome,
+        })
+        .await
+    }
+
     async fn append_principal(
         &self,
         session_id: SessionId,

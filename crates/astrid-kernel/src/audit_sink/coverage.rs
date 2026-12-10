@@ -264,35 +264,27 @@ impl KernelAuditSink {
         event: HostAuditEvent<'_>,
         outcome: HostAuditOutcome<'_>,
     ) -> HostAuditReceipt {
+        let observed_uid = match &event {
+            HostAuditEvent::HttpResponse(response) => {
+                astrid_audit::http_response_attribution(response.request.principal_uid)
+            },
+            _ => principal_uid.or_else(|| self.audit_log.capture_principal_attribution(principal)),
+        };
         let mut action = Self::to_action(event, self.actor.as_deref().cloned());
         let sequence = self.stamp_http_sequence(principal, &mut action);
         let (authorization, outcome) = Self::to_proof_outcome(outcome);
         let authorization = self::authorization(&action, authorization);
-        let result = match principal_uid {
-            Some(uid) => {
-                self.audit_log
-                    .append_with_captured_principal(
-                        self.session_id.clone(),
-                        principal.clone(),
-                        uid,
-                        action,
-                        authorization,
-                        outcome,
-                    )
-                    .await
-            },
-            None => {
-                self.audit_log
-                    .append_with_principal(
-                        self.session_id.clone(),
-                        principal.clone(),
-                        action,
-                        authorization,
-                        outcome,
-                    )
-                    .await
-            },
-        };
+        let result = self
+            .audit_log
+            .append_with_pinned_attribution(
+                self.session_id.clone(),
+                principal.clone(),
+                observed_uid,
+                action,
+                authorization,
+                outcome,
+            )
+            .await;
         let entry_id = match result {
             Ok(id) => Some(id),
             Err(error) => {
@@ -305,6 +297,10 @@ impl KernelAuditSink {
                 None
             },
         };
-        HostAuditReceipt { sequence, entry_id }
+        HostAuditReceipt {
+            sequence,
+            entry_id,
+            principal_uid: observed_uid,
+        }
     }
 }
