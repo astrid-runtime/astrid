@@ -29,9 +29,12 @@ const COMPONENT: &str = r#"
       (case "too-large") (case "quota") (case "cross-vfs") (case "already-exists")
       (case "closed") (case "unknown" string)))
     (export "error-code" (type $error (eq $error-code)))
-    (export "fs-stat" (func (param "path" string) (result (result $record (error $error)))))))
+    (export "fs-stat" (func (param "path" string) (result (result $record (error $error)))))
+    (export "fs-stat-symlink"
+      (func (param "path" string) (result (result $record (error $error)))))))
   (import "astrid:fs/host@1.0.0" (instance $host (type $fs)))
   (alias export $host "fs-stat" (func $stat))
+  (alias export $host "fs-stat-symlink" (func $stat-symlink))
   (core module $data
     (memory (export "memory") 1)
     (data (i32.const 256) "itemmissing")
@@ -40,9 +43,11 @@ const COMPONENT: &str = r#"
   (alias core export $d "memory" (core memory $mem))
   (alias core export $d "realloc" (core func $alloc))
   (core func $stat-abi (canon lower (func $stat) (memory $mem) (realloc $alloc)))
+  (core func $symlink-abi (canon lower (func $stat-symlink) (memory $mem) (realloc $alloc)))
   (core module $guest
     (import "env" "memory" (memory 1))
     (import "env" "stat" (func $stat (param i32 i32 i32)))
+    (import "env" "stat-symlink" (func $stat-symlink (param i32 i32 i32)))
     (func $require (param $matches i32)
       local.get $matches i32.eqz if unreachable end)
     (func $read-metadata (result i64)
@@ -71,12 +76,25 @@ const COMPONENT: &str = r#"
         i64.sub
       else
         call $read-metadata
-      end))
+      end)
+    (func (export "unsupported")
+      i32.const 256 i32.const 4 i32.const 0 call $stat-symlink
+      i32.const 0 i32.load8_u i32.const 1 i32.eq call $require
+      ;; unknown(string) is variant 14, with its string payload aligned at byte 12.
+      i32.const 8 i32.load8_u i32.const 14 i32.eq call $require
+      i32.const 12 i32.load i32.const 512 i32.eq call $require
+      i32.const 16 i32.load i32.const 35 i32.eq call $require
+      ;; Check the operation name at the start of the lowered refusal string.
+      i32.const 512 i64.load i64.const 0x2d746174732d7366
+      i64.eq call $require))
   (core instance $g (instantiate $guest (with "env" (instance
-    (export "memory" (memory $mem)) (export "stat" (func $stat-abi))))))
+    (export "memory" (memory $mem)) (export "stat" (func $stat-abi))
+    (export "stat-symlink" (func $symlink-abi))))))
   (alias core export $g "read" (core func $read))
   (func (export "read") (param "missing" u32) (result s64)
-    (canon lift (core func $read))))
+    (canon lift (core func $read)))
+  (alias core export $g "unsupported" (core func $unsupported))
+  (func (export "unsupported") (canon lift (core func $unsupported))))
 "#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -112,4 +130,8 @@ async fn guest_decodes_native_file_stat_and_typed_missing_error() {
         .unwrap();
     assert_eq!(read.call(&mut store, (0,)).unwrap(), (14,));
     assert_eq!(read.call(&mut store, (1,)).unwrap(), (-1,));
+    let unsupported = instance
+        .get_typed_func::<(), ()>(&mut store, "unsupported")
+        .unwrap();
+    unsupported.call(&mut store, ()).unwrap();
 }
