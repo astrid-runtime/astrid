@@ -27,6 +27,26 @@ fn readiness_accept_requires_both_admissions(
         && admit_readiness(after.0, after.1, || -> (retired: bool) ensures retired == after.2 { after.2 })
 }
 
+fn readiness_preserves_the_accepted_pair<S, P, E, Close>(
+    accepted: Result<(S, P), E>, cancelled: bool, allowed: bool, close: Close,
+) -> (outcome: crate::net_reservation::ReadinessAccept<S, P>)
+    where Close: FnOnce(S),
+    requires (cancelled || !allowed) ==> (accepted matches Ok((stream, _)) ==> close.requires((stream,))),
+    ensures match accepted {
+        Err(_) => outcome == crate::net_reservation::ReadinessAccept::Stop { peer: None },
+        Ok((stream, peer)) => if cancelled || !allowed {
+            outcome == crate::net_reservation::ReadinessAccept::Stop { peer: Some(peer) }
+                && close.ensures((stream,), ())
+        } else {
+            outcome == crate::net_reservation::ReadinessAccept::Stream(stream, peer)
+        },
+    },
+{
+    crate::net_reservation::finish_readiness_accept(
+        accepted, cancelled, || -> (observed: bool) ensures observed == allowed { allowed }, close,
+    )
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),

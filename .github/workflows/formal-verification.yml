@@ -176,6 +176,7 @@ jobs:
             "engine::wasm::host::net::tcp_listener_admission_tests::foreign_caller_readiness_does_not_accept"
             "engine::wasm::host::net::tcp_listener_admission_tests::restarted_generation_readiness_does_not_accept"
             "engine::wasm::host::net::tcp_listener_admission_tests::retired_during_readiness_drops_the_socket_without_audit"
+            "engine::wasm::host::net::tcp_listener_device_follow_tests::readiness_stop_records_the_discarded_peer"
             "engine::wasm::host::net::tcp_listener_device_notes_tests::ready_retirement_keeps_an_earlier_poll_reservation_out_of_the_denial"
           )
           discovered=$("$test_binary" --list)

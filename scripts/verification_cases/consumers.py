@@ -148,6 +148,14 @@ def consumer_defects():
     inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")
     quota = inbound.with_name("reservation.rs")
     yield (
+        "TCP readiness may discard a different peer",
+        quota,
+        lambda s: replace_once(s, "=> observed == Some(peer)",
+                               "=> true"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+
+    yield (
         "TCP readiness may reserve after a denied device observation",
         quota,
         lambda s: replace_once(s, "        (!caller_matches || !device_admitted) ==> !allowed,",

@@ -94,6 +94,40 @@ pub(super) fn admit_readiness<Retired: FnOnce() -> bool>(
     caller_matches && device_admitted && !retired()
 }
 
+/// An accepted socket and peer stay together until reservation or refusal.
+pub(super) enum ReadinessAccept<S, P> {
+    Stream(S, P),
+    Stop { peer: Option<P> },
+}
+
+pub(super) fn finish_readiness_accept<S, P, E, Admit, Refuse>(
+    accepted: Result<(S, P), E>, cancelled: bool, admit: Admit, refuse: Refuse,
+) -> (outcome: ReadinessAccept<S, P>)
+    where Admit: FnOnce() -> bool, Refuse: FnOnce(S),
+    requires accepted.is_ok() && !cancelled ==> admit.requires(()),
+        (cancelled || admit.ensures((), false))
+            ==> (accepted matches Ok((stream, _)) ==> refuse.requires((stream,))),
+    ensures match accepted {
+        Err(_) => outcome == ReadinessAccept::Stop { peer: None },
+        Ok((stream, peer)) => match outcome {
+            ReadinessAccept::Stream(out_stream, out_peer) => !cancelled
+                && admit.ensures((), true) && out_stream == stream && out_peer == peer,
+            ReadinessAccept::Stop { peer: observed } => observed == Some(peer)
+                && (cancelled || admit.ensures((), false)) && refuse.ensures((stream,), ()),
+        },
+    },
+{
+    let Ok((stream, peer)) = accepted else {
+        return ReadinessAccept::Stop { peer: None };
+    };
+    if cancelled || !admit() {
+        refuse(stream);
+        ReadinessAccept::Stop { peer: Some(peer) }
+    } else {
+        ReadinessAccept::Stream(stream, peer)
+    }
+}
+
 /// A readiness watcher is published only through a child of that exact entry.
 pub(super) trait ReadinessTable<W, P, C, E> {
     spec fn readiness_events(&self) -> Seq<ReadinessEvent<W, P, C, E>>;
