@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "A weakened work release contract loses the listener's final drain count",
+        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+        lambda text: replace_once(
+            text, "                && final(self).parts().1 as int == old(self).parts().1 as int - 1,",
+            "                && true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
         "A weakened authorized revocation receipt can lose the ID needed at restart",
         Path("verification/hosted_shutdown_collection.rs"),
         lambda text: replace_once(

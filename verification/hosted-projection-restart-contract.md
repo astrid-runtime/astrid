@@ -113,8 +113,13 @@ A native test holds the callback open after cancelling its waiter and
 checks that shutdown still waits. A separate native test drops the revocation
 future after it has sealed the lease but before listener exit. It observes
 the lease remain sealed until the listener resumes, retire without a second
-request, and refuse a fresh revocation of the removed lease. The proof of
-drain and receipt decisions still relies on native listener scheduling. If the cleanup itself is dropped or
+request, and refuse a fresh revocation of the removed lease. A composed proof
+uses the production work gates and permit-release operation to check that a
+sealed gate with an admitted operation refuses a new operation and cannot
+yield drain evidence. After the final callback and connection permits release,
+the listener can use both drain observations and its own exit to retire the
+same selected lease. Native scheduling and eventual progress remain
+refinement obligations. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked
 release function records interruption while the kernel is still held,
 drops cleanup's kernel reference, and then releases the original permit. Ordered
