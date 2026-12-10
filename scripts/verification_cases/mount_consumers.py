@@ -91,6 +91,16 @@ def consumer_defects():
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
     )
     yield (
+        "mount retirement may acknowledge a failed endpoint observation",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures match endpoint {\n        Err(error) => result == Err(error),",
+            "    ensures match endpoint {\n        Err(_) => true,",
+        ),
+        Path("verification/hosted_mount_admission.rs"),
+    )
+    yield (
         "Mount cleanup may ignore failure to remove the endpoint",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(text, "    let prepared = remove_after(endpoint, root, prepare);",
