@@ -96,6 +96,16 @@ def defects():
         consumer,
     )
     yield (
+        "guest stat may misclassify backend access denial as a missing file",
+        access,
+        lambda s: replace_once(s,
+            "    pub(super) fn classify(self) -> (guest: GuestFailure<M>)\n"
+            "        ensures guest == self.guest_error(),",
+            "    pub(super) fn classify(self) -> (guest: GuestFailure<M>)\n"
+            "        ensures true,"),
+        consumer,
+    )
+    yield (
         "device-admitted stat may change the observed file size",
         consumer,
         lambda s: replace_once(s,

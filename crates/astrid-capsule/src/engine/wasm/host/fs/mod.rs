@@ -181,18 +181,26 @@ fn map_resolve_err(e: String) -> ErrorCode {
 /// coarse `Io` variant, so guests can safely distinguish optional inputs from
 /// real I/O failures.
 fn map_vfs_err(e: astrid_vfs::VfsError) -> ErrorCode {
+    use access::{BackendFailure, GuestFailure};
     use astrid_vfs::VfsError;
-    match e {
-        VfsError::NotFound(_) => ErrorCode::NotFound,
-        VfsError::PermissionDenied(_) => ErrorCode::Access,
-        VfsError::SandboxViolation(_) => ErrorCode::BoundaryEscape,
-        VfsError::InvalidHandle => ErrorCode::InvalidPath,
-        VfsError::NotSupported(msg) => ErrorCode::Unknown(format!("not supported: {msg}")),
+    let failure = match e {
+        VfsError::NotFound(_) => BackendFailure::NotFound,
+        VfsError::PermissionDenied(_) => BackendFailure::PermissionDenied,
+        VfsError::SandboxViolation(_) => BackendFailure::SandboxViolation,
+        VfsError::InvalidHandle => BackendFailure::InvalidHandle,
+        VfsError::NotSupported(msg) => BackendFailure::Other(format!("not supported: {msg}")),
         VfsError::Io(io) => match io.kind() {
-            std::io::ErrorKind::NotFound => ErrorCode::NotFound,
-            std::io::ErrorKind::PermissionDenied => ErrorCode::Access,
-            _ => ErrorCode::Unknown(io.to_string()),
+            std::io::ErrorKind::NotFound => BackendFailure::NotFound,
+            std::io::ErrorKind::PermissionDenied => BackendFailure::PermissionDenied,
+            _ => BackendFailure::Other(io.to_string()),
         },
+    };
+    match failure.classify() {
+        GuestFailure::NotFound => ErrorCode::NotFound,
+        GuestFailure::Access => ErrorCode::Access,
+        GuestFailure::BoundaryEscape => ErrorCode::BoundaryEscape,
+        GuestFailure::InvalidPath => ErrorCode::InvalidPath,
+        GuestFailure::Unknown(message) => ErrorCode::Unknown(message),
     }
 }
 

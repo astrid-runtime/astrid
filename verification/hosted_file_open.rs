@@ -145,9 +145,9 @@ fn guest_stat_preserves_metadata_fields<E>(
 
 // Carry the device admission through the metadata response at the admitted
 // target, retaining both the guard and the native error or projected fields.
-fn device_admitted_stat_preserves_native_metadata<E>(
-    device: Result<u64, E>, target: (u64, u64), observed: Result<(bool, bool, u64, u64), E>,
-) -> (result: Result<(u64, Result<crate::file_access::GuestFileStat, E>), E>)
+fn device_admitted_stat_preserves_native_metadata<D, E>(
+    device: Result<u64, D>, target: (u64, u64), observed: Result<(bool, bool, u64, u64), E>,
+) -> (result: Result<(u64, Result<crate::file_access::GuestFileStat, E>), D>)
     ensures match device {
         Err(error) => result == Err(error),
         Ok(guard) => result matches Ok((held, stat)) && held == guard && match observed {
@@ -174,6 +174,33 @@ fn device_admitted_stat_preserves_native_metadata<E>(
             },
         { guest_stat_preserves_metadata_fields(selected.0, selected.1, observed) },
     )
+}
+
+// Compose the stat observation with the error classification used by the
+// host adapter. Device and backend refusals retain their distinct origins.
+fn guest_stat_preserves_refusal_class(
+    device: Result<u64, u8>, target: (u64, u64),
+    observed: Result<(bool, bool, u64, u64), crate::file_access::BackendFailure<u64>>,
+) -> (out: Result<(u64, Option<crate::file_access::GuestFailure<u64>>), u8>)
+    ensures match device {
+        Err(error) => out == Err(error),
+        Ok(guard) => out == Ok((guard, match observed {
+            Ok(_) => None,
+            Err(failure) => Some(match failure {
+                crate::file_access::BackendFailure::NotFound => crate::file_access::GuestFailure::NotFound,
+                crate::file_access::BackendFailure::PermissionDenied => crate::file_access::GuestFailure::Access,
+                crate::file_access::BackendFailure::SandboxViolation => crate::file_access::GuestFailure::BoundaryEscape,
+                crate::file_access::BackendFailure::InvalidHandle => crate::file_access::GuestFailure::InvalidPath,
+                crate::file_access::BackendFailure::Other(message) => crate::file_access::GuestFailure::Unknown(message),
+            }),
+        })),
+    },
+{
+    let (guard, stat) = device_admitted_stat_preserves_native_metadata(device, target, observed)?;
+    Ok((guard, match stat {
+        Ok(_) => None,
+        Err(failure) => Some(failure.classify()),
+    }))
 }
 
 fn guest_readdir_preserves_backend_name_order<E>(

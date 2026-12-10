@@ -75,6 +75,47 @@ impl<H> Access<H> {
 
 }
 
+/// Error kinds observed at the VFS boundary before WIT conversion.
+pub(super) enum BackendFailure<M> {
+    NotFound,
+    PermissionDenied,
+    SandboxViolation,
+    InvalidHandle,
+    Other(M),
+}
+
+pub(super) enum GuestFailure<M> {
+    NotFound,
+    Access,
+    BoundaryEscape,
+    InvalidPath,
+    Unknown(M),
+}
+
+impl<M> BackendFailure<M> {
+    pub(super) open spec fn guest_error(self) -> GuestFailure<M> {
+        match self {
+            Self::NotFound => GuestFailure::NotFound,
+            Self::PermissionDenied => GuestFailure::Access,
+            Self::SandboxViolation => GuestFailure::BoundaryEscape,
+            Self::InvalidHandle => GuestFailure::InvalidPath,
+            Self::Other(message) => GuestFailure::Unknown(message),
+        }
+    }
+
+    pub(super) fn classify(self) -> (guest: GuestFailure<M>)
+        ensures guest == self.guest_error(),
+    {
+        match self {
+            Self::NotFound => GuestFailure::NotFound,
+            Self::PermissionDenied => GuestFailure::Access,
+            Self::SandboxViolation => GuestFailure::BoundaryEscape,
+            Self::InvalidHandle => GuestFailure::InvalidPath,
+            Self::Other(message) => GuestFailure::Unknown(message),
+        }
+    }
+}
+
 /// Release the selected effect target only after write-ahead audit admission.
 pub(super) fn admit_audited_target<T, E>(admission: Result<(), E>, target: T)
     -> (result: Result<T, E>)
