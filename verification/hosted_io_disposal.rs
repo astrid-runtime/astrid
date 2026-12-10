@@ -39,4 +39,18 @@ fn subscription_charge(count:usize, table:u64, rep:u32, owned:bool, entry:Result
     crate::io_disposal::remaining_count(count,released)
 }
 
+
+fn process_owner_then_dispose(table:u64, rep:u32, matches_owner:bool, children:Result<bool,u8>)
+    -> (out:Option<Result<(u64,u32),Refusal<u8>>>)
+    ensures out == if matches_owner { Some(match children {
+        Err(e) => Err(Refusal::Table(e)), Ok(true) => Err(Refusal::HasChildren),
+        Ok(false) => Ok((table,rep)),
+    }) } else { None },
+{
+    match crate::io_disposal::owned_target(rep,matches_owner) {
+        Some(selected) => Some(retire(table,selected,true,children)),
+        None => None,
+    }
+}
+
 }

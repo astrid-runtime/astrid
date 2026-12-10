@@ -519,7 +519,7 @@ call-path exclusion and registry/resource-table emptiness remains open.
 | `release-process` | Releases an ID-keyed persistent registry entry | `process/host_ops_methods.rs` | Bind registry removal and child lifecycle to the exact owner and ID. |
 | `watch` | Refuses; no lifecycle event subscription is armed | `process/host_ops_methods.rs` | Prove no route or native effect is installed. |
 | `unwatch` | Returns success without changing a route while watch is deferred | `process/host_ops_methods.rs` | Prove no hidden route or event effect. |
-| `[drop]process-handle` | Removes the selected handle, unregisters its PID, kills/reaps a live child and closes its mount | `process/handle.rs` | Bind exact owner, table entry, PID tracker, child cleanup and mount under cancellation and reuse. |
+| `[drop]process-handle` | Removes the selected handle, unregisters its PID, kills/reaps a live child and closes its mount | `process/handle.rs` | An owned handle is checked against the current caller and the typed table entry. The proof composes the owner decision with disposal of the same slot on the same table. The native regression preserves the PID and quotas on borrowed refusal and drains them on owned cleanup after retirement. PID identity, child reaping and mount closure under cancellation and reuse remain open. |
 
 ### Guest command approvals
 
