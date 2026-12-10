@@ -541,12 +541,7 @@ impl KernelAuditSink {
             detail,
             at: Timestamp::now(),
         };
-        let pushed =
-            self.queue
-                .shared
-                .lanes()
-                .push_http_completion(principal, call, Instant::now());
-        self.finish_enqueue(principal, pushed);
+        self.enqueue(principal, call);
     }
 
     fn finish_enqueue(&self, principal: &PrincipalId, pushed: Pushed) {
