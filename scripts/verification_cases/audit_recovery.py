@@ -38,3 +38,81 @@ def audit_index_binding():
             f"audit index {label}", binding,
             lambda text, replacement=weakened: replace_once(text, exact, replacement), consumer,
         )
+
+
+def audit_admission_consumers():
+    yield (
+        "audit admission can be settled after abandonment",
+        Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
+        lambda text: replace_once(
+            text, "        } else { None },", "        } else { next },",
+        ),
+        Path("verification/hosted_guest_audit.rs"),
+    )
+    yield (
+        "audit batch releases admissions despite failed appends",
+        Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
+        lambda text: replace_once(
+            text,
+            "(outcome is Complete) ==> (results@.len() == expected\n"
+            "            && forall|i: int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()),",
+            "(outcome is Complete) ==> results@.len() == expected,",
+        ),
+        Path("verification/hosted_guest_audit.rs"),
+    )
+    yield (
+        "audit log may publish ids after incomplete storage acknowledgement",
+        Path("crates/astrid-audit/src/log/batch_commit.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures committed == (acknowledgements@.len() == expected\n"
+            "        && forall|i: int| 0 <= i < acknowledgements@.len() ==> #[trigger] acknowledgements@[i]),",
+            "    ensures true,",
+        ),
+        Path("verification/hosted_guest_audit.rs"),
+    )
+    yield (
+        "audit receipt may name a different signed entry",
+        Path("crates/astrid-audit/src/log/batch_commit.rs"),
+        lambda text: replace_once(
+            text,
+            "            && project.ensures((entries@[i],), id)),",
+            "            && true),",
+        ),
+        Path("verification/hosted_guest_audit.rs"),
+    )
+    yield (
+        "audit storage row may use a different entry key",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(
+            text, "key.ensures((row,), k) && encode.ensures", "encode.ensures",
+        ),
+        Path("verification/hosted_audit_index.rs"),
+    )
+    yield (
+        "audit principal readback may return a different signed row",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text, "retained == row && accept.ensures", "accept.ensures"),
+        Path("verification/hosted_audit_index.rs"),
+    )
+    yield (
+        "audit intent may replay a different recorded head",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(
+            text, "head matches Some(result) && apply.ensures((row,), result)", "head.is_some()",
+        ),
+        Path("verification/hosted_audit_index.rs"),
+    )
+    yield (
+        "audit replay mutation loses admission to its conditional projection",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(
+            text, "head matches Some(result) && apply.ensures((row,), result)", "head.is_some()",
+        ),
+        Path("verification/hosted_audit_replay.rs"),
+    )
+
+
+def audit_storage_consumers():
+    yield from audit_append_replay()
+    yield from audit_index_binding()
