@@ -694,7 +694,10 @@ pub(super) fn open_relative_file_for_exclusive_rename(
     Ok(unsafe { File::from_raw_handle(raw.cast()) })
 }
 
-fn guarded_child_name<'a>(guard: &TrustedPathGuard, path: &'a Path) -> io::Result<&'a OsStr> {
+pub(super) fn guarded_child_name<'a>(
+    guard: &TrustedPathGuard,
+    path: &'a Path,
+) -> io::Result<&'a OsStr> {
     if path.parent() != Some(guard.authority_boundary()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -727,7 +730,7 @@ fn open_guarded_child(
     )
 }
 
-fn open_guarded_child_locked(
+pub(super) fn open_guarded_child_locked(
     guard: &TrustedPathGuard,
     name: &OsStr,
     desired_access: u32,
