@@ -201,11 +201,13 @@ impl Vfs for HostVfs {
 
         address
             .blocking(move |dir, safe_path| {
-                let meta = if safe_path.as_os_str().is_empty() {
-                    dir.dir_metadata()
-                } else {
-                    dir.symlink_metadata(&safe_path)
-                }
+                let meta = host_address::observe_metadata(
+                    dir,
+                    &safe_path,
+                    safe_path.as_os_str().is_empty(),
+                    |dir| dir.dir_metadata(),
+                    |dir, path| dir.symlink_metadata(path),
+                )
                 .map_err(classify_io_error)?;
 
                 let mtime = meta
@@ -213,12 +215,14 @@ impl Vfs for HostVfs {
                     .ok()
                     .map(cap_std::time::SystemTime::into_std)
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0u64, |d| d.as_secs());
+                    .map(|d| d.as_secs());
 
+                let (is_dir, is_file, size, mtime) =
+                    host_address::metadata_values(meta.is_dir(), meta.is_file(), meta.len(), mtime);
                 Ok(VfsMetadata {
-                    is_dir: meta.is_dir(),
-                    is_file: meta.is_file(),
-                    size: meta.len(),
+                    is_dir,
+                    is_file,
+                    size,
                     mtime,
                 })
             })

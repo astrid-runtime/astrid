@@ -73,4 +73,40 @@ fn admitted_worker<'a>(tables:[&HashMap<u64,Arc<u64>>;3], handles:[u64;3],
     Some(address.run(|d:Arc<u64>,p:&'a str| -> (r:(&'a str,u64,&'a str))
         ensures r == (guard,*d,p), { (guard,*d,p) }))
 }
+// Follow the captured directory and relative path into the native metadata
+// observation, then project the returned flags, size and modification time.
+fn captured_stat_projects_observed_metadata(
+    directory: Arc<u64>, relative: &str, is_root: bool,
+    root: Result<(bool,bool,u64,Option<u64>),u8>,
+    entry: Result<(bool,bool,u64,Option<u64>),u8>,
+) -> (out: Result<(bool,bool,u64,u64),u8>)
+    ensures out == match if is_root { root } else { entry } {
+        Ok((is_dir,is_file,size,modified)) =>
+            Ok((is_dir,is_file,size,match modified { Some(s) => s, None => 0 })),
+        Err(error) => Err(error),
+    },
+{
+    use crate::host_address::{metadata_values,observe_metadata};
+    let target = Address::new(directory,relative,
+        |path: &str| -> (actual: &str) ensures actual == path { path });
+    target.run(|retained: Arc<u64>, path: &str| -> (result: Result<(bool,bool,u64,u64),u8>)
+        requires retained == directory, path == relative
+        ensures result == match if is_root { root } else { entry } {
+            Ok((is_dir,is_file,size,modified)) =>
+                Ok((is_dir,is_file,size,match modified { Some(s) => s, None => 0 })),
+            Err(error) => Err(error),
+        },
+    {
+        let (is_dir,is_file,size,modified) = observe_metadata(retained,path,is_root,
+            |dir: Arc<u64>| -> (observed: Result<(bool,bool,u64,Option<u64>),u8>)
+                requires dir == directory
+                ensures observed == root { root },
+            |dir: Arc<u64>, path: &str| -> (observed: Result<(bool,bool,u64,Option<u64>),u8>)
+                requires dir == directory, path == relative
+                ensures observed == entry { entry },
+        )?;
+        Ok(metadata_values(is_dir,is_file,size,modified))
+    })
+}
+
 }

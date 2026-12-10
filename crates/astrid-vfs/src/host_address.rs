@@ -81,4 +81,25 @@ impl<D,P> Address<D,P> {
         ensures operation.ensures(self.parts(),out),
     { operation(self.directory,self.path) }
 }
+/// Query the captured root or exact relative entry and keep its observation.
+pub(super) fn observe_metadata<D, P, M, E, Root, Entry>(
+    directory: D, path: P, is_root: bool, root: Root, entry: Entry,
+) -> (observed: Result<M,E>)
+    where Root: FnOnce(D) -> Result<M,E>, Entry: FnOnce(D,P) -> Result<M,E>,
+    requires is_root ==> root.requires((directory,)),
+        !is_root ==> entry.requires((directory,path)),
+    ensures if is_root { root.ensures((directory,),observed) }
+        else { entry.ensures((directory,path),observed) },
+{
+    if is_root { root(directory) } else { entry(directory,path) }
+}
+
+/// Project metadata already observed by the native filesystem.
+pub(super) fn metadata_values(is_dir: bool, is_file: bool, size: u64, modified: Option<u64>)
+    -> (fields: (bool,bool,u64,u64))
+    ensures fields == (is_dir,is_file,size,match modified { Some(s) => s, None => 0 }),
+{
+    (is_dir,is_file,size,modified.unwrap_or_default())
+}
+
 }

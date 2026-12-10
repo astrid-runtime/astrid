@@ -96,6 +96,15 @@ def defects():
         consumer,
     )
     yield (
+        "native stat may change the selected metadata observation",
+        Path("crates/astrid-vfs/src/host_address.rs"),
+        lambda s: replace_once(s,
+            "    ensures if is_root { root.ensures((directory,),observed) }\n"
+            "        else { entry.ensures((directory,path),observed) },",
+            "    ensures true,"),
+        Path("verification/hosted_vfs_address.rs"),
+    )
+    yield (
         "guest stat may misclassify backend access denial as a missing file",
         access,
         lambda s: replace_once(s,
