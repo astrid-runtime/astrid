@@ -367,6 +367,28 @@ fn dns_disclosure_keeps_admitted_addresses_in_resolver_order() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn dns_live_caller_gets_addresses_and_releases_admission() {
+    let temporary = tempfile::tempdir().unwrap();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let key =
+        crate::engine::wasm::test_fixtures::register_stream_caller(&mut state, temporary.path());
+    let tracker = Arc::new(crate::engine::wasm::PrincipalInvocationTracker::default());
+    state.principal_invocations = Some(Arc::clone(&tracker));
+    let principal = state.effective_principal();
+
+    // A numeric public address exercises native resolution without external DNS.
+    assert_eq!(state.lookup_host("1.1.1.1".into()).unwrap(), ["1.1.1.1:0"]);
+    assert_eq!(tracker.active(&principal), 0);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        state.device_sessions.retire(&principal, &key),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn dns_retired_principal_is_denied_before_resolver_dispatch() {
     use crate::engine::wasm::PrincipalInvocationTracker;
 

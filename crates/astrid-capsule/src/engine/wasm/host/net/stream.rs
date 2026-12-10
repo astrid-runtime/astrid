@@ -105,6 +105,7 @@ pub(super) struct DnsWork {
     cancel: tokio_util::sync::CancellationToken,
 }
 
+/// Resolve and disclose addresses under the captured caller's authority.
 pub(super) fn lookup_dns<Resolve>(
     host: &HostState,
     cancel: &tokio_util::sync::CancellationToken,
