@@ -6,6 +6,13 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount flush may replace the selected serializer body",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(source,
+            "                && body@ == framed@ && prefix@ == storage_callback::frame_prefix(body@.len() as u32)",
+            "                && prefix@ == storage_callback::frame_prefix(body@.len() as u32)"),
+    )
+    yield (
         "mount frame may substitute bytes from another serializer result",
         LEASE_CALLBACK,
         lambda source: replace_once(source,

@@ -170,40 +170,45 @@ fn mount_reply_flush_requires_complete_frame<R, Flush>(
     Some((result, sent))
 }
 
-// The callback writer takes the exact lease and refusal from the bound pair.
-// Given the serializer observation for this refusal, a completed trace
-// has emitted the full observed body and its prefix.
+// Compose version-selected serialization and checked frame preparation with
+// the writer's complete trace. The flush belongs to the same bound listener.
 fn bound_restart_refusal_flushes_exact_frame<Flush>(
     listener: u64, reply: crate::mount_wire_reply::StorageFilesystemReply,
     version: crate::mount_wire_reply::StorageFilesystemReplyVersion,
-    request: String, body: &[u8], counts: &[usize], limit: usize,
-    gate: &crate::runtime_work_state::State, flush: Flush,
-) -> (result: Option<(u64, Ghost<Seq<u8>>)>)
+    request: String, v1: Result<Vec<u8>,u8>, v2: Result<Vec<u8>,u8>,
+    counts: &[usize], limit: usize, gate: &crate::runtime_work_state::State, flush: Flush,
+) -> (result: Result<Option<(u64, Ghost<Seq<u8>>)>,u8>)
     where Flush: FnOnce(u64) -> u64,
     requires crate::lease_model::exact_credential_refusal(reply, version, request),
         !gate.parts().0 ==> flush.requires((listener,)),
-    ensures result matches Some((observed, sent)) ==>
-        !gate.parts().0 && body@.len() <= limit
-        && body@.len() <= u32::MAX as int
-        && sent@ == storage_callback::frame_prefix(body@.len() as u32) + body@ && flush.ensures((listener,), observed),
-        gate.parts().0 ==> result.is_none(),
+    ensures match if version is V1 { v1 } else { v2 } {
+        Err(error) => result == Err(error),
+        Ok(body) => if body@.len() > limit || body@.len() > u32::MAX as int {
+            result == Err(0)
+        } else {
+            result matches Ok(flushed)
+                && (gate.parts().0 ==> flushed.is_none())
+                && (flushed matches Some((observed, sent)) ==>
+                    !gate.parts().0
+                    && sent@ == storage_callback::frame_prefix(body@.len() as u32) + body@
+                    && flush.ensures((listener,), observed))
+        },
+    },
 {
-    let (bound, envelope) = mount_reply_writer_receives_dispatch_lease(listener, reply);
-    assert(crate::lease_model::exact_credential_refusal(envelope, version, request));
-    let Ok(prefix) = storage_callback::reply_frame_prefix(body.len(), limit) else {
-        return None;
-    };
-    if gate.while_open(|| ()).is_none() { return None; }
-    assert(prefix@ == storage_callback::frame_prefix(body@.len() as u32));
-    let observed = mount_reply_flush_requires_complete_frame(&prefix, body, counts, gate,
+    let (bound,prefix,body) = bound_refusal_frames_selected_serializer_output(
+        listener,reply,version,request,v1,v2,limit,
+    )?;
+    if gate.while_open(|| ()).is_none() { return Ok(None); }
+    let observed = mount_reply_flush_requires_complete_frame(&prefix, body.as_slice(), counts, gate,
         || -> (value: u64)
             requires bound == listener, flush.requires((listener,))
             ensures flush.ensures((listener,), value)
         { flush(bound) });
-    let (value, sent) = observed?;
-    assert(sent@ == prefix@ + body@);
-    assert(flush.ensures((listener,), value));
-    Some((value, sent))
+    if let Some((value,sent)) = observed {
+        assert(sent@ == prefix@ + body@);
+        assert(flush.ensures((listener,), value));
+    }
+    Ok(observed)
 }
 
 // A credential refusal takes the live-deadline branch in either wire

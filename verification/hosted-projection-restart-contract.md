@@ -156,7 +156,8 @@ digest premise. Unsupported protocol versions yield no reply from this path. The
 composition requires the replacement work gate to remain open and its
 idle and wall-clock deadlines to be live before handing the exact refusal
 to the writer. This observation cannot renew the deadline. The reply framing
-proof consumes the listener-bound refusal and a serializer observation. A
+proof consumes the listener-bound refusal and the result of the selected
+serializer. A
 flush requires the complete bounded frame with the exact computed prefix
 and body, and uses that same listener as its subject. The production writer
 uses checked dispatch to send the exact envelope to its version's serializer
