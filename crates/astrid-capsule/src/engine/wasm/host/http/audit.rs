@@ -523,8 +523,7 @@ impl HttpExchange {
         complete: bool,
         outcome: HostAuditOutcome<'_>,
     ) -> Option<Completion> {
-        self.inner
-            .take()
+        super::body::take_exchange(&mut self.inner)
             .map(|inner| inner.into_completion(complete, outcome))
     }
 

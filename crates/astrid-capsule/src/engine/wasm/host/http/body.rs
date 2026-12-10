@@ -111,4 +111,19 @@ impl<H, T> Observation<H, T> {
     }
 }
 
+
+/// Close the exchange once, by transferring its exact pending state.
+pub(super) fn take_exchange<T>(pending:&mut Option<T>) -> (removed:Option<T>)
+    ensures removed == *old(pending), final(pending).is_none(),
+{
+    pending.take()
+}
+
+/// An early close is incomplete even if the stream is still live.
+pub(super) fn early_close<E>(live:bool, retired:E) -> (out:(bool,Option<E>))
+    ensures out == (false, if live { None } else { Some(retired) }),
+{
+    (false, if live { None } else { Some(retired) })
+}
+
 }

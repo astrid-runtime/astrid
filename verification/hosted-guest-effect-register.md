@@ -444,7 +444,7 @@ hold transport and audit state across guest calls.
 | `http-stream.close` | Closes the selected response stream and completes its exchange | `http/mod.rs` | Bind exact resource disposal, transport cleanup and audit completion. |
 | `http-stream.subscribe-readable` | Allocates an always-ready pollable sentinel | `http/mod.rs` | Only the inert parent enters the checked registration. Exact native table effects and guest ABI correspondence remain open. |
 | `http-stream.body-stream` | Allocates a closed input-stream sentinel | `http/mod.rs` | The closed input sentinel is published directly and its backend returns the checked Closed result. Guest ABI refinement remains open. |
-| `[drop]http-stream` | Drops the selected stream and completes its exchange | `http/mod.rs` | Both ABI adapters supply only an owned slot to checked response removal. The proof preserves the response map on a borrow or refused deletion and selects the exact removed response for completion. Native table correspondence, response cancellation and durable audit completion remain open. |
+| `[drop]http-stream` | Drops the selected stream and completes its exchange | `http/mod.rs` | Both ABI adapters supply only an owned slot to checked response removal. The proof preserves the response map on a borrow or refused deletion and selects the exact removed response for completion. The checked exchange take empties the same pending state and the early-close selector marks it incomplete with the retirement cause when liveness fails. Native table correspondence, response cancellation, task handoff and durable audit completion remain open. |
 
 ### HTTP 1.1 effect register
 
@@ -470,7 +470,7 @@ a handle the guest cannot obtain through this interface.
 | `http-upload.body-sink` | Allocates a closed output-stream sentinel for an unreachable upload handle | `http/mod.rs` | The closed output sentinel is published directly and its backend returns the checked Closed result. Upload-handle reachability in the guest ABI remains open. |
 | `http-upload.subscribe-writable` | Allocates an always-ready sentinel for an unreachable upload handle | `http/mod.rs` | Only the inert parent enters the checked registration. Upload-handle reachability and native table effects remain open. |
 | `http-upload.finish` | Refuses an unreachable upload handle | `http/mod.rs` | Prove no native request or response handle is created. |
-| `[drop]http-stream` | Drops the selected response stream and completes its exchange | `http/mod.rs` | Both ABI adapters supply only an owned slot to checked response removal. The proof preserves the response map on a borrow or refused deletion and selects the exact removed response for completion. Native table correspondence, response cancellation and durable audit completion remain open. |
+| `[drop]http-stream` | Drops the selected response stream and completes its exchange | `http/mod.rs` | Both ABI adapters supply only an owned slot to checked response removal. The proof preserves the response map on a borrow or refused deletion and selects the exact removed response for completion. The checked exchange take empties the same pending state and the early-close selector marks it incomplete with the retirement cause when liveness fails. Native table correspondence, response cancellation, task handoff and durable audit completion remain open. |
 | `[drop]http-upload` | Returns success without native upload cleanup | `http/mod.rs` | Prove no upload handle was issued through the guest ABI. |
 
 ### Process effect register

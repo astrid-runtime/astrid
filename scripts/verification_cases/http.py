@@ -397,6 +397,13 @@ def defects():
         )
     slots = Path("crates/astrid-capsule/src/engine/wasm/host/http/slots.rs")
     slot_trace = Path("verification/hosted_http_slots.rs")
+    yield (
+        "HTTP early close may retain the pending audit exchange", body,
+        lambda source: replace_once(source,
+            "ensures removed == *old(pending), final(pending).is_none(),",
+            "ensures removed == *old(pending),"),
+        slot_trace,
+    )
     for name, original, changed in [
         ("loses the returned handle", "result == Ok(rep) && final(streams)@", "result.is_ok() && final(streams)@"),
         ("loses the occupied response", "result == Err(Refusal::Occupied) && final(streams)@ == before",
