@@ -246,7 +246,7 @@ impl AuditEntry {
     }
 }
 
-/// Actions that can be audited.
+/// Actions that can be audited. Append new variants to preserve existing discriminants.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]

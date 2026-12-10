@@ -74,6 +74,8 @@ const MAX_AUDIT_STR_BYTES: usize = 1024;
 /// How long a fail-closed host call waits for its write-ahead entry.
 const FAIL_CLOSED_WAIT: Duration = Duration::from_secs(10);
 
+const _: () = assert!(HOST_CALL_CLASSES.len() <= u8::BITS as usize);
+
 /// Operator policy for the host-audit writer. Built from [`AuditConfig`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostAuditPolicy {
