@@ -15,4 +15,28 @@ fn retire(table:u64,rep:u32, owned:bool, entry:Result<bool,u8>) -> (out:Result<(
             { if *t == table && *h == rep { entry } else { Err(255u8) } },
         |t:u64,h:u32| -> (r:(u64,u32)) ensures r == (t,h), { (t,h) })
 }
+
+fn subscription_charge(count:usize, table:u64, rep:u32, owned:bool, entry:Result<bool,u8>, removed:bool)
+    -> (out:usize)
+    ensures out == if owned && entry == Ok(false) && removed && count > 0 {
+        (count - 1) as usize
+    } else { count },
+{
+    let result = dispose(table,rep,
+        |_:&u32| -> (yes:bool) ensures yes == owned, { owned },
+        |_:&u64,_:&u32| -> (v:Result<bool,u8>) ensures v == entry, { entry },
+        |t:u64,h:u32| -> (r:bool) ensures r == (t == table && h == rep && removed),
+            { t == table && h == rep && removed });
+    let released = match result { Ok(done) => done, Err(_) => false };
+    assert(released == (owned && entry == Ok(false) && removed)) by {
+        match result {
+            Ok(done) => { assert(done == removed); },
+            Err(Refusal::Borrowed) => { assert(!owned); },
+            Err(Refusal::Table(e)) => { assert(entry == Err(e)); },
+            Err(Refusal::HasChildren) => { assert(entry == Ok(true)); },
+        }
+    }
+    crate::io_disposal::remaining_count(count,released)
+}
+
 }

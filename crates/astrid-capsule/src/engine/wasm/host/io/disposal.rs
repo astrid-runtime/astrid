@@ -26,4 +26,15 @@ pub(super) fn dispose<T,H,R,E,O,C,D>(table:T,handle:H,owned:O,children:C,remove:
         Ok(false) => Ok(remove(table,handle)),
     }
 }
+
+/// Release one charge only after a checked removal reports success.
+pub(crate) fn remaining_count(count:usize, removed:bool) -> (out:usize)
+    ensures out == if removed && count > 0 { (count - 1) as usize } else { count },
+{
+    if removed && count > 0 {
+        count - 1
+    } else {
+        count
+    }
+}
 }

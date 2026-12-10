@@ -1,4 +1,5 @@
 //! Adapt Wasmtime ownership, typed lookup and child edges to checked disposal.
+pub(in crate::engine::wasm::host) use super::disposal::remaining_count;
 use super::disposal::{Refusal, dispose};
 use wasmtime::component::{Resource, ResourceTable, ResourceTableError};
 
