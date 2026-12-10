@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use wasmtime::component::{Component, Linker};
-use wasmtime::{Engine, Store};
+use wasmtime::{Config, Engine, Store};
 
 use super::fs;
 use crate::engine::wasm::host_state::{PrincipalMount, PrincipalMountLocation};
@@ -119,7 +119,16 @@ async fn guest_decodes_native_file_stat_and_typed_missing_error() {
         handle,
     });
 
-    let engine = Engine::default();
+    // Wasmtime installs one process-wide trap handler. Match the host
+    // engine's macOS handler even though this fixture drives the guest synchronously.
+    let config = Config::new();
+    #[cfg(target_os = "macos")]
+    let config = {
+        let mut config = config;
+        config.macos_use_mach_ports(false);
+        config
+    };
+    let engine = Engine::new(&config).unwrap();
     let component = Component::new(&engine, COMPONENT).unwrap();
     let mut linker = Linker::new(&engine);
     fs::add_to_linker::<_, wasmtime::component::HasSelf<_>>(&mut linker, |state| state).unwrap();

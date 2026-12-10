@@ -240,22 +240,28 @@ async fn retained_shutdown_reports_mount_cleanup_error_and_drains_other_leases()
         error.contains(&format!("clean up storage mount {}", blocked.mount_id)),
         "{error}"
     );
-    // Whole-runtime finalization retires the Windows run directory, which
-    // contains mount resources. Unix lease resources are outside that tree.
+    // Whole-runtime finalization retires the Windows run directory. A
+    // registry row still retained after that cleanup must be retryable.
     #[cfg(windows)]
-    assert!(
-        !blocked.resource_path.exists(),
-        "finalization left the retired mount directory {}: {error}",
-        blocked.resource_path.display(),
-    );
+    {
+        assert!(
+            !blocked.resource_path.exists(),
+            "finalization left the retired mount directory {}: {error}",
+            blocked.resource_path.display(),
+        );
+        revoke_lease_if_present(&kernel, &caller, false, blocked.mount_id)
+            .await
+            .unwrap();
+    }
+    // Unix lease resources live outside the retired run directory.
     #[cfg(unix)]
     {
         assert_eq!(std::fs::read(&retained).unwrap(), b"keep");
         std::fs::remove_file(retained).unwrap();
+        revoke_lease(&kernel, &caller, false, blocked.mount_id)
+            .await
+            .unwrap();
     }
-    revoke_lease(&kernel, &caller, false, blocked.mount_id)
-        .await
-        .unwrap();
     assert!(!kernel.storage_mounts.contains_key(&blocked.mount_id));
     assert!(!blocked.resource_path.exists());
 }
