@@ -167,7 +167,9 @@ serializer error or an excessive length before any write. The model assumes
 Serde's byte-level encoding and the reported native write counts. The checked
 partial-write trace accepts any nonempty strict prefix of the length field
 under a live deadline, preserves the exact unconsumed suffix, and refuses
-the next poll after idle expiry even with the work gate still open.
+the next poll after idle expiry even with the work gate still open. The
+body trace checks the same boundary after the entire length field and any
+nonempty strict prefix of the body have been accepted.
 The native writer regression parks after a one-byte prefix write, expires
 the deadline, and confirms that the transport gets no further write or flush.
 A composed poll proof also checks both credential-refusal wire versions:

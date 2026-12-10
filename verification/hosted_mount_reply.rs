@@ -281,6 +281,58 @@ fn reply_partial_progress_cannot_bypass_later_expiry(
     (Ghost(remaining),later)
 }
 
+// Once the complete prefix is sent, the next admitted write advances by
+// the reported body count. Expiry then prevents polling the body suffix.
+fn reply_body_progress_cannot_bypass_later_expiry(
+    prefix: &[u8;4], body: &[u8], progress: usize,
+    open: &crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>,
+    prefix_now: Option<u64>, body_now: Option<u64>, expired_now: Option<u64>,
+) -> (out: (Ghost<Seq<u8>>, Option<u64>))
+    requires !open.parts().0, 0 < progress < body@.len(),
+        old(deadline).monotonic.is_some(),
+        (storage_callback::ClockObservation {
+            within_idle: true, now: prefix_now, expires: old(deadline).epoch_secs,
+        }).valid(),
+        (storage_callback::ClockObservation {
+            within_idle: true, now: body_now, expires: old(deadline).epoch_secs,
+        }).valid(),
+    ensures out.0@ == body@.skip(progress as int), out.1.is_none(),
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        final(deadline).monotonic.is_none(),
+{
+    let is_open = open.while_open(|| ());
+    assert(is_open.is_some());
+    let first = deadline.observe_then_poll(true,prefix_now,
+        || -> (written: usize) ensures written == 4 { 4 },
+    );
+    let Ok(cursor) = storage_callback::ReplyCursor::new(prefix,body).accept_write(first.unwrap()) else {
+        assert(false);
+        return (Ghost(Seq::empty()),None);
+    };
+    assert(cursor.remaining() =~= body@);
+    let Some(offered) = cursor.next() else {
+        assert(false);
+        return (Ghost(Seq::empty()),None);
+    };
+    assert(offered@ == body@.take(offered.len() as int));
+    let is_open = open.while_open(|| ());
+    assert(is_open.is_some());
+    let second = deadline.observe_then_poll(true,body_now,
+        || -> (written: usize) ensures written == progress { progress },
+    );
+    let accepted = second.unwrap();
+    let Ok(cursor) = cursor.accept_write(accepted) else {
+        assert(false);
+        return (Ghost(Seq::empty()),None);
+    };
+    let ghost remaining = cursor.remaining();
+    let is_open = open.while_open(|| ());
+    assert(is_open.is_some());
+    let later = deadline.observe_then_poll(false,expired_now,|| 2u64);
+    (Ghost(remaining),later)
+}
+
 // An exact fixed stale notice can finish a frame on an expired lease
 // only while the listener gate is open. A similar notice remains gated.
 fn expired_mount_notice_flushes_only_if_fixed(

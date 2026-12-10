@@ -6,6 +6,13 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "partial mount body may bypass a fresh expired observation",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(source,
+            "    let later = deadline.observe_then_poll(false,expired_now,|| 2u64);",
+            "    let later = deadline.observe_then_poll(true,body_now,|| 2u64);"),
+    )
+    yield (
         "partial mount reply may advance by a different byte count",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(source,

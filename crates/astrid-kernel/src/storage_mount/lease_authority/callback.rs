@@ -98,7 +98,10 @@ impl<'a> ReplyCursor<'a> {
         ensures (result matches Err(ReplyWriteError::Zero)) == (written == 0),
             (result matches Err(ReplyWriteError::Overrun)) == (written as int > self.offered_len()),
             result matches Ok(cursor) ==> 0 < written as int <= self.offered_len()
-                && cursor.remaining() == self.remaining().skip(written as int),
+                && cursor.remaining() == self.remaining().skip(written as int)
+                && cursor.offered_len() == if written as int == self.offered_len() {
+                    cursor.remaining().len()
+                } else { (self.offered_len() - written) as nat },
     {
         if written == 0 { return Err(ReplyWriteError::Zero); }
         self.advance(written).ok_or(ReplyWriteError::Overrun)
@@ -106,7 +109,10 @@ impl<'a> ReplyCursor<'a> {
 
     pub(crate) fn advance(self, written: usize) -> (out: Option<Self>)
         ensures out matches Some(cursor) ==> 0 < written <= self.remaining().len()
-            && cursor.remaining() == self.remaining().skip(written as int),
+            && cursor.remaining() == self.remaining().skip(written as int)
+            && cursor.offered_len() == if written as int == self.offered_len() {
+                cursor.remaining().len()
+            } else { (self.offered_len() - written) as nat },
             out.is_some() == (0 < written as int <= self.offered_len()),
     {
         if self.prefix.is_empty() {
