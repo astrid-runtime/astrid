@@ -386,7 +386,7 @@ async fn dns_retired_principal_is_denied_before_resolver_dispatch() {
 async fn dns_cancellation_on_resolver_completion_refuses_disclosure() {
     let state = minimal_host_state(tokio::runtime::Handle::current());
     let cancel = state.effective_cancel_token();
-    let result = stream::lookup_dns(&state, &cancel, async {
+    let result = stream::lookup_dns(&state, &cancel, |_permit| async {
         cancel.cancel();
         Ok(vec!["1.1.1.1:0".parse().unwrap()])
     });
@@ -417,7 +417,7 @@ async fn dns_alias_rebinding_stops_a_pending_resolver_before_its_next_poll() {
         resume.send(()).unwrap();
     });
     let cancel = state.effective_cancel_token();
-    let result = stream::lookup_dns(&state, &cancel, async {
+    let result = stream::lookup_dns(&state, &cancel, |_permit| async {
         started.send(()).unwrap();
         resumed.await.unwrap();
         panic!("a resolver must not be polled after its caller alias changes owners");
@@ -442,7 +442,7 @@ async fn dns_device_retirement_wakes_the_pending_resolver_and_waits_for_drop() {
     let span = std::time::Duration::from_secs(5);
 
     let lookup = tokio::task::spawn_blocking(move || {
-        stream::lookup_dns(&state, &cancel, async move {
+        stream::lookup_dns(&state, &cancel, |_permit| async move {
             let released = released;
             entered.send(()).unwrap();
             std::future::pending::<()>().await;
@@ -466,6 +466,44 @@ async fn dns_device_retirement_wakes_the_pending_resolver_and_waits_for_drop() {
     let result = lookup.await.unwrap();
     drained.expect("device retirement must wake and drain the resolver");
     assert!(matches!(result, Err(ErrorCode::Closed)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dns_native_worker_keeps_its_slot_after_guest_cancellation() {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let slots = Arc::new(tokio::sync::Semaphore::new(1));
+    state.blocking_semaphore = Arc::clone(&slots);
+    let cancel = state.effective_cancel_token();
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let span = std::time::Duration::from_secs(5);
+    let lookup = tokio::task::spawn_blocking({
+        let cancel = cancel.clone();
+        move || {
+            stream::lookup_dns(&state, &cancel, |permit| {
+                stream::run_dns_worker(permit, move || {
+                    entered.send(()).unwrap();
+                    blocked.recv_timeout(span).unwrap();
+                    Ok(vec!["1.1.1.1:0".parse().unwrap()])
+                })
+            })
+        }
+    });
+
+    tokio::time::timeout(span, waiting).await.unwrap().unwrap();
+    cancel.cancel();
+    let result = tokio::time::timeout(span, lookup).await;
+    let available_during_cancel = slots.available_permits();
+    release.send(()).unwrap();
+
+    assert!(matches!(result.unwrap().unwrap(), Err(ErrorCode::Closed)));
+    assert_eq!(available_during_cancel, 0);
+    assert!(
+        tokio::time::timeout(span, slots.acquire())
+            .await
+            .unwrap()
+            .is_ok()
+    );
 }
 
 #[tokio::test]

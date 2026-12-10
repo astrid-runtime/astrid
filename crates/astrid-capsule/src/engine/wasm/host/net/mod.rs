@@ -934,11 +934,14 @@ impl net::Host for HostState {
             }
         }
 
-        stream::lookup_dns(self, &cancel, async move {
-            let addresses = tokio::net::lookup_host((host.as_str(), 0))
-                .await
-                .map_err(|_| ErrorCode::NameUnresolvable)?;
-            Ok(addresses.collect())
+        stream::lookup_dns(self, &cancel, |permit| {
+            stream::run_dns_worker(permit, move || {
+                use std::net::ToSocketAddrs as _;
+                let addresses = (host.as_str(), 0)
+                    .to_socket_addrs()
+                    .map_err(|_| ErrorCode::NameUnresolvable)?;
+                Ok(addresses.collect())
+            })
         })
     }
 }

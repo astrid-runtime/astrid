@@ -90,11 +90,14 @@ pub(super) fn confirm_connected_peer(
     .ok_or(ErrorCode::AirlockRejected)
 }
 
-pub(super) fn lookup_dns(
+pub(super) fn lookup_dns<Resolve>(
     host: &HostState,
     cancel: &tokio_util::sync::CancellationToken,
-    resolve: impl Future<Output = Result<Vec<std::net::SocketAddr>, ErrorCode>>,
-) -> Result<Vec<String>, ErrorCode> {
+    resolve: impl FnOnce(tokio::sync::OwnedSemaphorePermit) -> Resolve,
+) -> Result<Vec<String>, ErrorCode>
+where
+    Resolve: Future<Output = Result<Vec<std::net::SocketAddr>, ErrorCode>>,
+{
     use std::task::Poll;
 
     let principal = host.effective_principal();
@@ -108,12 +111,12 @@ pub(super) fn lookup_dns(
     let device = host
         .begin_device_operation()
         .map_err(|()| ErrorCode::Closed)?;
-    let result = super::util::bounded_block_on_cancellable(
+    let result = super::util::bounded_block_on_cancellable_owned(
         &host.runtime_handle,
         &host.blocking_semaphore,
         cancel,
-        async {
-            let mut resolve = std::pin::pin!(resolve);
+        |permit| async {
+            let mut resolve = std::pin::pin!(async { resolve(permit).await });
             let work = std::future::poll_fn(|cx| {
                 let poll = || {
                     directory
@@ -154,6 +157,20 @@ pub(super) fn lookup_dns(
             .unwrap_or(Err(ErrorCode::Closed)),
         None => disclose(),
     }
+}
+
+/// The permit stays with the blocking worker even if its async observer is dropped.
+pub(super) async fn run_dns_worker<T: Send + 'static>(
+    permit: tokio::sync::OwnedSemaphorePermit,
+    resolve: impl FnOnce() -> Result<T, ErrorCode> + Send + 'static,
+) -> Result<T, ErrorCode> {
+    let task = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        resolve()
+    });
+    tokio_util::task::AbortOnDropHandle::new(task)
+        .await
+        .map_err(|_| ErrorCode::Closed)?
 }
 
 pub(super) fn disclose_dns_answers(answers: &[std::net::SocketAddr]) -> Vec<String> {
