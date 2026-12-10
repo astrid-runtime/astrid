@@ -108,6 +108,7 @@ Invoke-NativeCargoTest -CargoArgs @(
 )
 
 $RequiredMountTests = @(
+    "storage_mount::endpoint_retirement::tests::waits_for_the_endpoint_owner_to_close",
     "storage_mount::process_broker::pending_mount::tests::claiming_a_mount_releases_only_its_own_shutdown_admission",
     "storage_mount::process_broker::pending_mount::tests::cleanup_channel_transfers_or_returns_the_original_custody",
     "storage_mount::process_broker::pending_mount::tests::cleanup_runtime_start_failure_keeps_fallback_counted",
