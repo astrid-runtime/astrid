@@ -331,38 +331,59 @@ async fn shutdown_drains_an_http_completion_submitted_before_its_first_poll() {
     );
 }
 
-/// Dropping a runtime may discard the task without ever polling the append.
+/// An unpolled append transfers its response to the writer on runtime drop.
 #[test]
-fn interrupted_http_completion_is_visible_before_drain_releases() {
+fn unpolled_http_completion_passes_to_writer_on_runtime_drop() {
     let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
     let session = SessionId::new();
     let kernel_sink = Arc::new(sink(&log, &session));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
+    let principal = PrincipalId::new("alice").unwrap();
+    let receipt = runtime.block_on(kernel_sink.commit(
+        &principal,
+        HostAuditEvent::HttpRequest(request("api.example.com")),
+        HostAuditOutcome::Allowed,
+    ));
+    let request_id = receipt.entry_id.clone().expect("durable request");
+    let body_hash = ContentHash::hash(b"partial response");
     {
         let _entered = runtime.enter();
         Arc::clone(&kernel_sink).complete_http_detached(
-            PrincipalId::new("alice").unwrap(),
+            principal,
             astrid_capsule::DetachedHttpCompletion {
-                request: HostAuditReceipt::default(),
+                request: receipt,
                 status: Some(200),
-                body_hash: None,
-                body_len: 0,
+                body_hash: Some(body_hash),
+                body_len: 16,
                 complete: false,
                 request_ids: Vec::new(),
                 failure: None,
             },
         );
-        assert_eq!(kernel_sink.health().failed, 0);
     }
     drop(runtime);
-    assert_eq!(kernel_sink.health().failed, 1);
-    assert_eq!(
-        kernel_sink.health().last_error.as_deref(),
-        Some("detached append interrupted")
-    );
     kernel_sink.shutdown();
+
+    let reader = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let entries = reader.block_on(log.get_session_entries(&session)).unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| matches!(
+                &entry.action,
+                AuditAction::HttpResponse {
+                    request_entry_id: Some(id), body_hash: Some(hash), status: Some(200),
+                    complete: false, ..
+                } if *id == request_id && *hash == body_hash
+            ))
+            .count(),
+        1
+    );
+    assert_eq!(kernel_sink.health().failed, 0);
 }
 
 /// Exercise the real kernel shutdown ordering and reopen the stored audit log.
