@@ -77,8 +77,7 @@ pub(super) fn closed_input_stream(
     table: &mut wasmtime::component::ResourceTable,
 ) -> wasmtime::Result<Resource<wasmtime_wasi::p2::bindings::sync::io::streams::InputStream>> {
     let boxed: DynInputStream = Box::new(ClosedInputStream);
-    let stream = publish_inert_stream(boxed, |stream| table.push(stream))?;
-    Ok(Resource::new_own(stream.rep()))
+    publish_inert_stream(boxed, |stream| table.push(stream)).map_err(Into::into)
 }
 
 /// An output-stream sentinel that reports Closed on every operation.
@@ -111,8 +110,7 @@ pub(super) fn closed_output_stream(
     table: &mut wasmtime::component::ResourceTable,
 ) -> wasmtime::Result<Resource<wasmtime_wasi::p2::bindings::sync::io::streams::OutputStream>> {
     let boxed: DynOutputStream = Box::new(ClosedOutputStream);
-    let stream = publish_inert_stream(boxed, |stream| table.push(stream))?;
-    Ok(Resource::new_own(stream.rep()))
+    publish_inert_stream(boxed, |stream| table.push(stream)).map_err(Into::into)
 }
 
 #[cfg(test)]
@@ -128,6 +126,42 @@ mod tests {
             ),
             "expected resource-table capacity error, got {error}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn placeholder_readiness_releases_its_parent_without_using_the_source() {
+        use crate::engine::wasm::bindings::astrid::io::poll::HostPollable;
+        use crate::engine::wasm::bindings::astrid::ipc::host::{HostSubscription, Subscription};
+        use crate::engine::wasm::bindings::astrid::net::host::{
+            HostTcpStream, HostUnixListener, TcpStream, UnixListener,
+        };
+        use crate::engine::wasm::bindings::astrid::process1_1_0::host::{
+            HostProcessHandle, ProcessHandle,
+        };
+        use crate::engine::wasm::test_fixtures::minimal_host_state;
+        use wasmtime::component::Resource;
+
+        let mut state = minimal_host_state(tokio::runtime::Handle::current());
+        let unrelated = state.resource_table.push("keep").unwrap();
+        let stream = Resource::<TcpStream>::new_borrow(u32::MAX);
+        let listener = Resource::<UnixListener>::new_borrow(u32::MAX);
+        let subscription = Resource::<Subscription>::new_borrow(u32::MAX);
+        let process = || Resource::<ProcessHandle>::new_borrow(u32::MAX);
+        let pollables = [
+            HostTcpStream::subscribe_readable(&mut state, stream).unwrap(),
+            HostUnixListener::subscribe_readiness(&mut state, listener).unwrap(),
+            HostSubscription::subscribe_readiness(&mut state, subscription).unwrap(),
+            HostProcessHandle::subscribe_exit(&mut state, process()).unwrap(),
+            HostProcessHandle::subscribe_logs(&mut state, process()).unwrap(),
+        ];
+
+        for pollable in pollables {
+            let borrowed = Resource::new_borrow(pollable.rep());
+            assert!(HostPollable::ready(&mut state, borrowed));
+            HostPollable::drop(&mut state, pollable).unwrap();
+        }
+        assert_eq!(state.resource_table.delete(unrelated).unwrap(), "keep");
+        assert!(state.resource_table.is_empty());
     }
 
     #[test]
