@@ -16,7 +16,7 @@ async fn shutdown_seals_every_mount_and_drains_workers_before_storage_closes() {
     let second_gate = hold_worker(&second_state);
     let read = |lease: StorageMountLeaseV1, name: &'static str| {
         tokio::spawn(async move {
-            callback(
+            callback_or_closed(
                 &lease,
                 &lease.lease_token,
                 StorageFilesystemOperationV1::Read {
@@ -75,11 +75,16 @@ async fn shutdown_seals_every_mount_and_drains_workers_before_storage_closes() {
         .unwrap()
         .unwrap();
     for held in [first_read, second_read] {
+        let outcome = tokio::time::timeout(deadline, held)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         assert!(
             matches!(
-                tokio::time::timeout(deadline, held).await.unwrap().unwrap(),
-                StorageFilesystemOutcomeV1::Failure(error) if error.code == "stale-lease"
-            ),
+                &outcome,
+                Some(StorageFilesystemOutcomeV1::Failure(error)) if error.code == "stale-lease"
+            ) || outcome.is_none(),
             "a worker sealed mid-flight must not perform its effect"
         );
     }

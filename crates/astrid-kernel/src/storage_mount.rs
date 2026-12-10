@@ -96,6 +96,8 @@ pub(crate) struct StorageMountLeaseState {
     in_flight_callbacks: AtomicU64,
     callback_idle: Notify,
     shutdown_tx: watch::Sender<bool>,
+    #[cfg(any(unix, windows))]
+    listener_exit: watch::Receiver<()>,
     #[cfg(test)]
     mutation_test_gate: std::sync::Mutex<Option<Arc<MutationTestGate>>>,
     /// Pauses `wait_for_callbacks` after the waiter is registered and the
@@ -279,6 +281,8 @@ async fn issue_bound_lease(
         .join(mount_id.to_string());
     let (token, token_hash) = generate_lease_token()?;
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    #[cfg(any(unix, windows))]
+    let (listener_exit, listener_exited) = watch::channel(());
     #[cfg(target_os = "macos")]
     let callback_path = if provider == "astrid-storage-provider-fskit" {
         callback_resolver::resolve(mount_id).await?
@@ -311,6 +315,8 @@ async fn issue_bound_lease(
         in_flight_callbacks: AtomicU64::new(0),
         callback_idle: Notify::new(),
         shutdown_tx,
+        #[cfg(any(unix, windows))]
+        listener_exit: listener_exited,
         #[cfg(test)]
         mutation_test_gate: std::sync::Mutex::new(None),
         #[cfg(test)]
@@ -334,6 +340,7 @@ async fn issue_bound_lease(
             Arc::downgrade(kernel),
             Arc::clone(&state),
             listener,
+            listener_exit,
             shutdown_rx,
         ));
     }) {
@@ -440,11 +447,9 @@ pub(crate) async fn revoke_lease(
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<(), String> {
-    finish_revoke(
-        kernel,
-        owned_lease(kernel, caller, allow_cross_owner, mount_id)?,
-    )
-    .await
+    let state = lookup_lease(kernel, caller, allow_cross_owner, mount_id)?
+        .ok_or_else(|| format!("storage mount lease {mount_id} was not found"))?;
+    finish_revoke(kernel, state).await
 }
 
 /// Revoke a projection lease if it is still recorded.
@@ -452,6 +457,7 @@ pub(crate) async fn revoke_lease(
 /// Missing leases succeed. A recorded lease that is expired or already marked
 /// revoked is still removed and cleaned. A live lease owned by another
 /// principal remains fail-closed.
+#[cfg(test)]
 pub(crate) async fn revoke_lease_if_present(
     kernel: &Kernel,
     caller: &PrincipalId,
@@ -497,9 +503,42 @@ fn owned_lease(
     Ok(state)
 }
 
+/// Seal every live projection lease before awaiting any of their retirements.
+#[cfg(any(unix, windows))]
+async fn retire_projection_mounts(
+    kernel: &Kernel,
+    mount_ids: impl IntoIterator<Item = StorageMountId>,
+) -> Result<(), String> {
+    let leases: Vec<_> = {
+        let _issues = kernel.pending_mount_issues.lock();
+        mount_ids
+            .into_iter()
+            .filter_map(|id| {
+                kernel
+                    .storage_mounts
+                    .get(&id)
+                    .map(|row| Arc::clone(row.value()))
+            })
+            .collect()
+    };
+    for lease in &leases {
+        seal_mount(lease);
+    }
+    let mut failures = Vec::new();
+    for lease in leases {
+        if let Err(error) = retire_lease(kernel, &lease).await {
+            failures.push(error);
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
+}
+
 async fn finish_revoke(kernel: &Kernel, state: Arc<StorageMountLeaseState>) -> Result<(), String> {
-    retire_lease(kernel, &state).await;
-    Ok(())
+    retire_lease(kernel, &state).await
 }
 
 /// Drain every native mount after kernel lifecycle admission has closed.
@@ -513,7 +552,9 @@ pub(crate) async fn drain_shutdown_mounts(kernel: &Kernel) {
         seal_mount(lease);
     }
     for lease in leases {
-        retire_lease(kernel, &lease).await;
+        if let Err(error) = retire_lease(kernel, &lease).await {
+            tracing::error!(mount_id = %lease.mount_id, %error, "Native mount retirement failed during shutdown");
+        }
     }
 }
 
@@ -536,47 +577,33 @@ fn seal_mount(state: &StorageMountLeaseState) {
 /// and a waiter that already holds it must be able to finish before detach
 /// acquires it. Cleanup therefore waits for the count first and only then
 /// takes the mutex, retrying if another callback is still inside its worker.
-async fn retire_lease(kernel: &Kernel, state: &Arc<StorageMountLeaseState>) {
+async fn retire_lease(kernel: &Kernel, state: &Arc<StorageMountLeaseState>) -> Result<(), String> {
     seal_mount(state);
+    #[cfg(any(unix, windows))]
+    {
+        // The listener closes its connections before dropping the only sender.
+        let _ = state.listener_exit.clone().changed().await;
+    }
     loop {
         wait_for_callbacks(state).await;
         let _guard = kernel.storage_mount_mutations.lock().await;
         if state.in_flight_callbacks.load(Ordering::Acquire) == 0 {
-            unmap_expired_lease(kernel, state);
-            return;
+            let _issues = kernel.pending_mount_issues.lock();
+            if !kernel
+                .storage_mounts
+                .get(&state.mount_id)
+                .is_some_and(|current| Arc::ptr_eq(current.value(), state))
+            {
+                return Ok(());
+            }
+            remove_mount_resources(&state.resource_path, &state.callback_path)
+                .map_err(|error| format!("clean up storage mount {}: {error}", state.mount_id))?;
+            kernel
+                .storage_mounts
+                .remove_if(&state.mount_id, |_, current| Arc::ptr_eq(current, state));
+            return Ok(());
         }
     }
-}
-
-fn unmap_expired_lease(kernel: &Kernel, state: &Arc<StorageMountLeaseState>) {
-    let removed = kernel
-        .storage_mounts
-        .remove_if(&state.mount_id, |_, current| Arc::ptr_eq(current, state))
-        .is_some();
-    // A different Arc under this id owns the shared path. Deleting it here
-    // would remove the replacement's endpoint.
-    if removed || !kernel.storage_mounts.contains_key(&state.mount_id) {
-        cleanup_resource(&state.resource_path, &state.callback_path);
-    }
-}
-
-/// Body of the one-minute idle tick. A live lease stays mounted. An idle one
-/// is detached, including when the kernel is already gone.
-async fn expire_idle_lease(kernel: Option<&Kernel>, state: &Arc<StorageMountLeaseState>) -> bool {
-    // `is_live` clears the monotonic deadline on failure, so a later `renew`
-    // cannot revive this Arc after the tick has observed it.
-    if state.is_live() {
-        return false;
-    }
-    if let Some(kernel) = kernel {
-        retire_lease(kernel, state).await;
-    } else {
-        state.revoked.store(true, Ordering::Release);
-        let _ = state.shutdown_tx.send(true);
-        wait_for_callbacks(state).await;
-        cleanup_resource(&state.resource_path, &state.callback_path);
-    }
-    true
 }
 
 #[cfg(any(unix, windows))]
@@ -646,6 +673,7 @@ async fn serve_listener(
     kernel: std::sync::Weak<Kernel>,
     state: Arc<StorageMountLeaseState>,
     listener: LocalListener,
+    listener_exit: watch::Sender<()>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let expiry_period = std::time::Duration::from_mins(1);
@@ -658,30 +686,30 @@ async fn serve_listener(
     // then pre-reads one byte before authenticating the client. Keep that one
     // future alive across harmless expiry ticks: recreating it on every
     // `select!` iteration could drop a claimed pipe and break a valid client.
-    let mut accepted = Box::pin(local_transport::accept(&listener));
+    // Drop the socket before its completion sender, including on cancellation.
+    let listener = (listener, listener_exit);
+    let mut accepted = Box::pin(local_transport::accept(&listener.0));
+    let mut connections = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             biased;
             () = async {
                 // Both a shutdown signal and sender closure stop acceptance.
-                // Keep the non-Send watch guard inside this future.
                 drop(shutdown_rx.wait_for(|closed| *closed).await);
             } => break,
             _ = expiry_check.tick() => {
-                let upgraded = kernel.upgrade();
-                if expire_idle_lease(upgraded.as_deref(), &state).await {
+                if !state.is_live() {
                     break;
                 }
             },
+            Some(_) = connections.join_next(), if !connections.is_empty() => {},
             result = accepted.as_mut() => {
-                accepted.set(local_transport::accept(&listener));
+                accepted.set(local_transport::accept(&listener.0));
                 match result {
                     Ok(stream) => {
                         let Some(kernel) = kernel.upgrade() else { break };
                         let state = Arc::clone(&state);
-                        astrid_runtime::spawn(async move {
-                            handle_connection(kernel, state, stream).await;
-                        });
+                        connections.spawn(handle_connection(kernel, state, stream));
                     },
                     Err(error)
                         if matches!(
@@ -693,6 +721,19 @@ async fn serve_listener(
             }
         }
     }
+    drop(accepted);
+    state.revoked.store(true, Ordering::Release);
+    state.shutdown_tx.send_replace(true);
+    while connections.join_next().await.is_some() {}
+    drop(listener);
+    if let Some(kernel) = kernel.upgrade() {
+        if let Err(error) = retire_lease(&kernel, &state).await {
+            tracing::warn!(mount_id = %state.mount_id, %error, "Mount listener cleanup remains pending");
+        }
+    } else {
+        wait_for_callbacks(&state).await;
+        cleanup_resource(&state.resource_path, &state.callback_path);
+    }
 }
 
 #[cfg(any(unix, windows))]
@@ -701,14 +742,21 @@ async fn handle_connection(
     state: Arc<StorageMountLeaseState>,
     mut stream: LocalStream,
 ) {
-    loop {
-        let Ok(Some(request)) = read_request(&mut stream).await else {
-            return;
-        };
-        let response = dispatch_request(&kernel, &state, request).await;
-        if write_response(&mut stream, response).await.is_err() {
-            return;
-        }
+    let mut shutdown = state.shutdown_tx.subscribe();
+    tokio::select! {
+        biased;
+        () = async { drop(shutdown.wait_for(|closed| *closed).await) } => {},
+        () = async {
+            loop {
+                let Ok(Some(request)) = read_request(&mut stream).await else {
+                    return;
+                };
+                let response = dispatch_request(&kernel, &state, request).await;
+                if write_response(&mut stream, response).await.is_err() {
+                    return;
+                }
+            }
+        } => {},
     }
 }
 
@@ -918,30 +966,8 @@ fn requires_mutation_serialization(operation: &StorageFilesystemOperationV1) -> 
     is_mutation(operation) || matches!(operation, StorageFilesystemOperationV1::Sync)
 }
 
-fn publish_issued_manifest(path: &Path, lease: &StorageMountLeaseV1) -> io::Result<()> {
-    let mut bytes = serde_json::to_vec(lease).map_err(io::Error::other)?;
-    bytes.push(b'\n');
-    cfg_select! {
-        windows => astrid_core::platform_fs::atomic_create_private_file(path, &bytes),
-        _ => astrid_core::platform_fs::atomic_write_private_file(path, &bytes),
-    }
-}
-
-fn cleanup_resource(resource_path: &Path, callback_path: &Path) {
-    let _ = local_transport::remove_endpoint(callback_path);
-    #[cfg(windows)]
-    if let Err(error) =
-        astrid_core::platform_fs::retire_private_file_transaction_lock(resource_path)
-    {
-        tracing::warn!(directory = %resource_path.display(), %error, "storage mount transaction lock retirement deferred");
-        return;
-    }
-    let _ = std::fs::remove_file(resource_path.join(LEASE_MANIFEST_NAME));
-    let _ = std::fs::remove_dir(resource_path);
-    // The parent is shared across leases (and Unix daemon processes). Another
-    // creator may already hold it open before creating its UUID directory;
-    // unlinking the empty parent here would make that mkdirat fail with ENOENT.
-}
+mod resources;
+use resources::{cleanup_resource, publish_issued_manifest, remove_mount_resources};
 
 #[cfg(all(test, any(unix, windows)))]
 mod tests;
