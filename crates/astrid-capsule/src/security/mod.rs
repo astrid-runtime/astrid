@@ -16,8 +16,8 @@ pub(crate) use manifest_gate::{ManifestSecurityGate, net_connect_pattern_matches
 pub(crate) use test_gates::{AllowAllGate, DenyAllGate};
 
 mod identity;
-pub(crate) use identity::IdentityEffect;
 pub use identity::IdentityOperation;
+pub(crate) use identity::{IdentityDispatch, IdentityEffect};
 
 /// Security gate for capsule host function calls.
 ///

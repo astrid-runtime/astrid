@@ -357,9 +357,13 @@ receiver notification channel.
 ### Guest identity effect register
 
 These rows exhaust `astrid:identity/host@1.0.0`. Each method holds invocation
-and device guards while a single owned `IdentityEffect` selects both the
-security operation and backend operands. The selector does not itself prove
-the storage backend's actual target, persistence or cancellation behavior.
+and device guards across the identity store call. The checked dispatch
+retains the selected store and owned request through the permission check.
+The same request selects the capability and carries every operand to backend
+dispatch. A refusal never constructs the backend future. The native import
+regression exercises all five operations and verifies that denied operations
+leave the links and users intact. The actual store mutation, durability and
+cancellation after dispatch remain refinement obligations.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
 | --- | --- | --- | --- |

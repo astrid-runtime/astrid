@@ -198,6 +198,7 @@ mod hosted_wal_model;
 mod guest_kv_model;
 #[path = "../crates/astrid-capsule/src/security/identity.rs"]
 mod manifest_identity;
+mod hosted_identity_dispatch;
 #[path = "../crates/astrid-storage/src/principal_state/runtime_tree/file_edit/decision.rs"]
 mod mount_file_recovery;
 #[path = "../crates/astrid-storage/src/principal_state/runtime_tree/edit_receipt.rs"]

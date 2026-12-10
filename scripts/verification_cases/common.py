@@ -252,6 +252,7 @@ INPUTS = [
     Path("crates/astrid-capsule/src/engine/wasm/guest_kv.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"),
     Path("crates/astrid-capsule/src/security/identity.rs"),
+    Path("verification/hosted_identity_dispatch.rs"),
     Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs"),
     Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
     Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
