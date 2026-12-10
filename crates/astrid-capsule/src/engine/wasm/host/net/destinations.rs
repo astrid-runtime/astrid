@@ -5,6 +5,15 @@ verus! {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Refusal { Empty, Denied }
 
+/// Preserve the authorized DNS operands through write-ahead admission.
+pub(super) fn audited_endpoint<H,E>(host: H, port:u16, audit:Result<(),E>)
+    -> (out:Result<(H,u16),E>)
+    ensures out == match audit { Ok(()) => Ok((host,port)), Err(error) => Err(error) },
+{
+    audit?;
+    Ok((host,port))
+}
+
 pub(super) fn connect<'a,A,R,C,F>(answers: &'a [A], port:u16, check:C, dial:F)
     -> (out:Result<R,Refusal>)
     where C:Fn(&A,u16)->bool, F:FnOnce(&'a [A])->R,

@@ -15,6 +15,14 @@ def consumer_defects():
     yield from audit_recovery.audit_admission_consumers()
     yield from device_authority.request_identity_defects()
     yield from authority.live_token_consumers()
+    yield (
+        "outbound TCP audit may replace the DNS endpoint",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "    ensures out == match audit { Ok(()) => Ok((host,port)), Err(error) => Err(error) },",
+            "    ensures out.is_ok() == audit.is_ok(),"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
     for label, clause in [
         ("writer identity", "ensures spells(id@, text@),"),
         ("reader identity", "ensures forall|id: [u8; 16]| #[trigger] spells(id@, text@) ==> out == Some(id),"),

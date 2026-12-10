@@ -142,6 +142,30 @@ fn admitted_tcp_delivery_preserves_socket_and_charge<S, D, E, H, B, Refuse>(
     (result, held)
 }
 
+// A write-ahead denial supplies no resolver inputs. A successful audit
+// retains the endpoint and checks all observed answers for that same port.
+fn audited_tcp_resolution_retains_endpoint<'a,Resolve>(
+    host: &'a str, port:u16, audit:Result<(),u8>, answers:&'a [(bool,u16,u128)], resolve:Resolve,
+) -> (out:Result<(&'a str,u16,Result<&'a [(bool,u16,u128)],Refusal>),u8>)
+    where Resolve: FnOnce(&'a str,u16) -> &'a [(bool,u16,u128)],
+    requires audit.is_ok() ==> resolve.requires((host,port)),
+        resolve.ensures((host,port),answers),
+        forall|other: &'a [(bool,u16,u128)]|
+            resolve.ensures((host,port),other) ==> other == answers,
+    ensures match audit {
+        Err(error) => out == Err(error),
+        Ok(()) => out matches Ok((name,selected_port,result)) && name == host && selected_port == port
+            && (result matches Err(Refusal::Empty)) == (answers.len() == 0)
+            && (result matches Ok(selected) ==> selected == answers
+                && forall|i:int| 0 <= i < selected.len() ==> (#[trigger] selected@[i]).0 && selected@[i].1 == port),
+    },
+{
+    let (name,selected_port) = crate::tcp_destinations::audited_endpoint(host,port,audit)?;
+    let observed = resolve(name,selected_port);
+    assert(observed == answers);
+    Ok((name,selected_port,dial(observed,selected_port)))
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),

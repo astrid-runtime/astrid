@@ -863,7 +863,8 @@ impl net::Host for HostState {
             audit_net_connect(self, &host, port, &result);
             return result;
         }
-        admit_net(self, HostAuditEvent::NetConnect { host: &host, port })?;
+        let audit = admit_net(self, HostAuditEvent::NetConnect { host: &host, port });
+        let (host, port) = destinations::audited_endpoint(host, port, audit)?;
 
         let rt_handle = self.runtime_handle.clone();
         let blocking_semaphore = self.blocking_semaphore.clone();
