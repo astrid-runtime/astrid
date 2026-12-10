@@ -742,6 +742,9 @@ pub(crate) use lease_authority::shutdown::combine_producer_results;
 #[cfg(any(unix, windows))]
 pub(crate) use lease_authority::shutdown::projection_cleanup_result;
 
+#[cfg(windows)]
+mod endpoint_retirement;
+
 async fn retire_lease(
     kernel: Option<&Kernel>,
     state: &Arc<StorageMountLeaseState>,
@@ -753,7 +756,17 @@ async fn retire_lease(
     #[cfg(any(unix, windows))]
     let (listener, connections) = {
         let listener = wait_for_mount_listener_exit(state.as_ref()).await;
-        (listener, state.connections.close_and_drain().await)
+        let connections = state.connections.close_and_drain().await;
+        #[cfg(windows)]
+        endpoint_retirement::wait_until_absent(&state.callback_path)
+            .await
+            .map_err(|error| {
+                format!(
+                    "wait for storage mount {} endpoint: {error}",
+                    state.issued.scope.id
+                )
+            })?;
+        (listener, connections)
     };
     remove_retired_lease(
         kernel,

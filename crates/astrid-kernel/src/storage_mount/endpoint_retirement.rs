@@ -1,0 +1,34 @@
+//! Observe Windows endpoint retirement after the listener and connections drain.
+
+use std::{io, path::Path, time::Duration};
+
+use astrid_core::local_transport;
+
+/// Tokio can finish dropping a pipe before the IOCP cancellation completion
+/// releases the last native handle. Give that completion a bounded window
+/// without holding the mount reservation mutex. The caller still checks the
+/// selected endpoint under the mutex before removing its lease.
+pub(super) async fn wait_until_absent(path: &Path) -> io::Result<()> {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            // The probe may wait in Win32, so keep it off the runtime worker.
+            let endpoint = path.to_owned();
+            let present = tokio::task::spawn_blocking(move || {
+                local_transport::endpoint_is_present(&endpoint)
+            })
+            .await
+            .map_err(io::Error::other)??;
+            if !present {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Windows mount pipe remains present after listener and connection drain",
+        )
+    })?
+}
