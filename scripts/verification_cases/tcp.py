@@ -93,6 +93,15 @@ def audit_and_peer_defects():
         trace,
     )
 
+    yield (
+        "unavailable UDP decision may lose its typed denial",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "pub(super) fn deny_udp<T,E>(denial:E) -> (out:Result<T,E>)\n    ensures out == Err(denial),",
+            "pub(super) fn deny_udp<T,E>(denial:E) -> (out:Result<T,E>)\n    ensures out.is_err(),"),
+        trace,
+    )
+
 
 def bind_and_dial_defects():
     inbound = Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs")

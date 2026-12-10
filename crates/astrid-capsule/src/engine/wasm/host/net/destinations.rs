@@ -153,4 +153,11 @@ pub(super) fn dns_bound_effect<I,T,Effect>(live:bool, input:I, effect:Effect)
 {
     if live { Some(effect(input)) } else { None }
 }
+
+/// Unavailable UDP effects return the supplied denial without receiving operands.
+pub(super) fn deny_udp<T,E>(denial:E) -> (out:Result<T,E>)
+    ensures out == Err(denial),
+{
+    Err(denial)
+}
 }

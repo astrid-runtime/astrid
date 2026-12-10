@@ -313,6 +313,13 @@ fn dns_worker_start_respects_principal_retirement<I,T,Effect>(
     crate::tcp_destinations::dns_bound_effect(live,input,effect)
 }
 
+// The UDP effect decision has no table, resolver, or socket input.
+fn unavailable_udp_returns_only_the_denial<T,E>(denial:E) -> (out:Result<T,E>)
+    ensures out == Err(denial),
+{
+    crate::tcp_destinations::deny_udp(denial)
+}
+
 fn dial(answers:&[(bool,u16,u128)], port:u16) -> (out:Result<&[(bool,u16,u128)],Refusal>)
     ensures
         (out matches Err(Refusal::Empty)) == (answers.len() == 0),

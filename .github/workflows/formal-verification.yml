@@ -173,7 +173,7 @@ jobs:
           done
           "$test_binary" context::process_storage_mount_tests::
 
-      - name: Check native guest DNS and outbound TCP authority
+      - name: Check native guest network authority
         run: |
           test_binary=$(cargo test --locked -p astrid-capsule --lib --no-run --message-format=json |
             python3 scripts/ci/cargo_test_executable.py astrid_capsule)
@@ -191,6 +191,7 @@ jobs:
             outbound_publication_failure_releases_charge_and_closes_socket
             outbound_cancellation_after_confirmation_closes_socket_without_charging
             outbound_deadline_refuses_a_result_ready_at_the_cutoff
+            unavailable_udp_calls_return_capability_denied
           )
           discovered=$("$test_binary" --list)
           for test in "${required[@]}"; do
