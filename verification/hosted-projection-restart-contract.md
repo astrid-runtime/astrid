@@ -148,6 +148,9 @@ The verifier checks the guard's ownership transfer directly. Its first close
 takes the original pair, and a repeated close has no transport to release.
 The native regression observes connection and listener closure and checks
 that an admitted worker still holds its permit until it finishes.
+A composed restart proof carries the listener's actual retirement receipt
+after waiter cancellation into the fresh boot's lookup of that same ID.
+A failed endpoint observation returns its original error before that lookup.
 Native socket closure, channel semantics, scheduling
 and eventual progress remain refinement obligations. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked

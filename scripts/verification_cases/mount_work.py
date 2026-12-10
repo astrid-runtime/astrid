@@ -6,6 +6,13 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cancelled mount retirement may lose the selected receipt before restart",
+        Path("verification/hosted_shutdown_collection.rs"),
+        lambda source: replace_once(source,
+            "    ensures result == match endpoint { Ok(()) => Ok(requested), Err(error) => Err(error) },",
+            "    ensures result.is_ok() == endpoint.is_ok(),"),
+    )
+    yield (
         "mount listener close may leave transport available to close again",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda source: replace_once(source, "    ensures final(transport).is_none(),", "    ensures true,"),

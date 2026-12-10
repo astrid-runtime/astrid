@@ -279,6 +279,18 @@ fn acknowledged_revocation_refuses_old_id_after_restart<V, L, Authorize>(
         String::new(), String::new(), String::new(), String::new(), Ok(()), String::new(), Ok(()),
     ).unwrap();
     assert(confirmed == requested);
+    confirmed_mount_id_is_missing_on_fresh_boot(confirmed, pending, live, missing, authorize)
+}
+
+// The startup lookup uses the ID carried by the completed retirement.
+fn confirmed_mount_id_is_missing_on_fresh_boot<L, Authorize>(
+    confirmed: u64, pending: Option<u64>, live: Option<L>, missing: u64, authorize: Authorize,
+) -> (result: Option<Result<L, u64>>)
+    where Authorize: FnOnce(L) -> Result<L, u64>,
+    ensures result == if pending.is_none() && live.is_none() {
+        Some(Err(missing))
+    } else { None },
+{
     let (_, table) = crate::storage_lease_requester::confirm_fresh_tables(
         pending, live,
         |entry: &Option<u64>| -> (empty: bool) ensures empty == entry.is_none() { entry.is_none() },
@@ -286,6 +298,34 @@ fn acknowledged_revocation_refuses_old_id_after_restart<V, L, Authorize>(
     )?;
     assert(table.is_none());
     Some(render_revocation_lookup_refusal(confirmed, true, missing, missing, authorize))
+}
+
+// Cancellation transfers retirement to the listener. Only its actual
+// receipt can supply the old ID to the fresh-boot lookup.
+fn cancelled_mount_revocation_refuses_old_id_after_restart<V>(
+    callbacks: &mut crate::runtime_work_state::State,
+    connections: &mut crate::runtime_work_state::State,
+    requested: u64, lease: u64, exit: &Result<V, ()>, endpoint: Result<(), String>,
+    pending: Option<u64>, live: Option<u64>, missing: u64,
+) -> (out: Result<Option<Result<u64, u64>>, String>)
+    requires exit.is_err(),
+    ensures final(callbacks).parts() == (true, 0usize),
+        final(connections).parts() == (true, 0usize),
+        out == match endpoint {
+            Err(error) => Err(error),
+            Ok(()) => Ok(if pending.is_none() && live.is_none() {
+                Some(Err(missing))
+            } else { None }),
+        },
+{
+    let confirmed = listener_retires_after_waiter_cancellation(
+        callbacks, connections, requested, lease, exit, endpoint,
+    )?;
+    assert(confirmed == requested);
+    Ok(confirmed_mount_id_is_missing_on_fresh_boot(
+        confirmed, pending, live, missing,
+        |entry: u64| -> (result: Result<u64, u64>) ensures result == Ok(entry) { Ok(entry) },
+    ))
 }
 
 // After a confirmed revocation and fresh boot, the old ID is missing and
