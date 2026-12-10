@@ -277,6 +277,18 @@ jobs:
             "$test_binary" --exact "$test"
           done
 
+      - name: Check identity creation survives an interrupted process
+        run: |
+          test_binary=$(cargo test --locked -p astrid-storage --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_storage)
+          test=kv::tree_tests::chunked_value_tests::named_identity_creation_survives_abrupt_exit_as_one_batch
+          discovered=$("$test_binary" --list)
+          if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+            echo "::error::Required identity restart test was not discovered: $test"
+            exit 1
+          fi
+          "$test_binary" --exact "$test"
+
       - name: Check native restart drains before publication
         run: |
           test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
