@@ -114,7 +114,8 @@ the checked retry refuses before either resource cleanup or registry removal. A 
 endpoint observation does not replace this registry identity check.
 The native test preserves the old manifest and the replacement's endpoint and
 registry allocation. A worker finishing an already selected lease can acknowledge
-an absent slot without further cleanup. For explicit revocation the checked
+an absent slot without further cleanup after a successful endpoint observation
+on Windows. A fresh explicit request still uses its own registry lookup. For explicit revocation the checked
 lookup and requester gate preserve the observed registry allocation through
 selection. A missing row returns the not-found error. A present row requires
 matching registered requester UIDs or admitted cross-owner authority. A

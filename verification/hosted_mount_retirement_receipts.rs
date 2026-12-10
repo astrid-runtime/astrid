@@ -209,6 +209,31 @@ fn absent_retry_preserves_internal_receipt_but_refuses_explicit_request<L, Clean
     (receipt, request)
 }
 
+// A failed Windows wait prevents the in-flight retry from acknowledging
+// even an absent slot. A fresh request still uses its own absent lookup.
+fn windows_absent_slot_retry_keeps_explicit_lookup_separate<L, Cleanup, Remove>(
+    endpoint: Result<(), String>, id: u64, lease: &L, missing: String,
+    cleanup: Cleanup, remove: Remove,
+) -> (result: (Result<u64, String>, Result<L, String>))
+    where Cleanup: FnOnce(&L) -> Result<(), String>,
+        Remove: FnOnce(&u64, &L) -> Result<(), String>,
+    ensures result.0 == match endpoint { Err(error) => Err(error), Ok(()) => Ok(id) },
+        result.1 == Err(missing),
+{
+    use crate::mount_retirement::{endpoint_observed, retirement_target};
+    match endpoint_observed(endpoint, (id, lease)) {
+        Ok((selected, allocation)) => absent_retry_preserves_internal_receipt_but_refuses_explicit_request(
+            selected, allocation, missing, cleanup, remove,
+        ),
+        Err(error) => {
+            let request = retirement_target(
+                Ok(None::<L>), || -> (error: String) ensures error == missing { missing },
+            );
+            (Err(error), request)
+        },
+    }
+}
+
 // Only the exact registry allocation bound to the caller may become an
 // explicit retirement target. An authorized cross-owner request still needs a row.
 pub(super) fn resolve_explicit_revocation_target<L, E>(

@@ -142,6 +142,15 @@ def consumer_defects():
         Path("verification/hosted_mount_retirement_receipts.rs"),
     )
     yield (
+        "Windows in-flight mount receipt may erase a fresh lookup refusal",
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures result == (Ok(id), Err(missing)),",
+            "    ensures result.0 == Ok(id),",
+        ),
+    )
+    yield (
         "Windows endpoint retry may ignore a replaced lease",
         Path("verification/hosted_mount_retirement_receipts.rs"),
         lambda text: replace_once(
