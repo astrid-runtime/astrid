@@ -90,10 +90,22 @@ pub(super) fn confirm_connected_peer(
     .ok_or(ErrorCode::AirlockRejected)
 }
 
+/// The observer and native worker share one admission until both have exited.
+struct DnsAdmission {
+    _principal: Option<crate::engine::wasm::PrincipalInvocationGuard>,
+    device: Option<astrid_core::profile::device_sessions::DeviceSession>,
+}
+
+pub(super) struct DnsWork {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    _admission: std::sync::Arc<DnsAdmission>,
+}
+
 pub(super) fn lookup_dns<Resolve>(
     host: &HostState,
     cancel: &tokio_util::sync::CancellationToken,
-    resolve: impl FnOnce(tokio::sync::OwnedSemaphorePermit) -> Resolve,
+    principal_guard: Option<crate::engine::wasm::PrincipalInvocationGuard>,
+    resolve: impl FnOnce(DnsWork) -> Resolve,
 ) -> Result<Vec<String>, ErrorCode>
 where
     Resolve: Future<Output = Result<Vec<std::net::SocketAddr>, ErrorCode>>,
@@ -108,15 +120,25 @@ where
             host.invocation_storage_uid.or(host.runtime_owner_uid),
         )
         .map_err(|_| ErrorCode::Closed)?;
-    let device = host
-        .begin_device_operation()
-        .map_err(|()| ErrorCode::Closed)?;
+    let admission = std::sync::Arc::new(DnsAdmission {
+        _principal: principal_guard,
+        device: host
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::Closed)?,
+    });
+    let device = &admission.device;
     let result = super::util::bounded_block_on_cancellable_owned(
         &host.runtime_handle,
         &host.blocking_semaphore,
         cancel,
         |permit| async {
-            let mut resolve = std::pin::pin!(async { resolve(permit).await });
+            let mut resolve = std::pin::pin!(async {
+                resolve(DnsWork {
+                    _permit: permit,
+                    _admission: std::sync::Arc::clone(&admission),
+                })
+                .await
+            });
             let work = std::future::poll_fn(|cx| {
                 let poll = || {
                     directory
@@ -130,14 +152,14 @@ where
                         })
                         .unwrap_or(Poll::Ready(Err(ErrorCode::Closed)))
                 };
-                match &device {
+                match device {
                     Some(device) => device
                         .with_live_poll(poll)
                         .unwrap_or(Poll::Ready(Err(ErrorCode::Closed))),
                     None => poll(),
                 }
             });
-            let addresses = match &device {
+            let addresses = match device {
                 Some(device) => device.while_live(work).await.ok_or(ErrorCode::Closed)?,
                 None => work.await,
             }?;
@@ -151,7 +173,7 @@ where
             })
             .unwrap_or(Err(ErrorCode::Closed))
     };
-    match &device {
+    match device {
         Some(device) => device
             .with_live_poll(disclose)
             .unwrap_or(Err(ErrorCode::Closed)),
@@ -159,13 +181,13 @@ where
     }
 }
 
-/// The permit stays with the blocking worker even if its async observer is dropped.
+/// Capacity and authority stay with the blocking worker until it exits.
 pub(super) async fn run_dns_worker<T: Send + 'static>(
-    permit: tokio::sync::OwnedSemaphorePermit,
+    work: DnsWork,
     resolve: impl FnOnce() -> Result<T, ErrorCode> + Send + 'static,
 ) -> Result<T, ErrorCode> {
     let task = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+        let _work = work;
         resolve()
     });
     tokio_util::task::AbortOnDropHandle::new(task)

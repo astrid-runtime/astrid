@@ -386,7 +386,7 @@ async fn dns_retired_principal_is_denied_before_resolver_dispatch() {
 async fn dns_cancellation_on_resolver_completion_refuses_disclosure() {
     let state = minimal_host_state(tokio::runtime::Handle::current());
     let cancel = state.effective_cancel_token();
-    let result = stream::lookup_dns(&state, &cancel, |_permit| async {
+    let result = stream::lookup_dns(&state, &cancel, None, |_work| async {
         cancel.cancel();
         Ok(vec!["1.1.1.1:0".parse().unwrap()])
     });
@@ -417,7 +417,7 @@ async fn dns_alias_rebinding_stops_a_pending_resolver_before_its_next_poll() {
         resume.send(()).unwrap();
     });
     let cancel = state.effective_cancel_token();
-    let result = stream::lookup_dns(&state, &cancel, |_permit| async {
+    let result = stream::lookup_dns(&state, &cancel, None, |_work| async {
         started.send(()).unwrap();
         resumed.await.unwrap();
         panic!("a resolver must not be polled after its caller alias changes owners");
@@ -442,7 +442,7 @@ async fn dns_device_retirement_wakes_the_pending_resolver_and_waits_for_drop() {
     let span = std::time::Duration::from_secs(5);
 
     let lookup = tokio::task::spawn_blocking(move || {
-        stream::lookup_dns(&state, &cancel, |_permit| async move {
+        stream::lookup_dns(&state, &cancel, None, |_work| async move {
             let released = released;
             entered.send(()).unwrap();
             std::future::pending::<()>().await;
@@ -473,6 +473,14 @@ async fn dns_native_worker_keeps_its_slot_after_guest_cancellation() {
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
     let slots = Arc::new(tokio::sync::Semaphore::new(1));
     state.blocking_semaphore = Arc::clone(&slots);
+    let temporary = tempfile::tempdir().unwrap();
+    let key =
+        crate::engine::wasm::test_fixtures::register_stream_caller(&mut state, temporary.path());
+    let sessions = state.device_sessions.clone();
+    let tracker = Arc::new(crate::engine::wasm::PrincipalInvocationTracker::default());
+    state.principal_invocations = Some(Arc::clone(&tracker));
+    let principal = state.effective_principal();
+    let admission = state.begin_host_operation().unwrap();
     let cancel = state.effective_cancel_token();
     let (entered, waiting) = tokio::sync::oneshot::channel();
     let (release, blocked) = std::sync::mpsc::channel();
@@ -480,8 +488,8 @@ async fn dns_native_worker_keeps_its_slot_after_guest_cancellation() {
     let lookup = tokio::task::spawn_blocking({
         let cancel = cancel.clone();
         move || {
-            stream::lookup_dns(&state, &cancel, |permit| {
-                stream::run_dns_worker(permit, move || {
+            stream::lookup_dns(&state, &cancel, admission, |work| {
+                stream::run_dns_worker(work, move || {
                     entered.send(()).unwrap();
                     blocked.recv_timeout(span).unwrap();
                     Ok(vec!["1.1.1.1:0".parse().unwrap()])
@@ -494,10 +502,27 @@ async fn dns_native_worker_keeps_its_slot_after_guest_cancellation() {
     cancel.cancel();
     let result = tokio::time::timeout(span, lookup).await;
     let available_during_cancel = slots.available_permits();
+    let active_during_cancel = tracker.active(&principal);
+    tracker.retire(&principal);
+    let mut retirement = Box::pin(sessions.retire(&principal, &key));
+    let device_drained_early = tokio::select! {
+        biased;
+        _ = &mut retirement => true,
+        () = std::future::ready(()) => false,
+    };
     release.send(()).unwrap();
 
     assert!(matches!(result.unwrap().unwrap(), Err(ErrorCode::Closed)));
     assert_eq!(available_during_cancel, 0);
+    assert_eq!(active_during_cancel, 1);
+    assert!(!device_drained_early);
+    tokio::time::timeout(span, retirement)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(span, tracker.wait_for_quiescence(&principal))
+        .await
+        .unwrap();
     assert!(
         tokio::time::timeout(span, slots.acquire())
             .await

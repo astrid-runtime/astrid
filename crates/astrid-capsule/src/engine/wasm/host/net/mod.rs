@@ -904,7 +904,7 @@ impl net::Host for HostState {
         if !self.principal_egress_allows(&host, None) {
             return Err(ErrorCode::CapabilityDenied);
         }
-        let _admission = self
+        let admission = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
         let cancel = self.effective_cancel_token();
@@ -934,8 +934,8 @@ impl net::Host for HostState {
             }
         }
 
-        stream::lookup_dns(self, &cancel, |permit| {
-            stream::run_dns_worker(permit, move || {
+        stream::lookup_dns(self, &cancel, admission, |work| {
+            stream::run_dns_worker(work, move || {
                 use std::net::ToSocketAddrs as _;
                 let addresses = (host.as_str(), 0)
                     .to_socket_addrs()
