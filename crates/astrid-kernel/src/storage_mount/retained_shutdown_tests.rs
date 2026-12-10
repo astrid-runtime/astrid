@@ -182,7 +182,11 @@ async fn retained_shutdown_reports_mount_cleanup_error_and_drains_other_leases()
     // Whole-runtime finalization retires the Windows run directory, which
     // contains mount resources. Unix lease resources are outside that tree.
     #[cfg(windows)]
-    assert!(!blocked.resource_path.exists());
+    assert!(
+        !blocked.resource_path.exists(),
+        "finalization left the retired mount directory {}: {error}",
+        blocked.resource_path.display(),
+    );
     #[cfg(unix)]
     {
         assert_eq!(std::fs::read(&retained).unwrap(), b"keep");

@@ -219,7 +219,10 @@ async fn cancelled_revocation_still_drains_an_admitted_read() {
         .await;
     }
     assert!(kernel.storage_mount_mutations.try_lock().is_ok());
-    assert!(astrid_core::local_transport::endpoint_is_present(&lease.callback_path).unwrap());
+    // The listener may close before the paused callback completes. The
+    // registered allocation and its manifest must remain until it drains.
+    assert!(lease.resource_path.join(LEASE_MANIFEST_NAME).is_file());
+    assert!(!read.is_finished());
     assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
     assert!(matches!(
         dispatch_v1_operation(&state, &lease.lease_token, StorageFilesystemOperationV1::VolumeInfo)
