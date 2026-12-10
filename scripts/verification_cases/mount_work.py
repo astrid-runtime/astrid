@@ -6,6 +6,13 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "replacement mount may send a restart refusal past its deadline",
+        Path("verification/hosted_shutdown_collection.rs"),
+        lambda source: replace_once(source,
+            "            &&& result == if live { Some(reply) } else { None }",
+            "            &&& result.is_some() ==> result == Some(reply)"),
+    )
+    yield (
         "cancelled mount restart may lose the fresh-table condition",
         Path("verification/hosted_shutdown_collection.rs"),
         lambda source: replace_once(source,

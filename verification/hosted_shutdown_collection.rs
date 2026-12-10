@@ -469,6 +469,59 @@ fn poll_restart_credential_refusal(
     )
 }
 
+// Report a refusal from the replacement listener only if the cancelled
+// retirement completed, the new tables were fresh and the send gate is live.
+fn poll_cancelled_restart_refusal<V>(
+    callbacks: &mut crate::runtime_work_state::State,
+    connections: &mut crate::runtime_work_state::State,
+    requested: u64, lease: u64, exit: &Result<V, ()>, endpoint: Result<(), String>,
+    pending: Option<u64>, live: Option<u64>, missing: u64,
+    request: String, replacement: u64, replacement_digest: [u8; 32],
+    previous: u64, previous_digest: [u8; 32],
+    operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+    protocol: u16, replacement_gate: &crate::runtime_work_state::State,
+    deadline: &mut crate::storage_callback::IdleDeadline<u64>,
+    within_idle: bool, now: Option<u64>, stale_message: &str,
+) -> (out: Result<Option<(u64, crate::mount_wire_reply::StorageFilesystemReply)>, String>)
+    requires exit.is_err(), replacement_digest@ != previous_digest@,
+    ensures final(callbacks).parts() == (true, 0usize),
+        final(connections).parts() == (true, 0usize),
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        match endpoint {
+            Err(error) => out == Err(error)
+                && final(deadline).monotonic == old(deadline).monotonic,
+            Ok(()) => {
+                let decoded = protocol == crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V1
+                    || protocol == crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V2;
+                let admitted = decoded && pending.is_none() && live.is_none() && !replacement_gate.parts().0;
+                let live_deadline = old(deadline).monotonic.is_some() && (crate::storage_callback::ClockObservation {
+                    within_idle, now, expires: old(deadline).epoch_secs,
+                }).valid();
+                &&& final(deadline).monotonic == if admitted && !live_deadline { None } else { old(deadline).monotonic }
+                &&& out matches Ok(sent) && sent.is_some() == (admitted && live_deadline)
+                    && (sent matches Some((listener, reply)) ==>
+                        listener == replacement && crate::lease_model::exact_credential_refusal(reply,
+                            if protocol == crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V1 {
+                                crate::mount_wire_reply::StorageFilesystemReplyVersion::V1
+                            } else { crate::mount_wire_reply::StorageFilesystemReplyVersion::V2 },
+                            request))
+            },
+        },
+{
+    use crate::mount_wire_reply::StorageFilesystemReplyVersion;
+    let Some((listener, reply)) = cancelled_mount_revocation_refuses_old_credential_after_restart(
+        callbacks,connections,requested,lease,exit,endpoint,pending,live,missing,
+        request.clone(),replacement,replacement_digest,previous,previous_digest,operation,protocol,
+    )? else { return Ok(None); };
+    let Some(version) = StorageFilesystemReplyVersion::from_request_protocol(protocol) else {
+        return Ok(None);
+    };
+    let Some(allowed) = poll_restart_credential_refusal(
+        replacement_gate,deadline,within_idle,now,reply,version,request,stale_message,
+    ) else { return Ok(None); };
+    Ok(Some((listener, allowed)))
+}
+
 // Snapshot all issued roles before retiring any one of them. An absent
 // registry entry contributes no allocation. Every retained row is sealed.
 fn seal_all_observed_projection_leases<Seal>(
