@@ -618,3 +618,131 @@ async fn assert_recovered_http_audit(
             .valid
     );
 }
+
+#[cfg(not(target_family = "wasm"))]
+mod crash {
+    use super::*;
+    use astrid_audit::AuditEntryId;
+    use astrid_core::dirs::{AstridHome, WorkspaceLayout};
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const CHILD_ROOT: &str = "ASTRID_HTTP_AUDIT_CRASH_FIXTURE";
+    const REQUEST_ID: &str = "request-id";
+    const READY: &str = "fixture-ready";
+
+    async fn boot(root: &Path) -> Arc<crate::Kernel> {
+        crate::Kernel::boot_configured_in_home(
+            AstridHome::from_path(root.join("runtime")),
+            SessionId::SYSTEM,
+            root.to_owned(),
+            std::collections::HashMap::new(),
+            WorkspaceLayout::default(),
+            |_| Ok(Default::default()),
+        )
+        .await
+        .unwrap()
+        .0
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "subprocess fixture for restart_recovers_http_audit_after_process_kill"]
+    async fn hold_committed_http_request() {
+        let root = std::path::PathBuf::from(std::env::var_os(CHILD_ROOT).unwrap());
+        let kernel = boot(&root).await;
+        let receipt = audited_request(kernel.audit_sink.as_ref(), &PrincipalId::default()).await;
+        let id = receipt.entry_id.expect("durable request receipt");
+        let mut file = std::fs::File::create(root.join(REQUEST_ID)).unwrap();
+        serde_json::to_writer(&mut file, &id).unwrap();
+        file.sync_all().unwrap();
+        std::fs::File::create(root.join(READY)).unwrap();
+        std::future::pending::<()>().await;
+    }
+
+    struct ChildGuard(Child);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn kill_after_receipt(root: &Path) -> AuditEntryId {
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "audit_sink::http_tests::crash::hold_committed_http_request",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(CHILD_ROOT, root)
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
+        let start = Instant::now();
+        while !root.join(READY).exists() {
+            assert!(
+                child.0.try_wait().unwrap().is_none(),
+                "fixture exited before receipt"
+            );
+            assert!(
+                start.elapsed() < Duration::from_mins(1),
+                "fixture never published a receipt"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child.0.kill().unwrap();
+        assert!(!child.0.wait().unwrap().success());
+        serde_json::from_slice(&std::fs::read(root.join(REQUEST_ID)).unwrap()).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restart_recovers_http_audit_after_process_kill() {
+        let temp = tempfile::tempdir().unwrap();
+        let request_id = kill_after_receipt(temp.path());
+        let reopened = boot(temp.path()).await;
+        let entries = reopened
+            .audit_log
+            .get_principal_entries(&SessionId::SYSTEM, Some(&PrincipalId::default()))
+            .await
+            .unwrap();
+        let request = entries.iter().find(|entry| entry.id == request_id).unwrap();
+        let AuditAction::HttpRequest {
+            run_id, sequence, ..
+        } = &request.action
+        else {
+            panic!("durable receipt must select the original HTTP request");
+        };
+        let completed: Vec<_> = entries.iter().filter(|entry| matches!(
+            &entry.action,
+            AuditAction::HttpResponse { request_entry_id: Some(id), .. } if *id == request_id
+        )).collect();
+        assert_eq!(completed.len(), 1);
+        let completion = completed[0];
+        assert!(matches!(
+            &completion.action,
+            AuditAction::HttpResponse {
+                run_id: recovered_run, sequence: recovered_sequence, complete: false,
+                status: None, body_hash: None, body_len: 0, ..
+            } if recovered_run == run_id && recovered_sequence == sequence
+        ));
+        assert!(matches!(
+            &completion.outcome,
+            AuditOutcome::Failure { error } if error == "HTTP outcome unknown after runtime restart"
+        ));
+        assert!(
+            reopened
+                .audit_log
+                .verify_chain(&SessionId::SYSTEM)
+                .await
+                .unwrap()
+                .valid
+        );
+        reopened.shutdown(None).await;
+    }
+}

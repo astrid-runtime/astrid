@@ -441,7 +441,9 @@ session before appending a signed incomplete response for an unanswered request.
 The checked matcher requires the original request ID, run, sequence, principal
 UID and capsule actor within the selected chain. It preserves previously signed
 responses. Reopening again finds the reconciliation response and emits no
-duplicate. Recovery reports an unknown outcome and never retries transport.
+duplicate. Recovery reports an unknown outcome and never retries transport. A native test
+kills a separate kernel process after observing its real durable receipt and
+verifies the linked signed record on boot.
 Retention of unanswered requests and bounded startup work remain open.
 
 
