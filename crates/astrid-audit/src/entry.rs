@@ -21,7 +21,10 @@ mod http_exchange;
 mod tests;
 
 pub use coverage::{CapsuleActor, ProviderRequestId};
-pub use http_binding::response_attribution as http_response_attribution;
+pub use http_binding::{
+    response_attribution as http_response_attribution,
+    select_response_identity as http_response_identity,
+};
 
 /// A single audit log entry.
 #[derive(Debug, Clone, Serialize, Deserialize)]

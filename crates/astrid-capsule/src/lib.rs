@@ -51,7 +51,7 @@ pub use astrid_capsule_types::limits::{CapsuleRuntimeLimits, HttpLimits};
 pub use audit_sink::{
     DetachedHttpCompletion, HostApprovalDecision, HostApprovalScope, HostAuditActor,
     HostAuditEvent, HostAuditOutcome, HostAuditReceipt, HostAuditRefusal, HostAuditSink,
-    HostHttpRequest, HostHttpResponse, attribute_sink,
+    HostHttpRequest, HostHttpRequestIdentity, HostHttpResponse, attribute_sink,
 };
 pub use fuel_ledger::{FuelLedger, FuelRateLimiter, invocation_fuel_share};
 pub use memory_ledger::MemoryLedger;

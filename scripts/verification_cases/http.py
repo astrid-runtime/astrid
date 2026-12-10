@@ -39,6 +39,11 @@ def defects():
         Path("crates/astrid-audit/src/entry/http_binding.rs"),
         lambda text: replace_once(text, "    receipt\n", "    None\n"),
     )
+    yield (
+        "HTTP response may replace the original run and capsule identity",
+        Path("crates/astrid-audit/src/entry/http_binding.rs"),
+        lambda text: replace_once(text, "        Some(original) => original,", "        Some(_) => fallback,"),
+    )
     yield from event_frame_poll()
     yield from bearer_lifetime()
     reservation = Path("crates/astrid-kernel/src/pair_token/reservation_plan.rs")

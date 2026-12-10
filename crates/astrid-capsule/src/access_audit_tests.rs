@@ -46,6 +46,7 @@ impl HostAuditSink for PromptSink {
             ));
         }
         Box::pin(std::future::ready(HostAuditReceipt {
+            http_request: None,
             principal_uid: None,
             sequence: None,
             entry_id: Some(AuditEntryId::new()),

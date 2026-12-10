@@ -710,6 +710,7 @@ impl crate::audit_sink::HostAuditSink for ConsentSink {
             self.prompts.lock().unwrap().push(request_id.to_owned());
         }
         Box::pin(std::future::ready(crate::audit_sink::HostAuditReceipt {
+            http_request: None,
             principal_uid: None,
             sequence: None,
             entry_id: Some(astrid_capabilities::AuditEntryId::new()),

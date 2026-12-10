@@ -83,7 +83,7 @@ mod storage;
 
 pub use entry::{
     ApprovalScope, AuditAction, AuditEntry, AuditEntryFormat, AuditOutcome, AuthorizationProof,
-    CapsuleActor, ProviderRequestId, http_response_attribution,
+    CapsuleActor, ProviderRequestId, http_response_attribution, http_response_identity,
 };
 pub use entry_v2::{
     AuditActor, ChainStart, ChainVerifier, EntryV2Seal, KeyRegistry, KeyRegistryRecord, KeyRole,

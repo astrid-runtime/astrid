@@ -37,7 +37,7 @@ mod coverage;
 
 pub use coverage::{
     HostApprovalDecision, HostApprovalScope, HostAuditActor, HostAuditReceipt, HostHttpRequest,
-    HostHttpResponse, attribute_sink,
+    HostHttpRequestIdentity, HostHttpResponse, attribute_sink,
 };
 
 /// A sensitive host-call action being reported to the audit sink.

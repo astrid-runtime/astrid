@@ -39,4 +39,14 @@ pub fn response_attribution<T>(receipt: Option<T>) -> (pinned: Option<T>)
     receipt
 }
 
+/// Use the original request identity whenever it accompanies the response.
+pub fn select_response_identity<T>(recorded: Option<T>, fallback: T) -> (identity: T)
+    ensures identity == match recorded { Some(original) => original, None => fallback },
+{
+    match recorded {
+        Some(original) => original,
+        None => fallback,
+    }
+}
+
 }

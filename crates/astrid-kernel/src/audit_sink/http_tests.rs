@@ -910,3 +910,49 @@ async fn http_completion_preserves_the_request_uid_after_alias_reuse() {
     assert!(log.http_pending_page(None, 128).await.unwrap().is_empty());
     assert!(log.verify_chain(&session).await.unwrap().valid);
 }
+
+#[tokio::test]
+async fn http_response_keeps_the_request_run_and_capsule_across_sinks() {
+    let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
+    let session = SessionId::new();
+    let principal = PrincipalId::default();
+    let original = sink(&log, &session);
+    let original_actor = original
+        .attributed(HostAuditActor {
+            capsule_id: "original".into(),
+            wasm_hash: Some(ContentHash::hash(b"original component")),
+        })
+        .unwrap();
+    let reserved = audited_request(original_actor.as_ref(), &principal).await;
+    let second = audited_request(original_actor.as_ref(), &principal).await;
+    let replacement = sink(&log, &session);
+    let replacement_actor = replacement
+        .attributed(HostAuditActor {
+            capsule_id: "replacement".into(),
+            wasm_hash: Some(ContentHash::hash(b"replacement component")),
+        })
+        .unwrap();
+    let completion = |request: HostAuditReceipt| astrid_capsule::DetachedHttpCompletion {
+        request,
+        status: Some(204),
+        body_hash: None,
+        body_len: 0,
+        complete: true,
+        request_ids: Vec::new(),
+        failure: None,
+    };
+    Arc::clone(&replacement_actor)
+        .complete_http(principal.clone(), completion(reserved))
+        .await;
+    replacement_actor.complete_http_detached(principal.clone(), completion(second));
+    replacement.shutdown_with_detached_http().await;
+    original.shutdown();
+    let entries = log
+        .get_principal_entries(&session, Some(&principal))
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 4);
+    assert!(entries[0].is_completed_by_http_response(&entries[2]));
+    assert!(entries[1].is_completed_by_http_response(&entries[3]));
+    assert!(log.verify_chain(&session).await.unwrap().valid);
+}

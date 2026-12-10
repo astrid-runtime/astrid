@@ -447,7 +447,9 @@ The kernel takes custody of an awaited HTTP completion before returning a
 waiter for the audit writer. Dropping the waiter leaves the exact completion
 with the writer. The request receipt carries the principal UID captured for
 its signed append, including an explicitly unresolved UID. The completion
-preserves that same attribution if the alias is later reassigned. The writer reports overflow with signed loss evidence and can
+preserves that same attribution if the alias is later reassigned. It also
+takes the run and capsule code identity from the original receipt, even when
+a different writer handle processes the response. The writer reports overflow with signed loss evidence and can
 retry a failed append independently of the caller.
 Recovery never retries transport. A native test kills a kernel after observing
 its durable receipt and checks the linked signed record on boot. The audit

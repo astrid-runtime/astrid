@@ -283,6 +283,7 @@ impl HostAuditSink for HttpSink {
                 sent_during_commit: self.server_hit.load(Ordering::SeqCst),
             });
             HostAuditReceipt {
+                http_request: None,
                 principal_uid: None,
                 sequence: Some(sequence),
                 entry_id: (!self.refuse_receipt).then(AuditEntryId::new),
