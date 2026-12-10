@@ -1002,6 +1002,8 @@ fn remove_mount_resources(resource_path: &Path, callback_path: &Path) -> io::Res
         })
     };
     absent_ok(local_transport::remove_endpoint(callback_path))?;
+    #[cfg(windows)]
+    astrid_core::platform_fs::retire_private_file_transaction_lock(resource_path)?;
     absent_ok(std::fs::remove_file(
         resource_path.join(LEASE_MANIFEST_NAME),
     ))?;
