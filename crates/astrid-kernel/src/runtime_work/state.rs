@@ -37,7 +37,7 @@ impl DrainObservation {
     }
 
     /// Select from the same subject carried through the drain witness.
-    #[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
+    #[cfg(any(not(all(target_arch = "wasm32", target_os = "unknown")), verus_keep_ghost))]
     pub(super) fn select<T, R, Select: FnOnce(T) -> R>(self, subject: T, select: Select)
         -> (result: R)
         requires select.requires((subject,)),
@@ -47,7 +47,7 @@ impl DrainObservation {
     }
 
     /// Consume this drain only for the gate the native adapter identified.
-    #[cfg(any(not(target_family = "wasm"), verus_keep_ghost))]
+    #[cfg(any(not(all(target_arch = "wasm32", target_os = "unknown")), verus_keep_ghost))]
     pub(super) fn select_matching<T, R, Select: FnOnce(T) -> R>(
         self, matches_gate: bool, subject: T, select: Select,
     ) -> (result: Option<R>)

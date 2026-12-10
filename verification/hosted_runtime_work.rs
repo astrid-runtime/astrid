@@ -180,6 +180,19 @@ fn foreign_shutdown_drain_cannot_select_mounts<K, L, Select: FnOnce(K) -> L>(
     drained.select_matching(false, kernel, select)
 }
 
+// A writer can stop only with an observation from its own sealed HTTP gate.
+fn detached_http_writer_shutdown<W, R, Stop: FnOnce(W) -> R>(
+    gate: &State, matches_gate: bool, writer: W, stop: Stop,
+) -> (out: Option<R>)
+    requires gate.parts() == (true, 0usize) && matches_gate ==> stop.requires((writer,)),
+    ensures
+        out.is_some() == (gate.parts() == (true, 0usize) && matches_gate),
+        out matches Some(stopped) ==> stop.ensures((writer,), stopped),
+{
+    let Some(drained) = gate.observe_drain() else { return None; };
+    drained.select_matching(matches_gate, writer, stop)
+}
+
 // Shutdown closes issuance, finishes outstanding issuances, then closes
 // both gates of each resulting lease before draining any of them.
 // No lease can be admitted

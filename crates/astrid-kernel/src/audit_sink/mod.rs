@@ -438,8 +438,10 @@ impl KernelAuditSink {
 
     /// Drain admitted detached HTTP appends before stopping the writer.
     pub(crate) async fn shutdown_with_detached_http(&self) {
-        self.detached_http.close_and_drain().await;
-        self.shutdown();
+        let drained = self.detached_http.close_and_drain().await;
+        drained
+            .select(&self.detached_http, &self.queue, |writer| writer.shutdown())
+            .expect("the audit writer uses the drain from its own detached HTTP gate");
     }
 
     fn note_detached_http_failure(&self, detail: &str) {

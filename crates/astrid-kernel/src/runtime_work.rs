@@ -43,7 +43,7 @@ pub(crate) struct DrainedWork<'a> {
 }
 
 impl DrainedWork<'_> {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub(crate) fn select<T, R>(
         self,
         gate: &RuntimeWork,
