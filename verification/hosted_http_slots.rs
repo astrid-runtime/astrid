@@ -47,4 +47,22 @@ fn destructor(streams:&mut HashMap<u64,u64>, rep:u32, selected:u32, deleted:bool
     {slot == selected && deleted})
 }
 
+
+fn owned_destructor(streams:&mut HashMap<u64,u64>, rep:u32, owned:bool, selected:u32, deleted:bool)
+    -> (value:Option<u64>)
+    requires hash_map_inv(old(streams)),
+    ensures ({
+        let before = old(streams)@;
+        let key = rep as u64;
+        let done = owned && rep == selected && deleted;
+        &&& value == if done && before.contains_key(key) {Some(before[key])} else {None}
+        &&& final(streams)@ == if done {before.remove(key)} else {before}
+    }),
+{
+    match crate::io_disposal::owned_target(rep,owned) {
+        Some(slot) => destructor(streams,slot,selected,deleted),
+        None => None,
+    }
+}
+
 }
