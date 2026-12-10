@@ -166,6 +166,8 @@ listener paused, lets the listener finish, exits the first process, and
 boots a fresh kernel. It checks that the retired ID is unavailable and
 that the replacement listener rejects the old credential over both wire
 versions for every callback operation, for principal and system mounts.
+On a persistent connection per version, each refusal echoes the unique
+request ID and the fresh credential then succeeds on that same connection.
 Native socket closure, channel semantics, scheduling
 and eventual progress remain refinement obligations. If the cleanup itself is dropped or
 panics before completion, the guard records interruption before release. The checked

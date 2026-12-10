@@ -635,6 +635,9 @@ async fn assert_old_credential_refuses_callback_effects(
     let mut legacy = local_transport::connect(&fresh.callback_path)
         .await
         .unwrap();
+    let mut current = local_transport::connect(&fresh.callback_path)
+        .await
+        .unwrap();
     for (kind, operation) in [
         ("volume-info", Operation::VolumeInfo),
         (
@@ -689,8 +692,8 @@ async fn assert_old_credential_refuses_callback_effects(
         ),
         ("sync", Operation::Sync),
     ] {
-        let v1 = request_v1(&mut legacy, &old.lease_token, operation.clone()).await;
-        let v2 = callback(fresh, &old.lease_token, operation).await;
+        let v1 = request_v1_named(&mut legacy, &old.lease_token, kind, operation.clone()).await;
+        let v2 = request_v2(&mut current, &old.lease_token, kind, operation).await;
         for (version, outcome) in [(1, v1), (2, v2)] {
             assert!(
                 matches!(
@@ -705,7 +708,23 @@ async fn assert_old_credential_refuses_callback_effects(
     }
 
     assert_eq!(
-        request_v1(&mut legacy, &fresh.lease_token, Operation::Sync).await,
+        request_v1_named(
+            &mut legacy,
+            &fresh.lease_token,
+            "fresh-sync",
+            Operation::Sync
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done),
+    );
+    assert_eq!(
+        request_v2(
+            &mut current,
+            &fresh.lease_token,
+            "fresh-sync",
+            Operation::Sync
+        )
+        .await,
         StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done),
     );
 }

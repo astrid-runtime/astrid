@@ -49,9 +49,18 @@ async fn callback(
     let mut stream = astrid_core::local_transport::connect(&lease.callback_path)
         .await
         .unwrap();
+    request_v2(&mut stream, token, "test-request", operation).await
+}
+
+async fn request_v2(
+    stream: &mut LocalStream,
+    token: &str,
+    request_id: &str,
+    operation: StorageFilesystemOperationV1,
+) -> StorageFilesystemOutcomeV1 {
     let request = StorageFilesystemRequestV2 {
         protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
-        request_id: "test-request".to_owned(),
+        request_id: request_id.to_owned(),
         lease_token: token.to_owned(),
         operation: encode_operation_v2(operation),
     };
@@ -84,9 +93,18 @@ async fn request_v1(
     token: &str,
     operation: StorageFilesystemOperationV1,
 ) -> StorageFilesystemOutcomeV1 {
+    request_v1_named(stream, token, "v1-compatibility-request", operation).await
+}
+
+async fn request_v1_named(
+    stream: &mut LocalStream,
+    token: &str,
+    request_id: &str,
+    operation: StorageFilesystemOperationV1,
+) -> StorageFilesystemOutcomeV1 {
     let request = StorageFilesystemRequestV1 {
         protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
-        request_id: "v1-compatibility-request".to_owned(),
+        request_id: request_id.to_owned(),
         lease_token: token.to_owned(),
         operation,
     };
