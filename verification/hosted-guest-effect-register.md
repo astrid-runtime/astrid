@@ -47,7 +47,8 @@ return exactly one successful result per submitted slot. The audit log also uses
 checked decision that requires every storage acknowledgement before returning signed
 IDs and preserves each signed entry ID in submission order. Batch preparation
 derives the record key and encoded value from the same signed row and reuses
-the key for its commit marker. Principal-page readback checks the recovered row
+the key for its commit marker. The single-entry append and intent replay use
+the same checked encoding, passing the written row key to marker publication. Principal-page readback checks the recovered row
 against its entry, session and principal identifiers before returning the original
 row. Binding the acknowledgements to those exact recovered records remains open. The
 implicit destructor releases a guest resource but does not perform native file

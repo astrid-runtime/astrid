@@ -120,14 +120,10 @@ impl KvAuditStorage {
         };
         let intent: AppendIntent = serde_json::from_slice(&bytes)
             .map_err(|error| AuditError::SerializationError(error.to_string()))?;
-        self.commit_entry_projection(&intent).await?;
+        let entry_key = self.commit_entry_projection(&intent).await?;
 
         self.store
-            .set(
-                NS_COMMITTED_ENTRIES,
-                &intent.entry.id.0.to_string(),
-                vec![1],
-            )
+            .set(NS_COMMITTED_ENTRIES, &entry_key, vec![1])
             .await
             .map_err(|error| AuditError::StorageError(error.to_string()))?;
         let next_head = intent
@@ -390,14 +386,14 @@ impl KvAuditStorage {
         prepared: &Preparation,
         intent: &AppendIntent,
     ) -> AuditResult<()> {
-        self.commit_entry_projection(intent).await?;
+        let entry_key = self.commit_entry_projection(intent).await?;
         let committed = self
             .store
             .compare_and_swap(
                 NS_CHAIN_HEADS,
                 prepared.head_key.as_str(),
                 prepared.expected_head_bytes.as_deref(),
-                intent.entry.id.0.to_string().into_bytes(),
+                entry_key.as_bytes().to_vec(),
             )
             .await
             .map_err(|error| AuditError::StorageError(error.to_string()))?;
@@ -407,20 +403,20 @@ impl KvAuditStorage {
             ));
         }
         self.store
-            .set(
-                NS_COMMITTED_ENTRIES,
-                &intent.entry.id.0.to_string(),
-                vec![1],
-            )
+            .set(NS_COMMITTED_ENTRIES, &entry_key, vec![1])
             .await
             .map_err(|error| AuditError::StorageError(error.to_string()))
     }
 
-    async fn commit_entry_projection(&self, intent: &AppendIntent) -> AuditResult<()> {
-        let entry_data = serde_json::to_vec(&intent.entry)
-            .map_err(|error| AuditError::SerializationError(error.to_string()))?;
+    async fn commit_entry_projection(&self, intent: &AppendIntent) -> AuditResult<String> {
+        let (entry_key, entry_data) = super::binding::encode_row(
+            &intent.entry,
+            |row| row.id.0.to_string(),
+            serde_json::to_vec,
+        )
+        .map_err(|error| AuditError::SerializationError(error.to_string()))?;
         self.store
-            .set(NS_ENTRIES, &intent.entry.id.0.to_string(), entry_data)
+            .set(NS_ENTRIES, &entry_key, entry_data)
             .await
             .map_err(|error| AuditError::StorageError(error.to_string()))?;
 
@@ -436,7 +432,8 @@ impl KvAuditStorage {
             )
             .await?
         {
-            return self.write_session_index(intent).await;
+            self.write_session_index(intent).await?;
+            return Ok(entry_key);
         }
         Err(AuditError::StorageError(
             "audit append intent conflicts with session sequence".to_owned(),
