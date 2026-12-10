@@ -532,23 +532,22 @@ impl KernelAuditSink {
         self.finish_enqueue(principal, pushed);
     }
 
-    fn enqueue_http_completion(
+    fn http_completion_call(
         &self,
         principal: &PrincipalId,
         event: HostAuditEvent<'_>,
         outcome: HostAuditOutcome<'_>,
-    ) {
+    ) -> Call {
         let mut action = Self::to_action(event, self.actor.as_deref().cloned());
         self.stamp_http_sequence(principal, &mut action);
         let (outcome, detail) = Self::classify(outcome);
-        let call = Call {
+        Call {
             attribution: PrincipalAttribution::Resolve,
             action,
             outcome,
             detail,
             at: Timestamp::now(),
-        };
-        self.enqueue(principal, call);
+        }
     }
 
     fn finish_enqueue(&self, principal: &PrincipalId, pushed: Pushed) {
@@ -722,7 +721,10 @@ impl HostAuditSink for KernelAuditSink {
         if tokio::runtime::Handle::try_current().is_ok() {
             // The dedicated writer owns the response before returning to the
             // caller. Dropping the caller's runtime cannot cancel its append.
-            self.enqueue_http_completion(&principal, event, outcome);
+            self.enqueue(
+                &principal,
+                self.http_completion_call(&principal, event, outcome),
+            );
             return;
         }
         // A synchronous caller can wait for durability without depending on a
@@ -740,9 +742,36 @@ impl HostAuditSink for KernelAuditSink {
             },
             Err(error) => {
                 warn!(security_event = true, %error, "using audit writer for detached HTTP completion");
-                self.enqueue_http_completion(&principal, event, outcome);
+                self.enqueue(
+                    &principal,
+                    self.http_completion_call(&principal, event, outcome),
+                );
             },
         }
+    }
+
+    fn complete_http(
+        self: Arc<Self>,
+        principal: PrincipalId,
+        completion: astrid_capsule::DetachedHttpCompletion,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        let Some(_permit) = self.detached_http.admit() else {
+            self.finish_enqueue(&principal, Pushed::Closed);
+            return Box::pin(std::future::ready(()));
+        };
+        let (event, outcome) = completion.borrow_event();
+        let call = self.http_completion_call(&principal, event, outcome);
+        let (committed, observer) = tokio::sync::oneshot::channel();
+        let pushed = self.queue.shared.lanes().push_waited_http_completion(
+            &principal,
+            call,
+            committed,
+            Instant::now(),
+        );
+        self.finish_enqueue(&principal, pushed);
+        Box::pin(async move {
+            let _ = observer.await;
+        })
     }
 
     fn commit<'a>(

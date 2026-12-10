@@ -274,6 +274,11 @@ impl AdmitTicket {
 pub(super) enum SlotKind {
     /// Consecutive calls sharing a run key.
     Run { key: RunKey, calls: Summary },
+    /// Individual completion with an optional observer of durable settlement.
+    HttpCompletion {
+        calls: Box<Summary>,
+        committed: Option<tokio::sync::oneshot::Sender<()>>,
+    },
     /// Calls that met a full queue.
     Loss { calls: Summary },
     /// Write-ahead entry of a fail-closed call.
@@ -299,13 +304,17 @@ pub(super) struct Slot {
 
 impl Slot {
     fn is_admission(&self) -> bool {
-        matches!(self.kind, SlotKind::Admit { .. })
+        matches!(
+            self.kind,
+            SlotKind::Admit { .. } | SlotKind::HttpCompletion { .. }
+        )
     }
 
     /// Calls this slot records (run) or accounts for (loss).
     pub(super) fn calls(&self) -> u64 {
         match &self.kind {
             SlotKind::Run { calls, .. } | SlotKind::Loss { calls } => calls.count(),
+            SlotKind::HttpCompletion { .. } => 1,
             SlotKind::Admit { .. } | SlotKind::Gap { .. } => 0,
         }
     }
@@ -314,6 +323,7 @@ impl Slot {
     pub(super) fn request(&self, session: &SessionId) -> PrincipalAuditEntry {
         let (action, authorization, outcome) = match &self.kind {
             SlotKind::Run { key, calls } => run_entry(key, calls),
+            SlotKind::HttpCompletion { calls, .. } => run_entry(&RunKey::Individual, calls),
             SlotKind::Loss { calls } => (
                 AuditAction::HostCallLoss {
                     calls: calls.signed(),
@@ -459,7 +469,7 @@ pub(super) struct Lanes {
     /// lane marker.
     unregistered: Vec<PrincipalId>,
     track_chains: bool,
-    /// Queued write-ahead admissions (host calls blocked on the writer).
+    /// Queued slots whose callers are waiting on the writer.
     admissions: usize,
     /// Where the lane run is in its life.
     pub(super) lifecycle: Lifecycle,
@@ -576,6 +586,32 @@ impl Lanes {
         }
     }
 
+    /// Subscribe to durability without letting the observer own the append.
+    pub(super) fn push_waited_http_completion(
+        &mut self,
+        principal: &PrincipalId,
+        call: Call,
+        committed: tokio::sync::oneshot::Sender<()>,
+        now: Instant,
+    ) -> Pushed {
+        if self.lifecycle.refuses_calls() || self.queued_slots >= self.capacity {
+            return self.push_call(principal, call, now);
+        }
+        self.accepted = self.accepted.saturating_add(1);
+        self.queued_calls = self.queued_calls.saturating_add(1);
+        self.admissions = self.admissions.saturating_add(1);
+        self.push_back(
+            principal,
+            call.attribution,
+            SlotKind::HttpCompletion {
+                calls: Box::new(Summary::new(call)),
+                committed: Some(committed),
+            },
+            now,
+        );
+        Pushed::Queued
+    }
+
     /// Queue a write-ahead admission. Admissions are bounded by concurrent
     /// host calls, so they may exceed the queue capacity.
     pub(super) fn push_admit(
@@ -687,9 +723,11 @@ impl Lanes {
             return;
         };
         self.queued_slots = self.queued_slots.saturating_sub(1);
-        if let SlotKind::Admit { ticket, .. } = &slot.kind {
+        if slot.is_admission() {
             self.admissions = self.admissions.saturating_sub(1);
-            if ticket.is_abandoned() {
+            if let SlotKind::Admit { ticket, .. } = &slot.kind
+                && ticket.is_abandoned()
+            {
                 return;
             }
         }

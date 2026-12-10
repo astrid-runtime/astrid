@@ -67,4 +67,21 @@ pub(super) fn batch_outcome<T, E>(results: Vec<Result<T, E>>, expected: usize)
     BatchOutcome::Complete
 }
 
+/// Only a durable append can acknowledge a completion. A retry can keep the
+/// record while releasing its original waiter.
+pub(super) fn completion_ack<T, Notify: FnOnce(T)>(
+    observer: Option<T>, durable: bool, notify: Notify,
+) -> (selected: bool)
+    requires
+        forall|waiter: T| durable && observer == Some(waiter) ==> notify.requires((waiter,)),
+    ensures
+        selected == (durable && observer.is_some()),
+        forall|waiter: T| selected && observer == Some(waiter) ==> notify.ensures((waiter,), ()),
+{
+    if !durable { return false; }
+    let Some(waiter) = observer else { return false; };
+    notify(waiter);
+    true
+}
+
 }

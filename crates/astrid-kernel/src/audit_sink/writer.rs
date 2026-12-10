@@ -18,7 +18,7 @@ use astrid_storage::ScopedKvStore;
 use tracing::warn;
 
 use super::HostAuditPolicy;
-use super::admission_state::{BatchOutcome, batch_outcome};
+use super::admission_state::{BatchOutcome, batch_outcome, completion_ack};
 use super::lane::{AdmitTicket, Lanes, Lifecycle, Slot, SlotKind, gap_entry};
 use super::marker::{GapDuty, LaneMarker};
 
@@ -368,7 +368,7 @@ impl Writer<'_> {
             );
             let error = match batch_outcome(results, slots.len()) {
                 BatchOutcome::Complete => {
-                    self.settle(&slots);
+                    self.settle(slots);
                     return true;
                 },
                 BatchOutcome::WrongCount => "audit batch returned a partial result".to_owned(),
@@ -381,6 +381,15 @@ impl Writer<'_> {
             }
             self.shared
                 .note_error(format!("host-audit batch append failed: {error}"));
+            // Release callers on a failed append while retaining the exact
+            // completion for the writer's retry.
+            for slot in &mut slots {
+                if let SlotKind::HttpCompletion { committed, .. } = &mut slot.kind {
+                    completion_ack(committed.take(), false, |waiter| {
+                        let _ = waiter.send(());
+                    });
+                }
+            }
             self.refuse_admissions(&mut slots, &error);
             if !self.backoff(attempt) {
                 return false;
@@ -441,7 +450,7 @@ impl Writer<'_> {
     }
 
     /// Account a durable batch and release its admissions.
-    fn settle(&mut self, slots: &[Slot]) {
+    fn settle(&mut self, slots: Vec<Slot>) {
         let settled: u64 = slots.iter().map(Slot::calls).sum();
         {
             let mut lanes = self.shared.lanes();
@@ -450,7 +459,13 @@ impl Writer<'_> {
         let mut health = self.shared.health();
         for slot in slots {
             let calls = slot.calls();
-            match &slot.kind {
+            match slot.kind {
+                SlotKind::HttpCompletion { committed, .. } => {
+                    health.persisted = health.persisted.saturating_add(1);
+                    completion_ack(committed, true, |waiter| {
+                        let _ = waiter.send(());
+                    });
+                },
                 SlotKind::Run { .. } => {
                     health.persisted = health.persisted.saturating_add(calls);
                     health.collapsed_repeats = health

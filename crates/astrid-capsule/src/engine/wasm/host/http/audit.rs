@@ -43,7 +43,6 @@ use zeroize::Zeroizing;
 
 use crate::audit_sink::{
     HostAuditEvent, HostAuditOutcome, HostAuditReceipt, HostAuditSink, HostHttpRequest,
-    HostHttpResponse,
 };
 use crate::engine::wasm::host_state::HostState;
 
@@ -441,24 +440,25 @@ pub(super) struct Completion {
 impl Completion {
     /// Append the completion and wait until it is durable.
     pub(super) async fn commit(self) {
-        let outcome = self
-            .failure
-            .as_deref()
-            .map_or(HostAuditOutcome::Allowed, HostAuditOutcome::Failed);
-        let event = HostAuditEvent::HttpResponse(HostHttpResponse {
-            request: &self.receipt,
-            status: self.status,
-            body_hash: self.body_hash,
-            body_len: self.body_len,
-            complete: self.complete,
-            provider_request_ids: &self.request_ids,
-        });
-        self.sink.commit(&self.principal, event, outcome).await;
+        let (sink, principal, record) = self.into_parts();
+        sink.complete_http(principal, record).await;
     }
 
     /// Transfer the completion to the sink from a synchronous context.
     fn detach(self) {
-        self.sink.complete_http_detached(
+        let (sink, principal, record) = self.into_parts();
+        sink.complete_http_detached(principal, record);
+    }
+
+    fn into_parts(
+        self,
+    ) -> (
+        Arc<dyn HostAuditSink>,
+        PrincipalId,
+        crate::audit_sink::DetachedHttpCompletion,
+    ) {
+        (
+            self.sink,
             self.principal,
             crate::audit_sink::DetachedHttpCompletion {
                 request: self.receipt,
@@ -469,7 +469,7 @@ impl Completion {
                 request_ids: self.request_ids,
                 failure: self.failure,
             },
-        );
+        )
     }
 }
 

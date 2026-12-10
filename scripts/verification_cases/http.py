@@ -29,6 +29,11 @@ def defects():
         Path("crates/astrid-audit/src/entry/http_binding.rs"),
         lambda text: replace_once(text, "else if linked_response { false }", "else if linked_response { true }"),
     )
+    yield (
+        "HTTP completion may acknowledge a failed append",
+        Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
+        lambda text: replace_once(text, "    if !durable { return false; }\n", ""),
+    )
     yield from event_frame_poll()
     yield from bearer_lifetime()
     reservation = Path("crates/astrid-kernel/src/pair_token/reservation_plan.rs")

@@ -233,6 +233,19 @@ pub trait HostAuditSink: Send + Sync + 'static {
         }
     }
 
+    /// Wait for an HTTP completion. A durable sink can take ownership before
+    /// returning the future so callers can cancel the wait independently.
+    fn complete_http(
+        self: std::sync::Arc<Self>,
+        principal: astrid_core::PrincipalId,
+        completion: DetachedHttpCompletion,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            let (event, outcome) = completion.borrow_event();
+            self.commit(&principal, event, outcome).await;
+        })
+    }
+
     /// Append one record and wait until it is durable.
     ///
     /// For records that must not be lost to queue pressure or must precede

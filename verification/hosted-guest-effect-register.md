@@ -443,6 +443,10 @@ selected signed entry against the audit verification policy before appending
 its unknown outcome. The checked matcher requires the original request ID,
 run, sequence, principal UID and capsule actor within the selected chain.
 Reopening again finds no pending row for a committed reconciliation response.
+The kernel takes custody of an awaited HTTP completion before returning a
+waiter for the audit writer. Dropping the waiter leaves the exact completion
+with the writer. The writer reports overflow with signed loss evidence and can
+retry a failed append independently of the caller.
 Recovery never retries transport. A native test kills a kernel after observing
 its durable receipt and checks the linked signed record on boot. The audit
 store also checks the selected prune prefix under the append lock and refuses
