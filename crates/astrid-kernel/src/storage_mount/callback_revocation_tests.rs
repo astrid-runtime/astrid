@@ -343,6 +343,99 @@ async fn expiry_refuses_to_resume_a_partial_mount_refusal() {
     check_pending_mount_reply(ReplyFence::PartialExpiry).await;
 }
 
+#[tokio::test]
+async fn expiry_allows_only_the_fixed_stale_notice_until_sealed() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    state.expire_for_test();
+    for (version, protocol) in [
+        (
+            StorageFilesystemReplyVersion::V1,
+            STORAGE_FILESYSTEM_PROTOCOL_V1,
+        ),
+        (
+            StorageFilesystemReplyVersion::V2,
+            STORAGE_FILESYSTEM_PROTOCOL_V2,
+        ),
+    ] {
+        let refusal = |message: &str| {
+            build_response(
+                version,
+                "stale-after-expiry".to_owned(),
+                StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 {
+                    code: "stale-lease".to_owned(),
+                    message: message.to_owned(),
+                }),
+            )
+        };
+        let mut arbitrary = Vec::new();
+        let failure = write_response(
+            &mut arbitrary,
+            lease_authority::callback::BoundReply::new(state.as_ref(), refusal("different notice")),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.kind(), io::ErrorKind::PermissionDenied);
+        assert!(arbitrary.is_empty());
+
+        let mut fixed = Vec::new();
+        write_response(
+            &mut fixed,
+            lease_authority::callback::BoundReply::new(state.as_ref(), refusal(STALE_LEASE)),
+        )
+        .await
+        .unwrap();
+        let length = u32::from_be_bytes(fixed[..4].try_into().unwrap()) as usize;
+        assert_eq!(fixed.len(), length.strict_add(4));
+        let wire: serde_json::Value = serde_json::from_slice(&fixed[4..]).unwrap();
+        assert_eq!(
+            wire,
+            refusal(STALE_LEASE).serialize_with(
+                |reply| serde_json::to_value(reply).unwrap(),
+                |reply| serde_json::to_value(reply).unwrap(),
+            )
+        );
+        assert_eq!(wire["protocol_version"], protocol);
+    }
+
+    state.callbacks.seal();
+    let mut sealed = Vec::new();
+    let sealed_notice = build_response(
+        StorageFilesystemReplyVersion::V1,
+        "after-seal".to_owned(),
+        StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 {
+            code: "stale-lease".to_owned(),
+            message: STALE_LEASE.to_owned(),
+        }),
+    );
+    let failure = write_response(
+        &mut sealed,
+        lease_authority::callback::BoundReply::new(state.as_ref(), sealed_notice),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failure.kind(), io::ErrorKind::PermissionDenied);
+    assert!(sealed.is_empty());
+    revoke_lease_if_present(&kernel, &caller, false, lease.mount_id)
+        .await
+        .unwrap();
+}
+
 enum ReplyFence {
     Revocation,
     Expiry,

@@ -176,7 +176,10 @@ that the deadline mutex is held through the synchronous callback, released
 afterward, and that the same operation neither polls on expiry nor changes
 the wall-clock cutoff. A second native regression checks that the work
 gate mutex spans the synchronous poll, releases afterward, and prevents
-any subsequent poll after sealing.
+any subsequent poll after sealing. A separate native writer regression checks
+that an expired lease can send only the fixed stale notice in either wire
+version while its work gate is open. A different notice and a sealed gate
+prevent the writer from emitting any bytes.
 Linux formal CI and both native Windows filesystem jobs require this test.
 The Windows jobs also require retry after partial cleanup and retry of
 manifest-lock retirement through the reconciled checked cleanup path.

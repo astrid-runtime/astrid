@@ -131,6 +131,7 @@ jobs:
             "storage_mount::expiry::tests::reply_poll_holds_the_deadline_lock_and_never_renews_it"
             "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_pending_mount_refusal_flush"
             "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_partial_mount_refusal"
+            "storage_mount::tests::callback_revocation_tests::expiry_allows_only_the_fixed_stale_notice_until_sealed"
             "storage_mount::tests::callback_revocation_tests::dropping_the_revocation_waiter_leaves_retirement_with_the_listener"
             "storage_mount::tests::callback_revocation_tests::cancelled_revocation_still_drains_an_admitted_read"
             "storage_mount::tests::restart_tests::reopening_after_acknowledged_revocation_rejects_the_old_credential"
