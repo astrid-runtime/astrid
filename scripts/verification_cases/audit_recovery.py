@@ -849,3 +849,12 @@ def audit_durability_consumers():
             "let bytes = append_loaded_children(Vec::new(),initial,",
         ),
     )
+    yield (
+        "range worker dispatch returns the prefix without visiting the node",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    let out = child_range::dispatch_range(node,initial,kind,leaf,inner,reject);",
+            "    let out = Ok(initial.clone());",
+        ),
+    )

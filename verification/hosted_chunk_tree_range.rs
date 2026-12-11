@@ -764,15 +764,15 @@ fn append_leaf<'a>(record:&'a ObjectRecord,version:ObjectFormatVersion,shape:chi
     )
 }
 
-type TerminalNode = child_range::RangeNode<ObjectRecord,(),child_range::Visit>;
+type ProofRangeNode = child_range::RangeNode<ObjectRecord,(),child_range::Visit>;
 
-spec fn terminal_node(node:TerminalNode, range:(u64,u64)) -> bool {
+spec fn terminal_node(node:ProofRangeNode, range:(u64,u64)) -> bool {
     &&& node.shape.tree_depth == 0 && node.shape.chunk_count == 1
     &&& node.shape.logical_bytes == node.path.length && node.base_offset == node.path.base
     &&& child_range::intersects(node.path,range.0,range.1) && range.0 <= range.1
 }
 
-spec fn terminal_append(node:TerminalNode,version:ObjectFormatVersion,bounds:(u32,u32),
+spec fn terminal_append(node:ProofRangeNode,version:ObjectFormatVersion,bounds:(u32,u32),
     range:(u64,u64),prior:Seq<u8>,bytes:Seq<u8>) -> bool
 {
     let v = node.path;
@@ -785,7 +785,7 @@ spec fn terminal_append(node:TerminalNode,version:ObjectFormatVersion,bounds:(u3
     &&& bytes.len() as int == prior.len() + contribution(v,range.0,range.1)
 }
 
-fn append_terminal_node(prior:Vec<u8>,node:TerminalNode,version:ObjectFormatVersion,
+fn append_terminal_node(prior:Vec<u8>,node:ProofRangeNode,version:ObjectFormatVersion,
     bounds:(u32,u32),range:(u64,u64),allowed:bool)
     -> (out:Result<Vec<u8>,chunk_range::Error>)
     requires terminal_node(node,range),
@@ -834,14 +834,14 @@ fn append_terminal_child(prior:Vec<u8>,child:child_range::Child<ObjectRecord>,ve
     let v = child.visit;
     let node = child.into_range_node((),v);
     let kind = child_range::range_kind(&node.record,node.shape.tree_depth);
-    let leaf = |n:TerminalNode,buffer:Vec<u8>| -> (result:Result<Vec<u8>,chunk_range::Error>)
+    let leaf = |n:ProofRangeNode,buffer:Vec<u8>| -> (result:Result<Vec<u8>,chunk_range::Error>)
         requires terminal_node(n,range),
         ensures result matches Ok(bytes) ==> terminal_append(n,version,bounds,range,buffer@,bytes@),
     { append_terminal_node(buffer,n,version,bounds,range,allowed) };
-    let inner = |_:TerminalNode,_:Vec<u8>| -> (result:Result<Vec<u8>,chunk_range::Error>)
+    let inner = |_:ProofRangeNode,_:Vec<u8>| -> (result:Result<Vec<u8>,chunk_range::Error>)
         ensures result == Err(chunk_range::Error::Outside),
     { Err(chunk_range::Error::Outside) };
-    let reject = |_:TerminalNode,_:Vec<u8>,_:child_range::RangeKind| -> (result:Result<Vec<u8>,chunk_range::Error>)
+    let reject = |_:ProofRangeNode,_:Vec<u8>,_:child_range::RangeKind| -> (result:Result<Vec<u8>,chunk_range::Error>)
         ensures result == Err(chunk_range::Error::Outside),
     { Err(chunk_range::Error::Outside) };
     child_range::dispatch_range(node,prior,kind,leaf,inner,reject)
@@ -916,8 +916,20 @@ fn append_loaded_children<R,F>(pairs:Vec<(child_range::Visit,R)>,initial:Vec<u8>
 
 }
 
+spec fn inner_append<R>(node:ProofRangeNode,limits:(usize,u64,(u32,u32)),range:(u64,u64),
+    prior:Seq<u8>,bytes:Seq<u8>,admitted:spec_fn(ObjectId,R)->bool,content:spec_fn(child_range::Visit,R)->Seq<u8>) -> bool
+{
+    &&& bytes.len() == prior.len() + contribution(node.path,range.0,range.1)
+    &&& exists|pairs:Seq<(child_range::Visit,R)>| bytes == prior + #[trigger] sibling_bytes(pairs,content)
+        && forall|i:int| 0 <= i < pairs.len() ==> {
+            let pair = #[trigger] pairs[i];
+            &&& selected_child(node.record,pair.0,limits.1,limits.2,node.shape.ends_file,range)
+            &&& admitted(pair.0.object,pair.1)
+        }
+}
+
 /// Compose native batch acquisition and ordered recursion for an exact inner node.
-fn append_inner_node<R,E,B,F>(node:TerminalNode,version:ObjectFormatVersion,limits:(usize,u64,(u32,u32)),
+fn append_inner_node<R,E,B,F>(node:ProofRangeNode,version:ObjectFormatVersion,limits:(usize,u64,(u32,u32)),
     range:(u64,u64),initial:Vec<u8>,read:B,append:F,
     admitted:Ghost<spec_fn(ObjectId,R)->bool>,content:Ghost<spec_fn(child_range::Visit,R)->Seq<u8>>)
     -> (out:Result<Vec<u8>,chunk_range::Error>)
@@ -934,15 +946,8 @@ fn append_inner_node<R,E,B,F>(node:TerminalNode,version:ObjectFormatVersion,limi
             #[trigger] append.ensures((prior,child),Ok(next)) ==> next@ == prior@ + (content@)(child.path,child.record),
         forall|v:child_range::Visit,r:R| selected_child(node.record,v,limits.1,limits.2,node.shape.ends_file,range)
             && (admitted@)(v.object,r) ==> (#[trigger] (content@)(v,r)).len() == contribution(v,range.0,range.1),
-    ensures out matches Ok(bytes) ==> {
-        &&& bytes.len() as int == initial.len() + contribution(node.path,range.0,range.1)
-        &&& exists|pairs:Seq<(child_range::Visit,R)>| bytes@ == initial@ + #[trigger] sibling_bytes(pairs,content@)
-            && forall|i:int| 0 <= i < pairs.len() ==> {
-                let pair = #[trigger] pairs[i];
-                &&& selected_child(node.record,pair.0,limits.1,limits.2,node.shape.ends_file,range)
-                &&& (admitted@)(pair.0.object,pair.1)
-            }
-    },
+    ensures out matches Ok(bytes) ==> inner_append(node,limits,range,initial@,bytes@,admitted@,content@),
+
 {
     let Ok((count,loaded)) = child_range::load_tree(&node.record,version,&node.shape,limits,(node.base_offset,range),read)
         else { return Err(chunk_range::Error::Outside); };
@@ -971,6 +976,59 @@ fn append_inner_node<R,E,B,F>(node:TerminalNode,version:ObjectFormatVersion,limi
     let bytes = append_loaded_children(loaded,initial,(node.shape.tree_depth,node.shape.ends_file,usize::from(count)),append,content)?;
     assert(bytes@ == initial@ + sibling_bytes(pairs,content@));
     Ok(bytes)
+}
+
+/// Follow the production dispatcher for both leaf and inner range workers.
+fn append_range_node<R,E,B,F>(node:ProofRangeNode,initial:Vec<u8>,version:ObjectFormatVersion,
+    limits:(usize,u64,(u32,u32)),range:(u64,u64),allowed:bool,read:B,append:F,
+    admitted:Ghost<spec_fn(ObjectId,R)->bool>,content:Ghost<spec_fn(child_range::Visit,R)->Seq<u8>>)
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where B:FnOnce(Vec<ObjectId>)->Result<Vec<Option<R>>,E>,
+        F:Fn(Vec<u8>,child_range::RangeNode<R,(),child_range::Visit>)->Result<Vec<u8>,chunk_range::Error>+Copy,
+    requires node.shape.logical_bytes == node.path.length, node.base_offset == node.path.base,
+        child_range::intersects(node.path,range.0,range.1), range.0 <= range.1,
+        forall|ids:Vec<ObjectId>| #[trigger] read.requires((ids,)),
+        forall|ids:Vec<ObjectId>,rows:Vec<Option<R>>,i:int|
+            #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
+            && (#[trigger] rows@[i]).is_some() ==> (admitted@)(ids@[i],rows@[i].unwrap()),
+        forall|prior:Vec<u8>,child:child_range::RangeNode<R,(),child_range::Visit>|
+            #[trigger] append.requires((prior,child)),
+        forall|prior:Vec<u8>,child:child_range::RangeNode<R,(),child_range::Visit>,next:Vec<u8>|
+            #[trigger] append.ensures((prior,child),Ok(next)) ==> next@ == prior@ + (content@)(child.path,child.record),
+        forall|v:child_range::Visit,r:R| selected_child(node.record,v,limits.1,limits.2,node.shape.ends_file,range)
+            && (admitted@)(v.object,r) ==> (#[trigger] (content@)(v,r)).len() == contribution(v,range.0,range.1),
+    ensures out matches Ok(bytes) ==> {
+        &&& bytes.len() == initial.len() + contribution(node.path,range.0,range.1)
+        &&& if node.shape.tree_depth == 0 {
+            terminal_append(node,version,limits.2,range,initial@,bytes@)
+        } else {
+            inner_append(node,limits,range,initial@,bytes@,admitted@,content@)
+        }
+    },
+{
+    let kind = child_range::range_kind(&node.record,node.shape.tree_depth);
+    let leaf = |n:ProofRangeNode,buffer:Vec<u8>| -> (result:Result<Vec<u8>,chunk_range::Error>)
+        requires n == node,
+        ensures result matches Ok(bytes) ==> n.shape.tree_depth == 0
+            && terminal_append(n,version,limits.2,range,buffer@,bytes@),
+    {
+        if n.shape.tree_depth != 0 || n.shape.chunk_count != 1 {
+            return Err(chunk_range::Error::Outside);
+        }
+        append_terminal_node(buffer,n,version,limits.2,range,allowed)
+    };
+    let inner = |n:ProofRangeNode,buffer:Vec<u8>| -> (result:Result<Vec<u8>,chunk_range::Error>)
+        requires n == node, n.shape.tree_depth > 0,
+        ensures result matches Ok(bytes) ==> inner_append(n,limits,range,buffer@,bytes@,admitted@,content@),
+    { append_inner_node(n,version,limits,range,buffer,read,append,admitted,content) };
+    let reject = |_:ProofRangeNode,_:Vec<u8>,_:child_range::RangeKind| -> (result:Result<Vec<u8>,chunk_range::Error>)
+        ensures result == Err(chunk_range::Error::Outside),
+    { Err(chunk_range::Error::Outside) };
+    let out = child_range::dispatch_range(node,initial,kind,leaf,inner,reject);
+    if let Ok(ref bytes) = out {
+        assert(bytes.len() == initial.len() + contribution(node.path,range.0,range.1));
+    }
+    out
 }
 
 /// The production output gate releases its result only for the actual buffer
