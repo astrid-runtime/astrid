@@ -289,6 +289,14 @@ fn related_identity_read_keeps_the_sampled_root(
     )
 }
 
+fn related_snapshot_publishes_the_exact_key_and_value(
+    namespace: String, key: String, physical: Vec<u8>, value: Vec<u8>,
+) -> (out: Option<crate::kv_entry::KvEntry>)
+    ensures out matches Some(row) && row.namespace == namespace && row.key == key && row.value == value,
+{
+    crate::kv_entry::KvEntry::from_related(namespace, Some(((key, physical), value)))
+}
+
 fn resolved_reply_preserves_the_selected_user(
     user: Option<([u8; 16], Option<String>)>, missing: u8,
 ) -> (out: Result<([u8; 36], Option<String>), u8>)

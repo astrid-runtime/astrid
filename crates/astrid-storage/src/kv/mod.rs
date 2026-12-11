@@ -151,16 +151,8 @@ pub(super) fn prefix_range_end(namespace: &str, prefix: &str) -> Vec<u8> {
 // Types
 // ---------------------------------------------------------------------------
 
-/// A key-value entry with its namespace and key.
-#[derive(Debug, Clone)]
-pub struct KvEntry {
-    /// The namespace this entry belongs to.
-    pub namespace: String,
-    /// The key within the namespace.
-    pub key: String,
-    /// The raw value bytes.
-    pub value: Vec<u8>,
-}
+mod entry;
+pub use entry::KvEntry;
 
 /// A synchronous visitor borrowing one namespaced key/value at a time.
 ///

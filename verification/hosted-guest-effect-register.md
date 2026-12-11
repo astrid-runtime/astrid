@@ -410,7 +410,9 @@ field-level installation and atomic visibility remain refinement obligations. A 
 row between the two reads and checks that the result still comes from the
 original root. The production dependent-read helper also checks that any
 returned value came from the selected key at that same header, and that a
-missing result corresponds to an absent row. Snapshot and point reads share
+missing result corresponds to an absent row. The checked production row
+constructor preserves the namespace, selected logical key and exact value
+returned by this dependent read. Snapshot and point reads share
 the same decoded user UUID binding. The production snapshot address check
 proves that the exact returned key is a canonical `user/` address in the
 requested namespace, before JSON decoding can begin. The checked production

@@ -201,6 +201,8 @@ mod manifest_identity;
 mod hosted_identity_dispatch;
 #[path = "../crates/astrid-storage/src/kv/tree/related_selection.rs"]
 mod related_selection;
+#[path = "../crates/astrid-storage/src/kv/entry.rs"]
+mod kv_entry;
 #[path = "../crates/astrid-storage/src/kv/tree/root_capture.rs"]
 mod root_capture;
 #[path = "../crates/astrid-storage/src/identity/create_commit.rs"]

@@ -46,14 +46,10 @@ where
                     },
                     |context, header, (_, key)| context.projected_get(header, key),
                 )?;
-                let Some(((key, _), value)) = pair else {
-                    return Ok(KvRelatedRead::Missing);
-                };
-                Ok(KvRelatedRead::Found(KvEntry {
-                    namespace,
-                    key,
-                    value,
-                }))
+                Ok(match KvEntry::from_related(namespace, pair) {
+                    Some(row) => KvRelatedRead::Found(row),
+                    None => KvRelatedRead::Missing,
+                })
             })
         })
         .await

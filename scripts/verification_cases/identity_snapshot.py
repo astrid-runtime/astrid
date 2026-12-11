@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "dependent snapshot can return a different row",
+        Path("crates/astrid-storage/src/kv/entry.rs"),
+        lambda text: replace_once(
+            text,
+            "            Some(((key, _), value)) => out matches Some(row)\n                && row.namespace == namespace && row.key == key && row.value == value,",
+            "            Some(_) => out.is_some(),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "identity snapshot link can select a target from different bytes",
         Path("crates/astrid-storage/src/identity/record_binding.rs"),
         lambda text: replace_once(
