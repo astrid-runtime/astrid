@@ -690,6 +690,57 @@ fn append_final_leaf<'a>(record:&'a ObjectRecord,version:ObjectFormatVersion,len
     )
 }
 
+/// Publish a node's assembled range through the checked child handoff and length gate.
+fn release_child_range<R,F>(pairs:Vec<(child_range::Visit,R)>,context:(u32,bool,usize),
+    range:(u64,u64),expected:usize,append:F,
+    content:Ghost<spec_fn(child_range::Visit,R)->Seq<u8>>)
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where F:Fn(Vec<u8>,child_range::Child<R>)->Result<Vec<u8>,chunk_range::Error>+Copy,
+    requires context.0 > 0, range.0 <= range.1,
+        child_range::covered(pairs@.map_values(|pair:(child_range::Visit,R)|pair.0),range.0,range.1) == expected,
+        forall|i:int| 0 <= i < pairs.len() ==> {
+            let pair = #[trigger] pairs@[i];
+            (content@)(pair.0,pair.1).len() == contribution(pair.0,range.0,range.1)
+        },
+        forall|prior:Vec<u8>,child:child_range::Child<R>| #[trigger] append.requires((prior,child)),
+        forall|prior:Vec<u8>,child:child_range::Child<R>,next:Vec<u8>|
+            #[trigger] append.ensures((prior,child),Ok(next)) ==> next@ == prior@ + (content@)(child.visit,child.record),
+    ensures out matches Ok(bytes) ==> bytes@ == sibling_bytes(pairs@,content@) && bytes.len() == expected,
+{
+    let ghost input = pairs@;
+    let ghost plan = input.map_values(|pair:(child_range::Visit,R)|pair.0);
+    proof {
+        assert forall|i:int| 0 <= i < plan.len() implies {
+            let pair = #[trigger] input[i];
+            pair.0 == plan[i] && (content@)(pair.0,pair.1).len() == contribution(plan[i],range.0,range.1)
+        } by {};
+        sibling_extent(input,plan,content@,range.0,range.1);
+    }
+    let step = |prior:Vec<u8>,visit:child_range::Visit,record:R| -> (result:Result<Vec<u8>,chunk_range::Error>)
+        ensures result matches Ok(next) ==> next@ == prior@ + (content@)(visit,record),
+    {
+        let child = child_range::recursive_child(visit,record,context.0,context.1,context.2);
+        let forward = |buffer:Vec<u8>,selected:child_range::Child<R>| -> (out:Result<Vec<u8>,chunk_range::Error>)
+            requires append.requires((buffer,selected)),
+            ensures append.ensures((buffer,selected),out),
+        { append(buffer,selected) };
+        let out = child.append(prior,forward);
+        proof {
+            if let Ok(next) = &out {
+                assert(append.ensures((prior,child),Ok(*next)));
+                assert(child.visit == visit && child.record == record);
+            }
+        }
+        out
+    };
+    let mut bytes = append_siblings(pairs,Vec::new(),step,content)?;
+    let ghost assembled = bytes@;
+    let output = chunk_range::RangeOutput::Buffer(&mut bytes);
+    assert(output.snapshot() == chunk_range::Output::Bytes(assembled));
+    chunk_range::RangeOutput::complete(&output,expected,(),|| chunk_range::Error::Outside)?;
+    Ok(bytes)
+}
+
 /// The production output gate releases its result only for the actual buffer
 /// length, and the count-only validation mode applies the same rule.
 fn finish_range<T>(output:&chunk_range::RangeOutput,expected:usize,result:T)

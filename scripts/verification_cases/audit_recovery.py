@@ -714,3 +714,12 @@ def audit_durability_consumers():
             "        projection_read(&other,owner,lookup,pending,index,retain,media,target,generations,format,hash,identify,hot).ok_or(())",
         ),
     )
+    yield (
+        "recursive range publication discards the assembled buffer",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    chunk_range::RangeOutput::complete(&output,expected,(),|| chunk_range::Error::Outside)?;\n    Ok(bytes)",
+            "    chunk_range::RangeOutput::complete(&output,expected,(),|| chunk_range::Error::Outside)?;\n    Ok(Vec::new())",
+        ),
+    )
