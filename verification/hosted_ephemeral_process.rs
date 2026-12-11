@@ -19,6 +19,24 @@ fn tracked_reaper_keeps_cleanup(child: u64, mount: Option<u64>, injection: Optio
     )
 }
 
+/// Cancellation and wait errors retain both the child and its mount for retry.
+fn wait_completion_keeps_pending_cleanup(
+    result: Option<Result<u8, u8>>, child: u64, mount: u64, pid: u32,
+) -> (out: (Option<u64>, Option<u64>, Option<u64>, Option<u32>))
+    ensures out == if result matches Some(Ok(_)) {
+        (None, None, Some(mount), Some(pid))
+    } else {
+        (Some(child), Some(mount), None, None)
+    },
+{
+    let mut selected_child = Some(child);
+    let mut selected_mount = Some(mount);
+    let (close, unregister) = crate::spawn_admission::complete_wait(
+        &result, &mut selected_child, &mut selected_mount, Some(pid),
+    );
+    (selected_child, selected_mount, close, unregister)
+}
+
 /// Compose one-shot custody construction and the spawn adapter's host-gate check.
 fn gate_free_context_refuses_process_launch(capsule: &str, command: &str)
     -> (out: (Option<String>, u64, u64, u64))

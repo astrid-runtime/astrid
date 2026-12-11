@@ -221,6 +221,11 @@ def consumer_defects():
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/signal_target.rs"),
         lambda text: replace_once(text, "    if pid == 0 { return Err(DeliveryError::Closed); }", ""),
     )
+    yield (
+        "process wait releases cleanup after a cancelled wait",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
+        lambda text: replace_once(text, "    if matches!(result, Some(Ok(_))) {", "    if result.is_none() || matches!(result, Some(Ok(_))) {"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [

@@ -299,14 +299,13 @@ impl HostProcessHandle for HostState {
             // On a successful wait, the child has been reaped — clear the
             // slot so a subsequent `wait` doesn't observe a stale Child
             // that the OS no longer knows about.
-            let succeeded = matches!(result, Some(Ok(_)));
-            let process_mount = if succeeded {
-                proc.child.take();
-                proc.process_storage_mount.take()
-            } else {
-                None
-            };
-            (result, process_mount, if succeeded { pid } else { None })
+            let (process_mount, retired_pid) = super::spawn_admission::complete_wait(
+                &result,
+                &mut proc.child,
+                &mut proc.process_storage_mount,
+                pid,
+            );
+            (result, process_mount, retired_pid)
         };
         if let Some(pid) = retired_pid {
             self.process_tracker.unregister(pid);

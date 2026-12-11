@@ -67,6 +67,25 @@ pub(super) fn reaper_work<C, M, I, W, Build: FnOnce(C, Option<M>, Option<I>) -> 
     build(child, mount, injection)
 }
 
+/// Transfer cleanup only after the wait observes successful child exit.
+pub(super) fn complete_wait<C, M, T, E>(
+    result: &Option<Result<T, E>>, child: &mut Option<C>, mount: &mut Option<M>, pid: Option<u32>,
+) -> (out: (Option<M>, Option<u32>))
+    ensures if result matches Some(Ok(_)) {
+        final(child).is_none() && final(mount).is_none() && out == (*old(mount), pid)
+    } else {
+        *final(child) == *old(child) && *final(mount) == *old(mount)
+            && out == (None, None)
+    },
+{
+    if matches!(result, Some(Ok(_))) {
+        let _ = child.take();
+        (mount.take(), pid)
+    } else {
+        (None, None)
+    }
+}
+
 #[cfg(verus_keep_ghost)]
 pub(super) enum Check<P,E,M> {
     Principal(Seq<char>, bool),
