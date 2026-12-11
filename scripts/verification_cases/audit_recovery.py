@@ -366,3 +366,12 @@ def audit_durability_consumers():
             "            cache_owner,*captured_owner,cache_key,cache_key,cached,lifecycle,recovery,tick,projection,",
         ),
     )
+    yield (
+        "retained leaf accepts the recorded owner as the requester",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "        resident_owner,requester,resident_key,request,resident,lifecycle,recovery,0,0,",
+            "        resident_owner,resident_owner,resident_key,request,resident,lifecycle,recovery,0,0,",
+        ),
+    )

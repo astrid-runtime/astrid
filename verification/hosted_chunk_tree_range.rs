@@ -673,6 +673,80 @@ fn indexed_leaf_range<D,M,H,I>(visit:child_range::Visit,owner:&u64,generation:u6
     Ok(out)
 }
 
+/// Read a leaf after authenticating and retaining it under its owner and key.
+fn retained_leaf_range<D,M,H,I>(visit:child_range::Visit,owner:u64,requester:u64,request:ObjectId,
+    generation:u64,current:u64,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,version:ObjectFormatVersion,start:u64,end:u64,
+    lifecycle:u8,recovery:Result<(),u8>) -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32], I:FnOnce(&ObjectRecord)->[u8;32],
+    requires vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),vstd::std_specs::btree::btree_map_inv(current_index),
+        !pending@.contains_key(visit.object),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok(bytes) ==> {
+        let id = visit.object;
+        &&& requester == owner && request == id
+        &&& generation == current && generation == reader.generation
+        &&& index@.contains_key(id)
+        &&& (current_pending@.contains_key(id) || current_index@.contains_key(id))
+        &&& exists|record:ObjectRecord,body:Vec<u8>|
+            #[trigger] crate::verified_record::record_at(body@,40,format.scheme,record)
+            && body@ == reader.file.image().subrange(index@[id].offset as int+52,
+                index@[id].offset as int+52+index@[id].payload_len)
+            && bytes@ == payload_slice(visit,record.contents().2,start,end)
+            && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == id.digest())
+    },
+{
+    let id = visit.object;
+    let Ok(crate::read_admission::Attempt::Found(owned)) =
+        crate::hosted_batch_slots::captured_index_selects_the_authenticated_record(
+            &owner,id,generation,pending,index,reader,format,hash,identify,
+        ) else { return Err(chunk_range::Error::Outside); };
+    let Some((resident_owner,resident_key,resident)) = crate::read_admission::retain_indexed(
+        &owner,id,(generation,current),owned,current_index,current_pending,
+        |p:&u64,key:ObjectId,record:ObjectRecord| -> (out:(u64,ObjectId,std::sync::Arc<ObjectRecord>))
+            ensures out.0 == *p && out.1 == key && *out.2 == record,
+        { (*p,key,std::sync::Arc::new(record)) },
+    ) else { return Err(chunk_range::Error::Outside); };
+    let Ok(Some(cached)) = crate::hosted_batch_slots::attached_cache_read_preserves_record(
+        resident_owner,requester,resident_key,request,resident,lifecycle,recovery,0,0,
+    ) else { return Err(chunk_range::Error::Outside); };
+    let ghost (record,body) = choose|record:ObjectRecord,body:Vec<u8>|
+        #[trigger] owned.same_contents(&record)
+        && #[trigger] crate::verified_record::record_at(body@,40,format.scheme,record)
+        && body@ == reader.file.image().subrange(index@[id].offset as int+52,
+            index@[id].offset as int+52+index@[id].payload_len)
+        && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == id.digest());
+    let chunk = chunk_range::Chunk::from_record(&cached,version,visit.length,visit.chunks,0)
+        .ok_or(chunk_range::Error::Outside)?;
+    let mut bytes = Vec::new();
+    let mut output = chunk_range::RangeOutput::Buffer(&mut bytes);
+    assert(output.snapshot() == chunk_range::Output::Bytes(Seq::empty()));
+    chunk_range::emit(&chunk,visit.base,start,end,&mut output)?;
+    let chunk_range::RangeOutput::Buffer(bytes) = output else {
+        assert(false);
+        return Err(chunk_range::Error::Outside);
+    };
+    let result = bytes.clone();
+    assert(result@ == payload_slice(visit,record.contents().2,start,end));
+    assert(crate::verified_record::record_at(body@,40,format.scheme,record));
+    Ok(result)
+}
+
 /// Lift the child reconstruction contract through one decoded inner node.
 fn inner_range<R,E,P,L,F>(bytes:&[u8],refs:&[crate::ObjectReference],capacity:u64,
     node:child_range::Visit,start:u64,end:u64,profile:P,read:L,append:F,
