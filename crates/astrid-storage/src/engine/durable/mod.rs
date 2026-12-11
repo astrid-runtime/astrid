@@ -843,6 +843,7 @@ mod frame_probe;
 mod frame_repair;
 mod frame_scan;
 mod read_admission;
+use wal::ReadSnapshot;
 mod recovered_closure;
 mod recovery_barrier;
 mod staging;

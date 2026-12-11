@@ -392,6 +392,7 @@ mod group_publication;
 mod merge_rows;
 #[path = "../crates/astrid-storage/src/engine/durable/wal/overlay_object.rs"]
 mod overlay_object;
+use overlay_object::ReadSnapshot;
 #[path = "../crates/astrid-storage/src/engine/transaction_records.rs"]
 mod transaction_records;
 #[path = "../crates/astrid-storage/src/engine/root_declaration.rs"]

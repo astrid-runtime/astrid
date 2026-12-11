@@ -442,7 +442,11 @@ reader before performing I/O. A mismatch retries without returning a record.
 Before publishing the returned body to the cache, the production single-object
 lookup rechecks the generation and exact object membership in the guarded
 arena index or pending WAL map. The cache receives the original owner, object
-ID and loaded body only after both conditions hold.
+ID and loaded body only after both conditions hold. The production miss
+handler passes the captured WAL/index snapshot directly to checked read
+admission. A pending WAL body takes precedence over the indexed location.
+The same snapshot supplies the object ID and generation to both the read
+and the retention step.
 Snapshot and point reads share
 the same decoded user UUID binding. The production snapshot address check
 proves that the exact returned key is a canonical `user/` address in the

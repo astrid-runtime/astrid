@@ -105,7 +105,9 @@ fn snapshot<P:Copy>(principal:P,id:ObjectId,generation:u64,reader_generation:u64
             ensures row == (*q,k,loaded) {(*q,k,loaded)};
         Ok(read_admission::retain(p,key,g,current,r,present,insert))
     };
-    read_admission::attempt(&principal,id,generation,pending,location,read,keep)
+    read_admission::attempt_snapshot(
+        &principal, crate::ReadSnapshot {id,generation,pending,location},read,keep,
+    )
 }
 
 fn positional_reader(file:u64,observed:u64,opened:u64,id:ObjectId,at:crate::ArenaLocation,fail:bool) {

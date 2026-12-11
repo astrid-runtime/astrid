@@ -1,5 +1,5 @@
 //! Recheck a loaded record against the current arena before offering it to the cache.
-use super::{ArenaLocation, ObjectId, ObjectRecord, RootState};
+use super::{ArenaLocation, ObjectId, ObjectRecord, ReadSnapshot, RootState};
 use std::{collections::BTreeMap, sync::Arc};
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -94,23 +94,35 @@ pub(super) open spec fn offered<R,L,E,D:FnOnce(u64,ObjectId,L)->Result<Option<R>
     }
 }
 
-/// Resolve one locked snapshot. A pending WAL record takes precedence over its
-/// arena location. Losing either generation check asks the caller to resample.
-pub(super) fn attempt<P,R,L,C,E,D,F>(principal:&P,id:ObjectId,generation:u64,pending:Option<R>,location:Option<L>,
-    read:D,retain:F) -> (out:Result<Attempt<C>,E>)
-    where D:FnOnce(u64,ObjectId,L)->Result<Option<R>,E>,F:FnOnce(&P,ObjectId,u64,R)->Result<Option<C>,E>,
-    requires pending.is_none() ==> (location matches Some(loc) ==> read.requires((generation,id,loc))),
-        forall|r:R| #[trigger] offered(id,generation,pending,location,read,r) ==> retain.requires((principal,id,generation,r)),
+/// Route the captured object, generation and body through the same read attempt.
+pub(super) fn attempt_snapshot<P,C,E,D,F>(
+    principal:&P,snapshot:ReadSnapshot<ObjectId,ArenaLocation>,read:D,retain:F,
+) -> (out:Result<Attempt<C>,E>)
+    where D:FnOnce(u64,ObjectId,ArenaLocation)->Result<Option<ObjectRecord>,E>,
+        F:FnOnce(&P,ObjectId,u64,ObjectRecord)->Result<Option<C>,E>,
+    requires snapshot.pending.is_none() ==> (snapshot.location matches Some(loc) ==>
+        read.requires((snapshot.generation,snapshot.id,loc))),
+        forall|r:ObjectRecord| #[trigger] offered(snapshot.id,snapshot.generation,snapshot.pending,snapshot.location,read,r) ==>
+            retain.requires((principal,snapshot.id,snapshot.generation,r)),
     ensures match out {
-        Ok(Attempt::Missing) => pending.is_none() && location.is_none(),
-        Ok(Attempt::Found(c)) => exists|r:R| #[trigger] offered(id,generation,pending,location,read,r) &&
-            retain.ensures((principal,id,generation,r),Ok(Some(c))),
-        Ok(Attempt::Retry) => (pending.is_none() && (location matches Some(loc) && read.ensures((generation,id,loc),Ok(None)))) ||
-            exists|r:R| #[trigger] offered(id,generation,pending,location,read,r) && retain.ensures((principal,id,generation,r),Ok(None)),
-        Err(e) => (pending.is_none() && (location matches Some(loc) && read.ensures((generation,id,loc),Err(e)))) ||
-            exists|r:R| #[trigger] offered(id,generation,pending,location,read,r) && retain.ensures((principal,id,generation,r),Err(e)),
+        Ok(Attempt::Missing) => snapshot.pending.is_none() && snapshot.location.is_none(),
+        Ok(Attempt::Found(c)) => exists|r:ObjectRecord|
+            #[trigger] offered(snapshot.id,snapshot.generation,snapshot.pending,snapshot.location,read,r) &&
+            retain.ensures((principal,snapshot.id,snapshot.generation,r),Ok(Some(c))),
+        Ok(Attempt::Retry) => (snapshot.pending.is_none() && (snapshot.location matches Some(loc) &&
+            read.ensures((snapshot.generation,snapshot.id,loc),Ok(None)))) ||
+            exists|r:ObjectRecord| #[trigger] offered(snapshot.id,snapshot.generation,snapshot.pending,snapshot.location,read,r) &&
+                retain.ensures((principal,snapshot.id,snapshot.generation,r),Ok(None)),
+        Err(e) => (snapshot.pending.is_none() && (snapshot.location matches Some(loc) &&
+            read.ensures((snapshot.generation,snapshot.id,loc),Err(e)))) ||
+            exists|r:ObjectRecord| #[trigger] offered(snapshot.id,snapshot.generation,snapshot.pending,snapshot.location,read,r) &&
+                retain.ensures((principal,snapshot.id,snapshot.generation,r),Err(e)),
     },
 {
+    let id = snapshot.id;
+    let generation = snapshot.generation;
+    let pending = snapshot.pending;
+    let location = snapshot.location;
     let r = if let Some(r) = pending { r } else {
         let Some(loc) = location else { return Ok(Attempt::Missing); };
         let Some(r) = read(generation,id,loc)? else { return Ok(Attempt::Retry); };

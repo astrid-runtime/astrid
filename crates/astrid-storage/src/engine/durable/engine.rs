@@ -107,12 +107,9 @@ where
                     id,
                 )
             };
-            match read_admission::attempt(
+            match read_admission::attempt_snapshot(
                 principal,
-                snapshot.id,
-                snapshot.generation,
-                snapshot.pending,
-                snapshot.location,
+                snapshot,
                 |generation, object, location| {
                     let reader_guard = self.arena_reader.read();
                     let reader = reader_guard.as_ref().ok_or(DurableError::Closed)?;

@@ -26,7 +26,7 @@ mod types;
 mod writer;
 
 #[allow(unused_imports)]
-pub(super) use overlay::{PendingWalOverlay, read_snapshot};
+pub(super) use overlay::{PendingWalOverlay, ReadSnapshot, read_snapshot};
 #[cfg(test)]
 pub(super) use replay::committed_roots_for_test;
 pub(super) use replay::recover_wal;
