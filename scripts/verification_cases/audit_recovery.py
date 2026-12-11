@@ -741,3 +741,12 @@ def audit_durability_consumers():
             "        &mut output,true,allowed);",
         ),
     )
+    yield (
+        "recursive byte proof omits the descendant relation",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "            nested_bytes(below,pair.0,pair.1,levels,reached,start,end);",
+            "            assert(level_steps(levels(below,pair.0,pair.1),levels,start,end));",
+        ),
+    )

@@ -494,6 +494,96 @@ spec fn level_steps(level:RangeLevel,levels:spec_fn(nat,child_range::Visit,Objec
     }
 }
 
+/// Reconstruct a finite tree solely from its selected records and leaf payloads.
+spec fn reconstructed_bytes(depth:nat,visit:child_range::Visit,record:ObjectRecord,
+    children:spec_fn(nat,child_range::Visit,ObjectRecord)->Seq<(child_range::Visit,ObjectRecord)>,
+    start:u64,end:u64) -> Seq<u8>
+    decreases depth, 0int,
+{
+    if depth == 0 {
+        let data = record.contents().2;
+        data.subrange(chunk_range::begin(visit.base,start),chunk_range::limit(visit.base,end,data.len()))
+    } else {
+        reconstructed_siblings((depth-1) as nat,children(depth,visit,record),children,start,end)
+    }
+}
+
+spec fn reconstructed_siblings(depth:nat,pairs:Seq<(child_range::Visit,ObjectRecord)>,
+    children:spec_fn(nat,child_range::Visit,ObjectRecord)->Seq<(child_range::Visit,ObjectRecord)>,
+    start:u64,end:u64) -> Seq<u8>
+    decreases depth, pairs.len()+1,
+{
+    if pairs.len() == 0 { Seq::empty() }
+    else {
+        reconstructed_siblings(depth,pairs.drop_last(),children,start,end) +
+            reconstructed_bytes(depth,pairs.last().0,pairs.last().1,children,start,end)
+    }
+}
+
+proof fn same_ordered_output(depth:nat,pairs:Seq<(child_range::Visit,ObjectRecord)>,
+    actual:spec_fn(child_range::Visit,ObjectRecord)->Seq<u8>,
+    children:spec_fn(nat,child_range::Visit,ObjectRecord)->Seq<(child_range::Visit,ObjectRecord)>,
+    start:u64,end:u64)
+    requires forall|i:int| 0 <= i < pairs.len() ==>
+        actual((#[trigger] pairs[i]).0,pairs[i].1) ==
+            reconstructed_bytes(depth,pairs[i].0,pairs[i].1,children,start,end),
+    ensures sibling_bytes(pairs,actual) == reconstructed_siblings(depth,pairs,children,start,end),
+    decreases pairs.len(),
+{
+    if pairs.len() > 0 {
+        let prefix = pairs.drop_last();
+        assert forall|i:int| 0 <= i < prefix.len() implies
+            actual((#[trigger] prefix[i]).0,prefix[i].1) ==
+                reconstructed_bytes(depth,prefix[i].0,prefix[i].1,children,start,end) by {
+            assert(prefix[i] == pairs[i]);
+        };
+        same_ordered_output(depth,prefix,actual,children,start,end);
+        assert(pairs.last() == pairs[pairs.len()-1]);
+    }
+}
+
+/// A successful finite traversal has exactly the bytes reconstructed from its leaves.
+proof fn nested_bytes(depth:nat,node:child_range::Visit,record:ObjectRecord,
+    levels:spec_fn(nat,child_range::Visit,ObjectRecord)->RangeLevel,
+    reached:spec_fn(nat,child_range::Visit,ObjectRecord)->bool,start:u64,end:u64)
+    requires reached(depth,node,record),
+        forall|d:nat,v:child_range::Visit,r:ObjectRecord| d <= depth && #[trigger] reached(d,v,r) ==> {
+            let level = levels(d,v,r);
+            &&& level.depth == d && level.node == v && level.record == r
+            &&& level_steps(level,levels,start,end)
+            &&& (d > 0 ==> forall|i:int| 0 <= i < level.children.len() ==> {
+                let pair = #[trigger] level.children[i];
+                reached((d-1) as nat,pair.0,pair.1)
+            })
+        },
+    ensures levels(depth,node,record).bytes == reconstructed_bytes(depth,node,record,
+        |d:nat,v:child_range::Visit,r:ObjectRecord| levels(d,v,r).children,start,end),
+    decreases depth,
+{
+    let level = levels(depth,node,record);
+    assert(level_steps(level,levels,start,end));
+    let children = |d:nat,v:child_range::Visit,r:ObjectRecord| levels(d,v,r).children;
+    reveal_with_fuel(reconstructed_bytes,2);
+    if depth > 0 {
+        let below = (depth-1) as nat;
+        let actual = |v:child_range::Visit,r:ObjectRecord| levels(below,v,r).bytes;
+        let expected = |v:child_range::Visit,r:ObjectRecord| reconstructed_bytes(below,v,r,children,start,end);
+        assert forall|i:int| 0 <= i < level.children.len() implies
+            actual((#[trigger] level.children[i]).0,level.children[i].1)
+                == expected(level.children[i].0,level.children[i].1) by {
+            let pair = level.children[i];
+            assert(reached(below,pair.0,pair.1));
+            nested_bytes(below,pair.0,pair.1,levels,reached,start,end);
+        };
+        same_ordered_output(below,level.children,actual,children,start,end);
+        assert(level.bytes == sibling_bytes(level.children,actual));
+        assert(children(depth,node,record) == level.children);
+    } else {
+        assert(level.record == record && level.node == node && level.depth == 0);
+        assert(level.bytes == reconstructed_bytes(depth,node,record,children,start,end));
+    }
+}
+
 /// A finite chain of successful decoded inner steps and validated leaves
 /// preserves the exact range length through every level.
 proof fn nested_extent(depth:nat,node:child_range::Visit,record:ObjectRecord,
