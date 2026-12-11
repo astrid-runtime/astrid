@@ -108,4 +108,23 @@ fn reset_preserves_shutdown_operands(
     )
 }
 
+/// A shutdown attempt still has its exact registry after the sweep, so the
+/// same registry can be passed to the drain when a caller retries unload.
+#[cfg(verus_keep_ghost)]
+fn joined_shutdown_preserves_registry_for_retry(
+    workers:&[u64], services:&[u64], registry:Option<u64>, channels:(u64,u64),
+) -> (out:(Option<(Option<u64>,(u64,u64))>,Option<(Option<u64>,(u64,u64))>))
+    ensures out == if workers@.len() == 0 && services@.len() == 0 {
+        (Some((registry,channels)),Some((registry,channels)))
+    } else { (None,None) },
+{
+    let first = after_workers_join(workers,services,
+        || -> (receipt:(Option<u64>,(u64,u64))) ensures receipt == (registry,channels),
+        { reset_preserves_shutdown_operands(&registry,channels) });
+    let retry = after_workers_join(workers,services,
+        || -> (receipt:(Option<u64>,(u64,u64))) ensures receipt == (registry,channels),
+        { reset_preserves_shutdown_operands(&registry,channels) });
+    (first,retry)
+}
+
 }

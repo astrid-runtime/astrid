@@ -234,6 +234,14 @@ def defects():
             lambda text: replace_once(text, "if workers.is_empty() && services.is_empty()", "if workers.is_empty()"),
         ),
         (
+            "Wasm unload retry may ignore remaining run workers",
+            Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
+            lambda text: replace_once(text,
+                "let retry = after_workers_join(workers,services,",
+                "let retry = after_workers_join(&[] as &[u64],services,"),
+            Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
+        ),
+        (
             "Wasm teardown reset can use different readiness channels",
             Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
             lambda text: replace_once(text,
