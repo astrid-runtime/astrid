@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "restart retirement skips cancellation for an attached viewer",
+            Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
+            lambda text: replace_once(text,
+                "cancel_view(&runtime, &viewers[index]);",
+                "cancel_view(&runtime, &viewers[0]);"),
+        ),
+        (
             "replacement quiescence skips a Store-owning worker",
             Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
             lambda text: replace_once(text,

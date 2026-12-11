@@ -134,8 +134,11 @@ Principal runtime replacement holds the load mutex, registry write guard and dir
 Before replacement publishes, the native restart path selects the captured
 generation and its installed handle from one registry snapshot. The checked
 consumer ties that handle and exact viewer set to the same generation.
-Restart retires it under its current authority and waits for attached principal work,
-the whole instance, and process-monitor teardown. The locked instance fence
+Restart retires it under its current authority. The checked retirement step
+cancels the selected runtime and each viewer from its snapshot, and carries
+that exact runtime, installed generation and viewer list into drain. Restart
+then waits for attached principal work, the whole instance and process-monitor
+teardown. The locked instance fence
 refuses new invocation permits even for principals without a registered view.
 Pending candidate cleanup retains its work permit across cancellation. The
 same drain deadline bounds the final registry read, even when another task

@@ -9,7 +9,7 @@ use astrid_core::PrincipalId;
 use std::sync::Arc;
 
 type LiveCapsule = Arc<dyn astrid_capsule::capsule::Capsule>;
-type RetiredViews = (LiveCapsule, Vec<PrincipalId>);
+type RetiredViews = (RuntimeId, LiveCapsule, Vec<PrincipalId>);
 
 /// A retired generation did not drain within the restart deadline.
 #[derive(Debug)]
@@ -481,10 +481,10 @@ impl Kernel {
             .retire_old_generation(id, principal, current, prepared, activation)
             .await?;
         drop(load_guard);
-        let Some((old, viewers)) = old else {
+        let Some((selected, old, viewers)) = old else {
             return Ok(None);
         };
-        self.drain_old_generation(id, current, &old, viewers)
+        self.drain_old_generation(id, &selected, &old, viewers)
             .await
             .map(Some)
     }
@@ -497,7 +497,7 @@ impl Kernel {
         prepared: &PreparedRuntimeReplacement,
         activation: Option<&InstallRoute<'_>>,
     ) -> Result<Option<RetiredViews>, anyhow::Error> {
-        let (old, viewers) = {
+        let (selected, old, viewers) = {
             let registry = self.capsules.read().await;
             let RestartSnapshot::Current(selected, old) =
                 registry.restart_snapshot_for(principal, id, Some(current_runtime))
@@ -511,7 +511,8 @@ impl Kernel {
                     &prepared.runtime_id,
                 )?;
             }
-            (old, registry.principals_viewing_runtime(&selected))
+            let viewers = registry.principals_viewing_runtime(&selected);
+            (selected, old, viewers)
         };
 
         // A held Arc can prevent exclusive unload. Retire every attached view
@@ -521,12 +522,14 @@ impl Kernel {
             .map(|install| install.uid)
             .or(prepared.principal_uid);
         let retire = || {
-            old.retire();
-            old.request_cancel();
-            for viewer in &viewers {
-                old.request_cancel_for(viewer);
-            }
-            Ok(Some((old, viewers)))
+            Ok(Some(drained_generation::retired_views(
+                selected,
+                old,
+                viewers,
+                |runtime| runtime.retire(),
+                |runtime| runtime.request_cancel(),
+                |runtime, viewer| runtime.request_cancel_for(viewer),
+            )))
         };
         if let Some(activation) = activation {
             anyhow::ensure!(

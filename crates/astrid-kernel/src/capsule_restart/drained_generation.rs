@@ -5,6 +5,36 @@ use vstd::laws_eq::obeys_concrete_eq;
 use vstd::prelude::*;
 
 verus! {
+/// Carry the exact retired generation, runtime and viewer list into drain.
+pub(super) fn retired_views<I, R, V, Retire, Cancel, CancelView>(
+    generation: I, runtime: R, viewers: Vec<V>,
+    retire: Retire, cancel: Cancel, cancel_view: CancelView,
+) -> (out: (I, R, Vec<V>))
+    where Retire: FnOnce(&R), Cancel: FnOnce(&R), CancelView: Fn(&R, &V),
+    requires retire.requires((&runtime,)), cancel.requires((&runtime,)),
+        forall|viewer: &V| #[trigger] cancel_view.requires((&runtime, viewer)),
+    ensures out.0 == generation, out.1 == runtime, out.2@ == viewers@,
+        retire.ensures((&runtime,), ()), cancel.ensures((&runtime,), ()),
+        forall|i: int| 0 <= i < viewers@.len()
+            ==> #[trigger] cancel_view.ensures((&runtime, &viewers@[i]), ()),
+{
+    retire(&runtime);
+    cancel(&runtime);
+    let mut index = 0;
+    while index < viewers.len()
+        invariant
+            index <= viewers@.len(),
+            forall|viewer: &V| #[trigger] cancel_view.requires((&runtime, viewer)),
+            forall|i: int| 0 <= i < index
+                ==> #[trigger] cancel_view.ensures((&runtime, &viewers@[i]), ()),
+        decreases viewers@.len() - index,
+    {
+        cancel_view(&runtime, &viewers[index]);
+        index = index.saturating_add(1);
+    }
+    (generation, runtime, viewers)
+}
+
 /// Select the attached viewers which have no completed drain observation.
 pub(super) fn pending_viewers<'a, P: Eq>(attached: &'a [P], finished: &[P])
     -> (pending: Vec<&'a P>)
