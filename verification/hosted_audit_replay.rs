@@ -483,17 +483,24 @@ fn read_recovered_audit_overlay(
     )
 }
 
-/// Successful replay returns the final matching inline write or deletion.
-fn replay_audit_inline_delta(
+/// Successful replay returns the final matching write or deletion, including
+/// bytes loaded by the exact persisted spill descriptor.
+fn replay_audit_delta<L>(
     namespace: &str, key: &str, root: crate::RootState, object: crate::ObjectId,
     candidate: Option<Vec<u8>>, initial: crate::overlay::OverlayMap,
     totals: crate::checkpoint_totals::NodeTotals, tree: Option<crate::ObjectId>, checkpoint: Option<Vec<u8>>,
-    rows: Vec<crate::delta_mutation::Mutation>, Ghost(last): Ghost<int>,
+    rows: Vec<crate::delta_mutation::Mutation>, Ghost(last): Ghost<int>, load: L,
 ) -> (out: Result<Option<Vec<u8>>, crate::overlay_batch::Failure<u8>>)
+    where L: Fn(crate::ObjectId, u64)->Result<Vec<u8>,u8> + Copy,
     requires initial.ordered_snapshot(),
+        forall|object:crate::ObjectId, length:u64| #[trigger] load.requires((object,length)),
         0 <= last < rows.len(),
-        rows@[last].value == match candidate {
-            Some(bytes) => Some(crate::checkpoint_value::ValueSlot::Inline(bytes)), None => None,
+        match rows@[last].value {
+            None => candidate.is_none(),
+            Some(crate::checkpoint_value::ValueSlot::Inline(bytes)) => candidate == Some(bytes),
+            Some(crate::checkpoint_value::ValueSlot::Spilled {object,length}) =>
+                forall|bytes:Vec<u8>| #[trigger] load.ensures((object,length),Ok(bytes))
+                    ==> crate::kv_replacement::bytes(candidate) == Some(bytes@),
         },
         rows@[last].key@ == vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
             + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@),
@@ -515,9 +522,15 @@ fn replay_audit_inline_delta(
         }))
     };
     let value = |_: (), slot: &ValueSlot| -> (out: Result<((), Vec<u8>), u8>)
-        ensures out matches Ok(((), bytes)) ==> slot matches ValueSlot::Inline(source) && bytes@ == source@,
+        ensures out matches Ok(((), bytes)) ==> match slot {
+            ValueSlot::Inline(source) => bytes@ == source@,
+            ValueSlot::Spilled { object, length } => load.ensures((*object,*length),Ok(bytes)),
+        },
     {
-        match slot { ValueSlot::Inline(bytes) => Ok(((), bytes.clone())), _ => Err(1u8) }
+        match slot {
+            ValueSlot::Inline(bytes) => Ok(((), bytes.clone())),
+            ValueSlot::Spilled {object,length} => Ok(((), load(*object,*length)?)),
+        }
     };
     let result = initial.recover(((), totals), tree, object, &rows, read, value);
     let ghost saved = result;
@@ -539,6 +552,9 @@ fn replay_audit_inline_delta(
             assert(crate::replay_values::finish((), bytes, crate::replay_values::borrowed(&rows@[last].value), value, Ok(((), pair))));
         } else {
             assert(crate::replay_values::finish((), None, crate::replay_values::borrowed(&rows@[last].value), value, Ok(((), pair))));
+        }
+        if let Some(ValueSlot::Spilled {object,length}) = rows@[last].value {
+            assert(pair.1 matches Some(bytes) && load.ensures((object,length),Ok(bytes)));
         }
         assert(crate::kv_replacement::bytes(pair.1) == crate::kv_replacement::bytes(candidate));
     }

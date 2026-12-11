@@ -199,3 +199,8 @@ def audit_durability_consumers():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(text, "    ensures out == value,\n{\n    value\n}", "    ensures out == value,\n{\n    None\n}"),
     )
+    yield (
+        "audit spill replay substitutes the declared length",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(text, "load(*object,*length)?", "load(*object,0)?"),
+    )
