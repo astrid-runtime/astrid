@@ -178,6 +178,61 @@ impl BoundedFrame {
 
 pub(super) enum FrameError<I,E> { Header(Error<I>), Invalid(E), Capacity, Payload(Error<I>) }
 
+pub(super) enum AuthenticationError {
+    Header(super::arena_frame::PositionedHeaderError),
+    Payload(super::arena_frame::PayloadError),
+}
+
+/// Authenticate one frame from its exact physical interval before returning its payload.
+#[expect(clippy::redundant_closure, reason = "Verus requires an explicit closure for enum constructors")]
+pub(super) fn authenticated_frame<M:Media,H>(
+    media:&M, offset:u64, magic:[u8;8], version:u16, limit:u64, hash:H,
+) -> (out:FrameResult<M::Error,AuthenticationError>)
+    where H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+    requires forall|n:u64,b:&[u8]| #[trigger] hash.requires((magic,n,b)),
+    ensures out matches Ok((p,sum)) ==> {
+        let start = offset as int;
+        let h = media.image().subrange(start,start+52);
+        &&& start+52+p.len() <= media.image().len()
+        &&& p@ == media.image().subrange(start+52,start+52+p.len())
+        &&& h.take(8) == magic@
+        &&& h.subrange(8,10) == seq![version as u8,(version>>8) as u8]
+        &&& h[10] == 0 && h[11] == 0
+        &&& p.len() <= limit && p.len() == vstd::bytes::spec_u64_from_le_bytes(h.subrange(12,20))
+        &&& sum@ == h.subrange(20,52)
+        &&& super::arena_frame::hashed(hash,magic,p@,sum)
+    },
+{
+    use super::arena_frame::{DecodedFrameHeader, positioned_header, check_payload};
+    let decode = |raw:&[u8;52]| -> (out:Result<DecodedFrameHeader,AuthenticationError>)
+        ensures out matches Ok(h) ==> raw@.take(8) == magic@
+            && raw@.subrange(8,10) == seq![version as u8,(version>>8) as u8]
+            && raw@[10] == 0 && raw@[11] == 0 && h.payload_len <= limit
+            && h.payload_len == vstd::bytes::spec_u64_from_le_bytes(raw@.subrange(12,20))
+            && h.checksum@ == raw@.subrange(20,52),
+    {
+        positioned_header(raw,magic,version,limit).map_err(|e| AuthenticationError::Header(e))
+    };
+    let validate = |h:DecodedFrameHeader,p:&[u8]| -> (out:Result<[u8;32],AuthenticationError>)
+        ensures out matches Ok(sum) ==> sum == h.checksum && p.len() == h.payload_len
+            && hash.ensures((magic,h.payload_len,p),sum),
+    {
+        check_payload(h,magic,p,hash).map_err(|e| AuthenticationError::Payload(e))
+    };
+    let out = frame(media,offset,decode,validate);
+    proof {
+        if let Ok((p,sum)) = &out {
+            let (header,d,payload) = choose|h:&[u8;52],d:DecodedFrameHeader,b:&[u8]| b@ == p@
+                && h@ == media.image().subrange(offset as int,offset as int+52)
+                && #[trigger] decode.ensures((h,),Ok(d)) && d.payload_len == p.len()
+                && #[trigger] validate.ensures((d,b),Ok(*sum));
+            assert(hash.ensures((magic,payload.len() as u64,payload),*sum));
+            assert(super::arena_frame::hashed(hash,magic,p@,*sum));
+        }
+    }
+    out
+}
+
 pub(super) open spec fn located<M:Media,E,D,V>(media:&M,offset:u64,decode:D,validate:V,p:Vec<u8>,sum:[u8;32]) -> bool
     where D:FnOnce(&[u8;52])->Result<super::arena_frame::DecodedFrameHeader,E>,
         V:FnOnce(super::arena_frame::DecodedFrameHeader,&[u8])->Result<[u8;32],E>

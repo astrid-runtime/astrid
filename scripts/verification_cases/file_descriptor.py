@@ -6,6 +6,12 @@ from .common import replace_once
 
 def defects():
     yield (
+        "positional authentication may return an unchecked checksum",
+        Path("crates/astrid-storage/src/engine/durable/format/positional_read.rs"),
+        lambda s: replace_once(s, "&&& super::arena_frame::hashed(hash,magic,p@,sum)", "&&& true"),
+        Path("verification/hosted_arena_append.rs"),
+    )
+    yield (
         "single indexed read may substitute its decoded record",
         Path("crates/astrid-storage/src/engine/durable/format/indexed_frame.rs"),
         lambda s: replace_once(s, "record::record_at(bytes@,40,scheme,r) &&", "true &&"),

@@ -196,19 +196,27 @@ fn validate_positioned_header(
     header: &[u8; FRAME_HEADER_LEN_USIZE],
     limits: RecoveryLimits,
 ) -> Result<DecodedFrameHeader, DurableError> {
+    arena_frame::positioned_header(header, magic, FRAME_VERSION, limits.max_frame_bytes)
+        .map_err(|error| positioned_header_error(file_name, offset, limits, error))
+}
+
+fn positioned_header_error(
+    file_name: &'static str,
+    offset: u64,
+    limits: RecoveryLimits,
+    error: arena_frame::PositionedHeaderError,
+) -> DurableError {
     use arena_frame::PositionedHeaderError;
-    arena_frame::positioned_header(header, magic, FRAME_VERSION, limits.max_frame_bytes).map_err(
-        |error| match error {
-            PositionedHeaderError::Magic => corrupt(file_name, offset, "frame magic mismatch"),
-            PositionedHeaderError::Header(e) => frame_header_error(file_name, offset, &e),
-            PositionedHeaderError::Limit(declared) => DurableError::FrameTooLarge {
-                file: file_name,
-                offset,
-                declared,
-                limit: limits.max_frame_bytes,
-            },
+    match error {
+        PositionedHeaderError::Magic => corrupt(file_name, offset, "frame magic mismatch"),
+        PositionedHeaderError::Header(e) => frame_header_error(file_name, offset, &e),
+        PositionedHeaderError::Limit(declared) => DurableError::FrameTooLarge {
+            file: file_name,
+            offset,
+            declared,
+            limit: limits.max_frame_bytes,
         },
-    )
+    }
 }
 
 fn check_frame_payload_limit(
@@ -235,15 +243,23 @@ fn validate_positioned_payload(
     decoded: DecodedFrameHeader,
     payload: &[u8],
 ) -> Result<[u8; 32], DurableError> {
-    arena_frame::check_payload(decoded, magic, payload, frame_checksum).map_err(|error| match error
-    {
+    arena_frame::check_payload(decoded, magic, payload, frame_checksum)
+        .map_err(|error| positioned_payload_error(file_name, offset, &error))
+}
+
+fn positioned_payload_error(
+    file_name: &'static str,
+    offset: u64,
+    error: &arena_frame::PayloadError,
+) -> DurableError {
+    match error {
         arena_frame::PayloadError::Length => {
             corrupt(file_name, offset, "frame payload length mismatch")
         },
         arena_frame::PayloadError::Checksum => {
             corrupt(file_name, offset, "frame checksum mismatch")
         },
-    })
+    }
 }
 
 impl<F: DurableIo> positional_read::Media for F {

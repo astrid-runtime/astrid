@@ -5,6 +5,27 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Bind the checksum returned by the physical reader to the precise media interval.
+fn authenticated_position<M:crate::positional_read::Media,H>(
+    media:&M,offset:u64,magic:[u8;8],version:u16,limit:u64,hash:H,
+) -> (out:Result<(Vec<u8>,[u8;32]),crate::positional_read::FrameError<M::Error,crate::positional_read::AuthenticationError>>)
+    where H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+    requires forall|n:u64,b:&[u8]| #[trigger] hash.requires((magic,n,b)),
+    ensures out matches Ok((p,sum)) ==> p.len() <= limit &&
+        frame::hashed(hash,magic,media.image().subrange(offset as int+52,offset as int+52+p.len()),sum) &&
+        sum@ == media.image().subrange(offset as int+20,offset as int+52),
+{
+    let out = crate::positional_read::authenticated_frame(media,offset,magic,version,limit,hash);
+    proof {
+        if let Ok((p,sum)) = &out {
+            let start = offset as int;
+            let h = media.image().subrange(start,start+52);
+            assert(h.subrange(20,52) =~= media.image().subrange(start+20,start+52));
+        }
+    }
+    out
+}
+
 /// The single-object reader returns a record decoded from the validated reply.
 fn single_indexed_record<F,H>(
     loc:frame::ArenaLocation, id:crate::ObjectId, scheme:crate::root_wire::Scheme,

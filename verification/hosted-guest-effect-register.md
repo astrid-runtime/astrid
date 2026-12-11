@@ -431,7 +431,10 @@ preserves request order and pairs each visit with the exact result of that
 visit's object lookup. Read errors pass through unchanged. On a durable
 single-object arena read, the checked reader validates the indexed length and
 checksum, then decodes the exact returned payload and checks that the
-canonical record identifies as the requested object. Snapshot and point reads share
+canonical record identifies as the requested object. The shared production
+positional reader proves header interpretation, declared payload length and
+checksum validation for those exact media intervals, given the media and
+hash provider contracts. Snapshot and point reads share
 the same decoded user UUID binding. The production snapshot address check
 proves that the exact returned key is a canonical `user/` address in the
 requested namespace, before JSON decoding can begin. The checked production

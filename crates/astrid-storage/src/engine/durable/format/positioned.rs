@@ -2,8 +2,8 @@
 use std::fmt;
 
 use super::{
-    DurableError, DurableIo, RecoveryLimits, io_error, positional_error, positional_read,
-    validate_positioned_header, validate_positioned_payload,
+    DurableError, DurableIo, FRAME_VERSION, RecoveryLimits, frame_checksum, io_error,
+    positional_error, positional_read, positioned_header_error, positioned_payload_error,
 };
 
 /// Only the validating reader in this module can construct this proof.
@@ -39,19 +39,26 @@ pub(in crate::engine::durable) fn read_frame_at<F: DurableIo>(
     offset: u64,
     limits: RecoveryLimits,
 ) -> Result<ValidatedFrame, DurableError> {
-    use positional_read::FrameError;
-    let (payload, checksum) = positional_read::frame(
+    use positional_read::{AuthenticationError, FrameError};
+    let (payload, checksum) = positional_read::authenticated_frame(
         file,
         offset,
-        |header| validate_positioned_header(file_name, magic, offset, header, limits),
-        |decoded, payload| validate_positioned_payload(file_name, magic, offset, decoded, payload),
+        magic,
+        FRAME_VERSION,
+        limits.max_frame_bytes,
+        frame_checksum,
     )
     .map_err(|error| match error {
         FrameError::Header(e) => io_error("read indexed durable frame header", positional_error(e)),
         FrameError::Payload(e) => {
             io_error("read indexed durable frame payload", positional_error(e))
         },
-        FrameError::Invalid(e) => e,
+        FrameError::Invalid(AuthenticationError::Header(error)) => {
+            positioned_header_error(file_name, offset, limits, error)
+        },
+        FrameError::Invalid(AuthenticationError::Payload(error)) => {
+            positioned_payload_error(file_name, offset, &error)
+        },
         FrameError::Capacity => DurableError::EncodingOverflow,
     })?;
     Ok(ValidatedFrame { payload, checksum })
