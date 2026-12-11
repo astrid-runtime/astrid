@@ -362,13 +362,17 @@ retains the selected store and owned request through the permission check.
 The same request selects the capability and carries every operand to backend
 dispatch. A refusal never constructs the backend future. The native import
 regression exercises all five operations and verifies that denied operations
-leave the links and users intact. Named frontend creation now submits the
+leave the links and users intact. The production dispatcher owns both guards
+while waiting for storage. A native regression pauses a write after dispatch,
+aborts the caller and checks that both principal and device retirement wait
+until the admitted write completes. Named frontend creation submits the
 user record and display-name index in one native KV batch. The checked
 planning helper supplies the same generated user to both row constructors.
 A process-exit regression reopens the native durable engine and compares the
 lookup by name with the lookup by the stored UUID. The non-atomic compatibility
 backend keeps its existing behavior. Physical link persistence and
-cancellation after dispatch remain refinement obligations.
+machine-checked correspondence between retirement and backend completion
+remain refinement obligations.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
 | --- | --- | --- | --- |

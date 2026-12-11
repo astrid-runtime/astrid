@@ -30,9 +30,19 @@ enum IdentityOutput {
 }
 
 impl HostState {
-    /// The caller holds invocation and device guards across this call. Grant
-    /// selection and backend operands come from the same owned request.
-    fn run_identity_effect(&self, effect: IdentityEffect) -> Result<IdentityOutput, ErrorCode> {
+    /// Hold invocation and device admission from validation through storage completion.
+    /// Grant selection and backend operands come from the same owned request.
+    fn run_identity_effect(
+        &self,
+        effect: impl FnOnce() -> Result<IdentityEffect, ErrorCode>,
+    ) -> Result<IdentityOutput, ErrorCode> {
+        let invocation = self
+            .begin_host_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let device = self
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::CapabilityDenied)?;
+        let effect = effect()?;
         let identity_store = self
             .identity_store
             .clone()
@@ -42,6 +52,7 @@ impl HostState {
 
         let dispatch = IdentityDispatch::new(identity_store, effect);
         util::bounded_block_on(&self.runtime_handle, &self.blocking_semaphore, async move {
+            let _admission = (invocation, device);
             let permission = security
                 .check_identity(&capsule_id, dispatch.operation())
                 .await
@@ -137,15 +148,11 @@ impl identity::Host for HostState {
         &mut self,
         request: IdentityResolveRequest,
     ) -> Result<IdentityResolveResponse, ErrorCode> {
-        let _admission = self
-            .begin_host_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        let _device = self
-            .begin_device_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        match self.run_identity_effect(IdentityEffect::Resolve {
-            platform: request.platform,
-            platform_user_id: request.platform_user_id,
+        match self.run_identity_effect(|| {
+            Ok(IdentityEffect::Resolve {
+                platform: request.platform,
+                platform_user_id: request.platform_user_id,
+            })
         })? {
             IdentityOutput::Resolved(response) => Ok(response),
             _ => Err(ErrorCode::StoreUnavailable),
@@ -153,19 +160,15 @@ impl identity::Host for HostState {
     }
 
     fn identity_link(&mut self, request: IdentityLinkRequest) -> Result<(), ErrorCode> {
-        let _admission = self
-            .begin_host_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        let _device = self
-            .begin_device_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        let user_id =
-            uuid::Uuid::parse_str(&request.astrid_user_id).map_err(|_| ErrorCode::InvalidInput)?;
-        match self.run_identity_effect(IdentityEffect::Link {
-            platform: request.platform,
-            platform_user_id: request.platform_user_id,
-            user_id: user_id.into_bytes(),
-            method: request.method,
+        match self.run_identity_effect(|| {
+            let user_id = uuid::Uuid::parse_str(&request.astrid_user_id)
+                .map_err(|_| ErrorCode::InvalidInput)?;
+            Ok(IdentityEffect::Link {
+                platform: request.platform,
+                platform_user_id: request.platform_user_id,
+                user_id: user_id.into_bytes(),
+                method: request.method,
+            })
         })? {
             IdentityOutput::Unit => Ok(()),
             _ => Err(ErrorCode::StoreUnavailable),
@@ -173,15 +176,11 @@ impl identity::Host for HostState {
     }
 
     fn identity_unlink(&mut self, request: IdentityUnlinkRequest) -> Result<(), ErrorCode> {
-        let _admission = self
-            .begin_host_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        let _device = self
-            .begin_device_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        match self.run_identity_effect(IdentityEffect::Unlink {
-            platform: request.platform,
-            platform_user_id: request.platform_user_id,
+        match self.run_identity_effect(|| {
+            Ok(IdentityEffect::Unlink {
+                platform: request.platform,
+                platform_user_id: request.platform_user_id,
+            })
         })? {
             IdentityOutput::Unit => Ok(()),
             _ => Err(ErrorCode::StoreUnavailable),
@@ -192,14 +191,10 @@ impl identity::Host for HostState {
         &mut self,
         request: IdentityCreateUserRequest,
     ) -> Result<IdentityCreateUserResponse, ErrorCode> {
-        let _admission = self
-            .begin_host_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        let _device = self
-            .begin_device_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        match self.run_identity_effect(IdentityEffect::CreateUser {
-            display_name: request.display_name,
+        match self.run_identity_effect(|| {
+            Ok(IdentityEffect::CreateUser {
+                display_name: request.display_name,
+            })
         })? {
             IdentityOutput::Created(response) => Ok(response),
             _ => Err(ErrorCode::StoreUnavailable),
@@ -210,16 +205,12 @@ impl identity::Host for HostState {
         &mut self,
         astrid_user_id: String,
     ) -> Result<Vec<PlatformLink>, ErrorCode> {
-        let _admission = self
-            .begin_host_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        let _device = self
-            .begin_device_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        let user_id =
-            uuid::Uuid::parse_str(&astrid_user_id).map_err(|_| ErrorCode::InvalidInput)?;
-        match self.run_identity_effect(IdentityEffect::ListLinks {
-            user_id: user_id.into_bytes(),
+        match self.run_identity_effect(|| {
+            let user_id =
+                uuid::Uuid::parse_str(&astrid_user_id).map_err(|_| ErrorCode::InvalidInput)?;
+            Ok(IdentityEffect::ListLinks {
+                user_id: user_id.into_bytes(),
+            })
         })? {
             IdentityOutput::Links(links) => Ok(links),
             _ => Err(ErrorCode::StoreUnavailable),
