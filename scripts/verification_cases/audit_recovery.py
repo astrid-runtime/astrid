@@ -348,3 +348,12 @@ def audit_durability_consumers():
             "    let out = Vec::new();\n    assert(out@ == payload_slice(visit,owned.contents().2,start,end));",
         ),
     )
+    yield (
+        "pending leaf substitutes its captured generation for the current one",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "                captured_owner,key,generation,current,pending,index,current_pending,current_index,",
+            "                captured_owner,key,generation,generation,pending,index,current_pending,current_index,",
+        ),
+    )

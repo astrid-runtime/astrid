@@ -212,7 +212,7 @@ fn indexed_snapshot<D>(owner:u64,id:ObjectId,generation:u64,reader_generation:u6
 
 /// A captured pending record wins over the arena and is released only
 /// after retention rechecks the current generation and indexed membership.
-fn pending_attempt_preserves_owned_record<D>(
+pub(super) fn pending_attempt_preserves_owned_record<D>(
     owner:&u64, id:ObjectId, generation:u64, current:u64,
     pending:&std::collections::BTreeMap<ObjectId,crate::overlay_object::Object<Arc<ObjectRecord>,crate::ArenaLocation,D>>,
     index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,

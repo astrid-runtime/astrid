@@ -534,11 +534,13 @@ fn owner_leaf_range<E,L>(plan:&[child_range::Visit],owner:u64,
 }
 
 /// Use the staged record or the captured authenticated index for leaf readback.
-fn indexed_leaf_range<D,M,H,I>(visit:child_range::Visit,owner:&u64,generation:u64,
+fn indexed_leaf_range<D,M,H,I>(visit:child_range::Visit,owner:&u64,generation:u64,current:u64,
     staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
     pending:&std::collections::BTreeMap<ObjectId,
         crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
     index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
     reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
     hash:H,identify:I,version:ObjectFormatVersion,start:u64,end:u64,length:usize)
     -> (out:Result<Vec<u8>,chunk_range::Error>)
@@ -547,7 +549,8 @@ fn indexed_leaf_range<D,M,H,I>(visit:child_range::Visit,owner:&u64,generation:u6
     requires vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
         vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
         vstd::std_specs::btree::btree_map_inv(staged),
-        !staged@.contains_key(visit.object) ==> !pending@.contains_key(visit.object),
+        vstd::std_specs::btree::btree_map_inv(current_pending),
+        vstd::std_specs::btree::btree_map_inv(current_index),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
         forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
     ensures out matches Ok(bytes) ==> {
@@ -555,6 +558,9 @@ fn indexed_leaf_range<D,M,H,I>(visit:child_range::Visit,owner:&u64,generation:u6
         &&& bytes.len() == length
         &&& if staged@.contains_key(id) {
             bytes@ == payload_slice(visit,staged@[id].contents().2,start,end)
+        } else if pending@.contains_key(id) {
+            &&& generation == current && (current_pending@.contains_key(id) || current_index@.contains_key(id))
+            &&& bytes@ == payload_slice(visit,pending@[id].record.contents().2,start,end)
         } else {
             &&& index@.contains_key(id) && reader.generation == generation
             &&& exists|record:ObjectRecord,body:Vec<u8>|
@@ -570,7 +576,10 @@ fn indexed_leaf_range<D,M,H,I>(visit:child_range::Visit,owner:&u64,generation:u6
     let engine = |captured_owner:&u64,key:ObjectId|
         -> (out:Result<Option<ObjectRecord>,chunk_range::Error>)
         requires captured_owner == owner, key == id, !staged@.contains_key(key),
-        ensures out matches Ok(Some(owned)) ==> {
+        ensures out matches Ok(Some(owned)) ==> if pending@.contains_key(key) {
+            &&& generation == current && (current_pending@.contains_key(key) || current_index@.contains_key(key))
+            &&& owned.same_contents(&*pending@[key].record)
+        } else {
             &&& index@.contains_key(key) && reader.generation == generation
             &&& exists|record:ObjectRecord,body:Vec<u8>|
                 #[trigger] owned.same_contents(&record)
@@ -580,6 +589,15 @@ fn indexed_leaf_range<D,M,H,I>(visit:child_range::Visit,owner:&u64,generation:u6
                 && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == key.digest())
         },
     {
+        if pending.contains_key(&key) {
+            let Ok(attempt) = crate::hosted_batch_slots::pending_attempt_preserves_owned_record(
+                captured_owner,key,generation,current,pending,index,current_pending,current_index,
+            ) else { return Err(chunk_range::Error::Outside); };
+            return match crate::read_admission::finish_attempt(attempt) {
+                core::ops::ControlFlow::Break(Some((_owner,_key,record))) => Ok(Some(record)),
+                _ => Err(chunk_range::Error::Outside),
+            };
+        }
         let Ok(attempt) = crate::hosted_batch_slots::captured_index_selects_the_authenticated_record(
             captured_owner,key,generation,pending,index,reader,format,hash,identify,
         ) else { return Err(chunk_range::Error::Outside); };
@@ -624,7 +642,7 @@ fn indexed_leaf_range<D,M,H,I>(visit:child_range::Visit,owner:&u64,generation:u6
     let out = bytes.clone();
     assert(out@ == payload_slice(visit,owned.contents().2,start,end));
     proof {
-        if !staged@.contains_key(id) {
+        if !staged@.contains_key(id) && !pending@.contains_key(id) {
             let (record,body) = choose|record:ObjectRecord,body:Vec<u8>|
                 #[trigger] owned.same_contents(&record)
                 && #[trigger] crate::verified_record::record_at(body@,40,format.scheme,record)
