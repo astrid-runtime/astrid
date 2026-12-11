@@ -387,6 +387,21 @@ fn resident_lookup(owner:u64,requester:u64,stored:ObjectId,request:ObjectId,reco
     out
 }
 
+/// Both membership directions receive the exact same principal key.
+fn attachment_keeps_both_principal_keys(
+    owner:Arc<u64>, id:ObjectId, weight:u64, tick:u64,
+) -> (out:((Arc<u64>,ObjectId,u64,u64),Arc<u64>))
+    ensures out == ((owner,id,weight,tick),owner),
+{
+    crate::resident::attach(owner,id,weight,tick,(),
+        |owner:Arc<u64>,id:ObjectId,weight:u64,tick:u64,_:()|
+            -> (receipt:(Arc<u64>,ObjectId,u64,u64))
+            ensures receipt == (owner,id,weight,tick),
+        { (owner,id,weight,tick) },
+        |owner:Arc<u64>| -> (receipt:Arc<u64>) ensures receipt == owner, { owner },
+    )
+}
+
 /// A new finite-budget attachment charges exactly its admitted record weight.
 fn admitted_attachment_records_the_selected_object(
     partition:&mut crate::resident::Partition<u64>,

@@ -60,6 +60,21 @@ pub(super) fn charge_attachment<V>(
     partition.entries.insert(id,PrincipalEntry {last_access:tick,projections});
 }
 
+/// Use one principal key to select the forward partition and publish its reverse membership.
+pub(super) fn attach<P,V,S,R,F,I>(
+    principal:Arc<P>, id:ObjectId, weight:u64, tick:u64, projections:V,
+    select:F, insert:I,
+) -> (out:(S,R))
+    where F:FnOnce(Arc<P>,ObjectId,u64,u64,V)->S, I:FnOnce(Arc<P>)->R,
+    requires select.requires((principal,id,weight,tick,projections)), insert.requires((principal,)),
+    ensures select.ensures((principal,id,weight,tick,projections),out.0),
+        insert.ensures((principal,),out.1),
+{
+    let membership = Arc::clone(&principal);
+    let result = select(principal,id,weight,tick,projections);
+    (result,insert(membership))
+}
+
 fn partition<'a,P:Ord,V>(map:&'a mut BTreeMap<Arc<P>,V>,p:&P) -> (out:Option<&'a mut V>)
     requires btree_map_inv(old(map)),obeys_cmp::<Arc<P>>(),obeys_cmp::<&P>(),obeys_cmp_concrete_eq::<&P>(),obeys_cmp_concrete_eq::<P>(),
         vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<P>,P>(),

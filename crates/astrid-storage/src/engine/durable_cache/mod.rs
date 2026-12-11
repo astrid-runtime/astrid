@@ -644,16 +644,18 @@ where
         let Some(physical) = self.entries.get_mut(&object) else {
             return false;
         };
-        let membership = Arc::clone(&principal_key);
-        let partition = self.principals.entry(principal_key).or_default();
-        resident::charge_attachment(
-            partition,
+        resident::attach(
+            principal_key,
             object,
             weight,
             physical.last_access,
             BTreeMap::new(),
+            |principal, object, weight, tick, projections| {
+                let partition = self.principals.entry(principal).or_default();
+                resident::charge_attachment(partition, object, weight, tick, projections);
+            },
+            |principal| physical.principals.insert(principal),
         );
-        physical.principals.insert(membership);
         self.resident_association_bytes = self
             .resident_association_bytes
             .saturating_add(association_weight::<P>());

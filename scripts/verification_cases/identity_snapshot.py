@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "cache attachment may publish a different reverse principal",
+        Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
+        lambda s: replace_once(
+            s,
+            "insert.ensures((principal,),out.1),",
+            "exists|other:Arc<P>| #[trigger] insert.ensures((other,),out.1),",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+    yield (
         "admitted cache attachment may publish the wrong object or charge",
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda s: replace_once(

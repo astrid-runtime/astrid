@@ -521,8 +521,10 @@ resident partition lookup and recency update. Both global and
 principal capacity checks for a new attachment use checked addition.
 The proof binds these checks to the respective post-eviction charges.
 The forward attachment publishes the requested object and charge in
-the selected principal partition. The inverse membership update remains
-a separate production step.
+the selected principal partition. The checked attachment sends that
+same principal key to the owning record's reverse membership update.
+The compact membership set and global accounting counters remain inputs
+to this handoff proof.
 The indexed-read consumer composes generation admission, frame
 authentication and decoding, and conversion of the same record to
 owned form. A stale reader retries. A successful arena read retains
