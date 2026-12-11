@@ -148,6 +148,30 @@ fn snapshot_link_selects_only_the_matching_decoded_target(
     )
 }
 
+/// With the decoded address checked, the dependent lookup can only select its target.
+fn snapshot_link_key_binds_target(
+    expected:&str,value:&[u8],platform:&str,name:&str,user:[u8;16],
+) -> (out:Result<[u8;16],u8>)
+    ensures out == if expected@ == crate::identity_record_binding::link_address(platform@,name@) {
+        Ok(user)
+    } else { Err(2u8) },
+{
+    use crate::identity_record_binding::{bind_link_key,decode_link,link_address,link_key};
+    decode_link(
+        expected,value,
+        |_:&[u8]| -> (out:Result<[u8;16],u8>) ensures out == Ok(user), { Ok(user) },
+        |address:&str,row:[u8;16]| -> (out:Result<[u8;16],u8>)
+            ensures out == if address@ == link_address(platform@,name@) { Ok(row) } else { Err(2u8) },
+        {
+            bind_link_key(row,address,2u8,
+                |_:&[u8;16]| -> (out:String) ensures out@ == link_address(platform@,name@),
+                { link_key(platform,name) })
+        },
+        |row:&[u8;16]| -> (out:[u8;16]) ensures out == *row, { *row },
+        |id:[u8;16]| -> (out:[u8;16]) ensures out == id, { id },
+    )
+}
+
 fn snapshot_capture_uses_the_requested_owner(
     owner: u64, sampled: Result<Option<u64>, u8>,
 ) -> (out: Result<(u64, Option<(u64, u64)>), u8>)

@@ -7,6 +7,17 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "snapshot link may accept a different derived address",
+        Path("crates/astrid-storage/src/identity/record_binding.rs"),
+        lambda s: replace_once(
+            s,
+            "ensures exists|actual:String| #[trigger] address.ensures((&row,),actual) &&\n"
+            "        out == if actual@ == expected@ { Ok(row) } else { Err(mismatch) },",
+            "ensures out.is_ok() ==> out == Ok(row),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "snapshot UUID binding may replace the decoded row",
         Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
         lambda s: replace_once(s, "        decode.ensures((value,),Ok(row)) &&", "        true &&"),
@@ -22,8 +33,10 @@ def consumer_defects():
         "decoded user UUID may escape the addressed UUID",
         Path("crates/astrid-storage/src/identity/record_binding.rs"),
         lambda s: replace_once(
-            s, "out == if actual@ == expected@ { Ok(row) } else { Err(mismatch) },",
-            "out.is_ok() ==> out == Ok(row),",
+            s,
+            "ensures exists|actual:[u8;16]| #[trigger] address.ensures((&row,),actual) &&\n"
+            "        out == if actual@ == expected@ { Ok(row) } else { Err(mismatch) },",
+            "ensures out.is_ok() ==> out == Ok(row),",
         ),
         Path("verification/hosted_identity_dispatch.rs"),
     )

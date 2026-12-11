@@ -60,6 +60,7 @@ pub(crate) proof fn same_address_identifies_same_link(
     }
 }
 
+#[cfg(verus_keep_ghost)]
 pub(super) fn bind_row<Row, Key: ?Sized, Actual, E, Compare, Address>(
     row: Row, expected: &Key, mismatch: E, address: Address, compare: Compare,
 ) -> (bound: Result<Row, E>)
@@ -85,6 +86,28 @@ pub(super) fn bind_row<Row, Key: ?Sized, Actual, E, Compare, Address>(
             by { assert(address.ensures((&row,), actual) && compare.ensures((expected, &actual), same)); }
     }
     bound
+}
+
+/// Refuse a decoded link unless its derived storage address matches the requested address.
+pub(super) fn bind_link_key<Row,E,Address:FnOnce(&Row)->String>(
+    row:Row,expected:&str,mismatch:E,address:Address,
+) -> (out:Result<Row,E>)
+    requires address.requires((&row,)),
+    ensures exists|actual:String| #[trigger] address.ensures((&row,),actual) &&
+        out == if actual@ == expected@ { Ok(row) } else { Err(mismatch) },
+{
+    let actual = address(&row);
+    let same = actual.as_str() == expected;
+    if same { assert(actual@ =~= expected@); }
+    assert(same == (actual@ == expected@));
+    let out = if same { Ok(row) } else { Err(mismatch) };
+    proof {
+        assert(exists|key:String| #[trigger] address.ensures((&row,),key) &&
+            out == if key@ == expected@ { Ok(row) } else { Err(mismatch) }) by {
+            assert(address.ensures((&row,),actual));
+        }
+    }
+    out
 }
 
 /// Return the original decoded user row only when its UUID equals the addressed UUID.

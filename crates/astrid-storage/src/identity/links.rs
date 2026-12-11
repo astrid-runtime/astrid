@@ -67,14 +67,13 @@ impl KvIdentityStore {
         key: &str,
         link: FrontendLink,
     ) -> Result<FrontendLink, StorageError> {
-        super::record_binding::bind_row(
+        super::record_binding::bind_link_key(
             link,
             key,
             StorageError::Serialization(format!(
                 "stored frontend link does not match address {key}"
             )),
             |row| Self::link_key(&row.platform, &row.platform_user_id),
-            |expected, actual| expected == actual.as_str(),
         )
     }
 
