@@ -1079,8 +1079,8 @@ def audit_durability_consumers():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(
             text,
-            "crate::projection_record::read_at(p,id,delta_version,crate::projection_record::ROOT_LABEL,delta_read,check)",
-            "crate::projection_record::read_at(p,crate::ObjectId::new([0;32]),delta_version,crate::projection_record::ROOT_LABEL,delta_read,check)",
+            "read_replayed_projection_record(p,id,point.0,point.1,point.2,delta_version,check,storage)",
+            "read_replayed_projection_record(p,crate::ObjectId::new([0;32]),point.0,point.1,point.2,delta_version,check,storage)",
         ),
     )
     yield (

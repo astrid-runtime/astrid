@@ -1487,12 +1487,13 @@ mod recovery_row {
         }
     }
 
-    spec fn admitted_projection_record<D,F>(owner:&u64,id:crate::ObjectId,read:D,
-        version:crate::ObjectFormatVersion,check:F,head:crate::delta_chain::Head) -> bool
-        where D:Fn(&u64,crate::ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,u8>, F:Fn(&[u8])->Option<u8>,
-    {
-        exists|r:std::sync::Arc<crate::ObjectRecord>| #[trigger] read.ensures((owner,id),Ok(r))
-            && crate::projection_record::valid(&*r,version,crate::projection_record::ROOT_LABEL,check,Ok(head))
+    spec fn admitted_projection_record(owner:&u64,id:crate::ObjectId,
+        version:crate::ObjectFormatVersion,check:impl Fn(&[u8])->Option<u8>,head:crate::delta_chain::Head,
+        source:spec_fn(u64,crate::ObjectId,crate::ObjectRecord)->bool,
+    ) -> bool {
+        exists|r:std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] crate::projection_record::valid(&*r,version,crate::projection_record::ROOT_LABEL,check,Ok(head))
+            && source(*owner,id,*r)
     }
 
     spec fn step_head(steps:Seq<crate::delta_chain::Step>,end:Option<crate::ObjectId>,i:int) -> crate::delta_chain::Head {
@@ -1503,9 +1504,10 @@ mod recovery_row {
         }
     }
 
-    spec fn admitted_chain<D,F>(owner:&u64,id:crate::ObjectId,read:D,version:crate::ObjectFormatVersion,check:F,
-        chain:crate::delta_chain::Chain,end:Option<crate::ObjectId>,projection:CapturedProjection) -> bool
-        where D:Fn(&u64,crate::ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,u8>, F:Fn(&[u8])->Option<u8>,
+    spec fn admitted_chain<F>(owner:&u64,id:crate::ObjectId,version:crate::ObjectFormatVersion,check:F,
+        chain:crate::delta_chain::Chain,end:Option<crate::ObjectId>,projection:CapturedProjection,
+        source:spec_fn(u64,crate::ObjectId,crate::ObjectRecord)->bool) -> bool
+        where F:Fn(&[u8])->Option<u8>,
     {
         let steps = chain.newest_first@;
         &&& projection.head == Some(id) && projection.tree == chain.tree
@@ -1514,38 +1516,43 @@ mod recovery_row {
             crate::projection_recovery::after_chain(steps,steps.len() as nat,key))
         &&& (if steps.len() == 0 {end == Some(id)} else {steps[0].object == id})
         &&& (forall|i:int| 0 <= i < steps.len() ==> #[trigger] admitted_projection_record(
-            owner,steps[i].object,read,version,check,step_head(steps,end,i)))
+            owner,steps[i].object,version,check,step_head(steps,end,i),source))
         &&& match end {
-            Some(last) => admitted_projection_record(owner,last,read,version,check,
-                crate::delta_chain::Head::Checkpoint {tree:chain.tree,totals:chain.totals}),
+            Some(last) => admitted_projection_record(owner,last,version,check,
+                crate::delta_chain::Head::Checkpoint {tree:chain.tree,totals:chain.totals},source),
             None => chain.tree.is_none() && crate::delta_chain::zero(chain.totals),
         }
     }
 
-    spec fn audit_record_chain<G,D,F>(owner:&u64,root:crate::RootState,graph:G,read:D,
-        version:crate::ObjectFormatVersion,check:F,captured:crate::header_graph::Graph,projection:CapturedProjection) -> bool
+    spec fn audit_record_chain<G,F>(owner:&u64,root:crate::RootState,graph:G,
+        version:crate::ObjectFormatVersion,check:F,captured:crate::header_graph::Graph,projection:CapturedProjection,
+        source:spec_fn(u64,crate::ObjectId,crate::ObjectRecord)->bool) -> bool
         where G:Fn(&u64,crate::ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,u8>,
-            D:Fn(&u64,crate::ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,u8>, F:Fn(&[u8])->Option<u8>,
+            F:Fn(&[u8])->Option<u8>,
     {
         &&& graph.ensures((owner,root.commit),Ok(captured.commit))
         &&& graph.ensures((owner,captured.state_id),Ok(captured.state))
+        &&& source(*owner,root.commit,*captured.commit)
+        &&& source(*owner,captured.state_id,*captured.state)
         &&& match crate::header_graph::kv_edge(*captured.state) {
             Some(edge) => exists|c:crate::delta_chain::Chain,end:Option<crate::ObjectId>|
-                #[trigger] admitted_chain(owner,edge.fields().1,read,version,check,c,end,projection),
+                #[trigger] admitted_chain(owner,edge.fields().1,version,check,c,end,projection,source),
             None => projection.overlay.is_empty_snapshot() && projection.tree.is_none(),
         }
     }
 
     /// Decode an audit intent using the projection rebuilt from the owning component.
-    fn decode_replayed_audit<'a,S,T,G,D,F,M,I,K,W,A,Read,L,B,Decode,R>(
+    fn decode_replayed_audit<'a,S,T,Q,G,Probe,Point,F,M,I,K,W,A,Read,L,B,Decode,R>(
         namespace:&str,key:&str,owner:&'a u64,requested:crate::RootState,recovered:Option<crate::RootState>,
-        graph_version:crate::ObjectFormatVersion,graph_read:G,delta_read:D,delta_version:crate::ObjectFormatVersion,check:F,measure:M,start:I,values:(K,W),translate:A,
+        graph_version:crate::ObjectFormatVersion,graph_read:G,point:(Q,Probe,Point),delta_version:crate::ObjectFormatVersion,check:F,measure:M,start:I,values:(K,W),translate:A,
         state:T,load_page:Read,versions:(crate::ObjectFormatVersion,crate::ObjectFormatVersion,crate::ObjectFormatVersion),
         maximum:u32,load:L,read:B,decode:Decode,errors:(u8,u8,u8),
         source:Ghost<spec_fn(crate::ObjectId)->crate::ObjectRecord>,
+        storage:Ghost<spec_fn(u64,crate::ObjectId,crate::ObjectRecord)->bool>,
     ) -> (out:Result<Option<R>,u8>)
         where G:Fn(&u64,crate::ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,u8>,
-            D:Fn(&u64,crate::ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,u8>+Copy,
+            Q:Copy, Probe:Fn(Q,&u64,crate::ObjectId)->Result<(Q,Option<std::sync::Arc<crate::ObjectRecord>>),u8>+Copy,
+            Point:Fn(Q,&u64,crate::ObjectId)->Result<(Q,crate::read_admission::Attempt<std::sync::Arc<crate::ObjectRecord>>),u8>+Copy,
             F:Fn(&[u8])->Option<u8>+Copy,
             M:FnOnce(&u64,Option<crate::ObjectId>)->Result<crate::projection_recovery::Measured<(),()>,u8>,
             I:FnOnce(&'a u64)->S,
@@ -1559,7 +1566,15 @@ mod recovery_row {
         requires vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),
             vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
             forall|id:crate::ObjectId| #[trigger] graph_read.requires((owner,id)),
-            forall|p:&u64,id:crate::ObjectId| #[trigger] delta_read.requires((p,id)),
+            forall|id:crate::ObjectId,r:std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] graph_read.ensures((owner,id),Ok(r)) ==> (storage@)(*owner,id,*r),
+            forall|q:Q,p:&u64,id:crate::ObjectId| #[trigger] point.1.requires((q,p,id)),
+            forall|q:Q,p:&u64,id:crate::ObjectId| #[trigger] point.2.requires((q,p,id)),
+            forall|q:Q,s:Q,p:&u64,id:crate::ObjectId,r:std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] point.1.ensures((q,p,id),Ok((s,Some(r)))) ==> (storage@)(*p,id,*r),
+            forall|q:Q,s:Q,p:&u64,id:crate::ObjectId,r:std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] point.2.ensures((q,p,id),Ok((s,crate::read_admission::Attempt::Found(r))))
+                    ==> (storage@)(*p,id,*r),
             forall|key:&[u8]| #[trigger] check.requires((key,)),
             forall|tree:Option<crate::ObjectId>| #[trigger] measure.requires((owner,tree)),
             start.requires((owner,)),
@@ -1575,17 +1590,13 @@ mod recovery_row {
             forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
         ensures (recovered != Some(requested) ==> out == Err(errors.0)),
             out matches Ok(Some(_)) ==> exists|g:crate::header_graph::Graph,projection:CapturedProjection|
-                #[trigger] audit_record_chain(owner,requested,graph_read,delta_read,delta_version,check,g,projection),
+                #[trigger] audit_record_chain(owner,requested,graph_read,delta_version,check,g,projection,storage@),
 
     {
         let delta = |p:&u64,id:crate::ObjectId| -> (out:Result<crate::delta_chain::Head,u8>)
-            ensures out matches Ok(head) ==> admitted_projection_record(p,id,delta_read,delta_version,check,head),
+            ensures out matches Ok(head) ==> admitted_projection_record(p,id,delta_version,check,head,storage@),
         {
-            match crate::projection_record::read_at(p,id,delta_version,crate::projection_record::ROOT_LABEL,delta_read,check) {
-                Ok(head) => Ok(head),
-                Err(crate::projection_record::LoadError::Source(e)) => Err(e),
-                Err(crate::projection_record::LoadError::Record(..)) => Err(3),
-            }
+            read_replayed_projection_record(p,id,point.0,point.1,point.2,delta_version,check,storage)
         };
         let resolve = |_p:&u64,id:crate::ObjectId| -> (out:Result<CapturedProjection,u8>)
             ensures out matches Ok(projection) ==>
@@ -1628,23 +1639,23 @@ mod recovery_row {
                         crate::delta_chain::empty_end(owner,id,steps,end,delta);
                     }
                     assert forall|i:int| 0 <= i < steps.len() implies
-                        #[trigger] admitted_projection_record(owner,steps[i].object,delta_read,delta_version,check,
-                            step_head(steps,end,i)) by {
+                        #[trigger] admitted_projection_record(owner,steps[i].object,delta_version,check,
+                            step_head(steps,end,i),storage@) by {
                         crate::delta_chain::at(owner,id,steps,end,delta,i);
                     }
                     if let Some(checkpoint) = end {
-                        assert(admitted_projection_record(owner,checkpoint,delta_read,delta_version,check,
-                            crate::delta_chain::Head::Checkpoint {tree:chain.tree,totals:chain.totals}));
+                        assert(admitted_projection_record(owner,checkpoint,delta_version,check,
+                            crate::delta_chain::Head::Checkpoint {tree:chain.tree,totals:chain.totals},storage@));
                     }
                     assert(exists|c:crate::delta_chain::Chain,last:Option<crate::ObjectId>|
-                        #[trigger] admitted_chain(owner,id,delta_read,delta_version,check,c,last,p)) by {
-                        assert(admitted_chain(owner,id,delta_read,delta_version,check,chain,end,p));
+                        #[trigger] admitted_chain(owner,id,delta_version,check,c,last,p,storage@)) by {
+                        assert(admitted_chain(owner,id,delta_version,check,chain,end,p,storage@));
                     }
                 }
 
-                assert(audit_record_chain(owner,requested,graph_read,delta_read,delta_version,check,g,p));
+                assert(audit_record_chain(owner,requested,graph_read,delta_version,check,g,p,storage@));
                 assert(exists|captured:crate::header_graph::Graph,projection:CapturedProjection|
-                    #[trigger] audit_record_chain(owner,requested,graph_read,delta_read,delta_version,check,captured,projection));
+                    #[trigger] audit_record_chain(owner,requested,graph_read,delta_version,check,captured,projection,storage@));
             }
         }
         out
