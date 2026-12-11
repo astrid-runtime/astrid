@@ -7,6 +7,24 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "native related reply can replace a storage error with absence",
+        Path("crates/astrid-storage/src/kv/entry.rs"),
+        lambda s: replace_once(
+            s,
+            "ensures out == match entry {\n"
+            "            Ok(Some(row)) => Ok(Self::Found(row)),\n"
+            "            Ok(None) => Ok(Self::Missing),\n"
+            "            Err(error) => Err(error),\n"
+            "        },",
+            "ensures entry.is_ok() ==> out == match entry {\n"
+            "            Ok(Some(row)) => Ok(Self::Found(row)),\n"
+            "            Ok(None) => Ok(Self::Missing),\n"
+            "            Err(error) => Err(error),\n"
+            "        },",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "native related second-read failure can become absence",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda s: replace_once(

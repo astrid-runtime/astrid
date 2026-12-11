@@ -487,7 +487,9 @@ from the caller's namespace and link key. The first read supplies the row
 that selects the second lookup, and both use the same captured header.
 The checked publication reports absence only if one of those exact reads
 returned no row. An error from the first read, key selector or second
-read reaches the caller unchanged.
+read reaches the caller unchanged. The native adapter maps the exact
+returned row to `Found` and absence to `Missing`, and passes storage errors
+through. This mapping cannot select the compatibility fallback.
 The UTF-8 adapter converts the generated ASCII bytes to a storage string. A native regression
 confirms that a mismatched user row is refused. Compatibility backends keep
 their separate point reads. The checked guest response projection passes

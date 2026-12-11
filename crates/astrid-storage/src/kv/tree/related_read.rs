@@ -41,11 +41,8 @@ where
                         Ok(key)
                     },
                     |context, header, key| context.projected_get(header, key),
-                )?;
-                Ok(match entry {
-                    Some(row) => KvRelatedRead::Found(row),
-                    None => KvRelatedRead::Missing,
-                })
+                );
+                KvRelatedRead::from_native(entry)
             })
         })
         .await

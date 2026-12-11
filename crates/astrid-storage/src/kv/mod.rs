@@ -152,7 +152,7 @@ pub(super) fn prefix_range_end(namespace: &str, prefix: &str) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 mod entry;
-pub use entry::KvEntry;
+pub use entry::{KvEntry, KvRelatedRead};
 
 /// A synchronous visitor borrowing one namespaced key/value at a time.
 ///
@@ -171,16 +171,6 @@ pub type KvWriteAdmission = Box<dyn FnOnce() -> Option<Box<dyn Send>> + Send>;
 
 /// Select a second key from the first row of a same-namespace snapshot.
 pub type KvRelatedKey = Box<dyn FnOnce(&[u8]) -> StorageResult<String> + Send>;
-
-/// Outcome of a related read from a native snapshot.
-pub enum KvRelatedRead {
-    /// This backend uses the compatibility point-read API.
-    Unsupported,
-    /// The first or second row was absent at the sampled root.
-    Missing,
-    /// The exact selected key and its value at the sampled root.
-    Found(KvEntry),
-}
 
 /// Raw key-value store trait.
 ///

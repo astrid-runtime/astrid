@@ -502,6 +502,18 @@ fn related_entry_preserves_second_refusal(
     )
 }
 
+/// The native adapter exposes the exact row, absence, or failure to identity.
+fn native_related_reply_keeps_outcome(entry:Result<Option<crate::kv_entry::KvEntry>,u8>)
+    -> (out:Result<crate::kv_entry::KvRelatedRead,u8>)
+    ensures match entry {
+        Ok(Some(row)) => out == Ok(crate::kv_entry::KvRelatedRead::Found(row)),
+        Ok(None) => out == Ok(crate::kv_entry::KvRelatedRead::Missing),
+        Err(error) => out == Err(error),
+    },
+{
+    crate::kv_entry::KvRelatedRead::from_native(entry)
+}
+
 fn related_snapshot_publishes_the_exact_key_and_value(
     namespace: String, key: String, physical: Vec<u8>, value: Vec<u8>,
 ) -> (out: Option<crate::kv_entry::KvEntry>)

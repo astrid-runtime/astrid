@@ -14,6 +14,33 @@ pub struct KvEntry {
     pub value: Vec<u8>,
 }
 
+/// Outcome of a related read from a native snapshot.
+pub enum KvRelatedRead {
+    /// This backend uses the compatibility point-read API.
+    Unsupported,
+    /// The first or second row was absent at the sampled root.
+    Missing,
+    /// The exact selected key and its value at the sampled root.
+    Found(KvEntry),
+}
+
+impl KvRelatedRead {
+    /// Publish a native related read without changing its row, absence, or error.
+    pub(crate) fn from_native<E>(entry:Result<Option<KvEntry>,E>) -> (out:Result<Self,E>)
+        ensures out == match entry {
+            Ok(Some(row)) => Ok(Self::Found(row)),
+            Ok(None) => Ok(Self::Missing),
+            Err(error) => Err(error),
+        },
+    {
+        match entry {
+            Ok(Some(row)) => Ok(Self::Found(row)),
+            Ok(None) => Ok(Self::Missing),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 type RelatedRow = ((String, Vec<u8>), Vec<u8>);
 
 impl KvEntry {
