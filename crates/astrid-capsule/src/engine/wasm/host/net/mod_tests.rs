@@ -27,6 +27,13 @@ async fn udp_stub_pollable_and_destructor_preserve_unrelated_resources() {
     HostPollable::drop(&mut state, child).unwrap();
     HostUdpSocket::drop(&mut state, Resource::new_borrow(chosen.rep())).unwrap();
     assert!(state.resource_table.get(&chosen).is_ok());
+    let dependent = state
+        .resource_table
+        .push_child("dependent", &chosen)
+        .unwrap();
+    HostUdpSocket::drop(&mut state, Resource::new_own(chosen.rep())).unwrap();
+    assert!(state.resource_table.get(&chosen).is_ok());
+    assert_eq!(state.resource_table.delete(dependent).unwrap(), "dependent");
     HostUdpSocket::drop(&mut state, Resource::new_own(chosen.rep())).unwrap();
 
     assert!(state.resource_table.get(&chosen).is_err());
