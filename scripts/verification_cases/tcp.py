@@ -103,6 +103,15 @@ def audit_and_peer_defects():
     )
 
     yield (
+        "UDP disposal calls deletion for a borrowed handle",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "    if owned { Some(delete(rep)) } else { None }",
+            "    Some(delete(rep))"),
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+    )
+
+    yield (
         "UDP disposal may select a different representation",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
         lambda source: replace_once(source,
