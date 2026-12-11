@@ -9,16 +9,24 @@ use astrid_core::local_transport;
 /// without holding the mount reservation mutex. The caller still checks the
 /// selected endpoint under the mutex before removing its lease.
 pub(super) async fn wait_until_absent(path: &Path) -> io::Result<()> {
+    wait_for_probe(|| {
+        let endpoint = path.to_owned();
+        async move {
+            tokio::task::spawn_blocking(move || local_transport::endpoint_is_present(&endpoint))
+                .await
+                .map_err(io::Error::other)?
+        }
+    })
+    .await
+}
+
+async fn wait_for_probe<F>(probe: impl Fn() -> F) -> io::Result<()>
+where
+    F: std::future::Future<Output = io::Result<bool>>,
+{
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            // The probe may wait in Win32, so keep it off the runtime worker.
-            let endpoint = path.to_owned();
-            let observed = tokio::task::spawn_blocking(move || {
-                local_transport::endpoint_is_present(&endpoint)
-            })
-            .await
-            .map_err(io::Error::other)?;
-            if super::lease_authority::retirement::endpoint_absent(observed)? {
+            if super::lease_authority::retirement::endpoint_absent(probe().await)? {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -36,6 +44,19 @@ pub(super) async fn wait_until_absent(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn probe_error_stops_the_wait_without_retry() {
+        let calls = std::cell::Cell::new(0);
+        let err = wait_for_probe(|| {
+            calls.set(calls.get() + 1);
+            std::future::ready(Err(io::Error::from(io::ErrorKind::PermissionDenied)))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(calls.get(), 1);
+    }
 
     #[tokio::test]
     async fn live_endpoint_times_out_without_removing_the_endpoint() {

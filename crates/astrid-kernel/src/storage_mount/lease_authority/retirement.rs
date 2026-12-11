@@ -90,6 +90,28 @@ pub(crate) fn retire_after_drain<T, R, E, Reject, Retire>(
     }
 }
 
+/// Construct a native probe for the selected lease's endpoint.
+#[cfg(any(windows, verus_keep_ghost))]
+pub(crate) fn select_endpoint_probe<L, P, Work, Endpoint, Probe>(
+    lease: &L, endpoint: Endpoint, probe: Probe,
+) -> (work: Work)
+    where Endpoint: FnOnce(&L) -> P, Probe: FnOnce(P) -> Work,
+    requires endpoint.requires((lease,)),
+        forall|path: P| #[trigger] endpoint.ensures((lease,), path) ==> probe.requires((path,)),
+    ensures exists|path: P|
+        #[trigger] endpoint.ensures((lease,), path) && #[trigger] probe.ensures((path,), work),
+{
+    let path = endpoint(lease);
+    let work = probe(path);
+    proof {
+        assert(exists|selected: P| #[trigger] endpoint.ensures((lease,), selected)
+            && #[trigger] probe.ensures((selected,), work)) by {
+            assert(endpoint.ensures((lease,), path) && probe.ensures((path,), work));
+        }
+    }
+    work
+}
+
 /// A Windows probe finishes the wait only when it reports absence.
 #[cfg(any(windows, verus_keep_ghost))]
 pub(crate) fn endpoint_absent<E>(observed: Result<bool,E>) -> (out:Result<bool,E>)

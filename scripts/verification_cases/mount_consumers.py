@@ -169,6 +169,16 @@ def consumer_defects():
         ),
     )
     yield (
+        "Windows probe may lose the selected lease endpoint",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(
+            text,
+            "        #[trigger] endpoint.ensures((lease,), path) && #[trigger] probe.ensures((path,), work),",
+            "        #[trigger] probe.ensures((path,), work),",
+        ),
+        Path("verification/hosted_mount_admission.rs"),
+    )
+    yield (
         "Windows pipe probe may lose the distinction between presence and absence",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(
