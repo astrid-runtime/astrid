@@ -182,6 +182,11 @@ def defects():
             lambda source: replace_once(source, "while i < grants.len()", "while i < grants.len() && i == 0"),
         ),
         (
+            "identity link address omits the platform-user component",
+            Path("crates/astrid-storage/src/identity/record_binding.rs"),
+            lambda source: replace_once(source, "key.push_str(platform_user);", ""),
+        ),
+        (
             "identity reads may disclose a record at a different address",
             Path("crates/astrid-storage/src/identity/record_binding.rs"),
             lambda source: replace_once(source, "let bound = if same", "let bound = if true"),

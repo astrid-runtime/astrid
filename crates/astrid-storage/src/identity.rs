@@ -111,7 +111,7 @@ impl KvIdentityStore {
 
     /// Build the KV key for a platform link.
     fn link_key(platform: &str, platform_user_id: &str) -> String {
-        format!("link/{platform}/{platform_user_id}")
+        record_binding::link_key(platform, platform_user_id)
     }
 
     /// Build the KV key for a name-to-UUID index entry.

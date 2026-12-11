@@ -376,7 +376,10 @@ storage address before disclosing it. A regression checks refusal for both a
 misaddressed link and a misaddressed user. A native process-exit regression
 recovers an acknowledged link through direct lookup and reverse scan, then
 recovers its acknowledged unlink while preserving a user and a link on a
-different platform. The machine-checked refinement from identity requests
+different platform. Resolve, link, unlink and stored-link binding share the
+checked durable address encoder. For normalized platforms without a slash,
+the proof shows that equal addresses imply identical platform and user
+components. The machine-checked refinement from identity requests
 to physical recovery, and from retirement to backend completion, remains open.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |

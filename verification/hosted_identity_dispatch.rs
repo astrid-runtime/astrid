@@ -59,4 +59,26 @@ fn selected_identity_record(expected: u128, decoded: (u128,u64), mismatch: u8)
             ensures same == (*expected == *observed), { *expected == *observed })
 }
 
+fn unlink_at_same_address_selects_same_link(
+    link_platform: &str, link_user: &str, unlink_platform: &str, unlink_user: &str,
+) -> (same: bool)
+    requires
+        forall|i: int| 0 <= i < link_platform@.len() ==> link_platform@[i] != '/',
+        forall|i: int| 0 <= i < unlink_platform@.len() ==> unlink_platform@[i] != '/',
+    ensures same == (link_platform@ == unlink_platform@ && link_user@ == unlink_user@),
+{
+    use crate::identity_record_binding::{link_key, same_address_identifies_same_link};
+    let inserted = link_key(link_platform, link_user);
+    let removed = link_key(unlink_platform, unlink_user);
+    let same = inserted.as_str() == removed.as_str();
+    if same {
+        proof {
+            same_address_identifies_same_link(
+                link_platform@, link_user@, unlink_platform@, unlink_user@,
+            );
+        }
+    }
+    same
+}
+
 }
