@@ -204,6 +204,16 @@ fn dependent_snapshot_user_key(
     )
 }
 
+/// A successful related reply must have the exact key supplied by the selector.
+fn identity_related_reply_key<R>(selected:Option<&[u8]>,observed:&[u8],row:R) -> (out:Result<R,u8>)
+    ensures
+        selected.is_none() ==> out == Err(1u8),
+        selected matches Some(key) && key@ != observed@ ==> out == Err(1u8),
+        selected matches Some(key) && key@ == observed@ ==> out == Ok(row),
+{
+    crate::identity_snapshot_address::require_selected_key(selected,observed,row,1u8)
+}
+
 fn snapshot_capture_uses_the_requested_owner(
     owner: u64, sampled: Result<Option<u64>, u8>,
 ) -> (out: Result<(u64, Option<(u64, u64)>), u8>)

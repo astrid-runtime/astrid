@@ -14,13 +14,16 @@ impl KvIdentityStore {
         address: &str,
     ) -> Result<KvRelatedRead, IdentityError> {
         let first = address.to_owned();
-        self.kv
+        let selected = Arc::new(Mutex::new(None));
+        let capture = Arc::clone(&selected);
+        let outcome = self
+            .kv
             .backend()
             .get_related(
                 self.kv.namespace(),
                 address,
                 Box::new(move |value| {
-                    super::snapshot_address::resolve_user_key(
+                    let key = super::snapshot_address::resolve_user_key(
                         first.as_str(),
                         value,
                         |bytes| {
@@ -30,11 +33,28 @@ impl KvIdentityStore {
                         Self::bind_link_address,
                         |row| row.astrid_user_id.into_bytes(),
                     )
-                    .map(Self::user_key_text)
+                    .map(Self::user_key_text)?;
+                    *capture.lock() = Some(key.clone());
+                    Ok(key)
                 }),
             )
             .await
-            .map_err(super::persistence::storage_error)
+            .map_err(super::persistence::storage_error)?;
+        match outcome {
+            KvRelatedRead::Found(row) => {
+                let key = selected.lock();
+                super::snapshot_address::require_selected_key(
+                    key.as_deref().map(str::as_bytes),
+                    row.key.as_bytes(),
+                    (),
+                    IdentityError::Storage(
+                        "identity snapshot did not return the selected user key".into(),
+                    ),
+                )?;
+                Ok(KvRelatedRead::Found(row))
+            },
+            other => Ok(other),
+        }
     }
 
     pub(super) fn snapshot_user(

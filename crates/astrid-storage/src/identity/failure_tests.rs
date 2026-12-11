@@ -17,6 +17,7 @@ struct FailingSetKv {
     relink_after_scan: std::sync::Mutex<Option<(String, Vec<u8>)>>,
     reassign_before_delete: std::sync::Mutex<Option<(String, Vec<u8>)>>,
     scan_override: std::sync::Mutex<Option<Vec<crate::kv::KvEntry>>>,
+    related_override: std::sync::Mutex<Option<(bool, crate::kv::KvEntry)>>,
     pause_user_delete: std::sync::Mutex<Option<Arc<PauseUserDelete>>>,
 }
 
@@ -59,6 +60,26 @@ impl KvStore for FailingSetKv {
             self.link_gets.fetch_add(1, Ordering::SeqCst);
         }
         self.inner.get(namespace, key).await
+    }
+
+    async fn get_related(
+        &self,
+        namespace: &str,
+        key: &str,
+        select: crate::kv::KvRelatedKey,
+    ) -> StorageResult<crate::kv::KvRelatedRead> {
+        use crate::kv::KvRelatedRead;
+        let outcome = self.related_override.lock().unwrap().take();
+        let Some((run_selector, reply)) = outcome else {
+            return Ok(KvRelatedRead::Unsupported);
+        };
+        if run_selector {
+            let Some(link) = self.inner.get(namespace, key).await? else {
+                return Ok(KvRelatedRead::Missing);
+            };
+            assert_ne!(select(&link)?, reply.key);
+        }
+        Ok(KvRelatedRead::Found(reply))
     }
 
     async fn list_entries_with_prefix(
@@ -486,6 +507,38 @@ async fn failed_conditional_cleanup_preserves_the_user_name_and_link() {
     assert_eq!(
         store.resolve("service", "target").await.unwrap(),
         Some(target)
+    );
+}
+
+#[tokio::test]
+async fn identity_snapshot_refuses_a_different_user_or_an_unselected_reply() {
+    let backend = Arc::new(FailingSetKv::default());
+    let scope = ScopedKvStore::new(backend.clone(), "system:identity").unwrap();
+    let store = KvIdentityStore::new(scope.clone());
+    let linked = store.create_user(Some("linked")).await.unwrap();
+    let other = store.create_user(Some("other")).await.unwrap();
+    store
+        .link("matrix", "target", linked.id, "test")
+        .await
+        .unwrap();
+
+    let key = KvIdentityStore::user_key(other.id);
+    let value = scope.get(&key).await.unwrap().unwrap();
+    for run_selector in [true, false] {
+        let reply = crate::kv::KvEntry {
+            namespace: "system:identity".to_owned(),
+            key: key.clone(),
+            value: value.clone(),
+        };
+        *backend.related_override.lock().unwrap() = Some((run_selector, reply));
+        assert!(matches!(
+            store.resolve("matrix", "target").await,
+            Err(IdentityError::Storage(reason)) if reason.contains("did not return the selected user key")
+        ));
+    }
+    assert_eq!(
+        store.resolve("matrix", "target").await.unwrap(),
+        Some(linked)
     );
 }
 

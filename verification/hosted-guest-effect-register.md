@@ -471,7 +471,10 @@ builder writes the canonical spelling of that UUID. The verifier checks
 that the snapshot address parser returns the original UUID from this key.
 The production related-read selector composes link decoding, link address
 binding and UUID extraction with that encoder. The returned key spells the
-UUID from the exact link admitted by those steps.
+UUID from the exact link admitted by those steps. Before decoding the
+related backend reply, the identity adapter requires its returned key to
+match the key recorded by that same selector. A found reply without a
+selection or carrying another key is refused.
 The UTF-8 adapter converts the generated ASCII bytes to a storage string. A native regression
 confirms that a mismatched user row is refused. Compatibility backends keep
 their separate point reads. The checked guest response projection passes

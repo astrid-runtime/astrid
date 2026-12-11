@@ -79,6 +79,23 @@ pub(super) fn resolve_user_key<Row,E,D,B,I>(
     out
 }
 
+/// A related-read result must carry the key selected by its callback.
+pub(super) fn require_selected_key<T,E>(
+    selected:Option<&[u8]>,observed:&[u8],row:T,mismatch:E,
+) -> (out:Result<T,E>)
+    ensures out == if selected matches Some(key) && key@ == observed@ {
+        Ok(row)
+    } else { Err(mismatch) },
+{
+    let Some(key) = selected else { return Err(mismatch); };
+    if key == observed {
+        assert(key@ =~= observed@);
+        Ok(row)
+    } else {
+        Err(mismatch)
+    }
+}
+
 /// Admit only canonical user addresses within the scope of this read.
 pub(super) fn user_id(expected: &[u8], observed: &[u8], key: &[u8])
     -> (out: Result<[u8; 16], AddressError>)

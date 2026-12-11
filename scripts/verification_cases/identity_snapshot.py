@@ -7,6 +7,18 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "identity related result may substitute the selected key",
+        Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
+        lambda s: replace_once(
+            s,
+            "ensures out == if selected matches Some(key) && key@ == observed@ {\n"
+            "        Ok(row)\n"
+            "    } else { Err(mismatch) },",
+            "ensures out.is_ok() ==> out == Ok(row),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "dependent identity key may misrepresent the selected UUID",
         Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
         lambda s: replace_once(
