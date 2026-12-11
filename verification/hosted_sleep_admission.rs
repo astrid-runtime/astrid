@@ -58,4 +58,21 @@ fn bounded_sleep_refusal(requested:u64,cancelled:bool) -> (out:Result<(),u8>)
     )
 }
 
+fn sleep_uses_the_admitted_device_and_operation(
+    principal:Result<u64,u8>, device:Result<u64,u8>,
+) -> (out:Result<(u64,u64),u8>)
+    ensures out == match principal {
+        Err(error) => Err(error),
+        Ok(guard) => match device {
+            Err(error) => Err(error),
+            Ok(session) => Ok((guard,session)),
+        },
+    },
+{
+    crate::sleep_admission::admit_sleep(
+        || -> (out:Result<u64,u8>) ensures out == principal, { principal },
+        || -> (out:Result<u64,u8>) ensures out == device, { device },
+    )
+}
+
 }

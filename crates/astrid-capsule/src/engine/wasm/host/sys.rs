@@ -176,8 +176,10 @@ impl sys::Host for HostState {
                     ErrorCode::CapabilityDenied,
                 )
             };
-            let _operation = self.begin_host_operation().map_err(refusal)?;
-            let device = self.begin_device_operation().map_err(refusal)?;
+            let (_operation, device) = sleep_admission::admit_sleep(
+                || self.begin_host_operation().map_err(refusal),
+                || self.begin_device_operation().map_err(refusal),
+            )?;
             let duration = std::time::Duration::from_nanos(duration_ns);
             let completed = sleep::wait(
                 &self.runtime_handle,

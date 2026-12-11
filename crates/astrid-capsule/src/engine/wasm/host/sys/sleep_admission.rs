@@ -26,6 +26,25 @@ pub(super) fn wait_for_guest_duration<T,E,Wait>(
     wait(selected)
 }
 
+/// Acquire both guards in order before entering the guest sleep wait.
+pub(super) fn admit_sleep<O,D,E,Operation,Device>(
+    begin:Operation, device:Device,
+) -> (out:Result<(O,D),E>)
+    where Operation:FnOnce()->Result<O,E>, Device:FnOnce()->Result<D,E>,
+    requires begin.requires(()), device.requires(()),
+    ensures match out {
+        Ok((operation,session)) => begin.ensures((),Ok(operation))
+            && device.ensures((),Ok(session)),
+        Err(error) => begin.ensures((),Err(error))
+            || (exists|operation:O| #[trigger] begin.ensures((),Ok(operation))
+                && device.ensures((),Err(error))),
+    },
+{
+    let operation = begin()?;
+    let session = device()?;
+    Ok((operation,session))
+}
+
 /// Select the guest denial for an admission that has already failed.
 pub(super) fn refused_sleep<E>(observed_cancelled:bool, cancelled:E, denied:E) -> (error:E)
     ensures error == if observed_cancelled { cancelled } else { denied },

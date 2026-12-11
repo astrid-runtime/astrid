@@ -272,6 +272,14 @@ def defects():
         ),
 
         (
+            "guest sleep may retain a different admitted device",
+            sleep,
+            lambda text: replace_once(text,
+                "&& device.ensures((),Ok(session)),",
+                "&& (exists|other:D| #[trigger] device.ensures((),Ok(other))),"),
+            Path("verification/hosted_sleep_admission.rs"),
+        ),
+        (
             "cancelled sleep admission may report a capability denial",
             sleep,
             lambda text: replace_once(text,
