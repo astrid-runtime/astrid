@@ -483,25 +483,56 @@ fn read_recovered_audit_overlay(
     )
 }
 
+/// Decode the supplied descriptor through the same resolver as native KV.
+fn decode_audit_spill<L,C>(
+    object: crate::ObjectId, length: u64, plain: crate::ObjectFormatVersion,
+    chunked: crate::ObjectFormatVersion, load: L, chunk: C,
+) -> (out: Result<Vec<u8>,crate::spill_record::ResolveError<u8>>)
+    where L: FnOnce(crate::ObjectId)->Result<crate::ObjectRecord,u8>,
+        C: FnOnce(crate::ObjectId,u64,&crate::ObjectRecord)->Result<Vec<u8>,u8>,
+    requires forall|id:crate::ObjectId| #[trigger] load.requires((id,)),
+        forall|id:crate::ObjectId,n:u64,r:&crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+    ensures out matches Ok(bytes) ==> exists|record:crate::ObjectRecord|
+        #[trigger] load.ensures((object,),Ok(record)) &&
+        if record.contents().1 == chunked.number() {
+            chunk.ensures((object,length,&record),Ok(bytes))
+        } else {
+            crate::spill_record::valid_payload(&record,plain,length) && bytes@ == record.contents().2
+        },
+{
+    crate::spill_record::resolve(
+        &crate::checkpoint_value::ValueSlot::Spilled {object,length}, plain, chunked, load, chunk,
+    )
+}
+
 /// Successful replay returns the final matching write or deletion, including
 /// bytes loaded by the exact persisted spill descriptor.
-fn replay_audit_delta<L>(
+fn replay_audit_delta<L,C>(
     namespace: &str, key: &str, root: crate::RootState, object: crate::ObjectId,
     candidate: Option<Vec<u8>>, initial: crate::overlay::OverlayMap,
     totals: crate::checkpoint_totals::NodeTotals, tree: Option<crate::ObjectId>, checkpoint: Option<Vec<u8>>,
-    rows: Vec<crate::delta_mutation::Mutation>, Ghost(last): Ghost<int>, load: L,
+    rows: Vec<crate::delta_mutation::Mutation>, Ghost(last): Ghost<int>,
+    plain: crate::ObjectFormatVersion, chunked: crate::ObjectFormatVersion, load: L, chunk: C,
 ) -> (out: Result<Option<Vec<u8>>, crate::overlay_batch::Failure<u8>>)
-    where L: Fn(crate::ObjectId, u64)->Result<Vec<u8>,u8> + Copy,
+    where L: Fn(crate::ObjectId)->Result<crate::ObjectRecord,u8> + Copy,
+        C: Fn(crate::ObjectId,u64,&crate::ObjectRecord)->Result<Vec<u8>,u8> + Copy,
     requires initial.ordered_snapshot(),
-        forall|object:crate::ObjectId, length:u64| #[trigger] load.requires((object,length)),
+        forall|id:crate::ObjectId| #[trigger] load.requires((id,)),
+        forall|id:crate::ObjectId,n:u64,r:&crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
         0 <= last < rows.len(),
         match rows@[last].value {
             None => candidate.is_none(),
             Some(crate::checkpoint_value::ValueSlot::Inline(bytes)) => candidate == Some(bytes),
             Some(crate::checkpoint_value::ValueSlot::Spilled {object,length}) =>
-                forall|bytes:Vec<u8>| #[trigger] load.ensures((object,length),Ok(bytes))
+                forall|record:crate::ObjectRecord, bytes:Vec<u8>|
+                    #[trigger] load.ensures((object,),Ok(record)) &&
+                    #[trigger] chunk.ensures((object,length,&record),Ok(bytes))
                     ==> crate::kv_replacement::bytes(candidate) == Some(bytes@),
         },
+        rows@[last].value matches Some(crate::checkpoint_value::ValueSlot::Spilled {object,length}) ==>
+            forall|record:crate::ObjectRecord| #[trigger] load.ensures((object,),Ok(record)) &&
+                record.contents().1 != chunked.number() && crate::spill_record::valid_payload(&record,plain,length)
+                ==> crate::kv_replacement::bytes(candidate) == Some(record.contents().2),
         rows@[last].key@ == vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
             + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@),
         forall|i:int| last < i < rows.len() ==> #[trigger] rows@[i].key@ != rows@[last].key@,
@@ -524,12 +555,20 @@ fn replay_audit_delta<L>(
     let value = |_: (), slot: &ValueSlot| -> (out: Result<((), Vec<u8>), u8>)
         ensures out matches Ok(((), bytes)) ==> match slot {
             ValueSlot::Inline(source) => bytes@ == source@,
-            ValueSlot::Spilled { object, length } => load.ensures((*object,*length),Ok(bytes)),
+            ValueSlot::Spilled { object, length } => exists|record:crate::ObjectRecord|
+                #[trigger] load.ensures((*object,),Ok(record)) &&
+                if record.contents().1 == chunked.number() {
+                    chunk.ensures((*object,*length,&record),Ok(bytes))
+                } else { crate::spill_record::valid_payload(&record,plain,*length) && bytes@ == record.contents().2 },
         },
     {
         match slot {
             ValueSlot::Inline(bytes) => Ok(((), bytes.clone())),
-            ValueSlot::Spilled {object,length} => Ok(((), load(*object,*length)?)),
+            ValueSlot::Spilled {object,length} => match decode_audit_spill(*object,*length,plain,chunked,load,chunk) {
+                Ok(bytes) => Ok(((), bytes)),
+                Err(crate::spill_record::ResolveError::Source(error)) => Err(error),
+                Err(crate::spill_record::ResolveError::Invalid(_)) => Err(1u8),
+            },
         }
     };
     let result = initial.recover(((), totals), tree, object, &rows, read, value);
@@ -554,7 +593,11 @@ fn replay_audit_delta<L>(
             assert(crate::replay_values::finish((), None, crate::replay_values::borrowed(&rows@[last].value), value, Ok(((), pair))));
         }
         if let Some(ValueSlot::Spilled {object,length}) = rows@[last].value {
-            assert(pair.1 matches Some(bytes) && load.ensures((object,length),Ok(bytes)));
+            let bytes = pair.1.unwrap();
+            let record = choose|record:crate::ObjectRecord| #[trigger] load.ensures((object,),Ok(record)) &&
+                if record.contents().1 == chunked.number() { chunk.ensures((object,length,&record),Ok(bytes)) }
+                else { crate::spill_record::valid_payload(&record,plain,length) && bytes@ == record.contents().2 };
+            assert(crate::kv_replacement::bytes(candidate) == Some(bytes@));
         }
         assert(crate::kv_replacement::bytes(pair.1) == crate::kv_replacement::bytes(candidate));
     }
