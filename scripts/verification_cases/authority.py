@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "pool retirement detaches the replacement queue instead of its Stores",
+            Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
+            lambda text: replace_once(text,
+                "    std::mem::swap(queue, &mut replacement);",
+                "    let _ = &mut replacement;"),
+        ),
+        (
             "pool retirement releases Stores while its evictor is pending",
             Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
             lambda text: replace_once(text,

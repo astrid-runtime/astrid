@@ -312,10 +312,13 @@ impl CapsuleInstancePool {
     /// Close future checkouts and release the Stores returned by drained calls.
     pub(super) async fn retire_stores(&self) {
         self.permits.close();
-        if let Some(task) = &self.evict_task {
-            task.abort();
-        }
-        let release = || std::mem::take(&mut *self.available.lock().expect("poisoned pool"));
+        self.evict_task.iter().for_each(JoinHandle::abort);
+        let release = || {
+            super::worker_join::detach_idle_stores(
+                &mut *self.available.lock().expect("poisoned pool"),
+                VecDeque::new(),
+            )
+        };
         loop {
             if let Some(stores) = super::worker_join::finish_pool_retirement(
                 &self.evict_task,
@@ -329,10 +332,7 @@ impl CapsuleInstancePool {
         }
     }
 
-    /// Invoke the production Store factory twice.
-    ///
-    /// The load path captures that factory. Calling it here is what fails if
-    /// two Stores are handed one shared identity registry.
+    /// Invoke the production factory twice to detect shared Store identity state.
     #[cfg(test)]
     pub(super) fn two_factory_states(&self) -> (HostState, HostState) {
         let first = (self.builder.make_state)();

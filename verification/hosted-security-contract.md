@@ -442,7 +442,9 @@ native waiter observes retirement completion. A native regression cancels
 unload at this boundary and retries against the same pool and eviction task.
 Pool retirement samples the same eviction handle before permitting any idle
 Store release. An incomplete observation retains the queue and yields before
-trying again. Native Tokio completion and Store drops remain assumptions.
+trying again. The checked queue transfer then replaces the pool's idle queue
+with an empty queue and gives cleanup the exact former queue to drop outside
+the mutex. Native Tokio completion and Store drops remain assumptions.
 Native signal delivery and child exit remain separate obligations. The verified transfer covers the
 candidate slot and permit; the existing verified work fence covers close and
 drain counting. Tokio scheduling, engine teardown including process

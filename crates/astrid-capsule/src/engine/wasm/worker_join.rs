@@ -64,6 +64,15 @@ fn cancelled_pool_retirement_preserves_retry(pool: &mut Option<u64>, completed: 
     observed
 }
 
+/// Transfer the original idle queue, replacing it with the supplied empty queue.
+pub(super) fn detach_idle_stores<Q>(queue: &mut Q, empty: Q) -> (detached: Q)
+    ensures detached == *old(queue), *final(queue) == empty,
+{
+    let mut replacement = empty;
+    std::mem::swap(queue, &mut replacement);
+    replacement
+}
+
 /// Release idle Stores only after completion of the selected eviction task.
 pub(super) fn finish_pool_retirement<T, R, Finished, Release>(
     task: &Option<T>, finished: Finished, release: Release,
@@ -92,7 +101,12 @@ fn pool_waits_for_its_own_evictor(task: Option<u64>, completed: u64, idle_stores
     finish_pool_retirement(&task,
         |observed: &u64| -> (done: bool) ensures done == (*observed == completed),
         { *observed == completed },
-        || -> (released: u64) ensures released == idle_stores, { idle_stores },
+        || -> (released: u64) ensures released == idle_stores, {
+            let mut queue = idle_stores;
+            let stores = detach_idle_stores(&mut queue, 0);
+            assert(queue == 0);
+            stores
+        },
     )
 }
 
