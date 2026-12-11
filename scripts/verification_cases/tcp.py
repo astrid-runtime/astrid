@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "DNS worker may resolve a different hostname",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "&& resolve.ensures((input,),result))),",
+            "&& (exists|other:Input| #[trigger] resolve.ensures((other,),result)))),"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "cancelled DNS result may reach the formatter",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
         lambda source: replace_once(source,

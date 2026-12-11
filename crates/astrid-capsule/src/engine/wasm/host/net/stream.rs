@@ -218,15 +218,16 @@ impl DnsWork {
 }
 
 /// Capacity and authority stay with the blocking worker until it exits.
-pub(super) async fn run_dns_worker<T: Send + 'static>(
+pub(super) async fn run_dns_worker<Input: Send + 'static, T: Send + 'static>(
     work: DnsWork,
-    resolve: impl FnOnce() -> Result<T, ErrorCode> + Send + 'static,
+    input: Input,
+    resolve: impl FnOnce(Input) -> Result<T, ErrorCode> + Send + 'static,
 ) -> Result<T, ErrorCode> {
     let task = tokio::task::spawn_blocking(move || {
         // OS resolution can block. Keep the owned authority, but release
         // the synchronous start checks before entering the resolver.
         let (_work, result) =
-            super::destinations::run_admitted_dns_work(work, DnsWork::may_start, resolve);
+            super::destinations::run_admitted_dns_work(work, input, DnsWork::may_start, resolve);
         result.unwrap_or(Err(ErrorCode::Closed))
     });
     tokio_util::task::AbortOnDropHandle::new(task)

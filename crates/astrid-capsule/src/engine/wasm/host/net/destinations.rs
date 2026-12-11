@@ -255,17 +255,19 @@ pub(super) fn dns_bound_effect<I,T,Effect>(live:bool, input:I, effect:Effect)
 }
 
 /// Return the worker's owned admission only after its start check and resolver step.
-pub(super) fn run_admitted_dns_work<Work,T,Gate,Resolve>(work:Work, gate:Gate, resolve:Resolve)
+pub(super) fn run_admitted_dns_work<Work,Input,T,Gate,Resolve>(
+    work:Work, input:Input, gate:Gate, resolve:Resolve,
+)
     -> (out:(Work,Option<T>))
-    where Gate:FnOnce(&Work)->bool, Resolve:FnOnce()->T,
-    requires gate.requires((&work,)), resolve.requires(()),
+    where Gate:FnOnce(&Work)->bool, Resolve:FnOnce(Input)->T,
+    requires gate.requires((&work,)), resolve.requires((input,)),
     ensures out.0 == work,
         (gate.ensures((&work,),false) && out.1.is_none()) ||
         (gate.ensures((&work,),true) && (out.1 matches Some(result)
-            && resolve.ensures((),result))),
+            && resolve.ensures((input,),result))),
 {
     let started = gate(&work);
-    let result = if started { Some(resolve()) } else { None };
+    let result = dns_bound_effect(started,input,resolve);
     (work,result)
 }
 

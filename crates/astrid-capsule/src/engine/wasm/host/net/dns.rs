@@ -67,9 +67,9 @@ pub(super) fn lookup_host(state: &HostState, host: &str) -> Result<Vec<String>, 
         |host| {
             let owned_host = host.to_owned();
             Ok(stream::lookup_dns(state, &cancel, admission, |work| {
-                stream::run_dns_worker(work, move || {
+                stream::run_dns_worker(work, owned_host, |host| {
                     use std::net::ToSocketAddrs as _;
-                    (owned_host.as_str(), 0)
+                    (host.as_str(), 0)
                         .to_socket_addrs()
                         .map(|addresses| addresses.collect())
                         .map_err(|_| ErrorCode::NameUnresolvable)

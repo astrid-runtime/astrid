@@ -652,7 +652,7 @@ async fn dns_native_worker_keeps_its_slot_after_guest_cancellation() {
         let cancel = cancel.clone();
         move || {
             stream::lookup_dns(&state, &cancel, admission, |work| {
-                stream::run_dns_worker(work, move || {
+                stream::run_dns_worker(work, (), move |()| {
                     entered.send(()).unwrap();
                     blocked.recv_timeout(span).unwrap();
                     Ok(vec!["1.1.1.1:0".parse().unwrap()])
@@ -706,7 +706,7 @@ async fn dns_worker_refuses_to_start_if_principal_retires_after_submission() {
         // The captured observer is still live, but retirement has won by
         // the time the submitted native worker checks its start authority.
         tracker.retire(&principal);
-        stream::run_dns_worker(work, || Ok(vec!["1.1.1.1:0".parse().unwrap()]))
+        stream::run_dns_worker(work, (), |()| Ok(vec!["1.1.1.1:0".parse().unwrap()]))
     });
 
     assert!(matches!(result, Err(ErrorCode::Closed)));
