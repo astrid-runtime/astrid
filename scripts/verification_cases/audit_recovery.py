@@ -455,3 +455,13 @@ def audit_durability_consumers():
             "    let bytes = append_siblings(Vec::new(),Vec::new(),append,child_bytes)?;",
         ),
     )
+    yield (
+        "recursive child handoff drops its output contract",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "        ensures step.ensures((state,self),out),",
+            "        ensures true,",
+        ),
+        Path("verification/hosted_chunk_tree_range.rs"),
+    )

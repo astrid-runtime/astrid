@@ -125,6 +125,19 @@ fn recursive_child_context<R>(depth:u32,parent_ends:bool,visit:child_range::Visi
     child_range::recursive_child(visit,record,depth,parent_ends,count)
 }
 
+/// A successful handoff keeps the exact child contribution after the prior bytes.
+fn recursive_child_output<R,F>(initial:Vec<u8>,child:child_range::Child<R>,step:F,
+    suffix:Ghost<spec_fn(child_range::Child<R>)->Seq<u8>>)
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where F:FnOnce(Vec<u8>,child_range::Child<R>)->Result<Vec<u8>,chunk_range::Error>,
+    requires step.requires((initial,child)),
+        forall|next:Vec<u8>| #[trigger] step.ensures((initial,child),Ok(next)) ==>
+            next@ == initial@ + (suffix@)(child),
+    ensures out matches Ok(bytes) ==> bytes@ == initial@ + (suffix@)(child),
+{
+    child.append(initial,step)
+}
+
 /// The native sibling loop gives recursion the loaded pairs in exact input order.
 fn recursive_order<R>(pairs:Vec<(child_range::Visit,R)>)
     -> (out:Result<Vec<(child_range::Visit,R)>,()>)

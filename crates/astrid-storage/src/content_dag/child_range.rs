@@ -401,6 +401,17 @@ pub(super) fn recursive_child<R>(visit:Visit,record:R,parent_depth:u32,parent_en
     Child { visit,record,depth,ends_file }
 }
 
+impl<R> Child<R> {
+    /// Hand the exact child and traversal state to the recursive step.
+    pub(super) fn append<S,E,F>(self,state:S,step:F) -> (out:Result<S,E>)
+        where F:FnOnce(S,Child<R>)->Result<S,E>,
+        requires step.requires((state,self)),
+        ensures step.ensures((state,self),out),
+    {
+        step(state,self)
+    }
+}
+
 /// Pass the selected visit and its paired record together into recursion.
 pub(super) fn descend<R,T,E,VisitChild>(
     pair: (Visit,R), visit: VisitChild,
