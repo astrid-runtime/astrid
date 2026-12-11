@@ -178,20 +178,25 @@ impl KvAuditStorage {
             self.persist_sealed_segment(intent.segment_key.as_ref(), &intent.next_metadata)
         })?
         .await;
-        super::binding::after_write(&intent, segment_written, |intent| async move {
-            let next_global = serde_json::to_vec(&intent.next_global)
-                .map_err(|error| AuditError::SerializationError(error.to_string()))?;
-            self.recover_cas(
-                NS_GLOBAL_METADATA,
-                "current",
-                intent.expected_global.as_deref(),
-                &next_global,
-            )
-            .await
-        })?
-        .await?;
-        self.apply_http_pending_change(&intent.entry).await?;
-        self.remove_append_intent().await?;
+        let global_written =
+            super::binding::after_write(&intent, segment_written, |intent| async move {
+                let next_global = serde_json::to_vec(&intent.next_global)
+                    .map_err(|error| AuditError::SerializationError(error.to_string()))?;
+                self.recover_cas(
+                    NS_GLOBAL_METADATA,
+                    "current",
+                    intent.expected_global.as_deref(),
+                    &next_global,
+                )
+                .await
+            })?
+            .await;
+        let pending_written =
+            super::binding::after_write(&intent.entry, global_written, |entry| {
+                self.apply_http_pending_change(entry)
+            })?
+            .await;
+        super::binding::after_write((), pending_written, |()| self.remove_append_intent())?.await?;
         Ok(())
     }
 

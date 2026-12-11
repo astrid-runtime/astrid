@@ -114,4 +114,21 @@ fn replay_global_publication(
     )
 }
 
+/// The intent becomes removable only after global and pending-state writes.
+fn replay_intent_removal(
+    entry: u128, global_written: Result<(), u8>, pending_written: Result<(), u8>,
+) -> (out: Result<u128, u8>)
+    ensures out == match global_written {
+        Err(error) => Err(error),
+        Ok(()) => match pending_written { Err(error) => Err(error), Ok(()) => Ok(entry) },
+    },
+{
+    let pending_entry = crate::audit_binding::after_write(entry, global_written,
+        |entry: u128| -> (out: u128) ensures out == entry, { entry },
+    )?;
+    crate::audit_binding::after_write(pending_entry, pending_written,
+        |entry: u128| -> (out: u128) ensures out == entry, { entry },
+    )
+}
+
 }
