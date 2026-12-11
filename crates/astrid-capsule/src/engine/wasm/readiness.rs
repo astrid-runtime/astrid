@@ -11,7 +11,8 @@ use tokio::sync::{Mutex, watch};
 use crate::capsule::ReadyStatus;
 
 use super::ready_signal::{
-    ReadyReceiver, ReadySignal, ReadyWait, append_wait_receiver, bind_channel, ready_wait,
+    ReadinessProgress, ReadyReceiver, ReadySignal, ReadyWait, append_wait_receiver, bind_channel,
+    ready_wait,
 };
 
 pub(super) type WorkerReadiness = Mutex<ReadyReceiver<watch::Receiver<bool>>>;
@@ -76,8 +77,10 @@ async fn wait_with_shared_timeout(
         }
     }
     let wait_all = async {
-        for rx in &mut rxs {
-            if rx.wait_for(|&v| v).await.is_err() {
+        let mut progress = ReadinessProgress::new(rxs.len());
+        while let Some(index) = progress.pending() {
+            let signaled = rxs[index].wait_for(|&v| v).await.is_ok();
+            if !progress.acknowledge(index, signaled) {
                 return ReadyStatus::Crashed; // sender dropped before signaling
             }
         }

@@ -77,6 +77,61 @@ fn replacement_shared_wait_keeps_exact_receiver(
     )
 }
 
+pub(super) struct ReadinessProgress {
+    next: usize,
+    workers: usize,
+}
+
+impl ReadinessProgress {
+    pub(super) closed spec fn prefix(&self) -> (usize, usize) {
+        (self.next, self.workers)
+    }
+
+    pub(super) fn new(workers: usize) -> (progress: Self)
+        ensures progress.prefix() == (0, workers),
+    {
+        Self { next: 0, workers }
+    }
+
+    /// The next observation must be for an outstanding worker.
+    pub(super) fn pending(&self) -> (index: Option<usize>)
+        ensures index == if self.prefix().0 < self.prefix().1 {
+            Some(self.prefix().0)
+        } else {
+            None
+        },
+    {
+        if self.next < self.workers { Some(self.next) } else { None }
+    }
+
+    /// Count one successful observation, leaving the prefix intact on failure.
+    pub(super) fn acknowledge(&mut self, index: usize, signaled: bool) -> (accepted: bool)
+        ensures
+            accepted == (signaled && index == old(self).prefix().0 && index < old(self).prefix().1),
+            final(self).prefix().1 == old(self).prefix().1,
+            accepted ==> final(self).prefix().0 == index + 1,
+            !accepted ==> final(self).prefix().0 == old(self).prefix().0,
+    {
+        if !signaled || self.pending() != Some(index) {
+            return false;
+        }
+        self.next = index + 1;
+        true
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn replacement_cannot_finish_after_only_one_worker(first_signaled: bool, second_signaled: bool)
+    -> (complete: bool)
+    ensures complete == (first_signaled && second_signaled),
+{
+    let mut progress = ReadinessProgress::new(2);
+    if !progress.acknowledge(0, first_signaled) { return false; }
+    let Some(second) = progress.pending() else { return false; };
+    if !progress.acknowledge(second, second_signaled) { return false; }
+    progress.pending().is_none()
+}
+
 pub(super) fn bind_channel<S, R>(
     generation: Option<u64>,
     endpoints: (S, R),

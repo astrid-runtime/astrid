@@ -387,6 +387,13 @@ def defects():
                 "receiver.observe(receiver.generation, clone) else { return false }"),
         ),
         (
+            "shared readiness wait skips an outstanding worker",
+            Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
+            lambda text: replace_once(text,
+                "self.next = index + 1;",
+                "self.next = self.workers;"),
+        ),
+        (
             "readiness observation may read a different receiver",
             Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
             lambda text: replace_once(text,

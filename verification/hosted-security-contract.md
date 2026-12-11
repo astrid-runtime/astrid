@@ -404,7 +404,13 @@ activation remain open.
 An unpublished initial or replacement candidate now owns its runtime, a
 kernel work permit and the admitted install device permit from before runtime
 construction and engine load. The candidate records readiness only after its own
-activation and readiness wait succeed. The checked production ownership transition
+activation and readiness wait succeed. The Wasm shared wait clones only receivers
+that match the requested generation. Its checked progress state selects the next
+outstanding receiver and advances by one after a successful observation. A failed
+observation preserves the observed prefix and the adapter reports a crash. The
+adapter returns ready when the prefix reaches the full receiver count. Tokio
+watch delivery and shared timeout arbitration remain native assumptions. The
+checked production ownership transition
 refuses an unready candidate and retains its runtime and permits for cleanup.
 For a ready candidate it transfers the exact runtime to the synchronous registry
 operation. On normal rejection the slot retains the
