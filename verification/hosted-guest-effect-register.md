@@ -420,7 +420,9 @@ returns absence without reopening an older value. The checked point-read
 selector accepts a checkpoint certificate only for the exact tree named by
 the captured header. A missing or foreign certificate uses ordinary validation. The checked slot-read
 gate also requires a nonempty tree and agreement between the context's owner
-and the header's owner before taking the certified path. Snapshot and point reads share
+and the header's owner before taking the certified path. For chunked values,
+the checked opened-descriptor gate compares the exact spill-record file
+identity, declared length and configured profile before reconstructing bytes. Snapshot and point reads share
 the same decoded user UUID binding. The production snapshot address check
 proves that the exact returned key is a canonical `user/` address in the
 requested namespace, before JSON decoding can begin. The checked production

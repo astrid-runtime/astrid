@@ -83,6 +83,15 @@ pub(super) fn admits_certified_slot(
     }
 }
 
+/// Admit an opened descriptor only for the file and length selected by the spill record.
+pub(super) fn opened_value_matches(
+    file: super::ObjectId, opened: super::ObjectId, declared: u64, observed: u64, profile_matches: bool,
+) -> (out: bool)
+    ensures out == (file == opened && declared == observed && profile_matches),
+{
+    file.same(&opened) && declared == observed && profile_matches
+}
+
 pub(super) fn read_pair<C, H, K, Row, Key, V, E, First, Select, Read>(
     context: C, header: &H, first: K, load: First, select: Select, read: Read,
 ) -> (out: Result<Option<(Key, V)>, E>)

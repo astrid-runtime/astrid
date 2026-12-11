@@ -289,6 +289,14 @@ fn related_identity_read_keeps_the_sampled_root(
     )
 }
 
+fn snapshot_opened_value_requires_the_spill_record_file(
+    file: crate::ObjectId, opened: crate::ObjectId, length: u64,
+) -> (out: bool)
+    ensures out == (file == opened),
+{
+    crate::related_selection::opened_value_matches(file, opened, length, length, true)
+}
+
 fn foreign_owner_cannot_use_a_matching_checkpoint_certificate(
     observed: u64, owner: u64, tree: crate::ObjectId,
 ) -> (out: bool)
