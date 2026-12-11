@@ -198,4 +198,23 @@ fn replay_finishes_only_after_every_write(
     Ok(Some(replay_intent_removal(entry, global, pending)?))
 }
 
+/// Reads bind the decoder to the requested storage address.
+fn replay_observes_requested_intent<'a>(
+    namespace: &'a str, key: &'a str, data: Vec<u8>,
+) -> (row: Result<Option<usize>, u8>)
+    ensures row == Ok(Some(data@.len() as usize)),
+{
+    let bytes = crate::audit_binding::intent_address(namespace, key,
+        |ns: &'a str, at: &'a str| -> (observed: Option<Vec<u8>>)
+            requires ns == namespace, at == key,
+            ensures observed == Some(data),
+        { Some(data) },
+    );
+    crate::audit_binding::decode_intent(bytes,
+        |bytes: &Vec<u8>| -> (out: Result<usize, u8>)
+            ensures out == Ok(bytes@.len() as usize),
+        { Ok(bytes.len()) },
+    )
+}
+
 }

@@ -134,4 +134,14 @@ pub(super) fn decode_intent<R, E, Decode: FnOnce(&Vec<u8>) -> Result<R, E>>(
     }
 }
 
+/// Pass the exact namespace and key to the intent storage adapter.
+pub(super) fn intent_address<'a, W, Observe: FnOnce(&'a str, &'a str) -> W>(
+    namespace: &'a str, key: &'a str, observe: Observe,
+) -> (work: W)
+    requires observe.requires((namespace, key)),
+    ensures observe.ensures((namespace, key), work),
+{
+    observe(namespace, key)
+}
+
 }
