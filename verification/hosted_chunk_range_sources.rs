@@ -3,6 +3,74 @@ use crate::{ObjectFormatVersion, ObjectId, ObjectRecord, child_range, chunk_rang
 use super::{append_chunk_siblings, append_siblings, contribution, load_bound_visits, sibling_bytes, sibling_extent};
 use vstd::prelude::*;
 
+mod projection {
+    use super::*;
+    verus! {
+/// Decode the exact record obtained from a captured durable source.
+pub(super) fn captured_projection_head<D,M,H,I,F>(id:ObjectId,owner:&u64,generation:u64,current:u64,
+    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
+    lifecycle:u8,recovery:Result<(),u8>,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>,
+    version:ObjectFormatVersion,check:F)
+    -> (out:Result<crate::delta_chain::Head,u8>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy, F:Fn(&[u8])->Option<u8>+Copy,
+    requires vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),
+        vstd::std_specs::btree::btree_map_inv(current_index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+        forall|key:&[u8]| #[trigger] check.requires((key,)),
+    ensures out matches Ok(head) ==> exists|record:ObjectRecord|
+        #[trigger] crate::projection_record::valid(&record,version,crate::projection_record::ROOT_LABEL,check,Ok(head))
+        && staged_or_durable(id,record,Map::empty(),warm,*owner,pending_records(pending@),
+            current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@),
+{
+    let fetch = |p:&u64,key:ObjectId| -> (result:Result<std::sync::Arc<ObjectRecord>,u8>)
+        requires p == owner, key == id,
+        ensures result matches Ok(record) ==>
+            staged_or_durable(id,*record,Map::empty(),warm,*owner,pending_records(pending@),
+                current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@),
+    {
+        let staged = std::collections::BTreeMap::<ObjectId,ObjectRecord>::new();
+        assert(staged@ =~= Map::empty());
+        match captured_object(key,p,generation,current,&staged,warm,lifecycle,recovery,pending,index,
+            current_pending,current_index,reader,format,hash,identify,digest) {
+            Ok(Some(record)) => Ok(std::sync::Arc::new(record)),
+            _ => Err(1u8),
+        }
+    };
+    match crate::projection_record::read_at(owner,id,version,crate::projection_record::ROOT_LABEL,fetch,check) {
+        Ok(head) => {
+            proof {
+                let record = choose|r:std::sync::Arc<ObjectRecord>| #[trigger] fetch.ensures((owner,id),Ok(r))
+                    && crate::projection_record::valid(&*r,version,crate::projection_record::ROOT_LABEL,check,Ok(head));
+                assert(staged_or_durable(id,*record,Map::empty(),warm,*owner,pending_records(pending@),
+                    current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@));
+            }
+            Ok(head)
+        },
+        Err(crate::projection_record::LoadError::Source(e)) => Err(e),
+        Err(crate::projection_record::LoadError::Record(..)) => Err(2u8),
+    }
+}
+
+    }
+}
+
 verus! {
 /// Compose the native ordered batch with its staged-or-owner-scoped source.
 /// Duplicate visits remain distinct positions, each with its selected record.

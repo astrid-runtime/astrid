@@ -1101,3 +1101,12 @@ def audit_durability_consumers():
             "crate::read_admission::read_until_current(p,crate::ObjectId::new([0;32]),state,probe,read)",
         ),
     )
+    yield (
+        "captured projection decodes a different storage record",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "match captured_object(key,p,generation,current,&staged,warm,lifecycle,recovery,pending,index,",
+            "match captured_object(ObjectId::new([0;32]),p,generation,current,&staged,warm,lifecycle,recovery,pending,index,",
+        ),
+    )
