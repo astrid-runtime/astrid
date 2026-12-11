@@ -394,7 +394,11 @@ confirms that a mismatched user row is refused. Compatibility backends keep
 their separate point reads. The checked guest response projection passes
 through the selected user's optional display name and uses the shared
 verified UUID encoder for that same user's canonical wire identifier.
-A missing user yields LinkNotFound before response construction.
+A missing user yields LinkNotFound before response construction. A composed
+consumer takes the decoded snapshot rows and checks that a guest reply
+identifies the exact linked user, preserves the display name and refuses
+either address mismatch. Snapshot acquisition and decoding remain separate
+refinement obligations.
 The machine-checked refinement from identity requests
 to physical recovery, and from retirement to backend completion, remains open.
 

@@ -102,8 +102,8 @@ fn reverse_link_matches_queried_user(
 }
 
 fn direct_resolution_selects_linked_user(
-    key: u64, link: Option<(u64, u128)>, mismatch: u8,
-) -> (out: Result<Option<u128>, u8>)
+    key: u64, link: Option<(u64, [u8; 16])>, mismatch: u8,
+) -> (out: Result<Option<[u8; 16]>, u8>)
     ensures out == match link {
         None => Ok(None),
         Some((address, id)) => if address == key { Ok(Some(id)) } else { Err(mismatch) },
@@ -114,7 +114,7 @@ fn direct_resolution_selects_linked_user(
         None => Ok(None),
         Some(row) => {
             let matched = bind_row(row, &key, mismatch,
-                |row: &(u64, u128)| -> (address: u64) ensures address == row.0, { row.0 },
+                |row: &(u64, [u8; 16])| -> (address: u64) ensures address == row.0, { row.0 },
                 |expected: &u64, observed: &u64| -> (same: bool)
                     ensures same == (*expected == *observed), { *expected == *observed });
             match matched {
@@ -124,8 +124,8 @@ fn direct_resolution_selects_linked_user(
         },
     };
     resolve_link(bound,
-        |row: &(u64, u128)| -> (id: u128) ensures id == row.1, { row.1 },
-        |id: u128| -> (target: u128) ensures target == id, { id })
+        |row: &(u64, [u8; 16])| -> (id: [u8; 16]) ensures id == row.1, { row.1 },
+        |id: [u8; 16]| -> (target: [u8; 16]) ensures target == id, { id })
 }
 
 fn related_identity_read_keeps_the_sampled_root(
@@ -164,14 +164,14 @@ fn resolved_reply_preserves_the_selected_user(
 }
 
 fn native_user_row_matches_the_canonical_key(
-    id: [u8; 16], key: &[u8], decoded_user: ([u8; 16], u64), mismatch: u8,
-) -> (out: Result<([u8; 16], u64), u8>)
+    id: [u8; 16], key: &[u8], decoded_user: ([u8; 16], Option<String>), mismatch: u8,
+) -> (out: Result<([u8; 16], Option<String>), u8>)
     requires crate::marker_key::spells(id@, key@),
     ensures out == if decoded_user.0 == id { Ok(decoded_user) } else { Err(mismatch) },
 {
     let Some(expected) = crate::marker_key::decode(key) else { return Err(mismatch); };
     crate::identity_record_binding::bind_row(decoded_user, &expected, mismatch,
-        |row: &([u8; 16], u64)| -> (row_id: [u8; 16]) ensures row_id == row.0, { row.0 },
+        |row: &([u8; 16], Option<String>)| -> (row_id: [u8; 16]) ensures row_id == row.0, { row.0 },
         |expected: &[u8; 16], observed: &[u8; 16]| -> (same: bool)
             ensures same == (*expected == *observed),
         {
@@ -180,6 +180,31 @@ fn native_user_row_matches_the_canonical_key(
             same
         },
     )
+}
+
+// Model the decoded rows returned by the native projection. The storage
+// callback and JSON decoder are separate refinement boundaries.
+fn resolved_snapshot_user_is_the_linked_user(
+    address: u64, link: Option<(u64, [u8; 16])>,
+    user_row: Option<([u8; 16], Option<String>)>, missing: u8, mismatch: u8,
+) -> (out: Result<([u8; 36], Option<String>), u8>)
+    ensures match (link, user_row) {
+        (Some((stored, _)), _) if stored != address => out == Err(mismatch),
+        (Some((_, linked)), Some((id, name))) => {
+            if linked == id {
+                out matches Ok((text, shown))
+                    && crate::marker_key::spells(linked@, text@) && shown == name
+            } else { out == Err(mismatch) }
+        },
+        _ => out == Err(missing),
+    },
+{
+    let target = direct_resolution_selects_linked_user(address, link, mismatch)?;
+    let Some(target) = target else { return Err(missing); };
+    let Some(row) = user_row else { return Err(missing); };
+    let key = crate::marker_key::encode(&target);
+    let user = native_user_row_matches_the_canonical_key(target, key.as_slice(), row, mismatch)?;
+    resolved_reply_preserves_the_selected_user(Some(user), missing)
 }
 
 }
