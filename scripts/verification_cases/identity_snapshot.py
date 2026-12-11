@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "identity snapshot link can select a target from different bytes",
+        Path("crates/astrid-storage/src/identity/record_binding.rs"),
+        lambda text: replace_once(
+            text,
+            "            #[trigger] decode.ensures((value,), Ok(row)) && #[trigger] bind.ensures((address, row), Ok(bound))",
+            "            #[trigger] bind.ensures((address, row), Ok(bound))",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "identity snapshot decoder loses the selected row bytes",
         Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
         lambda text: replace_once(

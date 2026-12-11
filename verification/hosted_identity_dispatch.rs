@@ -128,6 +128,26 @@ fn direct_resolution_selects_linked_user(
         |id: [u8; 16]| -> (target: [u8; 16]) ensures target == id, { id })
 }
 
+fn snapshot_link_selects_only_the_matching_decoded_target(
+    address: u8, link: &[u8],
+) -> (out: Result<u8, u8>)
+    ensures out == if link.len() != 2 { Err(1) }
+        else if link@[0] != address { Err(2) }
+        else { Ok(link@[1]) },
+{
+    crate::identity_record_binding::decode_link(
+        &address, link,
+        |value: &[u8]| -> (row: Result<(u8, u8), u8>)
+            ensures row == if value.len() == 2 { Ok((value@[0], value@[1])) } else { Err(1) },
+        { if value.len() == 2 { Ok((value[0], value[1])) } else { Err(1) } },
+        |address: &u8, row: (u8, u8)| -> (bound: Result<(u8, u8), u8>)
+            ensures bound == if *address == row.0 { Ok(row) } else { Err(2) },
+        { if *address == row.0 { Ok(row) } else { Err(2) } },
+        |row: &(u8, u8)| -> (id: u8) ensures id == row.1, { row.1 },
+        |id: u8| -> (key: u8) ensures key == id, { id },
+    )
+}
+
 fn snapshot_capture_uses_the_requested_owner(
     owner: u64, sampled: Result<Option<u64>, u8>,
 ) -> (out: Result<(u64, Option<(u64, u64)>), u8>)

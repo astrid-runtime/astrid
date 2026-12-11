@@ -382,7 +382,10 @@ the proof shows that equal addresses imply identical platform and user
 components. The reverse scan uses a checked filter that retains only rows
 bound to their storage address and matching the original queried UUID.
 Direct resolution uses a checked handoff from the address-validated link
-to the exact UUID supplied to the user lookup. Native direct resolution
+to the exact UUID supplied to the user lookup. The native snapshot's
+first-row selector also proves that the decoder receives the fetched link
+bytes, the decoded link passes the requested address check, and the second
+lookup comes from that bound link's UUID. Native direct resolution
 reads both rows through one captured projection. The checked capture passes
 only the requested owner's sampled root and pinned memo to the decoder. An
 absent root produces that owner's empty header, and a sampling error is

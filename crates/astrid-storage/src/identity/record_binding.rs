@@ -148,4 +148,40 @@ pub(super) fn resolve_link<Row, E, Id, Work, Owner, Read>(
     selected
 }
 
+/// Derive a dependent lookup only from the exact first row after decoding and binding.
+pub(super) fn decode_link<K: ?Sized, Row, Id, Target, E, Decode, Bind, Owner, Key>(
+    address: &K, value: &[u8], decode: Decode, bind: Bind, owner: Owner, key: Key,
+) -> (out: Result<Target, E>)
+    where Decode: FnOnce(&[u8]) -> Result<Row, E>, Bind: FnOnce(&K, Row) -> Result<Row, E>,
+        Owner: FnOnce(&Row) -> Id, Key: FnOnce(Id) -> Target,
+    requires decode.requires((value,)),
+        forall|row: Row| #[trigger] decode.ensures((value,), Ok(row)) ==> bind.requires((address, row)),
+        forall|row: Row, bound: Row| #[trigger] bind.ensures((address, row), Ok(bound)) ==> owner.requires((&bound,)),
+        forall|bound: Row, id: Id| #[trigger] owner.ensures((&bound,), id) ==> key.requires((id,)),
+    ensures match out {
+        Ok(_) => exists|row: Row, bound: Row, id: Id, target: Target|
+            #[trigger] decode.ensures((value,), Ok(row)) && #[trigger] bind.ensures((address, row), Ok(bound))
+            && #[trigger] owner.ensures((&bound,), id) && #[trigger] key.ensures((id,), target)
+            && out == Ok(target),
+        Err(error) => decode.ensures((value,), Err(error)) || exists|row: Row|
+            #[trigger] decode.ensures((value,), Ok(row)) && #[trigger] bind.ensures((address, row), Err(error)),
+    },
+{
+    let row = decode(value)?;
+    let bound = bind(address, row)?;
+    let id = owner(&bound);
+    let target = key(id);
+    let out = Ok(target);
+    proof {
+        assert(exists|decoded: Row, matched: Row, linked: Id, selected: Target|
+            #[trigger] decode.ensures((value,), Ok(decoded)) && #[trigger] bind.ensures((address, decoded), Ok(matched))
+            && #[trigger] owner.ensures((&matched,), linked) && #[trigger] key.ensures((linked,), selected)
+            && out == Ok(selected)) by {
+            assert(decode.ensures((value,), Ok(row)) && bind.ensures((address, row), Ok(bound))
+                && owner.ensures((&bound,), id) && key.ensures((id,), target));
+        }
+    }
+    out
+}
+
 }

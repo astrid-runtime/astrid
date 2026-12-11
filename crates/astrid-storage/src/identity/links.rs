@@ -20,17 +20,17 @@ impl KvIdentityStore {
                 self.kv.namespace(),
                 address,
                 Box::new(move |value| {
-                    let row = serde_json::from_slice(value)
-                        .map_err(|error| StorageError::Serialization(error.to_string()))?;
-                    let bound = Self::bind_link_address(&first, row);
-                    super::record_binding::resolve_link(
-                        bound.map(Some),
+                    super::record_binding::decode_link(
+                        first.as_str(),
+                        value,
+                        |bytes| {
+                            serde_json::from_slice::<FrontendLink>(bytes)
+                                .map_err(|error| StorageError::Serialization(error.to_string()))
+                        },
+                        Self::bind_link_address,
                         |row| row.astrid_user_id,
                         Self::user_key,
-                    )?
-                    .ok_or_else(|| {
-                        StorageError::Internal("validated link lost its lookup key".into())
-                    })
+                    )
                 }),
             )
             .await
