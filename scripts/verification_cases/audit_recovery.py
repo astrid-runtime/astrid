@@ -1164,3 +1164,12 @@ def audit_durability_consumers():
             "&& pointer.totals.logical_bytes == totals.logical_bytes",
         ),
     )
+    yield (
+        "checkpoint validation consumes a different child summary",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_summary.rs"),
+        lambda text: replace_once(
+            text,
+            "take_validated(computed,pointer.object)",
+            "take_validated(computed,ObjectId::new([0;32]))",
+        ),
+    )

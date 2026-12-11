@@ -1,8 +1,15 @@
 //! Validate the order and aggregate advertised by a checkpoint branch.
+use super::ObjectId;
 use super::{
     checkpoint_page::Branch, checkpoint_range::Child, checkpoint_totals::NodeTotals, encoding,
 };
+use std::collections::BTreeMap;
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::{
+    laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq},
+    std_specs::btree::btree_map_inv,
+};
 
 verus! {
 
@@ -49,6 +56,44 @@ pub(super) fn sum<I>(rows:&[Child<I,NodeTotals>]) -> (out:Option<NodeTotals>)
         i = i.saturating_add(1);
     }
     Some(total)
+}
+
+pub(super) enum ValidationMark { Visiting, Complete }
+
+/// Mark the scheduled page as visiting and report any prior visit.
+pub(super) fn enter_validation(marks:&mut BTreeMap<ObjectId,ValidationMark>,id:ObjectId) -> (prior:Option<ValidationMark>)
+    requires btree_map_inv(old(marks)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures btree_map_inv(final(marks)),final(marks)@ == old(marks)@.insert(id,ValidationMark::Visiting),
+        prior == old(marks)@.get(id),
+{
+    marks.insert(id,ValidationMark::Visiting)
+}
+
+/// Mark the exact completed page without changing any other traversal marks.
+pub(super) fn finish_validation(marks:&mut BTreeMap<ObjectId,ValidationMark>,id:ObjectId)
+    requires btree_map_inv(old(marks)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures btree_map_inv(final(marks)),final(marks)@ == old(marks)@.insert(id,ValidationMark::Complete),
+{
+    marks.insert(id,ValidationMark::Complete);
+}
+
+/// Consume completed validation at the scheduled object address exactly once.
+pub(super) fn take_validated<V>(computed:&mut BTreeMap<ObjectId,V>,id:ObjectId) -> (out:Option<V>)
+    requires btree_map_inv(old(computed)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures btree_map_inv(final(computed)),final(computed)@ == old(computed)@.remove(id),
+        out == old(computed)@.get(id),
+{
+    computed.remove(&id)
+}
+
+/// Consume the completed child named by the authenticated branch pointer.
+pub(super) fn take_validated_child<V>(computed:&mut BTreeMap<ObjectId,V>,pointer:&Child<ObjectId,NodeTotals>)
+    -> (out:Option<V>)
+    requires btree_map_inv(old(computed)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures btree_map_inv(final(computed)),final(computed)@ == old(computed)@.remove(pointer.object),
+        out == old(computed)@.get(pointer.object),
+{
+    take_validated(computed,pointer.object)
 }
 
 pub(super) open spec fn matches_validated_child<I>(pointer:&Child<I,NodeTotals>,parent_level:u16,

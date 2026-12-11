@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use crate::engine::KvProjectionEngine;
 use crate::storage_model::ObjectId;
 
+use super::checkpoint_summary::{self, ValidationMark};
 use super::checkpoint_totals::TotalOverflow;
 use super::context::TreeContext;
 use super::node::{ChildPointer, Node, NodeHandle, NodeTotals, ValueSlot};
@@ -173,20 +174,20 @@ where
         let Some(root) = root else {
             return Ok(TreeValidation::EMPTY);
         };
-        let mut marks = BTreeMap::<ObjectId, u8>::new();
+        let mut marks = BTreeMap::<ObjectId, ValidationMark>::new();
         let mut computed = BTreeMap::<ObjectId, ValidatedNode>::new();
         let mut stack = vec![(root, false)];
 
         while let Some((object, expanded)) = stack.pop() {
             if !expanded {
-                match marks.insert(object, 1) {
-                    Some(1) => {
+                match checkpoint_summary::enter_validation(&mut marks, object) {
+                    Some(ValidationMark::Visiting) => {
                         return Err(invalid(object, "persistent KV tree contains a cycle"));
                     },
-                    Some(2) => {
+                    Some(ValidationMark::Complete) => {
                         return Err(invalid(object, "persistent KV tree reuses a page"));
                     },
-                    Some(_) | None => {},
+                    None => {},
                 }
                 let handle = self.node(object)?;
                 stack.push((object, true));
@@ -201,11 +202,10 @@ where
             let handle = self.node(object)?;
             let validated = self.validate_page(&handle, &mut computed)?;
             computed.insert(object, validated);
-            marks.insert(object, 2);
+            checkpoint_summary::finish_validation(&mut marks, object);
         }
 
-        let validated = computed
-            .remove(&root)
+        let validated = checkpoint_summary::take_validated(&mut computed, root)
             .ok_or_else(|| invalid(root, "persistent KV root validation is missing"))?;
         Ok(TreeValidation::from_certificate(
             ValidatedCheckpoint::certified(root),
@@ -353,7 +353,7 @@ where
                     children.push(take_validated_child(handle.object, pointer, computed)?);
                 }
                 for (index, (pointer, child)) in branch.children.iter().zip(&children).enumerate() {
-                    if !super::checkpoint_summary::admits_validated_child(
+                    if !checkpoint_summary::admits_validated_child(
                         pointer,
                         branch.level,
                         &child.minimum_key,
@@ -418,8 +418,7 @@ fn take_validated_child(
     pointer: &ChildPointer,
     computed: &mut BTreeMap<ObjectId, ValidatedNode>,
 ) -> StorageResult<ValidatedNode> {
-    computed
-        .remove(&pointer.object)
+    checkpoint_summary::take_validated_child(computed, pointer)
         .ok_or_else(|| invalid(parent, "persistent KV child validation is missing"))
 }
 
