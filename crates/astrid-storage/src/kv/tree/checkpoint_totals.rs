@@ -12,6 +12,8 @@ pub(super) struct NodeTotals {
 }
 
 
+pub(super) enum TotalOverflow { Entries, LogicalBytes, QuotaBytes }
+
 /// Only complete eight-byte fields advance the cursor.
 pub(super) open spec fn failure(bytes:Seq<u8>,start:int,end:int,error:ReadError) -> bool {
     &&& start + 24 > bytes.len()
@@ -20,6 +22,27 @@ pub(super) open spec fn failure(bytes:Seq<u8>,start:int,end:int,error:ReadError)
 }
 
 impl NodeTotals {
+    /// Add validated child accounting, reporting the first overflowing field.
+    pub(super) fn checked_add(self, child:Self) -> (out:Result<Self,TotalOverflow>)
+        ensures match out {
+            Ok(sum) => sum.entries == self.entries as int + child.entries
+                && sum.logical_bytes == self.logical_bytes as int + child.logical_bytes
+                && sum.quota_bytes == self.quota_bytes as int + child.quota_bytes,
+            Err(TotalOverflow::Entries) => self.entries as int + child.entries > u64::MAX,
+            Err(TotalOverflow::LogicalBytes) => self.entries as int + child.entries <= u64::MAX
+                && self.logical_bytes as int + child.logical_bytes > u64::MAX,
+            Err(TotalOverflow::QuotaBytes) => self.entries as int + child.entries <= u64::MAX
+                && self.logical_bytes as int + child.logical_bytes <= u64::MAX
+                && self.quota_bytes as int + child.quota_bytes > u64::MAX,
+        },
+    {
+        Ok(Self {
+            entries: self.entries.checked_add(child.entries).ok_or(TotalOverflow::Entries)?,
+            logical_bytes: self.logical_bytes.checked_add(child.logical_bytes).ok_or(TotalOverflow::LogicalBytes)?,
+            quota_bytes: self.quota_bytes.checked_add(child.quota_bytes).ok_or(TotalOverflow::QuotaBytes)?,
+        })
+    }
+
     pub(super) open spec fn wire(self) -> Seq<u8> {
         vstd::bytes::spec_u64_to_le_bytes(self.entries) +
         vstd::bytes::spec_u64_to_le_bytes(self.logical_bytes) +

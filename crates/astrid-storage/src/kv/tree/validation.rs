@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use crate::engine::KvProjectionEngine;
 use crate::storage_model::ObjectId;
 
+use super::checkpoint_totals::TotalOverflow;
 use super::context::TreeContext;
 use super::node::{ChildPointer, Node, NodeHandle, NodeTotals, ValueSlot};
 use crate::error::{StorageError, StorageResult};
@@ -370,28 +371,20 @@ where
                         return Err(invalid(handle.object, "persistent KV child ranges overlap"));
                     }
                 }
-                let totals = children.iter().try_fold(
-                    NodeTotals::default(),
-                    |total, child| -> StorageResult<NodeTotals> {
-                        Ok(NodeTotals {
-                            entries: total.entries.checked_add(child.totals.entries).ok_or_else(
-                                || invalid(handle.object, "persistent KV entry total overflow"),
-                            )?,
-                            logical_bytes: total
-                                .logical_bytes
-                                .checked_add(child.totals.logical_bytes)
-                                .ok_or_else(|| {
-                                    invalid(handle.object, "persistent KV logical total overflow")
-                                })?,
-                            quota_bytes: total
-                                .quota_bytes
-                                .checked_add(child.totals.quota_bytes)
-                                .ok_or_else(|| {
-                                    invalid(handle.object, "persistent KV quota total overflow")
-                                })?,
+                let totals = children
+                    .iter()
+                    .try_fold(NodeTotals::default(), |total, child| {
+                        total.checked_add(child.totals).map_err(|error| {
+                            let message = match error {
+                                TotalOverflow::Entries => "persistent KV entry total overflow",
+                                TotalOverflow::LogicalBytes => {
+                                    "persistent KV logical total overflow"
+                                },
+                                TotalOverflow::QuotaBytes => "persistent KV quota total overflow",
+                            };
+                            invalid(handle.object, message)
                         })
-                    },
-                )?;
+                    })?;
                 if totals != branch.totals {
                     return Err(invalid(
                         handle.object,

@@ -45,11 +45,7 @@ pub(super) fn sum<I>(rows:&[Child<I,NodeTotals>]) -> (out:Option<NodeTotals>)
     {
         let value = rows[i].totals;
         proof { monotone(rows@,i as nat+1,rows.len() as nat); }
-        total = NodeTotals {
-            entries:total.entries.checked_add(value.entries)?,
-            logical_bytes:total.logical_bytes.checked_add(value.logical_bytes)?,
-            quota_bytes:total.quota_bytes.checked_add(value.quota_bytes)?,
-        };
+        total = total.checked_add(value).ok()?;
         i = i.saturating_add(1);
     }
     Some(total)
@@ -68,7 +64,11 @@ fn canonical<I>(rows:&[Child<I,NodeTotals>],expected:NodeTotals) -> (out:Option<
         invariant 1 <= i && ordered(rows@,i as nat),
         decreases rows.len()-i,
     {
-        if !encoding::bytewise_less(&rows[i.saturating_sub(1)].lower_bound,&rows[i].lower_bound) { return Some(false); }
+        if !encoding::bytewise_less(&rows[i.saturating_sub(1)].lower_bound,&rows[i].lower_bound) {
+            assert(!encoding::below(rows@[i as int-1].lower_bound@,rows@[i as int].lower_bound@));
+            assert(!ordered(rows@,rows.len() as nat));
+            return Some(false);
+        }
         i = i.saturating_add(1);
     }
     let t = sum(rows)?;

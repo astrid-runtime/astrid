@@ -1146,3 +1146,12 @@ def audit_durability_consumers():
             "match captured_object(ObjectId::new([0;32]),owner,generation,current,&staged,warm,lifecycle,recovery,pending,index,",
         ),
     )
+    yield (
+        "checkpoint accounting adds the child's logical bytes to quota",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_totals.rs"),
+        lambda text: replace_once(
+            text,
+            "self.quota_bytes.checked_add(child.quota_bytes).ok_or(TotalOverflow::QuotaBytes)?",
+            "self.quota_bytes.checked_add(child.logical_bytes).ok_or(TotalOverflow::QuotaBytes)?",
+        ),
+    )
