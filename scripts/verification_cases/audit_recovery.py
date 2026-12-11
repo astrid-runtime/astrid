@@ -840,3 +840,12 @@ def audit_durability_consumers():
             "    let pairs = match load(&[],read) {",
         ),
     )
+    yield (
+        "inner node append drops the loaded child sequence",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "let bytes = append_loaded_children(loaded,initial,",
+            "let bytes = append_loaded_children(Vec::new(),initial,",
+        ),
+    )
