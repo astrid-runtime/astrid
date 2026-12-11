@@ -479,3 +479,12 @@ def audit_durability_consumers():
             "lower = lower.checked_add(0).ok_or(ProfileError::Overflow)?;",
         ),
     )
+    yield (
+        "native leaf admission bypasses the file profile",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(
+            text,
+            "        match profile_bounds(length,count,bounds.0,bounds.1,ends_file) {",
+            "        match Ok::<(),ProfileError>(()) {",
+        ),
+    )

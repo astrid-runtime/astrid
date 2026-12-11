@@ -36,11 +36,29 @@ impl<'a> Chunk<'a> {
         Some(Self(bytes))
     }
 
+    /// Admit the exact immutable record under both its shape and file profile.
+    pub(super) fn admit(record:&'a ObjectRecord,version:ObjectFormatVersion,length:u64,count:u64,
+        depth:u32,bounds:(u32,u32),ends_file:bool) -> (out:Result<Self,AdmissionError>)
+        ensures out.is_ok() == (valid(*record,version,length,count,depth)
+            && min_profile_bytes(count,bounds.0,ends_file) <= length <= max_profile_bytes(count,bounds.1)),
+            out matches Ok(chunk) ==> chunk.payload() == record.contents().2,
+            (out is Err && out->Err_0 is InvalidRecord) <==> !valid(*record,version,length,count,depth),
+    {
+        let chunk = Self::from_record(record,version,length,count,depth).ok_or(AdmissionError::InvalidRecord)?;
+        match profile_bounds(length,count,bounds.0,bounds.1,ends_file) {
+            Ok(()) => Ok(chunk),
+            Err(error) => Err(AdmissionError::Profile(error)),
+        }
+    }
+
     pub(super) fn bytes(&self) -> (out: &'a [u8])
         ensures out@ == self.payload(), out == self.observed_bytes(),
     { self.0 }
 }
 
+pub(super) enum AdmissionError { InvalidRecord, Profile(ProfileError) }
+
+#[derive(Clone, Copy)]
 pub(super) enum ProfileError { Overflow, Outside }
 
 pub(super) open spec fn max_profile_bytes(count:u64,maximum:u32) -> int {

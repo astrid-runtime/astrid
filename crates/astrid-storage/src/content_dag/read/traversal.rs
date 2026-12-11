@@ -706,25 +706,22 @@ fn validate_chunk(
     record: &ObjectRecord,
     shape: ExpectedShape,
 ) -> Result<chunk_range::Chunk<'_>, ContentError> {
-    let chunk = chunk_range::Chunk::from_record(
+    chunk_range::Chunk::admit(
         record,
         FORMAT_VERSION,
         shape.logical_bytes,
         shape.chunk_count,
         shape.tree_depth,
-    )
-    .ok_or(ContentError::InvalidObject {
-        object,
-        detail: "invalid chunk object",
-    })?;
-    validate_profile_bounds(
-        object,
-        shape.logical_bytes,
-        shape.chunk_count,
-        shape.profile,
+        (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
         shape.ends_file,
-    )?;
-    Ok(chunk)
+    )
+    .map_err(|error| match error {
+        chunk_range::AdmissionError::InvalidRecord => ContentError::InvalidObject {
+            object,
+            detail: "invalid chunk object",
+        },
+        chunk_range::AdmissionError::Profile(error) => profile_error(object, error),
+    })
 }
 
 fn decode_tree(
@@ -808,13 +805,17 @@ fn validate_profile_bounds(
         profile.maximum_bytes(),
         ends_file,
     )
-    .map_err(|error| match error {
+    .map_err(|error| profile_error(object, error))
+}
+
+fn profile_error(object: ObjectId, error: chunk_range::ProfileError) -> ContentError {
+    match error {
         chunk_range::ProfileError::Overflow => ContentError::LengthOverflow,
         chunk_range::ProfileError::Outside => ContentError::InvalidObject {
             object,
             detail: "content shape violates the declared chunking profile",
         },
-    })
+    }
 }
 
 fn canonical_tree_depth(chunk_count: u64) -> u32 {

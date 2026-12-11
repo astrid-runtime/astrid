@@ -534,6 +534,15 @@ proof fn nested_extent(depth:nat,node:child_range::Visit,record:ObjectRecord,
     }
 }
 
+/// A native final leaf preserves the admitted record bytes.
+fn admit_final_leaf(record:&ObjectRecord,version:ObjectFormatVersion,length:u64,minimum:u32,maximum:u32)
+    -> (out:Result<chunk_range::Chunk<'_>,chunk_range::AdmissionError>)
+    ensures out.is_ok() == (chunk_range::valid(*record,version,length,1,0) && 1 <= length <= maximum),
+        out matches Ok(chunk) ==> chunk.payload() == record.contents().2,
+{
+    chunk_range::Chunk::admit(record,version,length,1,0,(minimum,maximum),true)
+}
+
 /// An admitted final leaf has at least one byte and respects the maximum.
 fn final_leaf_bounds(bytes:u64,minimum:u32,maximum:u32)
     -> (out:Result<(),chunk_range::ProfileError>)
