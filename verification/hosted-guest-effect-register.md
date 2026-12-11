@@ -513,6 +513,11 @@ that proof through their callback contracts.
 The durable adapter returns an owned copy of the exact shared record
 selected by its principal-accounted read. The checked conversion preserves
 canonical contents and owning references as well as absence and errors.
+The indexed-read consumer composes generation admission, frame
+authentication and decoding, and conversion of the same record to
+owned form. A stale reader retries. A successful arena read retains
+the contents decoded from the indexed media span and binds the record
+digest to the requested object ID.
 Both readers pass only the slot returned by leaf lookup to value
 resolution. A lookup error or missing slot returns directly, and a
 resolution error is preserved.

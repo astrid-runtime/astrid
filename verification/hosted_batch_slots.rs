@@ -168,6 +168,46 @@ fn indexed_snapshot<D>(owner:u64,id:ObjectId,generation:u64,reader_generation:u6
     else {assert(result == Ok(Attempt::Found((owner,id,disk))));}
 }
 
+/// Bind the indexed attempt and its owned result to the authenticated media frame.
+fn indexed_attempt_preserves_authenticated_record<M,H,I>(
+    owner: &u64, id: ObjectId, generation: u64, loc: crate::ArenaLocation,
+    reader: &crate::read_admission::Reader<M>, format: crate::indexed_frame::Format,
+    hash: H, identify: I,
+) -> (out:Result<crate::read_admission::Attempt<ObjectRecord>,crate::indexed_frame::SingleError<M::Error>>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32], I:FnOnce(&ObjectRecord)->[u8;32],
+    requires forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures
+        reader.generation != generation ==> out == Ok(crate::read_admission::Attempt::Retry),
+        out matches Ok(crate::read_admission::Attempt::Found(owned)) ==> exists|record:ObjectRecord, bytes:Vec<u8>|
+            #[trigger] owned.same_contents(&record) &&
+            #[trigger] crate::verified_record::record_at(bytes@,40,format.scheme,record) &&
+            bytes@ == reader.file.image().subrange(loc.offset as int+52,loc.offset as int+52+loc.payload_len) &&
+            (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == id.digest()),
+{
+    use crate::{indexed_frame, read_admission, positional_read};
+    let read = |sample:u64,key:ObjectId,at:crate::ArenaLocation|
+        -> (out:Result<Option<ObjectRecord>,indexed_frame::SingleError<M::Error>>)
+        ensures reader.generation != sample ==> out == Ok(None),
+            out matches Ok(Some(record)) ==> (exists|bytes:Vec<u8>|
+                #[trigger] crate::verified_record::record_at(bytes@,40,format.scheme,record) &&
+                bytes@ == reader.file.image().subrange(at.offset as int+52,at.offset as int+52+at.payload_len))
+                && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == key.digest()),
+    {
+        indexed_frame::read_current(reader,sample,at,key,format,hash,identify)
+    };
+    let retain = |_:&u64, _:ObjectId, _:u64, record:ObjectRecord|
+        -> (out:Result<Option<ObjectRecord>,indexed_frame::SingleError<M::Error>>)
+        ensures out matches Ok(Some(owned)) && owned.same_contents(&record),
+    {
+        read_admission::owned_read(Ok(Some(std::sync::Arc::new(record))))
+    };
+    read_admission::attempt_snapshot(
+        owner, crate::ReadSnapshot {id,generation,pending:None,location:Some(loc)},read,retain,
+    )
+}
+
 /// Follow an actual confirmed frame through both warm-cache gates. A reference-free
 /// record requires no fallible reference allocation, so admission is an equivalence.
 fn published<P:Ord+Copy>(owner:P,commit:&crate::read_admission::PublishedCommitPayload,current:u64,

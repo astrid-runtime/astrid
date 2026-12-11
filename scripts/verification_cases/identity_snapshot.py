@@ -7,6 +7,17 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "indexed attempt can retain a record from outside the captured frame",
+        Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
+        lambda s: replace_once(
+            s,
+            "#[trigger] offered(snapshot.id,snapshot.generation,snapshot.pending,snapshot.location,read,r) &&\n"
+            "            retain.ensures((principal,snapshot.id,snapshot.generation,r),Ok(Some(c))),",
+            "#[trigger] retain.ensures((principal,snapshot.id,snapshot.generation,r),Ok(Some(c))),",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+    yield (
         "durable record conversion can substitute the selected shared record",
         Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
         lambda s: replace_once(
