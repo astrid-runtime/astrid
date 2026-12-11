@@ -485,6 +485,23 @@ fn related_entry_keeps_second_read(
     )
 }
 
+/// Both missing rows and errors are final outcomes of the native composition.
+fn related_entry_preserves_second_refusal(
+    namespace:&str,first:&str,root:&u64,key:String,failure:Option<u8>,
+) -> (out:Result<Option<crate::kv_entry::KvEntry>,u8>)
+    ensures out == if let Some(error) = failure { Err(error) } else { Ok(None) },
+{
+    crate::related_selection::read_entry(
+        (0u8,root,first),namespace,
+        |c:u8,_:&u64,_:Vec<u8>| -> (out:Result<(u8,Option<()>),u8>)
+            ensures out == Ok((c,Some(()))), { Ok((c,Some(()))) },
+        |_:()| -> (out:Result<String,u8>) ensures out == Ok(key), { Ok(key) },
+        |_:u8,_:&u64,_:&Vec<u8>| -> (out:Result<Option<Vec<u8>>,u8>)
+            ensures out == if let Some(error) = failure { Err(error) } else { Ok(None) },
+        { if let Some(error) = failure { Err(error) } else { Ok(None) } },
+    )
+}
+
 fn related_snapshot_publishes_the_exact_key_and_value(
     namespace: String, key: String, physical: Vec<u8>, value: Vec<u8>,
 ) -> (out: Option<crate::kv_entry::KvEntry>)

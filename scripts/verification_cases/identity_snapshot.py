@@ -7,6 +7,17 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "native related second-read failure can become absence",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda s: replace_once(
+            s,
+            "                #[trigger] read.ensures((next,request.1,bytes),Ok(None))),",
+            "                #[trigger] read.ensures((next,request.1,bytes),Ok(None)) ||\n"
+            "                exists|e:E| #[trigger] read.ensures((next,request.1,bytes),Err(e))),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "native related read may load a different first key",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda s: replace_once(
