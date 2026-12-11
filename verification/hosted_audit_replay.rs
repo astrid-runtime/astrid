@@ -812,5 +812,76 @@ mod spill_root {
         out
     }
 
+    /// The admitted descriptor and its owning root supply the recursive decoder's node.
+    fn decode_loaded_spill<L,B,Profile,Depth,Decode,R,E>(
+        wrapper:&crate::ObjectRecord,length:u64,maximum:u32,version:crate::ObjectFormatVersion,
+        load:L,profile:Profile,depth_of:Depth,fanout:usize,read:B,decode:Decode,reject:E,
+        source:Ghost<spec_fn(crate::ObjectId)->crate::ObjectRecord>,
+    ) -> (out:Result<Option<R>,E>)
+        where E:Copy, L:Fn(crate::ObjectId)->Result<Option<crate::ObjectRecord>,E>+Copy,
+            B:Fn(Vec<crate::ObjectId>)->Result<Vec<Option<crate::ObjectRecord>>,E>+Copy,
+            Profile:FnOnce(u32,u32,u32,u64)->Result<(u32,u32),E>,
+            Depth:FnOnce(u64)->(u32,u64), Decode:FnOnce(&Vec<u8>)->Result<R,E>,
+        requires length > 0,
+            forall|id:crate::ObjectId| #[trigger] load.requires((id,)),
+            forall|a:u32,b:u32,c:u32,d:u64| #[trigger] profile.requires((a,b,c,d)),
+            forall|count:u64| #[trigger] depth_of.requires((count,)),
+            forall|ids:Vec<crate::ObjectId>| #[trigger] read.requires((ids,)),
+            forall|ids:Vec<crate::ObjectId>,rows:Vec<Option<crate::ObjectRecord>>,i:int|
+                #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
+                && (#[trigger] rows@[i]).is_some() ==> rows@[i].unwrap().same_contents(&(source@)(ids@[i])),
+            forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
+        ensures out matches Ok(Some(intent)) ==> exists|file:crate::ObjectId,descriptor:crate::ObjectRecord,
+            visit:crate::child_range::Visit,root:crate::ObjectRecord,depth:u32,capacity:u64,raw:Vec<u8>|
+            #![trigger load.ensures((file,),Ok(Some(descriptor))), depth_of.ensures((visit.chunks,),(depth,capacity)), decode.ensures((&raw,),Ok(intent)), crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source@)]
+            crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
+            && load.ensures((file,),Ok(Some(descriptor)))
+            && descriptor.contents().3.len() == 1
+            && descriptor.contents().3[0].fields() == (crate::file_wire::CONTENT@,visit.object,crate::ReferenceKind::Owns)
+            && load.ensures((visit.object,),Ok(Some(root)))
+            && visit.base == 0 && visit.length == length && visit.chunks > 0
+            && depth_of.ensures((visit.chunks,),(depth,capacity))
+            && decode.ensures((&raw,),Ok(intent))
+            && raw@ == crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source@),
+    {
+        let (file,descriptor,root,record,chunks,bounds) =
+            load_spill_root(wrapper,length,maximum,version,load,profile,reject)?;
+        let (depth,capacity) = depth_of(chunks);
+        let visit = crate::child_range::Visit {index:0,object:root,length,chunks,base:0};
+        let node = crate::child_range::RangeNode {
+            object:root,record,
+            shape:crate::child_range::RangeShape {
+                logical_bytes:length,chunk_count:chunks,tree_depth:depth,profile:(),ends_file:true,
+            },
+            base_offset:0,path:visit,
+        };
+        let out = super::decode_recursive_spill(
+            wrapper,length,maximum,file,node,version,(fanout,capacity,bounds),read,decode,
+            reject,reject,reject,source);
+        proof {
+            if let Ok(Some(intent)) = &out {
+                let raw = choose|raw:Vec<u8>| #[trigger] decode.ensures((&raw,),Ok(*intent))
+                    && raw@ == crate::hosted_chunk_tree_range::sourced_range(
+                        depth as nat,visit,record,(0u64,length),source@);
+                assert(load.ensures((file,),Ok(Some(descriptor))));
+                assert(load.ensures((visit.object,),Ok(Some(record))));
+                assert(depth_of.ensures((visit.chunks,),(depth,capacity)));
+                assert(exists|f:crate::ObjectId,desc:crate::ObjectRecord,
+                    v:crate::child_range::Visit,r:crate::ObjectRecord,d:u32,c:u64,bytes:Vec<u8>|
+                    #![trigger load.ensures((f,),Ok(Some(desc))), depth_of.ensures((v.chunks,),(d,c)), decode.ensures((&bytes,),Ok(*intent)), crate::hosted_chunk_tree_range::sourced_range(d as nat,v,r,(0u64,length),source@)]
+                    crate::spill_record::file_target(wrapper,length,maximum) == Ok(f)
+                    && load.ensures((f,),Ok(Some(desc)))
+                    && desc.contents().3.len() == 1
+                    && desc.contents().3[0].fields() == (crate::file_wire::CONTENT@,v.object,crate::ReferenceKind::Owns)
+                    && load.ensures((v.object,),Ok(Some(r)))
+                    && v.base == 0 && v.length == length && v.chunks > 0
+                    && depth_of.ensures((v.chunks,),(d,c))
+                    && decode.ensures((&bytes,),Ok(*intent))
+                    && bytes@ == crate::hosted_chunk_tree_range::sourced_range(d as nat,v,r,(0u64,length),source@));
+            }
+        }
+        out
+    }
+
     }
 }

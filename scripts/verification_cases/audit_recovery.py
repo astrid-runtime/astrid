@@ -984,3 +984,12 @@ def audit_durability_consumers():
             "            let record = crate::file_wire::load_member(file,fetch,|_| reject)?;",
         ),
     )
+    yield (
+        "loaded audit spill substitutes the file descriptor for the root record",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "            object:root,record,",
+            "            object:root,record:descriptor,",
+        ),
+    )
