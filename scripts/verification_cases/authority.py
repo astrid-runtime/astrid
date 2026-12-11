@@ -234,6 +234,14 @@ def defects():
             lambda text: replace_once(text, "if workers.is_empty() && services.is_empty()", "if workers.is_empty()"),
         ),
         (
+            "Wasm teardown may finalize with a live service after releasing a worker",
+            Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
+            lambda text: replace_once(text,
+                "after_workers_join(workers.as_slice(),services,",
+                "after_workers_join(workers.as_slice(),&[] as &[u64],"),
+            Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
+        ),
+        (
             "Wasm teardown drops a worker before its join completes",
             Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
             lambda text: replace_once(text, "if completed { workers.pop() } else { None }", "workers.pop()"),

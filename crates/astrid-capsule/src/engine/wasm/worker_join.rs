@@ -58,4 +58,35 @@ pub(super) fn shut_down_processes_then_reset<T, S, C, R>(
     reset(channels);
 }
 
+/// A join observation can release only the selected worker. Finalization
+/// remains unavailable while either join list still owns a handle.
+#[cfg(verus_keep_ghost)]
+fn join_one_then_finalize(
+    workers:&mut Vec<u64>, services:&[u64], completed:bool,
+) -> (out:(Option<u64>,Option<u64>))
+    ensures
+        if completed && old(workers)@.len() > 0 {
+            out.0 == Some(old(workers)@.last())
+                && final(workers)@ == old(workers)@.drop_last()
+        } else {
+            out.0.is_none() && final(workers)@ == old(workers)@
+        },
+        out.1 == if final(workers)@.len() == 0 && services@.len() == 0 {
+            Some(1u64)
+        } else { None },
+{
+    let removed = match joined_index(workers.len()) {
+        Some(index) => {
+            let selected = workers[index];
+            let removed = release_joined(workers,completed);
+            assert(completed ==> removed == Some(selected));
+            removed
+        },
+        None => None,
+    };
+    let finalized = after_workers_join(workers.as_slice(),services,
+        || -> (receipt:u64) ensures receipt == 1, { 1 });
+    (removed,finalized)
+}
+
 }
