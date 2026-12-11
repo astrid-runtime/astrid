@@ -318,6 +318,7 @@ async fn retirement_drains_an_in_flight_read_and_keeps_another_mount() {
     let gate = hold_worker(&state);
     let first_mount_id = first.mount_id;
     let first_callback = first.callback_path.clone();
+    let first_resources = first.resource_path.clone();
     let second_mount_id = second.mount_id;
     let second_callback = second.callback_path.clone();
     let read = tokio::spawn(async move {
@@ -351,9 +352,15 @@ async fn retirement_drains_an_in_flight_read_and_keeps_another_mount() {
     let detach_kernel = Arc::clone(&kernel);
     let detach =
         tokio::spawn(async move { retire_lease(detach_kernel.as_ref(), &detach_state).await });
-    while !state.revoked.load(Ordering::Acquire) {
-        tokio::task::yield_now().await;
-    }
+    // Listener exit closes the client before the paused worker is released.
+    // A Windows named pipe can disappear at that point even though the lease
+    // and its resources must remain registered until the worker drains.
+    let mut listener_exit = state.listener_exit.clone();
+    let exit = tokio::time::timeout(std::time::Duration::from_secs(10), listener_exit.changed())
+        .await
+        .expect("retiring callback listener did not exit");
+    assert!(exit.is_err(), "listener exit sender must close");
+    assert!(state.revoked.load(Ordering::Acquire));
     assert!(
         !detach.is_finished(),
         "idle tick detached while a read was in flight"
@@ -361,18 +368,20 @@ async fn retirement_drains_an_in_flight_read_and_keeps_another_mount() {
     assert!(kernel.storage_mount_mutations.try_lock().is_ok());
     assert!(kernel.storage_mounts.contains_key(&first_mount_id));
     assert!(kernel.storage_mounts.contains_key(&second_mount_id));
-    assert!(callback_endpoint_is_present(&first_callback));
+    assert!(first_resources.is_dir());
     assert!(callback_endpoint_is_present(&second_callback));
     gate.release.add_permits(1);
     let result = read.await.unwrap();
     assert!(
         matches!(&result, Ok(0))
-            || result.is_err_and(|error| error.kind() == io::ErrorKind::ConnectionReset)
+            || matches!(&result, Err(error) if error.kind() == io::ErrorKind::ConnectionReset),
+        "retired callback must close without returning a frame: {result:?}"
     );
     detach.await.unwrap().unwrap();
     assert!(!kernel.storage_mounts.contains_key(&first_mount_id));
     assert!(kernel.storage_mounts.contains_key(&second_mount_id));
     assert!(!callback_endpoint_is_present(&first_callback));
+    assert!(!first_resources.exists());
     assert!(callback_endpoint_is_present(&second_callback));
     assert!(matches!(
         callback(
