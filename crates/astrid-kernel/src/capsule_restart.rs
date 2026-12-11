@@ -624,10 +624,12 @@ impl Kernel {
                 Ok(drained) => return Ok(drained),
                 Err(load_guard) => load_guard,
             };
-            for viewer in &pending {
-                old.request_cancel_for(viewer);
-            }
-            viewers = pending.into_iter().cloned().collect();
+            viewers = drained_generation::retry_viewers(
+                old,
+                pending.as_slice(),
+                |runtime, viewer| runtime.request_cancel_for(viewer),
+                Clone::clone,
+            );
             drop(load_guard);
         }
     }

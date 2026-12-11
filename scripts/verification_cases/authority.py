@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "restart retry cancels a different pending viewer",
+            Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
+            lambda text: replace_once(text,
+                "        cancel(runtime, viewer);",
+                "        cancel(runtime, pending[0]);"),
+        ),
+        (
             "restart records a timed-out viewer as drained",
             Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
             lambda text: replace_once(text,

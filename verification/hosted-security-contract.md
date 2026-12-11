@@ -152,7 +152,9 @@ writer only if the current view still matches, passing the exact drained
 generation to that write. The checked consumer composes the registry's exact viewer enumeration, the
 selection of viewers with no completed drain, and the receipt gate. The same
 pending viewer list either blocks receipt creation and drives the next drain
-pass or is empty and permits the receipt. A missing
+pass or is empty and permits the receipt. The checked retry cancels exactly
+those pending viewers on the same runtime and copies the identical ordered
+list into the next timed drain pass. A missing
 or replaced generation cannot use the receipt. An install checks the receipt
 against the current view before preparing durable environment release, then
 checks it again under the registry write guard before publishing. A native

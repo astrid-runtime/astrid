@@ -49,6 +49,47 @@ pub(super) fn record_viewer_drain<V, E>(
     Ok(())
 }
 
+/// Cancel and copy only the pending viewers into the next drain pass.
+pub(super) fn retry_viewers<R, V, Cancel, CopyViewer>(
+    runtime: &R, pending: &[&V], cancel: Cancel, copy: CopyViewer,
+) -> (next: Vec<V>)
+    where Cancel: Fn(&R, &V), CopyViewer: Fn(&V) -> V,
+    requires
+        forall|viewer: &V| #[trigger] cancel.requires((runtime, viewer)),
+        forall|viewer: &V| #[trigger] copy.requires((viewer,)),
+        forall|viewer: &V, value: V| #[trigger] copy.ensures((viewer,), value)
+            ==> value == *viewer,
+    ensures
+        next@ == pending@.unref(),
+        forall|i: int| 0 <= i < pending@.len()
+            ==> #[trigger] cancel.ensures((runtime, pending@[i]), ()),
+{
+    let mut next = Vec::with_capacity(pending.len());
+    let mut index = 0;
+    while index < pending.len()
+        invariant
+            index <= pending@.len(), next@ == pending@.unref().take(index as int),
+            forall|viewer: &V| #[trigger] cancel.requires((runtime, viewer)),
+            forall|viewer: &V| #[trigger] copy.requires((viewer,)),
+            forall|viewer: &V, value: V| #[trigger] copy.ensures((viewer,), value)
+                ==> value == *viewer,
+            forall|i: int| 0 <= i < index
+                ==> #[trigger] cancel.ensures((runtime, pending@[i]), ()),
+        decreases pending@.len() - index,
+    {
+        let viewer = pending[index];
+        cancel(runtime, viewer);
+        let value = copy(viewer);
+        next.push(value);
+        assert(pending@.unref()[index as int] == *viewer);
+        assert(pending@.unref().take((index + 1) as int)
+            =~= pending@.unref().take(index as int).push(value));
+        index = index.saturating_add(1);
+    }
+    assert(pending@.unref().take(index as int) =~= pending@.unref());
+    next
+}
+
 /// Select the attached viewers which have no completed drain observation.
 pub(super) fn pending_viewers<'a, P: Eq>(attached: &'a [P], finished: &[P])
     -> (pending: Vec<&'a P>)
