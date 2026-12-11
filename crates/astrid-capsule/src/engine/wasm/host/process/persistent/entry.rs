@@ -273,16 +273,50 @@ pub(super) async fn retire_child_with(
                     let _ = send_signal(pid, HostSignal::Kill);
                     let _ = child.start_kill();
                 }
-                // The wait after the kill is asked again when it is
-                // interrupted, so the exit that follows the kill is recorded.
-                loop {
-                    match child.wait().await {
-                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                        other => return other,
-                    }
-                }
+                return wait_after_kill(child, |child| Box::pin(child.wait())).await;
             },
         }
+    }
+}
+
+/// Await the exit that follows the kill, with the wait named so a test can
+/// fail it.
+///
+/// An interrupted wait is asked again. A lost child stays lost. Any other
+/// failure is answered with one more `try_wait`: the kill has usually made
+/// the exit observable, and a recorded exit is worth more than the error.
+pub(super) async fn wait_after_kill(
+    child: &mut tokio::process::Child,
+    mut wait: impl FnMut(&mut tokio::process::Child) -> ExitWait<'_>,
+) -> std::io::Result<std::process::ExitStatus> {
+    loop {
+        match wait(child).await {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if observation_lost(&error) => return Err(error),
+            Err(error) => {
+                return match child.try_wait() {
+                    Ok(Some(status)) => Ok(status),
+                    _ => Err(error),
+                };
+            },
+            status => return status,
+        }
+    }
+}
+
+/// Release the monitor's handle once a failed observation is published. The
+/// caller holds the core lock.
+///
+/// A lost child is forgotten: another waiter reaped its pid, so the kernel may
+/// have recycled it, and `kill_on_drop` must not signal whatever owns it now.
+/// The pinned Tokio release cannot disarm that on a live `Child`, so the
+/// handle and its descriptor stay open for the life of the daemon. Any other
+/// child is still this process's, so the handle is dropped here. That runs
+/// `kill_on_drop` under the lock and ends a child whose exit could not be
+/// observed before the loss is published.
+pub(super) fn release_unobserved(child: tokio::process::Child, lost: bool) {
+    if lost {
+        std::mem::forget(child);
     }
 }
 
@@ -345,19 +379,7 @@ pub(super) fn spawn_monitor(
                         state.exited_at = Some(Instant::now());
                         state.stdin = None;
                         state.stdin_open = false;
-                        if observation_lost(&error) {
-                            // Another waiter reaped this pid, so the kernel may
-                            // already have recycled it. Dropping `child` would
-                            // run `kill_on_drop` and SIGKILL whatever now owns
-                            // it, and the pinned Tokio release cannot disarm
-                            // that on a live `Child`. Forget the handle instead;
-                            // its descriptor stays open for the life of the
-                            // daemon.
-                            std::mem::forget(child);
-                        }
-                        // Otherwise the child is still this process's. It is
-                        // dropped here, under the lock, so `kill_on_drop`
-                        // ends a child whose exit could not be observed.
+                        release_unobserved(child, observation_lost(&error));
                     }
                     // Wake existing waiters after publishing the loss. The monitor
                     // still owns cleanup until the retained row is released.

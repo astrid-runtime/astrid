@@ -1078,7 +1078,7 @@ async fn an_interrupted_observation_is_asked_again() {
     let observations = Arc::new(AtomicUsize::new(0));
     let still_running = Arc::new(AtomicBool::new(false));
     let terminate = CancellationToken::new();
-    let task = {
+    let mut task = {
         let observations = Arc::clone(&observations);
         let still_running = Arc::clone(&still_running);
         let terminate = terminate.clone();
@@ -1100,7 +1100,12 @@ async fn an_interrupted_observation_is_asked_again() {
 
     tokio::time::timeout(Duration::from_secs(2), async {
         while observations.load(Ordering::SeqCst) < 2 {
-            tokio::task::yield_now().await;
+            tokio::select! {
+                result = &mut task => {
+                    panic!("the observation ended after one question: {result:?}")
+                },
+                () = tokio::task::yield_now() => {},
+            }
         }
     })
     .await
@@ -1193,4 +1198,73 @@ async fn retirement_asks_again_after_an_interrupted_observation() {
     .expect("the interrupted question is asked again");
     assert_eq!(questions.get(), 2);
     assert_eq!(status.signal(), Some(Signal::SIGKILL as i32));
+}
+
+/// A wait that fails after the kill is answered with one more `try_wait`, so
+/// an exit that is already observable is recorded.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_wait_after_the_kill_still_records_the_exit() {
+    use super::entry::wait_after_kill;
+    use std::io::Error;
+
+    use nix::errno::Errno;
+    use nix::sys::signal::Signal;
+    use nix::unistd::Pid;
+
+    let mut child = running_child();
+    let pid = Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap());
+    nix::sys::signal::kill(pid, Signal::SIGKILL).expect("kill the child");
+    // Reap it here so the handle holds a status that `try_wait` returns again.
+    let killed = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Some(status)) = child.try_wait() {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the killed child is observed");
+    assert_eq!(killed.signal(), Some(Signal::SIGKILL as i32));
+
+    let recorded = wait_after_kill(&mut child, |_child| {
+        Box::pin(async { Err(Error::from_raw_os_error(Errno::EIO as i32)) })
+    })
+    .await
+    .expect("an observable exit is recorded after a failed wait");
+    assert_eq!(recorded.signal(), Some(Signal::SIGKILL as i32));
+}
+
+/// A released handle that is still owned kills its child. A lost handle is
+/// forgotten and signals nothing.
+#[cfg(unix)]
+#[tokio::test]
+async fn releasing_an_owned_child_kills_it_and_a_lost_one_is_left_alone() {
+    use super::entry::release_unobserved;
+    use nix::sys::signal::Signal;
+    use nix::unistd::Pid;
+
+    let owned = running_child();
+    let owned_pid = Pid::from_raw(i32::try_from(owned.id().unwrap()).unwrap());
+    release_unobserved(owned, false);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while nix::sys::signal::kill(owned_pid, None).is_ok() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("an owned child is killed when its handle is released");
+
+    let lost = running_child();
+    let lost_pid = Pid::from_raw(i32::try_from(lost.id().unwrap()).unwrap());
+    release_unobserved(lost, true);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        nix::sys::signal::kill(lost_pid, None).is_ok(),
+        "a lost handle must not signal its pid"
+    );
+    // The forgotten handle is still this test's child.
+    let _ = nix::sys::signal::kill(lost_pid, Signal::SIGKILL);
+    let _ = nix::sys::wait::waitpid(lost_pid, None);
 }
