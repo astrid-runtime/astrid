@@ -801,33 +801,20 @@ fn validate_profile_bounds(
     profile: ChunkingProfile,
     ends_file: bool,
 ) -> Result<(), ContentError> {
-    let maximum = u64::from(profile.maximum_bytes());
-    let maximum_total = chunk_count
-        .checked_mul(maximum)
-        .ok_or(ContentError::LengthOverflow)?;
-    let required_full_chunks = if ends_file {
-        chunk_count.saturating_sub(1)
-    } else {
-        chunk_count
-    };
-    // FastCDC 2020 begins its two-byte loop at floor(minimum / 2), so an odd
-    // declared minimum has an effective non-final lower bound one byte lower.
-    let effective_minimum = u64::from(profile.minimum_bytes() & !1);
-    let mut minimum_total = required_full_chunks
-        .checked_mul(effective_minimum)
-        .ok_or(ContentError::LengthOverflow)?;
-    if ends_file {
-        minimum_total = minimum_total
-            .checked_add(1)
-            .ok_or(ContentError::LengthOverflow)?;
-    }
-    if logical_bytes < minimum_total || logical_bytes > maximum_total {
-        return Err(ContentError::InvalidObject {
+    chunk_range::profile_bounds(
+        logical_bytes,
+        chunk_count,
+        profile.minimum_bytes(),
+        profile.maximum_bytes(),
+        ends_file,
+    )
+    .map_err(|error| match error {
+        chunk_range::ProfileError::Overflow => ContentError::LengthOverflow,
+        chunk_range::ProfileError::Outside => ContentError::InvalidObject {
             object,
             detail: "content shape violates the declared chunking profile",
-        });
-    }
-    Ok(())
+        },
+    })
 }
 
 fn canonical_tree_depth(chunk_count: u64) -> u32 {

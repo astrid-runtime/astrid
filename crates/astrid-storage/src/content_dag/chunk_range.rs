@@ -41,6 +41,38 @@ impl<'a> Chunk<'a> {
     { self.0 }
 }
 
+pub(super) enum ProfileError { Overflow, Outside }
+
+pub(super) open spec fn max_profile_bytes(count:u64,maximum:u32) -> int {
+    count as int * maximum as int
+}
+
+pub(super) open spec fn min_profile_bytes(count:u64,minimum:u32,ends_file:bool) -> int {
+    let complete = if ends_file && count > 0 {count as int-1} else {count as int};
+    complete * (minimum as int - minimum as int % 2) + if ends_file {1int} else {0int}
+}
+
+/// Check the `FastCDC` byte bounds shared by leaves and inner-node children.
+pub(super) fn profile_bounds(logical:u64,count:u64,minimum:u32,maximum:u32,ends_file:bool)
+    -> (out:Result<(),ProfileError>)
+    ensures
+        out.is_ok() == (min_profile_bytes(count,minimum,ends_file) <= logical <= max_profile_bytes(count,maximum)
+            && max_profile_bytes(count,maximum) <= u64::MAX && min_profile_bytes(count,minimum,ends_file) <= u64::MAX),
+        (out is Err && out->Err_0 is Overflow) <==>
+            max_profile_bytes(count,maximum) > u64::MAX || min_profile_bytes(count,minimum,ends_file) > u64::MAX,
+{
+    let upper = count.checked_mul(u64::from(maximum)).ok_or(ProfileError::Overflow)?;
+    let complete = if ends_file { count.saturating_sub(1) } else { count };
+    // FastCDC 2020 starts its two-byte loop at floor(minimum / 2).
+    let effective_minimum = minimum.saturating_sub(minimum % 2);
+    let mut lower = complete.checked_mul(u64::from(effective_minimum)).ok_or(ProfileError::Overflow)?;
+    if ends_file {
+        lower = lower.checked_add(1).ok_or(ProfileError::Overflow)?;
+    }
+    if logical < lower || logical > upper { return Err(ProfileError::Outside); }
+    Ok(())
+}
+
 pub(super) enum RangeOutput<'a> { Buffer(&'a mut Vec<u8>), Count(usize) }
 
 #[cfg(verus_keep_ghost)]

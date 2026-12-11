@@ -470,3 +470,12 @@ def audit_durability_consumers():
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(text, "let observed = observe(bytes);", "let observed = observe(&[]);"),
     )
+    yield (
+        "final chunk profile accepts a zero-length final leaf",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(
+            text,
+            "lower = lower.checked_add(1).ok_or(ProfileError::Overflow)?;",
+            "lower = lower.checked_add(0).ok_or(ProfileError::Overflow)?;",
+        ),
+    )

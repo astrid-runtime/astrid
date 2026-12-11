@@ -534,6 +534,14 @@ proof fn nested_extent(depth:nat,node:child_range::Visit,record:ObjectRecord,
     }
 }
 
+/// An admitted final leaf has at least one byte and respects the maximum.
+fn final_leaf_bounds(bytes:u64,minimum:u32,maximum:u32)
+    -> (out:Result<(),chunk_range::ProfileError>)
+    ensures out.is_ok() == (1 <= bytes <= maximum),
+{
+    chunk_range::profile_bounds(bytes,1,minimum,maximum,true)
+}
+
 /// Refusal leaves the output untouched, and success appends the observed slice.
 fn observed_leaf<'a>(chunk:&chunk_range::Chunk<'a>,base:u64,start:u64,end:u64,
     output:&mut chunk_range::RangeOutput,allowed:bool) -> (out:Result<Result<usize,chunk_range::Error>,u8>)
