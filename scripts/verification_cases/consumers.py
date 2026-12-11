@@ -17,6 +17,16 @@ def consumer_defects():
     yield from authority.live_token_consumers()
     yield from tcp.audit_and_peer_defects()
     yield (
+        "identity snapshot decoder loses the selected row bytes",
+        Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
+        lambda text: replace_once(
+            text,
+            "            #[trigger] spells_user_key(id@, key@) && #[trigger] decode.ensures((value,), Ok(row))",
+            "            #[trigger] spells_user_key(id@, key@)",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "recovered arena reader can retain its previous generation",
         Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
         lambda text: replace_once(

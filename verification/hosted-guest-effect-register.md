@@ -410,7 +410,9 @@ returned value came from the selected key at that same header, and that a
 missing result corresponds to an absent row. Snapshot and point reads share
 the same decoded user UUID binding. The production snapshot address check
 proves that the exact returned key is a canonical `user/` address in the
-requested namespace, before JSON decoding can begin. A native regression
+requested namespace, before JSON decoding can begin. The checked production
+handoff feeds that row's exact value bytes to the JSON decoder and the
+resulting record and key-derived UUID to the binding step. A native regression
 confirms that a mismatched user row is refused. Compatibility backends keep
 their separate point reads. The checked guest response projection passes
 through the selected user's optional display name and uses the shared

@@ -41,23 +41,27 @@ impl KvIdentityStore {
         &self,
         row: &crate::kv::KvEntry,
     ) -> Result<AstridUserId, IdentityError> {
-        let expected = super::snapshot_address::user_id(
+        super::snapshot_address::decode_user(
             self.kv.namespace().as_bytes(),
             row.namespace.as_bytes(),
             row.key.as_bytes(),
+            &row.value,
+            |error| {
+                use super::snapshot_address::AddressError;
+                let message = match error {
+                    AddressError::Namespace => "identity read escaped its namespace",
+                    AddressError::UserKey => "identity read returned an invalid user address",
+                };
+                IdentityError::Storage(message.into())
+            },
+            |value| {
+                serde_json::from_slice::<PersistedUser>(value)
+                    .map_err(super::persistence::storage_error)
+            },
+            |id, record| {
+                Self::bind_user_record(Uuid::from_bytes(id), record).map(|record| record.user)
+            },
         )
-        .map(Uuid::from_bytes)
-        .map_err(|error| {
-            use super::snapshot_address::AddressError;
-            let message = match error {
-                AddressError::Namespace => "identity read escaped its namespace",
-                AddressError::UserKey => "identity read returned an invalid user address",
-            };
-            IdentityError::Storage(message.into())
-        })?;
-        let record: PersistedUser =
-            serde_json::from_slice(&row.value).map_err(super::persistence::storage_error)?;
-        Ok(Self::bind_user_record(expected, record)?.user)
     }
 
     pub(super) fn bind_link_address(
