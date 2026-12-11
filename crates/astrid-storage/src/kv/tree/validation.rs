@@ -12,7 +12,7 @@ use crate::storage_model::ObjectId;
 use super::checkpoint_summary::{self, ExpansionError, ValidationMark};
 use super::checkpoint_totals::TotalOverflow;
 use super::context::TreeContext;
-use super::node::{ChildPointer, Node, NodeHandle, NodeTotals, ValueSlot};
+use super::node::{Node, NodeHandle, NodeTotals, ValueSlot};
 use crate::error::{StorageError, StorageResult};
 use crate::kv::tree_error::invalid;
 use crate::kv::{validate_key, validate_namespace};
@@ -357,10 +357,11 @@ where
                 })
             },
             Node::Branch(branch) => {
-                let mut children = Vec::with_capacity(branch.children.len());
-                for pointer in &branch.children {
-                    children.push(take_validated_child(handle.object, pointer, computed)?);
-                }
+                let children =
+                    checkpoint_summary::take_validated_children(computed, &branch.children)
+                        .map_err(|_| {
+                            invalid(handle.object, "persistent KV child validation is missing")
+                        })?;
                 for (index, (pointer, child)) in branch.children.iter().zip(&children).enumerate() {
                     if !checkpoint_summary::admits_validated_child(
                         pointer,
@@ -422,22 +423,15 @@ where
     }
 }
 
-fn take_validated_child(
-    parent: ObjectId,
-    pointer: &ChildPointer,
-    computed: &mut BTreeMap<ObjectId, ValidatedNode>,
-) -> StorageResult<ValidatedNode> {
-    checkpoint_summary::take_validated_child(computed, pointer)
-        .ok_or_else(|| invalid(parent, "persistent KV child validation is missing"))
-}
-
 #[cfg(test)]
 mod tests {
     use crate::engine::{CommitOutcome, KvProjectionError, RootSnapshot, RootTransaction};
     use crate::storage_model::{ObjectRecord, RootState};
 
     use super::*;
-    use crate::kv::tree::node::{LeafEntry, ValueSlot, branch_record, decode_node, leaf_record};
+    use crate::kv::tree::node::{
+        ChildPointer, LeafEntry, ValueSlot, branch_record, decode_node, leaf_record,
+    };
 
     #[derive(Default)]
     struct FixtureEngine {

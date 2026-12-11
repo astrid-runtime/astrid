@@ -222,6 +222,75 @@ pub(super) fn take_validated_child<V>(computed:&mut BTreeMap<ObjectId,V>,pointer
     take_validated(computed,pointer.object)
 }
 
+/// Consume the summaries at the first `count` parent pointers, in wire order.
+pub(super) open spec fn consumed<V>(before:Map<ObjectId,V>,pointers:Seq<Child<ObjectId,NodeTotals>>,
+    count:int,after:Map<ObjectId,V>,rows:Seq<V>) -> bool {
+    let ids = Seq::new(count as nat,|i:int| pointers[i].object);
+    &&& rows.len() == count
+    &&& ids.no_duplicates()
+    &&& after == before.remove_keys(ids.to_set())
+    &&& forall|i:int| 0 <= i < count ==> before.get(pointers[i].object) == Some(#[trigger] rows[i])
+}
+
+/// Take every completed child exactly once and return the summaries in parent order.
+pub(super) fn take_validated_children<V>(
+    computed:&mut BTreeMap<ObjectId,V>,pointers:&[Child<ObjectId,NodeTotals>],
+) -> (out:Result<Vec<V>,ObjectId>)
+    requires btree_map_inv(old(computed)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures btree_map_inv(final(computed)),
+        match out {
+            Ok(rows) => consumed(old(computed)@,pointers@,pointers.len() as int,final(computed)@,rows@),
+            Err(missing) => exists|i:int,rows:Seq<V>| 0 <= i < pointers.len() &&
+                #[trigger] consumed(old(computed)@,pointers@,i,final(computed)@,rows) &&
+                pointers@[i].object == missing && !final(computed)@.contains_key(missing),
+        },
+{
+    let mut rows = Vec::with_capacity(pointers.len());
+    let mut i = 0usize;
+    let ghost before = computed@;
+    assert(consumed(before,pointers@,0,computed@,rows@)) by {
+        let ids = Seq::<ObjectId>::new(0,|j:int| pointers@[j].object);
+        assert(ids.len() == 0);
+        assert(ids.no_duplicates());
+        assert(ids.to_set() =~= Set::empty());
+        assert(computed@ =~= before.remove_keys(ids.to_set()));
+    };
+    while i < pointers.len()
+        invariant i <= pointers.len(), btree_map_inv(computed),
+            before == old(computed)@, obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+            consumed(before,pointers@,i as int,computed@,rows@),
+        decreases pointers.len()-i,
+    {
+        let pointer = &pointers[i];
+        let ghost prior = computed@;
+        let ghost prefix = rows@;
+        let Some(summary) = take_validated_child(computed,pointer) else {
+            assert(computed@ =~= prior);
+            return Err(pointer.object);
+        };
+        rows.push(summary);
+        proof {
+            let ids = Seq::new(i as nat,|j:int| pointers@[j].object);
+            let next = Seq::new(i as nat+1,|j:int| pointers@[j].object);
+            assert(next =~= ids.push(pointer.object));
+            ids.lemma_push_to_set_commute(pointer.object);
+            assert(!ids.to_set().contains(pointer.object));
+            assert(next.no_duplicates()) by {
+                assert forall|a:int,b:int| 0 <= a < b < next.len() implies next[a] != next[b] by {
+                    if b == i { assert(ids.to_set().contains(ids[a])); }
+                }
+            }
+            assert(computed@ =~= before.remove_keys(next.to_set()));
+            assert forall|j:int| 0 <= j <= i implies before.get(pointers@[j].object) == Some(#[trigger] rows@[j]) by {
+                if j < i { assert(rows@[j] == prefix[j]); }
+            }
+            assert(consumed(before,pointers@,i as int+1,computed@,rows@));
+        }
+        i = i.saturating_add(1);
+    }
+    Ok(rows)
+}
+
 pub(super) open spec fn matches_validated_child<I>(pointer:&Child<I,NodeTotals>,parent_level:u16,
     minimum:Seq<u8>,level:u16,totals:NodeTotals) -> bool {
     pointer.lower_bound@ == minimum && pointer.level == level && pointer.totals == totals

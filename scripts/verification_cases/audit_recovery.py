@@ -1218,3 +1218,12 @@ def audit_durability_consumers():
             "let done = complete_validation(&mut marks,BTreeMap::new(),cache,crate::ObjectId::new([0;32]),complete,check)?;",
         ),
     )
+    yield (
+        "checkpoint validation emits the child summaries in reverse order",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_summary.rs"),
+        lambda text: replace_once(
+            text,
+            "rows.push(summary);",
+            "rows.insert(0, summary);",
+        ),
+    )
