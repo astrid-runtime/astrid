@@ -462,20 +462,26 @@ fn append_loaded_range<S: ContentSource>(
     node: TraversalNode,
     traversal: &mut RangeTraversal<'_, '_, '_>,
 ) -> Result<(), ContentReadError<S::Error>> {
-    match child_range::range_kind(&node.record, node.shape.tree_depth) {
-        child_range::RangeKind::Leaf => append_chunk_range(node, traversal),
-        child_range::RangeKind::Inner => append_tree_range(source, node, traversal),
-        child_range::RangeKind::TerminalTree => Err(ContentError::InvalidObject {
-            object: node.object,
-            detail: "chunk tree exceeds canonical depth",
-        }
-        .into()),
-        child_range::RangeKind::Unsupported => Err(ContentError::InvalidObject {
-            object: node.object,
-            detail: "file content points to an unsupported object kind",
-        }
-        .into()),
-    }
+    let kind = child_range::range_kind(&node.record, node.shape.tree_depth);
+    child_range::dispatch_range(
+        node,
+        traversal,
+        kind,
+        append_chunk_range,
+        |node, traversal| append_tree_range(source, node, traversal),
+        |node, _, kind| {
+            let detail = if matches!(kind, child_range::RangeKind::TerminalTree) {
+                "chunk tree exceeds canonical depth"
+            } else {
+                "file content points to an unsupported object kind"
+            };
+            Err(ContentError::InvalidObject {
+                object: node.object,
+                detail,
+            }
+            .into())
+        },
+    )
 }
 
 fn append_chunk_range<E>(

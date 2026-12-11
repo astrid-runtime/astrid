@@ -500,6 +500,26 @@ pub(super) fn range_kind(record:&ObjectRecord,depth:u32) -> (out:RangeKind)
     }
 }
 
+/// Dispatch the original node and state to the worker selected by its record and depth.
+pub(super) fn dispatch_range<N,S,T,L,I,R>(node:N,state:S,kind:RangeKind,leaf:L,inner:I,reject:R) -> (out:T)
+    where L:FnOnce(N,S)->T, I:FnOnce(N,S)->T, R:FnOnce(N,S,RangeKind)->T,
+    requires
+        kind is Leaf ==> leaf.requires((node,state)),
+        kind is Inner ==> inner.requires((node,state)),
+        !(kind is Leaf || kind is Inner) ==> reject.requires((node,state,kind)),
+    ensures match kind {
+        RangeKind::Leaf => leaf.ensures((node,state),out),
+        RangeKind::Inner => inner.ensures((node,state),out),
+        _ => reject.ensures((node,state,kind),out),
+    },
+{
+    match kind {
+        RangeKind::Leaf => leaf(node,state),
+        RangeKind::Inner => inner(node,state),
+        _ => reject(node,state,kind),
+    }
+}
+
 /// Depth and end-of-file status inherited by a selected tree child.
 pub(super) fn child_context(parent_depth:u32,parent_ends:bool,position:usize,children:usize)
     -> (out:(u32,bool))

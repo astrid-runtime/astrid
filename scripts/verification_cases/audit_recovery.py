@@ -768,3 +768,12 @@ def audit_durability_consumers():
             "            RangeKind::Inner",
         ),
     )
+    yield (
+        "recursive range dispatch sends inner nodes to the leaf worker",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "        RangeKind::Inner => inner(node,state),",
+            "        RangeKind::Inner => leaf(node,state),",
+        ),
+    )

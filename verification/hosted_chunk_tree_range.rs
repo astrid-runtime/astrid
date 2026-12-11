@@ -122,6 +122,27 @@ fn recursive_range_kind(record:&ObjectRecord,depth:u32) -> (out:child_range::Ran
     child_range::range_kind(record,depth)
 }
 
+/// The native dispatch passes the original record and depth to the selected worker.
+fn recursive_range_dispatch<S,T,L,I,R>(record:&ObjectRecord,depth:u32,state:S,leaf:L,inner:I,reject:R) -> (out:T)
+    where L:FnOnce((&ObjectRecord,u32),S)->T, I:FnOnce((&ObjectRecord,u32),S)->T,
+        R:FnOnce((&ObjectRecord,u32),S,child_range::RangeKind)->T,
+    requires
+        record.contents().0 == crate::ObjectKind::Chunk ==> leaf.requires(((record,depth),state)),
+        record.contents().0 == crate::ObjectKind::ChunkTree && depth > 0 ==> inner.requires(((record,depth),state)),
+        forall|kind:child_range::RangeKind| !(kind is Leaf || kind is Inner) ==>
+            #[trigger] reject.requires(((record,depth),state,kind)),
+    ensures
+        record.contents().0 == crate::ObjectKind::Chunk ==> leaf.ensures(((record,depth),state),out),
+        record.contents().0 == crate::ObjectKind::ChunkTree && depth > 0 ==> inner.ensures(((record,depth),state),out),
+        record.contents().0 == crate::ObjectKind::ChunkTree && depth == 0 ==>
+            reject.ensures(((record,depth),state,child_range::RangeKind::TerminalTree),out),
+        record.contents().0 != crate::ObjectKind::Chunk && record.contents().0 != crate::ObjectKind::ChunkTree ==>
+            reject.ensures(((record,depth),state,child_range::RangeKind::Unsupported),out),
+{
+    let kind = child_range::range_kind(record,depth);
+    child_range::dispatch_range((record,depth),state,kind,leaf,inner,reject)
+}
+
 /// A recursive step decreases the depth and carries the exact selected record.
 fn recursive_child_context<R>(depth:u32,parent_ends:bool,visit:child_range::Visit,record:R,count:usize)
     -> (out:child_range::Child<R>)
