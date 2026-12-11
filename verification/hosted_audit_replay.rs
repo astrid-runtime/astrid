@@ -419,4 +419,29 @@ fn acknowledge_audit_root(
     )
 }
 
+/// Exact-root readback can use only the recovered snapshot for the receipt's
+/// commit and generation. The observed value comes from the modeled reader.
+fn read_recovered_audit_snapshot(
+    namespace: &str, key: &str, previous: Option<crate::RootState>,
+    commit: crate::ObjectId, receipt: crate::RootState, recovered: Option<crate::RootState>,
+    observed: Option<Vec<u8>>,
+) -> (out: Option<Option<Vec<u8>>>)
+    ensures out == if receipt.commit == commit && receipt.generation.value() as int == match previous {
+        Some(root) => root.generation.value() as int + 1, None => 0int,
+    } && recovered == Some(receipt) { Some(observed) } else { None },
+{
+    let requested = crate::kv_commit_receipt::validate(previous, commit, receipt).ok()?;
+    let (scope, encoded) = hosted_append_intent_address(namespace, key);
+    let address = crate::encoding::composite(scope.as_bytes(), encoded.as_str().as_bytes());
+    assert(address@ == vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+        + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@));
+    crate::hot_lookup::at_root(recovered, Some(requested), &address,
+        |physical: &Vec<u8>| -> (value: Option<Option<Vec<u8>>>)
+            requires physical@ == vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+                + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@),
+            ensures value == Some(observed),
+        { Some(observed) },
+    )
+}
+
 }

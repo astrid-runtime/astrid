@@ -241,70 +241,7 @@ def consumer_defects():
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(text, "        let _ = buffer.pop_front();", "        let _ = buffer.pop_back();"),
     )
-    yield (
-        "audit replay starts head publication after a failed commit marker",
-        Path("crates/astrid-audit/src/storage/binding.rs"),
-        lambda text: replace_once(text, "    written?;", "    let _ = written;"),
-    )
-    yield (
-        "audit replay decodes unrelated intent bytes",
-        Path("crates/astrid-audit/src/storage/binding.rs"),
-        lambda text: replace_once(text, "Some(bytes) => Ok(Some(decode(&bytes)?)),", "Some(_) => Ok(Some(decode(&Vec::new())?)),"),
-    )
-    yield (
-        "audit intent read substitutes its key",
-        Path("crates/astrid-audit/src/storage/binding.rs"),
-        lambda text: replace_once(text, "    observe(namespace, key)", "    observe(namespace, namespace)"),
-    )
-    yield (
-        "audit intent write substitutes its address",
-        Path("crates/astrid-audit/src/storage/binding.rs"),
-        lambda text: replace_once(text, "let work = intent_address(namespace, key,", "let work = intent_address(namespace, namespace,"),
-    )
-    yield (
-        "audit first publication loses its completed intent binding",
-        Path("crates/astrid-audit/src/storage/binding.rs"),
-        lambda text: replace_once(text, "(Ok(row), Ok(work)) => publish.ensures((row,), work),", "(Ok(_), Ok(_)) => true,"),
-        Path("verification/hosted_audit_replay.rs"),
-    )
-    yield (
-        "audit marker loses its successful head swap binding",
-        Path("crates/astrid-audit/src/storage/binding.rs"),
-        lambda text: replace_once(text, "(Ok(true), Ok(work)) => mark.ensures((key,), work),", "(Ok(true), Ok(_)) => true,"),
-        Path("verification/hosted_audit_replay.rs"),
-    )
-    yield (
-        "audit address loses the host-only storage namespace",
-        Path("crates/astrid-audit/src/storage/binding.rs"),
-        lambda text: replace_once(text, 'AUDIT_SYSTEM_NAMESPACE: &str = "system:control:audit";', 'AUDIT_SYSTEM_NAMESPACE: &str = "system:control:other";'),
-        Path("verification/hosted_audit_replay.rs"),
-    )
-    yield (
-        "audit write loses the original payload binding",
-        Path("crates/astrid-audit/src/storage/binding.rs"),
-        lambda text: replace_once(text, "        write.1 == value,", "        true,"),
-        Path("verification/hosted_audit_replay.rs"),
-    )
-    yield (
-        "audit tree replacement loses the composite address",
-        Path("verification/hosted_audit_replay.rs"),
-        lambda text: replace_once(text, "let address = crate::encoding::composite(scope.as_bytes(), encoded.as_str().as_bytes());", "let address = crate::encoding::composite(scope.as_bytes(), scope.as_bytes());"),
-    )
-    yield (
-        "audit tree acknowledgment ignores the publication result",
-        Path("verification/hosted_audit_replay.rs"),
-        lambda text: replace_once(text, "ensures out == committed,\n        { committed },", "ensures out == Ok(true),\n        { Ok(true) },"),
-    )
-    yield (
-        "KV root receipt accepts a crossed immutable commit",
-        Path("crates/astrid-storage/src/kv/tree/commit_receipt.rs"),
-        lambda text: replace_once(text, "if !root.commit.same(&commit) {", "if false {"),
-    )
-    yield (
-        "WAL replay ignores validation of the acknowledged KV receipt",
-        Path("verification/hosted_committed_wal_root.rs"),
-        lambda text: replace_once(text, "let Ok(acknowledged) = crate::kv_commit_receipt::validate(prior, commit, receipt_root) else {", "let Ok(acknowledged) = Ok::<_, ()>(receipt_root) else {"),
-    )
+    yield from audit_recovery.audit_durability_consumers()
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [
