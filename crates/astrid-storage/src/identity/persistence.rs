@@ -99,16 +99,21 @@ impl KvIdentityStore {
             .await
             .map_err(storage_error)?;
         record
-            .map(|row| {
-                super::record_binding::bind_row(
-                    row,
-                    &id,
-                    IdentityError::Storage(format!("stored user does not match address {id}")),
-                    |record| record.user.id,
-                    |expected, actual| expected == actual,
-                )
-            })
+            .map(|row| Self::bind_user_record(id, row))
             .transpose()
+    }
+
+    pub(super) fn bind_user_record(
+        expected: Uuid,
+        record: PersistedUser,
+    ) -> Result<PersistedUser, IdentityError> {
+        super::record_binding::bind_row(
+            record,
+            &expected,
+            IdentityError::Storage(format!("stored user does not match address {expected}")),
+            |record| record.user.id,
+            |expected, actual| expected == actual,
+        )
     }
 
     pub(super) async fn index_display_name(

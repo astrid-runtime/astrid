@@ -397,7 +397,7 @@ impl IdentityStore for KvIdentityStore {
         let key = Self::link_key(&normalized, platform_user_id);
 
         match self.resolve_link_snapshot(&key).await? {
-            KvRelatedRead::Found(row) => return Self::snapshot_user(&row).map(Some),
+            KvRelatedRead::Found(row) => return self.snapshot_user(&row).map(Some),
             KvRelatedRead::Missing => return Ok(None),
             KvRelatedRead::Unsupported => {},
         }

@@ -286,7 +286,8 @@ jobs:
           for test in \
             kv::tree_tests::chunked_value_tests::named_identity_creation_survives_abrupt_exit_as_one_batch \
             kv::tree_tests::chunked_value_tests::acknowledged_identity_link_and_unlink_survive_abrupt_exit \
-            kv::tree_tests::chunked_value_tests::identity_related_read_keeps_both_rows_at_one_root; do
+            kv::tree_tests::chunked_value_tests::identity_related_read_keeps_both_rows_at_one_root \
+            kv::tree_tests::chunked_value_tests::identity_native_snapshot_checks_the_selected_user_row; do
             if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
               echo "::error::Required identity storage test was not discovered: $test"
               exit 1

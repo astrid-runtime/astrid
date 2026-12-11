@@ -163,4 +163,23 @@ fn resolved_reply_preserves_the_selected_user(
     )
 }
 
+fn native_user_row_matches_the_canonical_key(
+    id: [u8; 16], key: &[u8], decoded_user: ([u8; 16], u64), mismatch: u8,
+) -> (out: Result<([u8; 16], u64), u8>)
+    requires crate::marker_key::spells(id@, key@),
+    ensures out == if decoded_user.0 == id { Ok(decoded_user) } else { Err(mismatch) },
+{
+    let Some(expected) = crate::marker_key::decode(key) else { return Err(mismatch); };
+    crate::identity_record_binding::bind_row(decoded_user, &expected, mismatch,
+        |row: &([u8; 16], u64)| -> (row_id: [u8; 16]) ensures row_id == row.0, { row.0 },
+        |expected: &[u8; 16], observed: &[u8; 16]| -> (same: bool)
+            ensures same == (*expected == *observed),
+        {
+            let same = expected.as_slice() == observed.as_slice();
+            if same { assert(*expected =~= *observed); }
+            same
+        },
+    )
+}
+
 }

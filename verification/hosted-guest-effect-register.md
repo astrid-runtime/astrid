@@ -387,7 +387,10 @@ reads both rows through one captured projection. A test updates the target
 row between the two reads and checks that the result still comes from the
 original root. The production dependent-read helper also checks that any
 returned value came from the selected key at that same header, and that a
-missing result corresponds to an absent row. Compatibility backends keep
+missing result corresponds to an absent row. Snapshot and point reads share
+the same decoded user UUID binding. The snapshot path decodes the canonical
+key and checks the namespace before disclosing the row. A native regression
+confirms that a mismatched user row is refused. Compatibility backends keep
 their separate point reads. The checked guest response projection passes
 through the selected user's optional display name and uses the shared
 verified UUID encoder for that same user's canonical wire identifier.

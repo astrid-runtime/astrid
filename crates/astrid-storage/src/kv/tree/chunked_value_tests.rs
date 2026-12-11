@@ -258,6 +258,11 @@ fn named_identity_creation_survives_abrupt_exit_as_one_batch() {
 
 #[cfg(not(target_family = "wasm"))]
 fn open_durable_identity(root: &std::path::Path) -> crate::KvIdentityStore {
+    crate::KvIdentityStore::new(open_durable_identity_scope(root))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn open_durable_identity_scope(root: &std::path::Path) -> crate::ScopedKvStore {
     let engine = Arc::new(
         DurableEngine::open(
             root,
@@ -268,8 +273,7 @@ fn open_durable_identity(root: &std::path::Path) -> crate::KvIdentityStore {
         .unwrap(),
     );
     let backend = TreeKvStore::<String, TestIdentity, Resolver, _>::from_engine(engine, Resolver);
-    let scope = crate::ScopedKvStore::new(Arc::new(backend), "alice:capsule:identity").unwrap();
-    crate::KvIdentityStore::new(scope)
+    crate::ScopedKvStore::new(Arc::new(backend), "alice:capsule:identity").unwrap()
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -435,4 +439,40 @@ async fn identity_related_read_keeps_both_rows_at_one_root() {
         store.get(namespace, "user").await.unwrap().unwrap(),
         b"after"
     );
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test]
+async fn identity_native_snapshot_checks_the_selected_user_row() {
+    use crate::{IdentityError, IdentityStore, KvIdentityStore};
+
+    let root = tempfile::tempdir().unwrap();
+    let scope = open_durable_identity_scope(root.path());
+    let store = KvIdentityStore::new(scope.clone());
+    let original = store.create_user(Some("original")).await.unwrap();
+    let unrelated = store.create_user(Some("unrelated")).await.unwrap();
+    store
+        .link("matrix", "fixture", original.id, "test")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store.resolve("matrix", "fixture").await.unwrap(),
+        Some(original.clone())
+    );
+    let unrelated_row = scope
+        .get(&format!("user/{}", unrelated.id))
+        .await
+        .unwrap()
+        .unwrap();
+    scope
+        .set(&format!("user/{}", original.id), unrelated_row)
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        store.resolve("matrix", "fixture").await,
+        Err(IdentityError::Storage(error)) if error.contains("does not match address")
+    ));
+    assert_eq!(store.get_user(unrelated.id).await.unwrap(), Some(unrelated));
 }
