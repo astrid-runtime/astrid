@@ -26,6 +26,17 @@ fn unix_listener_drop_removes_only_its_owned_slot() {
     assert_eq!(state.resource_table.get(&unrelated).unwrap(), &"keep");
     HostUnixListener::drop(&mut state, Resource::new_borrow(listener.rep())).unwrap();
     assert!(state.resource_table.get(&chosen).is_ok());
+    // An id that names no row is a successful no-op and removes nothing.
+    const ABSENT: u32 = 9_999;
+    assert!(
+        state
+            .resource_table
+            .get(&Resource::<UnixListenerSlot>::new_borrow(ABSENT))
+            .is_err()
+    );
+    HostUnixListener::drop(&mut state, Resource::new_own(ABSENT)).unwrap();
+    assert_eq!(state.resource_table.get(&unrelated).unwrap(), &"keep");
+    assert!(state.resource_table.get(&chosen).is_ok());
     HostUnixListener::drop(&mut state, listener).unwrap();
     assert!(state.resource_table.get(&chosen).is_err());
     assert_eq!(state.resource_table.delete(unrelated).unwrap(), "keep");
