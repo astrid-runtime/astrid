@@ -208,10 +208,21 @@ pub(super) open spec fn covered(plan:Seq<Visit>,start:u64,end:u64) -> int
     }
 }
 
+pub(super) open spec fn intersects(v:Visit,start:u64,end:u64) -> bool {
+    v.base as int+v.length <= u64::MAX && start < v.base as int+v.length && v.base < end
+}
+
+pub(super) open spec fn valid_leaf(children:Seq<(ObjectId,u64,u64)>,id:ObjectId,len:u64,chunks:u64) -> bool {
+    children.contains((id,len,chunks))
+}
+
 pub(super) fn select(children:&[(ObjectId,u64,u64)],base:u64,start:u64,end:u64)
     -> (out:Option<Vec<Visit>>)
     ensures out.is_some() == (base + length(children@) <= u64::MAX),
         out matches Some(plan) ==> plan@ == visits(children@,base,start,end),
+        out matches Some(plan) ==> forall|i:int| 0 <= i < plan.len() ==>
+            intersects(#[trigger] plan@[i],start,end) &&
+                valid_leaf(children@,plan@[i].object,plan@[i].length,plan@[i].chunks),
         out matches Some(plan) ==> start <= end ==> covered(plan@,start,end) ==
             clip(base as int+length(children@),start,end)-clip(base as int,start,end),
 {
@@ -221,6 +232,8 @@ pub(super) fn select(children:&[(ObjectId,u64,u64)],base:u64,start:u64,end:u64)
     while index < children.len()
         invariant index <= children.len(), cursor == base + length(children@.take(index as int)),
             chosen@ == visits(children@.take(index as int),base,start,end),
+            forall|i:int| 0 <= i < chosen.len() ==> intersects(#[trigger] chosen@[i],start,end)
+                && valid_leaf(children@,chosen@[i].object,chosen@[i].length,chosen@[i].chunks),
             start <= end ==> covered(chosen@,start,end) ==
                 clip(cursor as int,start,end)-clip(base as int,start,end),
         decreases children.len()-index,
@@ -239,6 +252,19 @@ pub(super) fn select(children:&[(ObjectId,u64,u64)],base:u64,start:u64,end:u64)
             chosen.push(Visit { index,object,length:len,chunks,base:cursor });
             assert(chosen@.drop_last() =~= previous);
             assert(chosen@.last().base as int+chosen@.last().length == next);
+            assert forall|i:int| 0 <= i < chosen.len() implies
+                intersects(#[trigger] chosen@[i],start,end) &&
+                    valid_leaf(children@,chosen@[i].object,chosen@[i].length,chosen@[i].chunks) by {
+                if i < previous.len() {
+                    assert(chosen@[i] == previous[i]);
+                    assert(intersects(previous[i],start,end));
+                    assert(valid_leaf(children@,previous[i].object,previous[i].length,previous[i].chunks));
+                } else {
+                    assert(chosen@[i] == chosen@.last());
+                    assert(children@[index as int] == (object,len,chunks));
+                    assert(children@.contains((object,len,chunks)));
+                }
+            };
         } else {
             assert(start <= end ==> clip(next as int,start,end) == clip(cursor as int,start,end));
         }

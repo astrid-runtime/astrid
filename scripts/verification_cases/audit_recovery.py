@@ -283,3 +283,12 @@ def audit_durability_consumers():
         ),
         Path("verification/hosted_chunk_tree_range.rs"),
     )
+    yield (
+        "leaf range drops the reconstructed buffer before returning",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    let out = append_chunk_siblings(pairs,Vec::new(),version,start,end);\n    out",
+            "    append_chunk_siblings(pairs,Vec::new(),version,start,end)?;\n    Ok(Vec::new())",
+        ),
+    )

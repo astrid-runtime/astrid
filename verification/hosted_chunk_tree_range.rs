@@ -280,6 +280,55 @@ fn append_siblings<R,F>(pairs:Vec<(child_range::Visit,R)>, initial:Vec<u8>,visit
     out
 }
 
+spec fn contribution(v:child_range::Visit,start:u64,end:u64) -> int {
+    child_range::clip(v.base as int+v.length,start,end) -
+        child_range::clip(v.base as int,start,end)
+}
+
+/// Convert an ordered subtree-byte witness into the selection plan's measure.
+proof fn sibling_extent<R>(pairs:Seq<(child_range::Visit,R)>,plan:Seq<child_range::Visit>,
+    content:spec_fn(child_range::Visit,R)->Seq<u8>,start:u64,end:u64)
+    requires pairs.len() == plan.len(),
+        forall|i:int| 0 <= i < plan.len() ==> {
+            let pair = #[trigger] pairs[i];
+            pair.0 == plan[i] && content(pair.0,pair.1).len() == contribution(plan[i],start,end)
+        },
+    ensures sibling_bytes(pairs,content).len() == child_range::covered(plan,start,end),
+    decreases plan.len(),
+{
+    if plan.len() > 0 {
+        let children = pairs.drop_last();
+        let prefix = plan.drop_last();
+        assert forall|i:int| 0 <= i < prefix.len() implies {
+            let pair = #[trigger] children[i];
+            pair.0 == prefix[i] && content(pair.0,pair.1).len() == contribution(prefix[i],start,end)
+        } by {
+            assert(children[i] == pairs[i] && prefix[i] == plan[i]);
+            assert(pairs[i].0 == plan[i] &&
+                content(pairs[i].0,pairs[i].1).len() == contribution(plan[i],start,end));
+        }
+        sibling_extent(children,prefix,content,start,end);
+        let i = plan.len() as int-1;
+        assert(pairs.last() == pairs[i] && plan.last() == plan[i]);
+        assert(pairs[i].0 == plan[i] &&
+            content(pairs[i].0,pairs[i].1).len() == contribution(plan[i],start,end));
+    }
+}
+
+/// A leaf contributes precisely the number of bytes assigned by its visit.
+proof fn leaf_extent(v:child_range::Visit,r:ObjectRecord,start:u64,end:u64)
+    requires start <= end, r.contents().2.len() == v.length, v.base as int+v.length <= u64::MAX,
+        start < v.base as int+v.length, v.base < end,
+    ensures r.contents().2.subrange(
+        chunk_range::begin(v.base,start),chunk_range::limit(v.base,end,r.contents().2.len())
+    ).len() == contribution(v,start,end),
+{
+    let lo = chunk_range::begin(v.base,start);
+    let hi = chunk_range::limit(v.base,end,r.contents().2.len());
+    assert(0 <= lo <= hi <= r.contents().2.len());
+    assert(hi-lo == contribution(v,start,end));
+}
+
 /// Leaf callbacks validate the selected record and append only its overlap.
 fn append_chunk_siblings(pairs:Vec<(child_range::Visit,ObjectRecord)>,initial:Vec<u8>,
     version:ObjectFormatVersion,from:u64,to:u64) -> (out:Result<Vec<u8>,chunk_range::Error>)
@@ -306,6 +355,45 @@ fn append_chunk_siblings(pairs:Vec<(child_range::Visit,ObjectRecord)>,initial:Ve
     };
     append_siblings(pairs,initial,visit,Ghost(|v:child_range::Visit,r:ObjectRecord| r.contents().2.subrange(
         chunk_range::begin(v.base,from),chunk_range::limit(v.base,to,r.contents().2.len()))))
+}
+
+/// The production selector, batch loader, and leaf emission agree on the
+/// length of every successful reconstruction from a tree of leaf children.
+fn leaf_range<L>(children:&[(ObjectId,u64,u64)],version:ObjectFormatVersion,read:L,
+    base:u64,start:u64,end:u64,table:Ghost<spec_fn(ObjectId)->ObjectRecord>)
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where L:Fn(ObjectId)->Result<Option<ObjectRecord>,u8>,
+    requires start <= end,
+        forall|id:ObjectId| #[trigger] read.requires((id,)),
+        forall|id:ObjectId,r:Result<Option<ObjectRecord>,u8>|
+            #[trigger] read.ensures((id,),r) ==> r == Ok(Some((table@)(id))),
+        forall|id:ObjectId,len:u64,c:u64|
+            #[trigger] child_range::valid_leaf(children@,id,len,c) ==> (table@)(id).contents().2.len() == len,
+    ensures out matches Ok(bytes) ==> bytes.len() ==
+        child_range::clip(base as int+child_range::length(children@),start,end)
+        - child_range::clip(base as int,start,end),
+{
+    let plan = child_range::select(children,base,start,end).ok_or(chunk_range::Error::Overflow)?;
+    let Ok(pairs) = load_visits(&plan,read,Ghost(|id:ObjectId| Ok(Some((table@)(id))))) else {
+        return Err(chunk_range::Error::Outside);
+    };
+    let ghost content = |v:child_range::Visit,r:ObjectRecord| r.contents().2.subrange(
+        chunk_range::begin(v.base,start),chunk_range::limit(v.base,end,r.contents().2.len()));
+    proof {
+        assert forall|i:int| 0 <= i < plan.len() implies {
+            let pair = #[trigger] pairs@[i];
+            pair.0 == plan@[i] && content(pair.0,pair.1).len() == contribution(plan@[i],start,end)
+        } by {
+            let pair = pairs@[i];
+            let v = pair.0;
+            assert(child_range::valid_leaf(children@,v.object,v.length,v.chunks));
+            assert(child_range::intersects(plan@[i],start,end));
+            leaf_extent(v,pair.1,start,end);
+        }
+        sibling_extent(pairs@,plan@,content,start,end);
+    }
+    let out = append_chunk_siblings(pairs,Vec::new(),version,start,end);
+    out
 }
 
 /// Follow ordered batch loading through validation and release of a crossing range.
