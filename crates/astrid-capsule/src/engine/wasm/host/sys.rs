@@ -138,20 +138,22 @@ impl sys::Host for HostState {
     }
 
     fn clock_ms(&mut self) -> u64 {
-        std::time::SystemTime::now()
+        let sample = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0u64, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .ok()
+            .map(|duration| duration.as_millis());
+        clock::wall_ticks(sample)
     }
 
     fn clock_monotonic_ns(&mut self) -> u64 {
-        // Use std::time::Instant via a process-anchor stored in HostState
+        // Use std::time::Instant via a shared process anchor
         // (initialised at first call so the absolute value monotonically
         // increases from then on; differences are what matters).
         use std::sync::OnceLock;
         use std::time::Instant;
         static ANCHOR: OnceLock<Instant> = OnceLock::new();
         let anchor = *ANCHOR.get_or_init(Instant::now);
-        u64::try_from(anchor.elapsed().as_nanos()).unwrap_or(u64::MAX)
+        clock::guest_ticks(anchor.elapsed().as_nanos())
     }
 
     fn sleep_ns(&mut self, duration_ns: u64) -> Result<(), ErrorCode> {
@@ -290,6 +292,9 @@ mod sleep;
 
 #[path = "sys/sleep_admission.rs"]
 mod sleep_admission;
+
+#[path = "sys/clock.rs"]
+mod clock;
 
 #[path = "sys/entropy_admission.rs"]
 mod entropy_admission;

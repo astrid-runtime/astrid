@@ -174,6 +174,9 @@ mod hosted_process_selection;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"]
 mod entropy_admission;
 mod hosted_entropy_admission;
+#[path = "../crates/astrid-capsule/src/engine/wasm/host/sys/clock.rs"]
+mod guest_clock;
+mod hosted_clock;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs"]
 mod sleep_admission;
 mod hosted_sleep_admission;

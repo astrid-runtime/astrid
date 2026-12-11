@@ -288,6 +288,13 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "guest clock can wrap past its ABI width",
+            Path("crates/astrid-capsule/src/engine/wasm/host/sys/clock.rs"),
+            lambda text: replace_once(text,
+                "if value > u64::MAX as u128 { u64::MAX } else { value as u64 }",
+                "value as u64"),
+        ),
+        (
             "ambient entropy accepts a changed output length",
             Path("crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"),
             lambda text: replace_once(text, "    if buffer.len() != length { return Err(invalid_fill()); }\n", ""),
