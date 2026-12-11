@@ -1237,5 +1237,72 @@ mod recovery_row {
         out
     }
 
+    type CapturedProjection = crate::memo_projection::Projection<()>;
+
+    /// Read only the tree and overlay selected by the requesting owner's captured root.
+    fn decode_captured_checkpoint<S,Graph,Read,L,B,Decode,R,Project,Empty>(
+        namespace:&str,key:&str,owner:&u64,requested:crate::RootState,
+        recovered:Option<crate::RootState>,graph:Graph,
+        resolve:Project,empty:Empty,
+        state:S,load_page:Read,versions:(crate::ObjectFormatVersion,crate::ObjectFormatVersion,crate::ObjectFormatVersion),
+        maximum:u32,load:L,read:B,decode:Decode,errors:(u8,u8,u8),
+        source:Ghost<spec_fn(crate::ObjectId)->crate::ObjectRecord>,
+    ) -> (out:Result<Option<R>,u8>)
+        where Graph:FnOnce(&u64,crate::RootState)->Result<((),Option<crate::ObjectId>),u8>,
+            Project:FnOnce(&u64,crate::ObjectId)->Result<CapturedProjection,u8>, Empty:FnOnce()->CapturedProjection,
+            Read:Fn(S,crate::ObjectId)->Result<(S,crate::checkpoint_descent::Loaded),u8>,
+            L:Fn(crate::ObjectId)->Result<Option<crate::ObjectRecord>,u8>+Copy,
+            B:Fn(Vec<crate::ObjectId>)->Result<Vec<Option<crate::ObjectRecord>>,u8>+Copy,
+            Decode:FnOnce(&Vec<u8>)->Result<R,u8>,
+        requires graph.requires((owner,requested)), empty.requires(()),
+            forall|id:crate::ObjectId| #[trigger] resolve.requires((owner,id)),
+            forall|s:S,id:crate::ObjectId| #[trigger] load_page.requires((s,id)),
+            forall|id:crate::ObjectId| #[trigger] load.requires((id,)),
+            forall|ids:Vec<crate::ObjectId>| #[trigger] read.requires((ids,)),
+            forall|ids:Vec<crate::ObjectId>,rows:Vec<Option<crate::ObjectRecord>>,i:int|
+                #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
+                && (#[trigger] rows@[i]).is_some() ==> rows@[i].unwrap().same_contents(&(source@)(ids@[i])),
+            forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
+        ensures ({
+            let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+                + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
+            &&& (recovered != Some(requested) ==> out == Err(errors.0))
+            &&& (out matches Ok(Some(intent)) ==> exists|projection:CapturedProjection|
+                #[trigger] crate::memo_projection::at_component(owner,requested,graph,empty,resolve,(),projection)
+                && (projection.overlay.value_at(address).is_none() ==>
+                    exists|root:crate::ObjectId,slot:&Slot,bytes:Vec<u8>|
+                        #![trigger crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot))), decode.ensures((&bytes,),Ok(intent))]
+                        projection.tree == Some(root)
+                        && crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot)))
+                        && decode.ensures((&bytes,),Ok(intent))))
+        }),
+    {
+        let run = |_:&Vec<u8>| -> (result:Option<Result<Option<R>,u8>>)
+            ensures result matches Some(Ok(Some(intent))) ==> exists|projection:CapturedProjection|
+                #[trigger] crate::memo_projection::at_component(owner,requested,graph,empty,resolve,(),projection)
+                && ({
+                    let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+                        + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
+                    projection.overlay.value_at(address).is_none() ==>
+                        exists|root:crate::ObjectId,slot:&Slot,bytes:Vec<u8>|
+                            #![trigger crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot))), decode.ensures((&bytes,),Ok(intent))]
+                            projection.tree == Some(root)
+                            && crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot)))
+                            && decode.ensures((&bytes,),Ok(intent))
+                }),
+        {
+            let projection = match crate::memo_projection::read_root(owner,requested,graph,empty,resolve) {
+                Ok(((),projection)) => projection,
+                Err(error) => return Some(Err(error)),
+            };
+            Some(decode_checkpoint_with_spill(namespace,key,requested,Some(requested),&projection.overlay,
+                state,projection.tree,load_page,versions.0,versions.1,versions.2,maximum,
+                load,read,decode,errors,source))
+        };
+        let (scope,encoded) = hosted_append_intent_address(namespace,key);
+        let address = crate::encoding::composite(scope.as_bytes(),encoded.as_str().as_bytes());
+        crate::hot_lookup::at_root(recovered,Some(requested),&address,run).ok_or(errors.0)?
+    }
+
     }
 }

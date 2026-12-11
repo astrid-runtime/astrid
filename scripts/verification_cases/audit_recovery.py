@@ -1047,3 +1047,12 @@ def audit_durability_consumers():
             "                wrapper,1,maximum,file_version,load,read,retain_bytes,errors.2,source)?;",
         ),
     )
+    yield (
+        "captured audit projection bypasses its selected checkpoint tree",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "                state,projection.tree,load_page,versions.0,versions.1,versions.2,maximum,",
+            "                state,Some(requested.commit),load_page,versions.0,versions.1,versions.2,maximum,",
+        ),
+    )
