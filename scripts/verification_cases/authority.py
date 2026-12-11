@@ -288,6 +288,14 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "capability query may check a different capability name",
+            Path("crates/astrid-capsule/src/engine/wasm/host/sys/capability_lookup.rs"),
+            lambda text: replace_once(text,
+                "&& check.ensures((capsule, name), out)),",
+                "&& (exists|other: N| #[trigger] check.ensures((capsule, other), out))),"),
+            Path("verification/hosted_capability_lookup.rs"),
+        ),
+        (
             "secret system fallback may use a different key",
             Path("crates/astrid-capsule/src/engine/wasm/host/sys/config.rs"),
             lambda text: replace_once(text,

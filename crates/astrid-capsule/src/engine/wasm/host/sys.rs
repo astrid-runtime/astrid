@@ -242,16 +242,14 @@ impl sys::Host for HostState {
 
         let allowed = util::bounded_block_on(&rt_handle, &blocking_semaphore, async {
             let reg = registry.read().await;
-            let Some(capsule) =
-                reg.find_instance_by_uuid_for(&self.effective_principal(), &source_uuid)
-            else {
-                return false;
-            };
-            // The full capability namespace, not just `allow_prompt_injection`:
-            // `CapabilitiesDef::has` is the per-name dual of the snapshot
-            // `enumerate-capabilities` returns, so the two host fns agree on
-            // what "held" means. Unknown names fail closed inside `has`.
-            capsule.manifest().capabilities.has(&request.capability)
+            let principal = self.effective_principal();
+            capability_lookup::allowed(
+                &principal,
+                &source_uuid,
+                request.capability.as_str(),
+                |principal, source| reg.find_instance_by_uuid_for(principal, source),
+                |capsule, capability| capsule.manifest().capabilities.has(capability),
+            )
         });
 
         Ok(CapabilityCheckResponse { allowed })
@@ -295,6 +293,9 @@ mod sleep_admission;
 
 #[path = "sys/caller.rs"]
 mod caller;
+
+#[path = "sys/capability_lookup.rs"]
+mod capability_lookup;
 
 #[path = "sys/config.rs"]
 mod config;
