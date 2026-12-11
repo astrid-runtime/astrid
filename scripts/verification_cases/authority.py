@@ -288,6 +288,14 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "secret system fallback may use a different key",
+            Path("crates/astrid-capsule/src/engine/wasm/host/sys/config.rs"),
+            lambda text: replace_once(text,
+                "principal.ensures((key,), None) && system.ensures((key,), out)",
+                "principal.ensures((key,), None) && (exists|other: K| #[trigger] system.ensures((other,), out))"),
+            Path("verification/hosted_config.rs"),
+        ),
+        (
             "secret redaction may register a different value from disclosure",
             Path("crates/astrid-capsule/src/engine/wasm/host/sys/config.rs"),
             lambda text: replace_once(text,

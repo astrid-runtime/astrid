@@ -325,43 +325,46 @@ pub(crate) fn resolve_secret(state: &HostState, key: &str) -> String {
 
     let capsule = state.capsule_id.as_str();
     let principal = state.effective_principal();
-    if let Some(store) = Some(state.effective_secret_store()) {
-        match store.get(key) {
-            Ok(Some(value)) => return value,
-            Ok(None) => {},
-            Err(error) => tracing::warn!(
-                security_event = true,
-                %principal,
-                capsule,
-                key,
-                error = %error,
-                "principal secret-store read failed for secret-typed env key"
-            ),
-        }
-    }
-
-    let Ok(scope) = ScopedKvStore::new(
-        state.kv_backend.clone(),
-        astrid_storage::env::system_secret_namespace(capsule),
-    ) else {
-        return String::new();
-    };
-    let host_store = KvSecretStore::new(scope, state.runtime_handle.clone());
-    match host_store.get(key) {
-        Ok(Some(value)) => value,
-        Ok(None) => String::new(),
-        Err(error) => {
-            tracing::warn!(
-                security_event = true,
-                %principal,
-                capsule,
-                key,
-                error = %error,
-                "system secret-store read failed for secret-typed env key"
-            );
-            String::new()
+    config::secret_in_scope(
+        key,
+        |key| match state.effective_secret_store().get(key) {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::warn!(
+                    security_event = true,
+                    %principal,
+                    capsule,
+                    key,
+                    error = %error,
+                    "principal secret-store read failed for secret-typed env key"
+                );
+                None
+            },
         },
-    }
+        |key| {
+            let scope = ScopedKvStore::new(
+                state.kv_backend.clone(),
+                astrid_storage::env::system_secret_namespace(capsule),
+            )
+            .ok()?;
+            let host_store = KvSecretStore::new(scope, state.runtime_handle.clone());
+            match host_store.get(key) {
+                Ok(value) => value,
+                Err(error) => {
+                    tracing::warn!(
+                        security_event = true,
+                        %principal,
+                        capsule,
+                        key,
+                        error = %error,
+                        "system secret-store read failed for secret-typed env key"
+                    );
+                    None
+                },
+            }
+        },
+    )
+    .unwrap_or_default()
 }
 
 struct GuestLogRecord<'a> {

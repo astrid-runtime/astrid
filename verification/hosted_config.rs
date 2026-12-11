@@ -39,4 +39,21 @@ fn configuration_redaction_uses_disclosed_value(
     (value, receipt)
 }
 
+fn secret_scope_preserves_requested_key(
+    key: u64, stored: u64, principal: Option<u64>, system: Option<u64>,
+) -> (out: Option<u64>)
+    ensures out == if key != stored { None } else {
+        match principal { Some(value) => Some(value), None => system }
+    },
+{
+    crate::guest_config::secret_in_scope(key,
+        |input: u64| -> (out: Option<u64>)
+            ensures out == if input == stored { principal } else { None },
+        { if input == stored { principal } else { None } },
+        |input: u64| -> (out: Option<u64>)
+            ensures out == if input == stored { system } else { None },
+        { if input == stored { system } else { None } },
+    )
+}
+
 }

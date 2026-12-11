@@ -45,4 +45,19 @@ pub(super) fn note_disclosure<T, R, Note>(
     }
 }
 
+/// Read the same key in capsule system scope only after the principal adapter returns no value.
+pub(super) fn secret_in_scope<K: Copy, T, Principal, System>(
+    key: K, principal: Principal, system: System,
+) -> (out: Option<T>)
+    where Principal: FnOnce(K) -> Option<T>, System: FnOnce(K) -> Option<T>,
+    requires principal.requires((key,)), system.requires((key,)),
+    ensures (out.is_some() && principal.ensures((key,), out))
+        || (principal.ensures((key,), None) && system.ensures((key,), out)),
+{
+    match principal(key) {
+        Some(value) => Some(value),
+        None => system(key),
+    }
+}
+
 }
