@@ -26,6 +26,13 @@ pub(super) fn wait_for_guest_duration<T,E,Wait>(
     wait(selected)
 }
 
+/// Select the guest denial for an admission that has already failed.
+pub(super) fn refused_sleep<E>(observed_cancelled:bool, cancelled:E, denied:E) -> (error:E)
+    ensures error == if observed_cancelled { cancelled } else { denied },
+{
+    if observed_cancelled { cancelled } else { denied }
+}
+
 /// Transfer the exact acquired host slot and admitted duration to the timer future.
 pub(super) fn host_slot_timer<S,D,T,Timer>(slot:S, duration:D, timer:Timer) -> (out:T)
     where Timer:FnOnce(S,D)->T,

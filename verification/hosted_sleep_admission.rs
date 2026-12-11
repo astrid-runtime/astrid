@@ -47,4 +47,15 @@ fn timer_uses_exact_host_slot_and_duration(slot:u64,duration:u64) -> (out:(u64,u
     )
 }
 
+/// The bounded operation preserves the reason sampled at the failed admission.
+fn bounded_sleep_refusal(requested:u64,cancelled:bool) -> (out:Result<(),u8>)
+    ensures out == if requested > SLEEP_NS_CAP { Err(1) }
+        else if cancelled { Err(2) } else { Err(3) },
+{
+    crate::sleep_admission::wait_for_guest_duration(requested,1,
+        |_:u64| -> (out:Result<(),u8>) ensures out == if cancelled { Err(2) } else { Err(3) },
+        { Err(crate::sleep_admission::refused_sleep(cancelled,2,3)) },
+    )
+}
+
 }

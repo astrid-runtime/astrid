@@ -272,6 +272,13 @@ def defects():
         ),
 
         (
+            "cancelled sleep admission may report a capability denial",
+            sleep,
+            lambda text: replace_once(text,
+                "if observed_cancelled { cancelled } else { denied }\n}",
+                "denied\n}"),
+        ),
+        (
             "guest sleep may complete without its signed-device retirement guard",
             sleep,
             lambda text: replace_once(text,

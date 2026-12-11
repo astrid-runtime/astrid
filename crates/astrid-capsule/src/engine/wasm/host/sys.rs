@@ -169,20 +169,15 @@ impl sys::Host for HostState {
             if cancel.is_cancelled() {
                 return Err(ErrorCode::Cancelled);
             }
-            let _operation = self.begin_host_operation().map_err(|()| {
-                if cancel.is_cancelled() {
-                    ErrorCode::Cancelled
-                } else {
-                    ErrorCode::CapabilityDenied
-                }
-            })?;
-            let device = self.begin_device_operation().map_err(|()| {
-                if cancel.is_cancelled() {
-                    ErrorCode::Cancelled
-                } else {
-                    ErrorCode::CapabilityDenied
-                }
-            })?;
+            let refusal = |()| {
+                sleep_admission::refused_sleep(
+                    cancel.is_cancelled(),
+                    ErrorCode::Cancelled,
+                    ErrorCode::CapabilityDenied,
+                )
+            };
+            let _operation = self.begin_host_operation().map_err(refusal)?;
+            let device = self.begin_device_operation().map_err(refusal)?;
             let duration = std::time::Duration::from_nanos(duration_ns);
             let completed = sleep::wait(
                 &self.runtime_handle,
