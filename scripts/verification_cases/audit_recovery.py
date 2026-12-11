@@ -197,5 +197,5 @@ def audit_durability_consumers():
     yield (
         "audit delta readback returns unrelated bytes",
         Path("verification/hosted_audit_replay.rs"),
-        lambda text: replace_once(text, "Some(Ok(value)) => Ok(value),\n        _ => { assert(false); Ok(None) },", "Some(Ok(_)) => Ok(None),\n        _ => { assert(false); Ok(None) },"),
+        lambda text: replace_once(text, "    ensures out == value,\n{\n    value\n}", "    ensures out == value,\n{\n    None\n}"),
     )

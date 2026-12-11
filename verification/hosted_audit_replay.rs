@@ -483,22 +483,21 @@ fn read_recovered_audit_overlay(
     )
 }
 
-/// An accepted recovered inline delta supplies its original bytes at the
-/// encoded audit key, or makes a deletion authoritative at that key.
+/// Successful replay returns the final matching inline write or deletion.
 fn replay_audit_inline_delta(
     namespace: &str, key: &str, root: crate::RootState, object: crate::ObjectId,
     candidate: Option<Vec<u8>>, initial: crate::overlay::OverlayMap,
     totals: crate::checkpoint_totals::NodeTotals, tree: Option<crate::ObjectId>, checkpoint: Option<Vec<u8>>,
-    rows: Vec<crate::delta_mutation::Mutation>,
+    rows: Vec<crate::delta_mutation::Mutation>, Ghost(last): Ghost<int>,
 ) -> (out: Result<Option<Vec<u8>>, crate::overlay_batch::Failure<u8>>)
     requires initial.ordered_snapshot(),
-        0 < rows.len(),
-        rows@[0].value == match candidate {
+        0 <= last < rows.len(),
+        rows@[last].value == match candidate {
             Some(bytes) => Some(crate::checkpoint_value::ValueSlot::Inline(bytes)), None => None,
         },
-        rows@[0].key@ == vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+        rows@[last].key@ == vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
             + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@),
-        forall|i:int| 1 <= i < rows.len() ==> #[trigger] rows@[i].key@ != rows@[0].key@,
+        forall|i:int| last < i < rows.len() ==> #[trigger] rows@[i].key@ != rows@[last].key@,
     ensures out matches Ok(value) ==> crate::kv_replacement::bytes(value)
         == crate::kv_replacement::bytes(candidate),
 {
@@ -527,26 +526,33 @@ fn replay_audit_inline_delta(
         let h = choose|h: Seq<batch::State<()>>| #[trigger] batch::history(((), initial.root, totals),
             tree, object, rows@, read, value, h) && h.len() == rows.len() + 1 && h.last().1 == recovered.root;
         assert(saved is Ok);
-        assert(batch::transition(h[0], tree, object, &rows@[0], read, value, Ok(h[1])));
-        let pair = choose|p: (Bytes, Bytes)| #[trigger] batch::installed(h[0], tree, &rows@[0], read, value, h[1], p);
-        assert(crate::traversal::lookup_spec(h[1].1,physical) == Some(pair.1));
-        audit_delta_suffix_keeps_value(((), initial.root, totals),tree,object,rows@,read,value,h,1,rows.len() as int,physical);
+        assert(batch::transition(h[last], tree, object, &rows@[last], read, value, Ok(h[last+1])));
+        let pair = choose|p: (Bytes, Bytes)| #[trigger] batch::installed(h[last], tree, &rows@[last], read, value, h[last+1], p);
+        assert(crate::traversal::lookup_spec(h[last+1].1,physical) == Some(pair.1));
+        audit_delta_suffix_keeps_value(((), initial.root, totals),tree,object,rows@,read,value,h,last+1,rows.len() as int,physical);
         assert(recovered.value_at(physical) == Some(pair.1));
-        if initial.value_at(physical).is_none() {
+        if crate::traversal::lookup_spec(h[last].1,physical).is_none() {
             let (context, bytes) = choose|context: (), bytes: Bytes|
-                #[trigger] read.ensures(((), tree, &rows@[0].key), Ok((context, bytes)))
+                #[trigger] read.ensures(((), tree, &rows@[last].key), Ok((context, bytes)))
                 && crate::replay_values::finish(context, bytes,
-                    crate::replay_values::borrowed(&rows@[0].value), value, Ok(((), pair)));
-            assert(crate::replay_values::finish((), bytes, crate::replay_values::borrowed(&rows@[0].value), value, Ok(((), pair))));
+                    crate::replay_values::borrowed(&rows@[last].value), value, Ok(((), pair)));
+            assert(crate::replay_values::finish((), bytes, crate::replay_values::borrowed(&rows@[last].value), value, Ok(((), pair))));
         } else {
-            assert(crate::replay_values::finish((), None, crate::replay_values::borrowed(&rows@[0].value), value, Ok(((), pair))));
+            assert(crate::replay_values::finish((), None, crate::replay_values::borrowed(&rows@[last].value), value, Ok(((), pair))));
         }
         assert(crate::kv_replacement::bytes(pair.1) == crate::kv_replacement::bytes(candidate));
     }
     match read_recovered_audit_overlay(namespace, key, root, Some(root), &recovered, Ok(None)) {
-        Some(Ok(value)) => Ok(value),
+        Some(Ok(value)) => Ok(return_replayed_audit_value(value)),
         _ => { assert(false); Ok(None) },
     }
+}
+
+/// Keep the replay result unchanged when handing it to the audit consumer.
+fn return_replayed_audit_value(value: Option<Vec<u8>>) -> (out: Option<Vec<u8>>)
+    ensures out == value,
+{
+    value
 }
 
 /// Every later mutation at a different address preserves the earlier value.
