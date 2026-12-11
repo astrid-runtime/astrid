@@ -152,8 +152,8 @@ def consumer_defects():
     for label, clause, weaker in [
         ("opaque writer bytes", "r.contents() == (ObjectKind::KvLeaf,version.number(),data@", "true || r.contents() == (ObjectKind::KvLeaf,version.number(),data@"),
         ("owning file", "fields.3[0].fields() == (CONTENT@,file,super::ReferenceKind::Owns)", "true"),
-        ("reference refusal", "out == if !(r.0 is KvLeaf)", "r.3[0].fields().2 != super::ReferenceKind::Owns || out == if !(r.0 is KvLeaf)"),
-        ("file identity", "else {Ok(r.3[0].fields().1)}", "else {out}"),
+        ("reference refusal", "ensures out == file_target(record,length,maximum),", "ensures (record.contents().3[0].fields().2 is Owns) ==> out == file_target(record,length,maximum),"),
+        ("file identity", "ensures out == file_target(record,length,maximum),", "ensures file_target(record,length,maximum).is_err() ==> out == file_target(record,length,maximum),"),
         ("inline bytes", "out matches Ok(v) && v@ == data@", "out.is_ok()"),
         ("loaded bytes", "valid_payload(&r,plain,length) && v@ == r.contents().2", "valid_payload(&r,plain,length)"),
         ("load error", "load.ensures((object,),Err(e)) ||", "true || load.ensures((object,),Err(e)) ||"),

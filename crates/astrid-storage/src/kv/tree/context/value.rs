@@ -138,30 +138,37 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
         record: &ObjectRecord,
     ) -> StorageResult<OpenedContent> {
         use super::super::spill_record::{self, Error};
-        let file = spill_record::file(record, length, PROFILE.maximum_bytes()).map_err(
+        spill_record::with_file(
+            record,
+            length,
+            PROFILE.maximum_bytes(),
+            |file, length| {
+                // Validate the declared size before content reconstruction allocates.
+                super::super::related_selection::open_value(
+                    file,
+                    length,
+                    |file| {
+                        open_content(self, file).map_err(|error| {
+                            StorageError::Serialization(format!(
+                                "open chunked KV value {id:?}: {error}"
+                            ))
+                        })
+                    },
+                    |opened| {
+                        let descriptor = opened.descriptor();
+                        (
+                            descriptor.file(),
+                            descriptor.logical_bytes(),
+                            descriptor.profile() == PROFILE,
+                        )
+                    },
+                    || invalid(id, "chunked KV descriptor disagrees with wrapper"),
+                )
+            },
             |error| match error {
                 Error::Wrapper => invalid(id, "invalid chunked KV value wrapper"),
                 Error::Reference => invalid(id, "invalid chunked KV content reference"),
             },
-        )?;
-        // Validate the declared size before content reconstruction allocates.
-        super::super::related_selection::open_value(
-            file,
-            length,
-            |file| {
-                open_content(self, file).map_err(|error| {
-                    StorageError::Serialization(format!("open chunked KV value {id:?}: {error}"))
-                })
-            },
-            |opened| {
-                let descriptor = opened.descriptor();
-                (
-                    descriptor.file(),
-                    descriptor.logical_bytes(),
-                    descriptor.profile() == PROFILE,
-                )
-            },
-            || invalid(id, "chunked KV descriptor disagrees with wrapper"),
         )
     }
 }

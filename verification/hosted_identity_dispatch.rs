@@ -461,6 +461,26 @@ fn checkpoint_content_release_requires_complete_extent<T>(
         || -> (error: u8) ensures error == 1, { 1 })
 }
 
+fn persisted_wrapper_dispatch_preserves_file_and_length(
+    record: &crate::ObjectRecord, length: u64, maximum: u32,
+) -> (out: Result<(crate::ObjectId,u64),u8>)
+    ensures out == match crate::spill_record::file_target(record,length,maximum) {
+        Ok(file) => Ok((file,length)),
+        Err(crate::spill_record::Error::Wrapper) => Err(1),
+        Err(crate::spill_record::Error::Reference) => Err(2),
+    },
+{
+    use crate::spill_record::{with_file, Error};
+    with_file(record,length,maximum,
+        |file: crate::ObjectId, declared: u64| -> (out: Result<(crate::ObjectId,u64),u8>)
+            ensures out == Ok((file,declared)),
+        { Ok((file,declared)) },
+        |reason: Error| -> (e:u8)
+            ensures e == match reason { Error::Wrapper => 1u8, Error::Reference => 2u8 },
+        { match reason { Error::Wrapper => 1, Error::Reference => 2 } },
+    )
+}
+
 fn chunked_value_opens_the_wrapper_file(
     file: crate::ObjectId, declared: u64, actual: u64, others: crate::ObjectId,
 ) -> (out: Result<(crate::ObjectId, u64),u8>)

@@ -502,6 +502,9 @@ an opened file, the checked descriptor gate binds the exact released value
 to the wrapper file, declared length and required chunking profile. The
 open and descriptor checks are composed in production, so the descriptor
 comes from the open of that exact wrapper file and open errors are preserved.
+The persisted wrapper parser dispatches only its sole owning content
+reference and the admitted length. Invalid shape and invalid references
+end the read before it reaches the opener.
 Both readers pass only the slot returned by leaf lookup to value
 resolution. A lookup error or missing slot returns directly, and a
 resolution error is preserved.

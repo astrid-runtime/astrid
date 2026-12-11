@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "persisted wrapper dispatch may open a different owning file",
+        Path("crates/astrid-storage/src/kv/tree/spill_record.rs"),
+        lambda s: replace_once(
+            s,
+            "Ok(file) => open.ensures((file,length),out),",
+            "Ok(_) => exists|other: crate::ObjectId| #[trigger] open.ensures((other,length),out),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "chunked value opening can use a different wrapper file",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda s: replace_once(

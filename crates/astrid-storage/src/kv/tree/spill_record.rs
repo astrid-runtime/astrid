@@ -51,14 +51,17 @@ pub(super) fn wrapper(version:ObjectFormatVersion,file:ObjectId,length:u64) -> (
 
 pub(super) enum Error { Wrapper, Reference }
 
-pub(super) fn file(record:&ObjectRecord,length:u64,maximum:u32) -> (out:Result<ObjectId,Error>)
-    ensures ({
+pub(super) open spec fn file_target(record:&ObjectRecord,length:u64,maximum:u32) -> Result<ObjectId,Error>
+{
         let r = record.contents();
-        out == if !(r.0 is KvLeaf) || !(r.5 is Data) || r.4 != 0 || r.2 != vstd::bytes::spec_u64_to_le_bytes(length) ||
+        if !(r.0 is KvLeaf) || !(r.5 is Data) || r.4 != 0 || r.2 != vstd::bytes::spec_u64_to_le_bytes(length) ||
             r.3.len() != 1 || length <= maximum {Err(Error::Wrapper)}
         else if r.3[0].fields().0 != CONTENT@ || !(r.3[0].fields().2 is Owns) {Err(Error::Reference)}
         else {Ok(r.3[0].fields().1)}
-    }),
+}
+
+pub(super) fn file(record:&ObjectRecord,length:u64,maximum:u32) -> (out:Result<ObjectId,Error>)
+    ensures out == file_target(record,length,maximum),
 {
     let bytes = little_endian(length);
     let data = record.canonical_bytes();
@@ -71,6 +74,24 @@ pub(super) fn file(record:&ObjectRecord,length:u64,maximum:u32) -> (out:Result<O
     if label != CONTENT.as_slice() {return Err(Error::Reference);}
     assert(label@ =~= CONTENT@);
     edge.owning_target().ok_or(Error::Reference)
+}
+
+/// Dispatch only the owning file reference decoded from this wrapper.
+pub(super) fn with_file<T,E,Open,Refuse>(
+    record: &ObjectRecord, length: u64, maximum: u32, open: Open, refuse: Refuse,
+) -> (out: Result<T,E>)
+    where Open: FnOnce(ObjectId,u64) -> Result<T,E>, Refuse: FnOnce(Error) -> E,
+    requires forall|file:ObjectId| #[trigger] open.requires((file,length)),
+        forall|error:Error| #[trigger] refuse.requires((error,)),
+    ensures match file_target(record,length,maximum) {
+        Ok(file) => open.ensures((file,length),out),
+        Err(reason) => out matches Err(error) && refuse.ensures((reason,),error),
+    },
+{
+    match file(record,length,maximum) {
+        Ok(file) => open(file,length),
+        Err(error) => Err(refuse(error)),
+    }
 }
 
 pub(super) enum ResolveError<E> { Source(E), Invalid(ObjectId) }
