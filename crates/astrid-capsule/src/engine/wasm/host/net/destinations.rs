@@ -161,13 +161,13 @@ pub(super) fn deny_udp<T,E>(denial:E) -> (out:Result<T,E>)
     Err(denial)
 }
 
-/// Dispose the exact UDP representation supplied by the resource destructor.
-pub(super) fn dispose_udp<T,Delete>(rep:u32, delete:Delete) -> (out:T)
+/// Dispose the exact UDP representation only for an owned handle.
+pub(super) fn dispose_udp<T,Delete>(rep:u32, owned:bool, delete:Delete) -> (out:Option<T>)
     where Delete:FnOnce(u32)->T,
-    requires delete.requires((rep,)),
-    ensures delete.ensures((rep,),out),
+    requires owned ==> delete.requires((rep,)),
+    ensures if owned { out matches Some(value) && delete.ensures((rep,),value) } else { out.is_none() },
 {
-    delete(rep)
+    if owned { Some(delete(rep)) } else { None }
 }
 
 /// Return the typed closed result without accessing a stream or its buffers.
