@@ -198,7 +198,7 @@ impl HostProcessHandle for HostState {
                 &principal,
                 |row| &row.creator,
             )?;
-            let (killed, exit_code, process_mount) = match proc.child.as_mut() {
+            let (killed, exit_code) = match proc.child.as_mut() {
                 Some(child) => {
                     let pid = child.id();
                     if let Some(pid) = pid {
@@ -212,11 +212,16 @@ impl HostProcessHandle for HostState {
                     )
                     .map_err(|error| ErrorCode::Unknown(format!("kill: {error}")))?
                     .code();
-                    proc.child.take();
-                    (true, code, proc.process_storage_mount.take())
+                    (true, code)
                 },
-                None => (false, None, proc.process_storage_mount.take()),
+                None => (false, None),
             };
+            let (process_mount, _) = super::spawn_admission::complete_wait(
+                true,
+                &mut proc.child,
+                &mut proc.process_storage_mount,
+                None,
+            );
             (
                 killed,
                 exit_code,
