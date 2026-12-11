@@ -1046,5 +1046,81 @@ mod recovery_row {
         out
     }
 
+    type Slot = crate::checkpoint_value::ValueSlot;
+
+    spec fn slot_bytes<L,C>(slot:&Slot,bytes:Vec<u8>,plain:crate::ObjectFormatVersion,
+        chunked:crate::ObjectFormatVersion,load:L,chunk:C) -> bool
+        where L:FnOnce(crate::ObjectId)->Result<crate::ObjectRecord,u8>,
+            C:FnOnce(crate::ObjectId,u64,&crate::ObjectRecord)->Result<Vec<u8>,u8>,
+    {
+        match *slot {
+            Slot::Inline(data) => bytes@ == data@,
+            Slot::Spilled{object,length} => exists|record:crate::ObjectRecord|
+                #[trigger] load.ensures((object,),Ok(record)) &&
+                if record.contents().1 == chunked.number() {
+                    chunk.ensures((object,length,&record),Ok(bytes))
+                } else {
+                    crate::spill_record::valid_payload(&record,plain,length) && bytes@ == record.contents().2
+                },
+        }
+    }
+
+    /// Resolve every checkpoint value form with the production KV resolver before intent decoding.
+    fn decode_checkpoint_value<S,Read,L,C,Decode,R>(
+        namespace:&str,key:&str,requested:crate::RootState,recovered:Option<crate::RootState>,
+        overlay:&crate::overlay::OverlayMap,state:S,tree:Option<crate::ObjectId>,load_page:Read,
+        plain:crate::ObjectFormatVersion,chunked:crate::ObjectFormatVersion,load:L,chunk:C,
+        decode:Decode,root_error:u8,lookup_error:u8,value_error:u8,
+    ) -> (out:Result<Option<R>,u8>)
+        where Read:Fn(S,crate::ObjectId)->Result<(S,crate::checkpoint_descent::Loaded),u8>,
+            L:FnOnce(crate::ObjectId)->Result<crate::ObjectRecord,u8>,
+            C:FnOnce(crate::ObjectId,u64,&crate::ObjectRecord)->Result<Vec<u8>,u8>,
+            Decode:FnOnce(&Vec<u8>)->Result<R,u8>,
+        requires forall|s:S,id:crate::ObjectId| #[trigger] load_page.requires((s,id)),
+            forall|id:crate::ObjectId| #[trigger] load.requires((id,)),
+            forall|id:crate::ObjectId,n:u64,r:&crate::ObjectRecord| #[trigger] chunk.requires((id,n,r)),
+            forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
+        ensures ({
+            let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+                + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
+            &&& (recovered != Some(requested) ==> out == Err(root_error))
+            &&& (recovered == Some(requested) && overlay.value_at(address) == Some(None) ==> out == Ok(None))
+            &&& (out matches Ok(Some(intent)) ==> (recovered == Some(requested) && overlay.value_at(address).is_none()
+                ==> exists|root:crate::ObjectId,slot:&Slot,bytes:Vec<u8>|
+                    #![trigger crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot))), decode.ensures((&bytes,),Ok(intent))]
+                    tree == Some(root)
+                    && crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot)))
+                    && slot_bytes(slot,bytes,plain,chunked,load,chunk)
+                    && decode.ensures((&bytes,),Ok(intent))))
+        }),
+    {
+        let resolve = |slot:&Slot| -> (result:Result<Vec<u8>,u8>)
+            ensures result matches Ok(bytes) ==> slot_bytes(slot,bytes,plain,chunked,load,chunk),
+        {
+            match crate::spill_record::resolve(slot,plain,chunked,load,chunk) {
+                Ok(value) => Ok(value),
+                Err(crate::spill_record::ResolveError::Source(error)) => Err(error),
+                Err(crate::spill_record::ResolveError::Invalid(_)) => Err(value_error),
+            }
+        };
+        let out = decode_checkpoint_intent(namespace,key,requested,recovered,overlay,state,tree,
+            load_page,resolve,decode,root_error,lookup_error);
+        proof {
+            let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+                + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
+            if recovered == Some(requested) && overlay.value_at(address).is_none() {
+                if let Ok(Some(intent)) = &out {
+                    let root = tree.unwrap();
+                    let (slot,bytes) = choose|slot:&Slot,bytes:Vec<u8>|
+                        crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot)))
+                        && #[trigger] resolve.ensures((slot,),Ok(bytes))
+                        && decode.ensures((&bytes,),Ok(*intent));
+                    assert(slot_bytes(slot,bytes,plain,chunked,load,chunk));
+                }
+            }
+        }
+        out
+    }
+
     }
 }

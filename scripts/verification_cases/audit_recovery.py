@@ -1029,3 +1029,12 @@ def audit_durability_consumers():
             "            let slot = match crate::checkpoint_descent::lookup(state,tree,&[],load) {",
         ),
     )
+    yield (
+        "audit checkpoint resolution replaces a selected value with empty bytes",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "                Ok(value) => Ok(value),\n                Err(crate::spill_record::ResolveError::Source(error))",
+            "                Ok(_) => Ok(Vec::new()),\n                Err(crate::spill_record::ResolveError::Source(error))",
+        ),
+    )
