@@ -346,4 +346,30 @@ fn hosted_audit_conditional_write<'a>(
     (crate::audit_binding::AUDIT_SYSTEM_NAMESPACE, encoded, expected, value)
 }
 
+/// Compose the production audit projection, tree address encoder and CAS
+/// selector. A successful result carries the original replacement bytes.
+fn hosted_audit_tree_replacement(
+    namespace: &str, key: &str, expected: Option<Vec<u8>>, value: Vec<u8>,
+    observed: Option<Vec<u8>>,
+) -> (out: Result<(bool, Vec<crate::kv_replacement::Replacement>, bool), u8>)
+    ensures out matches Ok(decision) && crate::kv_replacement::Replacement::decision(
+        decision,
+        vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+            + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@),
+        crate::kv_replacement::bytes(observed), crate::kv_replacement::bytes(expected), value@),
+{
+    let (scope, encoded, prior, replacement) = hosted_audit_conditional_write(
+        namespace, key, expected.as_ref(), value,
+    );
+    let address = crate::encoding::composite(scope.as_bytes(), encoded.as_str().as_bytes());
+    let expected_bytes = match prior { Some(bytes) => Some(bytes.as_slice()), None => None };
+    let read = |_: &(), physical: &[u8]| -> (out: Result<Option<Vec<u8>>, u8>)
+        requires physical@ == address@,
+        ensures out == Ok(observed),
+    { Ok(observed) };
+    crate::kv_replacement::Replacement::compare_at(
+        &(), address.as_slice(), expected_bytes, replacement.as_slice(), read,
+    )
+}
+
 }

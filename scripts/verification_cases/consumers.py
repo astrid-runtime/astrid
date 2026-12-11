@@ -285,6 +285,11 @@ def consumer_defects():
         lambda text: replace_once(text, "        write.1 == value,", "        true,"),
         Path("verification/hosted_audit_replay.rs"),
     )
+    yield (
+        "audit tree replacement loses the composite address",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(text, "let address = crate::encoding::composite(scope.as_bytes(), encoded.as_str().as_bytes());", "let address = crate::encoding::composite(scope.as_bytes(), scope.as_bytes());"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [
