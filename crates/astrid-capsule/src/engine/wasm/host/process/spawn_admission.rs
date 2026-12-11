@@ -86,6 +86,17 @@ pub(super) fn complete_wait<C, M>(
     }
 }
 
+/// Drain the two log streams from the same admitted process row.
+pub(super) fn read_log_pair<P, T, Out, Err>(
+    process: &P, stdout: Out, stderr: Err,
+) -> (out: (T, T))
+    where Out: FnOnce(&P) -> T, Err: FnOnce(&P) -> T,
+    requires stdout.requires((process,)), stderr.requires((process,)),
+    ensures stdout.ensures((process,), out.0), stderr.ensures((process,), out.1),
+{
+    (stdout(process), stderr(process))
+}
+
 #[cfg(verus_keep_ghost)]
 pub(super) enum Check<P,E,M> {
     Principal(Seq<char>, bool),

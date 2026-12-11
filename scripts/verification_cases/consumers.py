@@ -226,6 +226,11 @@ def consumer_defects():
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(text, "    if exited {\n        let _ = child.take();", "    if true {\n        let _ = child.take();"),
     )
+    yield (
+        "process log disclosure swaps its selected streams",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
+        lambda text: replace_once(text, "(stdout(process), stderr(process))", "(stderr(process), stdout(process))"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [

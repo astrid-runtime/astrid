@@ -52,6 +52,14 @@ fn observed_child_pid(process: &ManagedProcess) -> Option<u32> {
     )
 }
 
+fn read_admitted_logs(process: &ManagedProcess) -> (String, String) {
+    super::spawn_admission::read_log_pair(
+        process,
+        |row| drain_buffer(&row.stdout_buf),
+        |row| drain_buffer(&row.stderr_buf),
+    )
+}
+
 impl HostProcessHandle for HostState {
     fn read_logs(&mut self, self_: Resource<ProcessHandle>) -> Result<ReadLogsResult, ErrorCode> {
         let _authority = self.begin_process_operation()?;
@@ -84,11 +92,12 @@ impl HostProcessHandle for HostState {
                 &mut proc.process_storage_mount,
                 pid,
             );
+            let (stdout, stderr) = read_admitted_logs(proc);
             (
                 running,
                 exit_code,
-                drain_buffer(&proc.stdout_buf),
-                drain_buffer(&proc.stderr_buf),
+                stdout,
+                stderr,
                 process_mount,
                 retired_pid,
             )
@@ -222,13 +231,8 @@ impl HostProcessHandle for HostState {
                 &mut proc.process_storage_mount,
                 None,
             );
-            (
-                killed,
-                exit_code,
-                process_mount,
-                drain_buffer(&proc.stdout_buf),
-                drain_buffer(&proc.stderr_buf),
-            )
+            let (stdout, stderr) = read_admitted_logs(proc);
+            (killed, exit_code, process_mount, stdout, stderr)
         };
         if let Some(mount) = process_mount {
             crate::engine::wasm::host::util::bounded_block_on(

@@ -37,6 +37,23 @@ fn wait_completion_keeps_pending_cleanup(
     (selected_child, selected_mount, close, unregister)
 }
 
+fn process_logs_disclose_the_admitted_pair(
+    entry: Option<(bool, u64, u64)>, principal: &str,
+) -> (out: Option<(u64, u64)>)
+    ensures out == match entry { Some((true, stdout, stderr)) => Some((stdout, stderr)), _ => None },
+{
+    use crate::spawn_admission::HandleAdmission;
+    let chosen = crate::spawn_admission::admit_handle(entry, principal,
+        |row: &(bool, u64, u64), _: &str| -> (allowed: bool)
+            ensures allowed == row.0, { row.0 },
+    );
+    let HandleAdmission::Owned(row) = chosen else { return None; };
+    Some(crate::spawn_admission::read_log_pair(&row,
+        |row: &(bool, u64, u64)| -> (out: u64) ensures out == row.1, { row.1 },
+        |row: &(bool, u64, u64)| -> (out: u64) ensures out == row.2, { row.2 },
+    ))
+}
+
 /// Compose one-shot custody construction and the spawn adapter's host-gate check.
 fn gate_free_context_refuses_process_launch(capsule: &str, command: &str)
     -> (out: (Option<String>, u64, u64, u64))
