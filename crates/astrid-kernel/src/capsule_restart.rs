@@ -395,17 +395,19 @@ impl Kernel {
         if self.capabilities.is_principal_retiring(principal).await {
             anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
         }
-        if let Some(activation) = activation {
+        let activation = if let Some(activation) = activation {
             let observed = self.capsules.read().await.runtime_id_for(principal, id);
-            let Some(release) =
+            let Some((route, release)) =
                 drained.prepare_current(observed.as_ref(), activation, |route, _| {
-                    route.authorize_environment_release(self)
+                    (route, route.authorize_environment_release(self))
                 })
             else {
                 return Ok(None);
             };
-            release.await?;
-        }
+            drained_generation::prepared_install(route, release.await)?
+        } else {
+            None
+        };
         let mut registry = self.capsules.write().await;
         let observed = registry.runtime_id_for(principal, id);
         let owner = prepared.principal_uid.filter(|_| !prepared.system_runtime);

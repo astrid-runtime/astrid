@@ -252,6 +252,35 @@ fn restart_environment_preparation_keeps_drained_generation(
     )
 }
 
+fn restart_publication_reuses_prepared_install_route(
+    drained: u64, before: Option<&u64>, after: Option<&u64>, activation: u64, lock: u64,
+    release: Result<(), u8>, reserved: u64,
+) -> (out: Result<Option<(u64, u64, u64)>, u8>)
+    ensures out == if before != Some(&drained) { Ok(None) } else {
+        match release {
+            Err(error) => Err(error),
+            Ok(()) => if after == Some(&drained) {
+                Ok(Some((activation, drained, reserved)))
+            } else { Ok(None) },
+        }
+    },
+{
+    use crate::drained_generation::{DrainedGeneration, QuiescedGeneration, prepared_install};
+    let done = QuiescedGeneration::observe(drained, Ok::<(), ()>(())).unwrap();
+    let receipt = DrainedGeneration::after_viewer_check(done, lock, &[] as &[u64]).unwrap();
+    let Some((route, prepared)) = receipt.prepare_current(before, activation,
+        |route: u64, _: &u64| -> (out: (u64, Result<(), u8>))
+            ensures out == (route, release),
+        { (route, release) },
+    ) else { return Ok(None); };
+    let selected = prepared_install(route, prepared)?.unwrap();
+    Ok(receipt.with_replacement(after, &reserved,
+        |generation: &u64, replacement: &u64| -> (published: (u64, u64, u64))
+            ensures published == (selected, *generation, *replacement),
+        { (selected, *generation, *replacement) },
+    ))
+}
+
 enum RouteStep {
     Unexpected,
     Retired(u64),

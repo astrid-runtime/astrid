@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "restart admits install publication after failed release",
+            Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
+            lambda text: replace_once(text,
+                "    result?;\n    Ok(Some(route))",
+                "    Ok(Some(route))"),
+        ),
+        (
             "restart environment preparation can substitute the install route",
             Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
             lambda text: replace_once(text,

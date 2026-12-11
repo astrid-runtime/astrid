@@ -190,6 +190,18 @@ impl<I> QuiescedGeneration<I> {
     }
 }
 
+/// Carry the same route into publication only after its preparation succeeds.
+pub(super) fn prepared_install<A, E>(route: A, result: Result<(), E>)
+    -> (out: Result<Option<A>, E>)
+    ensures out == match result {
+        Ok(()) => Ok(Some(route)),
+        Err(error) => Err(error),
+    },
+{
+    result?;
+    Ok(Some(route))
+}
+
 pub(super) struct DrainedGeneration<I, G> {
     generation: I,
     _load_guard: G,
