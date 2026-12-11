@@ -647,3 +647,12 @@ def audit_durability_consumers():
             "    Some(table)\n}\n\n}",
         ),
     )
+    yield (
+        "projection collection drops available records from its result",
+        Path("verification/hosted_indexed_collection.rs"),
+        lambda text: replace_once(
+            text,
+            "    Some(table)\n}\n\n}",
+            "    Some(IndexedTable::new())\n}\n\n}",
+        ),
+    )

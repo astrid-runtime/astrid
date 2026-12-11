@@ -454,11 +454,16 @@ fn collect_projection_misses<M,H,I,P,X>(
         forall|id:crate::ObjectId| #[trigger] index.requires((id,)),
         forall|n:u64,p:&[u8]| #[trigger] hash.requires((format.magic,n,p)),
         forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
-    ensures out matches Some(table) ==> forall|id:crate::ObjectId| #[trigger] table@.contains_key(id) ==> {
-        &&& missing@.contains_key(id)
-        &&& (pending.ensures((id,),Some(table@[id])) || (pending.ensures((id,),None)
-            && exists|loc:frame::ArenaLocation| #[trigger] index.ensures((id,),Some(loc))
-                && crate::hosted_journal_history::media_record(media.image(),(id,loc),format.scheme,table@[id])))
+    ensures out matches Some(table) ==> {
+        &&& vstd::std_specs::btree::btree_map_inv(&table)
+        &&& forall|id:crate::ObjectId| #[trigger] table@.contains_key(id) ==> {
+            &&& missing@.contains_key(id)
+            &&& (pending.ensures((id,),Some(table@[id])) || (pending.ensures((id,),None)
+                && exists|loc:frame::ArenaLocation| #[trigger] index.ensures((id,),Some(loc))
+                    && crate::hosted_journal_history::media_record(media.image(),(id,loc),format.scheme,table@[id])))
+        }
+        &&& forall|id:crate::ObjectId| #[trigger] missing@.contains_key(id) && !table@.contains_key(id)
+            ==> pending.ensures((id,),None) && index.ensures((id,),None)
     },
 {
     let captured = crate::batch_slots::capture_misses(missing,pending,index);
@@ -487,6 +492,21 @@ fn collect_projection_misses<M,H,I,P,X>(
         } else {
             let i = choose|i:int| 0 <= i < records.len() && #[trigger] records[i].0 == id;
             assert(table@[id] == records[i].1);
+        }
+    };
+    assert forall|id:crate::ObjectId| #[trigger] missing@.contains_key(id) && !table@.contains_key(id)
+        implies pending.ensures((id,),None) && index.ensures((id,),None) by {
+        assert(crate::batch_slots::captured_key(id,records,locations,pending,index));
+        if exists|r:crate::ObjectRecord| #[trigger] records.contains((id,r)) && pending.ensures((id,),Some(r)) {
+            let r = choose|r:crate::ObjectRecord| #[trigger] records.contains((id,r)) && pending.ensures((id,),Some(r));
+            let i = choose|i:int| 0 <= i < records.len() && #[trigger] records[i] == (id,r);
+            assert(table@.contains_key(id));
+        } else if !index.ensures((id,),None) {
+            let loc = choose|loc:frame::ArenaLocation| #[trigger] locations.contains((id,loc)) && index.ensures((id,),Some(loc));
+            let i = choose|i:int| 0 <= i < locations.len() && #[trigger] locations[i] == (id,loc);
+            assert(preserves_physical_rows(media.image(),locations,format.scheme,original));
+            assert(original@.contains_key(id));
+            assert(table@.contains_key(id));
         }
     };
     Some(table)
