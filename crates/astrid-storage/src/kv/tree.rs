@@ -372,9 +372,14 @@ where
         owner: P,
         read: impl FnOnce(&mut TreeContext<'_, P, E>, &TreeHeader<P>) -> StorageResult<T>,
     ) -> StorageResult<T> {
-        let header = self.header(owner)?;
-        let mut context = TreeContext::new(self.engine.as_ref(), &header.owner);
-        read(&mut context, &header)
+        root_capture::with_header(
+            owner,
+            |owner| self.header(owner),
+            |header| {
+                let mut context = TreeContext::new(self.engine.as_ref(), &header.owner);
+                read(&mut context, header)
+            },
+        )
     }
 
     fn mutate<T>(

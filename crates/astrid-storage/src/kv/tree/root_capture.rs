@@ -38,4 +38,28 @@ pub(super) fn read<P, M, R, H, E, Pin, Sample, Empty, Decode>(
     out
 }
 
+/// Run a read at the captured header, or propagate the capture failure.
+pub(super) fn with_header<P, H, T, E, Capture, Read>(
+    owner: P, capture: Capture, read: Read,
+) -> (out: Result<T, E>)
+    where Capture: FnOnce(P) -> Result<H, E>, Read: FnOnce(&H) -> Result<T, E>,
+    requires capture.requires((owner,)),
+        forall|header: &H| #[trigger] capture.ensures((owner,), Ok(*header))
+            ==> read.requires((header,)),
+    ensures (out matches Err(error) && capture.ensures((owner,), Err(error))) ||
+        (exists|header: &H| #[trigger] capture.ensures((owner,), Ok(*header))
+            && #[trigger] read.ensures((header,), out)),
+{
+    let header = capture(owner)?;
+    let header_ref = &header;
+    let result = read(header_ref);
+    assert(capture.ensures((owner,), Ok(*header_ref)));
+    assert(read.ensures((header_ref,), result));
+    assert(exists|captured: &H| capture.ensures((owner,), Ok(*captured))
+        && read.ensures((captured,), result)) by {
+        assert(capture.ensures((owner,), Ok(*header_ref)) && read.ensures((header_ref,), result));
+    }
+    result
+}
+
 }

@@ -7,6 +7,18 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "related read can use a header other than the captured header",
+        Path("crates/astrid-storage/src/kv/tree/root_capture.rs"),
+        lambda s: replace_once(
+            s,
+            "ensures (out matches Err(error) && capture.ensures((owner,), Err(error))) ||\n"
+            "        (exists|header: &H| #[trigger] capture.ensures((owner,), Ok(*header))\n"
+            "            && #[trigger] read.ensures((header,), out)),",
+            "ensures true,",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "related user projection may substitute the admitted record",
         Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
         lambda s: replace_once(s, "                project.ensures((value,),result),", "                true,"),

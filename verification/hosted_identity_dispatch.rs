@@ -399,6 +399,43 @@ fn identity_snapshot_samples_only_an_admitted_root(
     )
 }
 
+type IdentityReadHeader = (u64, Option<(u64, u64)>);
+type IdentityReadRow = (IdentityReadHeader, u64);
+
+fn related_identity_read_uses_the_captured_header(
+    owner: u64, sampled: Result<Option<u64>, u8>, key: u64,
+) -> (out: Result<Option<(u64, ((u64, Option<(u64, u64)>), u64))>, u8>)
+    ensures out == match sampled {
+        Err(error) => Err(error),
+        Ok(None) => Ok(Some((key, ((owner, None), key)))),
+        Ok(Some(root)) => Ok(Some((key, ((owner, Some((root, owner))), key)))),
+    },
+{
+    crate::root_capture::with_header(
+        owner,
+        |subject: u64| -> (captured: Result<IdentityReadHeader, u8>)
+            ensures captured == match sampled {
+                Err(error) => Err(error),
+                Ok(None) => Ok((subject, None)),
+                Ok(Some(root)) => Ok((subject, Some((root, subject)))),
+            },
+        { snapshot_capture_uses_the_requested_owner(subject, sampled) },
+        |header: &IdentityReadHeader| -> (answer: Result<Option<(u64, IdentityReadRow)>, u8>)
+            ensures answer == Ok(Some((key, (*header, key)))),
+        {
+            crate::related_selection::read_pair(
+                (), header, key,
+                |_: (), header: &IdentityReadHeader, key: u64| -> (loaded: Result<((), Option<IdentityReadRow>), u8>)
+                    ensures loaded == Ok(((), Some((*header, key)))), { Ok(((), Some((*header, key)))) },
+                |row: IdentityReadRow| -> (selected: Result<u64, u8>)
+                    ensures selected == Ok(row.1), { Ok(row.1) },
+                |_: (), header: &IdentityReadHeader, key: &u64| -> (value: Result<Option<IdentityReadRow>, u8>)
+                    ensures value == Ok(Some((*header, *key))), { Ok(Some((*header, *key))) },
+            )
+        },
+    )
+}
+
 fn related_identity_read_keeps_the_sampled_root(
     root: &u64, key: u64,
 ) -> (out: Result<Option<(u64, (u64, u64))>, u8>)
