@@ -20,17 +20,12 @@ impl<P: Ord> CachedPrincipals<P> {
     pub(super) fn insert(&mut self, principal: Arc<P>) {
         match self {
             Self::Inline(inline) => {
-                use super::resident::{InlineInsert, inline_insert};
+                use super::resident::{InlineInsert, inline_insert, promote_members};
                 match inline_insert(inline, &principal, |old, requested| old == requested) {
                     InlineInsert::AlreadyPresent => {},
                     InlineInsert::Vacant(index) => inline[index] = Some(principal),
                     InlineInsert::Promote => {
-                        let mut shared = BTreeSet::new();
-                        for old in inline.iter_mut().filter_map(Option::take) {
-                            shared.insert(old);
-                        }
-                        shared.insert(principal);
-                        *self = Self::Shared(shared);
+                        *self = Self::Shared(promote_members(std::mem::take(inline), principal));
                     },
                 }
             },

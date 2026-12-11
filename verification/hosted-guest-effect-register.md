@@ -527,8 +527,8 @@ The global update uses checked accounting for the association's weight
 and increments its count with the existing saturation rule. The consumer
 composes the finite global budget check with this exact charge.
 The compact set checks all inline slots for a duplicate before inserting
-into a vacancy or promoting to its shared representation. The migration
-of existing entries into the shared set remains separate.
+into a vacancy or promoting to its shared representation. Promotion preserves every occupied slot and adds precisely the new
+principal to the shared set. Membership removal remains separate.
 The indexed-read consumer composes generation admission, frame
 authentication and decoding, and conversion of the same record to
 owned form. A stale reader retries. A successful arena read retains

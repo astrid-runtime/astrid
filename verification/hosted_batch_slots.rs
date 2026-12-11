@@ -387,6 +387,19 @@ fn resident_lookup(owner:u64,requester:u64,stored:ObjectId,request:ObjectId,reco
     out
 }
 
+/// Promotion keeps every old principal and excludes a distinct outsider.
+fn promoted_members_preserve_existing_principals(
+    first:Arc<u64>,second:Arc<u64>,third:Arc<u64>,new:Arc<u64>,outsider:Arc<u64>,
+) -> (out:std::collections::BTreeSet<Arc<u64>>)
+    requires vstd::laws_cmp::obeys_cmp::<Arc<u64>>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<Arc<u64>>(),
+        outsider != first && outsider != second && outsider != third && outsider != new,
+    ensures out@.contains(first),out@.contains(second),out@.contains(third),out@.contains(new),
+        !out@.contains(outsider),
+{
+    let slots = [Some(Arc::clone(&first)),Some(Arc::clone(&second)),Some(Arc::clone(&third))];
+    crate::resident::promote_members(slots,new)
+}
+
 /// A hole created by removal cannot hide a later duplicate.
 fn inline_membership_does_not_duplicate_after_removal(
     principal:Arc<u64>, other:Arc<u64>,

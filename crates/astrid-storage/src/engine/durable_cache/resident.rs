@@ -61,6 +61,25 @@ pub(super) fn inline_insert<P,Eq>(
     }
 }
 
+/// Move every occupied inline slot and insert the requested principal.
+pub(super) fn promote_members<P:Ord>(
+    slots:[Option<Arc<P>>;3], principal:Arc<P>,
+) -> (out:BTreeSet<Arc<P>>)
+    requires obeys_cmp::<Arc<P>>(), obeys_cmp_concrete_eq::<Arc<P>>(),
+    ensures btree_set_inv(&out),
+        forall|member:Arc<P>| #[trigger] out@.contains(member) ==
+            (member == principal || slots@[0] == Some(member) ||
+                slots@[1] == Some(member) || slots@[2] == Some(member)),
+{
+    let [first,second,third] = slots;
+    let mut shared = BTreeSet::new();
+    if let Some(member) = first { shared.insert(member); }
+    if let Some(member) = second { shared.insert(member); }
+    if let Some(member) = third { shared.insert(member); }
+    shared.insert(principal);
+    shared
+}
+
 /// Check the post-eviction charge without accepting arithmetic overflow.
 pub(super) fn fits_charge(charged:u64, added:u64, limit:Option<u64>) -> (out:bool)
     ensures out == match limit {None => true, Some(limit) => charged as int + added as int <= limit},

@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "promoting cache membership can lose an existing principal",
+        Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
+        lambda s: replace_once(
+            s,
+            "forall|member:Arc<P>| #[trigger] out@.contains(member) ==",
+            "forall|member:Arc<P>| #[trigger] out@.contains(member) ==>",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+    yield (
         "inline cache membership may fill a hole before detecting a duplicate",
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda s: replace_once(
