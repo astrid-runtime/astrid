@@ -490,6 +490,7 @@ mod recovered_record;
 mod hosted_record_model;
 mod hosted_arena_placement;
 mod hosted_arena_append;
+mod hosted_indexed_collection;
 mod hosted_arena_vectors;
 mod hosted_recovery_barrier;
 mod hosted_live_checkpoint;

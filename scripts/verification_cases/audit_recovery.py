@@ -592,3 +592,13 @@ def audit_durability_consumers():
             "    records.insert(ObjectId::new([0;32]),record);",
         ),
     )
+    yield (
+        "indexed span proof drops the preserved record binding",
+        Path("verification/hosted_indexed_collection.rs"),
+        lambda text: replace_once(
+            text,
+            "            states.last()@.contains_key(row.0) &&\n"
+            "                exists|p:&'a [u8]| #[trigger] decode.ensures((row.0,row.1),Ok((states.last()@[row.0],p)))",
+            "            states.last()@.contains_key(row.0)",
+        ),
+    )
