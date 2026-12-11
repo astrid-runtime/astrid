@@ -453,16 +453,16 @@ fn dependent_snapshot_address_stays_in_the_requested_namespace(
 
 /// Compose both reads and the row publication using the same header.
 fn related_entry_keeps_second_read(
-    namespace:String,ns:&[u8],root:&u64,key:String,logical:Vec<u8>,value:Vec<u8>,
+    namespace:&str,root:&u64,key:String,value:Vec<u8>,
 ) -> (out:Result<Option<crate::kv_entry::KvEntry>,u8>)
-    ensures out matches Ok(Some(row)) ==> row.namespace == namespace && row.key == key && row.value == value,
+    ensures out matches Ok(Some(row)) ==> row.namespace@ == namespace@ && row.key == key && row.value == value,
 {
-    let address = crate::encoding::composite(ns,logical.as_slice());
+    let address = crate::encoding::composite(namespace.as_bytes(),key.as_str().as_bytes());
     let other = Vec::<u8>::new();
     crate::related_selection::read_entry(
-        (0u8,root,1u8),(ns,namespace),
+        (0u8,root,1u8),namespace,
         |c:u8,_:&u64,k:u8| -> (out:Result<(u8,Option<u8>),u8>) ensures out == Ok((c,Some(k))), { Ok((c,Some(k))) },
-        |_:u8| -> (out:Result<(String,Vec<u8>),u8>) ensures out == Ok((key,logical)), { Ok((key,logical)) },
+        |_:u8| -> (out:Result<String,u8>) ensures out == Ok(key), { Ok(key) },
         |_:u8,h:&u64,physical:&Vec<u8>| -> (out:Result<Option<Vec<u8>>,u8>)
             ensures out == if *h == *root && physical@ == address@ { Ok(Some(value)) }
                 else { Ok(Some(other)) },

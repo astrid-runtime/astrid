@@ -11,8 +11,9 @@ def consumer_defects():
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda s: replace_once(
             s,
-            "            bytes@ == namespace.0@ + seq![0u8] + key_bytes@ &&\n"
+            "            text@ == entry.key@ && bytes@ == namespace.spec_bytes() + seq![0u8] + #[trigger] text.spec_bytes() &&\n"
             "            #[trigger] read.ensures((next,request.1,bytes),Ok(Some(entry.value))),",
+            "            text@ == entry.key@ && bytes@.len() >= #[trigger] text.spec_bytes().len() &&\n"
             "            #[trigger] read.ensures((next,request.1,bytes),Ok(Some(entry.value))),",
         ),
         Path("verification/hosted_identity_dispatch.rs"),
@@ -22,8 +23,14 @@ def consumer_defects():
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda s: replace_once(
             s,
+            "        exists|next:C,row:Row,text:&str,bytes:&Vec<u8>|\n"
+            "            #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) &&\n"
+            "            #[trigger] select.ensures((row,),Ok(entry.key)) &&\n"
+            "            text@ == entry.key@ && bytes@ == namespace.spec_bytes() + seq![0u8] + #[trigger] text.spec_bytes() &&\n"
             "            #[trigger] read.ensures((next,request.1,bytes),Ok(Some(entry.value))),",
-            "            true,",
+            "        exists|next:C,row:Row|\n"
+            "            #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) &&\n"
+            "            #[trigger] select.ensures((row,),Ok(entry.key)),",
         ),
         Path("verification/hosted_identity_dispatch.rs"),
     )

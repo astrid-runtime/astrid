@@ -479,7 +479,9 @@ publishes the related row through the checked read-and-row composition. A
 returned row retains the requested namespace, the selected logical key and
 the exact value returned by the second read at the original captured header.
 That read uses the physical address built from the same requested namespace
-and the selected logical key, with the canonical zero-byte separator.
+and the selected logical key, with the canonical zero-byte separator. The
+checked path derives both UTF-8 byte sequences directly from their respective
+strings. The caller supplies no separate byte representation.
 The UTF-8 adapter converts the generated ASCII bytes to a storage string. A native regression
 confirms that a mismatched user row is refused. Compatibility backends keep
 their separate point reads. The checked guest response projection passes

@@ -8,6 +8,8 @@ use crate::kv::KvEntry;
 #[cfg(verus_keep_ghost)]
 use crate::kv_entry::KvEntry;
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
 
@@ -196,65 +198,67 @@ pub(super) fn read_pair<C, H, K, Row, Key, V, E, First, Select, Read>(
 }
 
 /// Publish a namespaced row from the dependent read at the captured header.
-#[expect(clippy::manual_map, reason = "Verus needs the concrete mapping to connect both row shapes")]
 pub(super) fn read_entry<C,H,K,Row,E,First,Select,Read>(
-    request:(C,&H,K),namespace:(&[u8],String),load:First,select:Select,read:Read,
+    request:(C,&H,K),namespace:&str,load:First,select:Select,read:Read,
 ) -> (out:Result<Option<KvEntry>,E>)
     where First:FnOnce(C,&H,K)->Result<(C,Option<Row>),E>,
-        Select:FnOnce(Row)->Result<(String,Vec<u8>),E>,
+        Select:FnOnce(Row)->Result<String,E>,
         Read:FnOnce(C,&H,&Vec<u8>)->Result<Option<Vec<u8>>,E>,
     requires load.requires((request.0,request.1,request.2)),
         forall|next:C,row:Row|
             #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) ==> select.requires((row,)),
-        forall|next:C,row:Row,key:String,key_bytes:Vec<u8>,bytes:&Vec<u8>|
+        forall|next:C,row:Row,key:String,text:&str,bytes:&Vec<u8>|
             #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) &&
-            #[trigger] select.ensures((row,),Ok((key,key_bytes))) &&
-            bytes@ == namespace.0@ + seq![0u8] + key_bytes@
+            #[trigger] select.ensures((row,),Ok(key)) &&
+            text@ == key@ && bytes@ == namespace.spec_bytes() + seq![0u8] + #[trigger] text.spec_bytes()
             ==> #[trigger] read.requires((next,request.1,bytes)),
-    ensures out matches Ok(Some(entry)) ==> entry.namespace == namespace.1 &&
-        exists|next:C,row:Row,key_bytes:Vec<u8>,bytes:&Vec<u8>|
+    ensures out matches Ok(Some(entry)) ==> entry.namespace@ == namespace@ &&
+        exists|next:C,row:Row,text:&str,bytes:&Vec<u8>|
             #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) &&
-            #[trigger] select.ensures((row,),Ok((entry.key,key_bytes))) &&
-            bytes@ == namespace.0@ + seq![0u8] + key_bytes@ &&
+            #[trigger] select.ensures((row,),Ok(entry.key)) &&
+            text@ == entry.key@ && bytes@ == namespace.spec_bytes() + seq![0u8] + #[trigger] text.spec_bytes() &&
             #[trigger] read.ensures((next,request.1,bytes),Ok(Some(entry.value))),
 {
-    let ns = namespace.0;
-    let address = |row:Row| -> (out:Result<(String,Vec<u8>,Vec<u8>),E>)
+    let ns = namespace.as_bytes();
+    let ghost namespace_bytes = ns@;
+    let address = |row:Row| -> (out:Result<(String,Vec<u8>),E>)
         requires select.requires((row,)),
-        ensures out matches Ok((key,key_bytes,bytes)) ==> select.ensures((row,),Ok((key,key_bytes))) &&
-            bytes@ == ns@ + seq![0u8] + key_bytes@,
+        ensures out matches Ok((key,bytes)) ==> select.ensures((row,),Ok(key)) &&
+            (exists|text:&str| #[trigger] text.spec_bytes() == bytes@.skip(namespace_bytes.len() as int+1) &&
+                text@ == key@ && bytes@ == namespace_bytes + seq![0u8] + #[trigger] text.spec_bytes()),
     {
-        let (key,key_bytes) = select(row)?;
-        let bytes = encoding::composite(ns,key_bytes.as_slice());
-        Ok((key,key_bytes,bytes))
+        let key = select(row)?;
+        let text = key.as_str();
+        let bytes = encoding::composite(ns,text.as_bytes());
+        proof {
+            assert(bytes@.skip(namespace_bytes.len() as int+1) =~= text.spec_bytes());
+            assert(exists|t:&str| #[trigger] t.spec_bytes() == bytes@.skip(namespace_bytes.len() as int+1) &&
+                t@ == key@ && bytes@ == namespace_bytes + seq![0u8] + t.spec_bytes());
+        }
+        Ok((key,bytes))
     };
-    let lookup = |context:C,header:&H,target:&(String,Vec<u8>,Vec<u8>)| -> (out:Result<Option<Vec<u8>>,E>)
-        requires read.requires((context,header,&target.2)),
-        ensures read.ensures((context,header,&target.2),out),
+    let lookup = |context:C,header:&H,target:&(String,Vec<u8>)| -> (out:Result<Option<Vec<u8>>,E>)
+        requires read.requires((context,header,&target.1)),
+        ensures read.ensures((context,header,&target.1),out),
     {
-        read(context,header,&target.2)
+        read(context,header,&target.1)
     };
     let pair = read_pair(request.0,request.1,request.2,load,address,lookup)?;
-    let published = match pair {
-        Some(((key,_,physical),value)) => Some(((key,physical),value)),
-        None => None,
-    };
-    let entry = KvEntry::from_related(namespace.1,published);
+    let entry = KvEntry::from_related(namespace.to_owned(),pair);
     proof {
         if let Some(entry) = &entry {
-            let (next,row,target,value) = choose|next:C,row:Row,target:(String,Vec<u8>,Vec<u8>),value:Vec<u8>|
+            let (next,row,target,value) = choose|next:C,row:Row,target:(String,Vec<u8>),value:Vec<u8>|
                 #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) &&
                 #[trigger] address.ensures((row,),Ok(target)) &&
                 #[trigger] lookup.ensures((next,request.1,&target),Ok(Some(value))) &&
                 pair == Some((target,value));
-            assert(published == Some(((target.0,target.2),value)));
             assert(entry.key == target.0 && entry.value == value);
-            assert(exists|c:C,first:Row,key_bytes:Vec<u8>,bytes:&Vec<u8>|
+            assert(exists|c:C,first:Row,text:&str,bytes:&Vec<u8>|
                 #[trigger] load.ensures((request.0,request.1,request.2),Ok((c,Some(first)))) &&
-                #[trigger] select.ensures((first,),Ok((entry.key,key_bytes))) &&
-                bytes@ == namespace.0@ + seq![0u8] + key_bytes@ &&
+                #[trigger] select.ensures((first,),Ok(entry.key)) &&
+                text@ == entry.key@ && bytes@ == namespace.spec_bytes() + seq![0u8] + #[trigger] text.spec_bytes() &&
                 #[trigger] read.ensures((c,request.1,bytes),Ok(Some(entry.value)))) by {
-                assert(read.ensures((next,request.1,&target.2),Ok(Some(entry.value))));
+                assert(read.ensures((next,request.1,&target.1),Ok(Some(entry.value))));
             }
         }
     }
