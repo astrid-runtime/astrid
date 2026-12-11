@@ -381,12 +381,14 @@ checked durable address encoder. For normalized platforms without a slash,
 the proof shows that equal addresses imply identical platform and user
 components. The reverse scan uses a checked filter that retains only rows
 bound to their storage address and matching the original queried UUID.
+Direct resolution uses a checked handoff from the address-validated link
+to the exact UUID supplied to the user lookup.
 The machine-checked refinement from identity requests
 to physical recovery, and from retirement to backend completion, remains open.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
 | --- | --- | --- | --- |
-| `identity-resolve` | Reads the platform/user link and discloses the linked Astrid user | `identity.rs` | Bind request operands, checked operation, actual lookup and returned user. |
+| `identity-resolve` | Reads the platform/user link and discloses the linked Astrid user | `identity.rs` | Refine the checked lookup target and UUID-bound row to the native snapshot and guest response. |
 | `identity-link` | Writes a platform/user link to the parsed Astrid user UUID | `identity.rs` | Bind both identities, method and durable store write to the checked effect. |
 | `identity-unlink` | Removes the platform/user link or reports it missing | `identity.rs` | Bind the removed link and result to the checked target under races. |
 | `identity-create-user` | Creates a user with optional display name and returns its UUID | `identity.rs` | Bind the created identity and durable commit to this admitted invocation. |

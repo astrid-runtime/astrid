@@ -101,4 +101,31 @@ fn reverse_link_matches_queried_user(
         |row: &(u64, [u8; 16], u64)| -> (id: [u8; 16]) ensures id == row.1, { row.1 })
 }
 
+fn direct_resolution_selects_linked_user(
+    key: u64, link: Option<(u64, u128)>, mismatch: u8,
+) -> (out: Result<Option<u128>, u8>)
+    ensures out == match link {
+        None => Ok(None),
+        Some((address, id)) => if address == key { Ok(Some(id)) } else { Err(mismatch) },
+    },
+{
+    use crate::identity_record_binding::{bind_row, resolve_link};
+    let bound = match link {
+        None => Ok(None),
+        Some(row) => {
+            let matched = bind_row(row, &key, mismatch,
+                |row: &(u64, u128)| -> (address: u64) ensures address == row.0, { row.0 },
+                |expected: &u64, observed: &u64| -> (same: bool)
+                    ensures same == (*expected == *observed), { *expected == *observed });
+            match matched {
+                Err(error) => Err(error),
+                Ok(row) => Ok(Some(row)),
+            }
+        },
+    };
+    resolve_link(bound,
+        |row: &(u64, u128)| -> (id: u128) ensures id == row.1, { row.1 },
+        |id: u128| -> (target: u128) ensures target == id, { id })
+}
+
 }

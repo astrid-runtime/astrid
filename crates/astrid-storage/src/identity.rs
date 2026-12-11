@@ -402,12 +402,13 @@ impl IdentityStore for KvIdentityStore {
             .await
             .map_err(|e| IdentityError::Storage(e.to_string()))?;
 
-        match link {
-            Some(link) => {
-                let link = Self::bind_link_address(&key, link)
-                    .map_err(|error| IdentityError::Storage(error.to_string()))?;
-                self.get_user(link.astrid_user_id).await
-            },
+        let bound = link
+            .map(|link| Self::bind_link_address(&key, link))
+            .transpose()
+            .map_err(|error| IdentityError::Storage(error.to_string()));
+        match record_binding::resolve_link(bound, |row| row.astrid_user_id, |id| self.get_user(id))?
+        {
+            Some(work) => work.await,
             None => Ok(None),
         }
     }

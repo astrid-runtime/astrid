@@ -112,4 +112,40 @@ pub(super) fn select_link_for_user<Row, E, Owner: FnOnce(&Row) -> [u8; 16]>(
     Ok(selected)
 }
 
+/// Create user lookup work from the UUID of an address-validated link.
+pub(super) fn resolve_link<Row, E, Id, Work, Owner, Read>(
+    bound: Result<Option<Row>, E>, owner: Owner, read: Read,
+) -> (selected: Result<Option<Work>, E>)
+    where Owner: FnOnce(&Row) -> Id, Read: FnOnce(Id) -> Work,
+    requires
+        forall|row: Row| bound == Ok(Some(row)) ==> owner.requires((&row,)),
+        forall|row: Row, id: Id| bound == Ok(Some(row))
+            && #[trigger] owner.ensures((&row,), id) ==> read.requires((id,)),
+    ensures match bound {
+        Err(error) => selected == Err(error),
+        Ok(None) => selected == Ok(None),
+        Ok(Some(row)) => exists|id: Id, work: Work|
+            #[trigger] owner.ensures((&row,), id)
+            && #[trigger] read.ensures((id,), work)
+            && selected == Ok(Some(work)),
+    },
+{
+    let Some(row) = bound? else { return Ok(None); };
+    let id = owner(&row);
+    assert(owner.ensures((&row,), id));
+    let work = read(id);
+    assert(read.ensures((id,), work));
+    let selected = Ok(Some(work));
+    proof {
+        assert(bound == Ok(Some(row)));
+        assert(exists|exact: Id, pending: Work|
+            #[trigger] owner.ensures((&row,), exact)
+            && #[trigger] read.ensures((exact,), pending)
+            && selected == Ok(Some(pending))) by {
+            assert(owner.ensures((&row,), id) && read.ensures((id,), work));
+        }
+    }
+    selected
+}
+
 }
