@@ -25,12 +25,13 @@ where
         let owner = self.resolver.resolve(namespace)?;
         let first = composite_key(namespace, key);
         let namespace = namespace.to_owned();
+        let namespace_bytes = namespace.as_bytes().to_vec();
         let blocking = self.blocking_store();
         run_blocking(move || {
             blocking.read(owner, |context, header| {
                 let entry = super::related_selection::read_entry(
                     (context, header, &first),
-                    namespace.clone(),
+                    (&namespace_bytes, namespace),
                     |context, header, key| {
                         let value = context.projected_get(header, key)?;
                         Ok((context, value))
@@ -38,13 +39,10 @@ where
                     |row| {
                         let key = select(&row)?;
                         validate_key(&key)?;
-                        Ok(super::related_selection::address_target(
-                            namespace.as_bytes(),
-                            key,
-                            |namespace, key| super::encoding::composite(namespace, key.as_bytes()),
-                        ))
+                        let bytes = key.as_bytes().to_vec();
+                        Ok((key, bytes))
                     },
-                    |context, header, (_, key)| context.projected_get(header, key),
+                    |context, header, key| context.projected_get(header, key),
                 )?;
                 Ok(match entry {
                     Some(row) => KvRelatedRead::Found(row),

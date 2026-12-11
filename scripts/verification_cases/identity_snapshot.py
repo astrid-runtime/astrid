@@ -7,11 +7,22 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "native related read may use a different physical key",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda s: replace_once(
+            s,
+            "            bytes@ == namespace.0@ + seq![0u8] + key_bytes@ &&\n"
+            "            #[trigger] read.ensures((next,request.1,bytes),Ok(Some(entry.value))),",
+            "            #[trigger] read.ensures((next,request.1,bytes),Ok(Some(entry.value))),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "native related row may replace the value read at the captured header",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda s: replace_once(
             s,
-            "            #[trigger] read.ensures((next,request.1,&target),Ok(Some(entry.value))),",
+            "            #[trigger] read.ensures((next,request.1,bytes),Ok(Some(entry.value))),",
             "            true,",
         ),
         Path("verification/hosted_identity_dispatch.rs"),
