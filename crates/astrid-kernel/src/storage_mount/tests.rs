@@ -361,6 +361,11 @@ async fn retirement_drains_an_in_flight_read_and_keeps_another_mount() {
         .expect("retiring callback listener did not exit");
     assert!(exit.is_err(), "listener exit sender must close");
     assert!(state.revoked.load(Ordering::Acquire));
+    assert_eq!(
+        state.in_flight_callbacks.load(Ordering::Acquire),
+        1,
+        "the paused worker must retain callback admission after listener exit"
+    );
     assert!(
         !detach.is_finished(),
         "idle tick detached while a read was in flight"
