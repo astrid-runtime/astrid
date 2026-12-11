@@ -516,3 +516,13 @@ def audit_durability_consumers():
         ),
         Path("verification/hosted_chunk_tree_range.rs"),
     )
+    yield (
+        "native tree batch drops the binding between a visit and its returned record",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "                rows@[i] == Some(pairs@[i].1)),",
+            "                true),",
+        ),
+        Path("verification/hosted_chunk_tree_range.rs"),
+    )
