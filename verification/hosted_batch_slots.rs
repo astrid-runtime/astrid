@@ -316,6 +316,76 @@ pub(super) fn indexed_attempt_preserves_authenticated_record<M,H,I>(
     )
 }
 
+type CapturedEntry = crate::ReadSnapshot<ObjectId, crate::ArenaLocation>;
+type CapturedEntryError<E> = crate::indexed_frame::SingleError<E>;
+
+/// Read the authenticated frame at the location selected by the captured index.
+fn captured_index_selects_the_authenticated_record<D,M,H,I>(
+    owner: &u64, id: ObjectId, generation: u64,
+    pending: &std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index: &std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader: &crate::read_admission::Reader<M>, format: crate::indexed_frame::Format,
+    hash: H, identify: I,
+) -> (out: Result<crate::read_admission::Attempt<ObjectRecord>,crate::indexed_frame::SingleError<M::Error>>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32], I:FnOnce(&ObjectRecord)->[u8;32],
+    requires
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(pending), vstd::std_specs::btree::btree_map_inv(index),
+        !pending@.contains_key(id),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures
+        !index@.contains_key(id) ==> out == Ok(crate::read_admission::Attempt::Missing),
+        out matches Ok(crate::read_admission::Attempt::Found(owned)) ==> index@.contains_key(id)
+            && reader.generation == generation
+            && exists|record:ObjectRecord, bytes:Vec<u8>|
+                #[trigger] owned.same_contents(&record)
+                && #[trigger] crate::verified_record::record_at(bytes@,40,format.scheme,record)
+                && bytes@ == reader.file.image().subrange(index@[id].offset as int+52,
+                    index@[id].offset as int+52+index@[id].payload_len)
+                && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest)
+                    && digest@ == id.digest()),
+{
+    use crate::read_admission::{Attempt, with_object_snapshot};
+    with_object_snapshot(
+        id, generation,
+        |sample: u64, requested: ObjectId| -> (captured: Result<(u64,CapturedEntry),CapturedEntryError<M::Error>>)
+            requires sample == generation, requested == id,
+            ensures captured matches Ok((after,s)) && after == generation
+                && s.id == id && s.generation == generation && s.pending.is_none()
+                && s.location == index@.get(id),
+        {
+            Ok((sample,crate::overlay_object::read_snapshot(pending,index,sample,requested)))
+        },
+        |after: u64, entry: CapturedEntry| -> (result: Result<Attempt<ObjectRecord>,CapturedEntryError<M::Error>>)
+            requires after == generation, entry.id == id, entry.generation == generation,
+                entry.pending.is_none(), entry.location == index@.get(id),
+            ensures
+                !index@.contains_key(id) ==> result == Ok(Attempt::Missing),
+                result matches Ok(Attempt::Found(owned)) ==> index@.contains_key(id)
+                    && reader.generation == generation
+                    && exists|record:ObjectRecord, bytes:Vec<u8>|
+                        #[trigger] owned.same_contents(&record)
+                        && #[trigger] crate::verified_record::record_at(bytes@,40,format.scheme,record)
+                        && bytes@ == reader.file.image().subrange(index@[id].offset as int+52,
+                            index@[id].offset as int+52+index@[id].payload_len)
+                        && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest)
+                            && digest@ == id.digest()),
+        {
+            let Some(location) = entry.location else { return Ok(Attempt::Missing); };
+            let result = indexed_attempt_preserves_authenticated_record(
+                owner,entry.id,entry.generation,location,reader,format,hash,identify,
+            );
+            if let Ok(Attempt::Found(_)) = &result {
+                assert(reader.generation == generation);
+            }
+            result
+        },
+    )
+}
+
 /// Follow an actual confirmed frame through both warm-cache gates. A reference-free
 /// record requires no fallible reference allocation, so admission is an equivalence.
 fn published<P:Ord+Copy>(owner:P,commit:&crate::read_admission::PublishedCommitPayload,current:u64,
