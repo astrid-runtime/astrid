@@ -33,6 +33,31 @@ fn keyed_cache_read<P:Copy,T,F>(owner:P,id:ObjectId,observed:u8,recovery:Result<
     crate::read_admission::probe_object(observed,255u8,&owner,id,recover,probe)
 }
 
+/// A ready cache hit reaches the durable owned result at the same owner and ID.
+fn cached_owned_record<P:Copy,F>(
+    owner:P,id:ObjectId,observed:u8,recovery:Result<(),u8>,probe:F,
+    expected:Ghost<spec_fn(P,ObjectId)->Option<Arc<ObjectRecord>>>,
+) -> (out:Result<Option<ObjectRecord>,u8>)
+    where F:FnOnce(&P,ObjectId)->Option<Arc<ObjectRecord>>,
+    requires forall|p:&P,k:ObjectId| #[trigger] probe.requires((p,k)),
+        forall|p:&P,k:ObjectId,r:Option<Arc<ObjectRecord>>|
+            #[trigger] probe.ensures((p,k),r) ==> r == (expected@)(*p,k),
+    ensures match observed {
+        crate::read_admission::LIFECYCLE_CLOSED => out == Err(255u8),
+        _ => if observed != crate::read_admission::LIFECYCLE_USABLE && recovery is Err {
+            out == Err(recovery.unwrap_err())
+        } else {
+            match (expected@)(owner,id) {
+                Some(shared) => out matches Ok(Some(owned)) && owned.same_contents(&*shared),
+                None => out == Ok(None),
+            }
+        },
+    },
+{
+    let selected = keyed_cache_read(owner,id,observed,recovery,probe,expected);
+    crate::read_admission::owned_read(selected)
+}
+
 fn publish_one<P,F,I>(owner:&P,ids:&[ObjectId],id:ObjectId,loaded:ObjectRecord,probe:F,insert:I,
     cache:Ghost<spec_fn(P,ObjectId)->Option<Arc<ObjectRecord>>>)
     -> (out:Vec<Option<Arc<ObjectRecord>>>)

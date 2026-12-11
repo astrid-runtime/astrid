@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "durable cache handoff can substitute a hit after admission",
+        Path("verification/hosted_batch_slots.rs"),
+        lambda s: replace_once(
+            s,
+            "crate::read_admission::owned_read(selected)",
+            "crate::read_admission::owned_read(Ok(None))",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+    yield (
         "retry can be reported as missing by durable read completion",
         Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
         lambda s: replace_once(

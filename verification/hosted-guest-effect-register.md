@@ -513,6 +513,10 @@ that proof through their callback contracts.
 The durable adapter returns an owned copy of the exact shared record
 selected by its principal-accounted read. The checked conversion preserves
 canonical contents and owning references as well as absence and errors.
+A composed cache consumer checks the same owned conversion after
+lifecycle admission and owner-and-object lookup. Closed state and
+recovery errors are preserved, and a hit retains the exact selected
+record. The cache lookup supplies its selection through its contract.
 The indexed-read consumer composes generation admission, frame
 authentication and decoding, and conversion of the same record to
 owned form. A stale reader retries. A successful arena read retains
