@@ -107,12 +107,11 @@ impl KvIdentityStore {
         expected: Uuid,
         record: PersistedUser,
     ) -> Result<PersistedUser, IdentityError> {
-        super::record_binding::bind_row(
+        super::record_binding::bind_user_uuid(
             record,
-            &expected,
+            expected.into_bytes(),
             IdentityError::Storage(format!("stored user does not match address {expected}")),
-            |record| record.user.id,
-            |expected, actual| expected == actual,
+            |record| record.user.id.into_bytes(),
         )
     }
 

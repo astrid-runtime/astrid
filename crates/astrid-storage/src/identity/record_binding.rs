@@ -87,6 +87,28 @@ pub(super) fn bind_row<Row, Key: ?Sized, Actual, E, Compare, Address>(
     bound
 }
 
+/// Return the original decoded user row only when its UUID equals the addressed UUID.
+pub(super) fn bind_user_uuid<Row,E,Address:FnOnce(&Row)->[u8;16]>(
+    row:Row,expected:[u8;16],mismatch:E,address:Address,
+) -> (out:Result<Row,E>)
+    requires address.requires((&row,)),
+    ensures exists|actual:[u8;16]| #[trigger] address.ensures((&row,),actual) &&
+        out == if actual@ == expected@ { Ok(row) } else { Err(mismatch) },
+{
+    let actual = address(&row);
+    let same = actual.as_slice() == expected.as_slice();
+    if same { assert(actual@ =~= expected@); }
+    assert(same == (actual@ == expected@));
+    let out = if same { Ok(row) } else { Err(mismatch) };
+    proof {
+        assert(exists|id:[u8;16]| #[trigger] address.ensures((&row,),id) &&
+            out == if id@ == expected@ { Ok(row) } else { Err(mismatch) }) by {
+            assert(address.ensures((&row,),actual));
+        }
+    }
+    out
+}
+
 /// Only retain an address-validated row whose observed user matches the query.
 pub(super) fn select_link_for_user<Row, E, Owner: FnOnce(&Row) -> [u8; 16]>(
     bound: Result<Row, E>, expected: [u8; 16], owner: Owner,

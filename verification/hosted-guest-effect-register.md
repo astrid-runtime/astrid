@@ -456,7 +456,10 @@ the same decoded user UUID binding. The production snapshot address check
 proves that the exact returned key is a canonical `user/` address in the
 requested namespace, before JSON decoding can begin. The checked production
 handoff feeds that row's exact value bytes to the JSON decoder and the
-resulting record and key-derived UUID to the binding step. A native regression
+resulting record and key-derived UUID to the binding step. The production
+UUID binding compares all 16 bytes and returns the original decoded row only
+on equality. This is conditional on the JSON decoder supplying the decoded
+record for the selected bytes. A native regression
 confirms that a mismatched user row is refused. Compatibility backends keep
 their separate point reads. The checked guest response projection passes
 through the selected user's optional display name and uses the shared

@@ -455,6 +455,33 @@ fn decoded_snapshot_user_keeps_the_selected_key_and_value(
     result
 }
 
+/// Model a decoder yielding a user record and require the actual UUID guard before returning it.
+fn snapshot_user_uuid_from_selected_row(
+    namespace:&[u8], observed:&[u8], key:&[u8], value:&[u8], user:[u8;16],
+) -> (out:Result<([u8;16],Vec<u8>),u8>)
+    ensures out matches Ok((id,payload)) ==> id == user && payload@ == value@ &&
+        namespace@ == observed@ && crate::identity_snapshot_address::spells_user_key(id@,key@),
+{
+    crate::identity_snapshot_address::decode_user(
+        namespace,observed,key,value, |_| 1u8,
+        |bytes:&[u8]| -> (out:Result<([u8;16],Vec<u8>),u8>)
+            ensures out matches Ok((id,payload)) && id == user && payload@ == bytes@,
+        {
+            let mut payload = Vec::new();
+            assert(payload@ =~= Seq::<u8>::empty());
+            payload.extend_from_slice(bytes);
+            assert(payload@ =~= bytes@);
+            Ok((user,payload))
+        },
+        |id:[u8;16],row:([u8;16],Vec<u8>)| -> (out:Result<([u8;16],Vec<u8>),u8>)
+            ensures out == if row.0@ == id@ { Ok(row) } else { Err(2u8) },
+        {
+            crate::identity_record_binding::bind_user_uuid(row,id,2u8,
+                |r:&([u8;16],Vec<u8>)| -> (out:[u8;16]) ensures out == r.0, { r.0 })
+        },
+    )
+}
+
 fn foreign_snapshot_namespace_refuses_the_user_key(
     expected: &[u8], observed: &[u8], key: &[u8],
 ) -> (out: Result<[u8; 16], crate::identity_snapshot_address::AddressError>)

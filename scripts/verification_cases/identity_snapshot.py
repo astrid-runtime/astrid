@@ -7,6 +7,15 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "decoded user UUID may escape the addressed UUID",
+        Path("crates/astrid-storage/src/identity/record_binding.rs"),
+        lambda s: replace_once(
+            s, "out == if actual@ == expected@ { Ok(row) } else { Err(mismatch) },",
+            "out.is_ok() ==> out == Ok(row),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "checkpoint content can release an incomplete extent",
         Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
         lambda text: replace_once(
