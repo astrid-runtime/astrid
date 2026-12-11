@@ -17,7 +17,7 @@ pub(crate) use test_gates::{AllowAllGate, DenyAllGate};
 
 mod identity;
 pub use identity::IdentityOperation;
-pub(crate) use identity::{IdentityDispatch, IdentityEffect};
+pub(crate) use identity::{IdentityDispatch, IdentityEffect, resolve_response};
 
 /// Security gate for capsule host function calls.
 ///

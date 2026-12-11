@@ -202,6 +202,11 @@ def defects():
             lambda source: replace_once(source, "        result\n    } else {", "        result.map(|_| None)\n    } else {"),
         ),
         (
+            "identity resolution drops the selected user's display name",
+            Path("crates/astrid-capsule/src/security/identity.rs"),
+            lambda source: replace_once(source, "let response = build(text, name);", "let response = build(text, None);"),
+        ),
+        (
             "identity reads may disclose a record at a different address",
             Path("crates/astrid-storage/src/identity/record_binding.rs"),
             lambda source: replace_once(source, "let bound = if same", "let bound = if true"),

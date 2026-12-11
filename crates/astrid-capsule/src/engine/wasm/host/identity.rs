@@ -8,7 +8,7 @@ use crate::engine::wasm::bindings::astrid::identity::host::{
 };
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
-use crate::security::{IdentityDispatch, IdentityEffect};
+use crate::security::{IdentityDispatch, IdentityEffect, resolve_response};
 use astrid_core::profile::device_sessions::DeviceSession;
 
 fn map_store_err(err: impl std::fmt::Display) -> ErrorCode {
@@ -79,12 +79,17 @@ async fn dispatch_identity_store(
             let user = identity_store
                 .resolve(&platform, &platform_user_id)
                 .await
-                .map_err(map_store_err)?
-                .ok_or(ErrorCode::LinkNotFound)?;
-            Ok(IdentityOutput::Resolved(IdentityResolveResponse {
-                user_id: user.id.to_string(),
-                display_name: user.display_name,
-            }))
+                .map_err(map_store_err)?;
+            resolve_response(
+                user.map(|user| (user.id, user.display_name)),
+                ErrorCode::LinkNotFound,
+                |id| id.to_string(),
+                |user_id, display_name| IdentityResolveResponse {
+                    user_id,
+                    display_name,
+                },
+            )
+            .map(IdentityOutput::Resolved)
         },
         IdentityEffect::Link {
             platform,

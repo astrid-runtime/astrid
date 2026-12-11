@@ -99,6 +99,39 @@ impl<S, G> IdentityDispatch<S, G> {
     }
 }
 
+/// Project only the WIT fields of the user selected by the identity store.
+pub(crate) fn resolve_response<Id, Reply, E, Format, Build>(
+    user: Option<(Id, Option<String>)>, absent: E, format: Format, build: Build,
+) -> (out: Result<Reply, E>)
+    where Format: FnOnce(Id) -> String, Build: FnOnce(String, Option<String>) -> Reply,
+    requires
+        forall|id: Id, name: Option<String>| user == Some((id, name))
+            ==> format.requires((id,)),
+        forall|id: Id, name: Option<String>, text: String| user == Some((id, name))
+            && #[trigger] format.ensures((id,), text) ==> #[trigger] build.requires((text, name)),
+    ensures match user {
+        None => out == Err(absent),
+        Some((id, name)) => exists|text: String, reply: Reply|
+            #[trigger] format.ensures((id,), text)
+            && #[trigger] build.ensures((text, name), reply)
+            && out == Ok(reply),
+    },
+{
+    let Some((id, name)) = user else { return Err(absent); };
+    let text = format(id);
+    let response = build(text, name);
+    let out = Ok(response);
+    proof {
+        assert(exists|formatted: String, reply: Reply|
+            #[trigger] format.ensures((id,), formatted)
+            && #[trigger] build.ensures((formatted, name), reply)
+            && out == Ok(reply)) by {
+            assert(format.ensures((id,), text) && build.ensures((text, name), response));
+        }
+    }
+    out
+}
+
 impl IdentityOperation {
     pub open spec fn required_name(self) -> Seq<char> {
         match self {

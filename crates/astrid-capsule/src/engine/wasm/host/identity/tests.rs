@@ -36,16 +36,14 @@ async fn identity_imports_dispatch_exact_operands_and_denial_has_no_write() {
             method: "verified".into(),
         })
         .unwrap();
-    assert_eq!(
-        state
-            .identity_resolve(IdentityResolveRequest {
-                platform: "matrix".into(),
-                platform_user_id: "alice".into(),
-            })
-            .unwrap()
-            .user_id,
-        first.user_id
-    );
+    let resolved = state
+        .identity_resolve(IdentityResolveRequest {
+            platform: "matrix".into(),
+            platform_user_id: "alice".into(),
+        })
+        .unwrap();
+    assert_eq!(resolved.user_id, first.user_id);
+    assert_eq!(resolved.display_name.as_deref(), Some("first"));
     assert_eq!(
         state
             .identity_list_links(first.user_id.clone())

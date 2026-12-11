@@ -144,4 +144,17 @@ fn related_identity_read_keeps_the_sampled_root(
     )
 }
 
+fn resolved_reply_preserves_the_selected_user(
+    user: Option<(String, Option<String>)>, missing: u8,
+) -> (out: Result<(String, Option<String>), u8>)
+    ensures out == match user { Some(row) => Ok(row), None => Err(missing) },
+{
+    crate::manifest_identity::resolve_response(
+        user, missing,
+        |id: String| -> (text: String) ensures text == id, { id },
+        |text: String, name: Option<String>| -> (reply: (String, Option<String>))
+            ensures reply == (text, name), { (text, name) },
+    )
+}
+
 }
