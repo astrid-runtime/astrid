@@ -2,9 +2,9 @@
 use vstd::prelude::*;
 
 verus! {
-pub(super) enum DeliveryError<E> { Closed, InvalidPid, Send(E) }
+pub(crate) enum DeliveryError<E> { Closed, InvalidPid, Send(E) }
 
-pub(super) fn deliver<S: Copy,E,G: FnOnce(i32,S) -> bool,P: FnOnce(i32,S) -> Result<(),E>>(
+pub(crate) fn deliver<S: Copy,E,G: FnOnce(i32,S) -> bool,P: FnOnce(i32,S) -> Result<(),E>>(
     pid: u32, signal: S, group: G, process: P,
 ) -> (out: Result<(),DeliveryError<E>>)
     requires

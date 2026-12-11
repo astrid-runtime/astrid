@@ -163,10 +163,18 @@ impl HostProcessHandle for HostState {
                 ProcessSignal::Stop => nix::sys::signal::Signal::SIGSTOP,
                 ProcessSignal::Cont => nix::sys::signal::Signal::SIGCONT,
             };
-            let raw = i32::try_from(pid).map_err(|_| ErrorCode::InvalidInput)?;
-            nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw), nix_sig)
-                .map_err(|e| ErrorCode::Unknown(format!("kill({sig:?}): {e}")))?;
-            Ok(())
+            use super::persistent::signal_target::{DeliveryError, deliver};
+            deliver(
+                pid,
+                nix_sig,
+                |_, _| false,
+                |raw, signal| nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw), signal),
+            )
+            .map_err(|error| match error {
+                DeliveryError::Closed => ErrorCode::Closed,
+                DeliveryError::InvalidPid => ErrorCode::InvalidInput,
+                DeliveryError::Send(error) => ErrorCode::Unknown(format!("kill({sig:?}): {error}")),
+            })
         }
         #[cfg(not(unix))]
         {

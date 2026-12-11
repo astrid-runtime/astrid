@@ -74,13 +74,15 @@ pub(super) fn kill_and_reap(child: &mut tokio::process::Child) -> Option<i32> {
 /// are ignored rather than substituted with an unrelated PID.
 #[cfg(unix)]
 pub(super) fn kill_process_group(raw_pid: u32) {
-    let Ok(raw) = i32::try_from(raw_pid) else {
-        return;
-    };
-    let pid = nix::unistd::Pid::from_raw(raw);
-    if nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGKILL).is_err() {
-        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
-    }
+    use nix::sys::signal::{Signal, kill, killpg};
+    use nix::unistd::Pid;
+
+    let _ = super::persistent::signal_target::deliver(
+        raw_pid,
+        Signal::SIGKILL,
+        |raw, signal| killpg(Pid::from_raw(raw), signal).is_ok(),
+        |raw, signal| kill(Pid::from_raw(raw), signal),
+    );
 }
 
 impl Drop for ManagedProcess {

@@ -123,6 +123,28 @@ fn disclosed_process_pid(
     )
 }
 
+/// The direct signal path only sends to the selected nonzero child PID.
+fn direct_process_signal(entry: Option<(bool, Option<u32>)>, principal: &str, sig: u8)
+    -> (out: Option<Result<(), crate::signal_target::DeliveryError<u8>>>)
+    ensures out == match entry {
+        Some((true, Some(pid))) => Some(if pid == 0 {
+            Err(crate::signal_target::DeliveryError::Closed)
+        } else if pid > i32::MAX {
+            Err(crate::signal_target::DeliveryError::InvalidPid)
+        } else { Ok(()) }),
+        _ => None,
+    },
+{
+    let pid = disclosed_process_pid(entry, principal)?;
+    Some(crate::signal_target::deliver(pid, sig,
+        |_: i32, _: u8| -> (sent: bool) ensures !sent, { false },
+        |sent_pid: i32, sent_signal: u8| -> (result: Result<(), u8>)
+            requires sent_pid as int == pid as int && sent_signal == sig,
+            ensures result == Ok(()),
+        { Ok(()) },
+    ))
+}
+
 // The observed group and fallback outcomes are defined only for the selected
 // entry's PID and requested signal. Foreign or absent entries return early.
 fn signal(entries: &HashMap<[u8;32],Entry<u32>>, key: &[u8;32], principal: &[u8], capsule: &[u8],

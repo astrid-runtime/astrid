@@ -216,6 +216,11 @@ def consumer_defects():
         Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
         lambda text: replace_once(text, "    Some(wait(selected))", "    let _ = wait(selected); None"),
     )
+    yield (
+        "process signal does not refuse a zero native target",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/signal_target.rs"),
+        lambda text: replace_once(text, "    if pid == 0 { return Err(DeliveryError::Closed); }", ""),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [
