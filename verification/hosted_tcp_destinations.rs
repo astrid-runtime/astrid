@@ -482,12 +482,13 @@ fn finish_dns_observation(
         _ => out == Err(closed),
     },
 {
-    let selected = match observed {
-        Some(Ok(answers)) => Some(Ok(disclose_dns_observation(answers))),
-        Some(Err(error)) => Some(Err(error)),
-        None => None,
-    };
-    crate::tcp_destinations::complete(selected,cancelled,closed)
+    crate::tcp_destinations::format_dns_observation(
+        observed.unwrap_or(Err(closed)),cancelled,closed,
+        |answers:&[(bool,u128)]| -> (out:Vec<u128>)
+            ensures out@ == crate::tcp_destinations::disclosure(answers@,
+                |answer:&(bool,u128)| if answer.0 { Some(answer.1) } else { None }),
+        { disclose_dns_observation(answers) },
+    )
 }
 
 fn dns_poll_uses_bound_input<I,T,Effect>(bound:bool, live_device:bool, cancelled:bool, input:I, effect:Effect)

@@ -171,8 +171,13 @@ where
             let addresses = match device {
                 Some(device) => device.while_live(work).await.ok_or(ErrorCode::Closed)?,
                 None => work.await,
-            }?;
-            Ok(disclose_dns_answers(&addresses))
+            };
+            super::destinations::format_dns_observation(
+                addresses,
+                cancel.is_cancelled(),
+                ErrorCode::Closed,
+                |addresses| disclose_dns_answers(&addresses),
+            )
         },
     );
     super::destinations::complete_bound_lookup(result, ErrorCode::Closed, |result| {

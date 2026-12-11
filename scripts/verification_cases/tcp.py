@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "cancelled DNS result may reach the formatter",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "Ok(_) if cancelled => out == Err(closed),",
+            "Ok(_) if cancelled => true,"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "DNS worker may relinquish its original admission during resolution",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
         lambda source: replace_once(source,
@@ -162,8 +170,8 @@ def audit_and_peer_defects():
         "DNS completion may disclose after observed cancellation",
         trace,
         lambda source: replace_once(source,
-            "    crate::tcp_destinations::complete(selected,cancelled,closed)",
-            "    crate::tcp_destinations::complete(selected,false,closed)"),
+            "        observed.unwrap_or(Err(closed)),cancelled,closed,",
+            "        observed.unwrap_or(Err(closed)),false,closed,"),
         trace,
     )
 

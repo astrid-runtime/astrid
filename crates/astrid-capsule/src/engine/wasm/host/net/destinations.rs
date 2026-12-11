@@ -153,6 +153,23 @@ pub(super) fn complete_bound_lookup<S,E,Bound>(
     bound(observed).unwrap_or(Err(closed))
 }
 
+/// Format only a successful resolver observation that passed the cancellation sample.
+pub(super) fn format_dns_observation<A,T,E,Format>(
+    observed:Result<A,E>, cancelled:bool, closed:E, format:Format,
+) -> (out:Result<T,E>)
+    where Format:FnOnce(A)->T,
+    requires forall|answers:A| observed == Ok(answers) && !cancelled
+        ==> format.requires((answers,)),
+    ensures match observed {
+        Err(error) => out == Err(error),
+        Ok(_) if cancelled => out == Err(closed),
+        Ok(answers) => out matches Ok(value) && format.ensures((answers,),value),
+    },
+{
+    let answers = complete(Some(observed), cancelled, closed)?;
+    Ok(format(answers))
+}
+
 /// Preserve a dial error, or accept its socket only while cancellation is absent.
 pub(super) fn complete<S,E>(observed:Option<Result<S,E>>, cancelled:bool, closed:E)
     -> (out:Result<S,E>)
