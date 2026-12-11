@@ -439,6 +439,25 @@ fn callerless_hook_uses_its_admitted_environment_uid(
     )
 }
 
+fn callerless_hook_reads_environment_for_admitted_uid(
+    owner: Option<&u64>, expected: [u8; 32], binding_principal: u64,
+    binding: Option<[u8; 32]>, backend: u64, capsule: u64,
+) -> (out: Option<(u64, [u8; 32], u64)>)
+    ensures out == if (owner.unwrap_or(&0u64) == &binding_principal)
+        && (binding matches Some(uid) && uid@ == expected@) {
+        Some((backend, binding.unwrap(), capsule))
+    } else { None },
+{
+    let Some(uid) = callerless_hook_uses_its_admitted_environment_uid(
+        owner, 0, Some(expected), binding_principal, binding,
+    ) else { return None; };
+    crate::invocation_owner_admission::read_environment(uid, backend, &capsule,
+        |backend: u64, uid: [u8; 32], capsule: &u64| -> (request: (u64, [u8; 32], u64))
+            ensures request == (backend, uid, *capsule),
+        { (backend, uid, *capsule) },
+    )
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

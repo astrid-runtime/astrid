@@ -4,6 +4,8 @@ use astrid_core::PrincipalUid;
 
 mod admission;
 
+pub(super) use admission::read_environment;
+
 /// Resolve the same principal for the tracker and the hosted profile checks.
 pub(super) fn select_principal(
     caller: Option<&astrid_core::PrincipalId>,

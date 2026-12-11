@@ -108,4 +108,19 @@ pub(super) open spec fn environment_selection(
     } { Some(observed) } else { None }
 }
 
+/// Construct an environment read only for the admitted owner and capsule.
+pub(crate) fn read_environment<'a, B, U, C: ?Sized, R, Read: FnOnce(B, U, &'a C) -> R>(
+    binding: Option<U>, backend: B, capsule: &'a C, read: Read,
+) -> (out: Option<R>)
+    requires binding matches Some(uid) ==> read.requires((backend, uid, capsule)),
+    ensures match (binding, out) {
+        (Some(uid), Some(request)) => read.ensures((backend, uid, capsule), request),
+        (None, None) => true,
+        _ => false,
+    },
+{
+    let uid = binding?;
+    Some(read(backend, uid, capsule))
+}
+
 }

@@ -300,6 +300,11 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "restart invocation omits the admitted environment read",
+            Path("crates/astrid-capsule/src/engine/wasm/invocation_owner/admission.rs"),
+            lambda text: replace_once(text, "Some(read(backend, uid, capsule))", "None"),
+        ),
+        (
             "restart invocation accepts an environment binding for a different runtime",
             Path("crates/astrid-capsule/src/engine/wasm/invocation_owner/admission.rs"),
             lambda text: replace_once(text, "if accepts(expected, observed) { Some(observed) } else { None }", "Some(observed)"),

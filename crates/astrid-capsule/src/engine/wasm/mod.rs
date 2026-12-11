@@ -3512,15 +3512,13 @@ impl ExecutionEngine for WasmEngine {
                         reason: "interceptor caller no longer owns the runtime".to_owned(),
                     });
                 };
-                state.invocation_env_overlay = match env_uid {
-                    Some(uid) => {
-                        load_invocation_env_overlay_from_backend(
-                            state.kv_backend.clone(),
-                            uid,
-                            state.capsule_id.as_str(),
-                        )
-                        .await
-                    },
+                state.invocation_env_overlay = match invocation_owner::read_environment(
+                    env_uid,
+                    state.kv_backend.clone(),
+                    state.capsule_id.as_str(),
+                    load_invocation_env_overlay_from_backend,
+                ) {
+                    Some(read) => read.await,
                     None => None,
                 };
                 state.tool_result = None;

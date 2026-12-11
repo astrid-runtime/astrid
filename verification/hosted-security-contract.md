@@ -498,7 +498,9 @@ When a profile cache is present, the checked profile gate resolves and tests
 the same principal. A lookup error or disabled profile stops the invocation.
 The environment gate uses that principal for the callerless binding lookup.
 A reserved runtime refuses a missing or different UID before loading its
-environment. The directory supplies the native binding and lookup result.
+environment. The checked handoff constructs a read from that UID and the
+current capsule ID. The directory supplies the binding, and the native KV
+adapter supplies the overlay values.
 
 For explicit removal, the verified scope selector applies the full-runtime
 fence to the exact removed handle only when the registry selected teardown.
