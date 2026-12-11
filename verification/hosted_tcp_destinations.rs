@@ -3,6 +3,23 @@ use crate::tcp_destinations::{connect,Refusal};
 use vstd::prelude::*;
 
 verus! {
+/// For native IPv4, the shared block policy controls whether disclosure occurs.
+fn native_ipv4_dns_disclosure(
+    endpoint:([u8;4],u16),
+) -> (out:Option<([u8;4],u16)>)
+    ensures out == if crate::ipv4_policy::blocked_prefix(endpoint.0@[0],endpoint.0@[1]) {
+        None
+    } else { Some(endpoint) },
+{
+    crate::tcp_destinations::disclose_answer(&endpoint,
+        |answer:&([u8;4],u16)| -> (allowed:bool)
+            ensures allowed == !crate::ipv4_policy::blocked_prefix(answer.0@[0],answer.0@[1]),
+        { !crate::ipv4_policy::blocked(answer.0) },
+        |answer:&([u8;4],u16)| -> (display:([u8;4],u16))
+            ensures display == *answer, { *answer },
+    )
+}
+
 /// Policy and display observe the same answer, including its port.
 fn dns_disclosure_preserves_the_allowed_endpoint(
     endpoint:(u64,u16), allowed:u64,

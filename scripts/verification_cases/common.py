@@ -223,6 +223,7 @@ INPUTS = [
     Path("crates/astrid-capsule/src/engine/wasm/host/net/reservation.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+    Path("crates/astrid-core/src/net/ipv4_policy.rs"),
     Path("verification/hosted_pool_return.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs"),
     Path("verification/hosted_http_hop.rs"),

@@ -15,6 +15,8 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+mod ipv4_policy;
+
 /// Build an [`Ipv4Addr`] from two big-endian `IPv6` segments (the low 32 bits of
 /// an address).
 fn v4_from_segments(hi: u16, lo: u16) -> Ipv4Addr {
@@ -26,18 +28,7 @@ fn v4_from_segments(hi: u16, lo: u16) -> Ipv4Addr {
 /// (`169.254/16`), CGNAT (`100.64/10`), or the `0.0.0.0/8` / `127.0.0.0/8`
 /// blocks.
 fn ipv4_blocked(ip: Ipv4Addr) -> bool {
-    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
-        return true;
-    }
-    let o = ip.octets();
-    o[0] == 10
-        || o[0] == 0
-        || o[0] == 255
-        || (o[0] == 172 && (16..=31).contains(&o[1]))
-        || (o[0] == 192 && o[1] == 168)
-        || (o[0] == 169 && o[1] == 254)
-        || (o[0] == 100 && (64..=127).contains(&o[1]))
-        || o[0] == 127
+    ipv4_policy::blocked(ip.octets())
 }
 
 /// True if an `IPv6` address is loopback, unspecified, multicast, ULA

@@ -799,6 +799,8 @@ mod io_disposal;
 mod hosted_io_disposal;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"]
 mod tcp_destinations;
+#[path = "../crates/astrid-core/src/net/ipv4_policy.rs"]
+mod ipv4_policy;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/net/bind_target.rs"]
 mod tcp_bind_target;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/net/reservation.rs"]

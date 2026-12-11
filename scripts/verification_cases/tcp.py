@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "native IPv4 disclosure may ignore the shared block policy",
+        Path("crates/astrid-core/src/net/ipv4_policy.rs"),
+        lambda source: replace_once(source,
+            "ensures out == blocked_prefix(octets@[0],octets@[1]),",
+            "ensures out ==> blocked_prefix(octets@[0],octets@[1]),"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "DNS disclosure can format an endpoint other than the admitted answer",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
         lambda s: replace_once(
