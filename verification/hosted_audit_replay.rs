@@ -372,4 +372,32 @@ fn hosted_audit_tree_replacement(
     )
 }
 
+/// A changed audit CAS acknowledges only publication of the exact replacement.
+fn acknowledge_hosted_audit_write(
+    namespace: &str, key: &str, expected: Option<Vec<u8>>, value: Vec<u8>,
+    observed: Option<Vec<u8>>, committed: Result<bool, u8>,
+) -> (out: Result<Option<bool>, u8>)
+    ensures out == if crate::kv_replacement::bytes(observed) != crate::kv_replacement::bytes(expected) {
+        Ok(Some(false))
+    } else if crate::kv_replacement::bytes(observed) == Some(value@) {
+        Ok(Some(true))
+    } else {
+        match committed { Ok(true) => Ok(Some(true)), Ok(false) => Ok(None), Err(error) => Err(error) }
+    },
+{
+    use crate::kv_replacement::{bytes, Replacement};
+    let ghost physical = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+        + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
+    let ghost original = value@;
+    let ghost prior = bytes(observed);
+    let (accepted, rows, changed) = hosted_audit_tree_replacement(namespace, key, expected, value, observed)?;
+    crate::mutation_ack::finish(accepted, rows, changed,
+        |rows: Vec<Replacement>| -> (out: Result<bool, u8>)
+            requires rows.len() == 1, rows@[0].fields() == (physical, Some(original),
+                Some((match prior { Some(bytes) => Some(bytes.len() as usize), None => None }, false))),
+            ensures out == committed,
+        { committed },
+    )
+}
+
 }

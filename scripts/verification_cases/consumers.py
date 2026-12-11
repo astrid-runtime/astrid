@@ -290,6 +290,11 @@ def consumer_defects():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(text, "let address = crate::encoding::composite(scope.as_bytes(), encoded.as_str().as_bytes());", "let address = crate::encoding::composite(scope.as_bytes(), scope.as_bytes());"),
     )
+    yield (
+        "audit tree acknowledgment ignores the publication result",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(text, "ensures out == committed,\n        { committed },", "ensures out == Ok(true),\n        { Ok(true) },"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [
