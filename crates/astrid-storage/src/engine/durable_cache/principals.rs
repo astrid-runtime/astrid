@@ -46,11 +46,10 @@ impl<P: Ord> CachedPrincipals<P> {
     pub(super) fn remove(&mut self, principal: &P) {
         match self {
             Self::Inline(inline) => {
-                if let Some(slot) = inline
-                    .iter_mut()
-                    .find(|slot| slot.as_deref() == Some(principal))
+                if let Some(index) =
+                    super::resident::inline_member(inline, principal, |left, right| left == right)
                 {
-                    *slot = None;
+                    inline[index] = None;
                 }
             },
             Self::Shared(shared) => {

@@ -415,6 +415,32 @@ fn promoted_members_preserve_existing_principals(
     crate::resident::promote_members(slots,new)
 }
 
+/// A peer and a vacant slot before a member are skipped during removal.
+fn inline_retirement_selects_only_the_requested_slot(
+    retired:Arc<u64>,peer:Arc<u64>,
+) -> (out:Option<usize>)
+    requires *retired != *peer,
+    ensures out matches Some(index) ==> index == 2usize,
+{
+    let slots = [Some(Arc::clone(&peer)),None,Some(Arc::clone(&retired))];
+    let compare = |stored:&u64,requested:&u64| -> (same:bool)
+        ensures same == (*stored == *requested),
+    { *stored == *requested };
+    let out = crate::resident::inline_member(&slots,&*retired,compare);
+    assert(slots@[0] == Some(peer));
+    assert(slots@[1].is_none());
+    assert(slots@[2] == Some(retired));
+    proof {
+        if let Some(index) = out {
+            let selected = choose|s:&u64| slots@[index as int] matches Some(member) &&
+                *member == *s && #[trigger] compare.ensures((s,&*retired),true);
+            assert(*selected == *retired);
+            assert(index != 0 && index != 1);
+        }
+    }
+    out
+}
+
 /// A hole created by removal cannot hide a later duplicate.
 fn inline_membership_does_not_duplicate_after_removal(
     principal:Arc<u64>, other:Arc<u64>,

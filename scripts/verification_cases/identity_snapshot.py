@@ -7,6 +7,18 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "inline cache retirement can select an unrelated slot",
+        Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
+        lambda s: replace_once(
+            s,
+            "out matches Some(i) ==> i < 3 && (exists|s:&P|\n"
+            "            slots@[i as int] matches Some(member) && *member == *s &&\n"
+            "                #[trigger] equal.ensures((s,principal),true)),",
+            "out matches Some(i) ==> i < 3,",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+    yield (
         "shared cache retirement can drop an unrelated principal",
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda s: replace_once(

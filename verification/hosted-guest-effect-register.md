@@ -529,8 +529,9 @@ composes the finite global budget check with this exact charge.
 The compact set checks all inline slots for a duplicate before inserting
 into a vacancy or promoting to its shared representation. Promotion preserves every occupied slot and adds precisely the new
 principal to the shared set. Shared membership removal deletes only
-the requested principal. The return to inline storage remains a separate
-step.
+the requested principal. Inline removal uses a checked search for the
+first matching slot, skipping vacancies and unrelated principals. Returning
+from shared to inline storage remains a separate step.
 The indexed-read consumer composes generation admission, frame
 authentication and decoding, and conversion of the same record to
 owned form. A stale reader retries. A successful arena read retains

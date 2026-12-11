@@ -61,6 +61,50 @@ pub(super) fn inline_insert<P,Eq>(
     }
 }
 
+/// Find the first matching inline membership without changing the other slots.
+pub(super) fn inline_member<P,Eq>(
+    slots:&[Option<Arc<P>>;3], principal:&P, equal:Eq,
+) -> (out:Option<usize>)
+    where Eq:Fn(&P,&P)->bool,
+    requires forall|stored:&P| #[trigger] equal.requires((stored,principal)),
+    ensures
+        out matches Some(i) ==> i < 3 && (exists|s:&P|
+            slots@[i as int] matches Some(member) && *member == *s &&
+                #[trigger] equal.ensures((s,principal),true)),
+        forall|j:int| 0 <= j < 3 && (out.is_none() || j < out.unwrap()) &&
+            #[trigger] slots@[j].is_some() ==> exists|s:&P|
+                slots@[j] matches Some(member) && *member == *s &&
+                #[trigger] equal.ensures((s,principal),false),
+{
+    let mut i = 0usize;
+    while i < 3
+        invariant i <= 3,
+            forall|s:&P| #[trigger] equal.requires((s,principal)),
+            forall|j:int| 0 <= j < i && #[trigger] slots@[j].is_some() ==>
+                exists|s:&P| slots@[j] matches Some(member) && *member == *s &&
+                    #[trigger] equal.ensures((s,principal),false),
+        decreases 3-i,
+    {
+        if let Some(member) = &slots[i] {
+            let stored = &**member;
+            let matches = equal(stored,principal);
+            if matches {
+                assert(exists|s:&P| slots@[i as int] matches Some(key) && *key == *s &&
+                    #[trigger] equal.ensures((s,principal),true)) by {
+                    assert(equal.ensures((stored,principal),true));
+                }
+                return Some(i);
+            }
+            assert(exists|s:&P| slots@[i as int] matches Some(key) && *key == *s &&
+                #[trigger] equal.ensures((s,principal),false)) by {
+                assert(equal.ensures((stored,principal),false));
+            };
+        }
+        i = i.saturating_add(1);
+    }
+    None
+}
+
 /// Move every occupied inline slot and insert the requested principal.
 pub(super) fn promote_members<P:Ord>(
     slots:[Option<Arc<P>>;3], principal:Arc<P>,
