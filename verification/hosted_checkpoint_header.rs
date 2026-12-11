@@ -99,6 +99,20 @@ fn malformed(bytes:&[u8],kind:Kind) -> (out:Result<(usize,Header),header::Error>
     }
     out
 }
+/// A size refusal must carry a retained cost beyond the checkpoint bound.
+proof fn oversize_requires_retained_cost<E,F:Fn(&[u8])->Result<(),E>>(
+    record: &crate::ObjectRecord, validate: F,
+)
+    requires crate::checkpoint_record::refusal(
+        record, validate, crate::checkpoint_record::ReadError::Size(
+            crate::checkpoint_record::SizeError::Oversize,
+        ),
+    ),
+    ensures crate::checkpoint_record::NODE_MAX_RETAINED_BYTES < record.retained_cost(),
+        record.retained_cost() <= u64::MAX,
+{
+}
+
 #[verifier::rlimit(30)]
 fn read_branch<F:Fn(&[u8])->Result<(),()>+Copy>(id:ObjectId,object:&crate::ObjectRecord,
     version:crate::ObjectFormatVersion,accept:F) -> (out:Result<Branch<ObjectId,NodeTotals>,header::RecordError<()>>)
@@ -119,6 +133,11 @@ fn read_branch<F:Fn(&[u8])->Result<(),()>+Copy>(id:ObjectId,object:&crate::Objec
             crate::checkpoint_page::Node::Leaf(_) => { assert(false); unreachable!() },
         }},
         Err(crate::checkpoint_record::ReadError::Branch(e)) => Err(e),
+        Err(crate::checkpoint_record::ReadError::Size(crate::checkpoint_record::SizeError::Oversize)) => {
+            proof { oversize_requires_retained_cost(object, accept); }
+            assert(false);
+            unreachable!()
+        },
         Err(_) => { assert(false); unreachable!() },
     }
 }
