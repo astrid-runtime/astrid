@@ -4,7 +4,7 @@ use std::{io, path::Path};
 
 use astrid_core::platform_fs::{DirectoryIdentity, private_directory_identity};
 
-use super::PreparedProcessMount;
+use super::mount_layout::PreparedProcessMount;
 use super::process_identity::parent_start_identity;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::restart_mount_table::{MountObservation, MountTable};

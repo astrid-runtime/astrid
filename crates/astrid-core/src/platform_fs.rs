@@ -89,8 +89,8 @@ pub use windows::PRIVATE_FILE_TRANSACTION_LOCK_NAME;
 pub use windows::directory_capability;
 #[cfg(windows)]
 pub use windows::{
-    CapturedDirectory, create_new_private_file, create_new_private_file_shared,
-    validate_private_file_handle,
+    CapturedDirectory, atomic_create_private_file, create_new_private_file,
+    create_new_private_file_shared, validate_private_file_handle,
 };
 
 #[cfg(any(windows, test))]
@@ -567,6 +567,20 @@ pub fn atomic_write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
             "private atomic-file backend is selected by Windows callers only",
         ))
     }
+}
+
+/// Retire the empty private-file transaction lock in a dedicated Windows
+/// directory whose owner has closed admission to new transactions. Use this
+/// only while retiring that directory. Normal readers and writers need the
+/// persistent lock name to serialize transactions.
+/// A missing directory is already retired.
+///
+/// # Errors
+/// Returns an error if the directory or lock fails private validation, the
+/// lock is in use or nonempty, or a transaction journal still exists.
+#[cfg(windows)]
+pub fn retire_private_file_transaction_lock(directory: &Path) -> io::Result<()> {
+    windows::retire_private_file_transaction_lock(directory)
 }
 
 /// Reject redirecting path components at a security-sensitive boundary.

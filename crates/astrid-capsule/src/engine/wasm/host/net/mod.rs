@@ -44,6 +44,7 @@ use crate::engine::wasm::host_state::{
 };
 
 pub(crate) mod client_lifecycle;
+mod dns;
 pub(crate) use client_lifecycle::disconnect_remaining_clients;
 pub(crate) mod handshake;
 mod ingress_frame;
@@ -51,6 +52,13 @@ mod stream;
 mod tcp_listener;
 #[cfg(test)]
 mod tcp_listener_admission_tests;
+mod tcp_listener_device;
+#[cfg(test)]
+mod tcp_listener_device_follow_tests;
+#[cfg(test)]
+mod tcp_listener_device_notes_tests;
+#[cfg(test)]
+mod tcp_listener_device_tests;
 mod tcp_stream;
 mod udp_socket;
 mod unix_listener;
@@ -158,6 +166,12 @@ pub(super) struct TcpListenerBinding {
     generation: Option<u64>,
     cancel_tokens: PrincipalCancelTokens,
     poll_caller: Arc<std::sync::Mutex<PollCallerStamp>>,
+    /// Table rep of this listener slot.
+    ///
+    /// Readiness notes are keyed by it. Two slots can share one socket, so
+    /// the endpoint string does not name the listener. Set once the slot is
+    /// inserted, before any subscription can clone the binding.
+    listener_rep: u32,
     /// Deterministic pause after admission and before the kernel accept.
     /// Production builds omit it.
     #[cfg(test)]
@@ -410,6 +424,18 @@ pub(crate) fn record_net_denied(state: &HostState, event: HostAuditEvent<'_>, re
             HostAuditOutcome::Denied(reason),
         );
     }
+}
+
+/// One `NetAccept` denial when readiness ends because the device retired.
+///
+/// The listener module is private. The poll entry records the denial and
+/// cannot name that module, so the crate-visible function lives here.
+pub(crate) fn record_listener_readiness_denial(
+    state: &HostState,
+    local_addr: &str,
+    peer_addr: Option<&str>,
+) {
+    tcp_listener_device::record_listener_readiness_denial(state, local_addr, peer_addr);
 }
 
 /// Report a local-transport bind outcome (allowed or failed) to the per-action
@@ -766,8 +792,14 @@ impl net::Host for HostState {
                 return Err(ErrorCode::Unknown(reason));
             },
         };
+        let rep = res.rep();
+        self.resource_table
+            .get_mut::<TcpListenerSlot>(&Resource::new_borrow(rep))
+            .expect("listener slot inserted before its rep is stored")
+            .binding
+            .listener_rep = rep;
         audit_net_bind(self, &actual_addr, HostAuditOutcome::Allowed);
-        Ok(Resource::new_own(res.rep()))
+        Ok(Resource::new_own(rep))
     }
 
     fn connect_tcp(&mut self, host: String, port: u16) -> Result<Resource<TcpStream>, ErrorCode> {
@@ -896,54 +928,7 @@ impl net::Host for HostState {
     }
 
     fn lookup_host(&mut self, host: String) -> Result<Vec<String>, ErrorCode> {
-        validate_host(&host)?;
-        if !self.principal_egress_allows(&host, None) {
-            return Err(ErrorCode::CapabilityDenied);
-        }
-        if let Some(ref gate) = self.security {
-            let capsule_id = self.capsule_id.as_str().to_owned();
-            let host_for_check = host.clone();
-            let gate = gate.clone();
-            let rt = self.runtime_handle.clone();
-            let semaphore = self.blocking_semaphore.clone();
-            // Port 0 here is "no specific port": the gate is being
-            // asked "may this capsule resolve this hostname?" rather
-            // than "may it connect to host:port?". Manifest entries
-            // that pin a port (`api.example.com:443`) must therefore
-            // have a permissive sibling (`api.example.com:*`) to
-            // permit resolution — strict per-port gating today
-            // requires splitting the manifest into resolve-only and
-            // connect-only entries. A dedicated `check_net_resolve`
-            // gate method is tracked as a future refinement so this
-            // overload of port 0 can be removed.
-            let check = util::bounded_block_on(&rt, &semaphore, async move {
-                gate.check_net_connect(&capsule_id, &host_for_check, 0)
-                    .await
-            });
-            if check.is_err() {
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        }
-
-        let rt = self.runtime_handle.clone();
-        let sem = self.blocking_semaphore.clone();
-        let host_owned = host.clone();
-        // Collect inside the closure so the borrow on `host_owned` ends
-        // before the async block returns — the iterator from
-        // `tokio::net::lookup_host` borrows its host string.
-        let resolved: Vec<std::net::SocketAddr> = util::bounded_block_on(&rt, &sem, async move {
-            tokio::net::lookup_host((host_owned.as_str(), 0))
-                .await
-                .map(|it| it.collect::<Vec<_>>())
-        })
-        .map_err(|_| ErrorCode::NameUnresolvable)?;
-        let mut out = Vec::new();
-        for addr in resolved {
-            if is_safe_ip(addr.ip()) {
-                out.push(addr.to_string());
-            }
-        }
-        Ok(out)
+        dns::lookup_host(self, &host)
     }
 }
 

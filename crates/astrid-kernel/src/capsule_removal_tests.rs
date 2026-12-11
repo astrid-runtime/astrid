@@ -16,6 +16,84 @@ struct BlockingQuiesceCapsule {
     release: Arc<tokio::sync::Notify>,
 }
 
+#[tokio::test]
+async fn lifecycle_requests_reject_a_different_bound_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let kernel =
+        crate::test_kernel_with_home(astrid_core::dirs::AstridHome::from_path(dir.path())).await;
+    let principal = PrincipalId::default();
+    assert!(kernel.principal_directory.uid_for(&principal).is_ok());
+    let id = CapsuleId::new("owner-bound-removal").unwrap();
+    let wrong_owner = Some(astrid_core::PrincipalUid::from_bytes([0x72; 32]));
+    let unload = kernel
+        .unload_one_capsule_bound(&id, &principal, wrong_owner)
+        .await;
+    let remove = kernel
+        .remove_one_capsule_bound(&id, &principal, true, wrong_owner)
+        .await;
+    for result in [unload, remove] {
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("principal binding changed")
+        );
+    }
+}
+
+#[tokio::test]
+async fn removal_requests_time_out_while_restart_owns_the_view() {
+    let directory = tempfile::tempdir().unwrap();
+    let kernel = crate::test_kernel_with_home_and_limits(
+        astrid_core::dirs::AstridHome::from_path(directory.path()),
+        astrid_capsule_types::CapsuleRuntimeLimits {
+            restart_quiesce_timeout: std::time::Duration::from_millis(100),
+            ..Default::default()
+        },
+    )
+    .await;
+    let id = CapsuleId::new("busy-removal").unwrap();
+    let principal = PrincipalId::default();
+    let held = kernel.lock_capsule_view(&principal, &id).await;
+    let uid = kernel.principal_directory.uid_for(&principal).unwrap();
+    let unload = kernel.unload_one_capsule_bound(&id, &principal, Some(uid));
+    let remove = kernel.remove_one_capsule(&id, &principal, false);
+    let (unload, remove) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        Box::pin(async { tokio::join!(unload, remove) }),
+    )
+    .await
+    .expect("both requests must reject a busy view");
+    assert!(
+        unload
+            .unwrap_err()
+            .to_string()
+            .contains("lifecycle is busy")
+    );
+    assert!(
+        remove
+            .unwrap_err()
+            .to_string()
+            .contains("lifecycle is busy")
+    );
+    let reclaim_unload = kernel.unload_one_capsule(&id, &principal);
+    tokio::pin!(reclaim_unload);
+    assert!(
+        tokio::time::timeout(
+            kernel
+                .runtime_limits
+                .restart_quiesce_timeout
+                .saturating_mul(2),
+            &mut reclaim_unload,
+        )
+        .await
+        .is_err(),
+        "internal reclamation must keep waiting beyond the management deadline"
+    );
+    drop(held);
+    assert!(!reclaim_unload.await.unwrap());
+}
+
 #[async_trait::async_trait]
 impl Capsule for BlockingQuiesceCapsule {
     fn id(&self) -> &CapsuleId {

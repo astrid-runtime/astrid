@@ -81,35 +81,69 @@ impl CapsuleRegistry {
         principal: &PrincipalId,
         uid: PrincipalUid,
     ) -> CapsuleResult<ReplacedRuntime> {
+        self.try_replace_principal_runtime_reserved(
+            expected,
+            replacement,
+            runtime_id,
+            principal,
+            uid,
+        )
+        .map_err(|rejected| rejected.error)
+    }
+
+    /// Publish a reserved principal generation or return its candidate for teardown.
+    /// The reservation must be newer than the expected principal generation and
+    /// must not already name an installed runtime. Refusal returns the candidate
+    /// for teardown and leaves the registry unchanged.
+    pub fn try_replace_principal_runtime_reserved(
+        &mut self,
+        expected: &RuntimeId,
+        replacement: Box<dyn Capsule>,
+        runtime_id: RuntimeId,
+        principal: &PrincipalId,
+        uid: PrincipalUid,
+    ) -> Result<ReplacedRuntime, RuntimePublicationError> {
         let id = replacement.id().clone();
         if runtime_id.key.scope() != RuntimeScope::Principal(uid)
             || runtime_id.key.capsule_id() != &id
         {
-            return Err(CapsuleError::ExecutionFailed(format!(
-                "reserved runtime identity does not match principal replacement '{id}'"
-            )));
+            return Err(RuntimePublicationError {
+                capsule: replacement,
+                error: CapsuleError::ExecutionFailed(format!(
+                    "reserved runtime identity does not match principal replacement '{id}'"
+                )),
+            });
         }
         if !replacement.manifest().uplinks.is_empty() {
-            return Err(CapsuleError::UnsupportedEntryPoint(format!(
-                "uplink capsule '{id}' requires explicit system runtime scope"
-            )));
+            return Err(RuntimePublicationError {
+                capsule: replacement,
+                error: CapsuleError::UnsupportedEntryPoint(format!(
+                    "uplink capsule '{id}' requires explicit system runtime scope"
+                )),
+            });
         }
         if expected.key.scope() != RuntimeScope::Principal(uid)
             || self.runtime_id_for(principal, &id).as_ref() != Some(expected)
         {
-            return Err(CapsuleError::ExecutionFailed(format!(
-                "runtime generation changed before replacing '{id}' for '{principal}'"
-            )));
+            return Err(RuntimePublicationError {
+                capsule: replacement,
+                error: CapsuleError::ExecutionFailed(format!(
+                    "runtime generation changed before replacing '{id}' for '{principal}'"
+                )),
+            });
         }
-        self.admit_reserved_replacement(expected, &runtime_id)?;
-        let previous = self
-            .swap_runtime(
-                expected,
-                runtime_id.clone(),
-                replacement,
-                Some(principal.clone()),
-            )
-            .map_err(|rejected| rejected.error)?;
+        if let Err(error) = self.admit_reserved_replacement(expected, &runtime_id) {
+            return Err(RuntimePublicationError {
+                capsule: replacement,
+                error,
+            });
+        }
+        let previous = self.swap_runtime(
+            expected,
+            runtime_id.clone(),
+            replacement,
+            Some(principal.clone()),
+        )?;
         Ok(ReplacedRuntime {
             runtime_id,
             previous,
@@ -134,10 +168,6 @@ impl CapsuleRegistry {
     }
 
     /// Atomically publish a preallocated system generation.
-    ///
-    /// The reservation must be strictly newer than `expected` and must not
-    /// already name an installed runtime. Refusal leaves the current
-    /// generation, its uplinks, and every unrelated runtime untouched.
     pub fn replace_system_runtime_reserved(
         &mut self,
         expected: &RuntimeId,
@@ -152,9 +182,10 @@ impl CapsuleRegistry {
     ///
     /// # Errors
     ///
-    /// A stale generation, a reservation that is not a newer unused generation,
-    /// a mismatched reservation or a conflicting uplink leaves the registry
-    /// unchanged.
+    /// A stale generation, mismatched reservation or conflicting uplink leaves the registry unchanged.
+    /// The reservation must be newer than the expected system generation and
+    /// must not already name an installed runtime. Refusal returns the candidate
+    /// for teardown and leaves the registry unchanged.
     pub fn try_replace_system_runtime_reserved(
         &mut self,
         expected: &RuntimeId,

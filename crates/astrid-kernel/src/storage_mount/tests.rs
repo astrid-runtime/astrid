@@ -3,6 +3,8 @@ use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 
 use super::*;
 
+#[path = "retirement_retry_tests.rs"]
+mod retirement_retry_tests;
 #[path = "shutdown_tests.rs"]
 mod shutdown_tests;
 
@@ -18,6 +20,17 @@ async fn callback(
     token: &str,
     operation: StorageFilesystemOperationV1,
 ) -> StorageFilesystemOutcomeV1 {
+    callback_or_closed(lease, token, operation)
+        .await
+        .expect("complete callback frame")
+        .expect("callback response")
+}
+
+async fn callback_or_closed(
+    lease: &StorageMountLeaseV1,
+    token: &str,
+    operation: StorageFilesystemOperationV1,
+) -> io::Result<Option<StorageFilesystemOutcomeV1>> {
     let mut stream = astrid_core::local_transport::connect(&lease.callback_path)
         .await
         .unwrap();
@@ -32,14 +45,17 @@ async fn callback(
     stream.write_all(&length.to_be_bytes()).await.unwrap();
     stream.write_all(&bytes).await.unwrap();
     let mut response_length = [0_u8; 4];
-    stream.read_exact(&mut response_length).await.unwrap();
+    if stream.read(&mut response_length[..1]).await? == 0 {
+        return Ok(None);
+    }
+    stream.read_exact(&mut response_length[1..]).await?;
     let mut response = vec![0_u8; u32::from_be_bytes(response_length) as usize];
-    stream.read_exact(&mut response).await.unwrap();
-    decode_outcome_v2(
+    stream.read_exact(&mut response).await?;
+    Ok(Some(decode_outcome_v2(
         serde_json::from_slice::<StorageFilesystemResponseV2>(&response)
             .unwrap()
             .outcome,
-    )
+    )))
 }
 
 async fn callback_v1(
@@ -291,7 +307,7 @@ fn callback_endpoint_is_present(path: &Path) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
+async fn retirement_drains_an_in_flight_read_and_keeps_another_mount() {
     let root = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(root.path().join(".astrid"));
     let kernel = Arc::new(crate::test_kernel_with_home(home).await);
@@ -305,16 +321,27 @@ async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
     let second_mount_id = second.mount_id;
     let second_callback = second.callback_path.clone();
     let read = tokio::spawn(async move {
-        callback(
-            &first,
-            &first.lease_token,
-            StorageFilesystemOperationV1::Read {
+        let mut stream = local_transport::connect(&first.callback_path)
+            .await
+            .unwrap();
+        let request = StorageFilesystemRequestV2 {
+            protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
+            request_id: "retiring-read".to_owned(),
+            lease_token: first.lease_token,
+            operation: encode_operation_v2(StorageFilesystemOperationV1::Read {
                 path: "idle.txt".to_owned(),
                 offset: 0,
                 length: 1,
-            },
-        )
-        .await
+            }),
+        };
+        let bytes = serde_json::to_vec(&request).unwrap();
+        stream
+            .write_all(&u32::try_from(bytes.len()).unwrap().to_be_bytes())
+            .await
+            .unwrap();
+        stream.write_all(&bytes).await.unwrap();
+        let mut byte = [0];
+        stream.read(&mut byte).await
     });
     gate.entered.acquire().await.unwrap().forget();
     assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 0);
@@ -322,9 +349,8 @@ async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
     state.expiry.elapse_idle_for_test();
     let detach_state = Arc::clone(&state);
     let detach_kernel = Arc::clone(&kernel);
-    let detach = tokio::spawn(async move {
-        expire_idle_lease(Some(detach_kernel.as_ref()), &detach_state).await
-    });
+    let detach =
+        tokio::spawn(async move { retire_lease(detach_kernel.as_ref(), &detach_state).await });
     while !state.revoked.load(Ordering::Acquire) {
         tokio::task::yield_now().await;
     }
@@ -338,11 +364,12 @@ async fn idle_tick_drains_an_in_flight_read_and_keeps_another_mount() {
     assert!(callback_endpoint_is_present(&first_callback));
     assert!(callback_endpoint_is_present(&second_callback));
     gate.release.add_permits(1);
-    assert!(matches!(
-        read.await.unwrap(),
-        StorageFilesystemOutcomeV1::Failure(error) if error.code == "stale-lease"
-    ));
-    assert!(detach.await.unwrap());
+    let result = read.await.unwrap();
+    assert!(
+        matches!(&result, Ok(0))
+            || result.is_err_and(|error| error.kind() == io::ErrorKind::ConnectionReset)
+    );
+    detach.await.unwrap().unwrap();
     assert!(!kernel.storage_mounts.contains_key(&first_mount_id));
     assert!(kernel.storage_mounts.contains_key(&second_mount_id));
     assert!(!callback_endpoint_is_present(&first_callback));
@@ -518,7 +545,7 @@ async fn private_mount_manifest_and_callback_endpoint_are_owner_scoped() {
     };
 
     let manifest_path = private_root.join("lease.json");
-    write_private_manifest(&manifest_path, &lease).unwrap();
+    publish_issued_manifest(&manifest_path, &lease).unwrap();
     let listener = bind_private_listener(&lease.resource_path, &lease.callback_path).unwrap();
 
     astrid_core::platform_fs::validate_private_file(&manifest_path).unwrap();
@@ -535,6 +562,9 @@ async fn private_mount_manifest_and_callback_endpoint_are_owner_scoped() {
 
     #[cfg(windows)]
     {
+        let mut entries = std::fs::read_dir(&private_root).unwrap();
+        assert_eq!(entries.next().unwrap().unwrap().path(), manifest_path);
+        assert!(entries.next().is_none());
         let exchange = async {
             let client = async {
                 let mut client =
@@ -558,6 +588,33 @@ async fn private_mount_manifest_and_callback_endpoint_are_owner_scoped() {
             .expect("Windows callback endpoint exchange timed out");
     }
     drop(listener);
+    #[cfg(windows)]
+    {
+        cleanup_resource(&private_root, &lease.callback_path);
+        assert!(!private_root.exists());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn cleanup_retires_windows_mount_manifest_transaction_lock() {
+    use astrid_core::platform_fs;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("lease");
+    platform_fs::ensure_private_directory(&root).unwrap();
+    let manifest = root.join(LEASE_MANIFEST_NAME);
+    platform_fs::atomic_write_private_file(&manifest, b"lease").unwrap();
+    let endpoint = root.join("control.endpoint");
+    let unknown = root.join("unknown");
+    std::fs::write(&unknown, b"preserve").unwrap();
+
+    cleanup_resource(&root, &endpoint);
+    assert!(!manifest.exists());
+    assert_eq!(std::fs::read(&unknown).unwrap(), b"preserve");
+    std::fs::remove_file(unknown).unwrap();
+    cleanup_resource(&root, &endpoint);
+    assert!(!root.exists(), "the retired lease directory must be gone");
 }
 
 #[tokio::test]
@@ -660,6 +717,7 @@ async fn process_projection_cache_reuses_one_pair_until_last_close() {
     let cleanup_count = Arc::new(AtomicU64::new(0));
     let cleanup_count_for_projection = Arc::clone(&cleanup_count);
     let projection = Arc::new(CachedProcessProjection {
+        observe_providers: Box::new(|| Ok(())),
         workspace_mountpoint: PathBuf::from("/private/workspace"),
         home_mountpoint: PathBuf::from("/private/home"),
         fleet_shared_mountpoint: None,
@@ -726,6 +784,7 @@ async fn last_close_refuses_remount_while_projection_is_closing() {
     let release = Arc::new(tokio::sync::Notify::new());
     let entered = Arc::new(tokio::sync::Notify::new());
     let projection = Arc::new(CachedProcessProjection {
+        observe_providers: Box::new(|| Ok(())),
         workspace_mountpoint: PathBuf::from("/private/workspace-close"),
         home_mountpoint: PathBuf::from("/private/home-close"),
         fleet_shared_mountpoint: None,
@@ -778,6 +837,7 @@ async fn failed_projection_cleanup_retries_before_new_mount() {
     let attempts = Arc::new(AtomicU64::new(0));
     let attempts_for_projection = Arc::clone(&attempts);
     let projection = Arc::new(CachedProcessProjection {
+        observe_providers: Box::new(|| Ok(())),
         workspace_mountpoint: PathBuf::from("/private/workspace-retry"),
         home_mountpoint: PathBuf::from("/private/home-retry"),
         fleet_shared_mountpoint: None,

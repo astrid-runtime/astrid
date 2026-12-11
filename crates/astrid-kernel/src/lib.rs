@@ -46,7 +46,17 @@ mod capsule_removal_tests;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod capsule_restart;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-use capsule_restart::RestartOutcome;
+use capsule_restart::{RestartDrainTimeout, RestartOutcome};
+/// Automatic restart scheduling for the capsule health monitor.
+mod health_restart;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+use health_restart::spawn_capsule_health_monitor;
+#[cfg(test)]
+use health_restart::{collect_failed_runtimes, restart_tracker_key};
+#[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
+use health_restart::{
+    reap_finished_health_restarts, schedule_failed_capsule_restarts, tracker_should_be_retained,
+};
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod capsule_runtime;
 mod capsules_loaded;
@@ -236,6 +246,11 @@ pub struct Kernel {
     /// The global IPC message bus.
     pub event_bus: Arc<EventBus>,
     audit_publisher: astrid_events::AuditPublisher,
+    /// Listener lifecycle authority issued with [`Self::event_bus`].
+    client_lifecycle: Arc<astrid_events::ClientLifecyclePublisher>,
+    /// Consumed once when the connection tracker is registered.
+    client_lifecycle_registration:
+        std::sync::Mutex<Option<astrid_events::ClientLifecycleRegistration>>,
     /// The process manager (loaded WASM capsules).
     pub capsules: Arc<RwLock<CapsuleRegistry>>,
     /// The secure MCP client with capability-based authorization and audit
@@ -398,6 +413,11 @@ pub struct Kernel {
     /// Coalesces full capsule reload requests so the router cannot spawn
     /// overlapping all-principal discovery/load sweeps.
     full_reload_in_flight: AtomicBool,
+    /// Bounds detached management lifecycle operations, including drains.
+    ///
+    /// Sized by [`astrid_capsule_types::CapsuleRuntimeLimits::lifecycle_parallelism`],
+    /// which stays at least 2 even when blocking host concurrency is 1.
+    lifecycle_request_slots: Arc<tokio::sync::Semaphore>,
     /// Serializes per-principal capsule load/warm operations.
     ///
     /// WASM component construction is CPU-heavy and can involve synchronous
@@ -405,6 +425,8 @@ pub struct Kernel {
     /// path, so queue them instead of letting admin-driven warms stampede the
     /// daemon and starve unrelated HTTP/auth routes.
     capsule_load_lock: Mutex<()>,
+    /// Runtime generations currently being restarted, including operator reloads.
+    active_restarts: DashMap<astrid_capsule::registry::RuntimeId, ()>,
     /// Serializes lifecycle transitions for one `(principal, capsule)` view.
     ///
     /// The global load lock protects short publication and retirement edges;
@@ -1021,7 +1043,8 @@ impl Kernel {
         })?;
         let workspace_root = workspace_selection.project_root().to_path_buf();
 
-        let (event_bus, audit_publisher) = EventBus::new_with_audit_publisher();
+        let (event_bus, audit_publisher, client_lifecycle, client_lifecycle_registration) =
+            EventBus::new_with_native_authorities();
         let event_bus = Arc::new(event_bus);
         let capsules = Arc::new(RwLock::new(CapsuleRegistry::new()));
 
@@ -1323,6 +1346,10 @@ impl Kernel {
             session_id: session_id.clone(),
             event_bus,
             audit_publisher,
+            client_lifecycle,
+            client_lifecycle_registration: std::sync::Mutex::new(Some(
+                client_lifecycle_registration,
+            )),
             capsules,
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             mcp,
@@ -1379,7 +1406,13 @@ impl Kernel {
             system_capsules: RwLock::new(std::collections::HashSet::new()),
             http_limits,
             full_reload_in_flight: AtomicBool::new(false),
+            lifecycle_request_slots: Arc::new(tokio::sync::Semaphore::new(
+                runtime_limits
+                    .lifecycle_parallelism()
+                    .min(tokio::sync::Semaphore::MAX_PERMITS),
+            )),
             capsule_load_lock: Mutex::new(()),
+            active_restarts: DashMap::new(),
             capsule_view_locks: Arc::new(DashMap::new()),
             ephemeral: AtomicBool::new(false),
             ephemeral_startup_pending: AtomicBool::new(false),
@@ -1748,9 +1781,9 @@ impl Kernel {
         dir: PathBuf,
         principal: &PrincipalId,
     ) -> Result<(), anyhow::Error> {
-        let _work = self
+        let work = self
             .runtime_work
-            .admit()
+            .admit_owned()
             .ok_or_else(|| anyhow::anyhow!("runtime is shutting down"))?;
         self.verify_workspace_capsule_tree(&dir)?;
         let manifest_path = dir.join("Capsule.toml");
@@ -1839,39 +1872,68 @@ impl Kernel {
                 .write()
                 .await
                 .reserve_runtime_id(id.clone(), wasm_hash.clone(), scope)?;
-        let mut capsule = self
+        let candidate = self
             .build_capsule_runtime(
                 manifest,
                 &runtime_dir,
                 (!system_runtime).then_some(principal),
                 runtime_id.clone(),
+                &work,
             )
             .await?;
 
-        if let Err(error) = activate_and_wait_ready(&id, capsule.as_mut()).await {
-            capsule_removal::unload_rejected_runtime(capsule, &id).await;
+        self.finish_initial_load(
+            candidate,
+            runtime_id,
+            &wasm_hash,
+            system_runtime,
+            principal,
+            &manifest_path,
+        )
+        .await
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    async fn finish_initial_load(
+        &self,
+        mut candidate: capsule_runtime::PendingCapsuleLoad,
+        runtime_id: astrid_capsule::registry::RuntimeId,
+        artifact: &astrid_capsule::registry::WasmHash,
+        system_runtime: bool,
+        principal: &PrincipalId,
+        manifest_path: &Path,
+    ) -> Result<(), anyhow::Error> {
+        let id = candidate.capsule().id().clone();
+        if let Err(error) = activate_and_wait_ready(&id, candidate.capsule_mut()).await {
+            candidate.cleanup().await;
             return Err(error);
         }
 
         if !manifest_path.exists() {
-            unload_loaded_capsule_after_source_disappeared(capsule, &id, principal, &manifest_path)
-                .await;
+            unload_loaded_capsule_after_source_disappeared(
+                candidate,
+                &id,
+                principal,
+                manifest_path,
+            )
+            .await;
             return Ok(());
         }
 
-        self.publish_initial_runtime(capsule, runtime_id, &wasm_hash, system_runtime, principal)
+        self.publish_initial_runtime(candidate, runtime_id, artifact, system_runtime, principal)
             .await
     }
 
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     async fn publish_initial_runtime(
         &self,
-        mut candidate: Box<dyn astrid_capsule::capsule::Capsule>,
+        mut candidate: capsule_runtime::PendingCapsuleLoad,
         runtime_id: astrid_capsule::registry::RuntimeId,
         artifact: &astrid_capsule::registry::WasmHash,
         system_runtime: bool,
         principal: &PrincipalId,
     ) -> Result<(), anyhow::Error> {
-        let id = candidate.id().clone();
+        let id = candidate.capsule().id().clone();
         let mut registry = self.capsules.write().await;
         let already_in_view = registry.get_for(principal, &id).is_some();
         let system_winner = system_runtime && registry.contains_system_runtime(&id, artifact);
@@ -1883,26 +1945,19 @@ impl Kernel {
                 }
             }
             drop(registry);
-            candidate.request_cancel();
-            if let Err(error) = candidate.unload().await {
-                tracing::warn!(capsule_id = %id, %principal, %error, "Redundant capsule candidate failed to unload");
-            }
+            candidate.cleanup().await;
             return Ok(());
         }
 
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        let identity = capsule_audit::CapsuleIdentity::of(candidate.as_ref());
+        let identity = capsule_audit::CapsuleIdentity::of(candidate.capsule());
         let owner = Some(principal.clone());
         if let Err(publication) =
-            registry.try_register_reserved_runtime(candidate, runtime_id, principal, owner)
+            registry.try_register_reserved_runtime(candidate.take(), runtime_id, principal, owner)
         {
             drop(registry);
-            let mut candidate = publication.capsule;
-            candidate.retire();
-            candidate.request_cancel();
-            if let Err(cleanup) = candidate.unload().await {
-                tracing::warn!(capsule_id = %id, %cleanup, "Failed to unload rejected publication candidate");
-            }
+            candidate.restore(publication.capsule);
+            candidate.cleanup().await;
             return Err(anyhow::anyhow!(publication.error));
         }
         if let Some(capsule) = registry.get_for(principal, &id) {
@@ -1941,7 +1996,8 @@ impl Kernel {
         source_dir: &Path,
         principal: &PrincipalId,
         expected_scope: astrid_capsule::registry::RuntimeScope,
-    ) -> Result<PreparedRuntimeReplacement, anyhow::Error> {
+        work: &runtime_work::OwnedWorkPermit,
+    ) -> Result<capsule_restart::PendingRestart, anyhow::Error> {
         self.verify_workspace_capsule_tree(source_dir)?;
         let manifest_path = source_dir.join("Capsule.toml");
         let manifest = astrid_capsule::discovery::load_manifest(&manifest_path)
@@ -2009,33 +2065,40 @@ impl Kernel {
                 .write()
                 .await
                 .reserve_runtime_id(id.clone(), artifact, actual_scope)?;
-        let mut capsule = self
+        let mut candidate = self
             .build_capsule_runtime(
                 manifest,
                 &runtime_dir,
                 (!system_runtime).then_some(principal),
                 runtime_id.clone(),
+                work,
             )
             .await?;
+        // Own the activated candidate before the first cancellation point in
+        // readiness. A dropped restart synchronously retires and cancels it;
+        // the admitted continuation keeps shutdown waiting for its unload.
+        let mut pending = capsule_restart::PendingRestart::new(
+            PreparedRuntimeReplacement {
+                capsule: candidate.take(),
+                runtime_id,
+                principal_uid,
+                system_runtime,
+            },
+            work.clone(),
+        );
         if !manifest_path.exists() {
             anyhow::bail!(
                 "capsule source disappeared while preparing replacement: {}",
                 manifest_path.display()
             );
         }
-        if let Err(error) = activate_and_wait_ready(id, capsule.as_mut()).await {
-            capsule.request_cancel();
-            if let Err(cleanup) = capsule.unload().await {
-                tracing::warn!(capsule_id = %id, error = %cleanup, "Failed to unload rejected replacement candidate");
-            }
+        #[cfg(test)]
+        capsule_restart::preparation_test_hook::pause(id).await;
+        if let Err(error) = activate_and_wait_ready(id, pending.capsule.as_mut()).await {
+            capsule_restart::discard_prepared_runtime(&mut pending).await;
             return Err(error);
         }
-        Ok(PreparedRuntimeReplacement {
-            capsule,
-            runtime_id,
-            principal_uid,
-            system_runtime,
-        })
+        Ok(pending)
     }
 
     /// Auto-discover and load the default principal's boot-critical view.
@@ -3239,22 +3302,14 @@ fn explicit_workspace_portal_root(installed_dir: &Path) -> Option<PathBuf> {
         .then(|| project_root.to_path_buf())
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 async fn unload_loaded_capsule_after_source_disappeared(
-    mut capsule: Box<dyn astrid_capsule::capsule::Capsule>,
+    mut candidate: capsule_runtime::PendingCapsuleLoad,
     id: &astrid_capsule_types::CapsuleId,
     principal: &PrincipalId,
     manifest_path: &Path,
 ) {
-    capsule.request_cancel();
-    if let Err(e) = capsule.unload().await {
-        tracing::warn!(
-            capsule_id = %id,
-            principal = %principal,
-            path = %manifest_path.display(),
-            error = %e,
-            "Capsule unload failed after source disappeared before registration"
-        );
-    }
+    candidate.cleanup().await;
     tracing::warn!(
         capsule_id = %id,
         principal = %principal,
@@ -3349,18 +3404,28 @@ fn test_workspace_selection(home: &astrid_core::dirs::AstridHome) -> WorkspaceSe
 }
 
 #[cfg(test)]
+pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -> Arc<Kernel> {
+    test_kernel_with_home_and_limits(home, astrid_capsule_types::CapsuleRuntimeLimits::default())
+        .await
+}
+
+#[cfg(test)]
 #[expect(
     clippy::too_many_lines,
     reason = "the complete kernel test fixture keeps every security-relevant dependency explicit"
 )]
-pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -> Arc<Kernel> {
+pub(crate) async fn test_kernel_with_home_and_limits(
+    home: astrid_core::dirs::AstridHome,
+    runtime_limits: astrid_capsule_types::CapsuleRuntimeLimits,
+) -> Arc<Kernel> {
     use astrid_capsule::profile_cache::PrincipalProfileCache;
 
     home.ensure()
         .expect("test kernel: ensure astrid home dir tree");
 
     let session_id = SessionId::SYSTEM;
-    let (event_bus, audit_publisher) = EventBus::new_with_audit_publisher();
+    let (event_bus, audit_publisher, client_lifecycle, client_lifecycle_registration) =
+        EventBus::new_with_native_authorities();
     let event_bus = Arc::new(event_bus);
     let capsules = Arc::new(RwLock::new(CapsuleRegistry::new()));
 
@@ -3448,6 +3513,8 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         session_id: session_id.clone(),
         event_bus,
         audit_publisher,
+        client_lifecycle,
+        client_lifecycle_registration: std::sync::Mutex::new(Some(client_lifecycle_registration)),
         capsules,
         mcp,
         capabilities,
@@ -3489,7 +3556,7 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         compiled_wasm: astrid_capsule::engine::wasm::CompiledWasmCache::default(),
         native_log_root,
-        runtime_limits: astrid_capsule_types::CapsuleRuntimeLimits::default(),
+        runtime_limits,
         local_egress: std::sync::RwLock::new(None),
         #[cfg(not(target_family = "wasm"))]
         native_secret_inputs: OnceLock::new(),
@@ -3497,7 +3564,13 @@ pub(crate) async fn test_kernel_with_home(home: astrid_core::dirs::AstridHome) -
         system_capsules: RwLock::new(std::collections::HashSet::new()),
         http_limits: astrid_capsule_types::HttpLimits::default(),
         full_reload_in_flight: AtomicBool::new(false),
+        lifecycle_request_slots: Arc::new(tokio::sync::Semaphore::new(
+            runtime_limits
+                .lifecycle_parallelism()
+                .min(tokio::sync::Semaphore::MAX_PERMITS),
+        )),
         capsule_load_lock: Mutex::new(()),
+        active_restarts: DashMap::new(),
         capsule_view_locks: Arc::new(DashMap::new()),
         ephemeral: AtomicBool::new(false),
         ephemeral_startup_pending: AtomicBool::new(false),
@@ -4130,302 +4203,6 @@ async fn activate_and_wait_ready(
             anyhow::bail!("candidate generation for '{id}' exited before signaling ready")
         },
     }
-}
-
-/// Attempts to restart a failed capsule, respecting backoff and max retries.
-///
-/// Records ONE restart attempt (advancing backoff and the retry count) per call
-/// when eligible. The count is a measure of CONSECUTIVE health failures: a busy
-/// capsule whose restart legitimately leaves a lingering old instance is NOT
-/// treated as a failure here — the tracker is pruned by the health monitor the
-/// moment the capsule RECOVERS (see the retain in [`spawn_capsule_health_monitor`]),
-/// so only a capsule that keeps failing across ticks accumulates toward the cap.
-/// This deliberately does not key off the [`RestartOutcome`], which is diagnostic
-/// only: keying the cap off "lingering" would let a busy-but-healthy capsule
-/// (whose consumer holds a clone for up to its 60s idle grace) exhaust the cap
-/// and be permanently disabled.
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-async fn attempt_capsule_restart(
-    kernel: &Kernel,
-    id_str: &str,
-    principal: &PrincipalId,
-    expected_runtime: &astrid_capsule::registry::RuntimeId,
-    tracker: &mut RestartTracker,
-) {
-    if tracker.exhausted() {
-        return;
-    }
-
-    if !tracker.should_restart() {
-        tracing::debug!(
-            capsule_id = %id_str,
-            next_attempt_in = ?tracker.backoff.saturating_sub(tracker.last_attempt.elapsed()),
-            "Waiting for backoff before next restart attempt"
-        );
-        return;
-    }
-
-    tracker.record_attempt();
-    let attempt = tracker.attempts;
-
-    tracing::warn!(
-        capsule_id = %id_str,
-        principal = %principal,
-        attempt,
-        max_attempts = RestartTracker::MAX_ATTEMPTS,
-        "Attempting capsule restart"
-    );
-
-    let capsule_id = astrid_capsule_types::CapsuleId::from_static(id_str);
-    let _view_guard = kernel.lock_capsule_view(principal, &capsule_id).await;
-    if kernel.capabilities.is_principal_retiring(principal).await {
-        tracing::debug!(capsule_id = %id_str, %principal, "Skipping health restart for retiring principal");
-        return;
-    }
-    match kernel
-        .restart_capsule(&capsule_id, principal, Some(expected_runtime))
-        .await
-    {
-        Ok(RestartOutcome::Clean) => {
-            tracing::info!(
-                capsule_id = %id_str,
-                principal = %principal,
-                attempt,
-                "Capsule restarted (old instance fully unloaded)"
-            );
-        },
-        Ok(RestartOutcome::OldInstanceUnloadFailed(error)) => {
-            tracing::warn!(capsule_id = %id_str, %principal, attempt, %error,
-                "Capsule restarted but the old runtime failed to unload");
-        },
-        Ok(RestartOutcome::OldInstanceLingering) => {
-            // Fresh instance loaded; the old one could not be exclusively
-            // unloaded (an Arc clone was still held) but its run-loop/subprocess
-            // were cancelled, so this is not a leak and NOT a restart failure.
-            // The tracker is pruned on recovery, so a busy capsule that stays
-            // healthy will not accumulate toward the cap.
-            tracing::info!(
-                capsule_id = %id_str,
-                principal = %principal,
-                attempt,
-                "Capsule restarted (old instance lingering behind a held Arc; cancelled, \
-                 memory reclaims when the last clone drops)"
-            );
-        },
-        Ok(RestartOutcome::Superseded) => {
-            tracing::debug!(
-                capsule_id = %id_str,
-                principal = %principal,
-                "Skipping restart because the failed runtime generation was already replaced"
-            );
-        },
-        Err(e) => {
-            tracing::error!(
-                capsule_id = %id_str,
-                principal = %principal,
-                attempt,
-                error = %e,
-                "Capsule restart failed"
-            );
-        },
-    }
-
-    if tracker.exhausted() {
-        tracing::error!(
-            capsule_id = %id_str,
-            principal = %principal,
-            "All restart attempts exhausted after {} consecutive failing health checks - \
-             capsule will remain down until it recovers or the daemon restarts",
-            RestartTracker::MAX_ATTEMPTS
-        );
-    }
-}
-
-/// Return the logical restart-tracker identity for one runtime generation.
-///
-/// A restart publishes a fresh [`astrid_capsule::registry::RuntimeId`] for the
-/// same logical slot. The retry budget must therefore follow the generation-
-/// independent [`astrid_capsule::registry::RuntimeKey`], or every restart
-/// would reset the tracker to attempt one.
-fn restart_tracker_key(
-    runtime_id: &astrid_capsule::registry::RuntimeId,
-) -> astrid_capsule::registry::RuntimeKey {
-    runtime_id.key().clone()
-}
-
-/// Spawns a background task that periodically probes capsule health.
-///
-/// Every 10 seconds, reads the capsule registry and calls `check_health()` on
-/// each capsule that is currently in `Ready` state. If a capsule reports
-/// `Failed`, attempts to restart it with exponential backoff (max 5 attempts).
-/// Publishes `astrid.v1.health.failed` IPC events for each detected failure.
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-fn spawn_capsule_health_monitor(kernel: Arc<Kernel>) -> astrid_runtime::JoinHandle<()> {
-    astrid_runtime::spawn(async move {
-        let mut interval = astrid_runtime::time::interval(std::time::Duration::from_secs(10));
-        interval.tick().await; // Skip the first immediate tick.
-
-        let mut restart_trackers: std::collections::HashMap<
-            astrid_capsule::registry::RuntimeKey,
-            RestartTracker,
-        > = std::collections::HashMap::new();
-
-        let mut shutdown = kernel.shutdown_tx.subscribe();
-        loop {
-            tokio::select! {
-                _ = shutdown.wait_for(|closing| *closing) => break,
-                _ = interval.tick() => {},
-            }
-            let Some(_work) = kernel.runtime_work.admit() else {
-                break;
-            };
-            metrics::counter!(METRIC_BACKGROUND_TICKS_TOTAL, "loop" => "capsule_health")
-                .increment(1);
-
-            // Collect ready capsules under a brief read lock, then drop
-            // the lock before calling check_health() or publishing events.
-            let ready_capsules: Vec<(
-                PrincipalId,
-                astrid_capsule::registry::RuntimeId,
-                std::sync::Arc<dyn astrid_capsule::capsule::Capsule>,
-            )> = {
-                let registry = kernel.capsules.read().await;
-                registry
-                    .cloned_runtimes_with_principal()
-                    .into_iter()
-                    .filter_map(|(principal, runtime_id, capsule)| {
-                        if capsule.state() == astrid_capsule::capsule::CapsuleState::Ready {
-                            Some((principal, runtime_id, capsule))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect()
-            };
-
-            // Probe health once per DISTINCT runtime, collect failures, then drop
-            // the Arc Vec before restarting. This ensures restart_capsule's
-            // Arc::get_mut can succeed (no other strong references held).
-            //
-            // RuntimeId already carries authority scope and generation, so each
-            // mutable runtime is probed exactly once. A SystemResident runtime
-            // likewise appears once regardless of its number of views.
-            let failures = collect_failed_runtimes(&ready_capsules);
-            for (principal, id_str, _runtime_id, reason) in &failures {
-                tracing::error!(
-                    capsule_id = %id_str,
-                    principal = %principal,
-                    reason = %reason,
-                    "Capsule health check failed"
-                );
-                let msg = astrid_events::ipc::IpcMessage::new(
-                    astrid_events::ipc::Topic::from_raw("astrid.v1.health.failed"),
-                    astrid_events::ipc::IpcPayload::Custom {
-                        data: serde_json::json!({
-                            "capsule_id": id_str,
-                            "principal": principal.as_str(),
-                            "reason": reason,
-                        }),
-                    },
-                    uuid::Uuid::new_v4(),
-                );
-                let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
-                    metadata: astrid_events::EventMetadata::new("kernel"),
-                    message: msg,
-                });
-            }
-
-            let ready_this_tick: std::collections::HashSet<astrid_capsule::registry::RuntimeKey> =
-                ready_capsules
-                    .iter()
-                    .map(|(_principal, runtime_id, _)| restart_tracker_key(runtime_id))
-                    .collect();
-
-            // Drop all Arc clones so restart_capsule's Arc::get_mut can
-            // obtain exclusive access for calling unload().
-            drop(ready_capsules);
-
-            let failed_this_tick: std::collections::HashSet<astrid_capsule::registry::RuntimeKey> =
-                failures
-                    .iter()
-                    .map(|(_principal, _id, runtime_id, _)| restart_tracker_key(runtime_id))
-                    .collect();
-            let recovered_this_tick: std::collections::HashSet<
-                astrid_capsule::registry::RuntimeKey,
-            > = ready_this_tick
-                .difference(&failed_this_tick)
-                .cloned()
-                .collect();
-
-            for (principal, id_str, runtime_id, _reason) in &failures {
-                let tracker = restart_trackers
-                    .entry(restart_tracker_key(runtime_id))
-                    .or_insert_with(RestartTracker::new);
-
-                attempt_capsule_restart(&kernel, id_str, principal, runtime_id, tracker).await;
-            }
-
-            // Prune trackers only on observed RECOVERY: Ready this tick and
-            // not failed. Absence from the Ready snapshot is not recovery — a
-            // crash-looping extra often unloads itself, then extra-discovery
-            // reloads it, and treating that gap as health reset the budget
-            // to attempt 1 forever.
-            restart_trackers.retain(|tracker_key, tracker| {
-                tracker_should_be_retained(tracker, recovered_this_tick.contains(tracker_key))
-            });
-        }
-    })
-}
-
-/// The health monitor's per-tick tracker-retention predicate.
-///
-/// Keep a restart tracker across ticks only while it is still relevant; pruning
-/// it (returning `false`) is the SOLE path that resets a capsule's retry budget,
-/// and it happens only on genuine RECOVERY — healthy this tick
-/// (`!failed_this_tick`) AND past the backoff window. Exhausted trackers are
-/// kept so an exhausted capsule stays down; a within-backoff tracker is kept
-/// because a failed reload can drop the capsule from the registry so it is
-/// absent from `ready_capsules` (hence `!failed_this_tick`) for a tick without
-/// having recovered. Decoupling the budget reset from the restart-call outcome
-/// (a lingering old instance is not a failure) is what stops a busy capsule from
-/// exhausting the cap on transient hiccups.
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-fn tracker_should_be_retained(tracker: &RestartTracker, recovered_this_tick: bool) -> bool {
-    if tracker.exhausted() {
-        return true;
-    }
-    if tracker.last_attempt.elapsed() < tracker.backoff {
-        return true;
-    }
-    !recovered_this_tick
-}
-
-/// Collect failed runtime generations from the health-monitor snapshot.
-/// Returns `(requesting principal, capsule id, RuntimeId, failure reason)`.
-fn collect_failed_runtimes(
-    ready_capsules: &[(
-        PrincipalId,
-        astrid_capsule::registry::RuntimeId,
-        std::sync::Arc<dyn astrid_capsule::capsule::Capsule>,
-    )],
-) -> Vec<(
-    PrincipalId,
-    String,
-    astrid_capsule::registry::RuntimeId,
-    String,
-)> {
-    let mut failures = Vec::new();
-    for (principal, runtime_id, capsule) in ready_capsules {
-        // The registry snapshot is already unique by RuntimeId generation.
-        // Probe health before allocating the diagnostic capsule-id String so
-        // healthy runtimes remain allocation-free on the common path.
-        let astrid_capsule::capsule::CapsuleState::Failed(reason) = capsule.check_health() else {
-            continue;
-        };
-        let id_str = capsule.id().to_string();
-        failures.push((principal.clone(), id_str, runtime_id.clone(), reason));
-    }
-    failures
 }
 
 fn watchdog_principals(registry: &astrid_capsule::registry::CapsuleRegistry) -> Vec<PrincipalId> {
@@ -5844,6 +5621,9 @@ mod tests {
         assert!(registry.list_for(&alice).is_empty());
         assert!(registry.get_for(&bob, &shared_id).is_some());
     }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    mod health_restart_tests;
 
     /// A test capsule that reports `Failed` from `check_health`, for the health
     /// monitor dedup test.

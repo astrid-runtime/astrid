@@ -23,6 +23,7 @@ pub(super) const MAX_BUFFER_BYTES: usize = 1024 * 1024;
 /// strands the handle if the wait times out (Gemini #752 finding).
 pub struct ManagedProcess {
     pub(super) child: Option<tokio::process::Child>,
+    pub(super) retirement: Option<(tokio::runtime::Handle, Arc<super::ProcessTracker>)>,
     pub(super) stdout_buf: Arc<Mutex<VecDeque<u8>>>,
     pub(super) stderr_buf: Arc<Mutex<VecDeque<u8>>>,
     /// The full command string (cmd + args), kept for diagnostic /
@@ -84,7 +85,27 @@ pub(super) fn kill_process_group(raw_pid: u32) {
 
 impl Drop for ManagedProcess {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if let Some((runtime, tracker)) = self.retirement.take() {
+            if let Some(pid) = child.id() {
+                tracker.unregister(pid);
+            }
+            kill_and_reap(&mut child);
+            let injection = self.injection_guard.take();
+            let mount = self.process_storage_mount.take();
+            tracker.reapers.spawn_on(
+                async move {
+                    let _ = child.wait().await;
+                    if let Some(mount) = mount {
+                        mount.close_async().await;
+                    }
+                    drop(injection);
+                },
+                &runtime,
+            );
+        } else {
             kill_and_reap(&mut child);
         }
     }

@@ -3,9 +3,78 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+use super::runtime_work::OwnedWorkPermit;
 use super::{Kernel, PrincipalId, explicit_workspace_portal_root};
 #[cfg(test)]
 use super::{capsule_adversarial_tests, ingress_readiness};
+
+/// Own a loaded candidate across every await until registry publication.
+/// Cancellation retires it synchronously and joins async unload to shutdown.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub(super) struct PendingCapsuleLoad {
+    capsule: Option<Box<dyn astrid_capsule::capsule::Capsule>>,
+    cleanup_runtime: tokio::runtime::Handle,
+    cleanup_work: Option<OwnedWorkPermit>,
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+impl PendingCapsuleLoad {
+    fn new(capsule: Box<dyn astrid_capsule::capsule::Capsule>, work: &OwnedWorkPermit) -> Self {
+        Self {
+            capsule: Some(capsule),
+            cleanup_runtime: tokio::runtime::Handle::current(),
+            cleanup_work: Some(work.clone()),
+        }
+    }
+
+    pub(super) fn capsule(&self) -> &dyn astrid_capsule::capsule::Capsule {
+        self.capsule.as_deref().expect("pending capsule exists")
+    }
+
+    pub(super) fn capsule_mut(&mut self) -> &mut dyn astrid_capsule::capsule::Capsule {
+        self.capsule.as_deref_mut().expect("pending capsule exists")
+    }
+
+    pub(super) fn take(&mut self) -> Box<dyn astrid_capsule::capsule::Capsule> {
+        self.capsule.take().expect("pending capsule exists")
+    }
+
+    pub(super) fn restore(&mut self, capsule: Box<dyn astrid_capsule::capsule::Capsule>) {
+        assert!(
+            self.capsule.replace(capsule).is_none(),
+            "candidate restored once"
+        );
+    }
+
+    fn spawn_cleanup(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let capsule = self.capsule.take()?;
+        let work = self
+            .cleanup_work
+            .take()
+            .expect("cleanup retains admitted work");
+        let id = capsule.id().clone();
+        capsule.retire();
+        capsule.request_cancel();
+        Some(self.cleanup_runtime.spawn(async move {
+            let _work = work;
+            crate::capsule_removal::unload_rejected_runtime(capsule, &id).await;
+        }))
+    }
+
+    pub(super) async fn cleanup(&mut self) {
+        if let Some(task) = self.spawn_cleanup() {
+            let _ = task.await;
+        }
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+impl Drop for PendingCapsuleLoad {
+    fn drop(&mut self) {
+        let _ = self.spawn_cleanup();
+    }
+}
 
 pub(super) fn capture_native_log_root(
     home: &astrid_core::dirs::AstridHome,
@@ -36,7 +105,8 @@ impl Kernel {
         dir: &std::path::Path,
         principal: Option<&PrincipalId>,
         runtime_id: astrid_capsule::registry::RuntimeId,
-    ) -> Result<Box<dyn astrid_capsule::capsule::Capsule>, anyhow::Error> {
+        work: &OwnedWorkPermit,
+    ) -> Result<PendingCapsuleLoad, anyhow::Error> {
         self.verify_workspace_capsule_tree(dir)?;
         let load_principal = principal.cloned().unwrap_or_default();
 
@@ -52,14 +122,15 @@ impl Kernel {
         .with_native_log_root(self.native_log_root.clone())
         .with_runtime_id(runtime_id)
         .with_deferred_background_activation();
-        let mut capsule = loader.create_capsule(manifest, dir.to_path_buf())?;
-        let capsule_name = capsule.id().to_string();
+        let capsule = loader.create_capsule(manifest, dir.to_path_buf())?;
+        let mut candidate = PendingCapsuleLoad::new(capsule, work);
+        let capsule_name = candidate.capsule().id().to_string();
 
         let kv = astrid_storage::ScopedKvStore::new(
             Arc::clone(&self.kv),
             principal.map_or_else(
-                || format!("system:capsule:{}", capsule.id()),
-                |principal| format!("{principal}:capsule:{}", capsule.id()),
+                || format!("system:capsule:{}", candidate.capsule().id()),
+                |principal| format!("{principal}:capsule:{}", candidate.capsule().id()),
             ),
         )?;
 
@@ -131,7 +202,8 @@ impl Kernel {
         // fs/net/process host calls (allowed, failed, OR denied) land on the
         // kernel's durable, hash-chained audit log — not just the
         // off-by-default observability tracing targets.
-        .with_audit_sink(self.audit_sink.as_ref().clone());
+        .with_audit_sink(self.audit_sink.as_ref().clone())
+        .with_client_lifecycle(self.client_lifecycle_publisher());
         ctx.user_cpu = Some(Arc::clone(&self.user_cpu));
         #[cfg(not(target_family = "wasm"))]
         {
@@ -142,9 +214,9 @@ impl Kernel {
         }
         #[cfg(test)]
         capsule_adversarial_tests::record_capsule_context(&capsule_name, &ctx);
-        capsule.load(&ctx).await?;
+        candidate.capsule_mut().load(&ctx).await?;
         #[cfg(test)]
         ingress_readiness::tests::pause_after_load(&capsule_name).await;
-        Ok(capsule)
+        Ok(candidate)
     }
 }
