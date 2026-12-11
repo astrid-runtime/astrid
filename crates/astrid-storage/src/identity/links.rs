@@ -65,12 +65,7 @@ impl KvIdentityStore {
             |id| Self::user_address_mismatch(Uuid::from_bytes(id)),
             |record| record.user.id.into_bytes(),
         )?;
-        Ok(match user {
-            RelatedIdentity::Compatibility => RelatedIdentity::Compatibility,
-            RelatedIdentity::Snapshot(user) => {
-                RelatedIdentity::Snapshot(user.map(|record| record.user))
-            },
-        })
+        Ok(user.project(|record| record.user))
     }
 
     pub(super) fn bind_link_address(

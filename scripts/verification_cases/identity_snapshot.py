@@ -7,6 +7,12 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "related user projection may substitute the admitted record",
+        Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
+        lambda s: replace_once(s, "                project.ensures((value,),result),", "                true,"),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "related user may come from bytes outside the accepted reply",
         Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
         lambda s: replace_once(s, "                decode.ensures((&entry.value,),Ok(user)),", "                true,"),

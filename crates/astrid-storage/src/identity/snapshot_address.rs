@@ -141,6 +141,25 @@ pub(super) enum RelatedIdentity<T> {
     Snapshot(Option<T>),
 }
 
+impl<T> RelatedIdentity<T> {
+    /// Project only an admitted snapshot value while preserving its dispatch decision.
+    pub(super) fn project<U,F:FnOnce(T)->U>(self,project:F) -> (out:RelatedIdentity<U>)
+        requires forall|value:T| self == RelatedIdentity::Snapshot(Some(value)) ==> project.requires((value,)),
+        ensures match self {
+            RelatedIdentity::Compatibility => out == RelatedIdentity::Compatibility,
+            RelatedIdentity::Snapshot(None) => out == RelatedIdentity::Snapshot(None),
+            RelatedIdentity::Snapshot(Some(value)) => out matches RelatedIdentity::Snapshot(Some(result)) &&
+                project.ensures((value,),result),
+        },
+    {
+        match self {
+            RelatedIdentity::Compatibility => RelatedIdentity::Compatibility,
+            RelatedIdentity::Snapshot(None) => RelatedIdentity::Snapshot(None),
+            RelatedIdentity::Snapshot(Some(value)) => RelatedIdentity::Snapshot(Some(project(value))),
+        }
+    }
+}
+
 /// Decode a related user only from the admitted row and preserve its UUID binding.
 #[expect(clippy::too_many_arguments, reason = "the reply and each independent decoding boundary are explicit")]
 pub(super) fn finish_related_user<Row,E,Refusal,AddressErr,Decode,Mismatch,Identity>(

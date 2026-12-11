@@ -496,7 +496,9 @@ returns absence for Missing. A Found row reaches the decoder only after the
 selector key matches the returned key. The composed production adapter
 also checks the returned namespace and canonical UUID key and invokes the
 decoder on the exact value vector from that row. The returned record has
-the UUID bound by the same key. JSON parser semantics remain an input.
+the UUID bound by the same key. The production projection returns the user
+field of that admitted record and preserves the compatibility and absence
+decisions. JSON parser semantics remain an input.
 The UTF-8 adapter converts the generated ASCII bytes to a storage string. A native regression
 confirms that a mismatched user row is refused. Compatibility backends keep
 their separate point reads. The checked guest response projection passes

@@ -258,6 +258,22 @@ fn identity_related_user_keeps_reply_bytes(
     )
 }
 
+/// Project the user from the admitted record without changing absence or fallback.
+fn related_user_projection(
+    snapshot:crate::identity_snapshot_address::RelatedIdentity<([u8;16],Option<String>)>,
+) -> (out:crate::identity_snapshot_address::RelatedIdentity<[u8;16]>)
+    ensures out == match snapshot {
+        crate::identity_snapshot_address::RelatedIdentity::Compatibility =>
+            crate::identity_snapshot_address::RelatedIdentity::Compatibility,
+        crate::identity_snapshot_address::RelatedIdentity::Snapshot(None) =>
+            crate::identity_snapshot_address::RelatedIdentity::Snapshot(None),
+        crate::identity_snapshot_address::RelatedIdentity::Snapshot(Some(row)) =>
+            crate::identity_snapshot_address::RelatedIdentity::Snapshot(Some(row.0)),
+    },
+{
+    snapshot.project(|row:([u8;16],Option<String>)| -> (id:[u8;16]) ensures id == row.0, { row.0 })
+}
+
 fn snapshot_capture_uses_the_requested_owner(
     owner: u64, sampled: Result<Option<u64>, u8>,
 ) -> (out: Result<(u64, Option<(u64, u64)>), u8>)
