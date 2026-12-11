@@ -960,5 +960,91 @@ mod recovery_row {
         crate::audit_binding::decode_intent(bytes,decode)
     }
 
+    /// Route the recovered audit address through native checkpoint descent and resolve its exact slot.
+    fn decode_checkpoint_intent<S,Read,Resolve,Decode,R>(
+        namespace:&str,key:&str,requested:crate::RootState,recovered:Option<crate::RootState>,
+        overlay:&crate::overlay::OverlayMap,state:S,tree:Option<crate::ObjectId>,load:Read,
+        resolve:Resolve,decode:Decode,root_error:u8,lookup_error:u8,
+    ) -> (out:Result<Option<R>,u8>)
+        where Read:Fn(S,crate::ObjectId)->Result<(S,crate::checkpoint_descent::Loaded),u8>,
+            Resolve:FnOnce(&crate::checkpoint_value::ValueSlot)->Result<Vec<u8>,u8>,
+            Decode:FnOnce(&Vec<u8>)->Result<R,u8>,
+        requires forall|s:S,id:crate::ObjectId| #[trigger] load.requires((s,id)),
+            forall|slot:&crate::checkpoint_value::ValueSlot| #[trigger] resolve.requires((slot,)),
+            forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
+        ensures ({
+            let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+                + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
+            &&& (recovered != Some(requested) ==> out == Err(root_error))
+            &&& (recovered == Some(requested) && overlay.value_at(address) == Some(None) ==> out == Ok(None))
+            &&& (recovered == Some(requested) && overlay.value_at(address).is_none() && out is Ok ==> {
+                if let Some(root) = tree {
+                    match out {
+                        Ok(None) => crate::checkpoint_descent::finished(state,root,address,load,Ok(None)),
+                        Ok(Some(decoded)) => exists|slot:&crate::checkpoint_value::ValueSlot,bytes:Vec<u8>|
+                            crate::checkpoint_descent::finished(state,root,address,load,Ok(Some(*slot)))
+                            && #[trigger] resolve.ensures((slot,),Ok(bytes))
+                            && decode.ensures((&bytes,),Ok(decoded)),
+                        Err(_) => false,
+                    }
+                } else { out == Ok(None) }
+            })
+        }),
+    {
+        let checkpoint = |address:&[u8]| -> (result:Result<Option<Vec<u8>>,u8>)
+            ensures result is Ok ==> if let Some(root) = tree {
+                match result {
+                    Ok(None) => crate::checkpoint_descent::finished(state,root,address@,load,Ok(None)),
+                    Ok(Some(bytes)) => exists|slot:&crate::checkpoint_value::ValueSlot|
+                        crate::checkpoint_descent::finished(state,root,address@,load,Ok(Some(*slot)))
+                        && #[trigger] resolve.ensures((slot,),Ok(bytes)),
+                    Err(_) => false,
+                }
+            } else { result == Ok(None) },
+        {
+            let slot = match crate::checkpoint_descent::lookup(state,tree,address,load) {
+                Ok(selected) => selected,
+                Err(_) => return Err(lookup_error),
+            };
+            let result = crate::related_selection::resolve_lookup(Ok(slot),resolve);
+            proof {
+                if let Some(root) = tree {
+                    if let Ok(Some(bytes)) = &result {
+                        let selected = choose|s:&crate::checkpoint_value::ValueSlot|
+                            slot == Some(*s) && #[trigger] resolve.ensures((s,),Ok(*bytes));
+                        assert(exists|s:&crate::checkpoint_value::ValueSlot|
+                            crate::checkpoint_descent::finished(state,root,address@,load,Ok(Some(*s)))
+                            && #[trigger] resolve.ensures((s,),Ok(*bytes))) by {
+                            assert(crate::checkpoint_descent::finished(state,root,address@,load,Ok(Some(*selected))));
+                        };
+                    } else if result == Ok(None) {
+                        assert(slot.is_none());
+                    }
+                }
+            }
+            result
+        };
+        let out = decode_recovered_audit_row(namespace,key,requested,recovered,overlay,checkpoint,decode,root_error);
+        proof {
+            let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+                + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
+            if recovered == Some(requested) && overlay.value_at(address).is_none() && out is Ok {
+                let (at,observed) = choose|at:&[u8],observed:Result<Option<Vec<u8>>,u8>|
+                    at@ == address && #[trigger] checkpoint.ensures((at,),observed)
+                    && match observed {
+                        Err(error) => out == Err(error),
+                        Ok(None) => out == Ok(None),
+                        Ok(Some(bytes)) => match out {
+                            Ok(Some(row)) => decode.ensures((&bytes,),Ok(row)),
+                            Err(error) => decode.ensures((&bytes,),Err(error)),
+                            Ok(None) => false,
+                        },
+                    };
+                assert(checkpoint.ensures((at,),observed));
+            }
+        }
+        out
+    }
+
     }
 }

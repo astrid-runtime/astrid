@@ -1020,3 +1020,12 @@ def audit_durability_consumers():
             "        let _ = opened?;\n        crate::audit_binding::decode_intent(None,decode)",
         ),
     )
+    yield (
+        "audit checkpoint descent substitutes an empty physical key",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "            let slot = match crate::checkpoint_descent::lookup(state,tree,address,load) {",
+            "            let slot = match crate::checkpoint_descent::lookup(state,tree,&[],load) {",
+        ),
+    )
