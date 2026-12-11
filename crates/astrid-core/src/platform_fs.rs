@@ -496,6 +496,20 @@ pub fn atomic_write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
+/// Retire the empty private-file transaction lock in a dedicated Windows
+/// directory whose owner has closed admission to new transactions. Use this
+/// only while retiring that directory. Normal readers and writers need the
+/// persistent lock name to serialize transactions.
+/// A missing directory is already retired.
+///
+/// # Errors
+/// Returns an error if the directory or lock fails private validation, the
+/// lock is in use or nonempty, or a transaction journal still exists.
+#[cfg(windows)]
+pub fn retire_private_file_transaction_lock(directory: &Path) -> io::Result<()> {
+    windows::retire_private_file_transaction_lock(directory)
+}
+
 /// Reject redirecting path components at a security-sensitive boundary.
 ///
 /// Windows checks the reparse attribute on every existing component, covering

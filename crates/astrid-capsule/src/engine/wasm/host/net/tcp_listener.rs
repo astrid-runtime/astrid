@@ -629,6 +629,12 @@ impl HostTcpListener for HostState {
     }
 
     fn drop(&mut self, rep: Resource<TcpListener>) -> wasmtime::Result<()> {
+        if !rep.owned() {
+            return Err(wasmtime::Error::msg("cannot drop a borrowed TCP listener"));
+        }
+        // Wasmtime deletes the row before downcasting it.
+        self.resource_table
+            .get(&Resource::<TcpListenerSlot>::new_borrow(rep.rep()))?;
         self.resource_table
             .delete::<TcpListenerSlot>(Resource::new_own(rep.rep()))?;
         Ok(())
