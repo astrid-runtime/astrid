@@ -263,13 +263,13 @@ fn stable_validation_page<'a,L,F>(
         }
         out
     };
-    let check = |_:Cache<'a,u64>,page:crate::checkpoint_descent::Loaded,
-        rows:BTreeMap<crate::ObjectId,bool>| -> (out:Result<(BTreeMap<crate::ObjectId,bool>,bool),u8>)
+    let check = |cache:Cache<'a,u64>,page:crate::checkpoint_descent::Loaded,
+        rows:BTreeMap<crate::ObjectId,bool>| -> (out:Result<(Cache<'a,u64>,BTreeMap<crate::ObjectId,bool>,bool),u8>)
         requires image(page) == expected@, vstd::std_specs::btree::btree_map_inv(&rows),
-        ensures out matches Ok((remaining,value)) && value &&
+        ensures out matches Ok((_,remaining,value)) && value &&
             vstd::std_specs::btree::btree_map_inv(&remaining),
-    { Ok((rows,true)) };
-    let done = complete_validation(&mut marks,BTreeMap::new(),cache,id,complete,check)?;
+    { Ok((cache,rows,true)) };
+    let (_,done) = complete_validation(&mut marks,BTreeMap::new(),cache,id,complete,check)?;
     Ok(done.get(&id).copied().unwrap_or(false))
 }
 

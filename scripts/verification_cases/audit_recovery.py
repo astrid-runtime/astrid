@@ -1214,8 +1214,8 @@ def audit_durability_consumers():
         Path("verification/hosted_checkpoint_leaf_record.rs"),
         lambda text: replace_once(
             text,
-            "let done = complete_validation(&mut marks,BTreeMap::new(),cache,id,complete,check)?;",
-            "let done = complete_validation(&mut marks,BTreeMap::new(),cache,crate::ObjectId::new([0;32]),complete,check)?;",
+            "let (_,done) = complete_validation(&mut marks,BTreeMap::new(),cache,id,complete,check)?;",
+            "let (_,done) = complete_validation(&mut marks,BTreeMap::new(),cache,crate::ObjectId::new([0;32]),complete,check)?;",
         ),
     )
     yield (
@@ -1261,5 +1261,14 @@ def audit_durability_consumers():
             text,
             "Node::Leaf(leaf) => match summarize_leaf(leaf,check) {\n            Ok(summary) => Ok(summary),",
             "Node::Leaf(leaf) => match summarize_leaf(leaf,check) {\n            Ok(mut summary) => { summary.level = 1; Ok(summary) },",
+        ),
+    )
+    yield (
+        "checkpoint traversal returns a different root summary",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_summary.rs"),
+        lambda text: replace_once(
+            text,
+            "match take_validated(&mut computed,root) {",
+            "match take_validated(&mut computed,ObjectId::new([0;32])) {",
         ),
     )

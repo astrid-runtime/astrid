@@ -171,22 +171,22 @@ pub(super) fn finish_validation(marks:&mut BTreeMap<ObjectId,ValidationMark>,id:
 pub(super) fn complete_validation<S,V,E,Load,Validate>(
     marks:&mut BTreeMap<ObjectId,ValidationMark>,computed:BTreeMap<ObjectId,V>,
     state:S,object:ObjectId,load:Load,validate:Validate,
-) -> (out:Result<BTreeMap<ObjectId,V>,E>)
+) -> (out:Result<(S,BTreeMap<ObjectId,V>),E>)
     where Load:FnOnce(S,ObjectId)->Result<(S,Loaded),E>,
-        Validate:FnOnce(S,Loaded,BTreeMap<ObjectId,V>)->Result<(BTreeMap<ObjectId,V>,V),E>,
+        Validate:FnOnce(S,Loaded,BTreeMap<ObjectId,V>)->Result<(S,BTreeMap<ObjectId,V>,V),E>,
     requires btree_map_inv(old(marks)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
         load.requires((state,object)),
         forall|next:S,page:Loaded| #[trigger] load.ensures((state,object),Ok((next,page))) ==>
             validate.requires((next,page,computed)),
-        forall|next:S,page:Loaded,remaining:BTreeMap<ObjectId,V>,summary:V|
-            #[trigger] validate.ensures((next,page,computed),Ok((remaining,summary))) ==> btree_map_inv(&remaining),
+        forall|next:S,page:Loaded,after:S,remaining:BTreeMap<ObjectId,V>,summary:V|
+            #[trigger] validate.ensures((next,page,computed),Ok((after,remaining,summary))) ==> btree_map_inv(&remaining),
     ensures btree_map_inv(final(marks)),
         match out {
-            Ok(done) => btree_map_inv(&done)
+            Ok((after,done)) => btree_map_inv(&done)
                 && final(marks)@ == old(marks)@.insert(object,ValidationMark::Complete)
                 && (exists|next:S,page:Loaded,remaining:BTreeMap<ObjectId,V>,summary:V|
                     #[trigger] load.ensures((state,object),Ok((next,page))) &&
-                    #[trigger] validate.ensures((next,page,computed),Ok((remaining,summary))) &&
+                    #[trigger] validate.ensures((next,page,computed),Ok((after,remaining,summary))) &&
                     done@ == remaining@.insert(object,summary)),
             Err(error) => final(marks)@ == old(marks)@ && (load.ensures((state,object),Err(error)) ||
                 exists|next:S,page:Loaded| #[trigger] load.ensures((state,object),Ok((next,page))) &&
@@ -196,12 +196,25 @@ pub(super) fn complete_validation<S,V,E,Load,Validate>(
     let (next,page) = load(state,object)?;
     let ghost loaded = page;
     let ghost loaded_state = next;
-    let (mut remaining,summary) = validate(next,page,computed)?;
+    let (after,mut remaining,summary) = validate(next,page,computed)?;
     let ghost pending = remaining;
-    assert(validate.ensures((loaded_state,loaded,computed),Ok((pending,summary))));
+    assert(load.ensures((state,object),Ok((loaded_state,loaded))));
+    assert(validate.ensures((loaded_state,loaded,computed),Ok((after,pending,summary))));
+    assert(btree_map_inv(&remaining));
     remaining.insert(object,summary);
+    assert(btree_map_inv(&remaining));
     finish_validation(marks,object);
-    Ok(remaining)
+    assert(marks@ == old(marks)@.insert(object,ValidationMark::Complete));
+    assert(exists|next:S,page:Loaded,rest:BTreeMap<ObjectId,V>,value:V|
+        #[trigger] load.ensures((state,object),Ok((next,page))) &&
+        #[trigger] validate.ensures((next,page,computed),Ok((after,rest,value))) &&
+        remaining@ == rest@.insert(object,value)) by {
+        assert(remaining@ == pending@.insert(object,summary));
+    };
+    let out = Ok((after,remaining));
+    assert(out matches Ok((s,done)) && s == after && done == remaining);
+    assert(out is Ok);
+    out
 }
 
 /// Consume completed validation at the scheduled object address exactly once.
@@ -530,6 +543,88 @@ pub(super) fn validate_loaded_page<'a,E,F:Fn(&'a ValueSlot)->Result<(),E>>(
                 Err(error) => Err(PageValidationError::Branch(error)),
             }
         },
+    }
+}
+
+pub(super) enum TraversalError<E> { Expansion(ObjectId,ExpansionError<E>), Completion(E), Root(ObjectId) }
+
+pub(super) open spec fn completed_summary<S,V,E,L,F>(address:ObjectId,summary:V,load:L,validate:F) -> bool
+    where L:Fn(S,ObjectId)->Result<(S,Loaded),E>,
+        F:Fn(S,Loaded,BTreeMap<ObjectId,V>)->Result<(S,BTreeMap<ObjectId,V>,V),E>,
+{
+    exists|before:S,next:S,after:S,page:Loaded,prior:BTreeMap<ObjectId,V>,remaining:BTreeMap<ObjectId,V>|
+        #[trigger] load.ensures((before,address),Ok((next,page))) &&
+        #[trigger] validate.ensures((next,page,prior),Ok((after,remaining,summary)))
+}
+
+/// Traverse the scheduled checkpoint and return only the root's completed summary.
+#[verifier::exec_allows_no_decreases_clause]
+pub(super) fn validate_postorder<S,V,E,L,F>(state:S,root:ObjectId,load:L,validate:F)
+    -> (out:Result<V,TraversalError<E>>)
+    where L:Fn(S,ObjectId)->Result<(S,Loaded),E>+Copy,
+        F:Fn(S,Loaded,BTreeMap<ObjectId,V>)->Result<(S,BTreeMap<ObjectId,V>,V),E>+Copy,
+    requires obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|s:S,address:ObjectId| #[trigger] load.requires((s,address)),
+        forall|s:S,page:Loaded,prior:BTreeMap<ObjectId,V>| #[trigger] validate.requires((s,page,prior)),
+        forall|s:S,page:Loaded,prior:BTreeMap<ObjectId,V>,after:S,remaining:BTreeMap<ObjectId,V>,summary:V|
+            #[trigger] validate.ensures((s,page,prior),Ok((after,remaining,summary))) ==>
+                btree_map_inv(&remaining) && (forall|id:ObjectId| #[trigger] remaining@.contains_key(id) ==>
+                    prior@.contains_key(id) && remaining@[id] == prior@[id]),
+    ensures out matches Ok(summary) ==> completed_summary(root,summary,load,validate),
+{
+    let mut marks = BTreeMap::new();
+    let mut computed = BTreeMap::new();
+    let mut stack = Vec::new();
+    stack.push((root,false));
+    let mut current = state;
+    while let Some((address,expanded)) = stack.pop()
+        invariant obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+            btree_map_inv(&marks),btree_map_inv(&computed),
+            forall|s:S,address:ObjectId| #[trigger] load.requires((s,address)),
+            forall|s:S,page:Loaded,prior:BTreeMap<ObjectId,V>| #[trigger] validate.requires((s,page,prior)),
+            forall|s:S,page:Loaded,prior:BTreeMap<ObjectId,V>,after:S,remaining:BTreeMap<ObjectId,V>,summary:V|
+                #[trigger] validate.ensures((s,page,prior),Ok((after,remaining,summary))) ==>
+                    btree_map_inv(&remaining) && (forall|id:ObjectId| #[trigger] remaining@.contains_key(id) ==>
+                        prior@.contains_key(id) && remaining@[id] == prior@[id]),
+            forall|address:ObjectId| #[trigger] computed@.contains_key(address) ==>
+                completed_summary(address,computed@[address],load,validate),
+    {
+        if expanded {
+            let ghost before = current;
+            let ghost prior = computed;
+            match complete_validation(&mut marks,computed,current,address,load,validate) {
+                Ok((after,done)) => {
+                    proof {
+                        let (next,page,remaining,summary) = choose|next:S,page:Loaded,remaining:BTreeMap<ObjectId,V>,summary:V|
+                            #[trigger] load.ensures((before,address),Ok((next,page))) &&
+                            #[trigger] validate.ensures((next,page,prior),Ok((after,remaining,summary))) &&
+                            done@ == remaining@.insert(address,summary);
+                        assert(completed_summary(address,summary,load,validate));
+                        assert forall|id:ObjectId| #[trigger] done@.contains_key(id) implies
+                            completed_summary(id,done@[id],load,validate) by {
+                            if id != address {
+                                assert(remaining@.contains_key(id));
+                                assert(prior@.contains_key(id));
+                                assert(done@[id] == prior@[id]);
+                            }
+                        }
+                    }
+                    current = after;
+                    computed = done;
+                },
+                Err(error) => return Err(TraversalError::Completion(error)),
+            }
+        } else {
+            match expand_validation(&mut stack,&mut marks,current,address,load) {
+                Ok((next,_)) => current = next,
+                Err(error) => return Err(TraversalError::Expansion(address,error)),
+            }
+
+        }
+    }
+    match take_validated(&mut computed,root) {
+        Some(summary) => Ok(summary),
+        None => Err(TraversalError::Root(root)),
     }
 }
 

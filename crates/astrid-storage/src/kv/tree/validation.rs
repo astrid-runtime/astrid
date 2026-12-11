@@ -11,7 +11,7 @@ use crate::storage_model::ObjectId;
 
 use super::checkpoint_summary::{
     self, BranchSummaryError, BranchValidationError, ExpansionError, LeafSummaryError,
-    PageValidationError, ValidatedNode, ValidationMark,
+    PageValidationError, TraversalError, ValidatedNode,
 };
 use super::checkpoint_totals::TotalOverflow;
 use super::context::TreeContext;
@@ -169,48 +169,31 @@ where
         let Some(root) = root else {
             return Ok(TreeValidation::EMPTY);
         };
-        let mut marks = BTreeMap::<ObjectId, ValidationMark>::new();
-        let mut computed = BTreeMap::<ObjectId, ValidatedNode>::new();
-        let mut stack = vec![(root, false)];
-
-        while let Some((object, expanded)) = stack.pop() {
-            if !expanded {
-                checkpoint_summary::expand_validation(
-                    &mut stack,
-                    &mut marks,
-                    &mut *self,
-                    object,
-                    |context, address| {
-                        let page = context.node(address)?;
-                        Ok((context, page))
-                    },
-                )
-                .map_err(|error| match error {
-                    ExpansionError::Cycle => invalid(object, "persistent KV tree contains a cycle"),
-                    ExpansionError::Reused => invalid(object, "persistent KV tree reuses a page"),
-                    ExpansionError::Source(error) => error,
-                })?;
-                continue;
-            }
-
-            computed = checkpoint_summary::complete_validation(
-                &mut marks,
-                computed,
-                &mut *self,
-                object,
-                |context, address| {
-                    let page = context.node(address)?;
-                    Ok((context, page))
-                },
-                |context, page, mut summaries| {
-                    let summary = context.validate_page(&page, &mut summaries)?;
-                    Ok((summaries, summary))
-                },
-            )?;
-        }
-
-        let validated = checkpoint_summary::take_validated(&mut computed, root)
-            .ok_or_else(|| invalid(root, "persistent KV root validation is missing"))?;
+        let validated = checkpoint_summary::validate_postorder(
+            &mut *self,
+            root,
+            |context, address| {
+                let page = context.node(address)?;
+                Ok((context, page))
+            },
+            |context, page, mut summaries| {
+                let summary = context.validate_page(&page, &mut summaries)?;
+                Ok((context, summaries, summary))
+            },
+        )
+        .map_err(|error| match error {
+            TraversalError::Expansion(object, ExpansionError::Cycle) => {
+                invalid(object, "persistent KV tree contains a cycle")
+            },
+            TraversalError::Expansion(object, ExpansionError::Reused) => {
+                invalid(object, "persistent KV tree reuses a page")
+            },
+            TraversalError::Expansion(_, ExpansionError::Source(error))
+            | TraversalError::Completion(error) => error,
+            TraversalError::Root(object) => {
+                invalid(object, "persistent KV root validation is missing")
+            },
+        })?;
         Ok(TreeValidation::from_certificate(
             ValidatedCheckpoint::certified(root),
             validated.totals.entries,
