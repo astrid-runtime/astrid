@@ -751,23 +751,31 @@ The persistent KV writer passes the exact replacement vector and comparison resu
 
 ## Guest identity policy
 
-All five identity host methods call the security gate before using the
-injected identity store. The production manifest gate checks the actual
-declared strings. A resolve grant permits resolution only. A link grant
-also permits creating or removing links and listing a user's links. An admin
-grant permits all five operations, including user creation. The checked
-decision requires at least one sufficient grant, independent of its position
-in the list. All five host methods acquire the effective principal’s operation
-guard where its tracker is installed, before waiting for capacity. Each builds
-an `IdentityEffect` whose verified operation selector is used by the shared
-dispatch before the matched storage call. A WIT user-creation regression holds
-the backend write, observes principal retirement waiting, then releases the
-write and checks the stored user and denial at all five imports. A separate
-real-store regression checks the five resulting imports and that a denied link
-does not overwrite the stored target. `CreateUser` can persist its user record
-before a later name-index write fails, so a failed call may leave a record.
-The lifecycle guard, immutable caller UID and runtime generation, exact backend
-publication and guest-visible reply are not yet one checked refinement.
+All five identity host methods acquire principal and applicable device
+admission before waiting for capacity. Each builds an `IdentityEffect` with
+the request operands. The checked dispatcher selects the manifest operation
+from this effect and gives the original effect, store and guards to the
+backend future only after authorization. Resolve grants permit resolution.
+Link grants also permit creating or removing links and listing a user's
+links. Admin grants permit all five operations. The gate checks every grant
+needed to decide the operation, independent of its position in the list.
+
+A guest creation regression aborts the caller during a paused storage write
+and observes both principal and device retirement wait for the original
+operation to finish. A separate regression exercises all five imports and
+checks that a denied call leaves records intact. Native named frontend
+creation commits the user and display-name index as one KV batch. The
+compatibility backend uses separate writes, so a failed name-index write on
+that backend can leave a user record. Process-exit regressions exercise
+acknowledged named creation, linking and unlinking on native storage.
+
+Native resolution uses one captured storage projection. The checked
+composition connects the decoded link address and user key to the exact
+UUID and optional display name handed to the guest response. Snapshot
+capture, JSON decoding, scheduler behavior and physical recovery still
+require refinement to those checked contracts. See the
+[guest identity register](hosted-guest-effect-register.md#guest-identity-effect-register)
+for the operation-level evidence and open obligations.
 
 ## Guest key-value storage
 
