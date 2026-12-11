@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "already attached cache lookup may return an unrelated resident record",
+        Path("verification/hosted_batch_slots.rs"),
+        lambda s: replace_once(
+            s,
+            "ensures out == if requester == owner && request == stored {Some(record)} else {None},",
+            "ensures out.is_some() == (requester == owner && request == stored),",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+    yield (
         "durable cache handoff can substitute a hit after admission",
         Path("verification/hosted_batch_slots.rs"),
         lambda s: replace_once(

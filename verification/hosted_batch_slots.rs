@@ -387,6 +387,34 @@ fn resident_lookup(owner:u64,requester:u64,stored:ObjectId,request:ObjectId,reco
     out
 }
 
+/// Compose the already attached resident-cache route with the durable owned reply.
+fn attached_cache_read_preserves_record(
+    owner:u64,requester:u64,stored:ObjectId,request:ObjectId,record:Arc<ObjectRecord>,
+    observed:u8,recovery:Result<(),u8>,tick:u64,projection:u64,
+) -> (out:Result<Option<ObjectRecord>,u8>)
+    requires vstd::laws_cmp::obeys_cmp::<Arc<u64>>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<u64>,u64>(),
+    ensures match observed {
+        crate::read_admission::LIFECYCLE_CLOSED => out == Err(255u8),
+        _ => if observed != crate::read_admission::LIFECYCLE_USABLE && recovery is Err {
+            out == Err(recovery.unwrap_err())
+        } else if requester == owner && request == stored {
+            out matches Ok(Some(owned)) && owned.same_contents(&*record)
+        } else { out == Ok(None) },
+    },
+{
+    let probe = |p:&u64,id:ObjectId| -> (result:Option<Arc<ObjectRecord>>)
+        ensures result == if *p == owner && id == stored {Some(record)} else {None},
+    {
+        resident_lookup(owner,*p,stored,id,record,tick,projection)
+    };
+    cached_owned_record(requester,request,observed,recovery,probe,
+        Ghost(|p:u64,id:ObjectId| if p == owner && id == stored {Some(record)} else {None}),
+    )
+}
+
 spec fn cached_bytes(result:Option<Option<Vec<u8>>>) -> Option<Option<Seq<u8>>> {
     match result { Some(Some(v)) => Some(Some(v@)), Some(None) => Some(None), None => None }
 }

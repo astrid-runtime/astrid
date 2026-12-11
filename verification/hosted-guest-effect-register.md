@@ -516,7 +516,9 @@ canonical contents and owning references as well as absence and errors.
 A composed cache consumer checks the same owned conversion after
 lifecycle admission and owner-and-object lookup. Closed state and
 recovery errors are preserved, and a hit retains the exact selected
-record. The cache lookup supplies its selection through its contract.
+record. The attached-cache consumer composes that proof with the actual
+resident partition lookup and recency update. The capacity and new
+attachment decisions are separate from this consumer.
 The indexed-read consumer composes generation admission, frame
 authentication and decoding, and conversion of the same record to
 owned form. A stale reader retries. A successful arena read retains
