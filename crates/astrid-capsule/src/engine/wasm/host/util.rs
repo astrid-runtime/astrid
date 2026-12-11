@@ -30,6 +30,13 @@ pub(crate) fn admit_effect(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    // Handle::block_on polls this acquisition on the calling host thread.
+    pub(super) static HOST_CAPACITY_WAIT: std::cell::RefCell<Option<tokio::sync::oneshot::Sender<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Run an async future inside `block_in_place` / `block_on` with bounded
 /// concurrency. Acquires a permit from the host semaphore before executing,
 /// limiting concurrent blocking operations across all capsules.
@@ -90,10 +97,20 @@ where
                 biased;
                 () = cancel_token.cancelled() => None,
                 result = async {
-                    let _permit = semaphore
-                        .acquire()
-                        .await
-                        .expect("host semaphore closed: capsule HostState was dropped");
+                    let permit = semaphore.acquire();
+                    #[cfg(test)]
+                    let mut pending = std::pin::pin!(permit);
+                    #[cfg(test)]
+                    let permit = std::future::poll_fn(|cx| {
+                        let result = pending.as_mut().poll(cx);
+                        if result.is_pending()
+                            && let Some(entered) = HOST_CAPACITY_WAIT.take()
+                        {
+                            let _ = entered.send(());
+                        }
+                        result
+                    });
+                    let _permit = permit.await.expect(HOST_SEMAPHORE_CLOSED);
                     fut.await
                 } => Some(result),
             }

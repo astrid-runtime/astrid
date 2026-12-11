@@ -588,17 +588,15 @@ async fn cancelled_lookup_host_does_not_wait_for_manifest_capacity() {
     state.install_invocation_cancel_token(Some(&PrincipalId::new("alice").unwrap()));
     let instance_cancel = state.cancel_token.clone();
     let cancel = state.effective_cancel_token();
-    let principal = state.effective_principal();
-    let invocations = Arc::new(crate::engine::wasm::PrincipalInvocationTracker::default());
-    state.principal_invocations = Some(Arc::clone(&invocations));
-    let lookup = tokio::task::spawn_blocking(move || state.lookup_host("1.1.1.1".into()));
+    let (started, entered) = tokio::sync::oneshot::channel();
+    let lookup = tokio::task::spawn_blocking(move || {
+        super::util::HOST_CAPACITY_WAIT.set(Some(started));
+        let result = state.lookup_host("1.1.1.1".into());
+        super::util::HOST_CAPACITY_WAIT.set(None);
+        result
+    });
     let span = std::time::Duration::from_secs(5);
-    let admitted = tokio::time::timeout(span, async {
-        while invocations.active(&principal) == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
+    let waiting = tokio::time::timeout(span, entered).await;
     cancel.cancel();
     let stopped = tokio::time::timeout(span, lookup).await;
     if stopped.is_err() {
@@ -606,7 +604,9 @@ async fn cancelled_lookup_host_does_not_wait_for_manifest_capacity() {
         slots.add_permits(1);
     }
     assert!(matches!(stopped.unwrap().unwrap(), Err(ErrorCode::Closed)));
-    admitted.expect("lookup must hold principal admission before cancellation");
+    waiting
+        .expect("lookup must wait for manifest capacity")
+        .unwrap();
     assert!(!instance_cancel.is_cancelled());
     assert!(sink.admits.lock().unwrap().is_empty());
     assert!(matches!(
