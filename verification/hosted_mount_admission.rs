@@ -129,6 +129,16 @@ fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
     receipt
 }
 
+fn windows_probe_receives_the_selected_lease_endpoint(lease: &(u64, u64)) -> (path: u64)
+    ensures path == lease.1,
+{
+    crate::mount_retirement::select_endpoint_probe(
+        lease,
+        |lease: &(u64, u64)| -> (path: u64) ensures path == lease.1, { lease.1 },
+        |path: u64| -> (probe_target: u64) ensures probe_target == path, { path },
+    )
+}
+
 // An individual probe cannot authorize removal on presence or error.
 fn windows_pipe_probe_hands_off_absence(
     observation: Result<bool,u8>, lease:u64,
