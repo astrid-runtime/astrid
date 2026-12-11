@@ -220,8 +220,9 @@ pub(super) async fn run_dns_worker<T: Send + 'static>(
     let task = tokio::task::spawn_blocking(move || {
         // OS resolution can block. Keep the owned authority, but release
         // the synchronous start checks before entering the resolver.
-        super::destinations::dns_bound_effect(work.may_start(), (), |()| resolve())
-            .unwrap_or(Err(ErrorCode::Closed))
+        let (_work, result) =
+            super::destinations::run_admitted_dns_work(work, DnsWork::may_start, resolve);
+        result.unwrap_or(Err(ErrorCode::Closed))
     });
     tokio_util::task::AbortOnDropHandle::new(task)
         .await

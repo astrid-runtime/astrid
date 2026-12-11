@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "DNS worker may relinquish its original admission during resolution",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "ensures out.0 == work,\n",
+            "ensures"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "DNS publication may return a result after losing the caller binding",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
         lambda source: replace_once(source,

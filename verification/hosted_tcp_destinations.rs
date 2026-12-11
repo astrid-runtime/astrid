@@ -519,6 +519,18 @@ fn dns_worker_start_respects_principal_retirement<I,T,Effect>(
     crate::tcp_destinations::dns_bound_effect(live,input,effect)
 }
 
+/// Refusal skips resolution, and either outcome returns the worker's exact admission.
+fn dns_worker_retains_admission_through_resolution(
+    work:(u64,u64), live:bool, resolved:Result<u16,u8>,
+) -> (out:((u64,u64),Option<Result<u16,u8>>))
+    ensures out == (work,if live { Some(resolved) } else { None }),
+{
+    crate::tcp_destinations::run_admitted_dns_work(work,
+        |_:&(u64,u64)| -> (admitted:bool) ensures admitted == live, { live },
+        || -> (result:Result<u16,u8>) ensures result == resolved, { resolved },
+    )
+}
+
 // The UDP effect decision has no table, resolver, or socket input.
 fn publish_udp_ready_sentinel<P:Copy,C,E,B:crate::net_reservation::ReadinessTable<(),P,C,E>>(
     table:&mut B,
