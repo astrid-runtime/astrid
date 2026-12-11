@@ -379,7 +379,10 @@ impl Kernel {
         capsule_audit::record_capsule_loaded(self, principal, identity, "replace").await;
 
         let outcome = wait_for_retired_runtime(id, started, cleanup).await;
-        notify_capsule_restarted(id, replacement.as_ref()).await;
+        route_handoff::notify_installed(&replacement, |installed| {
+            notify_capsule_restarted(id, installed.as_ref())
+        })
+        .await;
         Ok(outcome)
     }
 

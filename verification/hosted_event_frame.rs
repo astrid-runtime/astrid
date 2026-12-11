@@ -354,6 +354,22 @@ fn guarded_replacement_handoff(
     )
 }
 
+fn replacement_notification_keeps_the_installed_handle(previous: u64, installed: u64)
+    -> (notified: u64)
+    ensures notified == installed,
+{
+    let (_, installed, ()) = crate::route_handoff::handoff(previous, installed,
+        |_: &u64| {},
+        |_: &u64, _: ()| {},
+        |_: &u64, _: ()| {},
+        |_: &u64, _: ()| {},
+    );
+    crate::route_handoff::notify_installed(&installed,
+        |handle: &u64| -> (selected: u64) ensures selected == *handle,
+        { *handle },
+    )
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

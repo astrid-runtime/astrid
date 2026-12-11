@@ -48,4 +48,14 @@ pub(super) fn handoff<P, N, State, Retire, Cancel, Resume, Publish>(
     (previous, replacement, published)
 }
 
+/// Construct the restart hook using the handle returned by publication.
+pub(super) fn notify_installed<'a, N, R, Notify: FnOnce(&'a N) -> R>(
+    installed: &'a N, notify: Notify,
+) -> (out: R)
+    requires notify.requires((installed,)),
+    ensures notify.ensures((installed,), out),
+{
+    notify(installed)
+}
+
 }

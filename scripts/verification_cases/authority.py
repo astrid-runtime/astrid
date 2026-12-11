@@ -300,6 +300,14 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "restart notification can substitute another installed handle",
+            Path("crates/astrid-kernel/src/capsule_restart/route_handoff.rs"),
+            lambda text: replace_once(text,
+                "ensures notify.ensures((installed,), out),",
+                "ensures exists|other: &N| #[trigger] notify.ensures((other,), out),"),
+            Path("verification/hosted_event_frame.rs"),
+        ),
+        (
             "install release can carry another package into publication",
             Path("crates/astrid-kernel/src/kernel_router/install/env_edit.rs"),
             lambda text: replace_once(text,
