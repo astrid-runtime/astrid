@@ -81,4 +81,23 @@ fn receive_caller_authority(
     }
 }
 
+/// The owner comparison uses the lookup result for the exact parsed publisher.
+fn received_publisher_uses_exact_uid(
+    publisher: Option<u64>, owner: u64, alias: u64, registered_uid: u64,
+) -> (out: (Option<u64>, bool))
+    ensures out == match publisher {
+        None => (None, true),
+        Some(parsed) if parsed == alias => (Some(registered_uid), registered_uid == owner),
+        Some(_) => (None, false),
+    },
+{
+    use crate::guest_recv_authority::{publisher_allowed, publisher_uid};
+    let uid = publisher_uid(publisher,
+        |parsed: u64| -> (out: Option<u64>)
+            ensures out == if parsed == alias { Some(registered_uid) } else { None },
+        { if parsed == alias { Some(registered_uid) } else { None } },
+    );
+    (uid, publisher_allowed(false, true, false, publisher.is_some(), uid != Some(owner)))
+}
+
 }

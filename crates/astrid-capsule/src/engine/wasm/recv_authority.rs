@@ -43,4 +43,21 @@ pub(crate) fn publisher_allowed(
         && (!has_publisher || !wrong_owner_uid)
 }
 
+/// Query the directory only for the parsed publisher and retain its exact answer.
+pub(crate) fn publisher_uid<A: Copy, U, Lookup>(
+    publisher: Option<A>, lookup: Lookup,
+) -> (uid: Option<U>)
+    where Lookup: FnOnce(A) -> Option<U>,
+    requires forall|alias: A| publisher == Some(alias) ==> lookup.requires((alias,)),
+    ensures match publisher {
+        None => uid.is_none(),
+        Some(alias) => lookup.ensures((alias,), uid),
+    },
+{
+    match publisher {
+        None => None,
+        Some(alias) => lookup(alias),
+    }
+}
+
 }

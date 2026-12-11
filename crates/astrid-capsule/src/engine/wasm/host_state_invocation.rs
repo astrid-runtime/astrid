@@ -311,9 +311,9 @@ impl HostState {
             .transpose();
         let invalid_stamp = parsed.is_err();
         let publisher = parsed.ok().flatten();
-        let current_uid = publisher
-            .as_ref()
-            .and_then(|p| self.principal_directory.uid_for(p).ok());
+        let current_uid = recv_authority::publisher_uid(publisher.as_ref(), |alias| {
+            self.principal_directory.uid_for(alias).ok()
+        });
         if !recv_authority::publisher_allowed(
             invalid_stamp,
             self.system_runtime,

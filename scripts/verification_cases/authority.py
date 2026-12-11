@@ -288,6 +288,14 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "received publisher may be resolved through a different alias",
+            Path("crates/astrid-capsule/src/engine/wasm/recv_authority.rs"),
+            lambda text: replace_once(text,
+                "Some(alias) => lookup.ensures((alias,), uid),",
+                "Some(_) => exists|other: A| #[trigger] lookup.ensures((other,), uid),"),
+            Path("verification/hosted_caller.rs"),
+        ),
+        (
             "received publisher may bypass the runtime owner UID",
             Path("crates/astrid-capsule/src/engine/wasm/recv_authority.rs"),
             lambda text: replace_once(text,
