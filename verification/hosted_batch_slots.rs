@@ -173,6 +173,23 @@ fn positional_reader(file:u64,observed:u64,opened:u64,id:ObjectId,at:crate::Aren
     assert(out == (if observed != opened {Ok(None)} else if fail {Err((file,id))} else {Ok(Some((file,id,at)))}));
 }
 
+fn single_object_attempt_uses_the_captured_entry(
+    id: ObjectId, before: u64, observed: u64, capture_fails: bool,
+) -> (out: Result<(u64, ObjectId), u8>)
+    ensures out == if capture_fails { Err(1u8) } else { Ok((observed, id)) },
+{
+    crate::read_admission::with_object_snapshot(
+        id, before,
+        |state: u64, requested: ObjectId| -> (captured: Result<(u64, ObjectId), u8>)
+            requires state == before,
+            ensures captured == if capture_fails { Err(1u8) } else { Ok((observed, requested)) },
+        { if capture_fails { Err(1u8) } else { Ok((observed, requested)) } },
+        |after: u64, entry: ObjectId| -> (read: Result<(u64, ObjectId), u8>)
+            ensures read == Ok((after, entry)),
+        { Ok((after, entry)) },
+    )
+}
+
 /// Read both maps under the captured generation before admission.
 fn indexed_snapshot<D>(owner:u64,id:ObjectId,generation:u64,reader_generation:u64,current:u64,
     pending:&std::collections::BTreeMap<ObjectId,crate::overlay_object::Object<Arc<ObjectRecord>,crate::ArenaLocation,D>>,

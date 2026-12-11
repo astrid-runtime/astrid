@@ -215,6 +215,25 @@ pub(super) fn attempt_snapshot<P,C,E,D,F>(
     match retain(principal,id,generation,r)? {Some(c)=>Ok(Attempt::Found(c)),None=>Ok(Attempt::Retry)}
 }
 
+/// Capture the requested index entry and release only that entry to its reader.
+pub(super) fn with_object_snapshot<State, S, T, E, Capture, Read>(
+    id: ObjectId, state: State, capture: Capture, read: Read,
+) -> (out: Result<T, E>)
+    where Capture: FnOnce(State, ObjectId) -> Result<(State, S), E>,
+        Read: FnOnce(State, S) -> Result<T, E>,
+    requires capture.requires((state, id)),
+        forall|after: State, snapshot: S| #[trigger] capture.ensures((state, id), Ok((after, snapshot)))
+            ==> read.requires((after, snapshot)),
+    ensures (out matches Err(error) && capture.ensures((state, id), Err(error)))
+        || exists|after: State, snapshot: S| #[trigger] capture.ensures((state, id), Ok((after, snapshot)))
+            && #[trigger] read.ensures((after, snapshot), out),
+{
+    let (after, snapshot) = capture(state, id)?;
+    let result = read(after, snapshot);
+    assert(capture.ensures((state, id), Ok((after, snapshot))));
+    result
+}
+
 /// Retained after the durable frontier and root publication. Cache warming
 /// must still match the principal's root, the arena generation and placement.
 pub(super) struct PublishedCommitPayload {

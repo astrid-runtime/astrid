@@ -300,6 +300,14 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "durable object read can substitute the capture state",
+            Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
+            lambda text: replace_once(text,
+                "&& #[trigger] read.ensures((after, snapshot), out),",
+                "&& exists|unrelated: State| #[trigger] read.ensures((unrelated, snapshot), out),"),
+            Path("verification/hosted_batch_slots.rs"),
+        ),
+        (
             "a cold snapshot can publish a projection for another head",
             Path("crates/astrid-storage/src/kv/tree/memo_projection.rs"),
             lambda text: replace_once(text,

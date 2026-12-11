@@ -102,37 +102,42 @@ where
             )? {
                 return Ok(Some(record));
             }
-            let snapshot = {
-                let inner = self.lock_usable_with(&mut recovery)?;
-                super::wal::read_snapshot(
-                    inner.pending_wal.object_index(),
-                    &inner.index,
-                    inner.arena_generation,
-                    id,
-                )
-            };
-            let attempt = read_admission::attempt_snapshot(
-                principal,
-                snapshot,
-                |generation, object, location| {
-                    let reader_guard = self.arena_reader.read();
-                    let reader = reader_guard.as_ref().ok_or(DurableError::Closed)?;
-                    read_current_indexed_object(
-                        reader,
-                        generation,
-                        object,
-                        location,
-                        &self.identity,
-                        self.limits,
-                    )
+            let attempt = read_admission::with_object_snapshot(
+                id,
+                (&mut recovery, self),
+                |(recovery, store), requested| {
+                    let snapshot = {
+                        let inner = store.lock_usable_with(recovery)?;
+                        super::wal::read_snapshot(
+                            inner.pending_wal.object_index(),
+                            &inner.index,
+                            inner.arena_generation,
+                            requested,
+                        )
+                    };
+                    Ok(((recovery, store), snapshot))
                 },
-                |owner, object, generation, record| {
-                    self.retain_loaded_object_if_current_with(
-                        owner,
-                        object,
-                        generation,
-                        record,
-                        &mut recovery,
+                |(recovery, store), snapshot| {
+                    read_admission::attempt_snapshot(
+                        principal,
+                        snapshot,
+                        |generation, object, location| {
+                            let reader_guard = store.arena_reader.read();
+                            let reader = reader_guard.as_ref().ok_or(DurableError::Closed)?;
+                            read_current_indexed_object(
+                                reader,
+                                generation,
+                                object,
+                                location,
+                                &store.identity,
+                                store.limits,
+                            )
+                        },
+                        |owner, object, generation, record| {
+                            store.retain_loaded_object_if_current_with(
+                                owner, object, generation, record, recovery,
+                            )
+                        },
                     )
                 },
             )?;
