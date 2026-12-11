@@ -53,6 +53,24 @@ impl<W> Prepared<W> {
 
 }
 
+/// Publish the recovered state before handing that same state to the writer.
+pub(super) fn publish_recovered<S, E, Publish: FnOnce(&S) -> Result<(), E>>(
+    recovered: Result<S, E>, publish: Publish,
+) -> (out: Result<S, E>)
+    requires recovered matches Ok(state) ==> publish.requires((&state,)),
+    ensures match recovered {
+        Err(error) => out == Err(error),
+        Ok(state) => match out {
+            Ok(installed) => installed == state && publish.ensures((&state,), Ok(())),
+            Err(error) => publish.ensures((&state,), Err(error)),
+        },
+    },
+{
+    let state = recovered?;
+    publish(&state)?;
+    Ok(state)
+}
+
 /// The live checkpoint publishes any new representation before syncing the root journal.
 /// Each completed phase supplies the handle for the next phase; the final handle permits retirement.
 pub(super) fn stabilize_fold<S,E,A,R,J,V>(initial:S,arena:A,representations:R,roots:J,volume:V)

@@ -150,6 +150,30 @@ fn snapshot_capture_uses_the_requested_owner(
     )
 }
 
+fn recovered_identity_root_uses_the_published_map(
+    recovered: Result<&std::collections::BTreeMap<u64, u64>, u8>, owner: u64,
+    publication: Result<(), u8>,
+) -> (out: Result<Option<u64>, u8>)
+    requires recovered matches Ok(map) ==> vstd::std_specs::btree::btree_map_inv(map),
+    ensures out == match recovered {
+        Err(error) => Err(error),
+        Ok(map) => match publication { Ok(()) => Ok(map@.get(owner)), Err(error) => Err(error) },
+    },
+{
+    use std::collections::BTreeMap;
+    let acquired = crate::recovery_barrier::publish_recovered(recovered,
+        |_: &&BTreeMap<u64, u64>| -> (out: Result<(), u8>) ensures out == publication, { publication });
+    assert(acquired == match recovered {
+        Err(error) => Err(error),
+        Ok(map) => match publication { Ok(()) => Ok(map), Err(error) => Err(error) },
+    });
+    let sampled = identity_snapshot_samples_only_an_admitted_root(owner, acquired);
+    match sampled {
+        Ok((_, root)) => Ok(root),
+        Err(error) => Err(error),
+    }
+}
+
 fn identity_snapshot_requires_live_durable_media(
     owner: u64, closed: bool, recovery_requested: bool, poisoned: bool, has_files: bool,
     roots: &std::collections::BTreeMap<u64, u64>,

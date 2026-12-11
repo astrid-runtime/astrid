@@ -540,10 +540,8 @@ where
                     prepared.finish(|wal| checkpoint_recovered_wal((recovered, wal)))
                 })
             };
-            let recovered = recovered.and_then(|(recovered, wal)| {
-                self.published_roots
-                    .replace(&recovered.roots_by_principal)?;
-                Ok((recovered, wal))
+            let recovered = super::recovery_barrier::publish_recovered(recovered, |(state, _)| {
+                self.published_roots.replace(&state.roots_by_principal)
             });
             match recovered {
                 Ok((recovered, wal)) => {

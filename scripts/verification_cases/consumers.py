@@ -17,6 +17,16 @@ def consumer_defects():
     yield from authority.live_token_consumers()
     yield from tcp.audit_and_peer_defects()
     yield (
+        "in-process recovery loses the published root map",
+        Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
+        lambda text: replace_once(
+            text,
+            "            Ok(installed) => installed == state && publish.ensures((&state,), Ok(())),",
+            "            Ok(_) => publish.ensures((&state,), Ok(())),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "durable root read can admit an unavailable engine",
         Path("crates/astrid-storage/src/engine/durable/root_transition.rs"),
         lambda text: replace_once(
