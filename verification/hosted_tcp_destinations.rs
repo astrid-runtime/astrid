@@ -72,10 +72,24 @@ fn admitted_dns_lookup_preserves_hostname<'a>(
     )
 }
 
-/// Compose the production gates for one DNS operation and record only a dispatched result.
+spec fn dns_observed_completion(
+    resolved:Result<u16,u8>, worker_live:bool, retained_binding:bool, cancelled:bool,
+) -> Result<u16,u8> {
+    if !worker_live || !retained_binding {
+        Err(1)
+    } else {
+        match resolved {
+            Ok(_) if cancelled => Err(1),
+            _ => resolved,
+        }
+    }
+}
+
+/// Compose admission, native worker dispatch, guest publication and completion audit.
 fn dns_lookup_composes_admission_and_completion(
     host:&str, permitted:&str, guard:Result<u64,u8>,
     manifest:Option<Result<(),u8>>, admission:Result<(),u8>, resolved:Result<u16,u8>,
+    worker_live:bool, retained_binding:bool, cancelled:bool,
 ) -> (out:(Result<u16,u8>,Option<(bool,Result<u16,u8>)>))
     ensures out == if host@ != permitted@ { (Err(1u8),None) } else {
         match guard {
@@ -85,21 +99,25 @@ fn dns_lookup_composes_admission_and_completion(
                 Some(Err(error)) => (Err(error),None),
                 Some(Ok(())) => match admission {
                     Err(error) => (Err(error),None),
-                    Ok(()) => (resolved,Some((true,resolved))),
+                    Ok(()) => {
+                        let completed = dns_observed_completion(
+                            resolved,worker_live,retained_binding,cancelled);
+                        (completed,Some((true,completed)))
+                    },
                 },
             },
         }
     },
 {
     use crate::tcp_destinations::{admit_lookup,manifest_lookup,audited_lookup,report_lookup};
-    match admit_lookup(host,
+    let acquired = match admit_lookup(host,
         |name:&str| -> (allowed:bool) ensures allowed == (name@ == permitted@), { name == permitted },
         || -> (out:Result<u64,u8>) ensures out == guard, { guard },
     ) {
-        Ok(_) => {},
+        Ok(acquired) => acquired,
         Err(Some(error)) => return (Err(error),None),
         Err(None) => return (Err(1),None),
-    }
+    };
     match manifest_lookup(manifest) {
         Ok(()) => {},
         Err(Some(error)) => return (Err(error),None),
@@ -108,8 +126,19 @@ fn dns_lookup_composes_admission_and_completion(
     let dispatched = audited_lookup(host,
         |_:&str| -> (out:Result<(),u8>) ensures out == admission, { admission },
         |name:&str| -> (out:Result<Result<u16,u8>,u8>)
-            ensures out == if name@ == host@ { Ok(resolved) } else { Err(3u8) },
-        { if name == host { Ok(resolved) } else { Err(3) } },
+            ensures out == if name@ == host@ {
+                Ok(dns_observed_completion(resolved,worker_live,retained_binding,cancelled))
+            } else { Err(3u8) },
+        {
+            if name != host { return Err(3); }
+            let (_,native) = dns_worker_resolves_admitted_hostname(
+                (acquired,0),name,worker_live,resolved);
+            let observed = match native {
+                Some((_,result)) => Some(result),
+                None => None,
+            };
+            Ok(dns_publication_requires_live_binding(observed,retained_binding,cancelled))
+        },
     );
     match dispatched {
         Ok(result) => {
