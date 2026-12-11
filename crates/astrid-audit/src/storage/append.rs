@@ -142,17 +142,24 @@ impl KvAuditStorage {
         })?;
         let (head, entry_key) = projection.await?;
 
-        self.store
+        let marked = self
+            .store
             .set(NS_COMMITTED_ENTRIES, &entry_key, vec![1])
             .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        let next_head = head.to_string().into_bytes();
-        self.recover_cas(
-            NS_CHAIN_HEADS,
-            intent.head_key.as_str(),
-            intent.expected_head.as_deref(),
-            &next_head,
-        )
+            .map_err(|error| AuditError::StorageError(error.to_string()));
+        super::binding::after_commit_marker(head, marked, |head| {
+            let intent = &intent;
+            async move {
+                let next_head = head.to_string().into_bytes();
+                self.recover_cas(
+                    NS_CHAIN_HEADS,
+                    intent.head_key.as_str(),
+                    intent.expected_head.as_deref(),
+                    &next_head,
+                )
+                .await
+            }
+        })?
         .await?;
         let next_metadata = serde_json::to_vec(&intent.next_metadata)
             .map_err(|error| AuditError::SerializationError(error.to_string()))?;

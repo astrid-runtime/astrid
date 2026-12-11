@@ -46,4 +46,26 @@ fn admitted_replay<'a>(
     )
 }
 
+/// A recorded-head mismatch or marker failure cannot start head publication.
+fn replay_publication(
+    row: (u128, u128), recorded: Option<(u128, u128)>, marked: Result<(), u8>,
+) -> (out: Option<Result<u128, u8>>)
+    ensures out == if recorded == Some(row) {
+        Some(match marked { Ok(()) => Ok(row.0), Err(error) => Err(error) })
+    } else { None },
+{
+    crate::audit_binding::replay_head(row, recorded,
+        |entry: (u128, u128), head: (u128, u128)| -> (same: bool)
+            ensures same == (entry == head), { entry == head },
+        |entry: (u128, u128)| -> (work: Result<u128, u8>)
+            requires entry == row
+            ensures work == match marked { Ok(()) => Ok(row.0), Err(error) => Err(error) },
+        {
+            crate::audit_binding::after_commit_marker(entry.0, marked,
+                |head: u128| -> (next: u128) ensures next == head, { head },
+            )
+        },
+    )
+}
+
 }

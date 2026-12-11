@@ -100,4 +100,20 @@ pub(super) fn encode_row<R, K, V, E, Key, Encode>(
     Ok((key(row), value))
 }
 
+/// Start head publication only after the exact entry's commit marker succeeds.
+pub(super) fn after_commit_marker<H, E, W, Publish>(
+    head: H, marked: Result<(), E>, publish: Publish,
+) -> (out: Result<W, E>)
+    where Publish: FnOnce(H) -> W,
+    requires marked.is_ok() ==> publish.requires((head,)),
+    ensures match (marked, out) {
+        (Err(error), Err(returned)) => error == returned,
+        (Ok(()), Ok(work)) => publish.ensures((head,), work),
+        _ => false,
+    },
+{
+    marked?;
+    Ok(publish(head))
+}
+
 }

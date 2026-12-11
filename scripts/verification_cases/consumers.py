@@ -241,6 +241,11 @@ def consumer_defects():
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(text, "        let _ = buffer.pop_front();", "        let _ = buffer.pop_back();"),
     )
+    yield (
+        "audit replay starts head publication after a failed commit marker",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text, "    marked?;", "    let _ = marked;"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [
