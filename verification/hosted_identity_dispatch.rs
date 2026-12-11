@@ -128,6 +128,28 @@ fn direct_resolution_selects_linked_user(
         |id: [u8; 16]| -> (target: [u8; 16]) ensures target == id, { id })
 }
 
+fn snapshot_capture_uses_the_requested_owner(
+    owner: u64, sampled: Result<Option<u64>, u8>,
+) -> (out: Result<(u64, Option<(u64, u64)>), u8>)
+    ensures out == match sampled {
+        Err(error) => Err(error),
+        Ok(None) => Ok((owner, None)),
+        Ok(Some(root)) => Ok((owner, Some((root, owner)))),
+    },
+{
+    crate::root_capture::read(
+        owner,
+        |owner: &u64| -> (memo: u64) ensures memo == *owner, { *owner },
+        |subject: &u64| -> (observed: Result<Option<u64>, u8>)
+            ensures observed == if *subject == owner { sampled } else { Err(255) },
+        { if *subject == owner { sampled } else { Err(255) } },
+        |owner: u64| -> (header: (u64, Option<(u64, u64)>))
+            ensures header == (owner, None), { (owner, None) },
+        |owner: u64, root: u64, memo: u64| -> (decoded: Result<(u64, Option<(u64, u64)>), u8>)
+            ensures decoded == Ok((owner, Some((root, memo)))), { Ok((owner, Some((root, memo)))) },
+    )
+}
+
 fn related_identity_read_keeps_the_sampled_root(
     root: &u64, key: u64,
 ) -> (out: Result<Option<(u64, (u64, u64))>, u8>)

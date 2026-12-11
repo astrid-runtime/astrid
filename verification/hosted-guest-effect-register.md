@@ -383,7 +383,10 @@ components. The reverse scan uses a checked filter that retains only rows
 bound to their storage address and matching the original queried UUID.
 Direct resolution uses a checked handoff from the address-validated link
 to the exact UUID supplied to the user lookup. Native direct resolution
-reads both rows through one captured projection. A test updates the target
+reads both rows through one captured projection. The checked capture passes
+only the requested owner's sampled root and pinned memo to the decoder. An
+absent root produces that owner's empty header, and a sampling error is
+returned unchanged. A test updates the target
 row between the two reads and checks that the result still comes from the
 original root. The production dependent-read helper also checks that any
 returned value came from the selected key at that same header, and that a

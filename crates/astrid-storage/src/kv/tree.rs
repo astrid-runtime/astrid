@@ -34,6 +34,7 @@ use super::encoding;
 mod adapter;
 mod related_read;
 mod related_selection;
+mod root_capture;
 #[cfg(verus_keep_ghost)]
 use crate::storage_model::ReferenceKind;
 mod checkpoint_branch;
@@ -343,23 +344,26 @@ where
         // capture. A concurrent checkpoint may replace the shared cache while
         // this reader loads its captured commit/state. Head matching below
         // preserves that snapshot without retaining an extra owner history.
-        let captured_projection =
-            memo_projection::capture(&self.validation.projections.lock(), &owner);
-        let Some(root) = self
-            .engine
-            .current_kv_root(&owner)
-            .map_err(|error| map_engine(&error))?
-        else {
-            return Ok(TreeHeader::empty(owner));
-        };
-        decode_header(
-            self.engine.as_ref(),
+        root_capture::read(
             owner,
-            root,
-            self.validation.as_ref(),
-            self.validated_content.as_ref(),
-            captured_projection,
-            epoch,
+            |owner| memo_projection::capture(&self.validation.projections.lock(), owner),
+            |owner| {
+                self.engine
+                    .current_kv_root(owner)
+                    .map_err(|error| map_engine(&error))
+            },
+            TreeHeader::empty,
+            |owner, root, captured_projection| {
+                decode_header(
+                    self.engine.as_ref(),
+                    owner,
+                    root,
+                    self.validation.as_ref(),
+                    self.validated_content.as_ref(),
+                    captured_projection,
+                    epoch,
+                )
+            },
         )
     }
 

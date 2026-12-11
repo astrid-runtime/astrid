@@ -17,6 +17,16 @@ def consumer_defects():
     yield from authority.live_token_consumers()
     yield from tcp.audit_and_peer_defects()
     yield (
+        "identity snapshot loses the sampled root and owner",
+        Path("crates/astrid-storage/src/kv/tree/root_capture.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures captured(owner, pin, sample, empty, decode, out),",
+            "    ensures true,",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "identity snapshot loses the namespace of the user key",
         Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
         lambda text: replace_once(

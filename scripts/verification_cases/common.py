@@ -258,6 +258,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/identity/record_binding.rs"),
     Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
     Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+    Path("crates/astrid-storage/src/kv/tree/root_capture.rs"),
     Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs"),
     Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
     Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
