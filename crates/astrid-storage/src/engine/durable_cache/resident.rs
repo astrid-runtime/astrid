@@ -80,6 +80,34 @@ pub(super) fn promote_members<P:Ord>(
     shared
 }
 
+/// Remove only the requested principal from shared membership.
+pub(super) fn remove_shared_member<P:Ord>(shared:&mut BTreeSet<Arc<P>>, principal:&P)
+    requires btree_set_inv(old(shared)), obeys_cmp::<Arc<P>>(), obeys_cmp::<&P>(),
+        obeys_cmp_concrete_eq::<Arc<P>>(), obeys_cmp_concrete_eq::<&P>(), obeys_cmp_concrete_eq::<P>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<P>,P>(),
+    ensures btree_set_inv(final(shared)),
+        forall|member:Arc<P>| #[trigger] final(shared)@.contains(member) ==
+            (old(shared)@.contains(member) && *member != *principal),
+{
+    let ghost before = *shared;
+    let _removed = shared.remove(principal);
+    proof {
+        use vstd::std_specs::{borrow::BorrowSpec, btree::btree_set_remove_ensures};
+        use vstd::std_specs::cmp::OrdSpec;
+        assert(btree_set_remove_ensures(&before,shared,principal,_removed));
+        if _removed {
+            let key = choose|key:Arc<P>| #[trigger] before@.contains(key) &&
+                principal.cmp_spec(<Arc<P> as BorrowSpec<P>>::borrow_spec(&key)) is Equal &&
+                shared@ == before@.remove(key);
+            assert(*key == *principal);
+        } else {
+            assert forall|key:Arc<P>| #[trigger] before@.contains(key) implies *key != *principal by {
+                assert(!(principal.cmp_spec(<Arc<P> as BorrowSpec<P>>::borrow_spec(&key)) is Equal));
+            }
+        }
+    };
+}
+
 /// Check the post-eviction charge without accepting arithmetic overflow.
 pub(super) fn fits_charge(charged:u64, added:u64, limit:Option<u64>) -> (out:bool)
     ensures out == match limit {None => true, Some(limit) => charged as int + added as int <= limit},

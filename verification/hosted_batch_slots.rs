@@ -387,6 +387,21 @@ fn resident_lookup(owner:u64,requester:u64,stored:ObjectId,request:ObjectId,reco
     out
 }
 
+/// Retiring one cache member leaves the other principals attached.
+fn shared_membership_retirement_preserves_peers(
+    shared:&mut std::collections::BTreeSet<Arc<u64>>, retired:&u64, peer:Arc<u64>,
+)
+    requires vstd::std_specs::btree::btree_set_inv(old(shared)),
+        vstd::laws_cmp::obeys_cmp::<Arc<u64>>(),vstd::laws_cmp::obeys_cmp::<&u64>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<Arc<u64>>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<&u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<u64>,u64>(),
+        old(shared)@.contains(peer), *peer != *retired,
+    ensures final(shared)@.contains(peer),
+        forall|member:Arc<u64>| #[trigger] final(shared)@.contains(member) ==> *member != *retired,
+{
+    crate::resident::remove_shared_member(shared,retired);
+}
+
 /// Promotion keeps every old principal and excludes a distinct outsider.
 fn promoted_members_preserve_existing_principals(
     first:Arc<u64>,second:Arc<u64>,third:Arc<u64>,new:Arc<u64>,outsider:Arc<u64>,

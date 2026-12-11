@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "shared cache retirement can drop an unrelated principal",
+        Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
+        lambda s: replace_once(
+            s,
+            "forall|member:Arc<P>| #[trigger] final(shared)@.contains(member) ==",
+            "forall|member:Arc<P>| #[trigger] final(shared)@.contains(member) ==>",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+    yield (
         "promoting cache membership can lose an existing principal",
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda s: replace_once(
