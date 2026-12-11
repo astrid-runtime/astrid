@@ -13,10 +13,14 @@ fn only_canonical_drain_checkpoint_names_can_trigger_replay() {
     );
     assert!(projection_from_record_name(&checkpoint, PREFIX).is_none());
     assert!(projection_from_record_name(&format!("{checkpoint}.tmp"), DRAINED_PREFIX).is_none());
-    #[cfg(windows)]
+    // Drained checkpoints are reclaim names only on the platforms whose startup
+    // scanner resumes them. Other Unix targets leave that name unrecognized.
     assert_eq!(
         projection_from_reclaim_name(OsStr::new(&checkpoint)),
-        Some(projection)
+        cfg_select! {
+            any(windows, target_os = "linux", target_os = "macos") => Some(projection),
+            _ => None,
+        }
     );
 }
 
