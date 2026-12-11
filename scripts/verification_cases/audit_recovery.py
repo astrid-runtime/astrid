@@ -1011,3 +1011,12 @@ def audit_durability_consumers():
             "    min == V1_MINIMUM && avg == V1_AVERAGE && max == V1_MAXIMUM\n}\n\npub(super) struct Header",
         ),
     )
+    yield (
+        "audit row decoding discards the recovered point read",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "        let bytes = opened?;\n        crate::audit_binding::decode_intent(bytes,decode)",
+            "        let _ = opened?;\n        crate::audit_binding::decode_intent(None,decode)",
+        ),
+    )

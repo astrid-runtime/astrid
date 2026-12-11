@@ -897,3 +897,68 @@ mod spill_root {
 
     }
 }
+
+mod recovery_row {
+    use super::hosted_append_intent_address;
+    use vstd::prelude::*;
+
+    verus! {
+    /// Decode the exact recovered row chosen by the audit address and overlay.
+    fn decode_recovered_audit_row<L,Decode,R>(
+        namespace:&str,key:&str,requested:crate::RootState,recovered:Option<crate::RootState>,
+        overlay:&crate::overlay::OverlayMap,checkpoint:L,decode:Decode,root_error:u8,
+    ) -> (out:Result<Option<R>,u8>)
+        where L:FnOnce(&[u8])->Result<Option<Vec<u8>>,u8>, Decode:FnOnce(&Vec<u8>)->Result<R,u8>,
+        requires forall|address:&[u8]| #[trigger] checkpoint.requires((address,)),
+            forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
+        ensures ({
+            let physical = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+                + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
+            if recovered != Some(requested) { out == Err(root_error) }
+            else {
+                match overlay.value_at(physical) {
+                    Some(None) => out == Ok(None),
+                    Some(Some(stored)) => exists|bytes:Vec<u8>,decoded:Result<R,u8>| bytes@ == stored@
+                        && #[trigger] decode.ensures((&bytes,),decoded)
+                        && out == match decoded { Ok(row) => Ok(Some(row)), Err(error) => Err(error) },
+                    None => exists|address:&[u8],observed:Result<Option<Vec<u8>>,u8>|
+                        address@ == physical && #[trigger] checkpoint.ensures((address,),observed)
+                        && match observed {
+                            Err(error) => out == Err(error),
+                            Ok(None) => out == Ok(None),
+                            Ok(Some(bytes)) => match out {
+                                Ok(Some(row)) => decode.ensures((&bytes,),Ok(row)),
+                                Err(error) => decode.ensures((&bytes,),Err(error)),
+                                Ok(None) => false,
+                            },
+                        },
+                }
+            }
+        }),
+    {
+        let (scope,encoded) = hosted_append_intent_address(namespace,key);
+        let address = crate::encoding::composite(scope.as_bytes(),encoded.as_str().as_bytes());
+        let ghost physical = address@;
+        let read = |key:&Vec<u8>| -> (result:Option<Result<Option<Vec<u8>>,u8>>)
+            requires key@ == physical,
+            ensures result matches Some(observed) && match overlay.value_at(physical) {
+                None => exists|at:&[u8]| at@ == physical && #[trigger] checkpoint.ensures((at,),observed),
+                Some(None) => observed == Ok(None),
+                Some(Some(value)) => observed matches Ok(Some(bytes)) && bytes@ == value@,
+            },
+        {
+            Some(crate::related_selection::read_projected(overlay,key.as_slice(),checkpoint))
+        };
+        let opened = crate::hot_lookup::at_root(recovered,Some(requested),&address,read).ok_or(root_error)?;
+        proof {
+            if overlay.value_at(physical).is_none() {
+                let at = choose|at:&[u8]| at@ == physical && #[trigger] checkpoint.ensures((at,),opened);
+                assert(checkpoint.ensures((at,),opened));
+            }
+        }
+        let bytes = opened?;
+        crate::audit_binding::decode_intent(bytes,decode)
+    }
+
+    }
+}
