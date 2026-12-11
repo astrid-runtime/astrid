@@ -537,3 +537,12 @@ def audit_durability_consumers():
             "        let out = child_range::read_in_order(&ids,read);",
         ),
     )
+    yield (
+        "projection batch skips publishing a fetched record",
+        Path("crates/astrid-storage/src/engine/durable/batch_slots.rs"),
+        lambda text: replace_once(
+            text,
+            "        publish(batch,owner,id,record,put);",
+            "        if false { publish(batch,owner,id,record,put); }",
+        ),
+    )

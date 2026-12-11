@@ -229,15 +229,15 @@ where
             if inner.arena_generation != generation {
                 continue;
             }
-            for (id, record) in loaded {
-                super::batch_slots::publish(
-                    &mut batch,
-                    principal,
-                    id,
-                    record,
-                    |owner, object, loaded| self.object_cache.insert(owner, object, loaded),
-                );
-            }
+            super::batch_slots::publish_all(
+                &mut batch,
+                principal,
+                ids,
+                loaded.into_iter().collect(),
+                |owner, object, record| self.object_cache.insert(owner, object, record),
+                vstd::prelude::Ghost::assume_new(),
+                vstd::prelude::Ghost::assume_new(),
+            );
             return Ok(batch.records);
         }
     }

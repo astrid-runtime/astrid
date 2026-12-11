@@ -5,7 +5,7 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::{
     laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq},
-    std_specs::btree::btree_map_inv,
+    std_specs::{btree::btree_map_inv, iter::IteratorSpec},
 };
 
 verus! {
@@ -114,5 +114,101 @@ pub(super) fn publish<P,R,F>(batch:&mut Batch<R>,owner:&P,id:ObjectId,loaded:R,i
 {
     let cached = insert(owner,id,loaded);
     install(batch.records.as_mut_slice(),&batch.missing,id,&cached);
+}
+pub(super) open spec fn ready<R>(missing:Map<ObjectId,Vec<usize>>,loaded:Seq<(ObjectId,R)>,id:ObjectId,slot:int) -> bool {
+    waiting(missing,id,slot) && (exists|i:int| 0 <= i < loaded.len() && #[trigger] loaded[i].0 == id)
+}
+
+/// Publish fetched records in order, preserving the provenance of every slot.
+pub(super) fn publish_all<P,R,F>(batch:&mut Batch<R>,owner:&P,_ids:&[ObjectId],
+    loaded:Vec<(ObjectId,R)>,insert:F,
+    Ghost(input):Ghost<Seq<(ObjectId,R)>>, Ghost(bound):Ghost<spec_fn(ObjectId,Arc<R>)->bool>)
+    where F:Fn(&P,ObjectId,R)->Arc<R>,
+    requires btree_map_inv(&old(batch).missing),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        indexed(old(batch).missing@,_ids@), old(batch).records.len() == _ids.len(), input == loaded@,
+        forall|key:ObjectId,r:R| #[trigger] insert.requires((owner,key,r)),
+        forall|i:int| 0 <= i < _ids.len() && (#[trigger] old(batch).records@[i]).is_some() ==>
+            bound(_ids@[i],old(batch).records@[i].unwrap()),
+        forall|i:int,cached:Arc<R>| 0 <= i < loaded@.len()
+            && #[trigger] insert.ensures((owner,loaded@[i].0,loaded@[i].1),cached)
+            ==> bound(loaded@[i].0,cached),
+    ensures
+        forall|i:int| 0 <= i < _ids.len() && ready(old(batch).missing@,input,_ids@[i],i)
+            ==> (#[trigger] final(batch).records@[i]).is_some(),
+        final(batch).missing == old(batch).missing, final(batch).records.len() == _ids.len(),
+        forall|i:int| 0 <= i < _ids.len() && (#[trigger] final(batch).records@[i]).is_some()
+            ==> bound(_ids@[i],final(batch).records@[i].unwrap()),
+        forall|i:int| 0 <= i < _ids.len() && !waiting(old(batch).missing@,_ids@[i],i)
+            ==> #[trigger] final(batch).records@[i] == old(batch).records@[i],
+{
+    let ghost records = input;
+    let mut iter = loaded.into_iter();
+    let ghost mut position = 0int;
+    loop
+        invariant records == input, 0 <= position <= records.len(), iter.remaining() == records.skip(position),
+            batch.missing == old(batch).missing, btree_map_inv(&batch.missing),
+            indexed(batch.missing@,_ids@), batch.records.len() == _ids.len(),
+            forall|i:int| 0 <= i < _ids.len() && ready(batch.missing@,records.take(position),_ids@[i],i)
+                ==> (#[trigger] batch.records@[i]).is_some(),
+            obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+            forall|key:ObjectId,r:R| #[trigger] insert.requires((owner,key,r)),
+            forall|i:int,cached:Arc<R>| 0 <= i < records.len()
+                && #[trigger] insert.ensures((owner,records[i].0,records[i].1),cached)
+                ==> bound(records[i].0,cached),
+            forall|i:int| 0 <= i < _ids.len() && (#[trigger] batch.records@[i]).is_some()
+                ==> bound(_ids@[i],batch.records@[i].unwrap()),
+            forall|i:int| 0 <= i < _ids.len() && !waiting(batch.missing@,_ids@[i],i)
+                ==> #[trigger] batch.records@[i] == old(batch).records@[i],
+        decreases records.len()-position,
+    {
+        let Some((id,record)) = iter.next() else {
+            assert(position == records.len());
+            assert(records.take(position) =~= input);
+            return;
+        };
+        assert((id,record) == records[position]);
+        let ghost before = batch.records@;
+        assert forall|j:int| #[trigger] waiting(batch.missing@,id,j) implies j < batch.records.len() by {}
+        let put = |p:&P,key:ObjectId,r:R| -> (cached:Arc<R>)
+            requires insert.requires((p,key,r)),
+            ensures insert.ensures((p,key,r),cached),
+        { insert(p,key,r) };
+        publish(batch,owner,id,record,put);
+        proof {
+            let kept = choose|cached:Arc<R>| #[trigger] put.ensures((owner,id,record),cached)
+                && forall|i:int| 0 <= i < _ids.len() ==> #[trigger] batch.records@[i] ==
+                    if waiting(batch.missing@,id,i) { Some(cached) } else { before[i] };
+            assert(insert.ensures((owner,records[position].0,records[position].1),kept));
+            assert(bound(id,kept));
+            assert forall|i:int| 0 <= i < _ids.len() implies {
+                let row = #[trigger] batch.records@[i];
+                &&& row.is_some() ==> bound(_ids@[i],row.unwrap())
+                &&& !waiting(batch.missing@,_ids@[i],i) ==> row == old(batch).records@[i]
+            } by {
+                if waiting(batch.missing@,id,i) {
+                    assert(_ids@[i] == id);
+                    assert(batch.records@[i] == Some(kept));
+                } else {
+                    assert(batch.records@[i] == before[i]);
+                }
+            }
+            assert forall|i:int| 0 <= i < _ids.len()
+                && ready(batch.missing@,records.take(position+1),_ids@[i],i)
+                implies (#[trigger] batch.records@[i]).is_some() by {
+                if waiting(batch.missing@,id,i) {
+                    assert(batch.records@[i] == Some(kept));
+                } else {
+                    let j = choose|j:int| 0 <= j < position+1 && #[trigger] records.take(position+1)[j].0 == _ids@[i];
+                    assert(records.take(position+1)[j] == records[j]);
+                    assert(j < position);
+                    assert(records.take(position)[j] == records[j]);
+                    assert(ready(batch.missing@,records.take(position),_ids@[i],i));
+                    assert(before[i].is_some());
+                    assert(batch.records@[i] == before[i]);
+                }
+            }
+            position = position + 1;
+        };
+    }
 }
 }
