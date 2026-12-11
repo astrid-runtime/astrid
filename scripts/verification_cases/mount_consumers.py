@@ -169,6 +169,16 @@ def consumer_defects():
         ),
     )
     yield (
+        "retirement cleanup may lose the original mount paths",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda text: replace_once(
+            text,
+            "        #[trigger] paths.ensures((lease,), (root, endpoint))\n        && #[trigger] remove.ensures((root, endpoint), result),",
+            "        #[trigger] remove.ensures((root, endpoint), result),",
+        ),
+        Path("verification/hosted_mount_retirement_receipts.rs"),
+    )
+    yield (
         "Windows probe may lose the selected lease endpoint",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(
