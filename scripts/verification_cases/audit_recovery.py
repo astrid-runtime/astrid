@@ -665,3 +665,13 @@ def audit_durability_consumers():
             "    let permit = read.confirm(generations.0)?;",
         ),
     )
+    yield (
+        "projection publication conversion skips a map entry",
+        Path("crates/astrid-storage/src/engine/durable/batch_slots.rs"),
+        lambda text: replace_once(
+            text,
+            "        let record = map.remove(&id).expect(\"the first key belongs to this map\");",
+            "        if rows.is_empty() { return rows; }\n"
+            "        let record = map.remove(&id).expect(\"the first key belongs to this map\");",
+        ),
+    )

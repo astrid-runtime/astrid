@@ -237,7 +237,7 @@ where
                 &mut batch,
                 principal,
                 ids,
-                loaded.into_iter().collect(),
+                super::batch_slots::publication_rows(loaded, vstd::prelude::Ghost::assume_new()),
                 |owner, object, record| self.object_cache.insert(owner, object, record),
                 vstd::prelude::Ghost::assume_new(),
             );

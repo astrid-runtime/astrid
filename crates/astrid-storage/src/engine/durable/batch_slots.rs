@@ -472,6 +472,69 @@ pub(super) open spec fn ready<R>(missing:Map<ObjectId,Vec<usize>>,loaded:Seq<(Ob
     waiting(missing,id,slot) && (exists|i:int| 0 <= i < loaded.len() && #[trigger] loaded[i].0 == id)
 }
 
+/// Move each map entry to the publication list in key order.
+pub(super) fn publication_rows<R>(mut map:BTreeMap<ObjectId,R>,
+    Ghost(original):Ghost<Map<ObjectId,R>>) -> (out:Vec<(ObjectId,R)>)
+    requires btree_map_inv(&map), obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(), original == map@,
+    ensures
+        forall|i:int| 0 <= i < out.len() ==> original.contains_key(#[trigger] out@[i].0)
+            && original[out@[i].0] == out@[i].1,
+        forall|id:ObjectId| #[trigger] original.contains_key(id)
+            ==> exists|i:int| 0 <= i < out.len() && #[trigger] out@[i].0 == id,
+{
+    let mut rows:Vec<(ObjectId,R)> = Vec::with_capacity(map.len());
+    loop
+        invariant btree_map_inv(&map), obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+            map@.submap_of(original),
+            forall|i:int| 0 <= i < rows.len() ==> {
+                let row = #[trigger] rows@[i];
+                original.contains_key(row.0) && original[row.0] == row.1 && !map@.contains_key(row.0)
+            },
+            forall|id:ObjectId| #[trigger] original.contains_key(id) && !map@.contains_key(id)
+                ==> exists|i:int| 0 <= i < rows.len() && #[trigger] rows@[i].0 == id,
+        decreases map.len(),
+    {
+        let mut keys = map.keys();
+        let ghost available = keys.remaining();
+        let Some(id) = keys.next().copied() else {
+            assert(available.len() == 0);
+            assert(map.len() == 0);
+            assert(map@.dom() =~= Set::empty());
+            return rows;
+        };
+        assert(id == *available[0]);
+        assert(available.unref()[0] == id);
+        proof { available.unref().to_set_ensures(); }
+        assert(available.unref().contains(id));
+        assert(map@.contains_key(id));
+        let ghost prior = map@;
+        let ghost before = map.len();
+        assert(before > 0);
+        let record = map.remove(&id).expect("the first key belongs to this map");
+        assert(map@ == prior.remove(id));
+        assert(map.len() < before);
+        let ghost previous = rows@;
+        rows.push((id,record));
+        assert(rows@ =~= previous.push((id,record)));
+        assert forall|i:int| 0 <= i < rows.len() implies {
+            let row = #[trigger] rows@[i];
+            original.contains_key(row.0) && original[row.0] == row.1 && !map@.contains_key(row.0)
+        } by {
+            if i < previous.len() { assert(rows@[i] == previous[i]); }
+            else { assert(rows@[i] == (id,record)); }
+        };
+        assert forall|key:ObjectId| #[trigger] original.contains_key(key) && !map@.contains_key(key)
+            implies exists|i:int| 0 <= i < rows.len() && #[trigger] rows@[i].0 == key by {
+            if key == id {
+                assert(rows@[previous.len() as int].0 == key);
+            } else {
+                let i = choose|i:int| 0 <= i < previous.len() && #[trigger] previous[i].0 == key;
+                assert(rows@[i] == previous[i]);
+            }
+        };
+    }
+}
+
 pub(super) type BatchWitness<R> = (Seq<(ObjectId,R)>,spec_fn(ObjectId,Arc<R>)->bool);
 
 /// Publish fetched records in order, preserving the provenance of every slot.
