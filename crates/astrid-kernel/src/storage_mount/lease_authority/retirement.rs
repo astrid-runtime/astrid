@@ -94,22 +94,24 @@ pub(crate) fn retire_after_drain<T, R, E, Reject, Retire>(
 #[cfg(any(windows, verus_keep_ghost))]
 pub(crate) fn select_endpoint_probe<L, P, Work, Endpoint, Probe>(
     lease: &L, endpoint: Endpoint, probe: Probe,
-) -> (work: Work)
+) -> (selected: (&L, Work))
     where Endpoint: FnOnce(&L) -> P, Probe: FnOnce(P) -> Work,
     requires endpoint.requires((lease,)),
         forall|path: P| #[trigger] endpoint.ensures((lease,), path) ==> probe.requires((path,)),
-    ensures exists|path: P|
-        #[trigger] endpoint.ensures((lease,), path) && #[trigger] probe.ensures((path,), work),
+    ensures exists|path: P, work: Work|
+        #[trigger] endpoint.ensures((lease,), path) && #[trigger] probe.ensures((path,), work)
+            && selected == (lease, work),
 {
     let path = endpoint(lease);
     let work = probe(path);
+    let selected = (lease, work);
     proof {
-        assert(exists|selected: P| #[trigger] endpoint.ensures((lease,), selected)
-            && #[trigger] probe.ensures((selected,), work)) by {
+        assert(exists|target: P, pending: Work| #[trigger] endpoint.ensures((lease,), target)
+            && #[trigger] probe.ensures((target,), pending) && selected == (lease, pending)) by {
             assert(endpoint.ensures((lease,), path) && probe.ensures((path,), work));
         }
     }
-    work
+    selected
 }
 
 /// A Windows probe finishes the wait only when it reports absence.

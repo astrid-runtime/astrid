@@ -173,8 +173,8 @@ def consumer_defects():
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(
             text,
-            "        #[trigger] endpoint.ensures((lease,), path) && #[trigger] probe.ensures((path,), work),",
-            "        #[trigger] probe.ensures((path,), work),",
+            "        #[trigger] endpoint.ensures((lease,), path) && #[trigger] probe.ensures((path,), work)",
+            "        #[trigger] probe.ensures((path,), work)",
         ),
         Path("verification/hosted_mount_admission.rs"),
     )

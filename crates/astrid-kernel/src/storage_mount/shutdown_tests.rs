@@ -263,19 +263,32 @@ async fn another_leases_drain_evidence_cannot_authorize_mount_cleanup() {
     let target_exit = target_state.as_ref();
     let foreign_receipts = [
         MountDrain {
+            #[cfg(windows)]
+            endpoint: target_state.as_ref(),
             callbacks: target_state.callbacks.close_and_drain().await,
             listener: peer_exit,
             connections: target_state.connections.close_and_drain().await,
         },
         MountDrain {
+            #[cfg(windows)]
+            endpoint: target_state.as_ref(),
             callbacks: peer_state.callbacks.close_and_drain().await,
             listener: target_exit,
             connections: target_state.connections.close_and_drain().await,
         },
         MountDrain {
+            #[cfg(windows)]
+            endpoint: target_state.as_ref(),
             callbacks: target_state.callbacks.close_and_drain().await,
             listener: target_exit,
             connections: peer_state.connections.close_and_drain().await,
+        },
+        #[cfg(windows)]
+        MountDrain {
+            endpoint: peer_state.as_ref(),
+            callbacks: target_state.callbacks.close_and_drain().await,
+            listener: target_exit,
+            connections: target_state.connections.close_and_drain().await,
         },
     ];
     for drain in foreign_receipts {

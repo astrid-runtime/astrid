@@ -755,29 +755,30 @@ async fn retire_lease(
     let (listener, connections) = {
         let listener = wait_for_mount_listener_exit(state.as_ref()).await;
         let connections = state.connections.close_and_drain().await;
-        #[cfg(windows)]
-        let observed = lease_authority::retirement::select_endpoint_probe(
+        (listener, connections)
+    };
+    #[cfg(windows)]
+    let endpoint = {
+        let (selected, probe) = lease_authority::retirement::select_endpoint_probe(
             state.as_ref(),
             |lease: &StorageMountLeaseState| lease.callback_path.clone(),
             |path| async move { endpoint_retirement::wait_until_absent(&path).await },
-        )
-        .await
-        .map_err(|error| {
+        );
+        let observed = probe.await.map_err(|error| {
             format!(
                 "wait for storage mount {} endpoint: {error}",
-                state.issued.scope.id
+                selected.issued.scope.id
             )
         });
-        #[cfg(windows)]
-        let (listener, connections) =
-            lease_authority::retirement::endpoint_observed(observed, (listener, connections))?;
-        (listener, connections)
+        lease_authority::retirement::endpoint_observed(observed, selected)?
     };
     remove_retired_lease(
         kernel,
         state,
         MountDrain {
             callbacks,
+            #[cfg(windows)]
+            endpoint,
             #[cfg(any(unix, windows))]
             listener,
             #[cfg(any(unix, windows))]
@@ -804,6 +805,8 @@ async fn observe_mount_listener_exit<L>(lease: L, mut exit: watch::Receiver<()>)
 }
 
 struct MountDrain<'a> {
+    #[cfg(windows)]
+    endpoint: &'a StorageMountLeaseState,
     callbacks: crate::runtime_work::DrainedWork<'a>,
     #[cfg(any(unix, windows))]
     listener: &'a StorageMountLeaseState,
@@ -817,6 +820,10 @@ impl MountDrain<'_> {
         state: &Arc<StorageMountLeaseState>,
     ) -> Option<(StorageMountId, &Arc<StorageMountLeaseState>)> {
         let subject = (state.issued.scope.id, state);
+        #[cfg(windows)]
+        if !std::ptr::eq(self.endpoint, state.as_ref()) {
+            return None;
+        }
         #[cfg(any(unix, windows))]
         {
             lease_authority::retirement::acknowledge_listener_drain(
