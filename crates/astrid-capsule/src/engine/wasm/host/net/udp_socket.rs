@@ -77,16 +77,11 @@ impl HostUdpSocket for HostState {
 
     fn drop(&mut self, rep: Resource<UdpSocket>) -> wasmtime::Result<()> {
         let _ = super::destinations::dispose_udp(rep.rep(), rep.owned(), |selected| {
-            // Validate the type before delete, which removes the entry before downcasting.
-            if self
-                .resource_table
-                .get(&Resource::<UdpSocketSlot>::new_borrow(selected))
-                .is_ok()
-            {
-                let _ = self
-                    .resource_table
-                    .delete::<UdpSocketSlot>(Resource::new_own(selected));
-            }
+            super::super::io::release::from_table(
+                &mut self.resource_table,
+                Resource::<UdpSocketSlot>::new_own(selected),
+                wasmtime::component::ResourceTable::delete,
+            )
         });
         Ok(())
     }
