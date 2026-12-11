@@ -418,6 +418,27 @@ fn callerless_hook_profiles_the_same_owner(
     )
 }
 
+fn callerless_hook_uses_its_admitted_environment_uid(
+    owner: Option<&u64>, default: u64, expected: Option<[u8; 32]>,
+    binding_principal: u64, binding: Option<[u8; 32]>,
+) -> (out: Option<Option<[u8; 32]>>)
+    ensures crate::invocation_owner_admission::environment_selection(
+        expected,
+        if binding_principal == match owner { Some(owner) => *owner, None => default } {
+            binding
+        } else { None },
+        out,
+    ),
+{
+    let principal = callerless_restart_invocation_keeps_its_runtime_owner(owner, default);
+    crate::invocation_owner_admission::environment_owner(
+        false, None, expected, &principal,
+        |selected: &u64, uid: Option<[u8; 32]>| -> (observed: Option<[u8; 32]>)
+            ensures observed == if *selected == binding_principal { binding } else { None },
+        { if *selected == binding_principal { binding } else { None } },
+    )
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

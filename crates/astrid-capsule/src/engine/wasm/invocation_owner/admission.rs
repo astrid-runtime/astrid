@@ -81,4 +81,31 @@ pub(super) fn accepts(expected: Option<[u8; 32]>, observed: Option<[u8; 32]>) ->
     }
 }
 
+/// Select a caller's installed binding or resolve the reserved owner for a
+/// callerless hook. Return the admitted UID only if it matches a reserved UID.
+pub(super) fn environment_owner<P, Lookup: FnOnce(&P, Option<[u8; 32]>) -> Option<[u8; 32]>>(
+    has_caller: bool, caller_uid: Option<[u8; 32]>, expected: Option<[u8; 32]>,
+    principal: &P, lookup: Lookup,
+) -> (out: Option<Option<[u8; 32]>>)
+    requires !has_caller ==> lookup.requires((principal, expected)),
+    ensures
+        has_caller ==> environment_selection(expected, caller_uid, out),
+        !has_caller ==> exists|observed: Option<[u8; 32]>|
+            #[trigger] lookup.ensures((principal, expected), observed)
+                && environment_selection(expected, observed, out),
+{
+    let observed = if has_caller { caller_uid } else { lookup(principal, expected) };
+    if accepts(expected, observed) { Some(observed) } else { None }
+}
+
+pub(super) open spec fn environment_selection(
+    expected: Option<[u8; 32]>, observed: Option<[u8; 32]>,
+    out: Option<Option<[u8; 32]>>,
+) -> bool {
+    out == if match expected {
+        None => true,
+        Some(owner) => observed matches Some(uid) && uid@ == owner@,
+    } { Some(observed) } else { None }
+}
+
 }

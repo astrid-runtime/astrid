@@ -3496,19 +3496,22 @@ impl ExecutionEngine for WasmEngine {
                 // callers before checkout; SystemResident runtimes may install
                 // an explicitly authenticated caller overlay.
                 install_principal_overlays(state, caller_principal.as_ref()).await;
-                let env_uid = if caller_principal.is_some() {
-                    state.invocation_storage_uid
-                } else {
-                    state
-                        .principal_directory
-                        .bound_uid(&invoking_principal, state.runtime_owner_uid)
-                        .ok()
-                };
-                if !invocation_owner::accepts(state.runtime_owner_uid, env_uid) {
+                let Some(env_uid) = invocation_owner::environment_owner(
+                    caller_principal.is_some(),
+                    state.invocation_storage_uid,
+                    state.runtime_owner_uid,
+                    &invoking_principal,
+                    |principal, expected| {
+                        state
+                            .principal_directory
+                            .bound_uid(principal, expected)
+                            .ok()
+                    },
+                ) else {
                     return Ok(crate::capsule::InterceptResult::Deny {
                         reason: "interceptor caller no longer owns the runtime".to_owned(),
                     });
-                }
+                };
                 state.invocation_env_overlay = match env_uid {
                     Some(uid) => {
                         load_invocation_env_overlay_from_backend(

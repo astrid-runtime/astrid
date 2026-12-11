@@ -39,6 +39,25 @@ pub(super) fn accepts(expected: Option<PrincipalUid>, observed: Option<Principal
     )
 }
 
+pub(super) fn environment_owner(
+    has_caller: bool,
+    caller_uid: Option<PrincipalUid>,
+    expected: Option<PrincipalUid>,
+    principal: &astrid_core::PrincipalId,
+    lookup: impl FnOnce(&astrid_core::PrincipalId, Option<PrincipalUid>) -> Option<PrincipalUid>,
+) -> Option<Option<PrincipalUid>> {
+    admission::environment_owner(
+        has_caller,
+        caller_uid.map(|uid| *uid.as_bytes()),
+        expected.map(|uid| *uid.as_bytes()),
+        principal,
+        |principal, expected| {
+            lookup(principal, expected.map(PrincipalUid::from_bytes)).map(|uid| *uid.as_bytes())
+        },
+    )
+    .map(|uid| uid.map(PrincipalUid::from_bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
