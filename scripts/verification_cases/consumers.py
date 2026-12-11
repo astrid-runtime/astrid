@@ -211,6 +211,11 @@ def consumer_defects():
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(text, "    build(child, mount, injection)", "    build(child, None, injection)"),
     )
+    yield (
+        "runtime shutdown loses the retained reaper wait",
+        Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
+        lambda text: replace_once(text, "    Some(wait(selected))", "    let _ = wait(selected); None"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [

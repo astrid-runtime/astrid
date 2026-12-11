@@ -253,4 +253,30 @@ fn joined_shutdown_preserves_registry_for_retry(
     (first,retry)
 }
 
+/// Construct a wait for the retained tracker without taking its slot.
+pub(super) fn wait_for_retained<'a, T, W, Wait: FnOnce(&'a T) -> W>(
+    tracker: &'a Option<T>, wait: Wait,
+) -> (out: Option<W>)
+    requires tracker matches Some(selected) ==> wait.requires((selected,)),
+    ensures match (tracker, out) {
+        (None, None) => true,
+        (Some(selected), Some(work)) => wait.ensures((selected,), work),
+        _ => false,
+    },
+{
+    let selected = tracker.as_ref()?;
+    Some(wait(selected))
+}
+
+#[cfg(verus_keep_ghost)]
+fn repeated_wait_keeps_retained_tracker(tracker: &Option<u64>) -> (out: (Option<u64>, Option<u64>))
+    ensures out.0 == *tracker, out.1 == *tracker,
+{
+    let first = wait_for_retained(tracker, |selected: &u64| -> (work: u64)
+        ensures work == *selected, { *selected });
+    let retry = wait_for_retained(tracker, |selected: &u64| -> (work: u64)
+        ensures work == *selected, { *selected });
+    (first, retry)
+}
+
 }

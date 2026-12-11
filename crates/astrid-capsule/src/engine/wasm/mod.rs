@@ -441,11 +441,17 @@ pub struct WasmEngine {
 
 impl WasmEngine {
     async fn drain_process_teardown(&self) {
-        if let Some(processes) = &self.process_tracker {
-            processes.wait_for_reapers().await;
+        if let Some(wait) = worker_join::wait_for_retained(&self.process_tracker, |processes| {
+            processes.wait_for_reapers()
+        }) {
+            wait.await;
         }
-        if let Some(processes) = &self.persistent_processes {
-            processes.shutdown_and_wait().await;
+        if let Some(wait) =
+            worker_join::wait_for_retained(&self.persistent_processes, |processes| {
+                processes.shutdown_and_wait()
+            })
+        {
+            wait.await;
         }
     }
 
