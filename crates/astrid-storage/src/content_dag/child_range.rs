@@ -212,6 +212,70 @@ pub(super) fn plan_tree<P>(record:&ObjectRecord,version:ObjectFormatVersion,shap
     Ok((count,plan))
 }
 
+pub(super) enum TreeLoadError<E> {
+    Plan(PlanError),
+    Batch(LoadError<E>),
+}
+
+pub(super) type LoadedTree<R> = (u16,Vec<(Visit,R)>);
+
+/// Fetch the checked plan in one batch, keeping the original visit for each record.
+pub(super) fn load_tree<R,P,E,F>(record:&ObjectRecord,version:ObjectFormatVersion,shape:&RangeShape<P>,
+    limits:(usize,u64,(u32,u32)),window:(u64,(u64,u64)),read:F)
+    -> (out:Result<LoadedTree<R>,TreeLoadError<E>>)
+    where F:FnOnce(Vec<ObjectId>)->Result<Vec<Option<R>>,E>,
+    requires forall|ids:Vec<ObjectId>| #[trigger] read.requires((ids,)),
+    ensures out matches Ok((count,pairs)) ==> {
+        let r = record.contents();
+        let (fanout,capacity,bounds) = limits;
+        let (base,range) = window;
+        let visits = pairs@.map_values(|pair:(Visit,R)| pair.0);
+        &&& tree_record(*record,version)
+        &&& declared_tree(r.2,r.3.len(),shape.logical_bytes,shape.chunk_count,fanout)
+        &&& count == r.3.len()
+        &&& (range.0 <= range.1 ==> covered(visits,range.0,range.1)
+            == clip(base as int+shape.logical_bytes,range.0,range.1)-clip(base as int,range.0,range.1))
+        &&& forall|i:int| 0 <= i < pairs.len() ==>
+            selected_child(*record,(#[trigger] pairs@[i]).0,capacity,bounds,shape.ends_file,range)
+        &&& (pairs.len() == 0 || exists|ids:Vec<ObjectId>,rows:Vec<Option<R>>|
+            ids@ == keys(visits) && #[trigger] read.ensures((ids,),Ok(rows)) && rows.len() == pairs.len()
+            && forall|i:int| 0 <= i < pairs.len() ==> #[trigger] rows@[i] == Some(pairs@[i].1))
+    },
+{
+    let (fanout,capacity,bounds) = limits;
+    let (count,plan) = match plan_tree(record,version,shape,fanout,capacity,bounds,window) {
+        Ok(value) => value,
+        Err(error) => return Err(TreeLoadError::Plan(error)),
+    };
+    let pairs = match load(&plan,read) {
+        Ok(value) => value,
+        Err(error) => return Err(TreeLoadError::Batch(error)),
+    };
+    proof {
+        let visits = pairs@.map_values(|pair:(Visit,R)| pair.0);
+        if plan.len() > 0 {
+            let (ids,rows) = choose|ids:Vec<ObjectId>,rows:Vec<Option<R>>|
+                ids@ == keys(plan@) && #[trigger] read.ensures((ids,),Ok(rows)) && rows.len() == pairs.len()
+                && forall|i:int| 0 <= i < pairs.len() ==> #[trigger] pairs@[i].0 == plan@[i]
+                    && rows@[i] == Some(pairs@[i].1);
+            assert(visits =~= plan@);
+            assert forall|i:int| 0 <= i < pairs.len() implies {
+                let pair = #[trigger] pairs@[i];
+                selected_child(*record,pair.0,capacity,bounds,shape.ends_file,window.1)
+            } by { assert(pairs@[i].0 == plan@[i]); }
+            assert forall|i:int| 0 <= i < pairs.len() implies
+                #[trigger] rows@[i] == Some(pairs@[i].1) by { assert(pairs@[i].0 == plan@[i]); }
+            assert(exists|request:Vec<ObjectId>,observed:Vec<Option<R>>|
+                request@ == keys(visits) && #[trigger] read.ensures((request,),Ok(observed))
+                && observed.len() == pairs.len() && forall|i:int| 0 <= i < pairs.len() ==>
+                    #[trigger] observed@[i] == Some(pairs@[i].1));
+        } else {
+            assert(visits =~= plan@);
+        }
+    }
+    Ok((count,pairs))
+}
+
 /// Decode and validate each child in reference order and check both header totals.
 pub(super) fn tree_children<E,F>(bytes:&[u8],refs:&[ObjectReference], capacity:u64,
     logical:u64,chunks:u64,profile:F) -> (out:Result<Vec<(ObjectId,u64,u64)>,ChildError<E>>)

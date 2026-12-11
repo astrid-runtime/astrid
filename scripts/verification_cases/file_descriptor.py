@@ -138,7 +138,7 @@ def defects():
         )
     source = Path("crates/astrid-storage/src/content_dag/child_range.rs")
     for name, old, new in [
-        ("can pair a child with another record", "rows@[i] == Some(pairs@[i].1)", "rows@[i].is_some()"),
+        ("can pair a child with another record", "rows@[i] == Some(pairs@[i].1)),", "rows@[i].is_some()),"),
         ("can hide a missing predecessor", "forall|j:int| 0 <= j < i ==> (#[trigger] rows@[j]).is_some(),", "true,"),
         ("can report an arbitrary source failure", "read.ensures((ids,),Err(e)),", "true,"),
         ("can reject a complete batch for length", "rows.len() != plan.len(),", "true,"),

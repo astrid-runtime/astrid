@@ -520,33 +520,38 @@ fn append_tree_range<S: ContentSource>(
         base_offset,
         path,
     } = node;
-    let (child_count, selected) = child_range::plan_tree(
+    let (child_count, loaded) = child_range::load_tree(
         &record,
         FORMAT_VERSION,
         &shape,
-        CHUNK_TREE_FANOUT,
-        tree_capacity(shape.tree_depth.saturating_sub(1)),
-        (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
+        (
+            CHUNK_TREE_FANOUT,
+            tree_capacity(shape.tree_depth.saturating_sub(1)),
+            (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
+        ),
         (base_offset, (traversal.range.start, traversal.range.end)),
+        |ids| source.load_shared_content_objects(&ids),
     )
     .map_err(|error| match error {
-        child_range::PlanError::Tree(error) => tree_error(object, error),
-        child_range::PlanError::Overflow => ContentError::LengthOverflow,
+        child_range::TreeLoadError::Plan(child_range::PlanError::Tree(error)) => {
+            ContentReadError::Content(tree_error(object, error))
+        },
+        child_range::TreeLoadError::Plan(child_range::PlanError::Overflow) => {
+            ContentReadError::Content(ContentError::LengthOverflow)
+        },
+        child_range::TreeLoadError::Batch(child_range::LoadError::Source(error)) => {
+            ContentReadError::Source(error)
+        },
+        child_range::TreeLoadError::Batch(child_range::LoadError::Length(object)) => {
+            ContentReadError::Content(ContentError::InvalidObject {
+                object,
+                detail: "content source returned the wrong batch length",
+            })
+        },
+        child_range::TreeLoadError::Batch(child_range::LoadError::Missing(object)) => {
+            ContentReadError::Content(ContentError::MissingObject(object))
+        },
     })?;
-    let loaded = child_range::load(&selected, |ids| source.load_shared_content_objects(&ids))
-        .map_err(|error| match error {
-            child_range::LoadError::Source(error) => ContentReadError::Source(error),
-            child_range::LoadError::Length(object) => {
-                ContentReadError::Content(ContentError::InvalidObject {
-                    object,
-                    detail: "content source returned the wrong batch length",
-                })
-            },
-            child_range::LoadError::Missing(object) => {
-                ContentReadError::Content(ContentError::MissingObject(object))
-            },
-        })?;
-    drop(selected);
     child_range::descend_in_order(loaded, traversal, |traversal, visit, record| {
         let child_path = if traversal.boundaries.is_some() {
             let mut child_path = path.clone();

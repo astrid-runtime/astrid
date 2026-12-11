@@ -831,3 +831,12 @@ def audit_durability_consumers():
             "    Ok((count,Vec::new()))",
         ),
     )
+    yield (
+        "inner batch loading discards the admitted fetch plan",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    let pairs = match load(&plan,read) {",
+            "    let pairs = match load(&[],read) {",
+        ),
+    )

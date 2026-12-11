@@ -647,26 +647,6 @@ pub(super) open spec fn selected_child(record:ObjectRecord,visit:child_range::Vi
     child_range::selected_child(record,visit,capacity,bounds,ends_file,range)
 }
 
-/// Select directly from the admitted record, retaining each exact wire position.
-fn select_admitted_tree(record:&ObjectRecord,version:ObjectFormatVersion,node:child_range::Visit,
-    fanout:usize,capacity:u64,bounds:(u32,u32),shape:&child_range::RangeShape<()>,range:(u64,u64))
-    -> (out:Option<Vec<child_range::Visit>>)
-    requires shape.logical_bytes == node.length, shape.chunk_count == node.chunks,
-    ensures out matches Some(plan) ==> {
-        let r = record.contents();
-        &&& child_range::tree_record(*record,version)
-        &&& child_range::declared_tree(r.2,r.3.len(),node.length,node.chunks,fanout)
-        &&& (range.0 <= range.1 ==> child_range::covered(plan@,range.0,range.1)
-            == contribution(node,range.0,range.1))
-        &&& forall|i:int| 0 <= i < plan.len() ==>
-            selected_child(*record,#[trigger] plan@[i],capacity,bounds,shape.ends_file,range)
-    },
-{
-    let Ok((_,plan)) = child_range::plan_tree(record,version,shape,fanout,capacity,bounds,(node.base,range))
-        else { return None; };
-    Some(plan)
-}
-
 /// Compose native admission, range selection, and the actual batch interface.
 pub(super) fn load_admitted_tree<R,E,B>(record:&ObjectRecord,version:ObjectFormatVersion,node:child_range::Visit,
     fanout:usize,capacity:u64,bounds:(u32,u32),ends_file:bool,range:(u64,u64),read:B,
@@ -694,28 +674,24 @@ pub(super) fn load_admitted_tree<R,E,B>(record:&ObjectRecord,version:ObjectForma
     let shape = child_range::RangeShape {
         logical_bytes:node.length,chunk_count:node.chunks,tree_depth:0,profile:(),ends_file,
     };
-    let plan = select_admitted_tree(record,version,node,fanout,capacity,bounds,&shape,range)?;
-    let Ok(loaded) = child_range::load(&plan,read) else { return None; };
-    assert(loaded.len() == plan.len());
+    let Ok((_,loaded)) = child_range::load_tree(record,version,&shape,(fanout,capacity,bounds),(node.base,range),read)
+        else { return None; };
     proof {
-        if plan.len() > 0 {
-            let (ids, rows) = choose|ids:Vec<ObjectId>,rows:Vec<Option<R>>|
-                ids@ == child_range::keys(plan@) && #[trigger] read.ensures((ids,),Ok(rows))
+        if loaded.len() > 0 {
+            let visits = loaded@.map_values(|entry:(child_range::Visit,R)| entry.0);
+            let (ids,rows) = choose|ids:Vec<ObjectId>,rows:Vec<Option<R>>|
+                ids@ == child_range::keys(visits) && #[trigger] read.ensures((ids,),Ok(rows))
                 && rows.len() == loaded.len()
-                && forall|i:int| 0 <= i < loaded.len() ==> #[trigger] loaded@[i].0 == plan@[i]
-                    && rows@[i] == Some(loaded@[i].1);
+                && forall|i:int| 0 <= i < loaded.len() ==> #[trigger] rows@[i] == Some(loaded@[i].1);
             assert forall|i:int| 0 <= i < loaded.len() implies {
                 let pair = #[trigger] loaded@[i];
-                pair.0 == plan@[i] && selected_child(*record,pair.0,capacity,bounds,ends_file,range)
-                    && (admitted@)(pair.0.object,pair.1)
+                (admitted@)(pair.0.object,pair.1)
             } by {
-                assert(ids@[i] == plan@[i].object);
-                assert(loaded@[i].0 == plan@[i]);
+                assert(visits[i] == loaded@[i].0);
+                assert(ids@[i] == visits[i].object);
                 assert(rows@[i] == Some(loaded@[i].1));
-                assert((admitted@)(ids@[i],rows@[i].unwrap()));
             }
         }
-        assert(loaded@.map_values(|entry:(child_range::Visit,R)| entry.0) =~= plan@);
     }
     Some(loaded)
 }
