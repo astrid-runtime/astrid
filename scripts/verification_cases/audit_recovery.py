@@ -639,12 +639,12 @@ def audit_durability_consumers():
                 "P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>, X:",
                 "P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>+Copy, X:",
             ),
-            "    Some(table)\n}\n\n}",
+            "    Some(table)\n}\n\n/// Publish the exact collected table",
             "    let stray_id = crate::ObjectId::new([0;32]);\n"
             "    if let Some(stray_record) = pending(stray_id) {\n"
             "        crate::indexed_frame::collect_record(&mut table,stray_id,stray_record);\n"
             "    }\n"
-            "    Some(table)\n}\n\n}",
+            "    Some(table)\n}\n\n/// Publish the exact collected table",
         ),
     )
     yield (
@@ -652,7 +652,16 @@ def audit_durability_consumers():
         Path("verification/hosted_indexed_collection.rs"),
         lambda text: replace_once(
             text,
-            "    Some(table)\n}\n\n}",
+            "    Some(table)\n}\n\n/// Publish the exact collected table",
             "    Some(IndexedTable::new())\n}\n\n}",
+        ),
+    )
+    yield (
+        "projection publication ignores the current generation",
+        Path("verification/hosted_indexed_collection.rs"),
+        lambda text: replace_once(
+            text,
+            "    let permit = read.confirm(generations.2)?;",
+            "    let permit = read.confirm(generations.0)?;",
         ),
     )

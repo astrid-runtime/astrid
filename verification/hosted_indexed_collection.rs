@@ -512,4 +512,62 @@ fn collect_projection_misses<M,H,I,P,X>(
     Some(table)
 }
 
+/// Publish the exact collected table into the original slots after generation confirmation.
+fn publish_projection_misses<P,F>(input:crate::batch_slots::Batch<crate::ObjectRecord>,
+    owner:&P,ids:&[crate::ObjectId],loaded:Vec<(crate::ObjectId,crate::ObjectRecord)>,
+    generations:(u64,u64,u64),insert:F,
+    Ghost(witness):Ghost<(Map<crate::ObjectId,crate::ObjectRecord>,
+        spec_fn(crate::ObjectId,std::sync::Arc<crate::ObjectRecord>)->bool)>)
+    -> (out:Option<Vec<Option<std::sync::Arc<crate::ObjectRecord>>>>)
+    where F:Fn(&P,crate::ObjectId,crate::ObjectRecord)->std::sync::Arc<crate::ObjectRecord>,
+    requires
+        vstd::std_specs::btree::btree_map_inv(&input.missing),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        crate::batch_slots::indexed(input.missing@,ids@), input.records.len() == ids.len(),
+        crate::transaction_records::represents(witness.0,loaded@),
+        forall|i:int| 0 <= i < ids.len() ==> (#[trigger] input.records@[i]).is_none()
+            == crate::batch_slots::waiting(input.missing@,ids@[i],i),
+        forall|id:crate::ObjectId,r:crate::ObjectRecord| #[trigger] insert.requires((owner,id,r)),
+        forall|i:int| 0 <= i < ids.len() && (#[trigger] input.records@[i]).is_some()
+            ==> (witness.1)(ids@[i],input.records@[i].unwrap()),
+        forall|id:crate::ObjectId,r:crate::ObjectRecord,c:std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] insert.ensures((owner,id,r),c) && witness.0.contains_key(id) && r == witness.0[id]
+                ==> (witness.1)(id,c),
+    ensures out.is_some() == (generations.0 == generations.1 && generations.1 == generations.2),
+        out matches Some(rows) ==> {
+            &&& rows.len() == ids.len()
+            &&& forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some()
+                ==> (witness.1)(ids@[i],rows@[i].unwrap())
+            &&& forall|i:int| 0 <= i < ids.len() && (#[trigger] input.records@[i]).is_some()
+                ==> rows@[i] == input.records@[i]
+            &&& forall|i:int| 0 <= i < ids.len() && witness.0.contains_key(#[trigger] ids@[i])
+                ==> rows@[i].is_some()
+        },
+{
+    let read = crate::batch_slots::BatchRead::begin(generations.0,generations.1)?;
+    let permit = read.confirm(generations.2)?;
+    let ghost initial = input;
+    let mut batch = input;
+    let ghost fetched = loaded@;
+    assert forall|i:int,c:std::sync::Arc<crate::ObjectRecord>| 0 <= i < loaded.len()
+        && #[trigger] insert.ensures((owner,loaded@[i].0,loaded@[i].1),c)
+        implies (witness.1)(loaded@[i].0,c) by {
+        let (id,r) = loaded@[i];
+        assert(witness.0.contains_key(id) && r == witness.0[id]);
+    };
+    crate::batch_slots::publish_all(permit,&mut batch,owner,ids,loaded,insert,Ghost((fetched,witness.1)));
+    assert forall|i:int| 0 <= i < ids.len() && witness.0.contains_key(#[trigger] ids@[i])
+        implies batch.records@[i].is_some() by {
+        if initial.records@[i].is_none() {
+            let id = ids@[i];
+            let row = choose|j:int| 0 <= j < fetched.len() && #[trigger] fetched[j].0 == id;
+            assert(crate::batch_slots::waiting(initial.missing@,id,i));
+            assert(crate::batch_slots::ready(initial.missing@,fetched,id,i));
+        } else {
+            assert(!crate::batch_slots::waiting(initial.missing@,ids@[i],i));
+        }
+    };
+    Some(batch.records)
+}
+
 }
