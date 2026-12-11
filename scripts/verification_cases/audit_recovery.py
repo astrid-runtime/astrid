@@ -1119,3 +1119,12 @@ def audit_durability_consumers():
             "let result = replay_audit_projection(owner,ObjectId::new([0;32]),fetch,measure,start,values,translate);",
         ),
     )
+    yield (
+        "audit intent decodes from a substituted projection",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "replay_captured_projection(head,owner,generation,current,warm,lifecycle,recovery,pending,index,",
+            "replay_captured_projection(ObjectId::new([0;32]),owner,generation,current,warm,lifecycle,recovery,pending,index,",
+        ),
+    )

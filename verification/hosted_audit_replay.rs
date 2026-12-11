@@ -1305,7 +1305,7 @@ pub(crate) mod recovery_row {
         crate::hot_lookup::at_root(recovered,Some(requested),&address,run).ok_or(errors.0)?
     }
 
-    spec fn audit_graph_selected<GraphRead,Project,Empty>(owner:&u64,requested:crate::RootState,
+    pub(crate) open spec fn audit_graph_selected<GraphRead,Project,Empty>(owner:&u64,requested:crate::RootState,
         graph_read:GraphRead,resolve:Project,empty:Empty,g:crate::header_graph::Graph,projection:CapturedProjection) -> bool
         where GraphRead:Fn(&u64,crate::ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,u8>,
             Project:FnOnce(&u64,crate::ObjectId)->Result<CapturedProjection,u8>, Empty:FnOnce()->CapturedProjection,
@@ -1321,7 +1321,7 @@ pub(crate) mod recovery_row {
     }
 
     /// Recover the KV component through the actual commit and state graph reader.
-    fn decode_audit_root_graph<S,GraphRead,Read,L,B,Decode,R,Project,Empty>(
+    pub(crate) fn decode_audit_root_graph<S,GraphRead,Read,L,B,Decode,R,Project,Empty>(
         namespace:&str,key:&str,owner:&u64,requested:crate::RootState,recovered:Option<crate::RootState>,
         graph_version:crate::ObjectFormatVersion,graph_read:GraphRead,resolve:Project,empty:Empty,
         state:S,load_page:Read,versions:(crate::ObjectFormatVersion,crate::ObjectFormatVersion,crate::ObjectFormatVersion),
@@ -1480,7 +1480,7 @@ pub(crate) mod recovery_row {
         }
     }
 
-    spec fn selected_component(g:crate::header_graph::Graph) -> Option<crate::ObjectId> {
+    pub(crate) open spec fn selected_component(g:crate::header_graph::Graph) -> Option<crate::ObjectId> {
         match crate::header_graph::kv_edge(*g.state) {
             Some(edge) => Some(edge.fields().1),
             None => None,
@@ -1524,7 +1524,7 @@ pub(crate) mod recovery_row {
         }
     }
 
-    spec fn audit_record_chain<G,F>(owner:&u64,root:crate::RootState,graph:G,
+    pub(crate) open spec fn audit_record_chain<G,F>(owner:&u64,root:crate::RootState,graph:G,
         version:crate::ObjectFormatVersion,check:F,captured:crate::header_graph::Graph,projection:CapturedProjection,
         source:spec_fn(u64,crate::ObjectId,crate::ObjectRecord)->bool) -> bool
         where G:Fn(&u64,crate::ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,u8>,
