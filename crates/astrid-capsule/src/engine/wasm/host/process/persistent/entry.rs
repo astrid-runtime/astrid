@@ -34,8 +34,8 @@ impl From<ExitRecord> for ExitInfo {
 /// spawns synchronously, so it never reports the WIT's transient `starting`.
 ///
 /// `Unobserved` is terminal and is not an exit. The monitor's wait failed, so
-/// there is no exit record, and the stored pid must not be signalled: the
-/// kernel may already have recycled it.
+/// there is no exit record, and the stored pid must not be signalled once
+/// this phase is stored: the kernel may already have recycled it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
     Running,
@@ -149,13 +149,18 @@ pub(super) fn is_unobserved(core: &Arc<Mutex<ProcessCore>>) -> bool {
         == Phase::Unobserved
 }
 
-/// Signal a stored pid only while the monitor still owns the child.
+/// Signal a stored pid only while the row is `Running`.
 ///
-/// The core lock is held across the phase check and the signal. The monitor
-/// takes the same lock to publish a lost child and to release its handle, so
-/// a caller that saw `Running` has signalled before the loss can be
-/// published, and a caller that sees the loss never signals. `Ok(false)`
-/// means nothing was sent because the row is no longer running.
+/// The core lock is held across the phase check and the signal, and the
+/// monitor takes the same lock to publish a lost child and to release its
+/// handle. A caller that sees the loss therefore never signals. A caller
+/// that saw `Running` has signalled before the loss was published, but not
+/// necessarily before the kernel reaped the child: the wait that observes
+/// the loss runs outside this lock, so a signal that takes the lock between
+/// that reap and the publication still names the stored pid, which the
+/// kernel may have recycled. Closing that window needs a pidfd taken at
+/// spawn. `Ok(false)` means nothing was sent because the row is no longer
+/// running.
 pub(super) fn signal_running(
     core: &Arc<Mutex<ProcessCore>>,
     os_pid: u32,
@@ -362,8 +367,9 @@ pub(super) fn spawn_ring_reader<R>(
 
 /// Request termination while the monitor retains the child through exit.
 ///
-/// A row whose monitor lost the child is never signalled: that monitor has
-/// left its wait, so the token only tells it to finish the cleanup it owns.
+/// A row whose monitor lost the child is not signalled once the loss is
+/// published: that monitor has left its wait, so the token only tells it to
+/// finish the cleanup it owns.
 pub(super) fn reap_entry(entry: PersistentEntry) {
     entry.terminate.cancel();
 }

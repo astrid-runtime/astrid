@@ -438,7 +438,8 @@ impl PersistentProcessRegistry {
     ///
     /// The signal is sent under the core lock while the row is running, so it
     /// cannot name a pid after the monitor has published that it lost the
-    /// child.
+    /// child. The window before that publication is stated on
+    /// `signal_running`.
     pub(in crate::engine::wasm::host::process) fn signal(
         &self,
         id: &str,
