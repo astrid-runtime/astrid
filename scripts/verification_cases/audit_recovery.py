@@ -1137,3 +1137,12 @@ def audit_durability_consumers():
             "let record = graph(owner,ObjectId::new([0;32]))?;",
         ),
     )
+    yield (
+        "audit spill fetch substitutes a different object",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "match captured_object(id,owner,generation,current,&staged,warm,lifecycle,recovery,pending,index,",
+            "match captured_object(ObjectId::new([0;32]),owner,generation,current,&staged,warm,lifecycle,recovery,pending,index,",
+        ),
+    )

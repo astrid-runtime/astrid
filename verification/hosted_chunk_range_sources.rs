@@ -179,7 +179,7 @@ spec fn captured_audit_selection<F:Fn(&[u8])->Option<u8>>(
 }
 
 /// Decode the selected audit intent after replaying its captured durable projection.
-fn decode_captured_audit<'a,D,M,H,I,F,S,Measure,Start,K,W,A,L,B,Decode,R>(
+fn decode_captured_audit<'a,D,M,H,I,F,S,Measure,Start,K,W,A,Decode,R>(
     namespace:&str,key:&str,owner:&'a u64,requested:crate::RootState,recovered:Option<crate::RootState>,
     generation:u64,current:u64,
     warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
@@ -193,8 +193,7 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Measure,Start,K,W,A,L,B,Decode,R>(
     hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>,
     version:ObjectFormatVersion,check:F,measure:Measure,start:Start,values:(K,W),translate:A,
     versions:(ObjectFormatVersion,ObjectFormatVersion,ObjectFormatVersion),
-    maximum:u32,load:L,read:B,decode:Decode,errors:(u8,u8,u8),
-    spill_source:Ghost<spec_fn(ObjectId)->ObjectRecord>,
+    maximum:u32,decode:Decode,errors:(u8,u8,u8),
 ) -> (out:Result<Option<R>,u8>)
     where M:crate::positional_read::Media,
         H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy, F:Fn(&[u8])->Option<u8>+Copy,
@@ -203,8 +202,6 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Measure,Start,K,W,A,L,B,Decode,R>(
         K:Fn(S,Option<ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),u8>+Copy,
         W:Fn(S,&crate::checkpoint_value::ValueSlot)->Result<(S,Vec<u8>),u8>+Copy,
         A:Fn(ObjectId,crate::delta_totals::ApplyError<u8>)->u8,
-        L:Fn(ObjectId)->Result<Option<ObjectRecord>,u8>+Copy,
-        B:Fn(Vec<ObjectId>)->Result<Vec<Option<ObjectRecord>>,u8>+Copy,
         Decode:FnOnce(&Vec<u8>)->Result<R,u8>,
     requires vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
         vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
@@ -224,11 +221,6 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Measure,Start,K,W,A,L,B,Decode,R>(
         forall|s:S,t:Option<ObjectId>,key:&Vec<u8>| #[trigger] values.0.requires((s,t,key)),
         forall|s:S,v:&crate::checkpoint_value::ValueSlot| #[trigger] values.1.requires((s,v)),
         forall|id:ObjectId,e:crate::delta_totals::ApplyError<u8>| #[trigger] translate.requires((id,e)),
-        forall|k:ObjectId| #[trigger] load.requires((k,)),
-        forall|ids:Vec<ObjectId>| #[trigger] read.requires((ids,)),
-        forall|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>,i:int|
-            #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
-            && (#[trigger] rows@[i]).is_some() ==> rows@[i].unwrap().same_contents(&(spill_source@)(ids@[i])),
         forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
     ensures recovered != Some(requested) ==> out == Err(errors.0),
         out matches Ok(Some(_)) ==> exists|g:crate::header_graph::Graph,projection:crate::memo_projection::Projection<()>|
@@ -249,6 +241,44 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Measure,Start,K,W,A,L,B,Decode,R>(
             Ok(Some(record)) => Ok(std::sync::Arc::new(record)),
             _ => Err(errors.1),
         }
+    };
+    let load = |id:ObjectId| -> (out:Result<Option<ObjectRecord>,u8>)
+        ensures out matches Ok(Some(record)) ==> (source@)(*owner,id,record),
+    {
+        let staged = std::collections::BTreeMap::<ObjectId,ObjectRecord>::new();
+        assert(staged@ =~= Map::empty());
+        match captured_object(id,owner,generation,current,&staged,warm,lifecycle,recovery,pending,index,
+            current_pending,current_index,reader,format,hash,identify,digest) {
+            Ok(record) => Ok(record),
+            Err(_) => Err(errors.1),
+        }
+    };
+    let spill_source = Ghost(|id:ObjectId| choose|record:ObjectRecord| #[trigger] (source@)(*owner,id,record));
+    proof {
+        assert forall|id:ObjectId,r:ObjectRecord| #[trigger] load.ensures((id,),Ok(Some(r))) implies
+            r.same_contents(&(spill_source@)(id)) by {
+            assert((source@)(*owner,id,r));
+            assert((source@)(*owner,id,(spill_source@)(id)));
+            same_captured_record(id,r,(spill_source@)(id),Map::empty(),warm,*owner,pending_records(pending@),
+                current_pending@.dom().union(current_index@.dom()),(generation,current),index@,
+                reader.file.image(),format.scheme,digest@);
+        }
+    }
+    let read = |ids:Vec<ObjectId>| -> (out:Result<Vec<Option<ObjectRecord>>,u8>)
+        ensures out matches Ok(rows) ==> rows.len() == ids.len() &&
+            forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() ==>
+                rows@[i].unwrap().same_contents(&(spill_source@)(ids@[i])),
+    {
+        let out = child_range::read_in_order(&ids,load);
+        proof {
+            if let Ok(rows) = &out {
+                assert forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() implies
+                    rows@[i].unwrap().same_contents(&(spill_source@)(ids@[i])) by {
+                    assert(load.ensures((ids@[i],),Ok(rows@[i])));
+                }
+            }
+        }
+        out
     };
     let validate = |key:&[u8]| -> (out:Result<(),u8>)
         ensures match out {Ok(()) => check.ensures((key,),None), Err(e) => check.ensures((key,),Some(e))},
