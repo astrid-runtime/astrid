@@ -89,4 +89,29 @@ fn replay_metadata_publication(
     })
 }
 
+/// Preserve the original intent's segment and global projections. Propagate
+/// the first refusal rather than constructing a later publication.
+fn replay_global_publication(
+    metadata_written: Result<(), u8>, segment_written: Result<(), u8>,
+    segment: Option<u128>, global: u128,
+) -> (out: Result<(Option<u128>, u128), u8>)
+    ensures out == match metadata_written {
+        Err(error) => Err(error),
+        Ok(()) => match segment_written {
+            Err(error) => Err(error),
+            Ok(()) => Ok((segment, global)),
+        },
+    },
+{
+    let (selected_segment, selected_global) = crate::audit_binding::after_write(
+        (segment, global), metadata_written,
+        |intent: (Option<u128>, u128)| -> (out: (Option<u128>, u128))
+            ensures out == intent, { intent },
+    )?;
+    crate::audit_binding::after_write((selected_segment, selected_global), segment_written,
+        |intent: (Option<u128>, u128)| -> (out: (Option<u128>, u128))
+            ensures out == intent, { intent },
+    )
+}
+
 }

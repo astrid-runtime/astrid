@@ -161,28 +161,34 @@ impl KvAuditStorage {
             }
         })?
         .await;
-        super::binding::after_write(&intent, published, |intent| async move {
-            let next_metadata = serde_json::to_vec(&intent.next_metadata)
+        let metadata_written =
+            super::binding::after_write(&intent, published, |intent| async move {
+                let next_metadata = serde_json::to_vec(&intent.next_metadata)
+                    .map_err(|error| AuditError::SerializationError(error.to_string()))?;
+                self.recover_cas(
+                    NS_CHAIN_METADATA,
+                    intent.head_key.as_str(),
+                    intent.expected_metadata.as_deref(),
+                    &next_metadata,
+                )
+                .await
+            })?
+            .await;
+        let segment_written = super::binding::after_write(&intent, metadata_written, |intent| {
+            self.persist_sealed_segment(intent.segment_key.as_ref(), &intent.next_metadata)
+        })?
+        .await;
+        super::binding::after_write(&intent, segment_written, |intent| async move {
+            let next_global = serde_json::to_vec(&intent.next_global)
                 .map_err(|error| AuditError::SerializationError(error.to_string()))?;
             self.recover_cas(
-                NS_CHAIN_METADATA,
-                intent.head_key.as_str(),
-                intent.expected_metadata.as_deref(),
-                &next_metadata,
+                NS_GLOBAL_METADATA,
+                "current",
+                intent.expected_global.as_deref(),
+                &next_global,
             )
             .await
         })?
-        .await?;
-        self.persist_sealed_segment(intent.segment_key.as_ref(), &intent.next_metadata)
-            .await?;
-        let next_global = serde_json::to_vec(&intent.next_global)
-            .map_err(|error| AuditError::SerializationError(error.to_string()))?;
-        self.recover_cas(
-            NS_GLOBAL_METADATA,
-            "current",
-            intent.expected_global.as_deref(),
-            &next_global,
-        )
         .await?;
         self.apply_http_pending_change(&intent.entry).await?;
         self.remove_append_intent().await?;
