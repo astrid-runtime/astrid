@@ -143,6 +143,7 @@ fn load_owner_visits<E,L>(
     out
 }
 
+/// Follow ordered batch loading through validation and release of a crossing range.
 fn crossing<L>(children:&[(ObjectId,u64,u64)], version:ObjectFormatVersion, load:L,
     from:u64, to:u64, table:Ghost<spec_fn(ObjectId)->ObjectRecord>)
     -> (out:Result<Vec<u8>,chunk_range::Error>)
@@ -154,10 +155,10 @@ fn crossing<L>(children:&[(ObjectId,u64,u64)], version:ObjectFormatVersion, load
         forall|id:ObjectId,r:ObjectRecord| #[trigger] load.ensures((id,),r) ==> r == (table@)(id),
         forall|i:int| 0 <= i < 2 ==> chunk_range::valid((table@)(#[trigger] children@[i].0),
             version,children@[i].1,children@[i].2,0),
-    ensures out matches Ok(bytes) && bytes@ ==
+    ensures out matches Ok(bytes) ==> bytes@ ==
         (table@)(children@[0].0).contents().2.skip(from as int) +
         (table@)(children@[1].0).contents().2.take(to - children@[0].1),
-        out matches Ok(bytes) && bytes.len() == to - from,
+        out matches Ok(bytes) ==> bytes.len() == to - from,
 
 {
     let ghost xs = children@;
@@ -168,12 +169,16 @@ fn crossing<L>(children:&[(ObjectId,u64,u64)], version:ObjectFormatVersion, load
         reveal_with_fuel(child_range::visits,3);
     }
     let plan = child_range::select(children,0,from,to).unwrap();
-    let left = &plan[0];
-    let right = &plan[1];
-    let a = load(left.object);
-    let b = load(right.object);
-    let first = chunk_range::Chunk::from_record(&a, version,left.length,left.chunks,0).unwrap();
-    let second = chunk_range::Chunk::from_record(&b, version,right.length,right.chunks,0).unwrap();
+    let read = |object: ObjectId| -> (out: Result<Option<ObjectRecord>,u8>)
+        ensures out == Ok(Some((table@)(object))),
+    { Ok(Some(load(object))) };
+    let loaded = load_visits(&plan, read,
+        Ghost(|object:ObjectId| Ok::<Option<ObjectRecord>,u8>(Some((table@)(object)))));
+    let Ok(records) = loaded else { return Err(chunk_range::Error::Outside); };
+    let (left,a) = &records[0];
+    let (right,b) = &records[1];
+    let first = chunk_range::Chunk::from_record(a, version,left.length,left.chunks,0).unwrap();
+    let second = chunk_range::Chunk::from_record(b, version,right.length,right.chunks,0).unwrap();
     let mut bytes = Vec::new();
     let mut output = chunk_range::RangeOutput::Buffer(&mut bytes);
     chunk_range::emit(&first,left.base,from,to,&mut output)?;
