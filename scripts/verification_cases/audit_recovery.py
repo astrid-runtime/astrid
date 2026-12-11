@@ -204,3 +204,9 @@ def audit_durability_consumers():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(text, "{object,length}, plain, chunked, load, chunk,", "{object,length:0}, plain, chunked, load, chunk,"),
     )
+    yield (
+        "chunked audit recovery drops the admitted content descriptor",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda text: replace_once(text, "&& #[trigger] read.ensures((admitted,), out)),", "),"),
+        Path("verification/hosted_spill_record.rs"),
+    )

@@ -125,10 +125,15 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
         length: u64,
         record: &ObjectRecord,
     ) -> StorageResult<Vec<u8>> {
-        let opened = self.open_chunked_value(id, length, record)?;
-        read_opened_content(self, opened).map_err(|error| {
-            StorageError::Serialization(format!("read chunked KV value {id:?}: {error}"))
-        })
+        super::super::related_selection::read_opened(
+            (id, length, record),
+            |(id, length, record)| self.open_chunked_value(id, length, record),
+            |opened| {
+                read_opened_content(self, opened).map_err(|error| {
+                    StorageError::Serialization(format!("read chunked KV value {id:?}: {error}"))
+                })
+            },
+        )
     }
 
     pub(in crate::kv::tree) fn open_chunked_value(

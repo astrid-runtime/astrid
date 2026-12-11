@@ -51,7 +51,15 @@ fn chunk_slot(id:ObjectId,file:ObjectId,stored:u64,declared:u64,maximum:u32,body
                         {(opened.0,opened.1,opened.0.same(&file))},
                         || -> (e:u8) ensures e == 2u8, {2u8},
                     );
-                    match opened {Ok(_) => Ok(body), Err(error) => Err(error)}
+                    crate::related_selection::read_opened(opened,
+                        |result: Result<(ObjectId,u64),u8>| -> (admitted: Result<(ObjectId,u64),u8>)
+                            ensures admitted == result,
+                        { result },
+                        |descriptor: (ObjectId,u64)| -> (value: Result<Vec<u8>,u8>)
+                            requires descriptor == (target,stored),
+                            ensures value matches Ok(bytes) && bytes@ == body@,
+                        { Ok(body) },
+                    )
                 } else {Err(2u8)}
             },
             |_:spill::Error| -> (error:u8) ensures error == 2u8, {2u8},
