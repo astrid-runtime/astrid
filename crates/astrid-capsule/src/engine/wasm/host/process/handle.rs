@@ -67,28 +67,30 @@ impl HostProcessHandle for HostState {
 
             // `tokio::process::Child::try_wait` is non-blocking and returns the
             // exit status if the child has exited.
-            let pid = proc.child.as_ref().and_then(tokio::process::Child::id);
-            let (running, exit_code, process_mount) = if let Some(child) = proc.child.as_mut() {
-                match child.try_wait() {
-                    Ok(Some(status)) => {
-                        proc.child.take();
-                        (false, status.code(), proc.process_storage_mount.take())
-                    },
-                    Ok(None) => (true, None, None),
+            let pid = observed_child_pid(proc);
+            let (running, exit_code) = match proc.child.as_mut() {
+                Some(child) => match child.try_wait() {
+                    Ok(Some(status)) => (false, status.code()),
+                    Ok(None) => (true, None),
                     Err(error) => {
                         return Err(ErrorCode::Unknown(format!("read-logs: {error}")));
                     },
-                }
-            } else {
-                (false, None, proc.process_storage_mount.take())
+                },
+                None => (false, None),
             };
+            let (process_mount, retired_pid) = super::spawn_admission::complete_wait(
+                !running,
+                &mut proc.child,
+                &mut proc.process_storage_mount,
+                pid,
+            );
             (
                 running,
                 exit_code,
                 drain_buffer(&proc.stdout_buf),
                 drain_buffer(&proc.stderr_buf),
                 process_mount,
-                (!running).then_some(pid).flatten(),
+                retired_pid,
             )
         };
         if let Some(pid) = retired_pid {
@@ -300,7 +302,7 @@ impl HostProcessHandle for HostState {
             // slot so a subsequent `wait` doesn't observe a stale Child
             // that the OS no longer knows about.
             let (process_mount, retired_pid) = super::spawn_admission::complete_wait(
-                &result,
+                matches!(result, Some(Ok(_))),
                 &mut proc.child,
                 &mut proc.process_storage_mount,
                 pid,

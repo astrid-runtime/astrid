@@ -32,7 +32,7 @@ fn wait_completion_keeps_pending_cleanup(
     let mut selected_child = Some(child);
     let mut selected_mount = Some(mount);
     let (close, unregister) = crate::spawn_admission::complete_wait(
-        &result, &mut selected_child, &mut selected_mount, Some(pid),
+        matches!(result, Some(Ok(_))), &mut selected_child, &mut selected_mount, Some(pid),
     );
     (selected_child, selected_mount, close, unregister)
 }

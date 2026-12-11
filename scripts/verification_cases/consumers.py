@@ -224,7 +224,7 @@ def consumer_defects():
     yield (
         "process wait releases cleanup after a cancelled wait",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
-        lambda text: replace_once(text, "    if matches!(result, Some(Ok(_))) {", "    if result.is_none() || matches!(result, Some(Ok(_))) {"),
+        lambda text: replace_once(text, "    if exited {\n        let _ = child.take();", "    if true {\n        let _ = child.take();"),
     )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
