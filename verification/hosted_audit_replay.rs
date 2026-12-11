@@ -237,4 +237,19 @@ fn replay_removes_intent_at_its_address<'a>(
     )
 }
 
+fn intent_write_keeps_address_and_encoded_row<'a>(
+    namespace: &'a str, key: &'a str, row: u128, encodable: bool,
+) -> (out: Result<(&'a str, &'a str, u128), u8>)
+    ensures out == if encodable { Ok((namespace, key, row)) } else { Err(7u8) },
+{
+    crate::audit_binding::write_intent(namespace, key, &row,
+        |data: &u128| -> (out: Result<u128, u8>)
+            ensures out == if encodable { Ok(*data) } else { Err(7u8) },
+        { if encodable { Ok(*data) } else { Err(7u8) } },
+        |ns: &'a str, at: &'a str, data: u128| -> (work: (&'a str, &'a str, u128))
+            ensures work == (ns, at, data),
+        { (ns, at, data) },
+    )
+}
+
 }

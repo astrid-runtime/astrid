@@ -272,11 +272,16 @@ impl KvAuditStorage {
             next_global: global.metadata.clone(),
             segment_key: segment_key.cloned(),
         };
-        let bytes = serde_json::to_vec(&intent)
-            .map_err(|error| AuditError::SerializationError(error.to_string()))?;
-        super::binding::intent_address(NS_APPEND_INTENTS, APPEND_INTENT_KEY, |namespace, key| {
-            self.store.set(namespace, key, bytes)
-        })
+        super::binding::write_intent(
+            NS_APPEND_INTENTS,
+            APPEND_INTENT_KEY,
+            &intent,
+            |intent| {
+                serde_json::to_vec(intent)
+                    .map_err(|error| AuditError::SerializationError(error.to_string()))
+            },
+            |namespace, key, bytes| self.store.set(namespace, key, bytes),
+        )?
         .await
         .map_err(|error| AuditError::StorageError(error.to_string()))?;
         Ok(intent)

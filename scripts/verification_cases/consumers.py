@@ -256,6 +256,11 @@ def consumer_defects():
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(text, "    observe(namespace, key)", "    observe(namespace, namespace)"),
     )
+    yield (
+        "audit intent write substitutes its address",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text, "let work = intent_address(namespace, key,", "let work = intent_address(namespace, namespace,"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [

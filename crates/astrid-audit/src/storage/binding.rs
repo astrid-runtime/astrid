@@ -144,4 +144,26 @@ pub(super) fn intent_address<'a, W, Observe: FnOnce(&'a str, &'a str) -> W>(
     observe(namespace, key)
 }
 
+/// Build the intent write from the bytes encoded from this same row.
+pub(super) fn write_intent<'a, R, B, W, E, Encode, Write>(
+    namespace: &'a str, key: &'a str, row: &R, encode: Encode, write: Write,
+) -> (out: Result<W, E>)
+    where Encode: FnOnce(&R) -> Result<B, E>, Write: FnOnce(&'a str, &'a str, B) -> W,
+    requires encode.requires((row,)),
+        forall|bytes: B| #[trigger] encode.ensures((row,), Ok(bytes))
+            ==> write.requires((namespace, key, bytes)),
+    ensures match out {
+        Ok(work) => exists|bytes: B| #[trigger] encode.ensures((row,), Ok(bytes))
+            && write.ensures((namespace, key, bytes), work),
+        Err(error) => encode.ensures((row,), Err(error)),
+    },
+{
+    let bytes = encode(row)?;
+    let work = intent_address(namespace, key, |ns: &'a str, at: &'a str| -> (out: W)
+        requires ns == namespace, at == key, write.requires((namespace, key, bytes)),
+        ensures write.ensures((ns, at, bytes), out),
+    { write(ns, at, bytes) });
+    Ok(work)
+}
+
 }
