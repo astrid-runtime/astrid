@@ -57,6 +57,16 @@ pub(super) fn observe_child_pid<'a, P: ?Sized, C: ?Sized + 'a, Child, Pid>(
     pid(target)
 }
 
+/// Build a tracked reaper with the same child, mount and injection guard.
+pub(super) fn reaper_work<C, M, I, W, Build: FnOnce(C, Option<M>, Option<I>) -> W>(
+    child: C, mount: Option<M>, injection: Option<I>, build: Build,
+) -> (work: W)
+    requires build.requires((child, mount, injection)),
+    ensures build.ensures((child, mount, injection), work),
+{
+    build(child, mount, injection)
+}
+
 #[cfg(verus_keep_ghost)]
 pub(super) enum Check<P,E,M> {
     Principal(Seq<char>, bool),

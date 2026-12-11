@@ -6,6 +6,19 @@ use vstd::std_specs::hash::hash_map_inv;
 
 verus! {
 
+/// The reaper receives the exact obligations removed from the process row.
+fn tracked_reaper_keeps_cleanup(child: u64, mount: Option<u64>, injection: Option<u64>)
+    -> (work: (u64, Option<u64>, Option<u64>))
+    ensures work == (child, mount, injection),
+{
+    crate::spawn_admission::reaper_work(child, mount, injection,
+        |child: u64, mount: Option<u64>, injection: Option<u64>|
+            -> (work: (u64, Option<u64>, Option<u64>))
+            ensures work == (child, mount, injection),
+        { (child, mount, injection) },
+    )
+}
+
 /// Compose one-shot custody construction and the spawn adapter's host-gate check.
 fn gate_free_context_refuses_process_launch(capsule: &str, command: &str)
     -> (out: (Option<String>, u64, u64, u64))

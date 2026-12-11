@@ -95,16 +95,19 @@ impl Drop for ManagedProcess {
             kill_and_reap(&mut child);
             let injection = self.injection_guard.take();
             let mount = self.process_storage_mount.take();
-            tracker.reapers.spawn_on(
-                async move {
+            let reap = super::spawn_admission::reaper_work(
+                child,
+                mount,
+                injection,
+                |mut child, mount, injection| async move {
                     let _ = child.wait().await;
                     if let Some(mount) = mount {
                         mount.close_async().await;
                     }
                     drop(injection);
                 },
-                &runtime,
             );
+            tracker.reapers.spawn_on(reap, &runtime);
         } else {
             kill_and_reap(&mut child);
         }
