@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "DNS polling may substitute the task context at the authority adapter",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "ensures poll.ensures((input,),out),",
+            "ensures exists|other:I| #[trigger] poll.ensures((other,),out),"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "DNS worker may start without a live binding",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
         lambda source: replace_once(source,

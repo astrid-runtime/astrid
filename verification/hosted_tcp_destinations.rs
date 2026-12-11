@@ -527,7 +527,16 @@ fn dns_poll_uses_bound_input<I,T,Effect>(bound:bool, live_device:bool, cancelled
     ensures if !bound || !live_device || cancelled { out.is_none() }
         else { out matches Some(value) && effect.ensures((input,),value) },
 {
-    crate::tcp_destinations::dns_bound_effect(bound && live_device && !cancelled,input,effect)
+    crate::tcp_destinations::poll_bound_dns(input,
+        |observed:I| -> (selected:Option<T>)
+            requires bound && live_device && !cancelled ==> effect.requires((observed,)),
+            ensures if !bound || !live_device || cancelled { selected.is_none() }
+                else { selected matches Some(value) && effect.ensures((observed,),value) },
+        {
+            if !live_device || !bound { None }
+            else { crate::tcp_destinations::dns_bound_effect(!cancelled,observed,effect) }
+        },
+    )
 }
 
 fn dns_worker_start_respects_principal_retirement<I,T,Effect>(

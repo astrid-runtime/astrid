@@ -149,24 +149,25 @@ where
                 .await
             });
             let work = std::future::poll_fn(|cx| {
-                let poll = || {
-                    directory
-                        .with_bound_input(&principal, owner, cx, |cx| {
-                            super::destinations::dns_bound_effect(
-                                !cancel.is_cancelled(),
-                                cx,
-                                |cx| resolve.as_mut().poll(cx),
-                            )
-                            .unwrap_or(Poll::Ready(Err(ErrorCode::Closed)))
-                        })
-                        .unwrap_or(Poll::Ready(Err(ErrorCode::Closed)))
-                };
-                match device {
-                    Some(device) => device
-                        .with_live_poll(poll)
-                        .unwrap_or(Poll::Ready(Err(ErrorCode::Closed))),
-                    None => poll(),
-                }
+                super::destinations::poll_bound_dns(cx, |cx| {
+                    let poll = || {
+                        directory
+                            .with_bound_input(&principal, owner, cx, |cx| {
+                                super::destinations::dns_bound_effect(
+                                    !cancel.is_cancelled(),
+                                    cx,
+                                    |cx| resolve.as_mut().poll(cx),
+                                )
+                            })
+                            .ok()
+                            .flatten()
+                    };
+                    match device {
+                        Some(device) => device.with_live_poll(poll).flatten(),
+                        None => poll(),
+                    }
+                })
+                .unwrap_or(Poll::Ready(Err(ErrorCode::Closed)))
             });
             let addresses = match device {
                 Some(device) => device.while_live(work).await.ok_or(ErrorCode::Closed)?,

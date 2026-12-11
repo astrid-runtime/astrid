@@ -254,6 +254,15 @@ pub(super) fn dns_bound_effect<I,T,Effect>(live:bool, input:I, effect:Effect)
     if live { Some(effect(input)) } else { None }
 }
 
+/// Poll the resolver through the authority adapter with the original task context.
+pub(super) fn poll_bound_dns<I,T,Poll>(input:I, poll:Poll) -> (out:Option<T>)
+    where Poll:FnOnce(I)->Option<T>,
+    requires poll.requires((input,)),
+    ensures poll.ensures((input,),out),
+{
+    poll(input)
+}
+
 /// A missing device or caller binding cannot admit a DNS worker.
 pub(super) fn dns_worker_may_start(observed:Option<Option<bool>>) -> (out:bool)
     ensures out == (observed == Some(Some(true))),
