@@ -252,7 +252,9 @@ impl http_v10::HostHttpStream for HostState {
     }
 
     fn drop(&mut self, rep: Resource<http_v10::HttpStream>) -> wasmtime::Result<()> {
-        stream_drop(self, rep.rep());
+        if rep.owned() {
+            stream_drop(self, rep.rep());
+        }
         Ok(())
     }
 }
@@ -362,7 +364,9 @@ impl http_v11::HostHttpStream for HostState {
     }
 
     fn drop(&mut self, rep: Resource<HttpStream>) -> wasmtime::Result<()> {
-        stream_drop(self, rep.rep());
+        if rep.owned() {
+            stream_drop(self, rep.rep());
+        }
         Ok(())
     }
 }

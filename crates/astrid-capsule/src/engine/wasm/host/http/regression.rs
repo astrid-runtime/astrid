@@ -117,6 +117,40 @@ async fn dropping_a_closed_stream_preserves_the_next_response() {
     second_peer.await.unwrap();
 }
 
+#[tokio::test]
+async fn borrowed_http_destructors_keep_live_response_in_both_abis() {
+    use super::{http_v10, http_v11};
+    use wasmtime::component::Resource;
+
+    let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec();
+    let Some((addr, server)) = one_shot_server(response).await else {
+        return;
+    };
+    let mut state = exempt_state(tokio::runtime::Handle::current(), addr.port());
+    let opts = super::options::ResolvedOptions::v10_defaults(&state.http_limits);
+    let stream = state
+        .http_stream_backend(get_request(format!("http://{addr}/")), opts)
+        .await
+        .unwrap();
+    let rep = stream.rep();
+    let unrelated = state.resource_table.push("keep").unwrap();
+
+    http_v10::HostHttpStream::drop(&mut state, Resource::new_borrow(rep)).unwrap();
+    assert!(state.active_http_streams.contains_key(&u64::from(rep)));
+    http_v11::HostHttpStream::drop(&mut state, Resource::new_borrow(rep)).unwrap();
+    assert_eq!(
+        http_v11::HostHttpStream::read_chunk(&mut state, Resource::new_borrow(rep))
+            .await
+            .unwrap(),
+        b"ok"
+    );
+    http_v11::HostHttpStream::drop(&mut state, stream).unwrap();
+    assert!(state.active_http_streams.is_empty());
+    assert_eq!(state.resource_table.delete(unrelated).unwrap(), "keep");
+    assert!(state.resource_table.is_empty());
+    server.await.unwrap();
+}
+
 /// A caller-requested `max_redirects` above the host ceiling must clamp down
 /// to `MAX_HTTP_REDIRECTS`, never raise it. Fails without the `.min(...)`.
 #[test]
