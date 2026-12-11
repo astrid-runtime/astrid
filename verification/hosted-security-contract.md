@@ -442,7 +442,9 @@ drain counting. Tokio scheduling, engine teardown including process
 descendants, and joining everything after a crash remain native obligations.
 
 After a replacement publishes, a tracked task takes the exact retired handle
-before audit or any other await. If exclusive access is delayed, the restart
+before audit or any other await. Its checked submission passes the retired
+handle, kernel work permit, device admission and exclusive-acquisition callback
+to the same native task adapter. If exclusive access is delayed, the restart
 reports cleanup still running after the existing observation window. That
 window does not bound the cleanup task or release its kernel work and, for
 install activation, device admission. The task holds the retired generation

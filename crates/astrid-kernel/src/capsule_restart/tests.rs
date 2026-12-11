@@ -1,8 +1,5 @@
 use super::{RestartOutcome, wait_for_retired_runtime};
-use crate::{
-    capsule_retirement::{RetirementAdmission, unload_exclusive},
-    runtime_work::RuntimeWork,
-};
+use crate::{capsule_retirement::RetirementAdmission, runtime_work::RuntimeWork};
 use astrid_capsule::capsule::{Capsule, CapsuleState};
 use astrid_capsule::context::CapsuleContext;
 use astrid_capsule_types::{
@@ -206,9 +203,9 @@ async fn published_replacement_reports_the_actual_exclusive_unload_result() {
         let work = Arc::new(RuntimeWork::default());
         let admission = RetirementAdmission::reserve(&work, ()).unwrap();
         let (exclusive, started) = tokio::sync::oneshot::channel();
-        let retired = admission.spawn(unload_exclusive(previous, move || {
+        let retired = admission.spawn_unload(previous, move || {
             exclusive.send(()).unwrap();
-        }));
+        });
         let outcome = wait_for_retired_runtime(&id, started, retired).await;
         if fails {
             assert!(
@@ -232,9 +229,9 @@ async fn replacement_observation_timeout_leaves_the_retired_runtime_owned() {
     let work = Arc::new(RuntimeWork::default());
     let admission = RetirementAdmission::reserve(&work, ()).unwrap();
     let (exclusive, started) = tokio::sync::oneshot::channel();
-    let retired = admission.spawn(unload_exclusive(previous, move || {
+    let retired = admission.spawn_unload(previous, move || {
         assert!(exclusive.send(()).is_err());
-    }));
+    });
     let outcome = wait_for_retired_runtime(&id, started, retired).await;
     assert!(matches!(outcome, RestartOutcome::OldInstanceLingering));
 

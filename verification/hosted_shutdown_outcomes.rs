@@ -54,6 +54,21 @@ fn detached_callback_retains_the_original_admission<C, G, F, Wrap, Complete>(
     crate::process_storage_cleanup_guard::retain(slot, guard, finish, wrap, complete);
 }
 
+// Submission of detached cleanup preserves the old runtime, both admissions
+// and its exclusive-acquisition observer together through the native adapter.
+fn detached_restart_submits_original_cleanup_custody(
+    retired: u64, work: u64, device: u64, observer: u64,
+) -> (submitted: (u64, u64, u64, u64))
+    ensures submitted == (retired, work, device, observer),
+{
+    crate::capsule_retirement_custody::submit(retired, work, device, observer,
+        |runtime: u64, held_work: u64, held_device: u64, started: u64|
+            -> (handle: (u64, u64, u64, u64))
+            ensures handle == (runtime, held_work, held_device, started),
+        { (runtime, held_work, held_device, started) },
+    )
+}
+
 // Failed native handoff returns the callback together with its captured guard.
 fn disconnected_capsule_cleanup_recovers_original_callback<C, G>(
     callback: C, guard: G,

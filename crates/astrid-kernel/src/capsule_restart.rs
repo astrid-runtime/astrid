@@ -1,8 +1,7 @@
 //! Principal-scoped replacement with lifecycle admission.
 
 use super::{
-    Kernel, PreparedRuntimeReplacement, capsule_audit,
-    capsule_retirement::{RetirementAdmission, unload_exclusive},
+    Kernel, PreparedRuntimeReplacement, capsule_audit, capsule_retirement::RetirementAdmission,
 };
 use astrid_capsule::registry::{RestartSnapshot, RuntimeId};
 use astrid_capsule_types::error::CapsuleError;
@@ -373,9 +372,9 @@ impl Kernel {
             },
         };
         let (exclusive, started) = tokio::sync::oneshot::channel();
-        let cleanup = retirement.spawn(unload_exclusive(previous, move || {
+        let cleanup = retirement.spawn_unload(previous, move || {
             let _ = exclusive.send(());
-        }));
+        });
         capsule_audit::record_capsule_loaded(self, principal, identity, "replace").await;
 
         let outcome = wait_for_retired_runtime(id, started, cleanup).await;

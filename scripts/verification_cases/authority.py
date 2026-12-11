@@ -300,6 +300,14 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "retired cleanup can submit a different work admission",
+            Path("crates/astrid-kernel/src/capsule_retirement/custody.rs"),
+            lambda text: replace_once(text,
+                "ensures spawn.ensures((retired, work, device, task), handle),",
+                "ensures exists|other: W| #[trigger] spawn.ensures((retired, other, device, task), handle),"),
+            Path("verification/hosted_shutdown_outcomes.rs"),
+        ),
+        (
             "replacement publication accepts readiness before activation",
             Path("crates/astrid-kernel/src/capsule_candidate/ownership.rs"),
             lambda text: replace_once(text,
