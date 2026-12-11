@@ -3,9 +3,20 @@ use super::{
     ArenaLocation, ObjectId, ObjectRecord, arena_span as span, root_wire::Scheme,
     verified_record as record,
 };
+use std::collections::BTreeMap;
 use vstd::prelude::*;
 
 verus! {
+/// Store the decoded record under the exact name supplied by indexed delivery.
+pub(super) fn collect_record(records:&mut BTreeMap<ObjectId,ObjectRecord>,id:ObjectId,record:ObjectRecord)
+    requires vstd::std_specs::btree::btree_map_inv(old(records)),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures vstd::std_specs::btree::btree_map_inv(final(records)),
+        final(records)@ == old(records)@.insert(id,record),
+{
+    records.insert(id,record);
+}
+
 pub(super) enum Error { Bounds, Envelope(span::Error), Record(record::Error<record::BodyError>) }
 
 type FrameReadError<E> =

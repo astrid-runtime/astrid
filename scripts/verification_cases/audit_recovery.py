@@ -583,3 +583,12 @@ def audit_durability_consumers():
             "        if indexed.contains_key(&id) { indexed.insert(id,record); }",
         ),
     )
+    yield (
+        "indexed collector replaces the requested key",
+        Path("crates/astrid-storage/src/engine/durable/format/indexed_frame.rs"),
+        lambda text: replace_once(
+            text,
+            "    records.insert(id,record);",
+            "    records.insert(ObjectId::new([0;32]),record);",
+        ),
+    )

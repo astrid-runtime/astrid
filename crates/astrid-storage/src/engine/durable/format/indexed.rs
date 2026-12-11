@@ -123,7 +123,7 @@ pub(in crate::engine::durable) fn read_indexed_objects<
         identity,
         limits,
         |expected_id, _location, record, _payload| {
-            records.insert(expected_id, record);
+            super::indexed_frame::collect_record(&mut records, expected_id, record);
             Ok(())
         },
     )?;

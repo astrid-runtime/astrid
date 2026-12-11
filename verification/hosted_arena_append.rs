@@ -641,6 +641,38 @@ fn preload_wave(frontier:&std::collections::BTreeSet<crate::ObjectId>,
     }
 }
 
+/// The production indexed collector installs the authenticated bytes under their requested ID.
+fn collect_indexed_frame<H,I>(table:&mut std::collections::BTreeMap<crate::ObjectId,crate::ObjectRecord>,
+    span:&[u8],base:u64,row:(crate::ObjectId,frame::ArenaLocation),format:crate::indexed_frame::Format,
+    hash:H,identify:I) -> (out:Result<(),crate::indexed_frame::Error>)
+    where H:FnOnce([u8;8],u64,&[u8])->[u8;32], I:FnOnce(&crate::ObjectRecord)->[u8;32],
+    requires vstd::std_specs::btree::btree_map_inv(old(table)),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|n:u64,p:&[u8]| #[trigger] hash.requires((format.magic,n,p)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures match out {
+        Ok(()) => {
+            let (id,loc) = row;
+            let start = loc.offset as int - base + frame::WIDTH;
+            let record = final(table)@[id];
+            let body = span@.subrange(start,start+loc.payload_len);
+            &&& final(table)@ == old(table)@.insert(id,record)
+            &&& crate::indexed_frame::fits(span@,base,loc)
+            &&& crate::verified_record::record_at(body,40,format.scheme,record)
+            &&& body.subrange(8,40) == id.digest()
+            &&& (exists|d:[u8;32]| #[trigger] identify.ensures((&record,),d) && d@ == id.digest())
+        },
+        Err(_) => final(table)@ == old(table)@,
+    },
+{
+    let (id,loc) = row;
+    let (record,body) = crate::indexed_frame::read(span,base,loc,id,format,hash,identify)?;
+    let ghost payload_start = loc.offset as int - base + frame::WIDTH;
+    assert(body@ == span@.subrange(payload_start,payload_start+loc.payload_len));
+    crate::indexed_frame::collect_record(table,id,record);
+    Ok(())
+}
+
 /// Deliver an interior indexed frame to recovery and follow only owning
 /// references of the exact record whose digest was checked against the index.
 fn indexed_preload<H:FnOnce([u8;8],u64,&[u8])->[u8;32],I:FnOnce(&crate::ObjectRecord)->[u8;32]>(
