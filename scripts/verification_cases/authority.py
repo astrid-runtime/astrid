@@ -272,6 +272,13 @@ def defects():
         ),
 
         (
+            "guest sleep may complete without its signed-device retirement guard",
+            sleep,
+            lambda text: replace_once(text,
+                "let device_live = !matches!(&guard, Some(None));",
+                "let device_live = true;"),
+        ),
+        (
             "guest timer may substitute its acquired host slot",
             sleep,
             lambda text: replace_once(text,

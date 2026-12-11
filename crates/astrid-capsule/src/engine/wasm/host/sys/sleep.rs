@@ -76,16 +76,12 @@ pub(super) fn finish(
         });
     }
 
-    let retirement_guard = device.map(DeviceSession::hold_live);
-    let device_live = !matches!(retirement_guard, Some(None));
-    let result = sleep_admission::complete_sleep(
+    sleep_admission::finish_with_device_guard(
+        device.map(DeviceSession::hold_live),
         completed,
         !cancel.is_cancelled(),
-        device_live,
         duration_ns,
         yielded,
         ErrorCode::Cancelled,
-    );
-    drop(retirement_guard);
-    result
+    )
 }

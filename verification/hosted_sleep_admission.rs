@@ -1,6 +1,6 @@
 //! Compose the guest timer bound and the progress update.
 
-use crate::sleep_admission::{SLEEP_NS_CAP, complete_sleep, sleep_duration};
+use crate::sleep_admission::{SLEEP_NS_CAP, finish_with_device_guard, sleep_duration};
 use vstd::prelude::*;
 
 verus! {
@@ -17,8 +17,9 @@ fn guest_sleep_result(
     match sleep_duration(requested) {
         None => (Err(1), progress),
         Some(duration) => {
-            let result = complete_sleep(
-                timer_elapsed, invocation_live, device_live, duration, &mut progress, 2,
+            let observed = Some(if device_live { Some(()) } else { None });
+            let result = finish_with_device_guard(
+                observed, timer_elapsed, invocation_live, duration, &mut progress, 2,
             );
             (result, progress)
         },

@@ -35,6 +35,24 @@ pub(super) fn host_slot_timer<S,D,T,Timer>(slot:S, duration:D, timer:Timer) -> (
     timer(slot,duration)
 }
 
+/// A signed device must supply its retirement guard to admit completion.
+pub(super) fn finish_with_device_guard<G,E>(
+    guard:Option<Option<G>>, timer_elapsed:bool, invocation_live:bool,
+    duration:u64, yielded:&mut bool, cancelled:E,
+) -> (out:Result<(),E>)
+    ensures out == if timer_elapsed && invocation_live && guard != Some(None) {
+        Ok(())
+    } else { Err(cancelled) },
+    *final(yielded) == (*old(yielded) || timer_elapsed && invocation_live
+        && guard != Some(None) && duration > 0),
+{
+    let device_live = !matches!(&guard, Some(None));
+    let result = complete_sleep(timer_elapsed,invocation_live,device_live,duration,yielded,cancelled);
+    // Keep ownership until after the progress write and result selection.
+    let _retirement_guard = guard;
+    result
+}
+
 pub(super) fn complete_sleep<E>(
     timer_elapsed: bool, invocation_live: bool, device_live: bool,
     duration: u64, yielded: &mut bool, cancelled: E,
