@@ -64,6 +64,38 @@ fn cancelled_pool_retirement_preserves_retry(pool: &mut Option<u64>, completed: 
     observed
 }
 
+/// Release idle Stores only after completion of the selected eviction task.
+pub(super) fn finish_pool_retirement<T, R, Finished, Release>(
+    task: &Option<T>, finished: Finished, release: Release,
+) -> (out: Option<R>)
+    where Finished: FnOnce(&T) -> bool, Release: FnOnce() -> R,
+    requires task matches Some(task) ==> finished.requires((task,)),
+        (task.is_none() || (task matches Some(id) && finished.ensures((id,), true)))
+            ==> release.requires(()),
+    ensures match *task {
+        None => out matches Some(stores) && release.ensures((), stores),
+        Some(task) => finished.ensures((&task,), out.is_some())
+            && (out matches Some(stores) ==> release.ensures((), stores)),
+    },
+{
+    match task.as_ref() {
+        Some(task) if !finished(task) => None,
+        _ => Some(release()),
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn pool_waits_for_its_own_evictor(task: Option<u64>, completed: u64, idle_stores: u64)
+    -> (out: Option<u64>)
+    ensures out == if task.is_none() || task == Some(completed) { Some(idle_stores) } else { None },
+{
+    finish_pool_retirement(&task,
+        |observed: &u64| -> (done: bool) ensures done == (*observed == completed),
+        { *observed == completed },
+        || -> (released: u64) ensures released == idle_stores, { idle_stores },
+    )
+}
+
 pub(super) fn shut_down_processes_then_reset<T, S, C, R, H, F>(
     registry: &Option<T>,
     channels: C,

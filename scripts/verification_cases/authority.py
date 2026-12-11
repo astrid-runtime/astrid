@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "pool retirement releases Stores while its evictor is pending",
+            Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
+            lambda text: replace_once(text,
+                "Some(task) if !finished(task) => None,",
+                "Some(task) if finished(task) => None,"),
+        ),
+        (
             "cancelled Store pool retirement clears the retained pool",
             Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
             lambda text: replace_once(text,

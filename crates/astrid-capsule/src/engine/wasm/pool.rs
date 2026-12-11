@@ -314,15 +314,19 @@ impl CapsuleInstancePool {
         self.permits.close();
         if let Some(task) = &self.evict_task {
             task.abort();
-            while !task.is_finished() {
-                tokio::task::yield_now().await;
-            }
         }
-        let stores = {
-            let mut available = self.available.lock().expect("instance pool mutex poisoned");
-            std::mem::take(&mut *available)
-        };
-        drop(stores);
+        let release = || std::mem::take(&mut *self.available.lock().expect("poisoned pool"));
+        loop {
+            if let Some(stores) = super::worker_join::finish_pool_retirement(
+                &self.evict_task,
+                JoinHandle::is_finished,
+                release,
+            ) {
+                drop(stores);
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
     }
 
     /// Invoke the production Store factory twice.
