@@ -15,6 +15,15 @@ pub(super) fn system_key(namespace: &str, key: &str) -> (encoded: String)
     encoded
 }
 
+/// Bind all arguments carried to a write in the fixed audit scope.
+pub(super) fn system_write<T>(namespace: &str, key: &str, value: T)
+    -> (write: (String, T))
+    ensures write.0@ == namespace@ + seq![':'] + key@,
+        write.1 == value,
+{
+    (system_key(namespace, key), value)
+}
+
 pub(super) enum Index {
     Entry(u128),
     Session(u128),

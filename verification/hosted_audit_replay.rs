@@ -332,4 +332,18 @@ fn hosted_append_intent_address(namespace: &str, key: &str)
     (crate::audit_binding::AUDIT_SYSTEM_NAMESPACE, crate::audit_binding::system_key(namespace, key))
 }
 
+/// The scoped adapter hands the tree the full address, expected value and
+/// replacement returned by the audit write preparation.
+fn hosted_audit_conditional_write<'a>(
+    namespace: &str, key: &str, expected: Option<&'a Vec<u8>>, value: Vec<u8>,
+) -> (write: (&'static str, String, Option<&'a Vec<u8>>, Vec<u8>))
+    ensures write.0@ == "system:control:audit"@,
+        write.1@ == namespace@ + seq![':'] + key@,
+        write.2 == expected,
+        write.3 == value,
+{
+    let (encoded, (expected, value)) = crate::audit_binding::system_write(namespace, key, (expected, value));
+    (crate::audit_binding::AUDIT_SYSTEM_NAMESPACE, encoded, expected, value)
+}
+
 }

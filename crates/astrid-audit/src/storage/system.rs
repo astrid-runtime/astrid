@@ -1,6 +1,6 @@
 //! Host-only namespace adapter for the authoritative system audit projection.
 
-use super::binding::{AUDIT_SYSTEM_NAMESPACE, system_key};
+use super::binding::{AUDIT_SYSTEM_NAMESPACE, system_key, system_write};
 use astrid_storage::{
     KvBatchCondition, KvBatchMutation, KvBatchOutcome, KvEntryKey, KvMutationBatch, KvStore,
     ScopedKvStore, StorageResult,
@@ -45,7 +45,8 @@ impl KvStore for AuditSystemNamespace {
     }
 
     async fn set(&self, namespace: &str, key: &str, value: Vec<u8>) -> StorageResult<()> {
-        self.scoped.set(&system_key(namespace, key), value).await
+        let (key, value) = system_write(namespace, key, value);
+        self.scoped.set(&key, value).await
     }
 
     async fn delete(&self, namespace: &str, key: &str) -> StorageResult<bool> {
@@ -115,9 +116,8 @@ impl KvStore for AuditSystemNamespace {
         expected: Option<&[u8]>,
         new: Vec<u8>,
     ) -> StorageResult<bool> {
-        self.scoped
-            .compare_and_swap(&system_key(namespace, key), expected, new)
-            .await
+        let (key, (expected, new)) = system_write(namespace, key, (expected, new));
+        self.scoped.compare_and_swap(&key, expected, new).await
     }
 
     async fn apply_batch(&self, batch: &KvMutationBatch) -> StorageResult<KvBatchOutcome> {

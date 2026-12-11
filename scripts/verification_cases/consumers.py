@@ -279,6 +279,12 @@ def consumer_defects():
         lambda text: replace_once(text, 'AUDIT_SYSTEM_NAMESPACE: &str = "system:control:audit";', 'AUDIT_SYSTEM_NAMESPACE: &str = "system:control:other";'),
         Path("verification/hosted_audit_replay.rs"),
     )
+    yield (
+        "audit write loses the original payload binding",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text, "        write.1 == value,", "        true,"),
+        Path("verification/hosted_audit_replay.rs"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [
