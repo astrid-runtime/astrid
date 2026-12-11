@@ -309,6 +309,58 @@ pub(super) fn admits_validated_child<I>(pointer:&Child<I,NodeTotals>,parent_leve
         && level.checked_add(1) == Some(parent_level)
 }
 
+#[derive(Debug)]
+pub(super) struct ValidatedNode {
+    pub(super) minimum_key:Vec<u8>,
+    pub(super) maximum_key:Vec<u8>,
+    pub(super) level:u16,
+    pub(super) totals:NodeTotals,
+}
+
+pub(super) enum BranchValidationError { Summary, Overlap }
+
+pub(super) open spec fn admitted_prefix(branch:&Branch<ObjectId,NodeTotals>,children:Seq<ValidatedNode>,n:int) -> bool {
+    forall|i:int| 0 <= i < n ==> {
+        let child = #[trigger] children[i];
+        &&& matches_validated_child(&branch.children@[i],branch.level,child.minimum_key@,child.level,child.totals)
+        &&& i > 0 ==> encoding::below(children[i-1].maximum_key@,child.minimum_key@)
+    }
+}
+
+/// Check each consumed summary and the preceding range before moving to its neighbor.
+pub(super) fn admit_branch_children(branch:&Branch<ObjectId,NodeTotals>,children:&[ValidatedNode])
+    -> (out:Result<(),BranchValidationError>)
+    ensures out.is_ok() ==> children.len() == branch.children.len() &&
+        admitted_prefix(branch,children@,children.len() as int),
+{
+    if children.len() != branch.children.len() {return Err(BranchValidationError::Summary);}
+    let mut i = 0usize;
+    while i < children.len()
+        invariant i <= children.len(), children.len() == branch.children.len(),
+            admitted_prefix(branch,children@,i as int),
+        decreases children.len()-i,
+    {
+        let child = &children[i];
+        if !admits_validated_child(&branch.children[i],branch.level,&child.minimum_key,child.level,child.totals) {
+            return Err(BranchValidationError::Summary);
+        }
+        if i > 0 && !encoding::bytewise_less(&children[i.saturating_sub(1)].maximum_key,&child.minimum_key) {
+            return Err(BranchValidationError::Overlap);
+        }
+        assert(admitted_prefix(branch,children@,i as int+1)) by {
+            assert forall|j:int| 0 <= j <= i implies {
+                let child = #[trigger] children@[j];
+                &&& matches_validated_child(&branch.children@[j],branch.level,child.minimum_key@,child.level,child.totals)
+                &&& j > 0 ==> encoding::below(children@[j-1].maximum_key@,child.minimum_key@)
+            } by {
+                if j == i && i > 0 { assert(children@[i as int-1].maximum_key@ == children@[i.saturating_sub(1) as int].maximum_key@); }
+            }
+        };
+        i = i.saturating_add(1);
+    }
+    Ok(())
+}
+
 /// Check fence ordering before evaluating sums, preserving native error precedence.
 fn canonical<I>(rows:&[Child<I,NodeTotals>],expected:NodeTotals) -> (out:Option<bool>)
     ensures out == if !ordered(rows@,rows.len() as nat) { Some(false) } else {

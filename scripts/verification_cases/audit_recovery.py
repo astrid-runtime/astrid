@@ -1227,3 +1227,12 @@ def audit_durability_consumers():
             "rows.insert(0, summary);",
         ),
     )
+    yield (
+        "checkpoint branch admits overlapping child ranges",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_summary.rs"),
+        lambda text: replace_once(
+            text,
+            "if i > 0 && !encoding::bytewise_less(&children[i.saturating_sub(1)].maximum_key,&child.minimum_key) {",
+            "if i > 0 && false {",
+        ),
+    )

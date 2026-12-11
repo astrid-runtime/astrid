@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 use crate::engine::KvProjectionEngine;
 use crate::storage_model::ObjectId;
 
-use super::checkpoint_summary::{self, ExpansionError, ValidationMark};
+use super::checkpoint_summary::{
+    self, BranchValidationError, ExpansionError, ValidatedNode, ValidationMark,
+};
 use super::checkpoint_totals::TotalOverflow;
 use super::context::TreeContext;
 use super::node::{Node, NodeHandle, NodeTotals, ValueSlot};
@@ -133,14 +135,6 @@ impl TreeValidation {
             quota_bytes,
         }
     }
-}
-
-#[derive(Clone, Debug)]
-struct ValidatedNode {
-    minimum_key: Vec<u8>,
-    maximum_key: Vec<u8>,
-    level: u16,
-    totals: NodeTotals,
 }
 
 pub(super) fn validate_composite_key(id: ObjectId, key: &[u8]) -> StorageResult<()> {
@@ -362,30 +356,13 @@ where
                         .map_err(|_| {
                             invalid(handle.object, "persistent KV child validation is missing")
                         })?;
-                for (index, (pointer, child)) in branch.children.iter().zip(&children).enumerate() {
-                    if !checkpoint_summary::admits_validated_child(
-                        pointer,
-                        branch.level,
-                        &child.minimum_key,
-                        child.level,
-                        child.totals,
-                    ) {
-                        return Err(invalid(
-                            handle.object,
-                            "persistent KV child summary disagrees",
-                        ));
-                    }
-                    if let Some(previous) = index
-                        .checked_sub(1)
-                        .and_then(|previous| children.get(previous))
-                        && !super::encoding::bytewise_less(
-                            &previous.maximum_key,
-                            &child.minimum_key,
-                        )
-                    {
-                        return Err(invalid(handle.object, "persistent KV child ranges overlap"));
-                    }
-                }
+                checkpoint_summary::admit_branch_children(branch, &children).map_err(|error| {
+                    let message = match error {
+                        BranchValidationError::Summary => "persistent KV child summary disagrees",
+                        BranchValidationError::Overlap => "persistent KV child ranges overlap",
+                    };
+                    invalid(handle.object, message)
+                })?;
                 let totals = children
                     .iter()
                     .try_fold(NodeTotals::default(), |total, child| {
