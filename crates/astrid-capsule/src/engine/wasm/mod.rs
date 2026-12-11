@@ -85,6 +85,8 @@ pub mod host_state;
 mod interruption_tests;
 mod invocation_failure;
 mod invocation_owner;
+mod one_shot_process;
+use one_shot_process::native::one_shot_process_state;
 mod mount_selection;
 mod native_logs;
 mod principal_tracker;
@@ -3838,6 +3840,8 @@ async fn build_lifecycle_host_state(
         home_mount = build_principal_home(store, &principal, uid);
     }
 
+    let (security, resource_table, process_tracker, persistent_processes) =
+        one_shot_process_state(&tokio::runtime::Handle::current());
     Ok(HostState {
         wasi_ctx: build_wasi_ctx(),
         // Lifecycle hooks run outside the kernel's target profile and shared
@@ -3849,7 +3853,7 @@ async fn build_lifecycle_host_state(
             principal.clone(),
             memory_ledger,
         ),
-        resource_table: wasmtime::component::ResourceTable::new(),
+        resource_table,
         principal: principal.clone(),
         system_runtime: false,
         runtime_owner_uid: admitted_uid,
@@ -3903,7 +3907,7 @@ async fn build_lifecycle_host_state(
         file_secret_root,
         ipc_publish_patterns: Vec::new(),
         ipc_subscribe_patterns: Vec::new(),
-        security: None,
+        security,
         hook_manager: None,
         capsule_registry: None,
         runtime_handle: tokio::runtime::Handle::current(),
@@ -3947,12 +3951,8 @@ async fn build_lifecycle_host_state(
         interceptor_handles: Vec::new(),
         allowance_store: None,
         identity_store: None,
-        process_tracker: Arc::new(host::process::ProcessTracker::new()),
-        // Lifecycle hooks never spawn persistent processes (no run loop); a
-        // throwaway registry satisfies the field. Reaped when this state drops.
-        persistent_processes: Arc::new(host::process::PersistentProcessRegistry::new(
-            tokio::runtime::Handle::current(),
-        )),
+        process_tracker,
+        persistent_processes,
         net_stream_count: 0,
         capsule_net_stream_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         local_net_stream_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),

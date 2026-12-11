@@ -6,14 +6,21 @@ use vstd::std_specs::hash::hash_map_inv;
 
 verus! {
 
-/// The production selector shared by the three spawn variants rejects
-/// a context constructed without a host gate before a host check can run.
+/// Compose one-shot custody construction and the spawn adapter's host-gate check.
 fn gate_free_context_refuses_process_launch(capsule: &str, command: &str)
-    -> (out: Option<String>)
-    ensures out matches Some(reason) && reason@ == "no security gate configured"@,
+    -> (out: (Option<String>, u64, u64, u64))
+    ensures out.0 matches Some(reason) && reason@ == "no security gate configured"@,
+        out.1 == 1, out.2 == 2, out.3 == 3,
 {
-    crate::spawn_admission::host_refusal(None::<&u64>, capsule, command,
-        |_: &u64, _: &str, _: &str| None)
+    let (gate, table, tracker, registry): (Option<u64>, u64, u64, u64) =
+        crate::one_shot_process::fresh(
+            || -> (r: u64) ensures r == 1, { 1 },
+            || -> (r: u64) ensures r == 2, { 2 },
+            || -> (r: u64) ensures r == 3, { 3 },
+        );
+    let refusal = crate::spawn_admission::host_refusal(gate.as_ref(), capsule, command,
+        |_: &u64, _: &str, _: &str| None);
+    (refusal, table, tracker, registry)
 }
 
 struct Dispatch { calls: Vec<u32> }

@@ -17,7 +17,7 @@ impl HostState {
     /// breaking the hooks crate.
     ///
     /// Everything the caller genuinely varies (identity, VFS, KV, secret store,
-    /// HTTP limits, runtime handle, process registries) is supplied via
+    /// HTTP limits, runtime handle) is supplied via
     /// [`HookHostStateParams`]; every other field is the fail-closed hook default:
     /// no home/tmp mounts, no security gate, no identity/allowance/registry, no
     /// per-invocation overlays, no held capabilities or local-egress exemptions,
@@ -41,13 +41,13 @@ impl HostState {
             http_limits,
             event_bus,
             runtime_handle,
-            process_tracker,
-            persistent_processes,
         } = params;
+        let (security, resource_table, process_tracker, persistent_processes) =
+            crate::engine::wasm::one_shot_process_state(&runtime_handle);
 
         Self {
             wasi_ctx: wasmtime_wasi::WasiCtxBuilder::new().build(),
-            resource_table: wasmtime::component::ResourceTable::new(),
+            resource_table,
             store_meter,
             principal: astrid_core::PrincipalId::default(),
             system_runtime: false,
@@ -111,7 +111,7 @@ impl HostState {
             file_secret_root: None,
             ipc_publish_patterns: vec!["hook.v1.result.*".into()],
             ipc_subscribe_patterns: Vec::new(),
-            security: None,
+            security,
             hook_manager: None,
             capsule_registry: None,
             runtime_handle,

@@ -265,11 +265,6 @@ pub struct HookHostStateParams {
     pub event_bus: astrid_events::EventBus,
     /// Tokio runtime handle for bridging async in sync host fns.
     pub runtime_handle: tokio::runtime::Handle,
-    /// Child-process tracker (throwaway; reaped on drop).
-    pub process_tracker: Arc<ProcessTracker>,
-    /// Persistent-process registry (throwaway; hooks never spawn persistent
-    /// children).
-    pub persistent_processes: Arc<crate::engine::wasm::host::process::PersistentProcessRegistry>,
 }
 
 /// Shared state accessible to all host functions via `Store<HostState>`.

@@ -486,9 +486,13 @@ async fn external_hook_file_fields_remain_eager_and_pure_across_common_clears() 
         http_limits: base.http_limits,
         event_bus: base.event_bus.clone(),
         runtime_handle: base.runtime_handle.clone(),
-        process_tracker: Arc::clone(&base.process_tracker),
-        persistent_processes: Arc::clone(&base.persistent_processes),
     });
+    assert!(state.security.is_none());
+    assert!(!Arc::ptr_eq(&state.process_tracker, &base.process_tracker));
+    assert!(!Arc::ptr_eq(
+        &state.persistent_processes,
+        &base.persistent_processes
+    ));
     assert!(state.deferred_logs.root.is_none());
     assert!(state.effective_capsule_log().is_none());
     let parent = tempfile::tempdir().unwrap();

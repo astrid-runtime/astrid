@@ -153,6 +153,8 @@ mod spawn_admission;
 mod registry_keys;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/process/process_batch.rs"]
 mod process_batch;
+#[path = "../crates/astrid-capsule/src/engine/wasm/one_shot_process.rs"]
+mod one_shot_process;
 mod hosted_ephemeral_process;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/process/tracker_registry.rs"]
 mod tracker_registry;

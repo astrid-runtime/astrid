@@ -300,6 +300,12 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "one-shot process construction loses tracker provenance",
+            Path("crates/astrid-capsule/src/engine/wasm/one_shot_process.rs"),
+            lambda text: replace_once(text, "tracker.ensures((), state.2), ", ""),
+            Path("verification/hosted_ephemeral_process.rs"),
+        ),
+        (
             "process launch accepts a context with no host gate",
             Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
             lambda text: replace_once(text, "None => Some(MISSING_HOST_GATE.to_owned()),", "None => None,"),
