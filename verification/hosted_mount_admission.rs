@@ -129,8 +129,8 @@ fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
     receipt
 }
 
-fn windows_probe_receives_the_selected_lease_endpoint(lease: &(u64, u64)) -> (path: u64)
-    ensures path == lease.1,
+fn windows_probe_receives_the_selected_lease_endpoint(lease: &(u64, u64)) -> (selection: (&(u64, u64), u64))
+    ensures selection == (lease, lease.1),
 {
     crate::mount_retirement::select_endpoint_probe(
         lease,
