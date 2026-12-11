@@ -30,8 +30,11 @@
 //! before the effect; the effect runs only once a write-ahead entry is
 //! durable.
 
-//! HTTP requests and completions can await a durable receipt through
+//! HTTP requests can await a durable receipt through
 //! [`HostAuditSink::commit`]; append failures remain explicit in that receipt.
+//! A request's completion is handed to [`HostAuditSink::complete_http`], which
+//! waits for the sink to retry it, count a signed loss, or drop it, and
+//! returns no receipt.
 
 mod coverage;
 
@@ -254,10 +257,11 @@ pub trait HostAuditSink: Send + Sync {
     /// Append one record and wait until it is durable.
     ///
     /// For records that must not be lost to queue pressure or must precede
-    /// an effect: the HTTP host awaits this before a request leaves the host
-    /// and for the request's completion. A failed append must not fail the
-    /// caller; it returns a receipt without an `entry_id` and is logged. The
-    /// default enqueues the record through [`record`](Self::record) and
+    /// an effect: the HTTP host awaits this before a request leaves the host.
+    /// A request's completion is handed to the lane instead, where capacity
+    /// pressure is accounted as a signed loss. A failed append must not fail
+    /// the caller; it returns a receipt without an `entry_id` and is logged.
+    /// The default enqueues the record through [`record`](Self::record) and
     /// returns an empty receipt.
     fn commit<'a>(
         &'a self,

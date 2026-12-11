@@ -430,7 +430,11 @@ pub(super) struct Completion {
 }
 
 impl Completion {
-    /// Append the completion and wait until it is durable.
+    /// Hand the completion to the sink and wait until it has been admitted.
+    ///
+    /// The sink owns the append from there: it retries the record, counts one
+    /// signed loss, or drops it under its own rules, so this return is not a
+    /// durability receipt.
     pub(super) async fn commit(self) {
         let (sink, principal, record) = self.into_parts();
         sink.complete_http(principal, record).await;

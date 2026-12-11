@@ -404,13 +404,6 @@ impl KernelAuditSink {
         self.shutdown();
     }
 
-    fn note_detached_http_failure(&self, detail: &str) {
-        let mut health = self.queue.shared.health();
-        health.failed = health.failed.saturating_add(1);
-        health.last_error = Some(detail.to_owned());
-        warn!(security_event = true, %detail, "detached HTTP audit completion did not persist");
-    }
-
     /// Map a neutral host event onto the internal audit action, stamped with
     /// `actor`.
     ///
@@ -702,7 +695,13 @@ impl HostAuditSink for KernelAuditSink {
             Ok(runtime) => {
                 let receipt = runtime.block_on(self.commit(&principal, event, outcome));
                 if receipt.entry_id.is_none() {
-                    self.note_detached_http_failure("no durable receipt");
+                    // A direct append that returned no durable entry is not a
+                    // retry. Hand the same record to the writer, which retries
+                    // it or writes one signed loss, before the permit drops.
+                    self.enqueue(
+                        &principal,
+                        self.http_completion_call(&principal, event, outcome),
+                    );
                 }
             },
             Err(error) => {
