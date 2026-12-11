@@ -37,6 +37,59 @@ pub(super) fn after_workers_join<R, W, S, F: FnOnce() -> R>(
     if workers.is_empty() && services.is_empty() { Some(finish()) } else { None }
 }
 
+/// Observe completion for each Store-owning worker before declaring quiescence.
+pub(super) fn all_workers_finished<W, F: Fn(&W) -> bool>(
+    workers: &[W], finished: F,
+) -> (done: bool)
+    requires forall|worker: &W| #[trigger] finished.requires((worker,)),
+    ensures
+        done ==> forall|i: int| 0 <= i < workers@.len()
+            ==> #[trigger] finished.ensures((&workers@[i],), true),
+        !done ==> exists|i: int| 0 <= i < workers@.len()
+            && #[trigger] finished.ensures((&workers@[i],), false),
+{
+    let mut index = 0;
+    while index < workers.len()
+        invariant
+            index <= workers@.len(),
+            forall|worker: &W| #[trigger] finished.requires((worker,)),
+            forall|i: int| 0 <= i < index
+                ==> #[trigger] finished.ensures((&workers@[i],), true),
+        decreases workers@.len() - index,
+    {
+        if !finished(&workers[index]) {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+#[cfg(verus_keep_ghost)]
+fn quiescence_observes_each_selected_worker(workers: &[u64], completed_through: u64)
+    -> (done: bool)
+    ensures done == (forall|i: int| 0 <= i < workers@.len()
+        ==> #[trigger] workers@[i] <= completed_through),
+{
+    let observe = |worker: &u64| -> (finished: bool)
+        ensures finished == (*worker <= completed_through),
+    { *worker <= completed_through };
+    let done = all_workers_finished(workers, observe);
+    proof {
+        if done {
+            assert forall|i: int| 0 <= i < workers@.len()
+                implies #[trigger] workers@[i] <= completed_through by {
+                assert(observe.ensures((&workers@[i],), true));
+            };
+        } else {
+            let pending = choose|i: int| 0 <= i < workers@.len()
+                && #[trigger] observe.ensures((&workers@[i],), false);
+            assert(workers@[pending] > completed_through);
+        }
+    }
+    done
+}
+
 /// Select the exact pool kept in the engine during asynchronous retirement.
 pub(super) fn retained_pool<P>(self_pool: &Option<P>) -> (out: Option<&P>)
     ensures out.is_some() == self_pool.is_some(),

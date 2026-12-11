@@ -3110,7 +3110,10 @@ impl ExecutionEngine for WasmEngine {
         // A run-loop invocation does not pass through invoke_interceptor's
         // principal tracker. Cancellation is requested above; wait until its
         // Store-owning task has actually exited before replacement publishes.
-        while self.run_handles.iter().any(|handle| !handle.is_finished()) {
+        while !worker_join::all_workers_finished(
+            &self.run_handles,
+            tokio::task::JoinHandle::is_finished,
+        ) {
             astrid_runtime::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         if let Some(pool) = &self.pool {

@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "replacement quiescence skips a Store-owning worker",
+            Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
+            lambda text: replace_once(text,
+                "if !finished(&workers[index]) {",
+                "if !finished(&workers[0]) {"),
+        ),
+        (
             "pool retirement detaches the replacement queue instead of its Stores",
             Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
             lambda text: replace_once(text,

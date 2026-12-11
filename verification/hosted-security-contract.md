@@ -436,6 +436,10 @@ runs the final persistent-process sweep and clears the readiness and activation
 channels. Finalization takes the exact owned registry at most once, dispatches
 that registry to the native sweep and then resets the engine's channels. The
 registry sweep detaches its entire map before dispatching the owned entries.
+Replacement quiescence checks completion of every captured Store-owning run
+worker before pool retirement and process drain. The verified scan returns
+success only after every indexed handle reports completion. Native Tokio
+task observations supply the completion evidence.
 The Store pool slot supplies a borrow to retirement and remains available
 if its waiter is dropped. The checked release clears the slot after the
 native waiter observes retirement completion. A native regression cancels
