@@ -730,28 +730,17 @@ fn decode_tree(
     if record.format_version() != FORMAT_VERSION
         || record.class() != ObjectClass::Metadata
         || record.logical_bytes() != 0
-        || bytes.len() < 18
     {
         return Err(ContentError::InvalidObject {
             object,
             detail: "invalid chunk-tree object",
         });
     }
-    let count = usize::from(u16::from_le_bytes(
-        bytes[0..2]
-            .try_into()
-            .map_err(|_| ContentError::LengthOverflow)?,
-    ));
-    let logical_bytes = u64::from_le_bytes(
-        bytes[2..10]
-            .try_into()
-            .map_err(|_| ContentError::LengthOverflow)?,
-    );
-    let chunk_count = u64::from_le_bytes(
-        bytes[10..18]
-            .try_into()
-            .map_err(|_| ContentError::LengthOverflow)?,
-    );
+    let (count, logical_bytes, chunk_count) =
+        child_range::tree_header(bytes).ok_or(ContentError::InvalidObject {
+            object,
+            detail: "invalid chunk-tree object",
+        })?;
     if count == 0
         || count > CHUNK_TREE_FANOUT
         || record.references().len() != count
@@ -779,17 +768,8 @@ fn decode_tree(
                 detail: "chunk-tree child reference is non-canonical",
             });
         }
-        let start = 18_usize.saturating_add(index.saturating_mul(16));
-        let child_length = u64::from_le_bytes(
-            bytes[start..start.saturating_add(8)]
-                .try_into()
-                .map_err(|_| ContentError::LengthOverflow)?,
-        );
-        let child_chunk_count = u64::from_le_bytes(
-            bytes[start.saturating_add(8)..start.saturating_add(16)]
-                .try_into()
-                .map_err(|_| ContentError::LengthOverflow)?,
-        );
+        let (target, child_length, child_chunk_count) =
+            child_range::tree_child(bytes, index, reference).ok_or(ContentError::LengthOverflow)?;
         if child_length == 0
             || child_chunk_count == 0
             || child_chunk_count > child_capacity
@@ -813,7 +793,7 @@ fn decode_tree(
         total_chunks = total_chunks
             .checked_add(child_chunk_count)
             .ok_or(ContentError::LengthOverflow)?;
-        children.push((reference.target(), child_length, child_chunk_count));
+        children.push((target, child_length, child_chunk_count));
     }
     if total != logical_bytes || total_chunks != chunk_count {
         return Err(ContentError::InvalidObject {

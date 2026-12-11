@@ -254,3 +254,12 @@ def audit_durability_consumers():
             "        assert(output.snapshot() == chunk_range::Output::Bytes(prefix));",
         ),
     )
+    yield (
+        "chunk tree decodes the length from the chunk count field",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "u64::from_le_bytes(super::file_wire::fixed(bytes,at)),",
+            "u64::from_le_bytes(super::file_wire::fixed(bytes,at.saturating_add(8))),",
+        ),
+    )

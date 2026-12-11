@@ -17,7 +17,9 @@ extern crate alloc;
 #[cfg(verus_keep_ghost)]
 use crate::storage_model::ReferenceKind;
 use crate::storage_model::{ModelError, ObjectId};
-use crate::storage_model::{ObjectClass, ObjectFormatVersion, ObjectKind, ObjectRecord};
+use crate::storage_model::{
+    ObjectClass, ObjectFormatVersion, ObjectKind, ObjectRecord, ObjectReference,
+};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::fmt;

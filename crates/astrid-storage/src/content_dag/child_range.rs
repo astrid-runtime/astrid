@@ -1,10 +1,47 @@
 //! Select chunk-tree children for a range using their decoded order and lengths.
-use super::ObjectId;
+use super::{ObjectId, ObjectReference};
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
+/// The tree header contains a child count followed by two little-endian totals.
+pub(super) fn tree_header(bytes:&[u8]) -> (out:Option<(usize,u64,u64)>)
+    ensures out.is_some() == (bytes.len() >= 18),
+        out matches Some((count,logical,chunks)) ==>
+            count == vstd::bytes::spec_u16_from_le_bytes(bytes@.subrange(0,2)) &&
+            logical == vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(2,10)) &&
+            chunks == vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(10,18)),
+{
+    if bytes.len() < 18 { return None; }
+    Some((
+        usize::from(u16::from_le_bytes(super::file_wire::fixed(bytes,0))),
+        u64::from_le_bytes(super::file_wire::fixed(bytes,2)),
+        u64::from_le_bytes(super::file_wire::fixed(bytes,10)),
+    ))
+}
+
+/// Bind the exact reference target and the two fields at its wire position.
+pub(super) fn tree_child(bytes:&[u8],index:usize,reference:&ObjectReference)
+    -> (out:Option<(ObjectId,u64,u64)>)
+    ensures out.is_some() == (18+16*(index as int+1) <= bytes.len()),
+        out matches Some((target,logical,chunks)) ==> {
+            let at = 18+16*index as int;
+            target == reference.fields().1 &&
+            logical == vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(at,at+8)) &&
+            chunks == vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(at+8,at+16))
+        },
+{
+    let at = index.checked_mul(16)?.checked_add(18)?;
+    let end = at.checked_add(16)?;
+    if end > bytes.len() { return None; }
+    Some((
+        reference.target(),
+        u64::from_le_bytes(super::file_wire::fixed(bytes,at)),
+        u64::from_le_bytes(super::file_wire::fixed(bytes,at.saturating_add(8))),
+    ))
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Visit {
     pub(super) index: usize,

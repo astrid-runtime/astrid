@@ -41,7 +41,7 @@ impl Header {
     }
 }
 
-fn fixed<const N: usize>(bytes: &[u8], at: usize) -> (out: [u8; N])
+pub(super) fn fixed<const N: usize>(bytes: &[u8], at: usize) -> (out: [u8; N])
     requires at + N <= bytes.len(),
     ensures out@ == bytes@.subrange(at as int, at + N),
 {
