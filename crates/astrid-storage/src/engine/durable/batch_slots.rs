@@ -133,6 +133,7 @@ pub(super) open spec fn captured_key<R,L,P,I>(id:ObjectId,records:Seq<(ObjectId,
 }
 
 /// Check pending WAL first for every missing object, consulting the index only on a miss.
+#[expect(clippy::too_many_lines, reason = "Verus loop invariants and proof blocks account for most lines")]
 pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pending:P,index:I)
     -> (out:CapturedMisses<R,L>)
     where P:Fn(ObjectId)->Option<R>, I:Fn(ObjectId)->Option<L>,
@@ -279,6 +280,42 @@ pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pen
             };
             visited = visited + 1;
         };
+    }
+}
+
+/// Pending records take precedence over indexed records for the same key.
+pub(super) open spec fn overlay<R>(base:Map<ObjectId,R>,rows:Seq<(ObjectId,R)>) -> Map<ObjectId,R>
+    decreases rows.len(),
+{
+    if rows.len() == 0 { base }
+    else { overlay(base,rows.drop_last()).insert(rows.last().0,rows.last().1) }
+}
+
+pub(super) fn merge_pending<R>(indexed:&mut BTreeMap<ObjectId,R>,pending:Vec<(ObjectId,R)>,
+    Ghost(rows):Ghost<Seq<(ObjectId,R)>>)
+    requires btree_map_inv(old(indexed)), obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        rows == pending@,
+    ensures btree_map_inv(final(indexed)), final(indexed)@ == overlay(old(indexed)@,rows),
+{
+    let mut remaining = pending.into_iter();
+    let ghost mut n = 0int;
+    assert(rows.take(0) =~= Seq::empty());
+    loop
+        invariant 0 <= n <= rows.len(), remaining.remaining() == rows.skip(n),
+            btree_map_inv(indexed), obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+            indexed@ == overlay(old(indexed)@,rows.take(n)),
+        decreases rows.len()-n,
+    {
+        let Some((id,record)) = remaining.next() else {
+            assert(n == rows.len());
+            assert(rows.take(n) =~= rows);
+            return;
+        };
+        assert(rows[n] == (id,record));
+        assert(rows.take(n+1).drop_last() =~= rows.take(n));
+        assert(rows.take(n+1).last() == (id,record));
+        indexed.insert(id,record);
+        proof { n = n + 1; };
     }
 }
 

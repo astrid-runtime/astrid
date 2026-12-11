@@ -222,7 +222,11 @@ where
             };
             let mut loaded =
                 read_indexed_objects(&reader.file, &locations, &self.identity, self.limits)?;
-            loaded.extend(pending);
+            super::batch_slots::merge_pending(
+                &mut loaded,
+                pending,
+                vstd::prelude::Ghost::assume_new(),
+            );
             drop(reader_guard);
             let inner = self.lock_usable_with(&mut recovery)?;
             let Some(permit) = batch_read.confirm(inner.arena_generation) else {

@@ -574,3 +574,12 @@ def audit_durability_consumers():
             "        let observed = pending(id);",
         ),
     )
+    yield (
+        "projection merge ignores the first pending record",
+        Path("crates/astrid-storage/src/engine/durable/batch_slots.rs"),
+        lambda text: replace_once(
+            text,
+            "        indexed.insert(id,record);",
+            "        if indexed.contains_key(&id) { indexed.insert(id,record); }",
+        ),
+    )
