@@ -491,6 +491,7 @@ async fn audited_request(sink: &dyn HostAuditSink, principal: &PrincipalId) -> H
     .await
 }
 
+#[cfg(unix)]
 #[test]
 fn restart_reconciles_only_unanswered_http_requests_and_is_idempotent() {
     use astrid_core::dirs::{AstridHome, WorkspaceLayout};
@@ -619,7 +620,7 @@ async fn assert_recovered_http_audit(
     );
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(unix)]
 mod crash {
     use super::*;
     use astrid_audit::AuditEntryId;
