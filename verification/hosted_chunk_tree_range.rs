@@ -534,6 +534,45 @@ proof fn nested_extent(depth:nat,node:child_range::Visit,record:ObjectRecord,
     }
 }
 
+/// Select directly from the admitted record, retaining each exact wire position.
+fn select_admitted_tree(record:&ObjectRecord,version:ObjectFormatVersion,node:child_range::Visit,
+    fanout:usize,capacity:u64,bounds:(u32,u32),ends_file:bool,range:(u64,u64))
+    -> (out:Option<Vec<child_range::Visit>>)
+    ensures out matches Some(plan) ==> {
+        let r = record.contents();
+        &&& child_range::tree_record(*record,version)
+        &&& child_range::declared_tree(r.2,r.3.len(),node.length,node.chunks,fanout)
+        &&& (range.0 <= range.1 ==> child_range::covered(plan@,range.0,range.1)
+            == contribution(node,range.0,range.1))
+        &&& forall|i:int| 0 <= i < plan.len() ==> {
+            let v = #[trigger] plan@[i];
+            &&& child_range::intersects(v,range.0,range.1)
+            &&& v.index < r.3.len()
+            &&& child_range::child_shape(r.2,r.3,capacity,v.index as int,(v.object,v.length,v.chunks))
+            &&& chunk_range::min_profile_bytes(v.chunks,bounds.0,ends_file && v.index as int+1 == r.3.len())
+                <= v.length <= chunk_range::max_profile_bytes(v.chunks,bounds.1)
+        }
+    },
+{
+    let Ok(rows) = child_range::admit_tree(record,version,(node.length,node.chunks),fanout,capacity,bounds,ends_file)
+        else { return None; };
+    let plan = child_range::select(&rows,node.base,range.0,range.1)?;
+    assert forall|i:int| 0 <= i < plan.len() implies {
+        let v = #[trigger] plan@[i];
+        let r = record.contents();
+        &&& child_range::intersects(v,range.0,range.1)
+        &&& v.index < r.3.len()
+        &&& child_range::child_shape(r.2,r.3,capacity,v.index as int,(v.object,v.length,v.chunks))
+        &&& chunk_range::min_profile_bytes(v.chunks,bounds.0,ends_file && v.index as int+1 == r.3.len())
+            <= v.length <= chunk_range::max_profile_bytes(v.chunks,bounds.1)
+    } by {
+        let v = plan@[i];
+        assert(child_range::visit_position(rows@,node.base,v));
+        assert(rows@[v.index as int] == (v.object,v.length,v.chunks));
+    }
+    Some(plan)
+}
+
 /// A native final leaf preserves the admitted record bytes.
 fn admit_final_leaf(record:&ObjectRecord,version:ObjectFormatVersion,length:u64,minimum:u32,maximum:u32)
     -> (out:Result<chunk_range::Chunk<'_>,chunk_range::AdmissionError>)

@@ -506,3 +506,13 @@ def audit_durability_consumers():
             "super::chunk_range::profile_bounds(len,count_at_child,bounds.0,u32::MAX,last)",
         ),
     )
+    yield (
+        "native child selection drops the precise wire position contract",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            " && visit_position(children@,base,plan@[i]) &&",
+            " &&",
+        ),
+        Path("verification/hosted_chunk_tree_range.rs"),
+    )

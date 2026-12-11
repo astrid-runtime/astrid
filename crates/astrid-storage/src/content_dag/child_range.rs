@@ -299,12 +299,19 @@ pub(super) open spec fn valid_leaf(children:Seq<(ObjectId,u64,u64)>,id:ObjectId,
     children.contains((id,len,chunks))
 }
 
+/// Bind a visit to its precise wire position, even when object IDs repeat.
+pub(super) open spec fn visit_position(children:Seq<(ObjectId,u64,u64)>,base:u64,v:Visit) -> bool {
+    &&& v.index < children.len()
+    &&& children[v.index as int] == (v.object,v.length,v.chunks)
+    &&& v.base == base + length(children.take(v.index as int))
+}
+
 pub(super) fn select(children:&[(ObjectId,u64,u64)],base:u64,start:u64,end:u64)
     -> (out:Option<Vec<Visit>>)
     ensures out.is_some() == (base + length(children@) <= u64::MAX),
         out matches Some(plan) ==> plan@ == visits(children@,base,start,end),
         out matches Some(plan) ==> forall|i:int| 0 <= i < plan.len() ==>
-            intersects(#[trigger] plan@[i],start,end) &&
+            intersects(#[trigger] plan@[i],start,end) && visit_position(children@,base,plan@[i]) &&
                 valid_leaf(children@,plan@[i].object,plan@[i].length,plan@[i].chunks),
         out matches Some(plan) ==> start <= end ==> covered(plan@,start,end) ==
             clip(base as int+length(children@),start,end)-clip(base as int,start,end),
@@ -317,6 +324,8 @@ pub(super) fn select(children:&[(ObjectId,u64,u64)],base:u64,start:u64,end:u64)
             chosen@ == visits(children@.take(index as int),base,start,end),
             forall|i:int| 0 <= i < chosen.len() ==> intersects(#[trigger] chosen@[i],start,end)
                 && valid_leaf(children@,chosen@[i].object,chosen@[i].length,chosen@[i].chunks),
+            forall|i:int| 0 <= i < chosen.len() ==> #[trigger] chosen@[i].index < index,
+            forall|i:int| 0 <= i < chosen.len() ==> visit_position(children@,base,#[trigger] chosen@[i]),
             start <= end ==> covered(chosen@,start,end) ==
                 clip(cursor as int,start,end)-clip(base as int,start,end),
         decreases children.len()-index,
@@ -335,6 +344,15 @@ pub(super) fn select(children:&[(ObjectId,u64,u64)],base:u64,start:u64,end:u64)
             chosen.push(Visit { index,object,length:len,chunks,base:cursor });
             assert(chosen@.drop_last() =~= previous);
             assert(chosen@.last().base as int+chosen@.last().length == next);
+            assert(visit_position(children@,base,chosen@.last()));
+            assert forall|i:int| 0 <= i < chosen.len() implies
+                visit_position(children@,base,#[trigger] chosen@[i]) && chosen@[i].index <= index by {
+                if i < previous.len() {
+                    assert(chosen@[i] == previous[i]);
+                } else {
+                    assert(chosen@[i] == chosen@.last());
+                }
+            };
             assert forall|i:int| 0 <= i < chosen.len() implies
                 intersects(#[trigger] chosen@[i],start,end) &&
                     valid_leaf(children@,chosen@[i].object,chosen@[i].length,chosen@[i].chunks) by {
