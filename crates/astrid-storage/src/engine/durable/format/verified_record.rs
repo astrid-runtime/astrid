@@ -471,6 +471,28 @@ pub(super) open spec fn record_at(bytes:Seq<u8>,start:int,scheme:Scheme,r:Object
     &&& ObjectRecord::labels_ordered(fields.3)
 }
 
+/// A fixed canonical frame determines the logical record, independent of allocation.
+pub(super) proof fn same_decoded_record(bytes:Seq<u8>,start:int,scheme:Scheme,left:ObjectRecord,right:ObjectRecord)
+    requires record_at(bytes,start,scheme,left), record_at(bytes,start,scheme,right),
+    ensures left.same_contents(&right),
+{
+    let l = left.contents();
+    let r = right.contents();
+    assert(l.0 == r.0);
+    assert(l.5 == r.5);
+    let refs = start+29+u64_field(bytes,start+13);
+    assert forall|i:int| 0 <= i < l.3.len() implies
+        (#[trigger] l.3[i]).fields() == (#[trigger] r.3[i]).fields() by {
+        let at = position(bytes,refs,i as nat);
+        assert(stored_reference(bytes,at,l.3[i]));
+        assert(stored_reference(bytes,at,r.3[i]));
+        let a = l.3[i].fields();
+        let b = r.3[i].fields();
+        ObjectId::same_digest(a.1,b.1);
+        assert(a.2 == b.2);
+    }
+}
+
 pub(super) open spec fn label_at(bytes:Seq<u8>,refs:int,i:nat) -> Seq<u8> {
     let at = position(bytes,refs,i);
     bytes.subrange(at+8,target_offset(bytes,at))

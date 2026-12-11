@@ -921,3 +921,12 @@ def audit_durability_consumers():
             "            let shared = match engine(&owner,id) { Ok(Some(r)) => r, Ok(None) => return Err(crate::record_source::Error::Missing(id)), Err(e) => return Err(crate::record_source::Error::Source(e)) };",
         ),
     )
+    yield (
+        "decoded record stability uses unrelated frame bytes",
+        Path("verification/hosted_journal_history.rs"),
+        lambda text: replace_once(
+            text,
+            "    crate::verified_record::same_decoded_record(body,40,scheme,left,right);",
+            "    crate::verified_record::same_decoded_record(Seq::empty(),40,scheme,left,right);",
+        ),
+    )
