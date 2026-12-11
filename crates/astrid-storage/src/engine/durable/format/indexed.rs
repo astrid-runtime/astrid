@@ -40,28 +40,28 @@ pub(in crate::engine::durable) fn read_indexed_object_with_payload<
     identity: &I,
     limits: RecoveryLimits,
 ) -> Result<(ObjectRecord, Vec<u8>), DurableError> {
-    use super::arena_span::IndexedError;
+    use super::indexed_frame::{SingleError, read_single};
     let scheme = identity.scheme();
-    let payload = super::arena_span::at_location(
-        location.offset,
-        location.payload_len,
-        location.checksum,
+    read_single(
+        location,
+        expected_id,
+        scheme.into(),
         |offset| {
             let frame = read_frame_at(arena, ARENA_FILE, ARENA_MAGIC, offset, limits)?;
             let checksum = frame.checksum();
             Ok((frame.into_payload(), checksum))
         },
+        |record| *identity.identify(record).as_bytes(),
     )
     .map_err(|error| match error {
-        IndexedError::Read(error) => error,
-        IndexedError::Placement => corrupt(
+        SingleError::Read(error) => error,
+        SingleError::Placement => corrupt(
             ARENA_FILE,
             location.offset,
             "indexed frame location no longer matches the arena",
         ),
-    })?;
-    let record = verified_payload(&payload, expected_id, location.offset, scheme, identity)?;
-    Ok((record, payload))
+        SingleError::Record(error) => record_error(location.offset, error),
+    })
 }
 
 pub(in crate::engine::durable) fn read_indexed_objects<
@@ -204,20 +204,6 @@ fn decode_indexed_frame<'a, I: PersistentObjectIdentity>(
             corrupt(ARENA_FILE, location.offset, detail)
         },
     })
-}
-
-fn verified_payload<I: PersistentObjectIdentity>(
-    payload: &[u8],
-    expected: ObjectId,
-    offset: u64,
-    scheme: super::IdentityScheme,
-    identity: &I,
-) -> Result<ObjectRecord, DurableError> {
-    use super::verified_record;
-    verified_record::confirmed(payload, scheme.into(), expected, |record| {
-        *identity.identify(record).as_bytes()
-    })
-    .map_err(|error| record_error(offset, error))
 }
 
 fn record_error(

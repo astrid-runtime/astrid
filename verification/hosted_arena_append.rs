@@ -5,6 +5,23 @@ use vstd::prelude::*;
 
 verus! {
 
+/// The single-object reader returns a record decoded from the validated reply.
+fn single_indexed_record<F,H>(
+    loc:frame::ArenaLocation, id:crate::ObjectId, scheme:crate::root_wire::Scheme,
+    read:F, identify:H,
+) -> (out:Result<(crate::ObjectRecord,Vec<u8>),crate::indexed_frame::SingleError<u8>>)
+    where F:FnOnce(u64)->Result<(Vec<u8>,[u8;32]),u8>,
+        H:FnOnce(&crate::ObjectRecord)->[u8;32],
+    requires read.requires((loc.offset,)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok((r,bytes)) ==> read.ensures((loc.offset,),Ok((bytes,loc.checksum))) &&
+        crate::verified_record::record_at(bytes@,40,scheme,r) &&
+        (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@ == id.digest()),
+{
+    crate::indexed_frame::read_single(loc,id,scheme,read,identify)
+}
+
+
 /// Check the physical frame domain, format, declared length and digest before replaying its payload.
 pub(super) fn physical_frame<H:FnOnce([u8;8],u64,&[u8])->[u8;32]>(header:&[u8;52],magic:[u8;8],version:u16,
     body:&[u8],hash:H,digest:Ghost<spec_fn([u8;8],u64,Seq<u8>)->[u8;32]>) -> (accepted:bool)

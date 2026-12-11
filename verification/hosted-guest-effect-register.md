@@ -428,7 +428,10 @@ its file matches the file named by the membership token. The shared
 traversal's checked final gate releases its result only when the output
 length equals the requested extent. The production KV content batch reader
 preserves request order and pairs each visit with the exact result of that
-visit's object lookup. Read errors pass through unchanged. Snapshot and point reads share
+visit's object lookup. Read errors pass through unchanged. On a durable
+single-object arena read, the checked reader validates the indexed length and
+checksum, then decodes the exact returned payload and checks that the
+canonical record identifies as the requested object. Snapshot and point reads share
 the same decoded user UUID binding. The production snapshot address check
 proves that the exact returned key is a canonical `user/` address in the
 requested namespace, before JSON decoding can begin. The checked production

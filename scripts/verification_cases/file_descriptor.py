@@ -5,6 +5,13 @@ from .common import replace_once
 
 
 def defects():
+    yield (
+        "single indexed read may substitute its decoded record",
+        Path("crates/astrid-storage/src/engine/durable/format/indexed_frame.rs"),
+        lambda s: replace_once(s, "record::record_at(bytes@,40,scheme,r) &&", "true &&"),
+        Path("verification/hosted_arena_append.rs"),
+    )
+
     source = Path("crates/astrid-storage/src/content_dag/file_wire.rs")
     trace = Path("verification/hosted_file_descriptor.rs")
     for name, old, new in [

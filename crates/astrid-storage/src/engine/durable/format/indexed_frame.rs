@@ -8,6 +8,31 @@ use vstd::prelude::*;
 verus! {
 pub(super) enum Error { Bounds, Envelope(span::Error), Record(record::Error<record::BodyError>) }
 
+pub(super) enum SingleError<E> { Read(E), Placement, Record(record::Error<record::BodyError>) }
+
+/// Decode the same payload whose physical placement and checksum were accepted.
+pub(super) fn read_single<E,F,H>(
+    loc:ArenaLocation, id:ObjectId, scheme:Scheme, read:F, identify:H,
+) -> (out:Result<(ObjectRecord,Vec<u8>),SingleError<E>>)
+    where F:FnOnce(u64)->Result<(Vec<u8>,[u8;32]),E>,
+        H:FnOnce(&ObjectRecord)->[u8;32],
+    requires read.requires((loc.offset,)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok((r,bytes)) ==> bytes.len() == loc.payload_len &&
+        read.ensures((loc.offset,),Ok((bytes,loc.checksum))) &&
+        record::tag(bytes@,0,scheme) && id.digest() == bytes@.subrange(8,40) &&
+        record::record_at(bytes@,40,scheme,r) &&
+        (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@ == id.digest()),
+{
+    let bytes = match span::at_location(loc.offset,loc.payload_len,loc.checksum,read) {
+        Ok(bytes) => bytes,
+        Err(span::IndexedError::Read(error)) => return Err(SingleError::Read(error)),
+        Err(span::IndexedError::Placement) => return Err(SingleError::Placement),
+    };
+    let r = record::confirmed(&bytes,scheme,id,identify).map_err(|e| SingleError::Record(e))?;
+    Ok((r,bytes))
+}
+
 pub(super) open spec fn fits(data:Seq<u8>,base:u64,loc:ArenaLocation) -> bool {
     base <= loc.offset && loc.payload_len as int + 52 <= u64::MAX &&
         loc.offset as int - base + 52 + loc.payload_len <= data.len()
