@@ -380,6 +380,13 @@ def defects():
                 "None => ReadyWait::Wait,"),
         ),
         (
+            "shared readiness wait appends the unvalidated receiver",
+            Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
+            lambda text: replace_once(text,
+                "receiver.observe(generation, clone) else { return false }",
+                "receiver.observe(receiver.generation, clone) else { return false }"),
+        ),
+        (
             "readiness observation may read a different receiver",
             Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
             lambda text: replace_once(text,

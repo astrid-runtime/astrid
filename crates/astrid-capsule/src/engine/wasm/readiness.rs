@@ -10,7 +10,9 @@ use tokio::sync::{Mutex, watch};
 
 use crate::capsule::ReadyStatus;
 
-use super::ready_signal::{ReadyReceiver, ReadySignal, ReadyWait, bind_channel, ready_wait};
+use super::ready_signal::{
+    ReadyReceiver, ReadySignal, ReadyWait, append_wait_receiver, bind_channel, ready_wait,
+};
 
 pub(super) type WorkerReadiness = Mutex<ReadyReceiver<watch::Receiver<bool>>>;
 
@@ -69,10 +71,9 @@ async fn wait_with_shared_timeout(
     let mut rxs = Vec::with_capacity(ready_rxs.len());
     for rx_mutex in ready_rxs {
         let rx = rx_mutex.lock().await;
-        let Some(rx) = rx.observe(generation, Clone::clone) else {
+        if !append_wait_receiver(&mut rxs, &rx, generation, Clone::clone) {
             return ReadyStatus::Crashed;
-        };
-        rxs.push(rx);
+        }
     }
     let wait_all = async {
         for rx in &mut rxs {

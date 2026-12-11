@@ -45,6 +45,38 @@ fn replacement_wait_rejects_old_receiver(
         |value:&bool| -> (out:bool) ensures out == *value, { *value }))
 }
 
+/// Populate the shared wait only with a clone from the requested generation.
+pub(super) fn append_wait_receiver<R, C>(
+    waiting: &mut Vec<R>, receiver: &ReadyReceiver<R>, generation: Option<u64>, clone: C,
+) -> (added: bool)
+    where C: FnOnce(&R) -> R,
+    requires generation == receiver.binding().0 ==> clone.requires((&receiver.binding().1,)),
+    ensures
+        added == (generation == receiver.binding().0),
+        !added ==> final(waiting)@ == old(waiting)@,
+        added ==> exists|cloned: R| #[trigger] clone.ensures((&receiver.binding().1,), cloned)
+            && final(waiting)@ == old(waiting)@.push(cloned),
+{
+    let Some(cloned) = receiver.observe(generation, clone) else { return false };
+    waiting.push(cloned);
+    true
+}
+
+#[cfg(verus_keep_ghost)]
+fn replacement_shared_wait_keeps_exact_receiver(
+    waiting: &mut Vec<u64>, generation: Option<u64>, installed: Option<u64>, channel: u64,
+) -> (added: bool)
+    ensures
+        added == (generation == installed),
+        final(waiting)@ == if added { old(waiting)@.push(channel) } else { old(waiting)@ },
+{
+    let (_, receiver) = bind_channel(installed, ((), channel));
+    append_wait_receiver(waiting, &receiver, generation,
+        |endpoint: &u64| -> (cloned: u64) ensures cloned == *endpoint,
+        { *endpoint },
+    )
+}
+
 pub(super) fn bind_channel<S, R>(
     generation: Option<u64>,
     endpoints: (S, R),
