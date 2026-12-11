@@ -461,6 +461,21 @@ fn checkpoint_content_release_requires_complete_extent<T>(
         || -> (error: u8) ensures error == 1, { 1 })
 }
 
+fn chunked_value_opens_the_wrapper_file(
+    file: crate::ObjectId, declared: u64, actual: u64, others: crate::ObjectId,
+) -> (out: Result<(crate::ObjectId, u64),u8>)
+    ensures out == if actual == declared { Ok((file,actual)) } else { Err(1) },
+{
+    crate::related_selection::open_value(file, declared,
+        |requested: crate::ObjectId| -> (out: Result<(crate::ObjectId, u64),u8>)
+            ensures out == if requested == file { Ok((file,actual)) } else { Ok((others,actual)) },
+        { if requested.same(&file) { Ok((file,actual)) } else { Ok((others,actual)) } },
+        |opened: &(crate::ObjectId,u64)| -> (m:(crate::ObjectId,u64,bool))
+            ensures m == (opened.0,opened.1,true), { (opened.0,opened.1,true) },
+        || -> (e:u8) ensures e == 1, { 1 },
+    )
+}
+
 fn opened_content_must_match_wrapper_before_it_can_be_read(
     opened: (crate::ObjectId, u64, bool), file: crate::ObjectId, declared: u64,
 ) -> (out: Option<(crate::ObjectId, u64, bool)>)

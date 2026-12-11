@@ -144,19 +144,25 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
                 Error::Reference => invalid(id, "invalid chunked KV content reference"),
             },
         )?;
-        let opened = open_content(self, file).map_err(|error| {
-            StorageError::Serialization(format!("open chunked KV value {id:?}: {error}"))
-        })?;
         // Validate the declared size before content reconstruction allocates.
-        super::super::related_selection::validate_opened(opened, file, length, |opened| {
-            let descriptor = opened.descriptor();
-            (
-                descriptor.file(),
-                descriptor.logical_bytes(),
-                descriptor.profile() == PROFILE,
-            )
-        })
-        .ok_or_else(|| invalid(id, "chunked KV descriptor disagrees with wrapper"))
+        super::super::related_selection::open_value(
+            file,
+            length,
+            |file| {
+                open_content(self, file).map_err(|error| {
+                    StorageError::Serialization(format!("open chunked KV value {id:?}: {error}"))
+                })
+            },
+            |opened| {
+                let descriptor = opened.descriptor();
+                (
+                    descriptor.file(),
+                    descriptor.logical_bytes(),
+                    descriptor.profile() == PROFILE,
+                )
+            },
+            || invalid(id, "chunked KV descriptor disagrees with wrapper"),
+        )
     }
 }
 

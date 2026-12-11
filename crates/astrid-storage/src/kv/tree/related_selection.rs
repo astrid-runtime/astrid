@@ -225,6 +225,32 @@ pub(super) fn validate_opened<Opened, Describe>(
     out
 }
 
+/// Open the wrapper's file, then validate that very descriptor before release.
+pub(super) fn open_value<Opened, E, Open, Describe, Mismatch>(
+    file: super::ObjectId, declared: u64, open: Open, describe: Describe, mismatch: Mismatch,
+) -> (out: Result<Opened,E>)
+    where Open: FnOnce(super::ObjectId) -> Result<Opened,E>,
+        Describe: FnOnce(&Opened) -> (super::ObjectId,u64,bool), Mismatch: FnOnce() -> E,
+    requires open.requires((file,)), mismatch.requires(()),
+        forall|opened: &Opened| #[trigger] open.ensures((file,), Ok(*opened))
+            ==> describe.requires((opened,)),
+    ensures (out matches Err(error) && open.ensures((file,), Err(error))) ||
+        (exists|opened: &Opened, metadata: (super::ObjectId,u64,bool)|
+            #[trigger] open.ensures((file,), Ok(*opened)) &&
+            #[trigger] describe.ensures((opened,), metadata) &&
+            if metadata.0 == file && metadata.1 == declared && metadata.2 { out == Ok(*opened) }
+            else { out matches Err(error) && mismatch.ensures((), error) }),
+{
+    let opened = open(file)?;
+    let result = match validate_opened(opened, file, declared, describe) {
+        Some(validated) => Ok(validated),
+        None => Err(mismatch()),
+    };
+    let ghost opened_ref = &opened;
+    assert(open.ensures((file,), Ok(*opened_ref)));
+    result
+}
+
 /// Admit an opened descriptor only for the file and length selected by the spill record.
 pub(super) fn opened_value_matches(
     file: super::ObjectId, opened: super::ObjectId, declared: u64, observed: u64, profile_matches: bool,

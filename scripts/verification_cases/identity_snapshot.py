@@ -7,6 +7,18 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "chunked value opening can use a different wrapper file",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda s: replace_once(
+            s,
+            "exists|opened: &Opened, metadata: (super::ObjectId,u64,bool)|\n"
+            "            #[trigger] open.ensures((file,), Ok(*opened))",
+            "exists|opened: &Opened, metadata: (super::ObjectId,u64,bool), other: super::ObjectId|\n"
+            "            #[trigger] open.ensures((other,), Ok(*opened))",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "opened checkpoint content can be released with the wrong declared length",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda s: replace_once(
