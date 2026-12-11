@@ -76,10 +76,10 @@ impl ChunkingProfile {
     /// uses normalization level one, and uses the canonical unseeded gear
     /// table.
     pub const ASTRID_V1: Self = Self {
-        minimum_bytes: 16 * 1024,
-        average_bytes: 64 * 1024,
-        maximum_bytes: 256 * 1024,
-        gear_seed: 0,
+        minimum_bytes: file_wire::V1_MINIMUM,
+        average_bytes: file_wire::V1_AVERAGE,
+        maximum_bytes: file_wire::V1_MAXIMUM,
+        gear_seed: file_wire::V1_SEED,
     };
 
     /// Construct a validated `FastCDC` 2020 profile.
@@ -124,6 +124,15 @@ impl ChunkingProfile {
             maximum_bytes,
             gear_seed,
         })
+    }
+
+    pub(crate) fn is_kv_profile(self) -> bool {
+        file_wire::is_kv_profile(
+            self.minimum_bytes,
+            self.average_bytes,
+            self.maximum_bytes,
+            self.gear_seed,
+        )
     }
 
     /// Return the minimum chunk size.

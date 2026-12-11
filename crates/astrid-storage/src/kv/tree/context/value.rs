@@ -164,7 +164,7 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
                         (
                             descriptor.file(),
                             descriptor.logical_bytes(),
-                            descriptor.profile() == PROFILE,
+                            descriptor.profile().is_kv_profile(),
                         )
                     },
                     || invalid(id, "chunked KV descriptor disagrees with wrapper"),

@@ -7,6 +7,21 @@ verus! {
 pub(super) const LENGTH: usize = 40;
 pub(super) const TAG: &[u8; 4] = &[1, 1, 0, 1];
 
+pub(super) const V1_MINIMUM: u32 = 16 * 1024;
+pub(super) const V1_AVERAGE: u32 = 64 * 1024;
+pub(super) const V1_MAXIMUM: u32 = 256 * 1024;
+pub(super) const V1_SEED: u64 = 0;
+
+pub(super) open spec fn kv_profile_fields(min:u32,avg:u32,max:u32,seed:u64) -> bool {
+    min == V1_MINIMUM && avg == V1_AVERAGE && max == V1_MAXIMUM && seed == V1_SEED
+}
+
+pub(super) fn is_kv_profile(min:u32,avg:u32,max:u32,seed:u64) -> (matches_profile:bool)
+    ensures matches_profile == kv_profile_fields(min,avg,max,seed),
+{
+    min == V1_MINIMUM && avg == V1_AVERAGE && max == V1_MAXIMUM && seed == V1_SEED
+}
+
 pub(super) struct Header {
     pub(super) minimum: u32,
     pub(super) average: u32,

@@ -1002,3 +1002,12 @@ def audit_durability_consumers():
             "    while capacity <= chunks",
         ),
     )
+    yield (
+        "KV profile matcher accepts a different gear seed",
+        Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
+        lambda text: replace_once(
+            text,
+            "    min == V1_MINIMUM && avg == V1_AVERAGE && max == V1_MAXIMUM && seed == V1_SEED\n}\n\npub(super) struct Header",
+            "    min == V1_MINIMUM && avg == V1_AVERAGE && max == V1_MAXIMUM\n}\n\npub(super) struct Header",
+        ),
+    )

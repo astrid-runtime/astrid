@@ -813,18 +813,16 @@ mod spill_root {
     }
 
     /// The admitted descriptor and its owning root supply the recursive decoder's node.
-    fn decode_loaded_spill<L,B,Profile,Decode,R,E>(
+    fn decode_loaded_spill<L,B,Decode,R,E>(
         wrapper:&crate::ObjectRecord,length:u64,maximum:u32,version:crate::ObjectFormatVersion,
-        load:L,profile:Profile,read:B,decode:Decode,reject:E,
+        load:L,read:B,decode:Decode,reject:E,
         source:Ghost<spec_fn(crate::ObjectId)->crate::ObjectRecord>,
     ) -> (out:Result<Option<R>,E>)
         where E:Copy, L:Fn(crate::ObjectId)->Result<Option<crate::ObjectRecord>,E>+Copy,
             B:Fn(Vec<crate::ObjectId>)->Result<Vec<Option<crate::ObjectRecord>>,E>+Copy,
-            Profile:FnOnce(u32,u32,u32,u64)->Result<(u32,u32),E>,
             Decode:FnOnce(&Vec<u8>)->Result<R,E>,
         requires length > 0,
             forall|id:crate::ObjectId| #[trigger] load.requires((id,)),
-            forall|a:u32,b:u32,c:u32,d:u64| #[trigger] profile.requires((a,b,c,d)),
             forall|ids:Vec<crate::ObjectId>| #[trigger] read.requires((ids,)),
             forall|ids:Vec<crate::ObjectId>,rows:Vec<Option<crate::ObjectRecord>>,i:int|
                 #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
@@ -835,6 +833,9 @@ mod spill_root {
             #![trigger load.ensures((file,),Ok(Some(descriptor))), decode.ensures((&raw,),Ok(intent)), crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source@)]
             crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
             && load.ensures((file,),Ok(Some(descriptor)))
+            && (exists|h:crate::file_wire::Header| #[trigger] h.wire() == descriptor.contents().2
+                && crate::file_wire::kv_profile_fields(h.minimum,h.average,h.maximum,h.seed)
+                && h.logical == length && h.chunks == visit.chunks)
             && descriptor.contents().3.len() == 1
             && descriptor.contents().3[0].fields() == (crate::file_wire::CONTENT@,visit.object,crate::ReferenceKind::Owns)
             && load.ensures((visit.object,),Ok(Some(root)))
@@ -844,6 +845,12 @@ mod spill_root {
             && decode.ensures((&raw,),Ok(intent))
             && raw@ == crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source@),
     {
+        let profile = |min:u32,avg:u32,max:u32,seed:u64| -> (out:Result<(u32,u32),E>)
+            ensures out.is_ok() == crate::file_wire::kv_profile_fields(min,avg,max,seed),
+                out matches Ok(bounds) ==> bounds == (min,max),
+        {
+            if crate::file_wire::is_kv_profile(min,avg,max,seed) { Ok((min,max)) } else { Err(reject) }
+        };
         let (file,descriptor,root,record,chunks,bounds) =
             load_spill_root(wrapper,length,maximum,version,load,profile,reject)?;
         let (depth,capacity) = crate::child_range::canonical_tiers(chunks);
@@ -872,6 +879,9 @@ mod spill_root {
                     #![trigger load.ensures((f,),Ok(Some(desc))), decode.ensures((&bytes,),Ok(*intent)), crate::hosted_chunk_tree_range::sourced_range(d as nat,v,r,(0u64,length),source@)]
                     crate::spill_record::file_target(wrapper,length,maximum) == Ok(f)
                     && load.ensures((f,),Ok(Some(desc)))
+                    && (exists|h:crate::file_wire::Header| #[trigger] h.wire() == desc.contents().2
+                        && crate::file_wire::kv_profile_fields(h.minimum,h.average,h.maximum,h.seed)
+                        && h.logical == length && h.chunks == v.chunks)
                     && desc.contents().3.len() == 1
                     && desc.contents().3[0].fields() == (crate::file_wire::CONTENT@,v.object,crate::ReferenceKind::Owns)
                     && load.ensures((v.object,),Ok(Some(r)))
