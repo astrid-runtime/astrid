@@ -63,6 +63,69 @@ fn authenticated_visits<E,L>(plan:&[child_range::Visit],read:L,
         authentic_child(id,r,place@,image@,scheme,identify@)))
 }
 
+/// Resolve every selected child through the actual same-generation frame reader.
+fn indexed_visits<D,M,H,I>(plan:&[child_range::Visit],owner:&u64,generation:u64,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
+    -> (out:Result<Vec<(child_range::Visit,ObjectRecord)>,child_range::LoadError<chunk_range::Error>>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
+    requires vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+    ensures match out {
+        Ok(rows) => rows.len() == plan.len() &&
+            (forall|i:int| 0 <= i < plan.len() ==> #[trigger] rows@[i].0 == plan@[i] &&
+                authentic_child(plan@[i].object,rows@[i].1,index@,reader.file.image(),format.scheme,digest@)),
+        Err(_) => true,
+    },
+{
+    let read = |key:ObjectId| -> (out:Result<Option<ObjectRecord>,chunk_range::Error>)
+        ensures out matches Ok(Some(record)) ==> reader.generation == generation &&
+            authentic_child(key,record,index@,reader.file.image(),format.scheme,digest@),
+    {
+        if pending.contains_key(&key) { return Err(chunk_range::Error::Outside); }
+        let Ok(attempt) = crate::hosted_batch_slots::captured_index_selects_the_authenticated_record(
+            owner,key,generation,pending,index,reader,format,hash,identify,
+        ) else { return Err(chunk_range::Error::Outside); };
+        match crate::read_admission::finish_attempt(attempt) {
+            core::ops::ControlFlow::Break(Some(owned)) => {
+                proof {
+                    assert(attempt == crate::read_admission::Attempt::Found(owned));
+                    assert(index@.contains_key(key));
+                    let (record,body) = choose|record:ObjectRecord,body:Vec<u8>|
+                        #[trigger] owned.same_contents(&record)
+                        && #[trigger] crate::verified_record::record_at(body@,40,format.scheme,record)
+                        && body@ == reader.file.image().subrange(index@[key].offset as int+52,
+                            index@[key].offset as int+52+index@[key].payload_len)
+                        && (exists|d:[u8;32]| #[trigger] identify.ensures((&record,),d) && d@ == key.digest());
+                    let d = choose|d:[u8;32]| #[trigger] identify.ensures((&record,),d) && d@ == key.digest();
+                    assert(d@ == (digest@)(record));
+                    assert(crate::verified_record::record_at(body@,40,format.scheme,record));
+                }
+                Ok(Some(owned))
+            },
+            core::ops::ControlFlow::Break(None) => Ok(None),
+            core::ops::ControlFlow::Continue(()) => Err(chunk_range::Error::Outside),
+        }
+    };
+    let out = authenticated_visits(plan,read,Ghost(index@),Ghost(reader.file.image()),format.scheme,digest);
+    if let Ok(ref rows) = out {
+        assert(rows.len() == plan.len());
+        assert forall|i:int| 0 <= i < plan.len() implies #[trigger] rows@[i].0 == plan@[i] &&
+            authentic_child(plan@[i].object,rows@[i].1,index@,reader.file.image(),format.scheme,digest@) by {
+            assert(rows@[i].0 == plan@[i]);
+        }
+        return out;
+    }
+    out
+}
+
 /// The staged record wins at its exact key. A cache miss uses the record
 /// supplied by the engine for the captured owner and requested object.
 spec fn owner_payload(staged:Map<ObjectId,ObjectRecord>,

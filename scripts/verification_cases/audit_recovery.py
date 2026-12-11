@@ -395,3 +395,12 @@ def audit_durability_consumers():
             "    load_bound_visits(plan,read,Ghost(|_id:ObjectId,_r:ObjectRecord| true))",
         ),
     )
+    yield (
+        "indexed chunk batch reads a different object ID",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "            owner,key,generation,pending,index,reader,format,hash,identify,",
+            "            owner,ObjectId::new([0;32]),generation,pending,index,reader,format,hash,identify,",
+        ),
+    )
