@@ -13,55 +13,10 @@
 //! the CLI prompt deliberately does not, so a test/CI env var never suppresses
 //! the operator-facing bless prompt.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 
 mod ipv4_policy;
-
-/// Build an [`Ipv4Addr`] from two big-endian `IPv6` segments (the low 32 bits of
-/// an address).
-fn v4_from_segments(hi: u16, lo: u16) -> Ipv4Addr {
-    Ipv4Addr::from((u32::from(hi) << 16) | u32::from(lo))
-}
-
-/// True if an `IPv4` address must never be reached by a capsule: loopback,
-/// unspecified, multicast/broadcast, RFC 1918 private, link-local
-/// (`169.254/16`), CGNAT (`100.64/10`), or the `0.0.0.0/8` / `127.0.0.0/8`
-/// blocks.
-fn ipv4_blocked(ip: Ipv4Addr) -> bool {
-    ipv4_policy::blocked(ip.octets())
-}
-
-/// True if an `IPv6` address is loopback, unspecified, multicast, ULA
-/// (`fc00::/7`), link-local (`fe80::/10`), or deprecated site-local
-/// (`fec0::/10`).
-fn ipv6_blocked(ip: Ipv6Addr) -> bool {
-    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
-        return true;
-    }
-    let s = ip.segments();
-    (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 || (s[0] & 0xffc0) == 0xfec0
-}
-
-/// Extract every `IPv4` address embedded in an `IPv6` transition/translation
-/// address. A NAT64, 6to4, or Teredo gateway would translate these straight to
-/// the embedded `IPv4`, so an embedded private/loopback address is as dangerous
-/// as a bare one and must be blocked. Covers the NAT64 well-known prefix
-/// (`64:ff9b::/96`, RFC 6052), 6to4 (`2002::/16`, RFC 3056), and Teredo
-/// (`2001:0::/32`, RFC 4380 — server plus the bitwise-NOT-obfuscated client).
-fn embedded_ipv4s(segs: [u16; 8]) -> impl Iterator<Item = Ipv4Addr> {
-    let mut out: Vec<Ipv4Addr> = Vec::new();
-    if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6].iter().all(|&s| s == 0) {
-        out.push(v4_from_segments(segs[6], segs[7]));
-    }
-    if segs[0] == 0x2002 {
-        out.push(v4_from_segments(segs[1], segs[2]));
-    }
-    if segs[0] == 0x2001 && segs[1] == 0x0000 {
-        out.push(v4_from_segments(segs[2], segs[3]));
-        out.push(v4_from_segments(!segs[6], !segs[7]));
-    }
-    out.into_iter()
-}
+mod ipv6_policy;
 
 /// True if `ip` is in the SSRF / local-address block set: a loopback, private,
 /// link-local, CGNAT, deprecated site-local, or transition-embedded private
@@ -76,31 +31,10 @@ fn embedded_ipv4s(segs: [u16; 8]) -> impl Iterator<Item = Ipv4Addr> {
 /// This is a pure predicate with no environment-variable bypass — callers that
 /// want an escape hatch must layer it themselves.
 #[must_use]
-pub fn ip_is_blocked(mut ip: IpAddr) -> bool {
-    // Normalize IPv4-mapped (`::ffff:a.b.c.d`) and IPv4-compatible
-    // (`::a.b.c.d`) IPv6 forms to their IPv4 address so the encoding can't
-    // slip a private address past the IPv4 checks.
-    if let IpAddr::V6(ipv6) = ip {
-        if let Some(ipv4) = ipv6.to_ipv4_mapped() {
-            ip = IpAddr::V4(ipv4);
-        } else {
-            let segs = ipv6.segments();
-            if segs[..6].iter().all(|&s| s == 0) {
-                ip = IpAddr::V4(v4_from_segments(segs[6], segs[7]));
-            }
-        }
-    }
-
+pub fn ip_is_blocked(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(ipv4) => ipv4_blocked(ipv4),
-        IpAddr::V6(ipv6) => {
-            // A transition address embedding a private/loopback IPv4 is
-            // reachable via a NAT64/6to4/Teredo gateway — block it.
-            if embedded_ipv4s(ipv6.segments()).any(ipv4_blocked) {
-                return true;
-            }
-            ipv6_blocked(ipv6)
-        },
+        IpAddr::V4(address) => ipv4_policy::blocked(address.octets()),
+        IpAddr::V6(address) => ipv6_policy::blocked(address.segments()),
     }
 }
 

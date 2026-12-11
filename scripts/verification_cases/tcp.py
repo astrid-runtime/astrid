@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "IPv6 disclosure may ignore the shared normalized block policy",
+        Path("crates/astrid-core/src/net/ipv6_policy.rs"),
+        lambda source: replace_once(source,
+            "ensures out == blocked_segments(segments@),",
+            "ensures out ==> blocked_segments(segments@),"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "native IPv4 disclosure may ignore the shared block policy",
         Path("crates/astrid-core/src/net/ipv4_policy.rs"),
         lambda source: replace_once(source,

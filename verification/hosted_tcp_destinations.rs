@@ -20,6 +20,21 @@ fn native_ipv4_dns_disclosure(
     )
 }
 
+/// Every IPv6 form classified as blocked is refused before display.
+fn normalized_ipv6_dns_disclosure(
+    endpoint:([u16;8],u16),
+) -> (out:Option<([u16;8],u16)>)
+    ensures out == if crate::ipv6_policy::blocked_segments(endpoint.0@) { None } else { Some(endpoint) },
+{
+    crate::tcp_destinations::disclose_answer(&endpoint,
+        |answer:&([u16;8],u16)| -> (allowed:bool)
+            ensures allowed == !crate::ipv6_policy::blocked_segments(answer.0@),
+        { !crate::ipv6_policy::blocked(answer.0) },
+        |answer:&([u16;8],u16)| -> (display:([u16;8],u16))
+            ensures display == *answer, { *answer },
+    )
+}
+
 /// Policy and display observe the same answer, including its port.
 fn dns_disclosure_preserves_the_allowed_endpoint(
     endpoint:(u64,u16), allowed:u64,
