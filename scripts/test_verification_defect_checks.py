@@ -233,7 +233,7 @@ class Defects(unittest.TestCase):
                     self.assertTrue(checks.check_defect("verus", baseline, "snapshot", relative, lambda text: "modified " + text))
 
     def test_names_are_unique(self) -> None:
-        names = [name for name, _, _ in checks.defects()]
+        names = [case[0] for case in [*checks.defects(), *checks.consumer_defects()]]
         self.assertEqual(len(names), len(set(names)))
 
     def test_every_bridge_has_a_defect(self) -> None:
@@ -241,7 +241,7 @@ class Defects(unittest.TestCase):
         bridges = re.findall(r"^fn (\w+)\(", source, re.MULTILINE)
         self.assertTrue(bridges)
         changed = set()
-        for _, relative, defect in checks.defects():
+        for _, relative, defect, *_ in checks.defects():
             if relative != checks.MODEL:
                 continue
             edited = defect(source)
