@@ -59,6 +59,19 @@ impl KvEntry {
         bytes
     }
 
+    pub(crate) open spec fn spells_namespace(&self,bytes:Seq<u8>) -> bool {
+        exists|text:&str| #[trigger] text.spec_bytes() == bytes && text@ == self.namespace@
+    }
+
+    pub(crate) fn namespace_bytes(&self) -> (out:&[u8])
+        ensures self.spells_namespace(out@),
+    {
+        let text = self.namespace.as_str();
+        let bytes = text.as_bytes();
+        assert(exists|s:&str| #[trigger] s.spec_bytes() == bytes@ && s@ == self.namespace@);
+        bytes
+    }
+
     /// Convert the dependent read's exact selected key and bytes to a row.
     pub(crate) fn from_related(
         namespace: String, pair: Option<RelatedRow>,

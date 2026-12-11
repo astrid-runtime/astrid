@@ -41,26 +41,15 @@ impl KvIdentityStore {
             .await
             .map_err(super::persistence::storage_error);
         let selected = selected.lock().take();
-        super::snapshot_address::finish_related(
+        let user = super::snapshot_address::finish_related_user(
             outcome,
             selected.as_deref().map(str::as_bytes),
+            self.kv.namespace().as_bytes(),
             || {
                 IdentityError::Storage(
                     "identity snapshot did not return the selected user key".into(),
                 )
             },
-            |row| self.snapshot_user(row),
-        )
-    }
-
-    pub(super) fn snapshot_user(
-        &self,
-        row: &crate::kv::KvEntry,
-    ) -> Result<AstridUserId, IdentityError> {
-        super::snapshot_address::decode_bound_user(
-            (self.kv.namespace().as_bytes(), row.namespace.as_bytes()),
-            row.key.as_bytes(),
-            &row.value,
             |error| {
                 use super::snapshot_address::AddressError;
                 let message = match error {
@@ -75,8 +64,13 @@ impl KvIdentityStore {
             },
             |id| Self::user_address_mismatch(Uuid::from_bytes(id)),
             |record| record.user.id.into_bytes(),
-        )
-        .map(|record| record.user)
+        )?;
+        Ok(match user {
+            RelatedIdentity::Compatibility => RelatedIdentity::Compatibility,
+            RelatedIdentity::Snapshot(user) => {
+                RelatedIdentity::Snapshot(user.map(|record| record.user))
+            },
+        })
     }
 
     pub(super) fn bind_link_address(

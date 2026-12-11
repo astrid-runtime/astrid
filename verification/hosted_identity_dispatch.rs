@@ -230,7 +230,31 @@ fn identity_reply_only_unsupported_can_fall_back(
     crate::identity_snapshot_address::finish_related(
         reply,None,
         || -> (out:u8) ensures out == 9u8, { 9u8 },
-        |_:&crate::kv_entry::KvEntry| -> (out:Result<(),u8>) ensures out == Ok(()), { Ok(()) },
+        |_:&crate::kv_entry::KvEntry,_:&[u8]| -> (out:Result<(),u8>) ensures out == Ok(()), { Ok(()) },
+    )
+}
+
+/// The related user must be decoded from the original returned row bytes.
+fn identity_related_user_keeps_reply_bytes(
+    entry:crate::kv_entry::KvEntry,selected:&[u8],namespace:&[u8],id:[u8;16],
+) -> (out:Result<crate::identity_snapshot_address::RelatedIdentity<([u8;16],Vec<u8>)>,u8>)
+    ensures out matches Ok(crate::identity_snapshot_address::RelatedIdentity::Snapshot(Some((user,bytes))))
+        ==> user == id && bytes@ == entry.value@,
+{
+    crate::identity_snapshot_address::finish_related_user(
+        Ok(crate::kv_entry::KvRelatedRead::Found(entry)),Some(selected),namespace,
+        || 1u8,|_| 2u8,
+        |value:&Vec<u8>| -> (out:Result<([u8;16],Vec<u8>),u8>)
+            ensures out matches Ok((user,bytes)) && user == id && bytes@ == value@,
+        {
+            let mut bytes = Vec::new();
+            assert(bytes@ =~= Seq::<u8>::empty());
+            bytes.extend_from_slice(value.as_slice());
+            assert(bytes@ =~= value@);
+            Ok((id,bytes))
+        },
+        |_| 3u8,
+        |row:&([u8;16],Vec<u8>)| -> (out:[u8;16]) ensures out == row.0, { row.0 },
     )
 }
 

@@ -7,11 +7,17 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "related user may come from bytes outside the accepted reply",
+        Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
+        lambda s: replace_once(s, "                decode.ensures((&entry.value,),Ok(user)),", "                true,"),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "identity snapshot errors may trigger compatibility lookup",
         Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
         lambda s: replace_once(
-            s, "        Err(error) => out == Err(error),\n        Ok(KvRelatedRead::Unsupported)",
-            "        Err(_) => true,\n        Ok(KvRelatedRead::Unsupported)",
+            s, "        reply is Ok ==> mismatch.requires(()),\n    ensures match reply {\n        Err(error) => out == Err(error),\n        Ok(KvRelatedRead::Unsupported)",
+            "        reply is Ok ==> mismatch.requires(()),\n    ensures match reply {\n        Err(_) => true,\n        Ok(KvRelatedRead::Unsupported)",
         ),
         Path("verification/hosted_identity_dispatch.rs"),
     )

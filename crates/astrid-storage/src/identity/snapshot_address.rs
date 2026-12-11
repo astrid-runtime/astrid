@@ -104,8 +104,10 @@ pub(super) fn require_selected_key<T,E>(
 pub(super) fn finish_related<T,E,D>(
     reply:Result<KvRelatedRead,E>,selected:Option<&[u8]>,mismatch:impl FnOnce()->E,decode:D,
 ) -> (out:Result<RelatedIdentity<T>,E>)
-    where D:FnOnce(&KvEntry)->Result<T,E>,
-    requires forall|row:KvEntry| reply == Ok(KvRelatedRead::Found(row)) ==> decode.requires((&row,)),
+    where D:FnOnce(&KvEntry,&[u8])->Result<T,E>,
+    requires forall|row:KvEntry,bytes:&[u8]| reply == Ok(KvRelatedRead::Found(row)) &&
+        #[trigger] row.spells_key(bytes@) && (selected matches Some(key) && key@ == bytes@)
+        ==> #[trigger] decode.requires((&row,bytes)),
         reply is Ok ==> mismatch.requires(()),
     ensures match reply {
         Err(error) => out == Err(error),
@@ -115,8 +117,8 @@ pub(super) fn finish_related<T,E,D>(
             exists|bytes:&[u8]| #[trigger] row.spells_key(bytes@) &&
             (if selected matches Some(key) && key@ == bytes@ {
                 match out {
-                    Ok(RelatedIdentity::Snapshot(Some(user))) => decode.ensures((&row,),Ok(user)),
-                    Err(error) => decode.ensures((&row,),Err(error)),
+                    Ok(RelatedIdentity::Snapshot(Some(user))) => decode.ensures((&row,bytes),Ok(user)),
+                    Err(error) => decode.ensures((&row,bytes),Err(error)),
                     _ => false,
                 }
             } else { out matches Err(error) && mismatch.ensures((),error) }),
@@ -128,7 +130,7 @@ pub(super) fn finish_related<T,E,D>(
         KvRelatedRead::Found(row) => {
             let observed = row.key_bytes();
             require_selected_key(selected,observed,(),mismatch())?;
-            let user = decode(&row)?;
+            let user = decode(&row,observed)?;
             Ok(RelatedIdentity::Snapshot(Some(user)))
         },
     }
@@ -137,6 +139,56 @@ pub(super) fn finish_related<T,E,D>(
 pub(super) enum RelatedIdentity<T> {
     Compatibility,
     Snapshot(Option<T>),
+}
+
+/// Decode a related user only from the admitted row and preserve its UUID binding.
+#[expect(clippy::too_many_arguments, reason = "the reply and each independent decoding boundary are explicit")]
+pub(super) fn finish_related_user<Row,E,Refusal,AddressErr,Decode,Mismatch,Identity>(
+    reply:Result<KvRelatedRead,E>, selected:Option<&[u8]>, expected:&[u8],
+    refusal:Refusal,address_error:AddressErr,decode:Decode,mismatch:Mismatch,identity:Identity,
+) -> (out:Result<RelatedIdentity<Row>,E>)
+    where Refusal:FnOnce()->E,AddressErr:FnOnce(AddressError)->E,
+        Decode:FnOnce(&Vec<u8>)->Result<Row,E>,Mismatch:FnOnce([u8;16])->E,
+        Identity:FnOnce(&Row)->[u8;16],
+    requires reply is Ok ==> refusal.requires(()),
+        forall|e:AddressError| #[trigger] address_error.requires((e,)),
+        forall|bytes:&Vec<u8>| #[trigger] decode.requires((bytes,)),
+        forall|id:[u8;16]| #[trigger] mismatch.requires((id,)),
+        forall|row:Row,bytes:&Vec<u8>| #[trigger] decode.ensures((bytes,),Ok(row)) ==> identity.requires((&row,)),
+    ensures match reply {
+        Err(error) => out == Err(error),
+        Ok(KvRelatedRead::Unsupported) => out == Ok(RelatedIdentity::Compatibility),
+        Ok(KvRelatedRead::Missing) => out == Ok(RelatedIdentity::Snapshot(None)),
+        Ok(KvRelatedRead::Found(entry)) => match out {
+            Err(_) => true,
+            Ok(RelatedIdentity::Snapshot(Some(user))) =>
+                (exists|key:&[u8],namespace:&[u8]|
+                    #[trigger] entry.spells_key(key@) && #[trigger] entry.spells_namespace(namespace@) &&
+                    (selected matches Some(wanted) && wanted@ == key@) && namespace@ == expected@ &&
+                    (exists|id:[u8;16]| #[trigger] identity.ensures((&user,),id) && spells_user_key(id@,key@))) &&
+                decode.ensures((&entry.value,),Ok(user)),
+            _ => false,
+        },
+    },
+{
+    let decode_row = |entry:&KvEntry,key:&[u8]| -> (out:Result<Row,E>)
+        requires entry.spells_key(key@), selected matches Some(wanted) && wanted@ == key@,
+        ensures out matches Ok(user) ==> decode.ensures((&entry.value,),Ok(user)) &&
+            exists|key:&[u8],namespace:&[u8]|
+                #[trigger] entry.spells_key(key@) && #[trigger] entry.spells_namespace(namespace@) &&
+                namespace@ == expected@ &&
+                (selected matches Some(wanted) && wanted@ == key@) &&
+                (exists|id:[u8;16]| #[trigger] identity.ensures((&user,),id) && spells_user_key(id@,key@)),
+    {
+        let namespace = entry.namespace_bytes();
+        // Reuse the original vector as the decoder input while checking its byte view.
+        let value = &entry.value;
+        decode_bound_user((expected,namespace),key,value.as_slice(),address_error,
+            |_bytes:&[u8]| -> (out:Result<Row,E>)
+                ensures decode.ensures((value,),out),
+            { decode(value) },mismatch,identity)
+    };
+    finish_related(reply,selected,refusal,decode_row)
 }
 
 /// Admit only canonical user addresses within the scope of this read.

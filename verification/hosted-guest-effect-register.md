@@ -493,7 +493,10 @@ through. This mapping cannot select the compatibility fallback.
 The checked identity adapter permits compatibility point reads only when the
 backend explicitly returns Unsupported. It forwards snapshot errors and
 returns absence for Missing. A Found row reaches the decoder only after the
-selector key matches the returned key.
+selector key matches the returned key. The composed production adapter
+also checks the returned namespace and canonical UUID key and invokes the
+decoder on the exact value vector from that row. The returned record has
+the UUID bound by the same key. JSON parser semantics remain an input.
 The UTF-8 adapter converts the generated ASCII bytes to a storage string. A native regression
 confirms that a mismatched user row is refused. Compatibility backends keep
 their separate point reads. The checked guest response projection passes
