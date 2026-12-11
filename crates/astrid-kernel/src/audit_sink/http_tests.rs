@@ -750,9 +750,13 @@ fn an_off_runtime_completion_is_handed_to_the_writer_when_its_append_fails() {
     );
 }
 
-/// Shutdown waits for an admitted detached completion. The fence closes only
-/// after the last permit drops, so a submission that is already inside
-/// `complete_http_detached` still reaches the writer.
+/// Shutdown waits for an admitted detached completion.
+///
+/// While the permit is held the fence stays pending and the lane stays
+/// `Open`, so that poll has not asked the writer to stop. The fence closes
+/// only after the permit drops, and the writer is gone afterwards. The
+/// pending poll does not read `worker_alive`: that flag stays false until the
+/// writer thread has been scheduled, which this poll does not do.
 #[tokio::test(flavor = "current_thread")]
 async fn shutdown_waits_for_an_admitted_detached_completion() {
     let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
@@ -770,16 +774,20 @@ async fn shutdown_waits_for_an_admitted_detached_completion() {
         shutdown.as_mut().poll(&mut context).is_pending(),
         "the fence must not close while a completion is admitted"
     );
-    assert!(
-        kernel_sink.health().worker_alive,
-        "the writer must still be draining"
+    assert_eq!(
+        kernel_sink.queue.shared.lanes().lifecycle,
+        super::lane::Lifecycle::Open,
+        "the first poll must not ask the writer to stop"
     );
     drop(permit);
 
     tokio::time::timeout(std::time::Duration::from_secs(5), shutdown)
         .await
         .expect("the fence closes once the permit drops");
-    assert!(!kernel_sink.health().worker_alive);
+    assert!(
+        !kernel_sink.health().worker_alive,
+        "the writer is gone once the fence closes"
+    );
 }
 
 /// An awaited completion returns only after its entry is durable, so a guest
