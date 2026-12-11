@@ -141,6 +141,18 @@ pub(super) fn confirm_peer<A,S,Matches>(answers:&[A], peer:&A, socket:S, matches
     None
 }
 
+/// Release a completed DNS result only through the current caller binding.
+pub(super) fn complete_bound_lookup<S,E,Bound>(
+    observed:Option<Result<S,E>>, closed:E, bound:Bound,
+) -> (out:Result<S,E>)
+    where Bound:FnOnce(Option<Result<S,E>>)->Option<Result<S,E>>,
+    requires bound.requires((observed,)),
+    ensures (bound.ensures((observed,),None) && out == Err(closed)) ||
+        bound.ensures((observed,),Some(out)),
+{
+    bound(observed).unwrap_or(Err(closed))
+}
+
 /// Preserve a dial error, or accept its socket only while cancellation is absent.
 pub(super) fn complete<S,E>(observed:Option<Result<S,E>>, cancelled:bool, closed:E)
     -> (out:Result<S,E>)

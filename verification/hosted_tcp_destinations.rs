@@ -124,6 +124,34 @@ fn dns_lookup_composes_admission_and_completion(
     }
 }
 
+/// Final DNS publication uses the observed result only while the binding is live.
+fn dns_publication_requires_live_binding(
+    observed:Option<Result<u16,u8>>, retained_binding:bool, cancelled:bool,
+) -> (out:Result<u16,u8>)
+    ensures out == if retained_binding {
+        match observed {
+            Some(Err(error)) => Err(error),
+            Some(Ok(value)) if !cancelled => Ok(value),
+            _ => Err(1u8),
+        }
+    } else { Err(1u8) },
+{
+    crate::tcp_destinations::complete_bound_lookup(observed,1u8,
+        |result:Option<Result<u16,u8>>| -> (bound:Option<Result<u16,u8>>)
+            ensures bound == if retained_binding {
+                Some(match result {
+                    Some(Err(error)) => Err(error),
+                    Some(Ok(value)) if !cancelled => Ok(value),
+                    _ => Err(1u8),
+                })
+            } else { None },
+        {
+            if retained_binding { Some(crate::tcp_destinations::complete(result,cancelled,1u8)) }
+            else { None }
+        },
+    )
+}
+
 /// For native IPv4, the shared block policy controls whether disclosure occurs.
 fn native_ipv4_dns_disclosure(
     endpoint:([u8;4],u16), bypass:bool,

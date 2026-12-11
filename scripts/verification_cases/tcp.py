@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "DNS publication may return a result after losing the caller binding",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "ensures (bound.ensures((observed,),None) && out == Err(closed)) ||",
+            "ensures bound.ensures((observed,),None) ||"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "DNS lookup can reach completion after a write-ahead refusal",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
         lambda source: replace_once(source,

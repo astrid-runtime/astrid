@@ -175,19 +175,19 @@ where
             Ok(disclose_dns_answers(&addresses))
         },
     );
-    let disclose = || {
-        directory
-            .with_bound_input(&principal, owner, result, |result| {
-                super::destinations::complete(result, cancel.is_cancelled(), ErrorCode::Closed)
-            })
-            .unwrap_or(Err(ErrorCode::Closed))
-    };
-    match device {
-        Some(device) => device
-            .with_live_poll(disclose)
-            .unwrap_or(Err(ErrorCode::Closed)),
-        None => disclose(),
-    }
+    super::destinations::complete_bound_lookup(result, ErrorCode::Closed, |result| {
+        let disclose = || {
+            directory
+                .with_bound_input(&principal, owner, result, |result| {
+                    super::destinations::complete(result, cancel.is_cancelled(), ErrorCode::Closed)
+                })
+                .ok()
+        };
+        match device {
+            Some(device) => device.with_live_poll(disclose).flatten(),
+            None => disclose(),
+        }
+    })
 }
 
 impl DnsWork {
