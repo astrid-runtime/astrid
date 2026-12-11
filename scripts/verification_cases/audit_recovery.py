@@ -1200,3 +1200,12 @@ def audit_durability_consumers():
             "remaining.insert(ObjectId::new([0;32]),summary);",
         ),
     )
+    yield (
+        "checkpoint cache substitutes a successful hit from another address",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_cache.rs"),
+        lambda text: replace_once(
+            text,
+            "if let Some(h) = self.pages.get(&id) {return Ok(owned(h));}",
+            "if let Some(h) = self.pages.get(&ObjectId::new([0;32])) {return Ok(owned(h));}",
+        ),
+    )

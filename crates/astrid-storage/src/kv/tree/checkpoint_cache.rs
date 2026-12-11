@@ -147,6 +147,11 @@ impl<'a,P> Cache<'a,P> {
                 Err(Error::Decode(e)) => final(self).contents() == old(self).contents() &&
                     exists|r:ObjectRecord| #[trigger] load.ensures((old(self).owner(),id),Ok(r)) && record::refusal(&r,validate,e),
             }},
+            old(self).contents().contains_key(id) && out.is_ok() ==>
+                image(out->Ok_0) == image(old(self).contents()[id]),
+            forall|cached:ObjectId| old(self).contents().contains_key(cached) ==>
+                #[trigger] final(self).contents().contains_key(cached) &&
+                final(self).contents()[cached] == old(self).contents()[cached],
             forall|other:ObjectId| other != id ==> #[trigger] final(self).contents().contains_key(other) == old(self).contents().contains_key(other) &&
                 (old(self).contents().contains_key(other) ==> final(self).contents()[other] == old(self).contents()[other]),
     {
