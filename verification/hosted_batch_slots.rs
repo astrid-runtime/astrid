@@ -428,6 +428,28 @@ fn promoted_members_preserve_existing_principals(
     crate::resident::promote_members(slots,new)
 }
 
+/// An inline removal never modifies a different principal's slot.
+fn inline_retirement_preserves_unrelated_slots(
+    slots:[Option<Arc<u64>>;3],retired:&u64,
+) -> (out:[Option<Arc<u64>>;3])
+    ensures forall|i:int| 0 <= i < 3 && (#[trigger] slots@[i] matches Some(peer) &&
+        *peer != *retired) ==> out@[i] == slots@[i],
+{
+    let compare = |stored:&u64,requested:&u64| -> (same:bool)
+        ensures same == (*stored == *requested),
+    { *stored == *requested };
+    let out = crate::resident::remove_inline_member(slots,retired,compare);
+    proof {
+        if out@ != slots@ {
+            let (index,selected) = choose|i:int,s:&u64| #![trigger slots@[i], compare.ensures((s,retired),true)]
+                0 <= i < 3 && (slots@[i] matches Some(member) && *member == *s &&
+                compare.ensures((s,retired),true) && out@ == slots@.update(i,None));
+            assert(*selected == *retired);
+        }
+    }
+    out
+}
+
 /// A peer and a vacant slot before a member are skipped during removal.
 fn inline_retirement_selects_only_the_requested_slot(
     retired:Arc<u64>,peer:Arc<u64>,

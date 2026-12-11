@@ -46,11 +46,11 @@ impl<P: Ord> CachedPrincipals<P> {
     pub(super) fn remove(&mut self, principal: &P) {
         match self {
             Self::Inline(inline) => {
-                if let Some(index) =
-                    super::resident::inline_member(inline, principal, |left, right| left == right)
-                {
-                    inline[index] = None;
-                }
+                *inline = super::resident::remove_inline_member(
+                    std::mem::take(inline),
+                    principal,
+                    |left, right| left == right,
+                );
             },
             Self::Shared(shared) => {
                 super::resident::remove_shared_member(shared, principal);

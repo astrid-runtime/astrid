@@ -530,7 +530,8 @@ The compact set checks all inline slots for a duplicate before inserting
 into a vacancy or promoting to its shared representation. Promotion preserves every occupied slot and adds precisely the new
 principal to the shared set. Shared membership removal deletes only
 the requested principal. Inline removal uses a checked search for the
-first matching slot, skipping vacancies and unrelated principals. Returning
+first matching slot, skipping vacancies and unrelated principals.
+The checked update clears only that slot and preserves all others. Returning
 from shared to inline storage preserves its sole remaining principal,
 preserves emptiness, and leaves larger sets shared.
 The indexed-read consumer composes generation admission, frame

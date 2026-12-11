@@ -105,6 +105,35 @@ pub(super) fn inline_member<P,Eq>(
     None
 }
 
+/// Clear only the slot identified by the checked inline search.
+pub(super) fn remove_inline_member<P,Eq>(
+    slots:[Option<Arc<P>>;3], principal:&P, equal:Eq,
+) -> (out:[Option<Arc<P>>;3])
+    where Eq:Fn(&P,&P)->bool,
+    requires forall|stored:&P| #[trigger] equal.requires((stored,principal)),
+    ensures out@ == slots@ ||
+        (exists|i:int,s:&P| #![trigger slots@[i], equal.ensures((s,principal),true)]
+            0 <= i < 3 && (slots@[i] matches Some(member) &&
+            *member == *s && equal.ensures((s,principal),true) &&
+            out@ == slots@.update(i,None))),
+{
+    match inline_member(&slots,principal,equal) {
+        Some(0) => {
+            let [_,second,third] = slots;
+            [None,second,third]
+        },
+        Some(1) => {
+            let [first,_,third] = slots;
+            [first,None,third]
+        },
+        Some(_) => {
+            let [first,second,_] = slots;
+            [first,second,None]
+        },
+        None => slots,
+    }
+}
+
 /// Move every occupied inline slot and insert the requested principal.
 pub(super) fn promote_members<P:Ord>(
     slots:[Option<Arc<P>>;3], principal:Arc<P>,

@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "inline cache retirement can modify unrelated slots",
+        Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
+        lambda s: replace_once(
+            s,
+            "out@ == slots@.update(i,None))),",
+            "true)),",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+    yield (
         "cache membership demotion can lose its only survivor",
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda s: replace_once(
