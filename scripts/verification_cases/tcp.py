@@ -7,6 +7,16 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "DNS lookup can reach completion after a write-ahead refusal",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "ensures (out matches Err(error) && audit.ensures((host,),Err(error))) ||\n"
+            "        (audit.ensures((host,),Ok(())) && resolve.ensures((host,),out)),",
+            "ensures (exists|error:E| #[trigger] audit.ensures((host,),Err(error))) ||\n"
+            "        (audit.ensures((host,),Ok(())) && resolve.ensures((host,),out)),"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "DNS caller admission may accept a hostname denied by principal policy",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
         lambda source: replace_once(source,

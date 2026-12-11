@@ -72,6 +72,58 @@ fn admitted_dns_lookup_preserves_hostname<'a>(
     )
 }
 
+/// Compose the production gates for one DNS operation and record only a dispatched result.
+fn dns_lookup_composes_admission_and_completion(
+    host:&str, permitted:&str, guard:Result<u64,u8>,
+    manifest:Option<Result<(),u8>>, admission:Result<(),u8>, resolved:Result<u16,u8>,
+) -> (out:(Result<u16,u8>,Option<(bool,Result<u16,u8>)>))
+    ensures out == if host@ != permitted@ { (Err(1u8),None) } else {
+        match guard {
+            Err(error) => (Err(error),None),
+            Ok(_) => match manifest {
+                None => (Err(2u8),None),
+                Some(Err(error)) => (Err(error),None),
+                Some(Ok(())) => match admission {
+                    Err(error) => (Err(error),None),
+                    Ok(()) => (resolved,Some((true,resolved))),
+                },
+            },
+        }
+    },
+{
+    use crate::tcp_destinations::{admit_lookup,manifest_lookup,audited_lookup,report_lookup};
+    match admit_lookup(host,
+        |name:&str| -> (allowed:bool) ensures allowed == (name@ == permitted@), { name == permitted },
+        || -> (out:Result<u64,u8>) ensures out == guard, { guard },
+    ) {
+        Ok(_) => {},
+        Err(Some(error)) => return (Err(error),None),
+        Err(None) => return (Err(1),None),
+    }
+    match manifest_lookup(manifest) {
+        Ok(()) => {},
+        Err(Some(error)) => return (Err(error),None),
+        Err(None) => return (Err(2),None),
+    }
+    let dispatched = audited_lookup(host,
+        |_:&str| -> (out:Result<(),u8>) ensures out == admission, { admission },
+        |name:&str| -> (out:Result<Result<u16,u8>,u8>)
+            ensures out == if name@ == host@ { Ok(resolved) } else { Err(3u8) },
+        { if name == host { Ok(resolved) } else { Err(3) } },
+    );
+    match dispatched {
+        Ok(result) => {
+            let (guest,recorded) = report_lookup(host,result,
+                |observed:&str,outcome:&Result<u16,u8>| -> (entry:(bool,Result<u16,u8>))
+                    ensures entry == (observed@ == host@,*outcome),
+                { (observed == host,*outcome) },
+            );
+            (guest,Some(recorded))
+        },
+        Err(error) => (Err(error),None),
+    }
+}
+
 /// For native IPv4, the shared block policy controls whether disclosure occurs.
 fn native_ipv4_dns_disclosure(
     endpoint:([u8;4],u16), bypass:bool,
