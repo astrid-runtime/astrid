@@ -2932,9 +2932,10 @@ impl ExecutionEngine for WasmEngine {
         // Drop the pool — releases every pooled Store's WASM memory. (Run-loop
         // capsules have `pool == None`; their worker Stores are owned by the
         // aborted run handles and dropped with them.)
-        if let Some(pool) = self.pool.take() {
+        if let Some(pool) = &self.pool {
             pool.retire_stores().await;
         }
+        self.pool = None;
         self.drain_process_teardown().await;
         self.wasmtime_engine = None;
         self.compiled_artifact = None;
