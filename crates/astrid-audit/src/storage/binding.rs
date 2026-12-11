@@ -116,6 +116,21 @@ pub(super) fn after_write<H, E, W, Publish>(
     Ok(publish(head))
 }
 
+/// Start the first publication only for the row returned by the completed intent write.
+pub(super) fn after_intent_write<R, E, W, Publish: FnOnce(R) -> W>(
+    written: Result<R, E>, publish: Publish,
+) -> (out: Result<W, E>)
+    requires written matches Ok(row) ==> publish.requires((row,)),
+    ensures match (written, out) {
+        (Err(error), Err(returned)) => error == returned,
+        (Ok(row), Ok(work)) => publish.ensures((row,), work),
+        _ => false,
+    },
+{
+    let row = written?;
+    Ok(publish(row))
+}
+
 /// Decode the exact bytes returned by the intent read, if any.
 pub(super) fn decode_intent<R, E, Decode: FnOnce(&Vec<u8>) -> Result<R, E>>(
     bytes: Option<Vec<u8>>, decode: Decode,

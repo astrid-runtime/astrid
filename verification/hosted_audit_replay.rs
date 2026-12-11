@@ -252,4 +252,18 @@ fn intent_write_keeps_address_and_encoded_row<'a>(
     )
 }
 
+/// The first append publication receives the written intent or does not start.
+fn first_publication_after_intent_write(row: u128, write_error: Option<u8>)
+    -> (out: Result<u128, u8>)
+    ensures out == match write_error { Some(error) => Err(error), None => Ok(row) },
+{
+    let written = match write_error { Some(error) => Err(error), None => Ok(row) };
+    crate::audit_binding::after_intent_write(written,
+        |intent: u128| -> (out: u128)
+            requires intent == row,
+            ensures out == row,
+        { intent },
+    )
+}
+
 }

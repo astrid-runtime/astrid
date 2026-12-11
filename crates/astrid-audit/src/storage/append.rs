@@ -88,7 +88,7 @@ impl KvAuditStorage {
         let sequence = self
             .prepare_session_sequence(&entry.session_id, &entry.id)
             .await?;
-        let intent = self
+        let intent_written = self
             .install_append_intent(
                 entry,
                 &prepared,
@@ -97,9 +97,13 @@ impl KvAuditStorage {
                 segment_key.as_ref(),
                 &sequence,
             )
-            .await?;
+            .await;
 
-        self.commit_entry_and_head(&prepared, &intent).await?;
+        let preparation = &prepared;
+        super::binding::after_intent_write(intent_written, |intent| async move {
+            self.commit_entry_and_head(preparation, &intent).await
+        })?
+        .await?;
         self.persist_chain_transition(entry, &prepared, &transition.next)
             .await?;
         self.persist_sealed_segment(segment_key.as_ref(), &transition.next)

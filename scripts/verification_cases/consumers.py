@@ -261,6 +261,12 @@ def consumer_defects():
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(text, "let work = intent_address(namespace, key,", "let work = intent_address(namespace, namespace,"),
     )
+    yield (
+        "audit first publication loses its completed intent binding",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text, "(Ok(row), Ok(work)) => publish.ensures((row,), work),", "(Ok(_), Ok(_)) => true,"),
+        Path("verification/hosted_audit_replay.rs"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [
