@@ -1099,6 +1099,25 @@ spec fn sourced_range(depth:nat,visit:child_range::Visit,record:ObjectRecord,
         sourced_tree(range,source),range.0,range.1)
 }
 
+/// Allocation and owning-reference copies preserve the reconstructed bytes.
+proof fn same_sourced_range(depth:nat,visit:child_range::Visit,left:ObjectRecord,right:ObjectRecord,
+    range:(u64,u64),source:spec_fn(ObjectId)->ObjectRecord)
+    requires left.same_contents(&right),
+    ensures sourced_range(depth,visit,left,range,source) == sourced_range(depth,visit,right,range,source),
+{
+    reveal_with_fuel(reconstructed_bytes,2);
+    if depth > 0 {
+        let l = child_range::wire_rows(left);
+        let r = child_range::wire_rows(right);
+        assert(l =~= r) by {
+            assert forall|i:int| 0 <= i < l.len() implies l[i] == r[i] by {
+                assert(left.contents().3[i].fields() == right.contents().3[i].fields());
+            }
+        }
+        assert(sourced_children(left,visit.base,range,source) == sourced_children(right,visit.base,range,source));
+    }
+}
+
 /// Discharge the inner worker's output relation against the deterministic tree.
 proof fn exact_inner_range(node:ProofRangeNode,limits:(usize,u64,(u32,u32)),range:(u64,u64),
     prior:Seq<u8>,bytes:Seq<u8>,source:spec_fn(ObjectId)->ObjectRecord)
@@ -1141,7 +1160,7 @@ fn append_sourced_range<E,B>(node:ProofRangeNode,initial:Vec<u8>,version:ObjectF
         forall|ids:Vec<ObjectId>| #[trigger] read.requires((ids,)),
         forall|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>,i:int|
             #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
-            && (#[trigger] rows@[i]).is_some() ==> rows@[i].unwrap() == (source@)(ids@[i]),
+            && (#[trigger] rows@[i]).is_some() ==> rows@[i].unwrap().same_contents(&(source@)(ids@[i])),
     ensures out matches Ok(bytes) ==> bytes@ == initial@
         + sourced_range(node.shape.tree_depth as nat,node.path,node.record,range,source@),
     decreases node.shape.tree_depth,
@@ -1165,8 +1184,9 @@ fn append_sourced_range<E,B>(node:ProofRangeNode,initial:Vec<u8>,version:ObjectF
                 &node.record,version,&node.shape,limits,(node.base_offset,range),batch)
                 else { return Err(chunk_range::Error::Outside); };
             let ghost pairs = loaded@;
+            let ghost visits = exact_visits(node,range);
+            let ghost expected = sourced_children(node.record,node.base_offset,range,source@);
             proof {
-                let visits = exact_visits(node,range);
                 if loaded.len() > 0 {
                     let (ids,rows) = choose|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>|
                         ids@ == child_range::keys(visits) && #[trigger] batch.ensures((ids,),Ok(rows))
@@ -1174,13 +1194,13 @@ fn append_sourced_range<E,B>(node:ProofRangeNode,initial:Vec<u8>,version:ObjectF
                         && forall|i:int| 0 <= i < loaded.len() ==> #[trigger] rows@[i] == Some(pairs[i].1);
                     assert(read.ensures((ids,),Ok(rows)));
                     assert forall|i:int| 0 <= i < loaded.len() implies
-                        #[trigger] pairs[i] == (visits[i],(source@)(visits[i].object)) by {
+                        (#[trigger] pairs[i]).0 == expected[i].0 && pairs[i].1.same_contents(&expected[i].1) by {
                         assert(ids@[i] == visits[i].object);
                         assert(rows@[i] == Some(pairs[i].1));
                         assert(pairs[i].0 == visits[i]);
                     }
                 }
-                assert(pairs =~= sourced_children(node.record,node.base_offset,range,source@));
+                assert(pairs.len() == expected.len());
             }
             let depth = node.shape.tree_depth;
             let ghost below = (depth-1) as nat;
@@ -1195,26 +1215,29 @@ fn append_sourced_range<E,B>(node:ProofRangeNode,initial:Vec<u8>,version:ObjectF
                     depth > 0, below + 1 == depth, depth == node.shape.tree_depth,
                     count == node.record.contents().3.len(),
                     children == sourced_tree(range,source@),
-                    children(depth as nat,node.path,node.record) == pairs,
+                    children(depth as nat,node.path,node.record) == expected,
+                    pairs.len() == expected.len(),
+                    forall|j:int| 0 <= j < pairs.len() ==> (#[trigger] pairs[j]).0 == expected[j].0
+                        && pairs[j].1.same_contents(&expected[j].1),
                     prefix == initial@,
                     forall|j:int| 0 <= j < pairs.len() ==>
                         child_range::selected_child(node.record,(#[trigger] pairs[j]).0,limits.1,limits.2,node.shape.ends_file,range),
                     forall|ids:Vec<ObjectId>| #[trigger] read.requires((ids,)),
                     forall|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>,j:int|
                         #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= j < ids.len() && j < rows.len()
-                        && (#[trigger] rows@[j]).is_some() ==> rows@[j].unwrap() == (source@)(ids@[j]),
+                        && (#[trigger] rows@[j]).is_some() ==> rows@[j].unwrap().same_contents(&(source@)(ids@[j])),
                     range.0 <= range.1,
-                    bytes@ == prefix + reconstructed_siblings(below,pairs.take(i),children,range.0,range.1),
+                    bytes@ == prefix + reconstructed_siblings(below,expected.take(i),children,range.0,range.1),
                 decreases pairs.len()-i,
             {
                 let Some(pair) = child_range::next_loaded(&mut iter) else {
                     assert(i == pairs.len());
                     proof {
-                        assert(pairs.take(i) =~= pairs);
+                        assert(expected.take(i) =~= expected);
                         reveal_with_fuel(reconstructed_bytes,2);
-                        assert(children(depth as nat,node.path,node.record) == pairs);
+                        assert(children(depth as nat,node.path,node.record) == expected);
                         assert(sourced_range(depth as nat,node.path,node.record,range,source@)
-                            == reconstructed_siblings(below,pairs,children,range.0,range.1));
+                            == reconstructed_siblings(below,expected,children,range.0,range.1));
                     }
                     return Ok(bytes);
                 };
@@ -1228,14 +1251,15 @@ fn append_sourced_range<E,B>(node:ProofRangeNode,initial:Vec<u8>,version:ObjectF
                 assert(next.shape.tree_depth as nat == below && next.path == pair.0 && next.record == pair.1);
                 bytes = append_sourced_range(next,bytes,version,limits,range,read,source)?;
                 proof {
-                    let selected = pairs.take(i+1);
-                    assert(selected.last() == pair);
-                    assert(selected.drop_last() =~= pairs.take(i));
-                    let suffix = reconstructed_bytes(below,pair.0,pair.1,children,range.0,range.1);
+                    let selected = expected.take(i+1);
+                    assert(selected.last() == expected[i]);
+                    assert(selected.drop_last() =~= expected.take(i));
+                    same_sourced_range(below,pair.0,pair.1,expected[i].1,range,source@);
+                    let suffix = reconstructed_bytes(below,expected[i].0,expected[i].1,children,range.0,range.1);
                     assert(suffix == sourced_range(below,pair.0,pair.1,range,source@));
                     assert(bytes@ == before + suffix);
                     reveal_with_fuel(reconstructed_siblings,2);
-                    let completed = reconstructed_siblings(below,pairs.take(i),children,range.0,range.1);
+                    let completed = reconstructed_siblings(below,expected.take(i),children,range.0,range.1);
                     assert(reconstructed_siblings(below,selected,children,range.0,range.1) == completed + suffix);
                     assert((prefix + completed) + suffix =~= prefix + (completed + suffix));
                     i = i+1;

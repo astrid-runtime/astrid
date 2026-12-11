@@ -903,3 +903,21 @@ def audit_durability_consumers():
             "    let _ = iter.next();\n    iter.next()\n}",
         ),
     )
+    yield (
+        "record copies can change recursive range bytes",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    requires left.same_contents(&right),",
+            "    requires true,",
+        ),
+    )
+    yield (
+        "recursive KV source ignores a staged record",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "            let shared = crate::record_source::load(staged,&owner,id,\n                crate::record_source::shared,engine)?;",
+            "            let shared = match engine(&owner,id) { Ok(Some(r)) => r, Ok(None) => return Err(crate::record_source::Error::Missing(id)), Err(e) => return Err(crate::record_source::Error::Source(e)) };",
+        ),
+    )

@@ -88,6 +88,59 @@ spec fn owner_record(id:ObjectId,record:std::sync::Arc<ObjectRecord>,staged:Map<
     else { expected(id) == Some(*record) }
 }
 
+/// Use the native KV source ordering for every recursive record request.
+fn staged_recursive_range<E,L>(node:super::ProofRangeNode,initial:Vec<u8>,version:ObjectFormatVersion,
+    limits:(usize,u64,(u32,u32)),range:(u64,u64),owner:u64,
+    staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,engine:L,
+    engine_record:Ghost<spec_fn(ObjectId)->ObjectRecord>)
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where L:Fn(&u64,ObjectId)->Result<Option<std::sync::Arc<ObjectRecord>>,E>+Copy,
+    requires node.shape.logical_bytes == node.path.length, node.base_offset == node.path.base,
+        child_range::intersects(node.path,range.0,range.1), range.0 <= range.1,
+        vstd::std_specs::btree::btree_map_inv(staged),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|p:&u64,id:ObjectId| #[trigger] engine.requires((p,id)),
+        forall|p:&u64,id:ObjectId,r:std::sync::Arc<ObjectRecord>|
+            #[trigger] engine.ensures((p,id),Ok(Some(r))) ==>
+                *p == owner && r.same_contents(&(engine_record@)(id)),
+    ensures out matches Ok(bytes) ==> bytes@ == initial@ + super::sourced_range(
+        node.shape.tree_depth as nat,node.path,node.record,range,
+        |id:ObjectId| if staged@.contains_key(id) { staged@[id] } else { (engine_record@)(id) }),
+{
+    let source = Ghost(|id:ObjectId| if staged@.contains_key(id) { staged@[id] } else { (engine_record@)(id) });
+    let batch = |ids:Vec<ObjectId>| -> (out:Result<Vec<Option<ObjectRecord>>,crate::record_source::Error<E>>)
+        ensures out matches Ok(rows) ==> rows.len() == ids.len() &&
+            forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some()
+                ==> rows@[i].unwrap().same_contents(&(source@)(ids@[i])),
+    {
+        let read = |id:ObjectId| -> (out:Result<Option<ObjectRecord>,crate::record_source::Error<E>>)
+            ensures out matches Ok(Some(r)) ==> r.same_contents(&(source@)(id)),
+        {
+            let shared = crate::record_source::load(staged,&owner,id,
+                crate::record_source::shared,engine)?;
+            let record = shared.owned_record();
+            proof {
+                assert forall|i:int| 0 <= i < record.contents().3.len() implies
+                    (#[trigger] record.contents().3[i]).fields() == (source@)(id).contents().3[i].fields() by {
+                    assert(record.contents().3[i].fields() == shared.contents().3[i].fields());
+                }
+            }
+            Ok(Some(record))
+        };
+        let out = child_range::read_in_order(&ids,read);
+        proof {
+            if let Ok(rows) = &out {
+                assert forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() implies
+                    rows@[i].unwrap().same_contents(&(source@)(ids@[i])) by {
+                    assert(read.ensures((ids@[i],),Ok(rows@[i])));
+                }
+            }
+        }
+        out
+    };
+    super::append_sourced_range(node,initial,version,limits,range,batch,source)
+}
+
 /// Each position carries its own captured frame and digest witness.
 spec fn authentic_child(id:ObjectId,owned:ObjectRecord,place:Map<ObjectId,crate::ArenaLocation>,
     image:Seq<u8>,scheme:crate::root_wire::Scheme,identify:spec_fn(ObjectRecord)->Seq<u8>) -> bool
