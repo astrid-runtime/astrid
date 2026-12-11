@@ -71,6 +71,7 @@ pub(super) proof fn unique_text(id:Seq<u8>,a:Seq<u8>,b:Seq<u8>)
 
 #[allow(clippy::arithmetic_side_effects, reason = "the verifier bounds every fixed-size array index")]
 /// Encode UUID bytes as 36 ASCII characters.
+#[must_use]
 pub fn encode(id: &[u8; 16]) -> (text: [u8; 36])
     ensures spells(id@, text@),
 {
@@ -95,6 +96,7 @@ pub fn encode(id: &[u8; 16]) -> (text: [u8; 36])
 
 #[allow(clippy::arithmetic_side_effects, reason = "the verifier bounds UUID indices and digit assembly")]
 /// Decode a canonical UUID spelling.
+#[must_use]
 pub fn decode(text: &[u8]) -> (out: Option<[u8; 16]>)
     ensures forall|id: [u8; 16]| #[trigger] spells(id@, text@) ==> out == Some(id),
         out matches Some(id) ==> spells(id@, text@),
@@ -132,6 +134,10 @@ pub fn decode(text: &[u8]) -> (out: Option<[u8; 16]>)
 }
 /// Canonical keys use the checked decoder. Older UUID spellings retain the
 /// legacy parser, with its result returned unchanged for these same bytes.
+///
+/// # Errors
+///
+/// Returns the legacy parser error when the text is not canonical and that parser fails.
 pub fn decode_compatible<E,F: FnOnce(&[u8]) -> Result<[u8; 16],E>>(
     key: &[u8], legacy: F,
 ) -> (out: Result<[u8; 16],E>)
