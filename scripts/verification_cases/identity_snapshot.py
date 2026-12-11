@@ -7,6 +7,17 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "checkpoint membership can release another opened descriptor",
+        Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures exists|file: ObjectId| #[trigger] identify.ensures((&opened,), file)\n"
+            "        && out == if file == member { Some(opened) } else { None },",
+            "    ensures out.is_none() || out == Some(opened),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "snapshot opened content can name a different spill file",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda text: replace_once(

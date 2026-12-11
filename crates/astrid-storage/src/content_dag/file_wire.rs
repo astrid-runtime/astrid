@@ -161,4 +161,23 @@ pub(crate) fn check_length<P,L,E,F,R>(file: ObjectId, declared: u64, version: Ob
     }
     Ok(())
 }
+/// Release the opened descriptor only to a membership for that exact file.
+pub(super) fn admit_membership<T, Identify: FnOnce(&T) -> ObjectId>(
+    opened: T, member: ObjectId, identify: Identify,
+) -> (out: Option<T>)
+    requires identify.requires((&opened,)),
+    ensures exists|file: ObjectId| #[trigger] identify.ensures((&opened,), file)
+        && out == if file == member { Some(opened) } else { None },
+{
+    let file = identify(&opened);
+    let out = if file.same(&member) { Some(opened) } else { None };
+    proof {
+        assert(exists|selected: ObjectId| #[trigger] identify.ensures((&opened,), selected)
+            && out == if selected == member { Some(opened) } else { None }) by {
+            assert(identify.ensures((&opened,), file));
+        }
+    }
+    out
+}
+
 }

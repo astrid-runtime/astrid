@@ -422,7 +422,9 @@ the captured header. A missing or foreign certificate uses ordinary validation. 
 gate also requires a nonempty tree and agreement between the context's owner
 and the header's owner before taking the certified path. For chunked values,
 the checked opened-descriptor gate compares the exact spill-record file
-identity, declared length and configured profile before reconstructing bytes. Snapshot and point reads share
+identity, declared length and configured profile before reconstructing bytes. The
+content bridge also proves it returns the same opened descriptor only when
+its file matches the file named by the membership token. Snapshot and point reads share
 the same decoded user UUID binding. The production snapshot address check
 proves that the exact returned key is a canonical `user/` address in the
 requested namespace, before JSON decoding can begin. The checked production

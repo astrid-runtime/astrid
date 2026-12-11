@@ -292,10 +292,10 @@ pub(crate) fn verified_content_from_certified_membership(
     opened: OpenedContent,
     membership: crate::kv::CertifiedValueMembership,
 ) -> Option<VerifiedContent> {
-    if opened.descriptor().file() != membership.file() {
-        return None;
-    }
-    Some(VerifiedContent::new(opened))
+    file_wire::admit_membership(opened, membership.file(), |opened| {
+        opened.descriptor().file()
+    })
+    .map(VerifiedContent::new)
 }
 
 /// Failure to construct or decode a canonical content DAG.

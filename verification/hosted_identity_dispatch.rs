@@ -289,6 +289,16 @@ fn related_identity_read_keeps_the_sampled_root(
     )
 }
 
+fn checkpoint_membership_releases_only_the_opened_descriptor(
+    opened: (crate::ObjectId, u64), member: crate::ObjectId,
+) -> (out: Option<(crate::ObjectId, u64)>)
+    ensures out == if opened.0 == member { Some(opened) } else { None },
+{
+    crate::file_wire::admit_membership(opened, member,
+        |opened: &(crate::ObjectId, u64)| -> (file: crate::ObjectId)
+            ensures file == opened.0, { opened.0 })
+}
+
 fn snapshot_opened_value_requires_the_spill_record_file(
     file: crate::ObjectId, opened: crate::ObjectId, length: u64,
 ) -> (out: bool)
