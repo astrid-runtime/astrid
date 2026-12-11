@@ -358,21 +358,29 @@ fn append_chunk_siblings(pairs:Vec<(child_range::Visit,ObjectRecord)>,initial:Ve
         chunk_range::begin(v.base,from),chunk_range::limit(v.base,to,r.contents().2.len()))))
 }
 
+spec fn selected_leaf_bytes(plan:Seq<child_range::Visit>,table:spec_fn(ObjectId)->ObjectRecord,
+    start:u64,end:u64) -> Seq<u8>
+{
+    sibling_bytes(plan.map_values(|v:child_range::Visit| (v,table(v.object))),
+        |v:child_range::Visit,r:ObjectRecord| r.contents().2.subrange(
+            chunk_range::begin(v.base,start),chunk_range::limit(v.base,end,r.contents().2.len())))
+}
+
 /// The production selector, batch loader, and leaf emission agree on the
 /// length of every successful reconstruction from a tree of leaf children.
 fn leaf_range<L>(children:&[(ObjectId,u64,u64)],version:ObjectFormatVersion,read:L,
     base:u64,start:u64,end:u64,table:Ghost<spec_fn(ObjectId)->ObjectRecord>)
     -> (out:Result<Vec<u8>,chunk_range::Error>)
     where L:Fn(ObjectId)->Result<Option<ObjectRecord>,u8>,
-    requires start <= end,
+    requires start <= end, base <= start, end as int <= base as int+child_range::length(children@),
+        end-start <= usize::MAX,
         forall|id:ObjectId| #[trigger] read.requires((id,)),
         forall|id:ObjectId,r:Result<Option<ObjectRecord>,u8>|
             #[trigger] read.ensures((id,),r) ==> r == Ok(Some((table@)(id))),
         forall|id:ObjectId,len:u64,c:u64|
             #[trigger] child_range::valid_leaf(children@,id,len,c) ==> (table@)(id).contents().2.len() == len,
-    ensures out matches Ok(bytes) ==> bytes.len() ==
-        child_range::clip(base as int+child_range::length(children@),start,end)
-        - child_range::clip(base as int,start,end),
+    ensures out matches Ok(bytes) ==> bytes.len() == end-start &&
+        bytes@ == selected_leaf_bytes(child_range::visits(children@,base,start,end),table@,start,end),
 {
     let plan = child_range::select(children,base,start,end).ok_or(chunk_range::Error::Overflow)?;
     let Ok(pairs) = load_visits(&plan,read,Ghost(|id:ObjectId| Ok(Some((table@)(id))))) else {
@@ -392,9 +400,20 @@ fn leaf_range<L>(children:&[(ObjectId,u64,u64)],version:ObjectFormatVersion,read
             leaf_extent(v,pair.1,start,end);
         }
         sibling_extent(pairs@,plan@,content,start,end);
+        assert(pairs@ =~= plan@.map_values(|v:child_range::Visit| (v,(table@)(v.object))));
+        assert(child_range::covered(plan@,start,end) == end-start);
     }
-    let out = append_chunk_siblings(pairs,Vec::new(),version,start,end);
-    out
+    let mut bytes = append_chunk_siblings(pairs,Vec::new(),version,start,end)?;
+    let ghost reconstructed = bytes@;
+    let output = chunk_range::RangeOutput::Buffer(&mut bytes);
+    assert(output.snapshot() == chunk_range::Output::Bytes(reconstructed));
+    chunk_range::RangeOutput::complete(&output,end.saturating_sub(start) as usize,(),
+        || -> (error:chunk_range::Error) ensures error is Outside, { chunk_range::Error::Outside })?;
+    let chunk_range::RangeOutput::Buffer(bytes) = output else {
+        assert(false);
+        return Err(chunk_range::Error::Outside);
+    };
+    Ok(bytes.clone())
 }
 
 /// Lift the child reconstruction contract through one decoded inner node.
