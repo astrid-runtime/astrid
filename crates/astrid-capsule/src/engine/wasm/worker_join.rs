@@ -37,6 +37,33 @@ pub(super) fn after_workers_join<R, W, S, F: FnOnce() -> R>(
     if workers.is_empty() && services.is_empty() { Some(finish()) } else { None }
 }
 
+/// Select the exact pool kept in the engine during asynchronous retirement.
+pub(super) fn retained_pool<P>(self_pool: &Option<P>) -> (out: Option<&P>)
+    ensures out.is_some() == self_pool.is_some(),
+        out matches Some(pool) ==> *pool == self_pool.unwrap(),
+{
+    self_pool.as_ref()
+}
+
+/// Clear the pool slot only after retirement returns to the native waiter.
+pub(super) fn release_retired_pool<P>(pool: &mut Option<P>, retired: bool)
+    ensures *final(pool) == if retired { None } else { *old(pool) },
+{
+    if retired { *pool = None; }
+}
+
+#[cfg(verus_keep_ghost)]
+fn cancelled_pool_retirement_preserves_retry(pool: &mut Option<u64>, completed: bool)
+    -> (selected: Option<u64>)
+    ensures selected == *old(pool),
+        *final(pool) == if completed { None } else { *old(pool) },
+{
+    let selected = retained_pool(pool);
+    let observed = match selected { Some(value) => Some(*value), None => None };
+    release_retired_pool(pool, completed);
+    observed
+}
+
 pub(super) fn shut_down_processes_then_reset<T, S, C, R, H, F>(
     registry: &Option<T>,
     channels: C,

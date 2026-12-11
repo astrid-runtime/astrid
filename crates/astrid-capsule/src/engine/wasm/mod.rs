@@ -3032,10 +3032,10 @@ impl ExecutionEngine for WasmEngine {
         // capsules have `pool == None`; their worker Stores are owned by the
         // aborted run handles and dropped with them.)
         // Keep the evictor reachable if unload is cancelled during retirement.
-        if let Some(pool) = &self.pool {
+        if let Some(pool) = worker_join::retained_pool(&self.pool) {
             pool.retire_stores().await;
         }
-        self.pool = None;
+        worker_join::release_retired_pool(&mut self.pool, true);
         // Keep the registry reachable until all persistent monitors have joined.
         // A cancelled unload can then retry the same drain.
         self.drain_process_teardown().await;

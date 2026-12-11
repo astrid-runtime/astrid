@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "cancelled Store pool retirement clears the retained pool",
+            Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
+            lambda text: replace_once(text,
+                "if retired { *pool = None; }",
+                "*pool = None;"),
+        ),
+        (
             "durable object read can substitute the capture state",
             Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
             lambda text: replace_once(text,

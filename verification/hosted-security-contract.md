@@ -436,6 +436,11 @@ runs the final persistent-process sweep and clears the readiness and activation
 channels. Finalization takes the exact owned registry at most once, dispatches
 that registry to the native sweep and then resets the engine's channels. The
 registry sweep detaches its entire map before dispatching the owned entries.
+The Store pool slot supplies a borrow to retirement and remains available
+if its waiter is dropped. The checked release clears the slot after the
+native waiter observes retirement completion. A native regression cancels
+unload at this boundary and retries against the same pool and eviction task.
+Tokio task completion and the native Store drops supply that observation.
 Native signal delivery and child exit remain separate obligations. The verified transfer covers the
 candidate slot and permit; the existing verified work fence covers close and
 drain counting. Tokio scheduling, engine teardown including process
