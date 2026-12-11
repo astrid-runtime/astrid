@@ -185,7 +185,8 @@ fn restart_writer_requires_all_current_viewers(
             && views@[p]@.values().contains(runtime) && !finished@.contains(p))
         { Some(runtime) } else { None },
 {
-    let attached = crate::viewers::viewers(views, &runtime);
+    let quiesced = crate::drained_generation::QuiescedGeneration::observe(runtime, Ok::<(), ()>(())).unwrap();
+    let attached = crate::viewers::viewers(views, quiesced.viewer_generation());
     let pending = crate::drained_generation::pending_viewers(attached.as_slice(), finished);
     proof {
         if pending@.len() > 0 {
@@ -201,7 +202,6 @@ fn restart_writer_requires_all_current_viewers(
             }
         }
     }
-    let quiesced = crate::drained_generation::QuiescedGeneration::observe(runtime, Ok::<(), ()>(())).unwrap();
     let Ok(receipt) = crate::drained_generation::DrainedGeneration::after_viewer_check(
         quiesced, lock, pending.as_slice(),
     ) else { return None; };

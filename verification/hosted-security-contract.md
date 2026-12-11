@@ -146,8 +146,9 @@ holds its write guard. A timeout leaves the old generation fenced and the
 candidate unpublished. The final
 viewer observation returns a checked receipt holding the lifecycle lock and
 the drained generation. Producing that receipt requires the same generation's
-whole-runtime quiescence evidence. A timed-out runtime wait supplies no such
-evidence. The viewer drain records the selected viewer only
+whole-runtime quiescence evidence. The native read guard enumerates
+viewers using the generation carried by that evidence. A timed-out runtime
+wait supplies no such evidence. The viewer drain records the selected viewer only
 after the timed native wait succeeds. A timeout preserves the earlier
 completion list and returns the same error. The checked receipt method invokes the registry
 writer only if the current view still matches, passing the exact drained

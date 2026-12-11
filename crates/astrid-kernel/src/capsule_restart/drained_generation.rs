@@ -172,6 +172,13 @@ impl<I> QuiescedGeneration<I> {
         self.generation
     }
 
+    /// Expose the retired generation for the read-guard viewer observation.
+    pub(super) fn viewer_generation(&self) -> (selected: &I)
+        ensures *selected == self.generation(),
+    {
+        &self.generation
+    }
+
     pub(super) fn observe<E>(generation: I, observation: Result<(), E>) -> (out: Result<Self, E>)
         ensures match observation {
             Ok(()) => out matches Ok(receipt) && receipt.generation() == generation,

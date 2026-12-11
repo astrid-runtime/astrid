@@ -616,7 +616,7 @@ impl Kernel {
                     id: id.clone(),
                     phase: "registry viewer observation",
                 })?
-                .principals_viewing_runtime(current_runtime);
+                .principals_viewing_runtime(quiesced.viewer_generation());
             let pending = drained_generation::pending_viewers(&attached, &drained);
             let load_guard = match DrainedGeneration::after_viewer_check(
                 quiesced,

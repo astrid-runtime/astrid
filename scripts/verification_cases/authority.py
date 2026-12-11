@@ -300,6 +300,14 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "restart can enumerate viewers of a different quiesced generation",
+            Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
+            lambda text: replace_once(text,
+                "ensures *selected == self.generation(),",
+                "ensures true,"),
+            Path("verification/hosted_runtime_residency.rs"),
+        ),
+        (
             "restart accepts a timed-out whole runtime as quiesced",
             Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
             lambda text: replace_once(text,
