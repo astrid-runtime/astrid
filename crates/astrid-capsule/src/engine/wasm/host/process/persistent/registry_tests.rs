@@ -1032,13 +1032,26 @@ async fn lost_monitor_keeps_its_cleanup_until_the_row_is_released() {
 /// A child that runs until it is killed, in its own process group.
 #[cfg(unix)]
 fn running_child() -> tokio::process::Child {
+    running_child_with_stdout().0
+}
+
+/// The same child with a pipe that reaches EOF as soon as it dies, whether
+/// or not anyone has reaped it.
+#[cfg(unix)]
+fn running_child_with_stdout() -> (tokio::process::Child, tokio::process::ChildStdout) {
     use std::os::unix::process::CommandExt as _;
 
     let mut command = std::process::Command::new("sleep");
-    command.arg("60").stdin(Stdio::null()).process_group(0);
+    command
+        .arg("60")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .process_group(0);
     let mut command = tokio::process::Command::from(command);
     command.kill_on_drop(true);
-    command.spawn().expect("spawn running child")
+    let mut child = command.spawn().expect("spawn running child");
+    let stdout = child.stdout.take().expect("child stdout");
+    (child, stdout)
 }
 
 /// Only `ECHILD` means another waiter reaped the child. The pinned standard
@@ -1263,31 +1276,33 @@ async fn a_child_reaped_during_the_kill_wait_is_returned_as_lost() {
 }
 
 /// A released handle that is still owned kills its child. A lost handle is
-/// forgotten and signals nothing.
+/// forgotten and signals nothing. Each child's pipe says when it died, so
+/// neither answer depends on how quickly a runner reaps it.
 #[cfg(unix)]
 #[tokio::test]
 async fn releasing_an_owned_child_kills_it_and_a_lost_one_is_left_alone() {
     use super::entry::release_unobserved;
     use nix::sys::signal::Signal;
     use nix::unistd::Pid;
+    use tokio::io::AsyncReadExt as _;
 
-    let owned = running_child();
-    let owned_pid = Pid::from_raw(i32::try_from(owned.id().unwrap()).unwrap());
+    let mut buffer = [0_u8; 1];
+
+    let (owned, mut owned_stdout) = running_child_with_stdout();
     release_unobserved(owned, false);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while nix::sys::signal::kill(owned_pid, None).is_ok() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("an owned child is killed when its handle is released");
+    let read = tokio::time::timeout(Duration::from_secs(5), owned_stdout.read(&mut buffer))
+        .await
+        .expect("an owned child is killed when its handle is released")
+        .expect("read the owned child's pipe");
+    assert_eq!(read, 0, "the pipe must end, not carry output");
 
-    let lost = running_child();
+    let (lost, mut lost_stdout) = running_child_with_stdout();
     let lost_pid = Pid::from_raw(i32::try_from(lost.id().unwrap()).unwrap());
     release_unobserved(lost, true);
-    tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(
-        nix::sys::signal::kill(lost_pid, None).is_ok(),
+        tokio::time::timeout(Duration::from_millis(500), lost_stdout.read(&mut buffer))
+            .await
+            .is_err(),
         "a lost handle must not signal its pid"
     );
     // The forgotten handle is still this test's child.

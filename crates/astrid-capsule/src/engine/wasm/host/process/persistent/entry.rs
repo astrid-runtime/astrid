@@ -160,9 +160,10 @@ pub(super) fn is_unobserved(core: &Arc<Mutex<ProcessCore>>) -> bool {
 /// published, but not necessarily before the kernel reaped the child: the
 /// wait runs outside this lock, so a signal that takes the lock between the
 /// reap and the publication still names the stored pid's group, and the
-/// kernel may have recycled that pid. Closing that window needs a pidfd
-/// taken at spawn. `Ok(false)` means nothing was sent because the row is no
-/// longer running.
+/// kernel may have recycled that pid. Closing that window needs the monitor
+/// to learn of the exit before the child is reaped, for example through a
+/// pidfd taken at spawn or a `waitid` that leaves the child unreaped.
+/// `Ok(false)` means nothing was sent because the row is no longer running.
 pub(super) fn signal_running(
     core: &Arc<Mutex<ProcessCore>>,
     os_pid: u32,
