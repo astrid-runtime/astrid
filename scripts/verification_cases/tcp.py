@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "DNS completion audit can report a different resolver result",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "ensures out.0 == result, report.ensures((host,&result),out.1),",
+            "ensures out.0 == result,"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "DNS audit admission may pass a different hostname to the resolver",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
         lambda source: replace_once(source,

@@ -33,6 +33,17 @@ pub(super) fn audited_lookup<'a,R,E,Audit,Resolve>(host:&'a str,audit:Audit,reso
     resolve(host)
 }
 
+/// Report the admitted lookup's exact hostname and outcome before returning it.
+pub(super) fn report_lookup<R,E,Receipt,Report>(host:&str,result:Result<R,E>,report:Report)
+    -> (out:(Result<R,E>,Receipt))
+    where Report:FnOnce(&str,&Result<R,E>)->Receipt,
+    requires report.requires((host,&result)),
+    ensures out.0 == result, report.ensures((host,&result),out.1),
+{
+    let receipt = report(host,&result);
+    (result,receipt)
+}
+
 /// Preserve the authorized DNS operands through write-ahead admission.
 pub(super) fn audited_endpoint<H,E>(host: H, port:u16, audit:Result<(),E>)
     -> (out:Result<(H,u16),E>)

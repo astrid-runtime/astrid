@@ -3,6 +3,23 @@ use crate::tcp_destinations::{connect,Refusal};
 use vstd::prelude::*;
 
 verus! {
+/// The DNS completion audit observes the same name and success or failure returned to the caller.
+fn dns_completion_audit_preserves_result(
+    host:&str, result:Result<u16,u8>,
+) -> (out:(Result<u16,u8>,(bool,Option<u8>)))
+    ensures out.0 == result,
+        out.1 == (host@ == "example.test"@,match result {Ok(_) => None,Err(error) => Some(error)}),
+{
+    crate::tcp_destinations::report_lookup(host,result,
+        |observed:&str, observed_result:&Result<u16,u8>| -> (receipt:(bool,Option<u8>))
+            ensures receipt == (observed@ == "example.test"@,
+                match *observed_result {Ok(_) => None,Err(error) => Some(error)}),
+        {
+            (observed == "example.test",match *observed_result {Ok(_) => None,Err(error) => Some(error)})
+        },
+    )
+}
+
 /// The audit admission and resolver see the same requested hostname.
 fn admitted_dns_lookup_preserves_hostname<'a>(
     host:&'a str, expected:&'a str, admission:Result<(),u8>,

@@ -73,16 +73,22 @@ pub(super) fn lookup_host(state: &HostState, host: &str) -> Result<Vec<String>, 
             }))
         },
     )?;
-    if let Some(sink) = &state.audit_sink {
-        let detail;
-        let outcome = match &result {
-            Ok(_) => HostAuditOutcome::Allowed,
-            Err(error) => {
-                detail = format!("{error:?}");
-                HostAuditOutcome::Failed(&detail)
-            },
-        };
-        sink.record(&state.effective_principal(), event, outcome);
-    }
-    result
+    super::destinations::report_lookup(host, result, |host, result| {
+        if let Some(sink) = &state.audit_sink {
+            let detail;
+            let outcome = match result {
+                Ok(_) => HostAuditOutcome::Allowed,
+                Err(error) => {
+                    detail = format!("{error:?}");
+                    HostAuditOutcome::Failed(&detail)
+                },
+            };
+            sink.record(
+                &state.effective_principal(),
+                HostAuditEvent::NetLookup { host },
+                outcome,
+            );
+        }
+    })
+    .0
 }
