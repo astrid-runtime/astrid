@@ -214,8 +214,15 @@ async fn checkpoint_reuses_unchanged_chunked_values() {
 fn named_identity_creation_survives_abrupt_exit_as_one_batch() {
     use crate::{IdentityStore, KvIdentityStore, ScopedKvStore};
 
-    const CHILD: &str = "ASTRID_NAMED_IDENTITY_BATCH_FIXTURE";
-    const TEST: &str = "kv::tree_tests::chunked_value_tests::named_identity_creation_survives_abrupt_exit_as_one_batch";
+    /// Where the child run opens its store. Named so it cannot be mistaken
+    /// for an operator setting.
+    const CHILD_ROOT: &str = "ASTRID_NAMED_IDENTITY_BATCH_FIXTURE";
+    /// Set only on the child run. A shell that carries `CHILD_ROOT` alone must
+    /// not make a developer's test binary exit.
+    const CHILD_RUN: &str = "ASTRID_NAMED_IDENTITY_BATCH_FIXTURE_RUN";
+    /// A filter, not an exact name, so a move of this module does not make the
+    /// child run zero tests.
+    const TEST: &str = "named_identity_creation_survives_abrupt_exit_as_one_batch";
     const COMMITTED: i32 = 76;
 
     let open = |root: &std::path::Path| {
@@ -237,7 +244,8 @@ fn named_identity_creation_survives_abrupt_exit_as_one_batch() {
         .enable_all()
         .build()
         .unwrap();
-    if let Some(path) = std::env::var_os(CHILD) {
+    if std::env::var_os(CHILD_RUN).is_some() {
+        let path = std::env::var_os(CHILD_ROOT).expect("child root");
         runtime.block_on(async {
             let store = open(std::path::Path::new(&path));
             store.create_user(Some("named fixture")).await.unwrap();
@@ -247,8 +255,9 @@ fn named_identity_creation_survives_abrupt_exit_as_one_batch() {
     }
     let temp = tempfile::tempdir().unwrap();
     let child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", TEST])
-        .env(CHILD, temp.path())
+        .args([TEST])
+        .env(CHILD_ROOT, temp.path())
+        .env(CHILD_RUN, "1")
         .output()
         .unwrap();
     assert_eq!(

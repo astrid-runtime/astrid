@@ -26,7 +26,6 @@ use astrid_core::principal::PrincipalId;
 use crate::PrincipalDirectory;
 use crate::kv::ScopedKvStore;
 
-mod create_commit;
 mod deletion;
 mod links;
 mod persistence;

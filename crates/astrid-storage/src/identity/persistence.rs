@@ -33,31 +33,26 @@ impl KvIdentityStore {
         // The index is last-writer-wins. Both rows commit in one transaction,
         // so cancellation cannot leave a newly created user without its index.
         let namespace = self.kv.namespace();
-        let batch = super::create_commit::named_rows(
-            user,
-            name,
-            |user| -> Result<KvBatchMutation, IdentityError> {
-                let key =
-                    KvEntryKey::new(namespace, Self::user_key(user.id)).map_err(storage_error)?;
-                let row = PersistedUser {
-                    user: user.clone(),
-                    principal_identity: None,
-                };
-                let value = serde_json::to_vec(&row).map_err(storage_error)?;
-                Ok(KvBatchMutation::Set { key, value })
-            },
-            |user, name| -> Result<KvBatchMutation, IdentityError> {
-                let key =
-                    KvEntryKey::new(namespace, Self::name_key(name)).map_err(storage_error)?;
-                Ok(KvBatchMutation::Set {
-                    key,
-                    value: user.id.to_string().into_bytes(),
-                })
-            },
-            |row, index| -> Result<KvMutationBatch, IdentityError> {
-                KvMutationBatch::new(Vec::new(), vec![row?, index?]).map_err(storage_error)
-            },
-        )?;
+        // The user row is built first, so a failure in it skips the index row.
+        let row = {
+            let key = KvEntryKey::new(namespace, Self::user_key(user.id)).map_err(storage_error)?;
+            let value = PersistedUser {
+                user: user.clone(),
+                principal_identity: None,
+            };
+            KvBatchMutation::Set {
+                key,
+                value: serde_json::to_vec(&value).map_err(storage_error)?,
+            }
+        };
+        let index = {
+            let key = KvEntryKey::new(namespace, Self::name_key(name)).map_err(storage_error)?;
+            KvBatchMutation::Set {
+                key,
+                value: user.id.to_string().into_bytes(),
+            }
+        };
+        let batch = KvMutationBatch::new(Vec::new(), vec![row, index]).map_err(storage_error)?;
         if backend
             .apply_batch(&batch)
             .await
@@ -66,9 +61,10 @@ impl KvIdentityStore {
         {
             Ok(())
         } else {
-            Err(IdentityError::Storage(
-                "identity user batch was not committed".into(),
-            ))
+            Err(IdentityError::Storage(format!(
+                "identity user batch was not committed for user {} in namespace {namespace}",
+                user.id
+            )))
         }
     }
 
