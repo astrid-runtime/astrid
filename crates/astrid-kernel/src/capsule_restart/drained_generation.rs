@@ -35,6 +35,20 @@ pub(super) fn retired_views<I, R, V, Retire, Cancel, CancelView>(
     (generation, runtime, viewers)
 }
 
+/// Record the selected viewer only when its drain returned successfully.
+pub(super) fn record_viewer_drain<V, E>(
+    drained: &mut Vec<V>, viewer: V, observed: Result<(), E>,
+) -> (out: Result<(), E>)
+    ensures out == observed,
+        final(drained)@ == if observed.is_ok() {
+            old(drained)@.push(viewer)
+        } else { old(drained)@ },
+{
+    observed?;
+    drained.push(viewer);
+    Ok(())
+}
+
 /// Select the attached viewers which have no completed drain observation.
 pub(super) fn pending_viewers<'a, P: Eq>(attached: &'a [P], finished: &[P])
     -> (pending: Vec<&'a P>)

@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "restart records a timed-out viewer as drained",
+            Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
+            lambda text: replace_once(text,
+                "    observed?;\n    drained.push(viewer);",
+                "    drained.push(viewer);\n    observed?;"),
+        ),
+        (
             "restart retirement skips cancellation for an attached viewer",
             Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
             lambda text: replace_once(text,

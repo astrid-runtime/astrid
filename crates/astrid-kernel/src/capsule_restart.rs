@@ -578,13 +578,13 @@ impl Kernel {
             for viewer in viewers.drain(..) {
                 let remaining =
                     deadline.saturating_duration_since(astrid_runtime::time::Instant::now());
-                astrid_runtime::time::timeout(remaining, old.quiesce_for(&viewer))
+                let observed = astrid_runtime::time::timeout(remaining, old.quiesce_for(&viewer))
                     .await
                     .map_err(|_| RestartDrainTimeout {
                         id: id.clone(),
                         phase: "principal drain",
-                    })?;
-                drained.push(viewer);
+                    });
+                drained_generation::record_viewer_drain(&mut drained, viewer, observed)?;
             }
             // System runtimes can be called with a principal that is not an
             // attached registry view (including caller-less default calls).

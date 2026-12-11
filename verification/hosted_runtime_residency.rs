@@ -143,6 +143,33 @@ fn restart_viewers(views: &std::collections::HashMap<u64,std::collections::HashM
     crate::viewers::viewers(views, &runtime)
 }
 
+// A fresh viewer is removed from the pending set only after its successful drain.
+fn viewer_timeout_preserves_pending_work(viewer: u64, observed: Result<(), u8>)
+    -> (out: (Result<(), u8>, bool))
+    ensures out == (observed, observed.is_err()),
+{
+    let mut drained = Vec::new();
+    let result = crate::drained_generation::record_viewer_drain(&mut drained, viewer, observed);
+    let attached = [viewer];
+    let pending = crate::drained_generation::pending_viewers(&attached, drained.as_slice());
+    proof {
+        let members = pending@.unref();
+        assert(members.len() == pending@.len());
+        if observed.is_err() {
+            assert(members.contains(viewer));
+            let i = choose|index: int| 0 <= index < members.len() && members[index] == viewer;
+            assert(pending@.len() > 0);
+        } else if pending@.len() > 0 {
+            assert(members.contains(members[0]));
+            assert(attached@.contains(members[0]));
+            assert(members[0] == viewer);
+            assert(drained@.contains(viewer));
+            assert(!members.contains(viewer));
+        }
+    }
+    (result, !pending.is_empty())
+}
+
 // Compose the final viewer snapshot and the write-guard registry observation.
 fn restart_writer_requires_all_current_viewers(
     views: &std::collections::HashMap<u64,std::collections::HashMap<u64,u64>>,
