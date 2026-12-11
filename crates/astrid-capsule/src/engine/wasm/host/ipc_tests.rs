@@ -12,10 +12,12 @@ use crate::engine::wasm::test_fixtures::minimal_host_state;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subscription_drop_preserves_unrelated_entries_and_quota() {
+    const RESPONSE_TOPIC: &str = "provider.v1.response";
+
     let rt = tokio::runtime::Handle::current();
-    let mut state = host_state_for(rt, "alice", false, &[AUDIT_TOPIC, "provider.v1.response"]);
+    let mut state = host_state_for(rt, "alice", false, &[AUDIT_TOPIC, RESPONSE_TOPIC]);
     let selected = IpcHost::subscribe(&mut state, AUDIT_TOPIC.to_owned()).unwrap();
-    let peer = IpcHost::subscribe(&mut state, "provider.v1.response".to_owned()).unwrap();
+    let peer = IpcHost::subscribe(&mut state, RESPONSE_TOPIC.to_owned()).unwrap();
     let unrelated = state.resource_table.push("keep").unwrap();
     let selected_rep = selected.rep();
 
@@ -30,7 +32,7 @@ async fn subscription_drop_preserves_unrelated_entries_and_quota() {
     assert_eq!(state.subscription_count, 1);
     HostSubscription::drop(&mut state, Resource::new_own(selected_rep)).unwrap();
     assert_eq!(state.subscription_count, 1);
-    publish_response(&state.event_bus, "provider.v1.response", "alice");
+    publish_response(&state.event_bus, RESPONSE_TOPIC, "alice");
     assert_eq!(drained_principals(&mut state, &peer), ["alice"]);
     HostSubscription::drop(&mut state, peer).unwrap();
     assert_eq!(state.subscription_count, 0);
