@@ -1429,6 +1429,57 @@ mod recovery_row {
         }
     }
 
+    /// Read and admit a projection record without losing the storage witness at retry.
+    fn read_replayed_projection_record<S,Probe,Read,F>(
+        owner:&u64,id:crate::ObjectId,state:S,probe:Probe,read:Read,version:crate::ObjectFormatVersion,
+        check:F,source:Ghost<spec_fn(u64,crate::ObjectId,crate::ObjectRecord)->bool>,
+    ) -> (out:Result<crate::delta_chain::Head,u8>)
+        where Probe:Fn(S,&u64,crate::ObjectId)->Result<(S,Option<std::sync::Arc<crate::ObjectRecord>>),u8>,
+            Read:Fn(S,&u64,crate::ObjectId)->Result<(S,crate::read_admission::Attempt<std::sync::Arc<crate::ObjectRecord>>),u8>,
+            F:Fn(&[u8])->Option<u8>+Copy,
+        requires forall|s:S| #[trigger] probe.requires((s,owner,id)),
+            forall|s:S| #[trigger] read.requires((s,owner,id)),
+            forall|key:&[u8]| #[trigger] check.requires((key,)),
+            forall|before:S,after:S,r:std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] probe.ensures((before,owner,id),Ok((after,Some(r)))) ==> (source@)(*owner,id,*r),
+            forall|before:S,after:S,r:std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] read.ensures((before,owner,id),Ok((after,crate::read_admission::Attempt::Found(r))))
+                    ==> (source@)(*owner,id,*r),
+        ensures out matches Ok(head) ==> exists|r:std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] crate::projection_record::valid(&*r,version,crate::projection_record::ROOT_LABEL,check,Ok(head))
+            && (source@)(*owner,id,*r),
+    {
+        let fetch = |p:&u64,key:crate::ObjectId| -> (out:Result<std::sync::Arc<crate::ObjectRecord>,u8>)
+            requires p == owner, key == id,
+            ensures out matches Ok(r) ==> (source@)(*p,key,*r),
+        {
+            let record = crate::read_admission::read_until_current(p,key,state,probe,read)?.ok_or(3u8)?;
+            proof {
+                if !(source@)(*owner,id,*record) {
+                    assert forall|before:S,after:S|
+                        !#[trigger] probe.ensures((before,owner,id),Ok((after,Some(record)))) by {}
+                    assert forall|before:S,after:S|
+                        !#[trigger] read.ensures((before,owner,id),Ok((after,crate::read_admission::Attempt::Found(record)))) by {}
+                    assert(false);
+                }
+            }
+            Ok(record)
+        };
+        match crate::projection_record::read_at(owner,id,version,crate::projection_record::ROOT_LABEL,fetch,check) {
+            Ok(head) => {
+                proof {
+                    let r = choose|r:std::sync::Arc<crate::ObjectRecord>|
+                        #[trigger] fetch.ensures((owner,id),Ok(r)) &&
+                        crate::projection_record::valid(&*r,version,crate::projection_record::ROOT_LABEL,check,Ok(head));
+                    assert((source@)(*owner,id,*r));
+                }
+                Ok(head)
+            },
+            Err(crate::projection_record::LoadError::Source(e)) => Err(e),
+            Err(crate::projection_record::LoadError::Record(..)) => Err(3),
+        }
+    }
+
     spec fn selected_component(g:crate::header_graph::Graph) -> Option<crate::ObjectId> {
         match crate::header_graph::kv_edge(*g.state) {
             Some(edge) => Some(edge.fields().1),

@@ -1092,3 +1092,12 @@ def audit_durability_consumers():
             "let (after_read,attempt) = read(after_probe,owner,ObjectId::new([0;32]))?;",
         ),
     )
+    yield (
+        "audit projection retry fetches a different record id",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "crate::read_admission::read_until_current(p,key,state,probe,read)",
+            "crate::read_admission::read_until_current(p,crate::ObjectId::new([0;32]),state,probe,read)",
+        ),
+    )
