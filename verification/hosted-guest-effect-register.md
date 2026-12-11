@@ -461,7 +461,9 @@ UUID binding compares all 16 bytes and returns the original decoded row only
 on equality. This is conditional on the JSON decoder supplying the decoded
 record for the selected bytes. If the address, decoder or UUID binding
 refuses the snapshot row, the checked dispatch returns the error from that
-stage. A decoder error can come only from decoding the selected row. A native regression
+stage. A decoder error can come only from decoding the selected row.
+Production composes the address check, row decoding and UUID comparison
+before projecting the accepted row into the guest user result. A native regression
 confirms that a mismatched user row is refused. Compatibility backends keep
 their separate point reads. The checked guest response projection passes
 through the selected user's optional display name and uses the shared

@@ -1,5 +1,9 @@
 //! Validate the address of a user returned by a related snapshot read.
 
+#[cfg(not(verus_keep_ghost))]
+use super::record_binding;
+#[cfg(verus_keep_ghost)]
+use crate::identity_record_binding as record_binding;
 #[cfg(verus_keep_ghost)]
 use crate::marker_key as uuid_text;
 #[cfg(not(verus_keep_ghost))]
@@ -108,6 +112,49 @@ pub(super) fn decode_user<Row, T, E, Error, Decode, Bind>(
         }
     }
     out
+}
+
+/// Bind the original decoded row directly to the UUID spelled by the snapshot key.
+pub(super) fn decode_bound_user<Row,E,AddressErr,Decode,Mismatch,Identity>(
+    namespaces:(&[u8],&[u8]),key:&[u8],value:&[u8],
+    address_error:AddressErr,decode:Decode,mismatch:Mismatch,identity:Identity,
+) -> (out:Result<Row,E>)
+    where AddressErr:FnOnce(AddressError)->E,Decode:FnOnce(&[u8])->Result<Row,E>,
+        Mismatch:FnOnce([u8;16])->E,Identity:FnOnce(&Row)->[u8;16],
+    requires forall|e:AddressError| #[trigger] address_error.requires((e,)),
+        decode.requires((value,)),
+        forall|id:[u8;16]| #[trigger] spells_user_key(id@,key@) ==> mismatch.requires((id,)),
+        forall|row:Row| #[trigger] decode.ensures((value,),Ok(row)) ==> identity.requires((&row,)),
+    ensures out matches Ok(row) ==> namespaces.0@ == namespaces.1@ &&
+        decode.ensures((value,),Ok(row)) &&
+        (exists|id:[u8;16]| #[trigger] identity.ensures((&row,),id) && spells_user_key(id@,key@)),
+{
+    let bind = |id:[u8;16],row:Row| -> (out:Result<Row,E>)
+        requires spells_user_key(id@,key@),decode.ensures((value,),Ok(row)),
+        ensures out.is_ok() ==> out == Ok(row) && identity.ensures((&row,),id),
+    {
+        let error = mismatch(id);
+        let bound = record_binding::bind_user_uuid(row,id,error,identity);
+        proof {
+            if bound.is_ok() {
+                let actual = choose|actual:[u8;16]| #[trigger] identity.ensures((&row,),actual) &&
+                    bound == if actual@ == id@ { Ok(row) } else { Err(error) };
+                assert(actual =~= id);
+            }
+        }
+        bound
+    };
+    let result = decode_user(namespaces.0,namespaces.1,key,value,address_error,decode,bind);
+    proof {
+        if let Ok(row) = &result {
+            let (id,decoded) = choose|id:[u8;16],selected:Row| #[trigger] spells_user_key(id@,key@)
+                && #[trigger] decode.ensures((value,),Ok(selected))
+                && #[trigger] bind.ensures((id,selected),result);
+            assert(*row == decoded);
+            assert(identity.ensures((row,),id));
+        }
+    }
+    result
 }
 
 }

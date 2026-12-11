@@ -462,8 +462,8 @@ fn snapshot_user_uuid_from_selected_row(
     ensures out matches Ok((id,payload)) ==> id == user && payload@ == value@ &&
         namespace@ == observed@ && crate::identity_snapshot_address::spells_user_key(id@,key@),
 {
-    crate::identity_snapshot_address::decode_user(
-        namespace,observed,key,value, |_| 1u8,
+    crate::identity_snapshot_address::decode_bound_user(
+        (namespace,observed),key,value, |_| 1u8,
         |bytes:&[u8]| -> (out:Result<([u8;16],Vec<u8>),u8>)
             ensures out matches Ok((id,payload)) && id == user && payload@ == bytes@,
         {
@@ -473,12 +473,8 @@ fn snapshot_user_uuid_from_selected_row(
             assert(payload@ =~= bytes@);
             Ok((user,payload))
         },
-        |id:[u8;16],row:([u8;16],Vec<u8>)| -> (out:Result<([u8;16],Vec<u8>),u8>)
-            ensures out == if row.0@ == id@ { Ok(row) } else { Err(2u8) },
-        {
-            crate::identity_record_binding::bind_user_uuid(row,id,2u8,
-                |r:&([u8;16],Vec<u8>)| -> (out:[u8;16]) ensures out == r.0, { r.0 })
-        },
+        |_| 2u8,
+        |row:&([u8;16],Vec<u8>)| -> (out:[u8;16]) ensures out == row.0, { row.0 },
     )
 }
 

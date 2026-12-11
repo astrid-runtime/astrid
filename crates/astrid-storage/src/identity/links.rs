@@ -41,9 +41,8 @@ impl KvIdentityStore {
         &self,
         row: &crate::kv::KvEntry,
     ) -> Result<AstridUserId, IdentityError> {
-        super::snapshot_address::decode_user(
-            self.kv.namespace().as_bytes(),
-            row.namespace.as_bytes(),
+        super::snapshot_address::decode_bound_user(
+            (self.kv.namespace().as_bytes(), row.namespace.as_bytes()),
             row.key.as_bytes(),
             &row.value,
             |error| {
@@ -58,10 +57,10 @@ impl KvIdentityStore {
                 serde_json::from_slice::<PersistedUser>(value)
                     .map_err(super::persistence::storage_error)
             },
-            |id, record| {
-                Self::bind_user_record(Uuid::from_bytes(id), record).map(|record| record.user)
-            },
+            |id| Self::user_address_mismatch(Uuid::from_bytes(id)),
+            |record| record.user.id.into_bytes(),
         )
+        .map(|record| record.user)
     }
 
     pub(super) fn bind_link_address(

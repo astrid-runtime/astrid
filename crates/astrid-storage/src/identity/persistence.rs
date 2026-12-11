@@ -110,9 +110,13 @@ impl KvIdentityStore {
         super::record_binding::bind_user_uuid(
             record,
             expected.into_bytes(),
-            IdentityError::Storage(format!("stored user does not match address {expected}")),
+            Self::user_address_mismatch(expected),
             |record| record.user.id.into_bytes(),
         )
+    }
+
+    pub(super) fn user_address_mismatch(expected: Uuid) -> IdentityError {
+        IdentityError::Storage(format!("stored user does not match address {expected}"))
     }
 
     pub(super) async fn index_display_name(

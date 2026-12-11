@@ -7,6 +7,12 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "snapshot UUID binding may replace the decoded row",
+        Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
+        lambda s: replace_once(s, "        decode.ensures((value,),Ok(row)) &&", "        true &&"),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "snapshot user decode can replace the selected decoder error",
         Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
         lambda s: replace_once(s, "decode.ensures((value,),Err(error))) ||", "true) ||"),
