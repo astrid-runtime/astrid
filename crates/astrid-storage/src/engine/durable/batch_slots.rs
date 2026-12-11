@@ -120,6 +120,18 @@ pub(super) struct CapturedMisses<R,L> {
     pub(super) locations:Vec<(ObjectId,L)>,
 }
 
+/// Every source outcome either contributes its exact row or witnesses absence.
+pub(super) open spec fn captured_key<R,L,P,I>(id:ObjectId,records:Seq<(ObjectId,R)>,
+    locations:Seq<(ObjectId,L)>,pending:P,index:I) -> bool
+    where P:Fn(ObjectId)->Option<R>, I:Fn(ObjectId)->Option<L>,
+{
+    ||| exists|record:R| #[trigger] records.contains((id,record)) && pending.ensures((id,),Some(record))
+    ||| pending.ensures((id,),None) && (
+        index.ensures((id,),None)
+        || exists|at:L| #[trigger] locations.contains((id,at)) && index.ensures((id,),Some(at))
+    )
+}
+
 /// Check pending WAL first for every missing object, consulting the index only on a miss.
 pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pending:P,index:I)
     -> (out:CapturedMisses<R,L>)
@@ -128,6 +140,8 @@ pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pen
         forall|id:ObjectId| #[trigger] pending.requires((id,)),
         forall|id:ObjectId| #[trigger] index.requires((id,)),
     ensures
+        forall|id:ObjectId| #[trigger] missing@.contains_key(id) ==>
+            captured_key(id,out.pending@,out.locations@,pending,index),
         forall|i:int| 0 <= i < out.pending.len() ==> {
             let row = #[trigger] out.pending@[i];
             &&& missing@.contains_key(row.0)
@@ -140,6 +154,7 @@ pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pen
             &&& index.ensures((row.0,),Some(row.1))
         },
 {
+    broadcast use vstd::seq_lib::lemma_seq_contains_after_push;
     let mut records:Vec<(ObjectId,R)> = Vec::new();
     let mut locations:Vec<(ObjectId,L)> = Vec::new();
     let mut keys = missing.keys();
@@ -152,7 +167,9 @@ pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pen
     let ghost mut visited = 0int;
     loop
         invariant 0 <= visited <= missing.len(), original.len() == missing.len(),
-            keys.remaining() == original.skip(visited),
+            keys.remaining() == original.skip(visited), original.unref().to_set() == missing@.dom(),
+            forall|i:int| 0 <= i < visited ==>
+                captured_key(*#[trigger] original[i],records@,locations@,pending,index),
             forall|i:int| 0 <= i < original.len() ==> missing@.contains_key(*#[trigger] original[i]),
             forall|id:ObjectId| #[trigger] pending.requires((id,)),
             forall|id:ObjectId| #[trigger] index.requires((id,)),
@@ -170,17 +187,31 @@ pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pen
         decreases missing.len()-visited,
     {
         let Some(key) = keys.next() else {
+            assert(visited == original.len());
+            assert forall|id:ObjectId| #[trigger] missing@.contains_key(id)
+                implies captured_key(id,records@,locations@,pending,index) by {
+                assert(original.unref().to_set().contains(id));
+                assert(original.unref().contains(id));
+                let i = choose|i:int| 0 <= i < original.len() && #[trigger] original.unref()[i] == id;
+                assert(original.unref()[i] == *original[i]);
+                assert(captured_key(*original[i],records@,locations@,pending,index));
+            };
             return CapturedMisses { pending:records, locations };
         };
         assert(key == original[visited]);
         let id = *key;
         assert(missing@.contains_key(id));
+        let ghost prior_records = records@;
+        let ghost prior_locations = locations@;
         let observed = pending(id);
         if let Some(record) = observed {
             assert(observed == Some(record));
             let ghost before = records@;
             records.push((id,record));
             assert(records@ =~= before.push((id,record)));
+            assert(records@[before.len() as int] == (id,record));
+            assert(records@.contains((id,record)));
+            assert(captured_key(id,records@,locations@,pending,index));
             assert forall|i:int| 0 <= i < records.len() implies {
                 let row = #[trigger] records@[i];
                 &&& missing@.contains_key(row.0)
@@ -200,6 +231,9 @@ pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pen
                 let ghost before = locations@;
                 locations.push((id,at));
                 assert(locations@ =~= before.push((id,at)));
+                assert(locations@[before.len() as int] == (id,at));
+                assert(locations@.contains((id,at)));
+                assert(captured_key(id,records@,locations@,pending,index));
                 assert forall|i:int| 0 <= i < locations.len() implies {
                     let row = #[trigger] locations@[i];
                     &&& missing@.contains_key(row.0)
@@ -212,9 +246,39 @@ pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pen
                         assert(pending.ensures((id,),None) && index.ensures((id,),Some(at)));
                     }
                 };
+            } else {
+                assert(location == None::<L>);
+                assert(index.ensures((id,),None));
+                assert(captured_key(id,records@,locations@,pending,index));
             }
         }
-        proof { visited = visited + 1; };
+        proof {
+            assert forall|row:(ObjectId,R)| #[trigger] prior_records.contains(row) implies records@.contains(row) by {
+                let i = choose|i:int| 0 <= i < prior_records.len() && #[trigger] prior_records[i] == row;
+                assert(records@[i] == prior_records[i]);
+            };
+            assert forall|row:(ObjectId,L)| #[trigger] prior_locations.contains(row) implies locations@.contains(row) by {
+                let i = choose|i:int| 0 <= i < prior_locations.len() && #[trigger] prior_locations[i] == row;
+                assert(locations@[i] == prior_locations[i]);
+            };
+            assert forall|i:int| 0 <= i <= visited implies
+                captured_key(*#[trigger] original[i],records@,locations@,pending,index) by {
+                let key = *original[i];
+                if i < visited {
+                    assert(captured_key(key,prior_records,prior_locations,pending,index));
+                    if exists|r:R| #[trigger] prior_records.contains((key,r)) && pending.ensures((key,),Some(r)) {
+                        let r = choose|r:R| #[trigger] prior_records.contains((key,r)) && pending.ensures((key,),Some(r));
+                        assert(records@.contains((key,r)));
+                    } else if !index.ensures((key,),None) {
+                        let at = choose|at:L| #[trigger] prior_locations.contains((key,at)) && index.ensures((key,),Some(at));
+                        assert(locations@.contains((key,at)));
+                    }
+                } else {
+                    assert(key == id);
+                }
+            };
+            visited = visited + 1;
+        };
     }
 }
 

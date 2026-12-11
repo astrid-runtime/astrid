@@ -564,3 +564,13 @@ def audit_durability_consumers():
             "            records.push((ObjectId::new([0;32]),record));",
         ),
     )
+    yield (
+        "projection capture stops before inspecting all missing keys",
+        Path("crates/astrid-storage/src/engine/durable/batch_slots.rs"),
+        lambda text: replace_once(
+            text,
+            "        let observed = pending(id);",
+            "        if records.is_empty() { return CapturedMisses { pending:records, locations }; }\n"
+            "        let observed = pending(id);",
+        ),
+    )
