@@ -11,11 +11,11 @@ use crate::storage_model::ObjectId;
 
 use super::checkpoint_summary::{
     self, BranchSummaryError, BranchValidationError, ExpansionError, LeafSummaryError,
-    ValidatedNode, ValidationMark,
+    PageValidationError, ValidatedNode, ValidationMark,
 };
 use super::checkpoint_totals::TotalOverflow;
 use super::context::TreeContext;
-use super::node::{Node, NodeHandle, ValueSlot};
+use super::node::{NodeHandle, ValueSlot};
 use crate::error::{StorageError, StorageResult};
 use crate::kv::tree_error::invalid;
 use crate::kv::{validate_key, validate_namespace};
@@ -331,49 +331,41 @@ where
         handle: &NodeHandle,
         computed: &mut BTreeMap<ObjectId, ValidatedNode>,
     ) -> StorageResult<ValidatedNode> {
-        match &handle.node {
-            Node::Leaf(leaf) => {
-                checkpoint_summary::summarize_leaf(leaf, |value| self.validate_value(value))
-                    .map_err(|error| match error {
-                        LeafSummaryError::Value {
-                            error,
-                            index: _index,
-                        } => error,
-                        LeafSummaryError::Empty => {
-                            invalid(handle.object, "persistent KV leaf is empty")
-                        },
-                    })
-            },
-            Node::Branch(branch) => {
-                let children =
-                    checkpoint_summary::take_validated_children(computed, &branch.children)
-                        .map_err(|_| {
-                            invalid(handle.object, "persistent KV child validation is missing")
-                        })?;
-                checkpoint_summary::summarize_branch(branch, &children).map_err(|error| {
-                    let message = match error {
-                        BranchSummaryError::Admission(BranchValidationError::Summary) => {
-                            "persistent KV child summary disagrees"
-                        },
-                        BranchSummaryError::Admission(BranchValidationError::Overlap) => {
-                            "persistent KV child ranges overlap"
-                        },
-                        BranchSummaryError::Overflow(TotalOverflow::Entries) => {
-                            "persistent KV entry total overflow"
-                        },
-                        BranchSummaryError::Overflow(TotalOverflow::LogicalBytes) => {
-                            "persistent KV logical total overflow"
-                        },
-                        BranchSummaryError::Overflow(TotalOverflow::QuotaBytes) => {
-                            "persistent KV quota total overflow"
-                        },
-                        BranchSummaryError::Totals => "persistent KV branch totals disagree",
-                        BranchSummaryError::Empty => "persistent KV branch is empty",
-                    };
-                    invalid(handle.object, message)
-                })
-            },
-        }
+        checkpoint_summary::validate_loaded_page(handle, computed, |value| {
+            self.validate_value(value)
+        })
+        .map_err(|error| {
+            let message = match error {
+                PageValidationError::Leaf(LeafSummaryError::Value {
+                    error,
+                    index: _index,
+                }) => return error,
+                PageValidationError::Leaf(LeafSummaryError::Empty) => "persistent KV leaf is empty",
+                PageValidationError::MissingChild => "persistent KV child validation is missing",
+                PageValidationError::Branch(BranchSummaryError::Admission(
+                    BranchValidationError::Summary,
+                )) => "persistent KV child summary disagrees",
+                PageValidationError::Branch(BranchSummaryError::Admission(
+                    BranchValidationError::Overlap,
+                )) => "persistent KV child ranges overlap",
+                PageValidationError::Branch(BranchSummaryError::Overflow(
+                    TotalOverflow::Entries,
+                )) => "persistent KV entry total overflow",
+                PageValidationError::Branch(BranchSummaryError::Overflow(
+                    TotalOverflow::LogicalBytes,
+                )) => "persistent KV logical total overflow",
+                PageValidationError::Branch(BranchSummaryError::Overflow(
+                    TotalOverflow::QuotaBytes,
+                )) => "persistent KV quota total overflow",
+                PageValidationError::Branch(BranchSummaryError::Totals) => {
+                    "persistent KV branch totals disagree"
+                },
+                PageValidationError::Branch(BranchSummaryError::Empty) => {
+                    "persistent KV branch is empty"
+                },
+            };
+            invalid(handle.object, message)
+        })
     }
 }
 

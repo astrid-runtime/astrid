@@ -483,6 +483,56 @@ pub(super) fn summarize_branch(branch:&Branch<ObjectId,NodeTotals>,children:&[Va
     })
 }
 
+pub(super) enum PageValidationError<E> { Leaf(LeafSummaryError<E>), MissingChild, Branch(BranchSummaryError) }
+
+pub(super) open spec fn validated_page<'a,E,F:Fn(&'a ValueSlot)->Result<(),E>>(
+    handle:&'a Loaded,before:Map<ObjectId,ValidatedNode>,after:Map<ObjectId,ValidatedNode>,
+    summary:ValidatedNode,check:F,
+) -> bool {
+    match &handle.node {
+        Node::Leaf(leaf) => after == before && leaf.entries.len() > 0
+            && checked_leaf_values(leaf,leaf.entries.len() as int,check)
+            && summary.minimum_key@ == leaf.entries@.first().key@
+            && summary.maximum_key@ == leaf.entries@.last().key@
+            && summary.level == 0 && summary.totals == leaf.totals,
+        Node::Branch(branch) => exists|children:Seq<ValidatedNode>|
+            #[trigger] consumed(before,branch.children@,branch.children.len() as int,after,children)
+                && #[trigger] summarized_branch(branch,children,summary),
+    }
+}
+
+/// Validate a single loaded page against its leaf values or its completed children.
+pub(super) fn validate_loaded_page<'a,E,F:Fn(&'a ValueSlot)->Result<(),E>>(
+    handle:&'a Loaded,computed:&mut BTreeMap<ObjectId,ValidatedNode>,check:F,
+) -> (out:Result<ValidatedNode,PageValidationError<E>>)
+    requires btree_map_inv(old(computed)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|slot:&'a ValueSlot| #[trigger] check.requires((slot,)),
+    ensures btree_map_inv(final(computed)),
+        out matches Ok(summary) ==> validated_page(handle,old(computed)@,final(computed)@,summary,check),
+{
+    match &handle.node {
+        Node::Leaf(leaf) => match summarize_leaf(leaf,check) {
+            Ok(summary) => Ok(summary),
+            Err(error) => Err(PageValidationError::Leaf(error)),
+        },
+        Node::Branch(branch) => {
+            let Ok(children) = take_validated_children(computed,&branch.children) else {
+                return Err(PageValidationError::MissingChild);
+            };
+            match summarize_branch(branch,&children) {
+                Ok(summary) => {
+                    assert(validated_page(handle,old(computed)@,computed@,summary,check)) by {
+                        assert(consumed(old(computed)@,branch.children@,branch.children.len() as int,computed@,children@));
+                        assert(summarized_branch(branch,children@,summary));
+                    }
+                    Ok(summary)
+                },
+                Err(error) => Err(PageValidationError::Branch(error)),
+            }
+        },
+    }
+}
+
 /// Check fence ordering before evaluating sums, preserving native error precedence.
 fn canonical<I>(rows:&[Child<I,NodeTotals>],expected:NodeTotals) -> (out:Option<bool>)
     ensures out == if !ordered(rows@,rows.len() as nat) { Some(false) } else {

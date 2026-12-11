@@ -1254,3 +1254,12 @@ def audit_durability_consumers():
             "let observed = Ok(());",
         ),
     )
+    yield (
+        "checkpoint page validation returns a different leaf summary",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_summary.rs"),
+        lambda text: replace_once(
+            text,
+            "Node::Leaf(leaf) => match summarize_leaf(leaf,check) {\n            Ok(summary) => Ok(summary),",
+            "Node::Leaf(leaf) => match summarize_leaf(leaf,check) {\n            Ok(mut summary) => { summary.level = 1; Ok(summary) },",
+        ),
+    )
