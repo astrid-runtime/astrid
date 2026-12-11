@@ -63,30 +63,42 @@ fn authenticated_visits<E,L>(plan:&[child_range::Visit],read:L,
         authentic_child(id,r,place@,image@,scheme,identify@)))
 }
 
-spec fn staged_or_indexed(id:ObjectId,record:ObjectRecord,staged:Map<ObjectId,ObjectRecord>,
+spec fn staged_or_durable(id:ObjectId,record:ObjectRecord,staged:Map<ObjectId,ObjectRecord>,
+    pending:Map<ObjectId,ObjectRecord>,current_members:Set<ObjectId>,sample:u64,current:u64,
     index:Map<ObjectId,crate::ArenaLocation>,image:Seq<u8>,scheme:crate::root_wire::Scheme,
     digest:spec_fn(ObjectRecord)->Seq<u8>) -> bool
 {
     if staged.contains_key(id) { record.same_contents(&staged[id]) }
-    else { authentic_child(id,record,index,image,scheme,digest) }
+    else if pending.contains_key(id) {
+        sample == current && current_members.contains(id) && record.same_contents(&pending[id])
+    } else { authentic_child(id,record,index,image,scheme,digest) }
 }
 
-spec fn staged_indexed_batch(rows:Seq<(child_range::Visit,ObjectRecord)>,
+spec fn staged_durable_batch(rows:Seq<(child_range::Visit,ObjectRecord)>,
     plan:Seq<child_range::Visit>,staged:Map<ObjectId,ObjectRecord>,
+    pending:Map<ObjectId,ObjectRecord>,current_members:Set<ObjectId>,sample:u64,current:u64,
     index:Map<ObjectId,crate::ArenaLocation>,image:Seq<u8>,scheme:crate::root_wire::Scheme,
     digest:spec_fn(ObjectRecord)->Seq<u8>) -> bool
 {
     rows.len() == plan.len() && forall|i:int| 0 <= i < plan.len() ==>
         #[trigger] rows[i].0 == plan[i] &&
-        staged_or_indexed(plan[i].object,rows[i].1,staged,index,image,scheme,digest)
+        staged_or_durable(plan[i].object,rows[i].1,staged,pending,current_members,sample,current,index,image,scheme,digest)
 }
 
-/// Resolve each selected child from the transaction or same-generation frame reader.
-fn indexed_visits<D,M,H,I>(plan:&[child_range::Visit],owner:&u64,generation:u64,
+spec fn pending_records<D>(pending:Map<ObjectId,
+    crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>) -> Map<ObjectId,ObjectRecord>
+{
+    Map::new(pending.dom(),|id:ObjectId| *pending[id].record)
+}
+
+/// Resolve every selected child from staging, pending WAL, or its indexed frame.
+fn indexed_visits<D,M,H,I>(plan:&[child_range::Visit],owner:&u64,generation:u64,current:u64,
     staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
     pending:&std::collections::BTreeMap<ObjectId,
         crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
     index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
     reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
     hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
     -> (out:Result<Vec<(child_range::Visit,ObjectRecord)>,child_range::LoadError<crate::record_source::Error<chunk_range::Error>>>)
@@ -95,18 +107,34 @@ fn indexed_visits<D,M,H,I>(plan:&[child_range::Visit],owner:&u64,generation:u64,
     requires vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
         vstd::std_specs::btree::btree_map_inv(staged),
         vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),
+        vstd::std_specs::btree::btree_map_inv(current_index),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
         forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
         forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
     ensures out matches Ok(rows) ==>
-        staged_indexed_batch(rows@,plan@,staged@,index@,reader.file.image(),format.scheme,digest@),
+        staged_durable_batch(rows@,plan@,staged@,pending_records(pending@),
+            current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@),
 {
     let engine = |captured_owner:&u64,key:ObjectId| -> (out:Result<Option<ObjectRecord>,chunk_range::Error>)
         requires captured_owner == owner,
-        ensures out matches Ok(Some(record)) ==> reader.generation == generation &&
-            authentic_child(key,record,index@,reader.file.image(),format.scheme,digest@),
+        ensures out matches Ok(Some(record)) ==> if pending@.contains_key(key) {
+            generation == current && (current_pending@.contains_key(key) || current_index@.contains_key(key))
+                && record.same_contents(&*pending@[key].record)
+        } else { reader.generation == generation &&
+            authentic_child(key,record,index@,reader.file.image(),format.scheme,digest@) },
     {
-        if pending.contains_key(&key) { return Err(chunk_range::Error::Outside); }
+        if pending.contains_key(&key) {
+            let Ok(attempt) = crate::hosted_batch_slots::pending_attempt_preserves_owned_record(
+                captured_owner,key,generation,current,pending,index,
+                current_pending,current_index,
+            ) else { return Err(chunk_range::Error::Outside); };
+            return match crate::read_admission::finish_attempt(attempt) {
+                core::ops::ControlFlow::Break(Some((_owner,_key,record))) => Ok(Some(record)),
+                _ => Err(chunk_range::Error::Outside),
+            };
+        }
+        assert(!pending@.contains_key(key));
         let Ok(attempt) = crate::hosted_batch_slots::captured_index_selects_the_authenticated_record(
             captured_owner,key,generation,pending,index,reader,format,hash,identify,
         ) else { return Err(chunk_range::Error::Outside); };
@@ -133,7 +161,8 @@ fn indexed_visits<D,M,H,I>(plan:&[child_range::Visit],owner:&u64,generation:u64,
     };
     let read = |id:ObjectId| -> (out:Result<Option<ObjectRecord>,crate::record_source::Error<chunk_range::Error>>)
         ensures out matches Ok(Some(record)) ==>
-            staged_or_indexed(id,record,staged@,index@,reader.file.image(),format.scheme,digest@),
+            staged_or_durable(id,record,staged@,pending_records(pending@),
+                current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@),
     {
         let copy = |record:&ObjectRecord| -> (out:ObjectRecord)
             ensures out.same_contents(record),
@@ -146,14 +175,17 @@ fn indexed_visits<D,M,H,I>(plan:&[child_range::Visit],owner:&u64,generation:u64,
         Ok(Some(result))
     };
     let out = load_bound_visits(plan,read,Ghost(|id:ObjectId,r:ObjectRecord|
-        staged_or_indexed(id,r,staged@,index@,reader.file.image(),format.scheme,digest@)));
+        staged_or_durable(id,r,staged@,pending_records(pending@),
+                current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@)));
     if let Ok(rows) = out {
         assert(rows.len() == plan.len());
         assert forall|i:int| 0 <= i < plan.len() implies #[trigger] rows@[i].0 == plan@[i] &&
-            staged_or_indexed(plan@[i].object,rows@[i].1,staged@,index@,reader.file.image(),format.scheme,digest@) by {
+            staged_or_durable(plan@[i].object,rows@[i].1,staged@,pending_records(pending@),
+                current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@) by {
             assert(rows@[i].0 == plan@[i]);
         }
-        assert(staged_indexed_batch(rows@,plan@,staged@,index@,reader.file.image(),format.scheme,digest@));
+        assert(staged_durable_batch(rows@,plan@,staged@,pending_records(pending@),
+            current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@));
         return Ok(rows);
     }
     out

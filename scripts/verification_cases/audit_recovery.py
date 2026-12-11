@@ -400,10 +400,10 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(
             text,
-            "        if pending.contains_key(&key) { return Err(chunk_range::Error::Outside); }\n"
+            "        assert(!pending@.contains_key(key));\n"
             "        let Ok(attempt) = crate::hosted_batch_slots::captured_index_selects_the_authenticated_record(\n"
             "            captured_owner,key,generation,pending,index,reader,format,hash,identify,",
-            "        if pending.contains_key(&key) { return Err(chunk_range::Error::Outside); }\n"
+            "        assert(!pending@.contains_key(key));\n"
             "        let Ok(attempt) = crate::hosted_batch_slots::captured_index_selects_the_authenticated_record(\n"
             "            captured_owner,ObjectId::new([0;32]),generation,pending,index,reader,format,hash,identify,",
         ),
@@ -415,5 +415,16 @@ def audit_durability_consumers():
             text,
             "        let result = crate::record_source::load(staged,owner,id,copy,engine)?;",
             "        let result = crate::record_source::load(&std::collections::BTreeMap::new(),owner,id,copy,engine)?;",
+        ),
+    )
+    yield (
+        "pending chunk batch skips the current-generation comparison",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "                captured_owner,key,generation,current,pending,index,\n"
+            "                current_pending,current_index,",
+            "                captured_owner,key,generation,generation,pending,index,\n"
+            "                current_pending,current_index,",
         ),
     )
