@@ -49,6 +49,8 @@ mod lease_authority;
 use lease_authority::{LeaseAuthority, admitted_requester_uid, resolve_owner};
 #[cfg(target_os = "macos")]
 mod callback_resolver;
+#[cfg(windows)]
+mod endpoint_retirement;
 mod expiry;
 mod filesystem;
 mod lease_token;
@@ -586,6 +588,15 @@ async fn retire_lease(kernel: &Kernel, state: &Arc<StorageMountLeaseState>) -> R
     }
     loop {
         wait_for_callbacks(state).await;
+        #[cfg(windows)]
+        endpoint_retirement::wait_until_absent(&state.callback_path)
+            .await
+            .map_err(|error| {
+                format!(
+                    "wait for storage mount {} endpoint: {error}",
+                    state.mount_id
+                )
+            })?;
         let _guard = kernel.storage_mount_mutations.lock().await;
         if state.in_flight_callbacks.load(Ordering::Acquire) == 0 {
             let _issues = kernel.pending_mount_issues.lock();
@@ -604,6 +615,17 @@ async fn retire_lease(kernel: &Kernel, state: &Arc<StorageMountLeaseState>) -> R
             return Ok(());
         }
     }
+}
+
+#[cfg(unix)]
+fn cleanup_without_kernel(resource: &Path, endpoint: &Path) -> io::Result<()> {
+    remove_mount_resources(resource, endpoint)
+}
+
+#[cfg(windows)]
+async fn cleanup_without_kernel(resource: &Path, endpoint: &Path) -> io::Result<()> {
+    endpoint_retirement::wait_until_absent(endpoint).await?;
+    remove_mount_resources(resource, endpoint)
 }
 
 #[cfg(any(unix, windows))]
@@ -732,7 +754,12 @@ async fn serve_listener(
         }
     } else {
         wait_for_callbacks(&state).await;
-        cleanup_resource(&state.resource_path, &state.callback_path);
+        if let Err(error) = cfg_select! {
+            unix => cleanup_without_kernel(&state.resource_path, &state.callback_path),
+            _ => cleanup_without_kernel(&state.resource_path, &state.callback_path).await,
+        } {
+            tracing::warn!(mount_id = %state.mount_id, %error, "Mount listener cleanup remains pending");
+        }
     }
 }
 
