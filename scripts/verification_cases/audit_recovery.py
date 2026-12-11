@@ -876,3 +876,12 @@ def audit_durability_consumers():
             "    let plan = select(&rows,0,range.0,range.1).ok_or(PlanError::Overflow)?;",
         ),
     )
+    yield (
+        "deterministic inner reconstruction substitutes an empty child sequence",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    let expected = sourced_children(node.record,node.base_offset,range,source);",
+            "    let expected = Seq::empty();",
+        ),
+    )

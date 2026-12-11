@@ -947,11 +947,16 @@ spec fn bytes_at_depth<R>(pairs:Seq<(child_range::Visit,R)>,depth:u32,
     sibling_bytes(pairs,|v:child_range::Visit,r:R| content(depth,v,r))
 }
 
+spec fn exact_visits(node:ProofRangeNode,range:(u64,u64)) -> Seq<child_range::Visit> {
+    child_range::visits(child_range::wire_rows(node.record),node.base_offset,range.0,range.1)
+}
+
 spec fn inner_append<R>(node:ProofRangeNode,limits:(usize,u64,(u32,u32)),range:(u64,u64),
     prior:Seq<u8>,bytes:Seq<u8>,admitted:spec_fn(ObjectId,R)->bool,content:spec_fn(u32,child_range::Visit,R)->Seq<u8>) -> bool
 {
     &&& bytes.len() == prior.len() + contribution(node.path,range.0,range.1)
     &&& exists|pairs:Seq<(child_range::Visit,R)>| bytes == prior + #[trigger] bytes_at_depth(pairs,(node.shape.tree_depth-1) as u32,content)
+        && pairs.map_values(|pair:(child_range::Visit,R)| pair.0) == exact_visits(node,range)
         && forall|i:int| 0 <= i < pairs.len() ==> {
             let pair = #[trigger] pairs[i];
             &&& selected_child(node.record,pair.0,limits.1,limits.2,node.shape.ends_file,range)
@@ -1070,6 +1075,53 @@ fn append_range_node<R,E,B,F>(node:ProofRangeNode,initial:Vec<u8>,version:Object
         assert(bytes.len() == initial.len() + contribution(node.path,range.0,range.1));
     }
     out
+}
+
+/// A stable source determines each loaded record at its exact wire position.
+spec fn sourced_children(record:ObjectRecord,base:u64,range:(u64,u64),
+    source:spec_fn(ObjectId)->ObjectRecord) -> Seq<(child_range::Visit,ObjectRecord)>
+{
+    child_range::visits(child_range::wire_rows(record),base,range.0,range.1)
+        .map_values(|visit:child_range::Visit| (visit,source(visit.object)))
+}
+
+spec fn sourced_range(depth:nat,visit:child_range::Visit,record:ObjectRecord,
+    range:(u64,u64),source:spec_fn(ObjectId)->ObjectRecord) -> Seq<u8>
+{
+    reconstructed_bytes(depth,visit,record,
+        |_d:nat,v:child_range::Visit,r:ObjectRecord| sourced_children(r,v.base,range,source),range.0,range.1)
+}
+
+/// Discharge the inner worker's output relation against the deterministic tree.
+proof fn exact_inner_range(node:ProofRangeNode,limits:(usize,u64,(u32,u32)),range:(u64,u64),
+    prior:Seq<u8>,bytes:Seq<u8>,source:spec_fn(ObjectId)->ObjectRecord)
+    requires node.shape.tree_depth > 0, node.path.base == node.base_offset,
+        inner_append(node,limits,range,prior,bytes,
+            |id:ObjectId,r:ObjectRecord| r == source(id),
+            |d:u32,v:child_range::Visit,r:ObjectRecord| sourced_range(d as nat,v,r,range,source)),
+    ensures bytes == prior + sourced_range(node.shape.tree_depth as nat,node.path,node.record,range,source),
+{
+    let depth = (node.shape.tree_depth-1) as u32;
+    let content = |d:u32,v:child_range::Visit,r:ObjectRecord| sourced_range(d as nat,v,r,range,source);
+    let pairs = choose|pairs:Seq<(child_range::Visit,ObjectRecord)>|
+        bytes == prior + #[trigger] bytes_at_depth(pairs,depth,content)
+        && pairs.map_values(|pair:(child_range::Visit,ObjectRecord)| pair.0) == exact_visits(node,range)
+        && forall|i:int| 0 <= i < pairs.len() ==> {
+            let pair = #[trigger] pairs[i];
+            selected_child(node.record,pair.0,limits.1,limits.2,node.shape.ends_file,range)
+            && pair.1 == source(pair.0.object)
+        };
+    let expected = sourced_children(node.record,node.base_offset,range,source);
+    assert(pairs =~= expected) by {
+        assert forall|i:int| 0 <= i < pairs.len() implies pairs[i] == expected[i] by {
+            assert(pairs.map_values(|pair:(child_range::Visit,ObjectRecord)| pair.0)[i] == pairs[i].0);
+        }
+    }
+    let children = |_d:nat,v:child_range::Visit,r:ObjectRecord| sourced_children(r,v.base,range,source);
+    let actual = |v:child_range::Visit,r:ObjectRecord| content(depth,v,r);
+    same_ordered_output(depth as nat,pairs,actual,children,range.0,range.1);
+    reveal_with_fuel(reconstructed_bytes,2);
+    assert(children(node.shape.tree_depth as nat,node.path,node.record) == pairs);
 }
 
 /// The production output gate releases its result only for the actual buffer
