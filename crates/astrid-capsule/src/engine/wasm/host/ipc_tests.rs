@@ -10,6 +10,36 @@ use super::*;
 use crate::engine::wasm::bindings::astrid::ipc::host::Host as IpcHost;
 use crate::engine::wasm::test_fixtures::minimal_host_state;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn subscription_drop_preserves_unrelated_entries_and_quota() {
+    const RESPONSE_TOPIC: &str = "provider.v1.response";
+
+    let rt = tokio::runtime::Handle::current();
+    let mut state = host_state_for(rt, "alice", false, &[AUDIT_TOPIC, RESPONSE_TOPIC]);
+    let selected = IpcHost::subscribe(&mut state, AUDIT_TOPIC.to_owned()).unwrap();
+    let peer = IpcHost::subscribe(&mut state, RESPONSE_TOPIC.to_owned()).unwrap();
+    let unrelated = state.resource_table.push("keep").unwrap();
+    let selected_rep = selected.rep();
+
+    HostSubscription::drop(&mut state, Resource::new_own(unrelated.rep())).unwrap();
+    assert_eq!(state.resource_table.get(&unrelated).unwrap(), &"keep");
+    HostSubscription::drop(&mut state, Resource::new_borrow(selected_rep)).unwrap();
+    assert_eq!(state.subscription_count, 2);
+    publish_audit(&state.event_bus, "alice");
+    assert_eq!(drained_principals(&mut state, &selected), ["alice"]);
+
+    HostSubscription::drop(&mut state, selected).unwrap();
+    assert_eq!(state.subscription_count, 1);
+    HostSubscription::drop(&mut state, Resource::new_own(selected_rep)).unwrap();
+    assert_eq!(state.subscription_count, 1);
+    publish_response(&state.event_bus, RESPONSE_TOPIC, "alice");
+    assert_eq!(drained_principals(&mut state, &peer), ["alice"]);
+    HostSubscription::drop(&mut state, peer).unwrap();
+    assert_eq!(state.subscription_count, 0);
+    assert_eq!(state.resource_table.delete(unrelated).unwrap(), "keep");
+    assert!(state.resource_table.is_empty());
+}
+
 #[test]
 fn audit_topic_literal_pinned() {
     // The capsule-local `AUDIT_TOPIC` must stay byte-equal to the

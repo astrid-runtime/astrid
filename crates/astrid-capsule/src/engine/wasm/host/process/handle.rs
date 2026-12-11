@@ -25,6 +25,10 @@ use crate::engine::wasm::bindings::astrid::process1_1_0::host::{
 };
 use crate::engine::wasm::host_state::HostState;
 
+/// Both process handle versions refuse a borrowed handle: a destructor
+/// consumes an owned resource.
+pub(super) const BORROWED_HANDLE_DROP: &str = "cannot drop a borrowed process handle";
+
 impl HostProcessHandle for HostState {
     fn read_logs(&mut self, self_: Resource<ProcessHandle>) -> Result<ReadLogsResult, ErrorCode> {
         let _authority = self.begin_process_operation()?;
@@ -345,6 +349,9 @@ impl HostProcessHandle for HostState {
     }
 
     fn drop(&mut self, rep: Resource<ProcessHandle>) -> wasmtime::Result<()> {
+        if !rep.owned() {
+            return Err(wasmtime::Error::msg(BORROWED_HANDLE_DROP));
+        }
         // A destructor only removes its creator's already-owned resource.
         // Keep cleanup available after retirement so the child is reaped and
         // an active PID is removed from the cancellation tracker.
@@ -472,14 +479,38 @@ mod tests {
         state
             .process_tracker
             .register_for_principal(pid, principal.clone(), None);
+        state.process_count_total = 1;
+        state
+            .process_count_by_principal
+            .insert(principal.clone(), 1);
         tracker.retire(&principal);
 
-        HostProcessHandle::drop(
+        let error = HostProcessHandle::drop(
             &mut state,
-            Resource::<ProcessHandle>::new_own(resource.rep()),
+            Resource::<ProcessHandle>::new_borrow(resource.rep()),
         )
-        .expect("creator may clean up after retirement");
+        .unwrap_err();
+        assert_eq!(error.to_string(), "cannot drop a borrowed process handle");
+        let legacy =
+            crate::engine::wasm::bindings::astrid::process1_0_0::host::HostProcessHandle::drop(
+                &mut state,
+                Resource::new_borrow(resource.rep()),
+            )
+            .unwrap_err();
+        assert_eq!(legacy.to_string(), "cannot drop a borrowed process handle");
+        assert_eq!(state.process_tracker.active_pids_snapshot(), [pid]);
+        assert_eq!(state.process_count_total, 1);
+        assert_eq!(state.process_count_by_principal.get(&principal), Some(&1));
+        assert!(state.resource_table.get(&resource).is_ok());
+
+        crate::engine::wasm::bindings::astrid::process1_0_0::host::HostProcessHandle::drop(
+            &mut state,
+            Resource::new_own(resource.rep()),
+        )
+        .expect("creator may clean up through the legacy adapter after retirement");
         assert!(state.process_tracker.active_pids_snapshot().is_empty());
+        assert_eq!(state.process_count_total, 0);
+        assert!(!state.process_count_by_principal.contains_key(&principal));
         assert!(
             state
                 .resource_table

@@ -965,11 +965,18 @@ impl HostSubscription for HostState {
     }
 
     fn drop(&mut self, rep: Resource<Subscription>) -> wasmtime::Result<()> {
-        if self
-            .resource_table
-            .delete::<SubscriptionEntry>(Resource::new_own(rep.rep()))
-            .is_ok()
-        {
+        // Wasmtime removes an entry before downcasting it on deletion.
+        let handle = rep.rep();
+        let removed = rep.owned()
+            && self
+                .resource_table
+                .get(&Resource::<SubscriptionEntry>::new_borrow(handle))
+                .is_ok()
+            && self
+                .resource_table
+                .delete::<SubscriptionEntry>(Resource::new_own(handle))
+                .is_ok();
+        if removed {
             self.subscription_count = self.subscription_count.saturating_sub(1);
         }
         Ok(())
