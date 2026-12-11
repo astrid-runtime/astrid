@@ -484,9 +484,8 @@ fn append_chunk_range<E>(
         base_offset,
         path,
     } = node;
-    let chunk = validate_chunk(object, &record, shape)?;
-    let written = chunk_range::emit_observed(
-        &chunk,
+    let written = chunk_range::emit_admitted(
+        validate_chunk(object, &record, shape),
         base_offset,
         traversal.range.start,
         traversal.range.end,

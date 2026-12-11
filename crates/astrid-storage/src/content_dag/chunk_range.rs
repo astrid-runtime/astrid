@@ -146,6 +146,30 @@ pub(super) open spec fn count_fits(prior:Output,n:int) -> bool {
     match prior { Output::Count(k) => k+n <= usize::MAX, Output::Bytes(_) => true }
 }
 
+/// Emit only an admitted chunk and preserve the original refusal.
+pub(super) fn emit_admitted<'a,E,F>(admitted:Result<Chunk<'a>,E>,base:u64,start:u64,end:u64,
+    output:&mut RangeOutput,observe:F) -> (out:Result<Result<usize,Error>,E>)
+    where F:FnOnce(&'a [u8])->Result<(),E>,
+    requires admitted matches Ok(chunk) ==> observe.requires((chunk.observed_bytes(),)),
+    ensures
+        admitted matches Err(error) ==> out == Err(error),
+        !(out matches Ok(Ok(_))) ==> final(output).snapshot() == old(output).snapshot(),
+        admitted matches Ok(chunk) ==> {
+            &&& observe.ensures((chunk.observed_bytes(),),match out { Ok(_) => Ok(()), Err(error) => Err(error) })
+            &&& (out matches Ok(Ok(n)) ==> {
+                let lo = begin(base,start);
+                let hi = limit(base,end,chunk.payload().len());
+                &&& 0 <= lo <= hi <= chunk.payload().len() && n == hi-lo
+                &&& appended(old(output).snapshot(),final(output).snapshot(),chunk.payload().subrange(lo,hi))
+            })
+        },
+{
+    match admitted {
+        Ok(chunk) => emit_observed(&chunk,base,start,end,output,observe),
+        Err(error) => Err(error),
+    }
+}
+
 /// Run the boundary observer on the same immutable payload that is emitted.
 pub(super) fn emit_observed<'a,E,F>(chunk:&Chunk<'a>,base:u64,start:u64,end:u64,
     output:&mut RangeOutput,observe:F) -> (out:Result<Result<usize,Error>,E>)

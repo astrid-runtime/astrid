@@ -488,3 +488,12 @@ def audit_durability_consumers():
             "        match Ok::<(),ProfileError>(()) {",
         ),
     )
+    yield (
+        "native leaf reports a range failure instead of the admission refusal",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(
+            text,
+            "        Err(error) => Err(error),\n    }\n}\n\n/// Run the boundary observer",
+            "        Err(_error) => Ok(Err(Error::Outside)),\n    }\n}\n\n/// Run the boundary observer",
+        ),
+    )

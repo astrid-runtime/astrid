@@ -568,6 +568,40 @@ fn observed_leaf<'a>(chunk:&chunk_range::Chunk<'a>,base:u64,start:u64,end:u64,
     )
 }
 
+/// The production admission and emission stages preserve the admitted record and refusals.
+fn append_final_leaf<'a>(record:&'a ObjectRecord,version:ObjectFormatVersion,length:u64,
+    bounds:(u32,u32),range:(u64,u64,u64),output:&mut chunk_range::RangeOutput,allowed:bool)
+    -> (out:Result<Result<usize,chunk_range::Error>,u8>)
+    ensures
+        !(chunk_range::valid(*record,version,length,1,0) && 1 <= length <= bounds.1)
+            ==> out == Err(3u8),
+        chunk_range::valid(*record,version,length,1,0) && 1 <= length <= bounds.1 && !allowed
+            ==> out == Err(7u8),
+        !(out matches Ok(Ok(_))) ==> final(output).snapshot() == old(output).snapshot(),
+        out matches Ok(Ok(n)) ==> {
+            let payload = record.contents().2;
+            let lo = chunk_range::begin(range.0,range.1);
+            let hi = chunk_range::limit(range.0,range.2,payload.len());
+            &&& chunk_range::valid(*record,version,length,1,0) && 1 <= length <= bounds.1 && allowed
+            &&& 0 <= lo <= hi <= payload.len() && n == hi-lo
+            &&& chunk_range::appended(old(output).snapshot(),final(output).snapshot(),payload.subrange(lo,hi))
+        },
+{
+    let admitted = match admit_final_leaf(record,version,length,bounds.0,bounds.1) {
+        Ok(chunk) => {
+            proof { chunk.observed_payload(); }
+            Ok(chunk)
+        },
+        Err(_) => Err(3u8),
+    };
+    chunk_range::emit_admitted(admitted,range.0,range.1,range.2,output,
+        |observed:&'a [u8]| -> (result:Result<(),u8>)
+            requires observed@ == record.contents().2,
+            ensures result == if allowed { Ok(()) } else { Err(7u8) },
+        { if allowed { Ok(()) } else { Err(7u8) } },
+    )
+}
+
 /// The production output gate releases its result only for the actual buffer
 /// length, and the count-only validation mode applies the same rule.
 fn finish_range<T>(output:&chunk_range::RangeOutput,expected:usize,result:T)
