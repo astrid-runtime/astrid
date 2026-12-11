@@ -497,3 +497,12 @@ def audit_durability_consumers():
             "        Err(_error) => Ok(Err(Error::Outside)),\n    }\n}\n\n/// Run the boundary observer",
         ),
     )
+    yield (
+        "native inner-node admission ignores the declared maximum chunk size",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "super::chunk_range::profile_bounds(len,count_at_child,bounds.0,bounds.1,last)",
+            "super::chunk_range::profile_bounds(len,count_at_child,bounds.0,u32::MAX,last)",
+        ),
+    )

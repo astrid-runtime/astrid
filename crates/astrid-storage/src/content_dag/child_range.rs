@@ -1,5 +1,7 @@
 //! Select chunk-tree children for a range using their decoded order and lengths.
-use super::{ObjectId, ObjectReference};
+use super::{
+    ObjectClass, ObjectFormatVersion, ObjectId, ObjectKind, ObjectRecord, ObjectReference,
+};
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::iter::IteratorSpec;
@@ -70,15 +72,96 @@ pub(super) open spec fn canonical_ref(index:int, reference:ObjectReference) -> b
         reference.fields().2 == super::ReferenceKind::Owns
 }
 
-pub(super) open spec fn admitted_child<E,F>(bytes:Seq<u8>,refs:Seq<ObjectReference>,
-    capacity:u64,profile:F,i:int,row:(ObjectId,u64,u64)) -> bool
-    where F:Fn(usize,u64,u64)->Result<(),E>,
+pub(super) open spec fn child_shape(bytes:Seq<u8>,refs:Seq<ObjectReference>,
+    capacity:u64,i:int,row:(ObjectId,u64,u64)) -> bool
 {
     &&& i <= u16::MAX && canonical_ref(i,refs[i])
     &&& 18+16*(i+1) <= bytes.len() && row == wire_child(bytes,i,refs[i])
     &&& row.1 > 0 && 0 < row.2 <= capacity
     &&& (i+1 < refs.len() ==> row.2 == capacity)
-    &&& profile.ensures((i as usize,row.1,row.2),Ok(()))
+}
+
+pub(super) open spec fn admitted_child<E,F>(bytes:Seq<u8>,refs:Seq<ObjectReference>,
+    capacity:u64,profile:F,i:int,row:(ObjectId,u64,u64)) -> bool
+    where F:Fn(usize,u64,u64)->Result<(),E>,
+{
+    child_shape(bytes,refs,capacity,i,row) && profile.ensures((i as usize,row.1,row.2),Ok(()))
+}
+
+pub(super) enum TreeError {
+    Record,
+    Header,
+    Child(ChildError<super::chunk_range::ProfileError>),
+}
+
+pub(super) open spec fn tree_record(record:ObjectRecord,version:ObjectFormatVersion) -> bool {
+    let r = record.contents();
+    r.0 == ObjectKind::ChunkTree && r.1 == version.number() && r.4 == 0 && r.5 == ObjectClass::Metadata
+}
+
+pub(super) open spec fn declared_tree(bytes:Seq<u8>,count:nat,logical:u64,chunks:u64,fanout:usize) -> bool {
+    &&& 0 < count <= fanout
+    &&& bytes.len() == 18 + 16 * count
+    &&& count == vstd::bytes::spec_u16_from_le_bytes(bytes.subrange(0,2))
+    &&& logical == vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(2,10))
+    &&& chunks == vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(10,18))
+}
+
+/// Admit a native inner node and its exact ordered, profile-checked children.
+pub(super) fn admit_tree(record:&ObjectRecord,version:ObjectFormatVersion,expected:(u64,u64),
+    fanout:usize,capacity:u64,bounds:(u32,u32),ends_file:bool)
+    -> (out:Result<Vec<(ObjectId,u64,u64)>,TreeError>)
+    ensures out matches Ok(rows) ==> {
+        let r = record.contents();
+        &&& tree_record(*record,version)
+        &&& declared_tree(r.2,r.3.len(),expected.0,expected.1,fanout)
+        &&& rows.len() == r.3.len()
+        &&& length(rows@) == expected.0 && count_chunks(rows@) == expected.1
+        &&& forall|i:int| 0 <= i < rows.len() ==> {
+            let row = #[trigger] rows@[i];
+            &&& child_shape(r.2,r.3,capacity,i,row)
+            &&& super::chunk_range::min_profile_bytes(row.2,bounds.0,ends_file && i+1 == rows.len())
+                <= row.1 <= super::chunk_range::max_profile_bytes(row.2,bounds.1)
+        }
+    },
+{
+    if !matches!(record.kind(),ObjectKind::ChunkTree)
+        || record.format_version().get() != version.get()
+        || !matches!(record.class(),ObjectClass::Metadata) || record.logical_bytes() != 0 {
+        return Err(TreeError::Record);
+    }
+    let bytes = record.canonical_bytes();
+    let refs = record.references();
+    let (count,logical,chunks) = tree_header(bytes).ok_or(TreeError::Record)?;
+    assert(count <= u16::MAX);
+    assert(18 + 16 * count as int <= usize::MAX);
+    if count == 0 || count > fanout || refs.len() != count
+        || bytes.len() != 18_usize.saturating_add(count.saturating_mul(16))
+        || (logical,chunks) != expected {
+        return Err(TreeError::Header);
+    }
+    let profile = |index:usize,len:u64,count_at_child:u64| -> (result:Result<(),super::chunk_range::ProfileError>)
+        ensures result.is_ok() ==>
+            super::chunk_range::min_profile_bytes(count_at_child,bounds.0,ends_file && index as int+1 == count)
+                <= len <= super::chunk_range::max_profile_bytes(count_at_child,bounds.1),
+    {
+        let last = ends_file && index.saturating_add(1) == count;
+        assert(last == (ends_file && index as int+1 == count));
+        super::chunk_range::profile_bounds(len,count_at_child,bounds.0,bounds.1,last)
+    };
+    let rows = match tree_children(bytes,refs,capacity,logical,chunks,profile) {
+        Ok(rows) => rows,
+        Err(error) => return Err(TreeError::Child(error)),
+    };
+    assert forall|i:int| 0 <= i < rows.len() implies {
+        let row = #[trigger] rows@[i];
+        &&& child_shape(bytes@,refs@,capacity,i,row)
+        &&& super::chunk_range::min_profile_bytes(row.2,bounds.0,ends_file && i+1 == rows.len())
+            <= row.1 <= super::chunk_range::max_profile_bytes(row.2,bounds.1)
+    } by {
+        assert(admitted_child(bytes@,refs@,capacity,profile,i,rows@[i]));
+    }
+    Ok(rows)
 }
 
 /// Decode and validate each child in reference order and check both header totals.

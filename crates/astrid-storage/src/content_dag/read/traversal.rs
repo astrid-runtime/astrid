@@ -1,6 +1,6 @@
 use alloc::{sync::Arc, vec::Vec};
 
-use crate::storage_model::{ObjectClass, ObjectId, ObjectKind, ObjectRecord};
+use crate::storage_model::{ObjectId, ObjectKind, ObjectRecord};
 
 use crate::content_dag::{
     CHUNK_TREE_FANOUT, ChunkingProfile, ContentError, FORMAT_VERSION,
@@ -728,51 +728,34 @@ fn decode_tree(
     record: &ObjectRecord,
     shape: ExpectedShape,
 ) -> Result<Vec<(ObjectId, u64, u64)>, ContentError> {
-    let bytes = record.canonical_bytes();
-    if record.format_version() != FORMAT_VERSION
-        || record.class() != ObjectClass::Metadata
-        || record.logical_bytes() != 0
-    {
-        return Err(ContentError::InvalidObject {
-            object,
-            detail: "invalid chunk-tree object",
-        });
-    }
-    let (count, logical_bytes, chunk_count) =
-        child_range::tree_header(bytes).ok_or(ContentError::InvalidObject {
-            object,
-            detail: "invalid chunk-tree object",
-        })?;
-    if count == 0
-        || count > CHUNK_TREE_FANOUT
-        || record.references().len() != count
-        || bytes.len() != 18_usize.saturating_add(count.saturating_mul(16))
-        || logical_bytes != shape.logical_bytes
-        || chunk_count != shape.chunk_count
-    {
-        return Err(ContentError::InvalidObject {
-            object,
-            detail: "chunk-tree header is inconsistent",
-        });
-    }
     let child_capacity = tree_capacity(shape.tree_depth.saturating_sub(1));
-    child_range::tree_children(
-        bytes,
-        record.references(),
+    child_range::admit_tree(
+        record,
+        FORMAT_VERSION,
+        (shape.logical_bytes, shape.chunk_count),
+        CHUNK_TREE_FANOUT,
         child_capacity,
-        logical_bytes,
-        chunk_count,
-        |index, length, chunks| {
-            validate_profile_bounds(
-                object,
-                length,
-                chunks,
-                shape.profile,
-                shape.ends_file && index.saturating_add(1) == count,
-            )
-        },
+        (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
+        shape.ends_file,
     )
     .map_err(|error| match error {
+        child_range::TreeError::Record => ContentError::InvalidObject {
+            object,
+            detail: "invalid chunk-tree object",
+        },
+        child_range::TreeError::Header => ContentError::InvalidObject {
+            object,
+            detail: "chunk-tree header is inconsistent",
+        },
+        child_range::TreeError::Child(error) => tree_child_error(object, &error),
+    })
+}
+
+fn tree_child_error(
+    object: ObjectId,
+    error: &child_range::ChildError<chunk_range::ProfileError>,
+) -> ContentError {
+    match error {
         child_range::ChildError::Overflow => ContentError::LengthOverflow,
         child_range::ChildError::Reference => ContentError::InvalidObject {
             object,
@@ -782,29 +765,12 @@ fn decode_tree(
             object,
             detail: "chunk-tree child shape is non-canonical",
         },
-        child_range::ChildError::Profile(error) => error,
+        child_range::ChildError::Profile(error) => profile_error(object, *error),
         child_range::ChildError::Totals => ContentError::InvalidObject {
             object,
             detail: "chunk-tree child totals do not sum to header",
         },
-    })
-}
-
-fn validate_profile_bounds(
-    object: ObjectId,
-    logical_bytes: u64,
-    chunk_count: u64,
-    profile: ChunkingProfile,
-    ends_file: bool,
-) -> Result<(), ContentError> {
-    chunk_range::profile_bounds(
-        logical_bytes,
-        chunk_count,
-        profile.minimum_bytes(),
-        profile.maximum_bytes(),
-        ends_file,
-    )
-    .map_err(|error| profile_error(object, error))
+    }
 }
 
 fn profile_error(object: ObjectId, error: chunk_range::ProfileError) -> ContentError {
