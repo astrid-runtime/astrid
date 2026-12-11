@@ -590,7 +590,7 @@ pub(super) fn validate_postorder<S,V,E,L,F>(state:S,root:ObjectId,load:L,validat
         F:Fn(S,Loaded,BTreeMap<ObjectId,V>)->Result<(S,BTreeMap<ObjectId,V>,V),E>+Copy,
     requires obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
         forall|s:S,address:ObjectId| #[trigger] load.requires((s,address)),
-        forall|s:S,page:Loaded,prior:BTreeMap<ObjectId,V>| #[trigger] validate.requires((s,page,prior)),
+        forall|s:S,page:Loaded,prior:BTreeMap<ObjectId,V>| btree_map_inv(&prior) ==> #[trigger] validate.requires((s,page,prior)),
         forall|s:S,page:Loaded,prior:BTreeMap<ObjectId,V>,after:S,remaining:BTreeMap<ObjectId,V>,summary:V|
             #[trigger] validate.ensures((s,page,prior),Ok((after,remaining,summary))) ==>
                 btree_map_inv(&remaining) && (forall|id:ObjectId| #[trigger] remaining@.contains_key(id) ==>
@@ -607,7 +607,7 @@ pub(super) fn validate_postorder<S,V,E,L,F>(state:S,root:ObjectId,load:L,validat
         invariant obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
             btree_map_inv(&marks),btree_map_inv(&computed),
             forall|s:S,address:ObjectId| #[trigger] load.requires((s,address)),
-            forall|s:S,page:Loaded,prior:BTreeMap<ObjectId,V>| #[trigger] validate.requires((s,page,prior)),
+            forall|s:S,page:Loaded,prior:BTreeMap<ObjectId,V>| btree_map_inv(&prior) ==> #[trigger] validate.requires((s,page,prior)),
             forall|s:S,page:Loaded,prior:BTreeMap<ObjectId,V>,after:S,remaining:BTreeMap<ObjectId,V>,summary:V|
                 #[trigger] validate.ensures((s,page,prior),Ok((after,remaining,summary))) ==>
                     btree_map_inv(&remaining) && (forall|id:ObjectId| #[trigger] remaining@.contains_key(id) ==>
@@ -697,6 +697,82 @@ pub(super) fn validate_postorder<S,V,E,L,F>(state:S,root:ObjectId,load:L,validat
         },
         None => Err(TraversalError::Root(root)),
     }
+}
+
+/// A successful traversal retains the page law for every completion in its history.
+pub(super) open spec fn validated_checkpoint<S,E,L,F>(root:ObjectId,summary:ValidatedNode,load:L,check:F) -> bool
+    where L:Fn(S,ObjectId)->Result<(S,Loaded),E>, F:Fn(&ValueSlot)->Result<(),E>,
+{
+    exists|history:Seq<Completion<S,ValidatedNode>>,r:int|
+        0 <= r < history.len() && (#[trigger] history[r]).0 == root && history[r].1 == summary
+        && (forall|i:int| 0 <= i < history.len() ==> {
+            let (id,value,before,next,_,page,prior,remaining) = #[trigger] history[i];
+            &&& load.ensures((before,id),Ok((next,page)))
+            &&& validated_page(&page,prior@,remaining@,value,check)
+            &&& (forall|key:ObjectId| #[trigger] prior@.contains_key(key) ==>
+                exists|j:int| 0 <= j < i && (#[trigger] history[j]).0 == key && history[j].1 == prior@[key])
+        })
+}
+
+/// Run the verified traversal with the concrete leaf and branch validator.
+#[cfg(verus_keep_ghost)]
+fn validate_checkpoint<S,E,L,F,A>(state:S,root:ObjectId,load:L,check:F,map_error:A)
+    -> (out:Result<ValidatedNode,TraversalError<E>>)
+    where L:Fn(S,ObjectId)->Result<(S,Loaded),E>+Copy,
+        F:Fn(&ValueSlot)->Result<(),E>+Copy, A:Fn(ObjectId,PageValidationError<E>)->E+Copy,
+    requires obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|s:S,id:ObjectId| #[trigger] load.requires((s,id)),
+        forall|slot:&ValueSlot| #[trigger] check.requires((slot,)),
+        forall|id:ObjectId,e:PageValidationError<E>| #[trigger] map_error.requires((id,e)),
+    ensures out matches Ok(summary) ==> validated_checkpoint(root,summary,load,check),
+{
+    let validate = |state:S,page:Loaded,mut prior:BTreeMap<ObjectId,ValidatedNode>|
+        -> (out:Result<(S,BTreeMap<ObjectId,ValidatedNode>,ValidatedNode),E>)
+        requires btree_map_inv(&prior),
+        ensures out matches Ok((_,remaining,summary)) ==>
+            btree_map_inv(&remaining) &&
+            validated_page(&page,prior@,remaining@,summary,check) &&
+            (forall|id:ObjectId| #[trigger] remaining@.contains_key(id) ==>
+                prior@.contains_key(id) && remaining@[id] == prior@[id]),
+    {
+        // The traversal supplies well-formed ordered maps throughout.
+        let ghost before = prior@;
+        match validate_loaded_page(&page,&mut prior,check) {
+            Ok(summary) => {
+                proof {
+                    if page.node is Branch {
+                        let branch = page.node->Branch_0;
+                        let rows = choose|rows:Seq<ValidatedNode>|
+                            #[trigger] consumed(before,branch.children@,branch.children.len() as int,prior@,rows)
+                            && summarized_branch(&branch,rows,summary);
+                        assert(consumed(before,branch.children@,branch.children.len() as int,prior@,rows));
+                    }
+                }
+                Ok((state,prior,summary))
+            },
+            Err(error) => Err(map_error(page.object,error)),
+        }
+    };
+    let result = validate_postorder(state,root,load,validate);
+    proof {
+        if let Ok(summary) = &result {
+            let (history,r) = choose|history:Seq<Completion<S,ValidatedNode>>,r:int|
+                #[trigger] completion_history(history,load,validate)
+                && 0 <= r < history.len() && (#[trigger] history[r]).0 == root && history[r].1 == *summary;
+            assert forall|i:int| 0 <= i < history.len() implies {
+                let (id,value,before,next,_,page,prior,remaining) = #[trigger] history[i];
+                &&& load.ensures((before,id),Ok((next,page)))
+                &&& validated_page(&page,prior@,remaining@,value,check)
+                &&& (forall|key:ObjectId| #[trigger] prior@.contains_key(key) ==>
+                    exists|j:int| 0 <= j < i && (#[trigger] history[j]).0 == key && history[j].1 == prior@[key])
+            } by {
+                let (_,value,_,next,after,page,prior,remaining) = history[i];
+                assert(validate.ensures((next,page,prior),Ok((after,remaining,value))));
+            }
+            assert(validated_checkpoint(root,*summary,load,check));
+        }
+    }
+    result
 }
 
 /// Check fence ordering before evaluating sums, preserving native error precedence.

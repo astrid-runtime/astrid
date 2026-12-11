@@ -1281,3 +1281,12 @@ def audit_durability_consumers():
             "history = Seq::empty().push(step);",
         ),
     )
+    yield (
+        "checkpoint traversal reports a different verified root",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_summary.rs"),
+        lambda text: replace_once(
+            text,
+            "let result = validate_postorder(state,root,load,validate);",
+            "let result = validate_postorder(state,ObjectId::new([0;32]),load,validate);",
+        ),
+    )
