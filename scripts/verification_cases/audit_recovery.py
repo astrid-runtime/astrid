@@ -1245,3 +1245,12 @@ def audit_durability_consumers():
             "maximum_key:first.maximum_key.clone()",
         ),
     )
+    yield (
+        "checkpoint leaf omits the recorded value check",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_summary.rs"),
+        lambda text: replace_once(
+            text,
+            "let observed = check(slot);",
+            "let observed = Ok(());",
+        ),
+    )

@@ -2,9 +2,10 @@
 use super::ObjectId;
 use super::{
     checkpoint_descent::Loaded,
-    checkpoint_page::{Branch, Node},
+    checkpoint_page::{Branch, Leaf, Node},
     checkpoint_range::Child,
     checkpoint_totals::{NodeTotals, TotalOverflow},
+    checkpoint_value::ValueSlot,
     encoding,
 };
 use std::collections::BTreeMap;
@@ -315,6 +316,69 @@ pub(super) struct ValidatedNode {
     pub(super) maximum_key:Vec<u8>,
     pub(super) level:u16,
     pub(super) totals:NodeTotals,
+}
+
+pub(super) enum LeafSummaryError<E> { Value {index:Ghost<usize>,error:E}, Empty }
+
+pub(super) open spec fn checked_leaf_values<'a,E,F:Fn(&'a ValueSlot)->Result<(),E>>(
+    leaf:&'a Leaf<ValueSlot,NodeTotals>,count:int,check:F,
+) -> bool {
+    forall|i:int| 0 <= i < count ==> #[trigger] check.ensures((&leaf.entries@[i].value,),Ok(()))
+}
+
+/// Validate every recorded value and derive the bounds and totals of the loaded leaf.
+pub(super) fn summarize_leaf<'a,E,F:Fn(&'a ValueSlot)->Result<(),E>>(
+    leaf:&'a Leaf<ValueSlot,NodeTotals>,check:F,
+) -> (out:Result<ValidatedNode,LeafSummaryError<E>>)
+    requires forall|slot:&'a ValueSlot| #[trigger] check.requires((slot,)),
+    ensures match out {
+        Ok(summary) => leaf.entries.len() > 0 &&
+            checked_leaf_values(leaf,leaf.entries.len() as int,check) &&
+            summary.minimum_key@ == leaf.entries@.first().key@ &&
+            summary.maximum_key@ == leaf.entries@.last().key@ &&
+            summary.level == 0 && summary.totals == leaf.totals,
+        Err(LeafSummaryError::Empty) => leaf.entries.len() == 0,
+        Err(LeafSummaryError::Value {index,error}) => index@ < leaf.entries.len() &&
+            checked_leaf_values(leaf,index@ as int,check) &&
+            check.ensures((&leaf.entries@[index@ as int].value,),Err(error)),
+    },
+{
+    let rows = leaf.entries.as_slice();
+    let mut i = 0usize;
+    while i < rows.len()
+        invariant i <= rows.len(), rows@ == leaf.entries@,
+            checked_leaf_values(leaf,i as int,check),
+            forall|j:int| 0 <= j < i ==> #[trigger] check.ensures((&leaf.entries@[j].value,),Ok(())),
+            forall|slot:&'a ValueSlot| #[trigger] check.requires((slot,)),
+        decreases rows.len()-i,
+    {
+        let slot = &rows[i].value;
+        let observed = check(slot);
+        assert(check.ensures((slot,),observed));
+        match observed {
+            Ok(_unit) => {
+                assert(_unit == ());
+                assert(observed == Ok(_unit));
+            },
+            Err(error) => {
+                assert(observed == Err(error));
+                assert(check.ensures((slot,),Err(error)));
+                assert(slot == &leaf.entries@[i as int].value);
+                assert(check.ensures((&leaf.entries@[i as int].value,),Err(error)));
+                return Err(LeafSummaryError::Value {index:Ghost(i),error});
+            },
+        }
+        assert forall|j:int| 0 <= j <= i implies #[trigger] check.ensures((&leaf.entries@[j].value,),Ok(())) by {
+            if j == i { assert(slot == &leaf.entries@[j].value); }
+        }
+        assert(checked_leaf_values(leaf,i as int+1,check));
+        i = i.saturating_add(1);
+    }
+    let Some(first) = rows.first() else {return Err(LeafSummaryError::Empty);};
+    let Some(last) = rows.last() else {return Err(LeafSummaryError::Empty);};
+    Ok(ValidatedNode {
+        minimum_key:first.key.clone(),maximum_key:last.key.clone(),level:0,totals:leaf.totals,
+    })
 }
 
 pub(super) enum BranchValidationError { Summary, Overlap }

@@ -10,7 +10,8 @@ use crate::engine::KvProjectionEngine;
 use crate::storage_model::ObjectId;
 
 use super::checkpoint_summary::{
-    self, BranchSummaryError, BranchValidationError, ExpansionError, ValidatedNode, ValidationMark,
+    self, BranchSummaryError, BranchValidationError, ExpansionError, LeafSummaryError,
+    ValidatedNode, ValidationMark,
 };
 use super::checkpoint_totals::TotalOverflow;
 use super::context::TreeContext;
@@ -332,23 +333,16 @@ where
     ) -> StorageResult<ValidatedNode> {
         match &handle.node {
             Node::Leaf(leaf) => {
-                for entry in &leaf.entries {
-                    self.validate_value(&entry.value)?;
-                }
-                Ok(ValidatedNode {
-                    minimum_key: leaf
-                        .entries
-                        .first()
-                        .map(|entry| entry.key.clone())
-                        .ok_or_else(|| invalid(handle.object, "persistent KV leaf is empty"))?,
-                    maximum_key: leaf
-                        .entries
-                        .last()
-                        .map(|entry| entry.key.clone())
-                        .ok_or_else(|| invalid(handle.object, "persistent KV leaf is empty"))?,
-                    level: 0,
-                    totals: leaf.totals,
-                })
+                checkpoint_summary::summarize_leaf(leaf, |value| self.validate_value(value))
+                    .map_err(|error| match error {
+                        LeafSummaryError::Value {
+                            error,
+                            index: _index,
+                        } => error,
+                        LeafSummaryError::Empty => {
+                            invalid(handle.object, "persistent KV leaf is empty")
+                        },
+                    })
             },
             Node::Branch(branch) => {
                 let children =
