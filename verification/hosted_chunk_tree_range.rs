@@ -654,8 +654,9 @@ pub(super) closed spec fn selected_child(record:ObjectRecord,visit:child_range::
 
 /// Select directly from the admitted record, retaining each exact wire position.
 fn select_admitted_tree(record:&ObjectRecord,version:ObjectFormatVersion,node:child_range::Visit,
-    fanout:usize,capacity:u64,bounds:(u32,u32),ends_file:bool,range:(u64,u64))
+    fanout:usize,capacity:u64,bounds:(u32,u32),shape:&child_range::RangeShape<()>,range:(u64,u64))
     -> (out:Option<Vec<child_range::Visit>>)
+    requires shape.logical_bytes == node.length, shape.chunk_count == node.chunks,
     ensures out matches Some(plan) ==> {
         let r = record.contents();
         &&& child_range::tree_record(*record,version)
@@ -663,14 +664,14 @@ fn select_admitted_tree(record:&ObjectRecord,version:ObjectFormatVersion,node:ch
         &&& (range.0 <= range.1 ==> child_range::covered(plan@,range.0,range.1)
             == contribution(node,range.0,range.1))
         &&& forall|i:int| 0 <= i < plan.len() ==>
-            selected_child(*record,#[trigger] plan@[i],capacity,bounds,ends_file,range)
+            selected_child(*record,#[trigger] plan@[i],capacity,bounds,shape.ends_file,range)
     },
 {
-    let Ok(rows) = child_range::admit_tree(record,version,(node.length,node.chunks),fanout,capacity,bounds,ends_file)
+    let Ok(rows) = child_range::admit_tree(record,version,shape,fanout,capacity,bounds)
         else { return None; };
     let plan = child_range::select(&rows,node.base,range.0,range.1)?;
     assert forall|i:int| 0 <= i < plan.len() implies
-        selected_child(*record,#[trigger] plan@[i],capacity,bounds,ends_file,range) by {
+        selected_child(*record,#[trigger] plan@[i],capacity,bounds,shape.ends_file,range) by {
         let v = plan@[i];
         assert(child_range::visit_position(rows@,node.base,v));
         assert(rows@[v.index as int] == (v.object,v.length,v.chunks));
@@ -702,7 +703,10 @@ pub(super) fn load_admitted_tree<R,E,B>(record:&ObjectRecord,version:ObjectForma
         }
     },
 {
-    let plan = select_admitted_tree(record,version,node,fanout,capacity,bounds,ends_file,range)?;
+    let shape = child_range::RangeShape {
+        logical_bytes:node.length,chunk_count:node.chunks,tree_depth:0,profile:(),ends_file,
+    };
+    let plan = select_admitted_tree(record,version,node,fanout,capacity,bounds,&shape,range)?;
     let Ok(loaded) = child_range::load(&plan,read) else { return None; };
     assert(loaded.len() == plan.len());
     proof {

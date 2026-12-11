@@ -813,3 +813,12 @@ def audit_durability_consumers():
             "    Ok(prior)",
         ),
     )
+    yield (
+        "inner range admission discards the node final-child flag",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "        let last = shape.ends_file && index.saturating_add(1) == count;",
+            "        let last = index.saturating_add(1) == count;",
+        ),
+    )

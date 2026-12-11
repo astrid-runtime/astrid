@@ -108,19 +108,19 @@ pub(super) open spec fn declared_tree(bytes:Seq<u8>,count:nat,logical:u64,chunks
 }
 
 /// Admit a native inner node and its exact ordered, profile-checked children.
-pub(super) fn admit_tree(record:&ObjectRecord,version:ObjectFormatVersion,expected:(u64,u64),
-    fanout:usize,capacity:u64,bounds:(u32,u32),ends_file:bool)
+pub(super) fn admit_tree<P>(record:&ObjectRecord,version:ObjectFormatVersion,shape:&RangeShape<P>,
+    fanout:usize,capacity:u64,bounds:(u32,u32))
     -> (out:Result<Vec<(ObjectId,u64,u64)>,TreeError>)
     ensures out matches Ok(rows) ==> {
         let r = record.contents();
         &&& tree_record(*record,version)
-        &&& declared_tree(r.2,r.3.len(),expected.0,expected.1,fanout)
+        &&& declared_tree(r.2,r.3.len(),shape.logical_bytes,shape.chunk_count,fanout)
         &&& rows.len() == r.3.len()
-        &&& length(rows@) == expected.0 && count_chunks(rows@) == expected.1
+        &&& length(rows@) == shape.logical_bytes && count_chunks(rows@) == shape.chunk_count
         &&& forall|i:int| 0 <= i < rows.len() ==> {
             let row = #[trigger] rows@[i];
             &&& child_shape(r.2,r.3,capacity,i,row)
-            &&& super::chunk_range::min_profile_bytes(row.2,bounds.0,ends_file && i+1 == rows.len())
+            &&& super::chunk_range::min_profile_bytes(row.2,bounds.0,shape.ends_file && i+1 == rows.len())
                 <= row.1 <= super::chunk_range::max_profile_bytes(row.2,bounds.1)
         }
     },
@@ -137,16 +137,16 @@ pub(super) fn admit_tree(record:&ObjectRecord,version:ObjectFormatVersion,expect
     assert(18 + 16 * count as int <= usize::MAX);
     if count == 0 || count > fanout || refs.len() != count
         || bytes.len() != 18_usize.saturating_add(count.saturating_mul(16))
-        || (logical,chunks) != expected {
+        || (logical,chunks) != (shape.logical_bytes,shape.chunk_count) {
         return Err(TreeError::Header);
     }
     let profile = |index:usize,len:u64,count_at_child:u64| -> (result:Result<(),super::chunk_range::ProfileError>)
         ensures result.is_ok() ==>
-            super::chunk_range::min_profile_bytes(count_at_child,bounds.0,ends_file && index as int+1 == count)
+            super::chunk_range::min_profile_bytes(count_at_child,bounds.0,shape.ends_file && index as int+1 == count)
                 <= len <= super::chunk_range::max_profile_bytes(count_at_child,bounds.1),
     {
-        let last = ends_file && index.saturating_add(1) == count;
-        assert(last == (ends_file && index as int+1 == count));
+        let last = shape.ends_file && index.saturating_add(1) == count;
+        assert(last == (shape.ends_file && index as int+1 == count));
         super::chunk_range::profile_bounds(len,count_at_child,bounds.0,bounds.1,last)
     };
     let rows = match tree_children(bytes,refs,capacity,logical,chunks,profile) {
@@ -156,7 +156,7 @@ pub(super) fn admit_tree(record:&ObjectRecord,version:ObjectFormatVersion,expect
     assert forall|i:int| 0 <= i < rows.len() implies {
         let row = #[trigger] rows@[i];
         &&& child_shape(bytes@,refs@,capacity,i,row)
-        &&& super::chunk_range::min_profile_bytes(row.2,bounds.0,ends_file && i+1 == rows.len())
+        &&& super::chunk_range::min_profile_bytes(row.2,bounds.0,shape.ends_file && i+1 == rows.len())
             <= row.1 <= super::chunk_range::max_profile_bytes(row.2,bounds.1)
     } by {
         assert(admitted_child(bytes@,refs@,capacity,profile,i,rows@[i]));

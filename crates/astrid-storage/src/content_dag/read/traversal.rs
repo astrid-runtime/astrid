@@ -709,11 +709,10 @@ fn decode_tree(
     child_range::admit_tree(
         record,
         FORMAT_VERSION,
-        (shape.logical_bytes, shape.chunk_count),
+        &shape,
         CHUNK_TREE_FANOUT,
         child_capacity,
         (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
-        shape.ends_file,
     )
     .map_err(|error| match error {
         child_range::TreeError::Record => ContentError::InvalidObject {
