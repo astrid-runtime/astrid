@@ -658,7 +658,7 @@ fn attachment_fits_both_charges(
 }
 
 /// Compose the already attached resident-cache route with the durable owned reply.
-fn attached_cache_read_preserves_record(
+pub(super) fn attached_cache_read_preserves_record(
     owner:u64,requester:u64,stored:ObjectId,request:ObjectId,record:Arc<ObjectRecord>,
     observed:u8,recovery:Result<(),u8>,tick:u64,projection:u64,
 ) -> (out:Result<Option<ObjectRecord>,u8>)

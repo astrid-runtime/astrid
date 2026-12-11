@@ -357,3 +357,12 @@ def audit_durability_consumers():
             "                captured_owner,key,generation,generation,pending,index,current_pending,current_index,",
         ),
     )
+    yield (
+        "warm leaf lookup substitutes the stored key for the requested key",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "            cache_owner,*captured_owner,cache_key,key,cached,lifecycle,recovery,tick,projection,",
+            "            cache_owner,*captured_owner,cache_key,cache_key,cached,lifecycle,recovery,tick,projection,",
+        ),
+    )
