@@ -44,6 +44,23 @@ fn single_indexed_record<M,H,I>(
     crate::indexed_frame::read_single(media,loc,id,format,hash,identify)
 }
 
+/// A retired reader cannot provide a body for the sampled index generation.
+fn indexed_generation<M,H,I>(
+    reader:&crate::read_admission::Reader<M>, generation:u64, loc:frame::ArenaLocation,
+    id:crate::ObjectId, format:crate::indexed_frame::Format, hash:H, identify:I,
+) -> (out:Result<Option<crate::ObjectRecord>,crate::indexed_frame::SingleError<M::Error>>)
+    where M:crate::positional_read::Media,H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+        I:FnOnce(&crate::ObjectRecord)->[u8;32],
+    requires forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures reader.generation != generation ==> out == Ok(None),
+        out matches Ok(Some(r)) ==> exists|bytes:Vec<u8>|
+            #[trigger] crate::verified_record::record_at(bytes@,40,format.scheme,r) &&
+            bytes@ == reader.file.image().subrange(loc.offset as int+52,loc.offset as int+52+loc.payload_len),
+{
+    crate::indexed_frame::read_current(reader,generation,loc,id,format,hash,identify)
+}
+
 /// Check the physical frame domain, format, declared length and digest before replaying its payload.
 pub(super) fn physical_frame<H:FnOnce([u8;8],u64,&[u8])->[u8;32]>(header:&[u8;52],magic:[u8;8],version:u16,
     body:&[u8],hash:H,digest:Ghost<spec_fn([u8;8],u64,Seq<u8>)->[u8;32]>) -> (accepted:bool)

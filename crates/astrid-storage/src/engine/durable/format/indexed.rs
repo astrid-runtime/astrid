@@ -40,7 +40,7 @@ pub(in crate::engine::durable) fn read_indexed_object_with_payload<
     identity: &I,
     limits: RecoveryLimits,
 ) -> Result<(ObjectRecord, Vec<u8>), DurableError> {
-    use super::indexed_frame::{Format, SingleError, read_single};
+    use super::indexed_frame::{Format, read_single};
     read_single(
         arena,
         location,
@@ -54,7 +54,46 @@ pub(in crate::engine::durable) fn read_indexed_object_with_payload<
         frame_checksum,
         |record| *identity.identify(record).as_bytes(),
     )
-    .map_err(|error| match error {
+    .map_err(|error| single_read_error(location, limits, error))
+}
+
+/// Resolve the index entry only through the reader for the sampled generation.
+pub(in crate::engine::durable) fn read_current_indexed_object<
+    I: PersistentObjectIdentity,
+    F: DurableIo,
+>(
+    reader: &super::read_admission::Reader<F>,
+    generation: u64,
+    expected_id: ObjectId,
+    location: ArenaLocation,
+    identity: &I,
+    limits: RecoveryLimits,
+) -> Result<Option<ObjectRecord>, DurableError> {
+    use super::indexed_frame::{Format, read_current};
+    read_current(
+        reader,
+        generation,
+        location,
+        expected_id,
+        Format {
+            magic: ARENA_MAGIC,
+            version: FRAME_VERSION,
+            limit: limits.max_frame_bytes,
+            scheme: identity.scheme().into(),
+        },
+        frame_checksum,
+        |record| *identity.identify(record).as_bytes(),
+    )
+    .map_err(|error| single_read_error(location, limits, error))
+}
+
+fn single_read_error(
+    location: ArenaLocation,
+    limits: RecoveryLimits,
+    error: super::indexed_frame::SingleError<std::io::Error>,
+) -> DurableError {
+    use super::indexed_frame::SingleError;
+    match error {
         SingleError::Read(error) => {
             super::positioned::frame_read_error(ARENA_FILE, location.offset, limits, error)
         },
@@ -64,7 +103,7 @@ pub(in crate::engine::durable) fn read_indexed_object_with_payload<
             "indexed frame location no longer matches the arena",
         ),
         SingleError::Record(error) => record_error(location.offset, error),
-    })
+    }
 }
 
 pub(in crate::engine::durable) fn read_indexed_objects<

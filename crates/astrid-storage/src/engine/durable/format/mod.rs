@@ -5,7 +5,7 @@ use super::{
     FRAME_HEADER_LEN_USIZE, FRAME_VERSION, IdentityScheme, ModelError, ObjectClass,
     ObjectFormatVersion, ObjectId, ObjectKind, ObjectRecord, ObjectReference,
     PersistentObjectIdentity, RecoveryLimits, ReferenceKind, ReferenceLabel, SeekFrom,
-    frame_repair, frame_scan, io, root_wire,
+    frame_repair, frame_scan, io, read_admission, root_wire,
 };
 #[cfg(test)]
 use super::{CHECKSUM_START, File};
@@ -48,8 +48,8 @@ pub(super) use framed_append::{FramedAppendStream, TRANSFER_BUFFER_BYTES};
 #[cfg(test)]
 pub(super) use indexed::{last_batch_spans, reset_last_batch_spans};
 pub(super) use indexed::{
-    read_indexed_object, read_indexed_object_with_payload, read_indexed_objects,
-    visit_indexed_objects,
+    read_current_indexed_object, read_indexed_object, read_indexed_object_with_payload,
+    read_indexed_objects, visit_indexed_objects,
 };
 #[cfg(test)]
 pub(super) use location::scan_frames_prefix_with_source;

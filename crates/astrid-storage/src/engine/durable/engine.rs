@@ -1,3 +1,4 @@
+use super::format::read_current_indexed_object;
 use super::read_admission::{self, Attempt};
 use super::{
     ARENA_FILE, ARENA_MAGIC, Arc, BTreeMap, BTreeSet, ClosureObjects, DurableEngine, DurableError,
@@ -115,9 +116,14 @@ where
                 |generation, object, location| {
                     let reader_guard = self.arena_reader.read();
                     let reader = reader_guard.as_ref().ok_or(DurableError::Closed)?;
-                    reader.read(generation, object, location, |file, id, at| {
-                        read_indexed_object(file, id, at, &self.identity, self.limits)
-                    })
+                    read_current_indexed_object(
+                        reader,
+                        generation,
+                        object,
+                        location,
+                        &self.identity,
+                        self.limits,
+                    )
                 },
                 |owner, object, generation, record| {
                     self.retain_loaded_object_if_current_with(

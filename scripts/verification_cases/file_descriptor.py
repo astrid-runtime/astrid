@@ -18,7 +18,12 @@ def defects():
     yield (
         "single indexed read may substitute its decoded record",
         Path("crates/astrid-storage/src/engine/durable/format/indexed_frame.rs"),
-        lambda s: replace_once(s, "record::record_at(bytes@,40,format.scheme,r) &&", "true &&"),
+        lambda s: replace_once(
+            s,
+            "        record::record_at(bytes@,40,format.scheme,r) &&\n"
+            "        (exists|digest:[u8;32]|",
+            "        (exists|digest:[u8;32]|",
+        ),
         Path("verification/hosted_arena_append.rs"),
     )
 
@@ -30,6 +35,15 @@ def defects():
             "super::positional_read::authenticated(media,loc.offset,format.magic,format.version,\n"
             "            format.limit,hash,bytes,loc.checksum) &&",
             "true &&",
+        ),
+        Path("verification/hosted_arena_append.rs"),
+    )
+
+    yield (
+        "indexed read may accept a stale arena generation",
+        Path("crates/astrid-storage/src/engine/durable/format/indexed_frame.rs"),
+        lambda s: replace_once(
+            s, "ensures reader.generation != generation ==> out == Ok(None),", "ensures true,"
         ),
         Path("verification/hosted_arena_append.rs"),
     )

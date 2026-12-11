@@ -53,6 +53,44 @@ pub(super) fn read_single<M,H,I>(
     Ok((r,bytes))
 }
 
+/// A stale reader must retry before it can decode or return a record.
+pub(super) fn read_current<M,H,I>(
+    reader:&super::read_admission::Reader<M>, generation:u64, loc:ArenaLocation, id:ObjectId,
+    format:Format, hash:H, identify:I,
+) -> (out:Result<Option<ObjectRecord>,SingleError<M::Error>>)
+    where M:super::positional_read::Media, H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+        I:FnOnce(&ObjectRecord)->[u8;32],
+    requires forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures reader.generation != generation ==> out == Ok(None),
+        out matches Ok(Some(r)) ==> reader.generation == generation &&
+            (exists|bytes:Vec<u8>| bytes.len() == loc.payload_len &&
+                #[trigger] super::positional_read::authenticated(&reader.file,loc.offset,format.magic,
+                    format.version,format.limit,hash,bytes,loc.checksum) &&
+                record::record_at(bytes@,40,format.scheme,r)) &&
+            (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@ == id.digest()),
+{
+    let decode = |file:&M,key:ObjectId,at:ArenaLocation| -> (out:Result<ObjectRecord,SingleError<M::Error>>)
+        ensures out matches Ok(r) ==> exists|bytes:Vec<u8>| bytes.len() == at.payload_len &&
+            #[trigger] super::positional_read::authenticated(file,at.offset,format.magic,format.version,
+                format.limit,hash,bytes,at.checksum) &&
+            record::record_at(bytes@,40,format.scheme,r) &&
+            (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@ == key.digest()),
+    {
+        let (record, bytes) = read_single(file,at,key,format,hash,identify)?;
+        proof {
+            assert(exists|p:Vec<u8>| p.len() == at.payload_len &&
+                #[trigger] super::positional_read::authenticated(file,at.offset,format.magic,format.version,
+                    format.limit,hash,p,at.checksum) &&
+                record::record_at(p@,40,format.scheme,record) &&
+                (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == key.digest()));
+        }
+        let _ = bytes;
+        Ok(record)
+    };
+    reader.read(generation,id,loc,decode)
+}
+
 pub(super) open spec fn fits(data:Seq<u8>,base:u64,loc:ArenaLocation) -> bool {
     base <= loc.offset && loc.payload_len as int + 52 <= u64::MAX &&
         loc.offset as int - base + 52 + loc.payload_len <= data.len()
