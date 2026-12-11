@@ -755,4 +755,60 @@ fn projection_child_visits<M,H,I,P,X,C,F>(tree:&crate::ObjectRecord,version:crat
             projection_record(id,r,hot@,pending,index,media.image(),format.scheme)))
 }
 
+/// Release a range assembled in order from the exact sourced child records.
+fn projection_tree_range<M,H,I,P,X,C,F,A>(tree:&crate::ObjectRecord,version:crate::ObjectFormatVersion,
+    node:crate::child_range::Visit,fanout:usize,capacity:u64,bounds:(u32,u32),depth:u32,ends_file:bool,
+    range:(u64,u64),expected:usize,owner:&u64,lookup:C,pending:P,index:X,retain:F,media:&M,target:u64,
+    generations:(u64,u64,u64),format:crate::indexed_frame::Format,hash:H,identify:I,append:A,
+    hot:Ghost<spec_fn(crate::ObjectId,SharedRecord)->bool>,
+    bytes_at:Ghost<spec_fn(crate::child_range::Visit,SharedRecord)->Seq<u8>>)
+    -> (out:Option<Vec<u8>>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&crate::ObjectRecord)->[u8;32]+Copy,
+        P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>, X:Fn(crate::ObjectId)->Option<frame::ArenaLocation>,
+        C:Fn(&u64,crate::ObjectId)->Option<SharedRecord>, F:Fn(&u64,crate::ObjectId,SharedRecord)+Copy,
+        A:Fn(Vec<u8>,crate::child_range::Child<SharedRecord>)->Result<Vec<u8>,crate::chunk_range::Error>+Copy,
+    requires depth > 0, range.0 <= range.1,
+        expected == crate::hosted_chunk_tree_range::contribution(node,range.0,range.1),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|id:crate::ObjectId| #[trigger] lookup.requires((owner,id)),
+        forall|id:crate::ObjectId,r:SharedRecord| #[trigger] lookup.ensures((owner,id),Some(r)) ==> (hot@)(id,r),
+        forall|id:crate::ObjectId| #[trigger] pending.requires((id,)),
+        forall|id:crate::ObjectId| #[trigger] index.requires((id,)),
+        forall|id:crate::ObjectId,r:SharedRecord| #[trigger] retain.requires((owner,id,r)),
+        forall|n:u64,p:&[u8]| #[trigger] hash.requires((format.magic,n,p)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|prior:Vec<u8>,child:crate::child_range::Child<SharedRecord>| #[trigger] append.requires((prior,child)),
+        forall|prior:Vec<u8>,child:crate::child_range::Child<SharedRecord>,next:Vec<u8>|
+            #[trigger] append.ensures((prior,child),Ok(next)) ==> next@ == prior@ + (bytes_at@)(child.visit,child.record),
+        forall|v:crate::child_range::Visit,r:SharedRecord|
+            crate::hosted_chunk_tree_range::selected_child(*tree,v,capacity,bounds,ends_file,range)
+            && projection_record(v.object,r,hot@,pending,index,media.image(),format.scheme)
+            ==> (#[trigger] (bytes_at@)(v,r)).len() == crate::hosted_chunk_tree_range::contribution(v,range.0,range.1),
+    ensures out matches Some(bytes) ==> bytes.len() == expected
+        && exists|loaded:Seq<(crate::child_range::Visit,SharedRecord)>|
+            #[trigger] crate::hosted_chunk_tree_range::sibling_bytes(loaded,bytes_at@) == bytes@
+            && (forall|i:int| 0 <= i < loaded.len() ==> {
+                let pair = #[trigger] loaded[i];
+                &&& crate::hosted_chunk_tree_range::selected_child(*tree,pair.0,capacity,bounds,ends_file,range)
+                &&& projection_record(pair.0.object,pair.1,hot@,pending,index,media.image(),format.scheme)
+            }),
+{
+    let loaded = projection_child_visits(tree,version,node,fanout,capacity,bounds,ends_file,range,
+        owner,lookup,pending,index,retain,media,target,generations,format,hash,identify,hot)?;
+    let ghost rows = loaded@;
+    assert forall|i:int| 0 <= i < rows.len() implies {
+        let pair = #[trigger] rows[i];
+        (bytes_at@)(pair.0,pair.1).len() == crate::hosted_chunk_tree_range::contribution(pair.0,range.0,range.1)
+    } by {
+        let pair = rows[i];
+        assert(crate::hosted_chunk_tree_range::selected_child(*tree,pair.0,capacity,bounds,ends_file,range));
+        assert(projection_record(pair.0.object,pair.1,hot@,pending,index,media.image(),format.scheme));
+    };
+    let bytes = crate::hosted_chunk_tree_range::release_child_range(
+        loaded,(depth,ends_file,tree.references().len()),range,expected,append,bytes_at).ok()?;
+    assert(crate::hosted_chunk_tree_range::sibling_bytes(rows,bytes_at@) == bytes@);
+    Some(bytes)
+}
+
 }

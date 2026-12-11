@@ -723,3 +723,12 @@ def audit_durability_consumers():
             "    chunk_range::RangeOutput::complete(&output,expected,(),|| chunk_range::Error::Outside)?;\n    Ok(Vec::new())",
         ),
     )
+    yield (
+        "projection tree releases bytes without the selected child contributions",
+        Path("verification/hosted_indexed_collection.rs"),
+        lambda text: replace_once(
+            text,
+            "    Some(bytes)\n}\n\n}",
+            "    Some(Vec::new())\n}\n\n}",
+        ),
+    )

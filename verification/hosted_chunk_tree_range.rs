@@ -203,7 +203,7 @@ fn decoded_range<E,F>(bytes:&[u8],refs:&[crate::ObjectReference],capacity:u64,
 }
 
 /// Concatenate the contribution of each selected child in tree order.
-spec fn sibling_bytes<R>(pairs:Seq<(child_range::Visit,R)>,
+pub(super) open spec fn sibling_bytes<R>(pairs:Seq<(child_range::Visit,R)>,
     content:spec_fn(child_range::Visit,R)->Seq<u8>) -> Seq<u8>
     decreases pairs.len(),
 {
@@ -691,7 +691,7 @@ fn append_final_leaf<'a>(record:&'a ObjectRecord,version:ObjectFormatVersion,len
 }
 
 /// Publish a node's assembled range through the checked child handoff and length gate.
-fn release_child_range<R,F>(pairs:Vec<(child_range::Visit,R)>,context:(u32,bool,usize),
+pub(super) fn release_child_range<R,F>(pairs:Vec<(child_range::Visit,R)>,context:(u32,bool,usize),
     range:(u64,u64),expected:usize,append:F,
     content:Ghost<spec_fn(child_range::Visit,R)->Seq<u8>>)
     -> (out:Result<Vec<u8>,chunk_range::Error>)
