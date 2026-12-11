@@ -319,3 +319,12 @@ def audit_durability_consumers():
             "    Child { visit,record,depth:parent_depth,ends_file }",
         ),
     )
+    yield (
+        "native range gate replaces the measured extent with the requested extent",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(
+            text,
+            "super::file_wire::complete_range(expected,written,result,mismatch)",
+            "super::file_wire::complete_range(expected,expected,result,mismatch)",
+        ),
+    )

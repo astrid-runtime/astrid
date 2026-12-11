@@ -531,6 +531,16 @@ proof fn nested_extent(depth:nat,node:child_range::Visit,record:ObjectRecord,
     }
 }
 
+/// The production output gate releases its result only for the actual buffer
+/// length, and the count-only validation mode applies the same rule.
+fn finish_range<T>(output:&chunk_range::RangeOutput,expected:usize,result:T)
+    -> (out:Result<T,u8>)
+    ensures out == if expected == output.snapshot().written() { Ok(result) } else { Err(7u8) },
+{
+    chunk_range::RangeOutput::complete(output,expected,result,
+        || -> (error:u8) ensures error == 7u8, { 7u8 })
+}
+
 /// Follow ordered batch loading through validation and release of a crossing range.
 fn crossing<L>(children:&[(ObjectId,u64,u64)], version:ObjectFormatVersion, load:L,
     from:u64, to:u64, table:Ghost<spec_fn(ObjectId)->ObjectRecord>)

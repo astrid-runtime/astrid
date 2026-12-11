@@ -18,13 +18,6 @@ impl RangeOutput<'_> {
         }
         Ok(())
     }
-
-    pub(super) fn len(&self) -> usize {
-        match self {
-            Self::Buffer(bytes) => bytes.len(),
-            Self::Count(written) => *written,
-        }
-    }
 }
 
 #[cfg(test)]

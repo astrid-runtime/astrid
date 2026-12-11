@@ -40,10 +40,32 @@ pub(super) enum RangeOutput<'a> { Buffer(&'a mut Vec<u8>), Count(usize) }
 #[cfg(verus_keep_ghost)]
 pub(super) ghost enum Output { Bytes(Seq<u8>), Count(nat) }
 
+#[cfg(verus_keep_ghost)]
+impl Output {
+    pub(super) open spec fn written(self) -> nat {
+        match self { Self::Bytes(bytes) => bytes.len(), Self::Count(n) => n }
+    }
+}
+
 impl RangeOutput<'_> {
     pub(super) open spec fn snapshot(&self) -> Output {
         match self { Self::Buffer(buf) => Output::Bytes(buf@), Self::Count(n) => Output::Count(*n as nat) }
     }
+
+    /// Release the traversal result against the actual output in either mode.
+    pub(super) fn complete<T,E>(self_ref:&Self,expected:usize,result:T,mismatch:impl FnOnce()->E)
+        -> (out:Result<T,E>)
+        requires expected != self_ref.snapshot().written() ==> mismatch.requires(()),
+        ensures if expected == self_ref.snapshot().written() { out == Ok(result) }
+            else { out matches Err(error) && mismatch.ensures((),error) },
+    {
+        let written = match self_ref {
+            Self::Buffer(bytes) => bytes.len(),
+            Self::Count(written) => *written,
+        };
+        super::file_wire::complete_range(expected,written,result,mismatch)
+    }
+
 }
 
 pub(super) enum Error { Overflow, Outside }
