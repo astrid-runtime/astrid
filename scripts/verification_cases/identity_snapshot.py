@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "checkpoint slot authorization may drop the owner binding",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda s: replace_once(
+            s,
+            "ensures if owner_matches && tree.is_some() && tree == sealed {",
+            "ensures if tree.is_some() && tree == sealed && !owner_matches { true } else if owner_matches && tree.is_some() && tree == sealed {",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "checkpoint value may come from a slot other than the selected slot",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda s: replace_once(

@@ -500,6 +500,20 @@ fn snapshot_uses_only_a_matching_checkpoint_certificate(
             ensures root == certificate.0, { certificate.0 })
 }
 
+fn certificate_use_is_bound_to_owner_root_and_slot(
+    slot: &[u8; 2], owner_matches: bool, tree: Option<crate::ObjectId>,
+    sealed: Option<crate::ObjectId>,
+) -> (out: (bool, [u8; 2]))
+    ensures out.0 == (owner_matches && tree.is_some() && tree == sealed), out.1 == *slot,
+{
+    crate::related_selection::read_slot(slot, (), owner_matches, tree, sealed,
+        |selected: &[u8; 2], _: ()| -> (read: (bool, [u8; 2]))
+            ensures read == (true, *selected), { (true, *selected) },
+        |selected: &[u8; 2]| -> (read: (bool, [u8; 2]))
+            ensures read == (false, *selected), { (false, *selected) },
+    )
+}
+
 fn checkpoint_returns_bytes_from_the_selected_slot(
     lookup: Result<Option<[u8; 2]>, u8>, resolve_succeeds: bool,
 ) -> (out: Result<Option<[u8; 2]>, u8>)

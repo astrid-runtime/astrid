@@ -272,14 +272,15 @@ where
         value: &ValueSlot,
         certificate: ValidatedCheckpoint,
     ) -> StorageResult<Vec<u8>> {
-        if !super::related_selection::admits_certified_slot(
+        super::related_selection::read_slot(
+            value,
+            certificate,
             self.principal() == &header.owner,
             header.tree,
             certificate.root(),
-        ) {
-            return self.value_bytes(value);
-        }
-        self.certified_slot_bytes(value, certificate)
+            |slot, certificate| self.certified_slot_bytes(slot, certificate),
+            |slot| self.value_bytes(slot),
+        )
     }
 
     fn certified_slot_bytes(

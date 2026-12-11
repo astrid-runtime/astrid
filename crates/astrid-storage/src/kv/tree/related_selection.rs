@@ -143,6 +143,25 @@ pub(super) fn admits_certified_slot(
     }
 }
 
+/// Use the certificate only for the carrying owner and its nonempty root.
+pub(super) fn read_slot<'a, S, C, T, Certified, Ordinary>(
+    slot: &'a S, certificate: C, owner_matches: bool,
+    tree: Option<super::ObjectId>, sealed: Option<super::ObjectId>,
+    certified: Certified, ordinary: Ordinary,
+) -> (out: T)
+    where Certified: FnOnce(&'a S, C) -> T, Ordinary: FnOnce(&'a S) -> T,
+    requires certified.requires((slot, certificate)), ordinary.requires((slot,)),
+    ensures if owner_matches && tree.is_some() && tree == sealed {
+        certified.ensures((slot, certificate), out)
+    } else { ordinary.ensures((slot,), out) },
+{
+    if admits_certified_slot(owner_matches, tree, sealed) {
+        certified(slot, certificate)
+    } else {
+        ordinary(slot)
+    }
+}
+
 /// Resolve only the slot returned by lookup, preserving absence and errors.
 pub(super) fn resolve_lookup<S, V, E, Resolve>(
     slot: Result<Option<S>, E>, resolve: Resolve,

@@ -493,7 +493,9 @@ and consults the checkpoint at the same key only on an overlay miss.
 Checkpoint dispatch forwards that key through the certified route only
 for a matching checkpoint root, and through the ordinary route otherwise.
 The certified slot still requires the carrying header's owner and nonempty
-root before using the certificate to admit file content.
+root before using the certificate to admit file content. The checked
+slot dispatch carries the same slot into either reader, and carries
+the matching certificate into the certified reader.
 Both readers pass only the slot returned by leaf lookup to value
 resolution. A lookup error or missing slot returns directly, and a
 resolution error is preserved.
