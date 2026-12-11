@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "checkpoint value may come from a slot other than the selected slot",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda s: replace_once(
+            s,
+            "*selected == slot && #[trigger] resolve.ensures((selected,), value) &&",
+            "#[trigger] resolve.ensures((selected,), value) &&",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "certified checkpoint routing may change the requested key",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda s: replace_once(

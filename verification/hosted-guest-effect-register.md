@@ -494,6 +494,9 @@ Checkpoint dispatch forwards that key through the certified route only
 for a matching checkpoint root, and through the ordinary route otherwise.
 The certified slot still requires the carrying header's owner and nonempty
 root before using the certificate to admit file content.
+Both readers pass only the slot returned by leaf lookup to value
+resolution. A lookup error or missing slot returns directly, and a
+resolution error is preserved.
 The checked publication reports absence only if one of those exact reads
 returned no row. An error from the first read, key selector or second
 read reaches the caller unchanged. The native adapter maps the exact

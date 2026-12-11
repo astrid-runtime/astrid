@@ -500,6 +500,22 @@ fn snapshot_uses_only_a_matching_checkpoint_certificate(
             ensures root == certificate.0, { certificate.0 })
 }
 
+fn checkpoint_returns_bytes_from_the_selected_slot(
+    lookup: Result<Option<[u8; 2]>, u8>, resolve_succeeds: bool,
+) -> (out: Result<Option<[u8; 2]>, u8>)
+    ensures out == match lookup {
+        Ok(Some(slot)) => if resolve_succeeds { Ok(Some(slot)) } else { Err(1) },
+        Ok(None) => Ok(None),
+        Err(error) => Err(error),
+    },
+{
+    crate::related_selection::resolve_lookup(lookup,
+        |selected: &[u8; 2]| -> (out: Result<[u8; 2], u8>)
+            ensures out == if resolve_succeeds { Ok(*selected) } else { Err(1) },
+        { if resolve_succeeds { Ok(*selected) } else { Err(1) } },
+    )
+}
+
 fn checkpoint_reader_preserves_the_key_and_selected_route<'a>(
     tree: Option<crate::ObjectId>, boundary: Option<(Option<crate::ObjectId>, u64)>, key: &'a [u8],
 ) -> (out: (Option<u64>, &'a [u8]))

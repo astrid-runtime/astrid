@@ -143,6 +143,32 @@ pub(super) fn admits_certified_slot(
     }
 }
 
+/// Resolve only the slot returned by lookup, preserving absence and errors.
+pub(super) fn resolve_lookup<S, V, E, Resolve>(
+    slot: Result<Option<S>, E>, resolve: Resolve,
+) -> (out: Result<Option<V>, E>)
+    where Resolve: FnOnce(&S) -> Result<V, E>,
+    requires forall|selected: &S| slot == Ok(Some(*selected)) ==> #[trigger] resolve.requires((selected,)),
+    ensures match slot {
+        Err(error) => out == Err(error),
+        Ok(None) => out == Ok(None),
+        Ok(Some(slot)) => exists|selected: &S, value: Result<V,E>|
+            *selected == slot && #[trigger] resolve.ensures((selected,), value) &&
+                out == match value { Ok(value) => Ok(Some(value)), Err(error) => Err(error) },
+    },
+{
+    let Some(slot) = slot? else { return Ok(None); };
+    let selected = &slot;
+    let value = resolve(selected);
+    assert(exists|s: &S| *s == slot && #[trigger] resolve.ensures((s,), value)) by {
+        assert(resolve.ensures((selected,), value));
+    }
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => Err(error),
+    }
+}
+
 /// Admit an opened descriptor only for the file and length selected by the spill record.
 pub(super) fn opened_value_matches(
     file: super::ObjectId, opened: super::ObjectId, declared: u64, observed: u64, profile_matches: bool,

@@ -258,9 +258,9 @@ where
         key: &[u8],
         certificate: ValidatedCheckpoint,
     ) -> StorageResult<Option<Vec<u8>>> {
-        self.get_slot(header.tree, key)?
-            .map(|value| self.read_certified_tree_slot(header, &value, certificate))
-            .transpose()
+        super::related_selection::resolve_lookup(self.get_slot(header.tree, key), |value| {
+            self.read_certified_tree_slot(header, value, certificate)
+        })
     }
 
     /// Read a slot retrieved from this header's tree by an authenticated walk.

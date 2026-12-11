@@ -63,9 +63,9 @@ where
         root: Option<ObjectId>,
         key: &[u8],
     ) -> StorageResult<Option<Vec<u8>>> {
-        self.get_slot(root, key)?
-            .map(|value| self.value_bytes(&value))
-            .transpose()
+        super::related_selection::resolve_lookup(self.get_slot(root, key), |value| {
+            self.value_bytes(value)
+        })
     }
 
     /// Authoritative leaf lookup used by ordinary and certified point-reads.
