@@ -128,14 +128,17 @@ impl sys::Host for HostState {
         let Ok(device) = self.begin_device_operation() else {
             return;
         };
-        let Some(signal) = &self.ready_tx else {
-            return;
-        };
-        let publish = || signal.publish(self.runtime_generation, |tx| tx.send(true));
-        let published = match device {
-            Some(device) => device.with_live_poll(publish).flatten(),
-            None => publish(),
-        };
+        let published = crate::engine::wasm::ready_signal::publish_guest_ready(
+            self.ready_tx.as_ref(),
+            self.runtime_generation,
+            |signal, generation| {
+                let publish = || signal.publish(generation, |tx| tx.send(true));
+                match device {
+                    Some(device) => device.with_live_poll(publish).flatten(),
+                    None => publish(),
+                }
+            },
+        );
         if matches!(published, Some(Ok(()))) {
             tracing::debug!(capsule = %self.capsule_id, "Capsule signaled ready");
         }

@@ -107,6 +107,47 @@ impl<S> ReadySignal<S> {
     }
 }
 
+/// Deliver the exact ready signal and generation through the live-device adapter.
+pub(super) fn publish_guest_ready<S,R,Live>(
+    signal: Option<&ReadySignal<S>>, generation: Option<u64>, live: Live,
+) -> (out: Option<R>)
+    where Live: FnOnce(&ReadySignal<S>, Option<u64>) -> Option<R>,
+    requires forall|selected: &ReadySignal<S>| signal == Some(selected)
+        ==> live.requires((selected, generation)),
+    ensures match signal {
+        None => out.is_none(),
+        Some(selected) => live.ensures((selected, generation), out),
+    },
+{
+    match signal {
+        Some(selected) => live(selected, generation),
+        None => None,
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn guest_readiness_requires_live_device_and_generation(
+    installed: Option<u64>, active: Option<u64>, sender: u64, present: bool, live: bool,
+) -> (out: Option<u64>)
+    ensures out == if present && live && installed == active { Some(sender) } else { None },
+{
+    let signal = ReadySignal::new(installed,sender);
+    publish_guest_ready(if present { Some(&signal) } else { None },active,
+        |selected: &ReadySignal<u64>, generation: Option<u64>| -> (value: Option<u64>)
+            ensures value == if live && selected.binding().0 == generation {
+                Some(selected.binding().1)
+            } else { None },
+        {
+            if live {
+                selected.publish(generation,
+                    |channel: &u64| -> (chosen: u64) ensures chosen == *channel,
+                    { *channel },
+                )
+            } else { None }
+        },
+    )
+}
+
 #[cfg(verus_keep_ghost)]
 fn readiness_uses_the_matching_generation_and_sender(
     installed: Option<u64>, active: Option<u64>, sender: u64,

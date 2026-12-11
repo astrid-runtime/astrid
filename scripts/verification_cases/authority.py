@@ -288,6 +288,14 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "guest readiness may substitute the active generation",
+            Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
+            lambda text: replace_once(text,
+                "Some(selected) => live.ensures((selected, generation), out),",
+                "Some(selected) => exists|other: Option<u64>| #[trigger] live.ensures((selected, other), out),"),
+            Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
+        ),
+        (
             "guest log publication may use a different record",
             Path("crates/astrid-capsule/src/engine/wasm/native_logs/dispatch.rs"),
             lambda text: replace_once(text,
