@@ -558,7 +558,7 @@ INPUTS = [
     Path("verification/hosted_marker_append.rs"),
     Path("crates/astrid-capabilities/src/store/marker_batch.rs"),
     Path("crates/astrid-capabilities/src/store/marker_recovery.rs"),
-    Path("crates/astrid-capabilities/src/store/marker_key.rs"),
+    Path("crates/astrid-core/src/uuid_text.rs"),
     Path("crates/astrid-capsule-types/src/fuel_ledger/arithmetic.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/principal_tracker/state.rs"),
     Path("crates/astrid-core/src/capability_grammar/matcher.rs"),

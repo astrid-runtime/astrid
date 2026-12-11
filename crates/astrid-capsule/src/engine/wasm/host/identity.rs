@@ -24,6 +24,12 @@ fn map_store_err(err: impl std::fmt::Display) -> ErrorCode {
     }
 }
 
+fn identity_uuid_string(text: [u8; 36]) -> Result<String, ErrorCode> {
+    std::str::from_utf8(&text)
+        .map(str::to_owned)
+        .map_err(|_| ErrorCode::StoreUnavailable)
+}
+
 enum IdentityOutput {
     Resolved(IdentityResolveResponse),
     Unit,
@@ -80,16 +86,16 @@ async fn dispatch_identity_store(
                 .resolve(&platform, &platform_user_id)
                 .await
                 .map_err(map_store_err)?;
-            resolve_response(
-                user.map(|user| (user.id, user.display_name)),
+            let (user_id, display_name) = resolve_response(
+                user.map(|user| (user.id.into_bytes(), user.display_name)),
                 ErrorCode::LinkNotFound,
-                |id| id.to_string(),
-                |user_id, display_name| IdentityResolveResponse {
-                    user_id,
-                    display_name,
-                },
-            )
-            .map(IdentityOutput::Resolved)
+                |id| astrid_core::uuid_text::encode(&id),
+                |text, name| (text, name),
+            )?;
+            Ok(IdentityOutput::Resolved(IdentityResolveResponse {
+                user_id: identity_uuid_string(user_id)?,
+                display_name,
+            }))
         },
         IdentityEffect::Link {
             platform,
@@ -128,7 +134,7 @@ async fn dispatch_identity_store(
                 .await
                 .map_err(map_store_err)?;
             Ok(IdentityOutput::Created(IdentityCreateUserResponse {
-                user_id: user.id.to_string(),
+                user_id: identity_uuid_string(astrid_core::uuid_text::encode(user.id.as_bytes()))?,
             }))
         },
         IdentityEffect::ListLinks { user_id } => {

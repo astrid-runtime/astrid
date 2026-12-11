@@ -51,6 +51,7 @@ pub mod storage_provider;
 pub mod storage_workspace;
 pub mod types;
 pub mod uplink;
+pub mod uuid_text;
 pub(crate) mod utils;
 
 pub use capability_grammar::{

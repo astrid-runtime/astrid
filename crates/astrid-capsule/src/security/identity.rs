@@ -100,18 +100,18 @@ impl<S, G> IdentityDispatch<S, G> {
 }
 
 /// Project only the WIT fields of the user selected by the identity store.
-pub(crate) fn resolve_response<Id, Reply, E, Format, Build>(
+pub(crate) fn resolve_response<Id, Text, Reply, E, Format, Build>(
     user: Option<(Id, Option<String>)>, absent: E, format: Format, build: Build,
 ) -> (out: Result<Reply, E>)
-    where Format: FnOnce(Id) -> String, Build: FnOnce(String, Option<String>) -> Reply,
+    where Format: FnOnce(Id) -> Text, Build: FnOnce(Text, Option<String>) -> Reply,
     requires
         forall|id: Id, name: Option<String>| user == Some((id, name))
             ==> format.requires((id,)),
-        forall|id: Id, name: Option<String>, text: String| user == Some((id, name))
+        forall|id: Id, name: Option<String>, text: Text| user == Some((id, name))
             && #[trigger] format.ensures((id,), text) ==> #[trigger] build.requires((text, name)),
     ensures match user {
         None => out == Err(absent),
-        Some((id, name)) => exists|text: String, reply: Reply|
+        Some((id, name)) => exists|text: Text, reply: Reply|
             #[trigger] format.ensures((id,), text)
             && #[trigger] build.ensures((text, name), reply)
             && out == Ok(reply),
@@ -122,7 +122,7 @@ pub(crate) fn resolve_response<Id, Reply, E, Format, Build>(
     let response = build(text, name);
     let out = Ok(response);
     proof {
-        assert(exists|formatted: String, reply: Reply|
+        assert(exists|formatted: Text, reply: Reply|
             #[trigger] format.ensures((id,), formatted)
             && #[trigger] build.ensures((formatted, name), reply)
             && out == Ok(reply)) by {

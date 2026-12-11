@@ -145,14 +145,20 @@ fn related_identity_read_keeps_the_sampled_root(
 }
 
 fn resolved_reply_preserves_the_selected_user(
-    user: Option<(String, Option<String>)>, missing: u8,
-) -> (out: Result<(String, Option<String>), u8>)
-    ensures out == match user { Some(row) => Ok(row), None => Err(missing) },
+    user: Option<([u8; 16], Option<String>)>, missing: u8,
+) -> (out: Result<([u8; 36], Option<String>), u8>)
+    ensures match user {
+        None => out == Err(missing),
+        Some((id, name)) => out matches Ok((text, observed))
+            && crate::marker_key::spells(id@, text@) && observed == name,
+    },
 {
     crate::manifest_identity::resolve_response(
         user, missing,
-        |id: String| -> (text: String) ensures text == id, { id },
-        |text: String, name: Option<String>| -> (reply: (String, Option<String>))
+        |id: [u8; 16]| -> (text: [u8; 36])
+            ensures crate::marker_key::spells(id@, text@),
+        { crate::marker_key::encode(&id) },
+        |text: [u8; 36], name: Option<String>| -> (reply: ([u8; 36], Option<String>))
             ensures reply == (text, name), { (text, name) },
     )
 }

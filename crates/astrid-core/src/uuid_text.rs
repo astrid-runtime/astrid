@@ -1,4 +1,4 @@
-//! Canonical UUID bytes for durable token markers.
+//! Canonical lowercase, hyphenated UUID text.
 use vstd::prelude::*;
 
 verus! {
@@ -45,13 +45,13 @@ spec fn pair(id: Seq<u8>, text: Seq<u8>, i: int) -> bool {
     text[offset(i)] == code(id[i] as int / 16) && text[offset(i) + 1] == code(id[i] as int % 16)
 }
 
-pub(super) closed spec fn spells(id: Seq<u8>, text: Seq<u8>) -> bool {
+pub closed spec fn spells(id: Seq<u8>, text: Seq<u8>) -> bool {
     id.len() == 16 && text.len() == 36 && text[8] == 45 && text[13] == 45
         && text[18] == 45 && text[23] == 45 &&
         forall|i: int| 0 <= i < 16 ==> #[trigger] pair(id,text,i)
 }
 
-/// Every byte of a canonical marker is fixed by its token ID.
+/// Every byte of a canonical spelling is fixed by its UUID.
 pub(super) proof fn unique_text(id:Seq<u8>,a:Seq<u8>,b:Seq<u8>)
     requires spells(id,a), spells(id,b),
     ensures a == b,
@@ -70,7 +70,8 @@ pub(super) proof fn unique_text(id:Seq<u8>,a:Seq<u8>,b:Seq<u8>)
 }
 
 #[allow(clippy::arithmetic_side_effects, reason = "the verifier bounds every fixed-size array index")]
-pub(super) fn encode(id: &[u8; 16]) -> (text: [u8; 36])
+/// Encode UUID bytes as 36 ASCII characters.
+pub fn encode(id: &[u8; 16]) -> (text: [u8; 36])
     ensures spells(id@, text@),
 {
     let mut text = [b'-'; 36];
@@ -93,7 +94,8 @@ pub(super) fn encode(id: &[u8; 16]) -> (text: [u8; 36])
 }
 
 #[allow(clippy::arithmetic_side_effects, reason = "the verifier bounds UUID indices and digit assembly")]
-pub(super) fn decode(text: &[u8]) -> (out: Option<[u8; 16]>)
+/// Decode a canonical UUID spelling.
+pub fn decode(text: &[u8]) -> (out: Option<[u8; 16]>)
     ensures forall|id: [u8; 16]| #[trigger] spells(id@, text@) ==> out == Some(id),
         out matches Some(id) ==> spells(id@, text@),
 {
@@ -130,7 +132,7 @@ pub(super) fn decode(text: &[u8]) -> (out: Option<[u8; 16]>)
 }
 /// Canonical keys use the checked decoder. Older UUID spellings retain the
 /// legacy parser, with its result returned unchanged for these same bytes.
-pub(super) fn decode_compatible<E,F: FnOnce(&[u8]) -> Result<[u8; 16],E>>(
+pub fn decode_compatible<E,F: FnOnce(&[u8]) -> Result<[u8; 16],E>>(
     key: &[u8], legacy: F,
 ) -> (out: Result<[u8; 16],E>)
     requires legacy.requires((key,)),

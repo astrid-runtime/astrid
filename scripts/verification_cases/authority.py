@@ -680,7 +680,7 @@ def marker_batch_consumers():
          "{ final(keys).deep_view().get(key) }"),
         ("checkpoint fallback", "verification/hosted_overlay_range.rs", "else { old(keys).deep_view().get(key) }",
          "else { final(keys).deep_view().get(key) }"),
-        ("canonical encoding", "crates/astrid-capabilities/src/store/marker_key.rs", "ensures a == b,", "ensures true,"),
+        ("canonical encoding", "crates/astrid-core/src/uuid_text.rs", "ensures a == b,", "ensures true,"),
         ("physical source", "verification/hosted_key_projection.rs",
          "keys.deep_view().get(namespace@ + seq![0u8] + #[trigger] logical@[i]@) == Some(true)",
          "#[trigger] logical@[i]@.len() >= 0"),

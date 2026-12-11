@@ -21,7 +21,7 @@ def consumer_defects():
         ("reader identity", "ensures forall|id: [u8; 16]| #[trigger] spells(id@, text@) ==> out == Some(id),"),
     ]:
         yield (
-            f"token marker codec loses {label}", Path("crates/astrid-capabilities/src/store/marker_key.rs"),
+            f"token marker codec loses {label}", Path("crates/astrid-core/src/uuid_text.rs"),
             lambda s, clause=clause: replace_once(s, clause, "ensures true,"),
             Path("verification/hosted_key_projection.rs") if label == "writer identity" else MODEL,
         )

@@ -15,7 +15,7 @@ use std::sync::{Arc, RwLock};
 
 mod authority;
 mod marker_batch;
-mod marker_key;
+use astrid_core::uuid_text as marker_key;
 mod marker_recovery;
 use authority::{Admission, TokenStatus};
 

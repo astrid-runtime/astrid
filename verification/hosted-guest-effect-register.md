@@ -389,8 +389,9 @@ original root. The production dependent-read helper also checks that any
 returned value came from the selected key at that same header, and that a
 missing result corresponds to an absent row. Compatibility backends keep
 their separate point reads. The checked guest response projection passes
-through the selected user's optional display name and formats that same
-user's UUID. A missing user yields LinkNotFound before response construction.
+through the selected user's optional display name and uses the shared
+verified UUID encoder for that same user's canonical wire identifier.
+A missing user yields LinkNotFound before response construction.
 The machine-checked refinement from identity requests
 to physical recovery, and from retirement to backend completion, remains open.
 
