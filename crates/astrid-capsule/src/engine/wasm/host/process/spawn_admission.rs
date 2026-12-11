@@ -22,6 +22,25 @@ pub(super) fn host_refusal<'a, G: ?Sized, Check: FnOnce(&'a G, &str, &str) -> Op
     }
 }
 
+/// Bind a typed process-table row to its creator before handing it back.
+pub(super) enum HandleAdmission<T> { Closed, Foreign, Owned(T) }
+
+pub(super) fn admit_handle<T, Owner: FnOnce(&T, &str) -> bool>(
+    entry: Option<T>, principal: &str, owns: Owner,
+) -> (out: HandleAdmission<T>)
+    requires entry matches Some(entry) ==> owns.requires((&entry, principal)),
+    ensures match (entry, out) {
+        (None, HandleAdmission::Closed) => true,
+        (Some(entry), HandleAdmission::Foreign) => owns.ensures((&entry, principal), false),
+        (Some(entry), HandleAdmission::Owned(selected)) => selected == entry
+            && owns.ensures((&entry, principal), true),
+        _ => false,
+    },
+{
+    let Some(entry) = entry else { return HandleAdmission::Closed; };
+    if owns(&entry, principal) { HandleAdmission::Owned(entry) } else { HandleAdmission::Foreign }
+}
+
 #[cfg(verus_keep_ghost)]
 pub(super) enum Check<P,E,M> {
     Principal(Seq<char>, bool),

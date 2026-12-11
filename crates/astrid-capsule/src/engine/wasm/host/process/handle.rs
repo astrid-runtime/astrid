@@ -29,18 +29,33 @@ use crate::engine::wasm::host_state::HostState;
 /// consumes an owned resource.
 pub(super) const BORROWED_HANDLE_DROP: &str = "cannot drop a borrowed process handle";
 
+fn owned_handle<T>(
+    entry: Option<T>,
+    principal: &astrid_core::PrincipalId,
+    creator: impl FnOnce(&T) -> &astrid_core::PrincipalId,
+) -> Result<T, ErrorCode> {
+    use super::spawn_admission::HandleAdmission;
+    match super::spawn_admission::admit_handle(entry, principal.as_str(), |row, principal| {
+        creator(row).as_str() == principal
+    }) {
+        HandleAdmission::Closed => Err(ErrorCode::Closed),
+        HandleAdmission::Foreign => Err(ErrorCode::CapabilityDenied),
+        HandleAdmission::Owned(row) => Ok(row),
+    }
+}
+
 impl HostProcessHandle for HostState {
     fn read_logs(&mut self, self_: Resource<ProcessHandle>) -> Result<ReadLogsResult, ErrorCode> {
         let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
         let (running, exit_code, stdout, stderr, process_mount, retired_pid) = {
-            let proc = self
-                .resource_table
-                .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
-                .map_err(|_| ErrorCode::Closed)?;
-            if proc.creator != principal {
-                return Err(ErrorCode::CapabilityDenied);
-            }
+            let proc = owned_handle(
+                self.resource_table
+                    .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
+                    .ok(),
+                &principal,
+                |row| &row.creator,
+            )?;
 
             // `tokio::process::Child::try_wait` is non-blocking and returns the
             // exit status if the child has exited.
@@ -119,13 +134,13 @@ impl HostProcessHandle for HostState {
         let principal = self.effective_principal();
         #[cfg(unix)]
         {
-            let proc = self
-                .resource_table
-                .get::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
-                .map_err(|_| ErrorCode::Closed)?;
-            if proc.creator != principal {
-                return Err(ErrorCode::CapabilityDenied);
-            }
+            let proc = owned_handle(
+                self.resource_table
+                    .get::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
+                    .ok(),
+                &principal,
+                |row| &row.creator,
+            )?;
             // `tokio::process::Child::id()` returns `Option<u32>` —
             // `None` once the child has been polled and reaped, which
             // we treat as Closed here. The std variant returned `u32`
@@ -162,13 +177,13 @@ impl HostProcessHandle for HostState {
         let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
         let (killed, exit_code, process_mount, stdout, stderr) = {
-            let proc = self
-                .resource_table
-                .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
-                .map_err(|_| ErrorCode::Closed)?;
-            if proc.creator != principal {
-                return Err(ErrorCode::CapabilityDenied);
-            }
+            let proc = owned_handle(
+                self.resource_table
+                    .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
+                    .ok(),
+                &principal,
+                |row| &row.creator,
+            )?;
             let (killed, exit_code, process_mount) = match proc.child.as_mut() {
                 Some(child) => {
                     let pid = child.id();
@@ -232,13 +247,13 @@ impl HostProcessHandle for HostState {
         // previous std::Child + spawn_blocking pattern stranded the
         // handle inside the blocking task (Gemini #752 finding).
         let (result, process_mount, retired_pid) = {
-            let proc = self
-                .resource_table
-                .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
-                .map_err(|_| ErrorCode::Closed)?;
-            if proc.creator != principal {
-                return Err(ErrorCode::CapabilityDenied);
-            }
+            let proc = owned_handle(
+                self.resource_table
+                    .get_mut::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
+                    .ok(),
+                &principal,
+                |row| &row.creator,
+            )?;
             let child = match proc.child.as_mut() {
                 Some(c) => c,
                 None => return Err(ErrorCode::Closed),
@@ -315,13 +330,13 @@ impl HostProcessHandle for HostState {
     fn os_pid(&mut self, self_: Resource<ProcessHandle>) -> Result<u32, ErrorCode> {
         let _authority = self.begin_process_operation()?;
         let principal = self.effective_principal();
-        let proc = self
-            .resource_table
-            .get::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
-            .map_err(|_| ErrorCode::Closed)?;
-        if proc.creator != principal {
-            return Err(ErrorCode::CapabilityDenied);
-        }
+        let proc = owned_handle(
+            self.resource_table
+                .get::<ManagedProcess>(&Resource::new_borrow(self_.rep()))
+                .ok(),
+            &principal,
+            |row| &row.creator,
+        )?;
         proc.child
             .as_ref()
             .and_then(tokio::process::Child::id)

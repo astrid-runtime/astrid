@@ -89,6 +89,21 @@ fn one_shot_registry_refuses_every_target(key: &[u8; 32], principal: &[u8], caps
     selected && removed
 }
 
+fn typed_process_handle_keeps_its_creator(entry: Option<(u64, bool)>, principal: &str)
+    -> (out: crate::spawn_admission::HandleAdmission<(u64, bool)>)
+    ensures match (entry, out) {
+        (None, crate::spawn_admission::HandleAdmission::Closed) => true,
+        (Some((_, false)), crate::spawn_admission::HandleAdmission::Foreign) => true,
+        (Some((id, true)), crate::spawn_admission::HandleAdmission::Owned(row)) => row == (id, true),
+        _ => false,
+    },
+{
+    crate::spawn_admission::admit_handle(entry, principal,
+        |row: &(u64, bool), _: &str| -> (allowed: bool) ensures allowed == row.1,
+        { row.1 },
+    )
+}
+
 // The observed group and fallback outcomes are defined only for the selected
 // entry's PID and requested signal. Foreign or absent entries return early.
 fn signal(entries: &HashMap<[u8;32],Entry<u32>>, key: &[u8;32], principal: &[u8], capsule: &[u8],
