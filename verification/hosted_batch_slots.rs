@@ -320,7 +320,7 @@ type CapturedEntry = crate::ReadSnapshot<ObjectId, crate::ArenaLocation>;
 type CapturedEntryError<E> = crate::indexed_frame::SingleError<E>;
 
 /// Read the authenticated frame at the location selected by the captured index.
-fn captured_index_selects_the_authenticated_record<D,M,H,I>(
+pub(super) fn captured_index_selects_the_authenticated_record<D,M,H,I>(
     owner: &u64, id: ObjectId, generation: u64,
     pending: &std::collections::BTreeMap<ObjectId,
         crate::overlay_object::Object<Arc<ObjectRecord>,crate::ArenaLocation,D>>,

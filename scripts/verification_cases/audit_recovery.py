@@ -335,7 +335,16 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_tree_range.rs"),
         lambda text: replace_once(
             text,
-            "    Ok(bytes.clone())\n}\n\n/// Lift the child reconstruction contract",
-            "    Ok(Vec::new())\n}\n\n/// Lift the child reconstruction contract",
+            "    Ok(bytes.clone())\n}\n\n/// Follow a durable leaf from the captured index",
+            "    Ok(Vec::new())\n}\n\n/// Follow a durable leaf from the captured index",
+        ),
+    )
+    yield (
+        "indexed leaf returns a buffer unrelated to the authenticated frame",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    let out = bytes.clone();\n    assert(out@ == payload_slice(visit,record.contents().2,start,end));",
+            "    let out = Vec::new();\n    assert(out@ == payload_slice(visit,record.contents().2,start,end));",
         ),
     )

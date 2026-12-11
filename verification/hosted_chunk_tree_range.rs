@@ -533,6 +533,65 @@ fn owner_leaf_range<E,L>(plan:&[child_range::Visit],owner:u64,
     Ok(bytes.clone())
 }
 
+/// Follow a durable leaf from the captured index to the released byte range.
+fn indexed_leaf_range<D,M,H,I>(visit:child_range::Visit,owner:&u64,generation:u64,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,version:ObjectFormatVersion,start:u64,end:u64,length:usize)
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32], I:FnOnce(&ObjectRecord)->[u8;32],
+    requires vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        !pending@.contains_key(visit.object),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok(bytes) ==> {
+        let id = visit.object;
+        &&& bytes.len() == length
+        &&& index@.contains_key(id) && reader.generation == generation
+        &&& exists|record:ObjectRecord,body:Vec<u8>|
+            #[trigger] crate::verified_record::record_at(body@,40,format.scheme,record)
+            && body@ == reader.file.image().subrange(index@[id].offset as int+52,
+                index@[id].offset as int+52+index@[id].payload_len)
+            && bytes@ == payload_slice(visit,record.contents().2,start,end)
+            && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == id.digest())
+    },
+{
+    let Ok(attempt) = crate::hosted_batch_slots::captured_index_selects_the_authenticated_record(
+        owner,visit.object,generation,pending,index,reader,format,hash,identify,
+    ) else { return Err(chunk_range::Error::Outside); };
+    let core::ops::ControlFlow::Break(Some(owned)) = crate::read_admission::finish_attempt(attempt)
+        else { return Err(chunk_range::Error::Outside); };
+    let ghost id = visit.object;
+    assert(attempt == crate::read_admission::Attempt::Found(owned));
+    let ghost (record,body) = choose|record:ObjectRecord,body:Vec<u8>|
+        #[trigger] owned.same_contents(&record)
+        && #[trigger] crate::verified_record::record_at(body@,40,format.scheme,record)
+        && body@ == reader.file.image().subrange(index@[id].offset as int+52,
+            index@[id].offset as int+52+index@[id].payload_len)
+        && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == id.digest());
+    let chunk = chunk_range::Chunk::from_record(&owned,version,visit.length,visit.chunks,0)
+        .ok_or(chunk_range::Error::Outside)?;
+    let mut bytes = Vec::new();
+    let mut output = chunk_range::RangeOutput::Buffer(&mut bytes);
+    assert(output.snapshot() == chunk_range::Output::Bytes(Seq::empty()));
+    chunk_range::emit(&chunk,visit.base,start,end,&mut output)?;
+    chunk_range::RangeOutput::complete(&output,length,(),
+        || -> (error:chunk_range::Error) ensures error is Outside, { chunk_range::Error::Outside })?;
+    let chunk_range::RangeOutput::Buffer(bytes) = output else {
+        assert(false);
+        return Err(chunk_range::Error::Outside);
+    };
+    assert(bytes@ =~= payload_slice(visit,record.contents().2,start,end));
+    let out = bytes.clone();
+    assert(out@ == payload_slice(visit,record.contents().2,start,end));
+    assert(crate::verified_record::record_at(body@,40,format.scheme,record));
+    Ok(out)
+}
+
 /// Lift the child reconstruction contract through one decoded inner node.
 fn inner_range<R,E,P,L,F>(bytes:&[u8],refs:&[crate::ObjectReference],capacity:u64,
     node:child_range::Visit,start:u64,end:u64,profile:P,read:L,append:F,
