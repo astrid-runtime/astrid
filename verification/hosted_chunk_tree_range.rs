@@ -1207,7 +1207,7 @@ fn append_sourced_range<E,B>(node:ProofRangeNode,initial:Vec<u8>,version:ObjectF
                     bytes@ == prefix + reconstructed_siblings(below,pairs.take(i),children,range.0,range.1),
                 decreases pairs.len()-i,
             {
-                let Some(pair) = iter.next() else {
+                let Some(pair) = child_range::next_loaded(&mut iter) else {
                     assert(i == pairs.len());
                     proof {
                         assert(pairs.take(i) =~= pairs);
@@ -1221,9 +1221,9 @@ fn append_sourced_range<E,B>(node:ProofRangeNode,initial:Vec<u8>,version:ObjectF
                 assert(pair == pairs[i]);
                 let (visit,record) = pair;
                 assert(child_range::selected_child(node.record,visit,limits.1,limits.2,node.shape.ends_file,range));
-                let Some(child) = child_range::recursive_child(visit,record,depth,node.shape.ends_file,usize::from(count))
+                let Some(next) = child_range::admit_range_node(
+                    (visit,record),(depth,node.shape.ends_file,usize::from(count)),(),visit)
                     else { return Err(chunk_range::Error::Outside); };
-                let next = child.into_range_node((),visit);
                 let ghost before = bytes@;
                 assert(next.shape.tree_depth as nat == below && next.path == pair.0 && next.record == pair.1);
                 bytes = append_sourced_range(next,bytes,version,limits,range,read,source)?;

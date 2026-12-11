@@ -894,3 +894,12 @@ def audit_durability_consumers():
             "                bytes = bytes.clone();",
         ),
     )
+    yield (
+        "shared visit pull skips a loaded child",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    iter.next()\n}",
+            "    let _ = iter.next();\n    iter.next()\n}",
+        ),
+    )

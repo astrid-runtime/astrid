@@ -718,6 +718,16 @@ impl<R> Child<R> {
 
 }
 
+/// Construct the child passed to the recursive walker after checking depth and index.
+pub(super) fn admit_range_node<R,P,Q>(pair:(Visit,R),context:(u32,bool,usize),profile:P,path:Q)
+    -> (out:Option<RangeNode<R,P,Q>>)
+    ensures out.is_some() == (context.0 > 0 && pair.0.index < context.2),
+        out matches Some(node) ==> admitted_range_node(pair,context,profile,path,node),
+{
+    let child = recursive_child(pair.0,pair.1,context.0,context.1,context.2)?;
+    Some(child.into_range_node(profile,path))
+}
+
 /// Hand the exact admitted node and original state to the recursive worker.
 pub(super) fn append_child<R,P,Q,S,E,F,G>(pair:(Visit,R),state:S,context:(u32,bool,usize),
     profile:P,path:Q,step:F,reject:G) -> (out:Result<S,E>)
@@ -733,10 +743,9 @@ pub(super) fn append_child<R,P,Q,S,E,F,G>(pair:(Visit,R),state:S,context:(u32,bo
         out matches Err(e) && reject.ensures((),e)
     },
 {
-    let Some(child) = recursive_child(pair.0,pair.1,context.0,context.1,context.2) else {
+    let Some(node) = admit_range_node(pair,context,profile,path) else {
         return Err(reject());
     };
-    let node = child.into_range_node(profile,path);
     assert(admitted_range_node(pair,context,profile,path,node));
     let result = step(state,node);
     assert(step.ensures((state,node),result));
@@ -763,6 +772,17 @@ pub(super) fn descend<R,T,E,VisitChild>(
     ensures visit.ensures((pair.0,pair.1),out),
 {
     visit(pair.0,pair.1)
+}
+
+/// Pull the next exact loaded visit and record, preserving the remaining sequence.
+pub(super) fn next_loaded<R>(iter:&mut std::vec::IntoIter<(Visit,R)>) -> (out:Option<(Visit,R)>)
+    ensures match out {
+        Some(pair) => (*old(iter)).remaining().len() > 0 && pair == (*old(iter)).remaining().first()
+            && (*final(iter)).remaining() == (*old(iter)).remaining().drop_first(),
+        None => (*old(iter)).remaining().len() == 0 && (*final(iter)).remaining().len() == 0,
+    },
+{
+    iter.next()
 }
 
 /// Thread traversal state through the loaded children in their original order.
@@ -792,7 +812,7 @@ pub(super) fn descend_in_order<R,S,E,F>(pairs:Vec<(Visit,R)>,initial:S,visit:F)
                 #[trigger] visit.ensures((steps[i],pairs@[i].0,pairs@[i].1),Ok(steps[i+1])),
         decreases pairs.len()-n,
     {
-        let Some(pair) = iter.next() else {
+        let Some(pair) = next_loaded(&mut iter) else {
             assert(n == pairs.len());
             return Ok(state);
         };
