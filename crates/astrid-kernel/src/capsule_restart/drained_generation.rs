@@ -215,6 +215,35 @@ impl<I, G> DrainedGeneration<I, G> {
         }
     }
 
+    /// Either authorize publication or return custody of the lock and the pending viewers.
+    pub(super) fn from_viewer_snapshot<'a, P: Eq>(
+        quiesced: QuiescedGeneration<I>, load_guard: G, attached: &'a [P], finished: &[P],
+    ) -> (result: Result<Self, (G, Vec<&'a P>)>)
+        requires obeys_concrete_eq::<P>(),
+        ensures
+            result matches Ok(drained) ==> drained.binding() == (quiesced.generation(), load_guard)
+                && forall|viewer: P| attached@.contains(viewer)
+                    ==> #[trigger] finished@.contains(viewer),
+            result matches Err((guard, pending)) ==> guard == load_guard && pending@.len() > 0
+                && forall|viewer: P| #[trigger] pending@.unref().contains(viewer) ==
+                    (attached@.contains(viewer) && !finished@.contains(viewer)),
+    {
+        let pending = pending_viewers(attached, finished);
+        match Self::after_viewer_check(quiesced, load_guard, pending.as_slice()) {
+            Ok(drained) => {
+                assert forall|viewer: P| attached@.contains(viewer)
+                    implies #[trigger] finished@.contains(viewer) by {
+                    if !finished@.contains(viewer) {
+                        assert(pending@.unref().contains(viewer));
+                        assert(pending@.unref().len() == 0);
+                    }
+                };
+                Ok(drained)
+            },
+            Err(guard) => Err((guard, pending)),
+        }
+    }
+
     /// Recheck the current view before making the drained generation available
     /// to the registry writer. Keep its original lifecycle guard in scope.
     pub(super) fn current(&self, observed: Option<&I>) -> (current: Option<&I>)

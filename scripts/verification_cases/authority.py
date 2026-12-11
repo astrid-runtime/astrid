@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "restart selects pending viewers from the completed viewer list",
+            Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
+            lambda text: replace_once(text,
+                "let pending = pending_viewers(attached, finished);",
+                "let pending = pending_viewers(attached, attached);"),
+        ),
+        (
             "restart can enumerate viewers of a different quiesced generation",
             Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
             lambda text: replace_once(text,

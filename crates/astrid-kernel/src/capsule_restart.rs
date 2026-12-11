@@ -617,14 +617,11 @@ impl Kernel {
                     phase: "registry viewer observation",
                 })?
                 .principals_viewing_runtime(quiesced.viewer_generation());
-            let pending = drained_generation::pending_viewers(&attached, &drained);
-            let load_guard = match DrainedGeneration::after_viewer_check(
-                quiesced,
-                load_guard,
-                pending.as_slice(),
+            let (load_guard, pending) = match DrainedGeneration::from_viewer_snapshot(
+                quiesced, load_guard, &attached, &drained,
             ) {
                 Ok(drained) => return Ok(drained),
-                Err(load_guard) => load_guard,
+                Err(retry) => retry,
             };
             viewers = drained_generation::retry_viewers(
                 old,

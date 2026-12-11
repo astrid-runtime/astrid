@@ -187,24 +187,20 @@ fn restart_writer_requires_all_current_viewers(
 {
     let quiesced = crate::drained_generation::QuiescedGeneration::observe(runtime, Ok::<(), ()>(())).unwrap();
     let attached = crate::viewers::viewers(views, quiesced.viewer_generation());
-    let pending = crate::drained_generation::pending_viewers(attached.as_slice(), finished);
-    proof {
-        if pending@.len() > 0 {
-            let viewer = *pending@[0];
-            assert(pending@.unref()[0] == viewer);
-            assert(pending@.unref().contains(viewer));
-            assert(attached@.contains(viewer) && !finished@.contains(viewer));
-        } else {
-            assert forall|p:u64| views@.contains_key(p) && views@[p]@.values().contains(runtime)
-                implies #[trigger] finished@.contains(p) by {
-                assert(attached@.contains(p));
-                if !finished@.contains(p) { assert(pending@.unref().contains(p)); }
+    let receipt = match crate::drained_generation::DrainedGeneration::from_viewer_snapshot(
+        quiesced, lock, attached.as_slice(), finished,
+    ) {
+        Ok(receipt) => receipt,
+        Err((_, pending)) => {
+            let viewer = *pending[0];
+            proof {
+                assert(pending@.unref()[0] == viewer);
+                assert(pending@.unref().contains(viewer));
+                assert(attached@.contains(viewer) && !finished@.contains(viewer));
             }
-        }
-    }
-    let Ok(receipt) = crate::drained_generation::DrainedGeneration::after_viewer_check(
-        quiesced, lock, pending.as_slice(),
-    ) else { return None; };
+            return None;
+        },
+    };
     let observed = crate::view_lookup::resolve(live, &principal, &capsule);
     receipt.with_replacement(observed, &capsule, |selected: &u64, _: &u64| -> (generation: u64)
         ensures generation == *selected,

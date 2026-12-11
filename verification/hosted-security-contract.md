@@ -154,8 +154,9 @@ completion list and returns the same error. The checked receipt method invokes t
 writer only if the current view still matches, passing the exact drained
 generation to that write. The checked consumer composes the registry's exact viewer enumeration, the
 selection of viewers with no completed drain, and the receipt gate. The same
-pending viewer list either blocks receipt creation and drives the next drain
-pass or is empty and permits the receipt. The checked retry cancels exactly
+checked decision computes the pending viewer list from the final registry
+snapshot and the completed list. It returns either the publication receipt
+or the same lifecycle guard with the exact pending viewers for retry. The checked retry cancels exactly
 those pending viewers on the same runtime and copies the identical ordered
 list into the next timed drain pass. A missing
 or replaced generation cannot use the receipt. An install checks the receipt
