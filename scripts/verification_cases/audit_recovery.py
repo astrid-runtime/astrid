@@ -858,3 +858,12 @@ def audit_durability_consumers():
             "    let out = Ok(initial.clone());",
         ),
     )
+    yield (
+        "recursive append attributes child bytes to the parent depth",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    let child_depth = context.0.saturating_sub(1);",
+            "    let child_depth = context.0;",
+        ),
+    )

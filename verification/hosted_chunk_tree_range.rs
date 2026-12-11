@@ -873,7 +873,17 @@ pub(super) fn release_child_range<R,F>(pairs:Vec<(child_range::Visit,R)>,context
         } by {};
         sibling_extent(input,plan,content@,range.0,range.1);
     }
-    let mut bytes = append_loaded_children(pairs,Vec::new(),context,append,content)?;
+    let by_depth = Ghost(|_depth:u32,v:child_range::Visit,r:R| (content@)(v,r));
+    let bytes_at_depth = |prior:Vec<u8>,node:child_range::RangeNode<R,(),child_range::Visit>|
+        -> (out:Result<Vec<u8>,chunk_range::Error>)
+        requires append.requires((prior,node)),
+        ensures out matches Ok(next) ==> next@ == prior@ + (by_depth@)(node.shape.tree_depth,node.path,node.record),
+    { append(prior,node) };
+    let mut bytes = append_loaded_children(pairs,Vec::new(),context,bytes_at_depth,by_depth)?;
+    proof {
+        let at_child = |v:child_range::Visit,r:R| (by_depth@)((context.0-1) as u32,v,r);
+        same_sibling_bytes(input,at_child,content@);
+    }
     let ghost assembled = bytes@;
     let output = chunk_range::RangeOutput::Buffer(&mut bytes);
     assert(output.snapshot() == chunk_range::Output::Bytes(assembled));
@@ -883,17 +893,19 @@ pub(super) fn release_child_range<R,F>(pairs:Vec<(child_range::Visit,R)>,context
 
 /// Append the ordered contributions of the exact nodes passed to recursion.
 fn append_loaded_children<R,F>(pairs:Vec<(child_range::Visit,R)>,initial:Vec<u8>,context:(u32,bool,usize),
-    append:F,content:Ghost<spec_fn(child_range::Visit,R)->Seq<u8>>)
+    append:F,content:Ghost<spec_fn(u32,child_range::Visit,R)->Seq<u8>>)
     -> (out:Result<Vec<u8>,chunk_range::Error>)
     where F:Fn(Vec<u8>,child_range::RangeNode<R,(),child_range::Visit>)->Result<Vec<u8>,chunk_range::Error>+Copy,
     requires context.0 > 0,
         forall|prior:Vec<u8>,node:child_range::RangeNode<R,(),child_range::Visit>| #[trigger] append.requires((prior,node)),
         forall|prior:Vec<u8>,node:child_range::RangeNode<R,(),child_range::Visit>,next:Vec<u8>|
-            #[trigger] append.ensures((prior,node),Ok(next)) ==> next@ == prior@ + (content@)(node.path,node.record),
-    ensures out matches Ok(bytes) ==> bytes@ == initial@ + sibling_bytes(pairs@,content@),
+            #[trigger] append.ensures((prior,node),Ok(next)) ==> next@ == prior@ + (content@)(node.shape.tree_depth,node.path,node.record),
+    ensures out matches Ok(bytes) ==> bytes@ == initial@ + sibling_bytes(pairs@,|v:child_range::Visit,r:R| (content@)((context.0-1) as u32,v,r)),
 {
+    let child_depth = context.0.saturating_sub(1);
+    let at_child = Ghost(|v:child_range::Visit,r:R| (content@)(child_depth,v,r));
     let step = |prior:Vec<u8>,visit:child_range::Visit,record:R| -> (result:Result<Vec<u8>,chunk_range::Error>)
-        ensures result matches Ok(next) ==> next@ == prior@ + (content@)(visit,record),
+        ensures result matches Ok(next) ==> next@ == prior@ + (at_child@)(visit,record),
     {
         let forward = |buffer:Vec<u8>,selected:child_range::RangeNode<R,(),child_range::Visit>| -> (out:Result<Vec<u8>,chunk_range::Error>)
             requires append.requires((buffer,selected)),
@@ -908,19 +920,38 @@ fn append_loaded_children<R,F>(pairs:Vec<(child_range::Visit,R)>,initial:Vec<u8>
                     && #[trigger] forward.ensures((prior,node),Ok(*next));
                 assert(append.ensures((prior,node),Ok(*next)));
                 assert(node.path == visit && node.record == record);
+                assert(node.shape.tree_depth == child_depth);
             }
         }
         out
     };
-    append_siblings(pairs,initial,step,content)
+    append_siblings(pairs,initial,step,at_child)
 
 }
 
+proof fn same_sibling_bytes<R>(pairs:Seq<(child_range::Visit,R)>,
+    a:spec_fn(child_range::Visit,R)->Seq<u8>,b:spec_fn(child_range::Visit,R)->Seq<u8>)
+    requires forall|v:child_range::Visit,r:R| #[trigger] a(v,r) == b(v,r),
+    ensures sibling_bytes(pairs,a) == sibling_bytes(pairs,b),
+    decreases pairs.len(),
+{
+    if pairs.len() > 0 {
+        same_sibling_bytes(pairs.drop_last(),a,b);
+        assert(a(pairs.last().0,pairs.last().1) == b(pairs.last().0,pairs.last().1));
+    }
+}
+
+spec fn bytes_at_depth<R>(pairs:Seq<(child_range::Visit,R)>,depth:u32,
+    content:spec_fn(u32,child_range::Visit,R)->Seq<u8>) -> Seq<u8>
+{
+    sibling_bytes(pairs,|v:child_range::Visit,r:R| content(depth,v,r))
+}
+
 spec fn inner_append<R>(node:ProofRangeNode,limits:(usize,u64,(u32,u32)),range:(u64,u64),
-    prior:Seq<u8>,bytes:Seq<u8>,admitted:spec_fn(ObjectId,R)->bool,content:spec_fn(child_range::Visit,R)->Seq<u8>) -> bool
+    prior:Seq<u8>,bytes:Seq<u8>,admitted:spec_fn(ObjectId,R)->bool,content:spec_fn(u32,child_range::Visit,R)->Seq<u8>) -> bool
 {
     &&& bytes.len() == prior.len() + contribution(node.path,range.0,range.1)
-    &&& exists|pairs:Seq<(child_range::Visit,R)>| bytes == prior + #[trigger] sibling_bytes(pairs,content)
+    &&& exists|pairs:Seq<(child_range::Visit,R)>| bytes == prior + #[trigger] bytes_at_depth(pairs,(node.shape.tree_depth-1) as u32,content)
         && forall|i:int| 0 <= i < pairs.len() ==> {
             let pair = #[trigger] pairs[i];
             &&& selected_child(node.record,pair.0,limits.1,limits.2,node.shape.ends_file,range)
@@ -931,7 +962,7 @@ spec fn inner_append<R>(node:ProofRangeNode,limits:(usize,u64,(u32,u32)),range:(
 /// Compose native batch acquisition and ordered recursion for an exact inner node.
 fn append_inner_node<R,E,B,F>(node:ProofRangeNode,version:ObjectFormatVersion,limits:(usize,u64,(u32,u32)),
     range:(u64,u64),initial:Vec<u8>,read:B,append:F,
-    admitted:Ghost<spec_fn(ObjectId,R)->bool>,content:Ghost<spec_fn(child_range::Visit,R)->Seq<u8>>)
+    admitted:Ghost<spec_fn(ObjectId,R)->bool>,content:Ghost<spec_fn(u32,child_range::Visit,R)->Seq<u8>>)
     -> (out:Result<Vec<u8>,chunk_range::Error>)
     where B:FnOnce(Vec<ObjectId>)->Result<Vec<Option<R>>,E>,
         F:Fn(Vec<u8>,child_range::RangeNode<R,(),child_range::Visit>)->Result<Vec<u8>,chunk_range::Error>+Copy,
@@ -943,15 +974,16 @@ fn append_inner_node<R,E,B,F>(node:ProofRangeNode,version:ObjectFormatVersion,li
                 && (#[trigger] rows@[i]).is_some() ==> (admitted@)(ids@[i],rows@[i].unwrap()),
         forall|prior:Vec<u8>,child:child_range::RangeNode<R,(),child_range::Visit>| #[trigger] append.requires((prior,child)),
         forall|prior:Vec<u8>,child:child_range::RangeNode<R,(),child_range::Visit>,next:Vec<u8>|
-            #[trigger] append.ensures((prior,child),Ok(next)) ==> next@ == prior@ + (content@)(child.path,child.record),
+            #[trigger] append.ensures((prior,child),Ok(next)) ==> next@ == prior@ + (content@)(child.shape.tree_depth,child.path,child.record),
         forall|v:child_range::Visit,r:R| selected_child(node.record,v,limits.1,limits.2,node.shape.ends_file,range)
-            && (admitted@)(v.object,r) ==> (#[trigger] (content@)(v,r)).len() == contribution(v,range.0,range.1),
+            && (admitted@)(v.object,r) ==> (#[trigger] (content@)((node.shape.tree_depth-1) as u32,v,r)).len() == contribution(v,range.0,range.1),
     ensures out matches Ok(bytes) ==> inner_append(node,limits,range,initial@,bytes@,admitted@,content@),
 
 {
     let Ok((count,loaded)) = child_range::load_tree(&node.record,version,&node.shape,limits,(node.base_offset,range),read)
         else { return Err(chunk_range::Error::Outside); };
     let ghost pairs = loaded@;
+    let ghost at_child = |v:child_range::Visit,r:R| (content@)((node.shape.tree_depth-1) as u32,v,r);
     proof {
         let visits = pairs.map_values(|pair:(child_range::Visit,R)| pair.0);
         if loaded.len() > 0 {
@@ -967,21 +999,30 @@ fn append_inner_node<R,E,B,F>(node:ProofRangeNode,version:ObjectFormatVersion,li
         }
         assert forall|i:int| 0 <= i < visits.len() implies {
             let pair = #[trigger] pairs[i];
-            pair.0 == visits[i] && (content@)(pair.0,pair.1).len() == contribution(visits[i],range.0,range.1)
+            pair.0 == visits[i] && at_child(pair.0,pair.1).len() == contribution(visits[i],range.0,range.1)
         } by {
             assert(selected_child(node.record,pairs[i].0,limits.1,limits.2,node.shape.ends_file,range));
         }
-        sibling_extent(pairs,visits,content@,range.0,range.1);
+        sibling_extent(pairs,visits,at_child,range.0,range.1);
     }
     let bytes = append_loaded_children(loaded,initial,(node.shape.tree_depth,node.shape.ends_file,usize::from(count)),append,content)?;
-    assert(bytes@ == initial@ + sibling_bytes(pairs,content@));
+    assert(bytes@ == initial@ + sibling_bytes(pairs,at_child));
+    assert(bytes@ == initial@ + bytes_at_depth(pairs,(node.shape.tree_depth-1) as u32,content@));
+    proof {
+        assert forall|i:int| 0 <= i < pairs.len() implies {
+            let pair = #[trigger] pairs[i];
+            &&& selected_child(node.record,pair.0,limits.1,limits.2,node.shape.ends_file,range)
+            &&& (admitted@)(pair.0.object,pair.1)
+        } by {}
+        assert(inner_append(node,limits,range,initial@,bytes@,admitted@,content@));
+    }
     Ok(bytes)
 }
 
 /// Follow the production dispatcher for both leaf and inner range workers.
 fn append_range_node<R,E,B,F>(node:ProofRangeNode,initial:Vec<u8>,version:ObjectFormatVersion,
     limits:(usize,u64,(u32,u32)),range:(u64,u64),allowed:bool,read:B,append:F,
-    admitted:Ghost<spec_fn(ObjectId,R)->bool>,content:Ghost<spec_fn(child_range::Visit,R)->Seq<u8>>)
+    admitted:Ghost<spec_fn(ObjectId,R)->bool>,content:Ghost<spec_fn(u32,child_range::Visit,R)->Seq<u8>>)
     -> (out:Result<Vec<u8>,chunk_range::Error>)
     where B:FnOnce(Vec<ObjectId>)->Result<Vec<Option<R>>,E>,
         F:Fn(Vec<u8>,child_range::RangeNode<R,(),child_range::Visit>)->Result<Vec<u8>,chunk_range::Error>+Copy,
@@ -994,9 +1035,9 @@ fn append_range_node<R,E,B,F>(node:ProofRangeNode,initial:Vec<u8>,version:Object
         forall|prior:Vec<u8>,child:child_range::RangeNode<R,(),child_range::Visit>|
             #[trigger] append.requires((prior,child)),
         forall|prior:Vec<u8>,child:child_range::RangeNode<R,(),child_range::Visit>,next:Vec<u8>|
-            #[trigger] append.ensures((prior,child),Ok(next)) ==> next@ == prior@ + (content@)(child.path,child.record),
+            #[trigger] append.ensures((prior,child),Ok(next)) ==> next@ == prior@ + (content@)(child.shape.tree_depth,child.path,child.record),
         forall|v:child_range::Visit,r:R| selected_child(node.record,v,limits.1,limits.2,node.shape.ends_file,range)
-            && (admitted@)(v.object,r) ==> (#[trigger] (content@)(v,r)).len() == contribution(v,range.0,range.1),
+            && (admitted@)(v.object,r) ==> (#[trigger] (content@)((node.shape.tree_depth-1) as u32,v,r)).len() == contribution(v,range.0,range.1),
     ensures out matches Ok(bytes) ==> {
         &&& bytes.len() == initial.len() + contribution(node.path,range.0,range.1)
         &&& if node.shape.tree_depth == 0 {
