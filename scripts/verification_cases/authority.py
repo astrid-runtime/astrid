@@ -244,6 +244,13 @@ def defects():
             lambda text: replace_once(text, "if cancelled { None } else { Some(poll(operand)) }", "Some(poll(operand))"),
         ),
         (
+            "a pending activation sample can start a prepared Wasm worker",
+            Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
+            lambda text: replace_once(text,
+                "else { ActivationSample::Wait }",
+                "else { ActivationSample::Published }"),
+        ),
+        (
             "a cancelled Wasm worker passes activation admission",
             Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
             lambda text: replace_once(text, "same_generation(channel, store) && activated && !cancelled", "same_generation(channel, store) && activated"),

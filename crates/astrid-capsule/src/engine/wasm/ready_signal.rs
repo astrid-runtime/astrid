@@ -60,6 +60,33 @@ fn same_generation(current: Option<u64>, installed: Option<u64>) -> (matches: bo
     }
 }
 
+pub(super) enum ActivationSample {
+    Wait,
+    Stop,
+    Published,
+}
+
+/// Interpret a sampled watch value and cancellation before waiting or starting.
+pub(super) fn activation_sample(published:bool, cancelled:bool) -> (next:ActivationSample)
+    ensures (next is Published) == (published && !cancelled),
+        (next is Wait) == (!published && !cancelled),
+        (next is Stop) == cancelled,
+{
+    if cancelled { ActivationSample::Stop }
+    else if published { ActivationSample::Published }
+    else { ActivationSample::Wait }
+}
+
+#[cfg(verus_keep_ghost)]
+fn activation_publication_and_worker_generation_agree(
+    channel:Option<u64>, store:Option<u64>, published:bool, wait_cancelled:bool, start_cancelled:bool,
+) -> (admitted:bool)
+    ensures admitted == (channel == store && published && !wait_cancelled && !start_cancelled),
+{
+    let observed = activation_sample(published,wait_cancelled);
+    admit_worker_activation(channel,store,matches!(observed, ActivationSample::Published),start_cancelled)
+}
+
 pub(super) fn admit_worker_activation(
     channel: Option<u64>,
     store: Option<u64>,

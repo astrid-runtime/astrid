@@ -184,7 +184,15 @@ async fn await_runtime_activation(
     mut activation_rx: tokio::sync::watch::Receiver<bool>,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> bool {
-    while !*activation_rx.borrow() {
+    use ready_signal::ActivationSample;
+
+    loop {
+        let sample = *activation_rx.borrow();
+        match ready_signal::activation_sample(sample, cancel.is_cancelled()) {
+            ActivationSample::Published => return true,
+            ActivationSample::Stop => return false,
+            ActivationSample::Wait => {},
+        }
         tokio::select! {
             biased;
             () = cancel.cancelled() => return false,
@@ -195,7 +203,6 @@ async fn await_runtime_activation(
             }
         }
     }
-    !cancel.is_cancelled()
 }
 
 /// Stop polling the guest when cancellation is visible at the poll boundary.
