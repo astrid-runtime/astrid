@@ -1248,7 +1248,7 @@ mod recovery_row {
         maximum:u32,load:L,read:B,decode:Decode,errors:(u8,u8,u8),
         source:Ghost<spec_fn(crate::ObjectId)->crate::ObjectRecord>,
     ) -> (out:Result<Option<R>,u8>)
-        where Graph:FnOnce(&u64,crate::RootState)->Result<((),Option<crate::ObjectId>),u8>,
+        where Graph:FnOnce(&u64,crate::RootState)->Result<(crate::header_graph::Graph,Option<crate::ObjectId>),u8>,
             Project:FnOnce(&u64,crate::ObjectId)->Result<CapturedProjection,u8>, Empty:FnOnce()->CapturedProjection,
             Read:Fn(S,crate::ObjectId)->Result<(S,crate::checkpoint_descent::Loaded),u8>,
             L:Fn(crate::ObjectId)->Result<Option<crate::ObjectRecord>,u8>+Copy,
@@ -1267,8 +1267,8 @@ mod recovery_row {
             let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
                 + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
             &&& (recovered != Some(requested) ==> out == Err(errors.0))
-            &&& (out matches Ok(Some(intent)) ==> exists|projection:CapturedProjection|
-                #[trigger] crate::memo_projection::at_component(owner,requested,graph,empty,resolve,(),projection)
+            &&& (out matches Ok(Some(intent)) ==> exists|captured:crate::header_graph::Graph,projection:CapturedProjection|
+                #[trigger] crate::memo_projection::at_component(owner,requested,graph,empty,resolve,captured,projection)
                 && (projection.overlay.value_at(address).is_none() ==>
                     exists|root:crate::ObjectId,slot:&Slot,bytes:Vec<u8>|
                         #![trigger crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot))), decode.ensures((&bytes,),Ok(intent))]
@@ -1278,8 +1278,8 @@ mod recovery_row {
         }),
     {
         let run = |_:&Vec<u8>| -> (result:Option<Result<Option<R>,u8>>)
-            ensures result matches Some(Ok(Some(intent))) ==> exists|projection:CapturedProjection|
-                #[trigger] crate::memo_projection::at_component(owner,requested,graph,empty,resolve,(),projection)
+            ensures result matches Some(Ok(Some(intent))) ==> exists|captured:crate::header_graph::Graph,projection:CapturedProjection|
+                #[trigger] crate::memo_projection::at_component(owner,requested,graph,empty,resolve,captured,projection)
                 && ({
                     let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
                         + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
@@ -1292,7 +1292,7 @@ mod recovery_row {
                 }),
         {
             let projection = match crate::memo_projection::read_root(owner,requested,graph,empty,resolve) {
-                Ok(((),projection)) => projection,
+                Ok((_graph,projection)) => projection,
                 Err(error) => return Some(Err(error)),
             };
             Some(decode_checkpoint_with_spill(namespace,key,requested,Some(requested),&projection.overlay,
@@ -1302,6 +1302,91 @@ mod recovery_row {
         let (scope,encoded) = hosted_append_intent_address(namespace,key);
         let address = crate::encoding::composite(scope.as_bytes(),encoded.as_str().as_bytes());
         crate::hot_lookup::at_root(recovered,Some(requested),&address,run).ok_or(errors.0)?
+    }
+
+    spec fn audit_graph_selected<GraphRead,Project,Empty>(owner:&u64,requested:crate::RootState,
+        graph_read:GraphRead,resolve:Project,empty:Empty,g:crate::header_graph::Graph,projection:CapturedProjection) -> bool
+        where GraphRead:Fn(&u64,crate::ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,u8>,
+            Project:FnOnce(&u64,crate::ObjectId)->Result<CapturedProjection,u8>, Empty:FnOnce()->CapturedProjection,
+    {
+        &&& graph_read.ensures((owner,requested.commit),Ok(g.commit))
+        &&& graph_read.ensures((owner,g.state_id),Ok(g.state))
+        &&& (crate::header_graph::state_edge(*g.commit) matches Some(edge)
+            && edge.fields() == (b"state"@,g.state_id,crate::ReferenceKind::Owns))
+        &&& match crate::header_graph::kv_edge(*g.state) {
+            None => empty.ensures((),projection),
+            Some(edge) => edge.fields().2 == crate::ReferenceKind::Owns
+                && resolve.ensures((owner,edge.fields().1),Ok(projection)),
+        }
+    }
+
+    /// Recover the KV component through the actual commit and state graph reader.
+    fn decode_audit_root_graph<S,GraphRead,Read,L,B,Decode,R,Project,Empty>(
+        namespace:&str,key:&str,owner:&u64,requested:crate::RootState,recovered:Option<crate::RootState>,
+        graph_version:crate::ObjectFormatVersion,graph_read:GraphRead,resolve:Project,empty:Empty,
+        state:S,load_page:Read,versions:(crate::ObjectFormatVersion,crate::ObjectFormatVersion,crate::ObjectFormatVersion),
+        maximum:u32,load:L,read:B,decode:Decode,errors:(u8,u8,u8),
+        source:Ghost<spec_fn(crate::ObjectId)->crate::ObjectRecord>,
+    ) -> (out:Result<Option<R>,u8>)
+        where GraphRead:Fn(&u64,crate::ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,u8>,
+            Project:FnOnce(&u64,crate::ObjectId)->Result<CapturedProjection,u8>, Empty:FnOnce()->CapturedProjection,
+            Read:Fn(S,crate::ObjectId)->Result<(S,crate::checkpoint_descent::Loaded),u8>,
+            L:Fn(crate::ObjectId)->Result<Option<crate::ObjectRecord>,u8>+Copy,
+            B:Fn(Vec<crate::ObjectId>)->Result<Vec<Option<crate::ObjectRecord>>,u8>+Copy,
+            Decode:FnOnce(&Vec<u8>)->Result<R,u8>,
+        requires forall|id:crate::ObjectId| #[trigger] graph_read.requires((owner,id)), empty.requires(()),
+            forall|id:crate::ObjectId| #[trigger] resolve.requires((owner,id)),
+            forall|s:S,id:crate::ObjectId| #[trigger] load_page.requires((s,id)),
+            forall|id:crate::ObjectId| #[trigger] load.requires((id,)),
+            forall|ids:Vec<crate::ObjectId>| #[trigger] read.requires((ids,)),
+            forall|ids:Vec<crate::ObjectId>,rows:Vec<Option<crate::ObjectRecord>>,i:int|
+                #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
+                && (#[trigger] rows@[i]).is_some() ==> rows@[i].unwrap().same_contents(&(source@)(ids@[i])),
+            forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
+        ensures (recovered != Some(requested) ==> out == Err(errors.0)),
+            out matches Ok(Some(_)) ==> exists|g:crate::header_graph::Graph,projection:CapturedProjection|
+                #[trigger] audit_graph_selected(owner,requested,graph_read,resolve,empty,g,projection),
+
+    {
+        let graph = |principal:&u64,root:crate::RootState|
+            -> (result:Result<(crate::header_graph::Graph,Option<crate::ObjectId>),u8>)
+            requires principal == owner, root == requested,
+            ensures result matches Ok((g,head)) ==>
+                graph_read.ensures((owner,requested.commit),Ok(g.commit))
+                && graph_read.ensures((owner,g.state_id),Ok(g.state))
+                && (crate::header_graph::state_edge(*g.commit) matches Some(edge)
+                    && edge.fields() == (b"state"@,g.state_id,crate::ReferenceKind::Owns))
+                && match head {
+                    None => crate::header_graph::kv_edge(*g.state).is_none(),
+                    Some(id) => crate::header_graph::kv_edge(*g.state) matches Some(edge)
+                        && edge.fields() == (b"kv"@,id,crate::ReferenceKind::Owns),
+                },
+        {
+            match crate::header_graph::read_kv(principal,root,graph_version,graph_read) {
+                Ok(value) => Ok(value),
+                Err(_) => Err(errors.1),
+            }
+        };
+        let out = decode_captured_checkpoint(namespace,key,owner,requested,recovered,graph,resolve,empty,
+            state,load_page,versions,maximum,load,read,decode,errors,source);
+        proof {
+            if let Ok(Some(_)) = &out {
+                let (g,p) = choose|g:crate::header_graph::Graph,p:CapturedProjection|
+                    #[trigger] crate::memo_projection::at_component(owner,requested,graph,empty,resolve,g,p);
+                if graph.ensures((owner,requested),Ok((g,None))) {
+                    assert(empty.ensures((),p));
+                } else {
+                    let head = choose|head:crate::ObjectId| #[trigger] graph.ensures((owner,requested),Ok((g,Some(head))))
+                        && #[trigger] resolve.ensures((owner,head),Ok(p));
+                    assert(crate::header_graph::kv_edge(*g.state).unwrap().fields().1 == head);
+                }
+                assert(audit_graph_selected(owner,requested,graph_read,resolve,empty,g,p));
+                assert(exists|captured:crate::header_graph::Graph,projection:CapturedProjection|
+                    #[trigger] audit_graph_selected(owner,requested,graph_read,resolve,empty,captured,projection));
+
+            }
+        }
+        out
     }
 
     }

@@ -1056,3 +1056,12 @@ def audit_durability_consumers():
             "                state,Some(requested.commit),load_page,versions.0,versions.1,versions.2,maximum,",
         ),
     )
+    yield (
+        "audit graph bypasses the owning KV component",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "            match crate::header_graph::read_kv(principal,root,graph_version,graph_read) {\n                Ok(value) => Ok(value),",
+            "            match crate::header_graph::read_kv(principal,root,graph_version,graph_read) {\n                Ok((graph,_)) => Ok((graph,None)),",
+        ),
+    )
