@@ -714,4 +714,45 @@ fn projection_read<M,H,I,P,X,C,F>(ids:&[crate::ObjectId],owner:&u64,
     Some(rows)
 }
 
+/// Resolve the exact selected visits using the owner-scoped projection batch.
+fn projection_child_visits<M,H,I,P,X,C,F>(tree:&crate::ObjectRecord,version:crate::ObjectFormatVersion,
+    node:crate::child_range::Visit,fanout:usize,capacity:u64,bounds:(u32,u32),ends_file:bool,range:(u64,u64),
+    owner:&u64,lookup:C,pending:P,index:X,retain:F,media:&M,target:u64,generations:(u64,u64,u64),
+    format:crate::indexed_frame::Format,hash:H,identify:I,hot:Ghost<spec_fn(crate::ObjectId,SharedRecord)->bool>)
+    -> (out:Option<Vec<(crate::child_range::Visit,SharedRecord)>>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&crate::ObjectRecord)->[u8;32]+Copy,
+        P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>, X:Fn(crate::ObjectId)->Option<frame::ArenaLocation>,
+        C:Fn(&u64,crate::ObjectId)->Option<SharedRecord>, F:Fn(&u64,crate::ObjectId,SharedRecord)+Copy,
+    requires vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|id:crate::ObjectId| #[trigger] lookup.requires((owner,id)),
+        forall|id:crate::ObjectId,r:SharedRecord| #[trigger] lookup.ensures((owner,id),Some(r)) ==> (hot@)(id,r),
+        forall|id:crate::ObjectId| #[trigger] pending.requires((id,)),
+        forall|id:crate::ObjectId| #[trigger] index.requires((id,)),
+        forall|id:crate::ObjectId,r:SharedRecord| #[trigger] retain.requires((owner,id,r)),
+        forall|n:u64,p:&[u8]| #[trigger] hash.requires((format.magic,n,p)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Some(loaded) ==> {
+        let plan = loaded@.map_values(|pair:(crate::child_range::Visit,SharedRecord)| pair.0);
+        &&& (range.0 <= range.1 ==> crate::child_range::covered(plan,range.0,range.1)
+            == crate::hosted_chunk_tree_range::contribution(node,range.0,range.1))
+        &&& forall|i:int| 0 <= i < loaded.len() ==> {
+            let pair = #[trigger] loaded@[i];
+            &&& crate::hosted_chunk_tree_range::selected_child(*tree,pair.0,capacity,bounds,ends_file,range)
+            &&& projection_record(pair.0.object,pair.1,hot@,pending,index,media.image(),format.scheme)
+        }
+    },
+{
+    let read = |ids:Vec<crate::ObjectId>| -> (out:Result<ProjectionRows,()>)
+        ensures out matches Ok(rows) ==> rows.len() == ids.len()
+            && forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() ==>
+                projection_record(ids@[i],rows@[i].unwrap(),hot@,pending,index,media.image(),format.scheme),
+    {
+        projection_read(&ids,owner,lookup,pending,index,retain,media,target,generations,format,hash,identify,hot).ok_or(())
+    };
+    crate::hosted_chunk_tree_range::load_admitted_tree(tree,version,node,fanout,capacity,bounds,ends_file,range,read,
+        Ghost(|id:crate::ObjectId,r:SharedRecord|
+            projection_record(id,r,hot@,pending,index,media.image(),format.scheme)))
+}
+
 }

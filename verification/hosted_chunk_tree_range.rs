@@ -265,7 +265,7 @@ fn append_siblings<R,F>(pairs:Vec<(child_range::Visit,R)>, initial:Vec<u8>,visit
     out
 }
 
-spec fn contribution(v:child_range::Visit,start:u64,end:u64) -> int {
+pub(super) open spec fn contribution(v:child_range::Visit,start:u64,end:u64) -> int {
     child_range::clip(v.base as int+v.length,start,end) -
         child_range::clip(v.base as int,start,end)
 }
@@ -535,7 +535,7 @@ proof fn nested_extent(depth:nat,node:child_range::Visit,record:ObjectRecord,
 }
 
 /// Tie a selected visit to its admitted reference and file profile.
-spec fn selected_child(record:ObjectRecord,visit:child_range::Visit,capacity:u64,
+pub(super) closed spec fn selected_child(record:ObjectRecord,visit:child_range::Visit,capacity:u64,
     bounds:(u32,u32),ends_file:bool,range:(u64,u64)) -> bool
 {
     let r = record.contents();
@@ -573,7 +573,7 @@ fn select_admitted_tree(record:&ObjectRecord,version:ObjectFormatVersion,node:ch
 }
 
 /// Compose native admission, range selection, and the actual batch interface.
-fn load_admitted_tree<R,E,B>(record:&ObjectRecord,version:ObjectFormatVersion,node:child_range::Visit,
+pub(super) fn load_admitted_tree<R,E,B>(record:&ObjectRecord,version:ObjectFormatVersion,node:child_range::Visit,
     fanout:usize,capacity:u64,bounds:(u32,u32),ends_file:bool,range:(u64,u64),read:B,
     admitted:Ghost<spec_fn(ObjectId,R)->bool>)
     -> (out:Option<Vec<(child_range::Visit,R)>>)

@@ -704,3 +704,13 @@ def audit_durability_consumers():
             "    let rows = vec![None;ids.len()];",
         ),
     )
+    yield (
+        "projection tree reads the same substituted ID in all selected positions",
+        Path("verification/hosted_indexed_collection.rs"),
+        lambda text: replace_once(
+            text,
+            "        projection_read(&ids,owner,lookup,pending,index,retain,media,target,generations,format,hash,identify,hot).ok_or(())",
+            "        let other = vec![crate::ObjectId::new([0;32]);ids.len()];\n"
+            "        projection_read(&other,owner,lookup,pending,index,retain,media,target,generations,format,hash,identify,hot).ok_or(())",
+        ),
+    )
