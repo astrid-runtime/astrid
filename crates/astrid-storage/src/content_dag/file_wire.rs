@@ -180,6 +180,25 @@ pub(super) fn admit_membership<T, Identify: FnOnce(&T) -> ObjectId>(
     out
 }
 
+/// Load the exact object named by the file or its selected tree edge.
+pub(super) fn load_member<Record, E, Load, Missing>(
+    object: ObjectId, load: Load, missing: Missing,
+) -> (out: Result<Record,E>)
+    where Load: FnOnce(ObjectId) -> Result<Option<Record>,E>, Missing: FnOnce(ObjectId) -> E,
+    requires load.requires((object,)),
+        load.ensures((object,),Ok(None)) ==> missing.requires((object,)),
+    ensures match out {
+        Ok(record) => load.ensures((object,),Ok(Some(record))),
+        Err(error) => load.ensures((object,),Err(error)) ||
+            (load.ensures((object,),Ok(None)) && missing.ensures((object,),error)),
+    },
+{
+    match load(object)? {
+        Some(record) => Ok(record),
+        None => Err(missing(object)),
+    }
+}
+
 /// Release a traversal result only when the output matches the requested extent.
 pub(super) fn complete_range<T, E>(
     expected: usize, written: usize, result: T, mismatch: impl FnOnce() -> E,

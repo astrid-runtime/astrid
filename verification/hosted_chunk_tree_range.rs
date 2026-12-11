@@ -15,6 +15,24 @@ fn accept(record:&ObjectRecord, version:ObjectFormatVersion, length:u64, count:u
     chunk_range::Chunk::from_record(record,version,length,count,depth)
 }
 
+/// The traversal's physical source receives the selected object ID, and the
+/// original source error or missing-object error reaches the caller.
+fn selected_content_load(object: ObjectId, observed: Result<Option<u64>,u8>)
+    -> (out: Result<u64,u8>)
+    ensures out == match observed { Ok(Some(row)) => Ok(row), Ok(None) => Err(7u8), Err(error) => Err(error) },
+{
+    crate::file_wire::load_member(object,
+        |id: ObjectId| -> (out: Result<Option<u64>,u8>)
+            requires id == object,
+            ensures out == observed,
+        { observed },
+        |id: ObjectId| -> (error: u8)
+            requires id == object,
+            ensures error == 7u8,
+        { 7u8 },
+    )
+}
+
 fn load_visits<R,E,L>(plan:&[child_range::Visit], read:L,
     expected:Ghost<spec_fn(ObjectId)->Result<Option<R>,E>>)
     -> (out:Result<Vec<(child_range::Visit,R)>,child_range::LoadError<E>>)

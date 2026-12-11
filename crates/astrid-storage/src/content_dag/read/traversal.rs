@@ -873,8 +873,13 @@ pub(super) fn load<S: ContentSource>(
     source: &S,
     object: ObjectId,
 ) -> Result<Arc<ObjectRecord>, ContentReadError<S::Error>> {
-    source
-        .load_shared_content_object(object)
-        .map_err(ContentReadError::Source)?
-        .ok_or_else(|| ContentError::MissingObject(object).into())
+    file_wire::load_member(
+        object,
+        |object| {
+            source
+                .load_shared_content_object(object)
+                .map_err(ContentReadError::Source)
+        },
+        |object| ContentError::MissingObject(object).into(),
+    )
 }

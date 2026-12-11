@@ -210,3 +210,9 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "&& #[trigger] read.ensures((admitted,), out)),", "),"),
         Path("verification/hosted_spill_record.rs"),
     )
+    yield (
+        "content traversal drops the selected storage object binding",
+        Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
+        lambda text: replace_once(text, "Ok(record) => load.ensures((object,),Ok(Some(record))),", "Ok(_) => true,"),
+        Path("verification/hosted_chunk_tree_range.rs"),
+    )
