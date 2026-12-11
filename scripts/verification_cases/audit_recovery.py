@@ -804,3 +804,12 @@ def audit_durability_consumers():
             "Self::admit(record,version,shape.logical_bytes,shape.chunk_count,shape.tree_depth,bounds,true)",
         ),
     )
+    yield (
+        "terminal dispatch skips the selected leaf and returns the prior bytes",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    child_range::dispatch_range(node,prior,kind,leaf,inner,reject)",
+            "    Ok(prior)",
+        ),
+    )

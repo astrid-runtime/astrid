@@ -796,25 +796,34 @@ fn append_leaf<'a>(record:&'a ObjectRecord,version:ObjectFormatVersion,shape:chi
     )
 }
 
-/// Establish the recursive append contract at depth zero using the production leaf path.
-fn append_terminal_child(prior:Vec<u8>,child:child_range::Child<ObjectRecord>,version:ObjectFormatVersion,
+type TerminalNode = child_range::RangeNode<ObjectRecord,(),child_range::Visit>;
+
+spec fn terminal_node(node:TerminalNode, range:(u64,u64)) -> bool {
+    &&& node.shape.tree_depth == 0 && node.shape.chunk_count == 1
+    &&& node.shape.logical_bytes == node.path.length && node.base_offset == node.path.base
+    &&& child_range::intersects(node.path,range.0,range.1) && range.0 <= range.1
+}
+
+spec fn terminal_append(node:TerminalNode,version:ObjectFormatVersion,bounds:(u32,u32),
+    range:(u64,u64),prior:Seq<u8>,bytes:Seq<u8>) -> bool
+{
+    let v = node.path;
+    let data = node.record.contents().2;
+    let lo = chunk_range::begin(v.base,range.0);
+    let hi = chunk_range::limit(v.base,range.1,data.len());
+    &&& chunk_range::valid(node.record,version,v.length,1,0)
+    &&& chunk_range::min_profile_bytes(1,bounds.0,node.shape.ends_file) <= v.length <= bounds.1
+    &&& bytes == prior + data.subrange(lo,hi)
+    &&& bytes.len() as int == prior.len() + contribution(v,range.0,range.1)
+}
+
+fn append_terminal_node(prior:Vec<u8>,node:TerminalNode,version:ObjectFormatVersion,
     bounds:(u32,u32),range:(u64,u64),allowed:bool)
     -> (out:Result<Vec<u8>,chunk_range::Error>)
-    requires child.depth == 0, child.visit.chunks == 1,
-        child_range::intersects(child.visit,range.0,range.1), range.0 <= range.1,
-    ensures out matches Ok(bytes) ==> {
-        let v = child.visit;
-        let data = child.record.contents().2;
-        let lo = chunk_range::begin(v.base,range.0);
-        let hi = chunk_range::limit(v.base,range.1,data.len());
-        &&& chunk_range::valid(child.record,version,v.length,1,0)
-        &&& chunk_range::min_profile_bytes(1,bounds.0,child.ends_file) <= v.length <= bounds.1
-        &&& bytes@ == prior@ + data.subrange(lo,hi)
-        &&& bytes.len() as int == prior.len() + contribution(v,range.0,range.1)
-    },
+    requires terminal_node(node,range),
+    ensures out matches Ok(bytes) ==> terminal_append(node,version,bounds,range,prior@,bytes@),
 {
-    let v = child.visit;
-    let node = child.into_range_node((),v);
+    let v = node.path;
     let ghost original = prior@;
     let mut bytes = prior;
     let mut output = chunk_range::RangeOutput::Buffer(&mut bytes);
@@ -828,7 +837,7 @@ fn append_terminal_child(prior:Vec<u8>,child:child_range::Child<ObjectRecord>,ve
     let ghost hi = chunk_range::limit(v.base,range.1,data.len());
     assert(chunk_range::appended(prefix,output.snapshot(),data.subrange(lo,hi)));
     assert(data.len() == v.length);
-    proof { leaf_extent(v,child.record,range.0,range.1); }
+    proof { leaf_extent(v,node.record,range.0,range.1); }
     assert(written == contribution(v,range.0,range.1));
     let chunk_range::RangeOutput::Buffer(result) = output else {
         assert(false);
@@ -836,6 +845,38 @@ fn append_terminal_child(prior:Vec<u8>,child:child_range::Child<ObjectRecord>,ve
     };
     assert(result@ == original + data.subrange(lo,hi));
     Ok(result.clone())
+}
+
+/// The production dispatcher admits only the exact leaf contribution at depth zero.
+fn append_terminal_child(prior:Vec<u8>,child:child_range::Child<ObjectRecord>,version:ObjectFormatVersion,
+    bounds:(u32,u32),range:(u64,u64),allowed:bool) -> (out:Result<Vec<u8>,chunk_range::Error>)
+    requires child.depth == 0, child.visit.chunks == 1,
+        child_range::intersects(child.visit,range.0,range.1), range.0 <= range.1,
+    ensures out matches Ok(bytes) ==> {
+        let v = child.visit;
+        let data = child.record.contents().2;
+        let lo = chunk_range::begin(v.base,range.0);
+        let hi = chunk_range::limit(v.base,range.1,data.len());
+        &&& chunk_range::valid(child.record,version,v.length,1,0)
+        &&& chunk_range::min_profile_bytes(1,bounds.0,child.ends_file) <= v.length <= bounds.1
+        &&& bytes@ == prior@ + data.subrange(lo,hi)
+        &&& bytes.len() as int == prior.len() + contribution(v,range.0,range.1)
+    }, child.record.contents().0 != crate::ObjectKind::Chunk ==> out == Err(chunk_range::Error::Outside),
+{
+    let v = child.visit;
+    let node = child.into_range_node((),v);
+    let kind = child_range::range_kind(&node.record,node.shape.tree_depth);
+    let leaf = |n:TerminalNode,buffer:Vec<u8>| -> (result:Result<Vec<u8>,chunk_range::Error>)
+        requires terminal_node(n,range),
+        ensures result matches Ok(bytes) ==> terminal_append(n,version,bounds,range,buffer@,bytes@),
+    { append_terminal_node(buffer,n,version,bounds,range,allowed) };
+    let inner = |_:TerminalNode,_:Vec<u8>| -> (result:Result<Vec<u8>,chunk_range::Error>)
+        ensures result == Err(chunk_range::Error::Outside),
+    { Err(chunk_range::Error::Outside) };
+    let reject = |_:TerminalNode,_:Vec<u8>,_:child_range::RangeKind| -> (result:Result<Vec<u8>,chunk_range::Error>)
+        ensures result == Err(chunk_range::Error::Outside),
+    { Err(chunk_range::Error::Outside) };
+    child_range::dispatch_range(node,prior,kind,leaf,inner,reject)
 }
 
 /// Publish a node's assembled range through the checked child handoff and length gate.
