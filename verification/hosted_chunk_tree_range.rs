@@ -154,19 +154,6 @@ fn recursive_child_context<R>(depth:u32,parent_ends:bool,visit:child_range::Visi
     child_range::recursive_child(visit,record,depth,parent_ends,count).unwrap()
 }
 
-/// A successful handoff keeps the exact child contribution after the prior bytes.
-fn recursive_child_output<R,F>(initial:Vec<u8>,child:child_range::Child<R>,step:F,
-    suffix:Ghost<spec_fn(child_range::Child<R>)->Seq<u8>>)
-    -> (out:Result<Vec<u8>,chunk_range::Error>)
-    where F:FnOnce(Vec<u8>,child_range::Child<R>)->Result<Vec<u8>,chunk_range::Error>,
-    requires step.requires((initial,child)),
-        forall|next:Vec<u8>| #[trigger] step.ensures((initial,child),Ok(next)) ==>
-            next@ == initial@ + (suffix@)(child),
-    ensures out matches Ok(bytes) ==> bytes@ == initial@ + (suffix@)(child),
-{
-    child.append(initial,step)
-}
-
 /// The native sibling loop gives recursion the loaded pairs in exact input order.
 fn recursive_order<R>(pairs:Vec<(child_range::Visit,R)>)
     -> (out:Result<Vec<(child_range::Visit,R)>,()>)
@@ -855,16 +842,16 @@ pub(super) fn release_child_range<R,F>(pairs:Vec<(child_range::Visit,R)>,context
     range:(u64,u64),expected:usize,append:F,
     content:Ghost<spec_fn(child_range::Visit,R)->Seq<u8>>)
     -> (out:Result<Vec<u8>,chunk_range::Error>)
-    where F:Fn(Vec<u8>,child_range::Child<R>)->Result<Vec<u8>,chunk_range::Error>+Copy,
+    where F:Fn(Vec<u8>,child_range::RangeNode<R,(),child_range::Visit>)->Result<Vec<u8>,chunk_range::Error>+Copy,
     requires context.0 > 0, range.0 <= range.1,
         child_range::covered(pairs@.map_values(|pair:(child_range::Visit,R)|pair.0),range.0,range.1) == expected,
         forall|i:int| 0 <= i < pairs.len() ==> {
             let pair = #[trigger] pairs@[i];
             (content@)(pair.0,pair.1).len() == contribution(pair.0,range.0,range.1)
         },
-        forall|prior:Vec<u8>,child:child_range::Child<R>| #[trigger] append.requires((prior,child)),
-        forall|prior:Vec<u8>,child:child_range::Child<R>,next:Vec<u8>|
-            #[trigger] append.ensures((prior,child),Ok(next)) ==> next@ == prior@ + (content@)(child.visit,child.record),
+        forall|prior:Vec<u8>,node:child_range::RangeNode<R,(),child_range::Visit>| #[trigger] append.requires((prior,node)),
+        forall|prior:Vec<u8>,node:child_range::RangeNode<R,(),child_range::Visit>,next:Vec<u8>|
+            #[trigger] append.ensures((prior,node),Ok(next)) ==> next@ == prior@ + (content@)(node.path,node.record),
     ensures out matches Ok(bytes) ==> bytes@ == sibling_bytes(pairs@,content@) && bytes.len() == expected,
 {
     let ghost input = pairs@;
@@ -879,19 +866,19 @@ pub(super) fn release_child_range<R,F>(pairs:Vec<(child_range::Visit,R)>,context
     let step = |prior:Vec<u8>,visit:child_range::Visit,record:R| -> (result:Result<Vec<u8>,chunk_range::Error>)
         ensures result matches Ok(next) ==> next@ == prior@ + (content@)(visit,record),
     {
-        let forward = |buffer:Vec<u8>,selected:child_range::Child<R>| -> (out:Result<Vec<u8>,chunk_range::Error>)
+        let forward = |buffer:Vec<u8>,selected:child_range::RangeNode<R,(),child_range::Visit>| -> (out:Result<Vec<u8>,chunk_range::Error>)
             requires append.requires((buffer,selected)),
             ensures append.ensures((buffer,selected),out),
         { append(buffer,selected) };
-        let out = child_range::append_child((visit,record),prior,context,forward,|| chunk_range::Error::Outside);
+        let out = child_range::append_child((visit,record),prior,context,(),visit,forward,|| chunk_range::Error::Outside);
         proof {
             if let Ok(next) = &out {
                 assert(visit.index < context.2);
-                let child = choose|child:child_range::Child<R>|
-                    child_range::admitted_child_context((visit,record),context,child)
-                    && #[trigger] forward.ensures((prior,child),Ok(*next));
-                assert(append.ensures((prior,child),Ok(*next)));
-                assert(child.visit == visit && child.record == record);
+                let node = choose|node:child_range::RangeNode<R,(),child_range::Visit>|
+                    child_range::admitted_range_node((visit,record),context,(),visit,node)
+                    && #[trigger] forward.ensures((prior,node),Ok(*next));
+                assert(append.ensures((prior,node),Ok(*next)));
+                assert(node.path == visit && node.record == record);
             }
         }
         out

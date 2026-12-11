@@ -589,25 +589,19 @@ impl<R> Child<R> {
         }
     }
 
-    /// Hand the exact child and traversal state to the recursive step.
-    pub(super) fn append<S,E,F>(self,state:S,step:F) -> (out:Result<S,E>)
-        where F:FnOnce(S,Child<R>)->Result<S,E>,
-        requires step.requires((state,self)),
-        ensures step.ensures((state,self),out),
-    {
-        step(state,self)
-    }
 }
 
-/// Hand a checked child, with its original state, to the recursive worker.
-pub(super) fn append_child<R,S,E,F,G>(pair:(Visit,R),state:S,context:(u32,bool,usize),step:F,reject:G)
-    -> (out:Result<S,E>)
-    where F:FnOnce(S,Child<R>)->Result<S,E>, G:FnOnce()->E,
+/// Hand the exact admitted node and original state to the recursive worker.
+pub(super) fn append_child<R,P,Q,S,E,F,G>(pair:(Visit,R),state:S,context:(u32,bool,usize),
+    profile:P,path:Q,step:F,reject:G) -> (out:Result<S,E>)
+    where F:FnOnce(S,RangeNode<R,P,Q>)->Result<S,E>, G:FnOnce()->E,
     requires
-        forall|child:Child<R>| admitted_child_context(pair,context,child) ==> #[trigger] step.requires((state,child)),
+        forall|node:RangeNode<R,P,Q>| admitted_range_node(pair,context,profile,path,node)
+            ==> #[trigger] step.requires((state,node)),
         (context.0 == 0 || pair.0.index >= context.2) ==> reject.requires(()),
     ensures if context.0 > 0 && pair.0.index < context.2 {
-        exists|child:Child<R>| admitted_child_context(pair,context,child) && #[trigger] step.ensures((state,child),out)
+        exists|node:RangeNode<R,P,Q>| admitted_range_node(pair,context,profile,path,node)
+            && #[trigger] step.ensures((state,node),out)
     } else {
         out matches Err(e) && reject.ensures((),e)
     },
@@ -615,17 +609,22 @@ pub(super) fn append_child<R,S,E,F,G>(pair:(Visit,R),state:S,context:(u32,bool,u
     let Some(child) = recursive_child(pair.0,pair.1,context.0,context.1,context.2) else {
         return Err(reject());
     };
-    assert(admitted_child_context(pair,context,child));
-    let result = child.append(state,step);
-    assert(step.ensures((state,child),result));
+    let node = child.into_range_node(profile,path);
+    assert(admitted_range_node(pair,context,profile,path,node));
+    let result = step(state,node);
+    assert(step.ensures((state,node),result));
     result
 }
 
-pub(super) open spec fn admitted_child_context<R>(pair:(Visit,R),context:(u32,bool,usize),child:Child<R>) -> bool {
+pub(super) open spec fn admitted_range_node<R,P,Q>(pair:(Visit,R),context:(u32,bool,usize),profile:P,path:Q,
+    node:RangeNode<R,P,Q>) -> bool
+{
     &&& context.0 > 0 && pair.0.index < context.2
-    &&& child.visit == pair.0 && child.record == pair.1
-    &&& child.depth as int + 1 == context.0
-    &&& child.ends_file == (context.1 && pair.0.index as int+1 == context.2)
+    &&& node.object == pair.0.object && node.record == pair.1 && node.base_offset == pair.0.base
+    &&& node.shape.logical_bytes == pair.0.length && node.shape.chunk_count == pair.0.chunks
+    &&& node.shape.tree_depth as int+1 == context.0 && node.shape.profile == profile
+    &&& node.shape.ends_file == (context.1 && pair.0.index as int+1 == context.2)
+    &&& node.path == path
 }
 
 /// Pass the selected visit and its paired record together into recursion.

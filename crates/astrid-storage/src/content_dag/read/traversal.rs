@@ -561,8 +561,9 @@ fn append_tree_range<S: ContentSource>(
             (visit, record),
             traversal,
             (shape.tree_depth, shape.ends_file, usize::from(child_count)),
-            |traversal, child| {
-                let node = child.into_range_node(shape.profile, child_path);
+            shape.profile,
+            child_path,
+            |traversal, node| {
                 append_loaded_range(source, node, traversal)?;
                 Ok(traversal)
             },

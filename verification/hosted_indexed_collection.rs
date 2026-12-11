@@ -767,7 +767,7 @@ fn projection_tree_range<M,H,I,P,X,C,F,A>(tree:&crate::ObjectRecord,version:crat
         H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&crate::ObjectRecord)->[u8;32]+Copy,
         P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>, X:Fn(crate::ObjectId)->Option<frame::ArenaLocation>,
         C:Fn(&u64,crate::ObjectId)->Option<SharedRecord>, F:Fn(&u64,crate::ObjectId,SharedRecord)+Copy,
-        A:Fn(Vec<u8>,crate::child_range::Child<SharedRecord>)->Result<Vec<u8>,crate::chunk_range::Error>+Copy,
+        A:Fn(Vec<u8>,crate::child_range::RangeNode<SharedRecord,(),crate::child_range::Visit>)->Result<Vec<u8>,crate::chunk_range::Error>+Copy,
     requires depth > 0, range.0 <= range.1,
         expected == crate::hosted_chunk_tree_range::contribution(node,range.0,range.1),
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
@@ -778,9 +778,9 @@ fn projection_tree_range<M,H,I,P,X,C,F,A>(tree:&crate::ObjectRecord,version:crat
         forall|id:crate::ObjectId,r:SharedRecord| #[trigger] retain.requires((owner,id,r)),
         forall|n:u64,p:&[u8]| #[trigger] hash.requires((format.magic,n,p)),
         forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
-        forall|prior:Vec<u8>,child:crate::child_range::Child<SharedRecord>| #[trigger] append.requires((prior,child)),
-        forall|prior:Vec<u8>,child:crate::child_range::Child<SharedRecord>,next:Vec<u8>|
-            #[trigger] append.ensures((prior,child),Ok(next)) ==> next@ == prior@ + (bytes_at@)(child.visit,child.record),
+        forall|prior:Vec<u8>,node:crate::child_range::RangeNode<SharedRecord,(),crate::child_range::Visit>| #[trigger] append.requires((prior,node)),
+        forall|prior:Vec<u8>,node:crate::child_range::RangeNode<SharedRecord,(),crate::child_range::Visit>,next:Vec<u8>|
+            #[trigger] append.ensures((prior,node),Ok(next)) ==> next@ == prior@ + (bytes_at@)(node.path,node.record),
         forall|v:crate::child_range::Visit,r:SharedRecord|
             crate::hosted_chunk_tree_range::selected_child(*tree,v,capacity,bounds,ends_file,range)
             && projection_record(v.object,r,hot@,pending,index,media.image(),format.scheme)

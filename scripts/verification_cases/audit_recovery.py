@@ -460,8 +460,8 @@ def audit_durability_consumers():
         Path("crates/astrid-storage/src/content_dag/child_range.rs"),
         lambda text: replace_once(
             text,
-            "        ensures step.ensures((state,self),out),",
-            "        ensures true,",
+            "            && #[trigger] step.ensures((state,node),out)",
+            "",
         ),
         Path("verification/hosted_chunk_tree_range.rs"),
     )
@@ -782,8 +782,8 @@ def audit_durability_consumers():
         Path("crates/astrid-storage/src/content_dag/child_range.rs"),
         lambda text: replace_once(
             text,
-            "    let result = child.append(state,step);",
-            "    let result = if true { return Err(reject()); } else { child.append(state,step) };",
+            "    let result = step(state,node);",
+            "    let result = if true { return Err(reject()); } else { step(state,node) };",
         ),
     )
     yield (
