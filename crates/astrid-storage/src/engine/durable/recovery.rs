@@ -620,12 +620,22 @@ where
         &self,
         recovery: &mut RecoveryScope,
     ) -> Result<MutexGuard<'_, DurableInner<P>>, DurableError> {
+        use super::root_transition::{GuardState, guard_state};
+
+        let state = |inner: &DurableInner<P>| {
+            let lifecycle = self.lifecycle.load(std::sync::atomic::Ordering::Acquire);
+            guard_state(
+                lifecycle == super::LIFECYCLE_CLOSED,
+                lifecycle == super::LIFECYCLE_REQUIRES_RECOVERY,
+                inner.poisoned,
+            )
+        };
         let inner = self.inner.lock();
-        let lifecycle = self.lifecycle.load(std::sync::atomic::Ordering::Acquire);
-        if lifecycle == super::LIFECYCLE_CLOSED {
-            return Err(DurableError::Closed);
-        }
-        let needs_recovery = inner.poisoned || lifecycle == super::LIFECYCLE_REQUIRES_RECOVERY;
+        let needs_recovery = match state(&inner) {
+            GuardState::Closed => return Err(DurableError::Closed),
+            GuardState::Recover => true,
+            GuardState::Ready => false,
+        };
         if needs_recovery {
             recovery.enter()?;
             // Never join a checkpoint worker while holding `inner`: the worker only
@@ -638,13 +648,13 @@ where
             );
             arbiter.bump_custody()?;
             let mut inner = self.inner.lock();
-            let lifecycle = self.lifecycle.load(std::sync::atomic::Ordering::Acquire);
-            if lifecycle == super::LIFECYCLE_CLOSED {
-                return Err(DurableError::Closed);
-            }
-            if inner.poisoned || lifecycle == super::LIFECYCLE_REQUIRES_RECOVERY {
-                inner.poisoned = true;
-                self.recover_locked(&mut inner)?;
+            match state(&inner) {
+                GuardState::Closed => return Err(DurableError::Closed),
+                GuardState::Recover => {
+                    inner.poisoned = true;
+                    self.recover_locked(&mut inner)?;
+                },
+                GuardState::Ready => {},
             }
             drop(arbiter);
             super::ensure_usable(&inner)?;

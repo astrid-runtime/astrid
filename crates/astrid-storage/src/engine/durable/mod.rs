@@ -768,13 +768,12 @@ struct Prepared<P: Ord> {
 }
 
 fn ensure_usable<P: Ord>(inner: &DurableInner<P>) -> Result<(), DurableError> {
-    if inner.poisoned {
-        return Err(DurableError::RequiresRecovery);
-    }
-    if inner.files.is_none() {
-        return Err(DurableError::Closed);
-    }
-    Ok(())
+    root_transition::require_live_media(
+        inner.poisoned,
+        inner.files.is_some(),
+        DurableError::RequiresRecovery,
+        DurableError::Closed,
+    )
 }
 
 fn live_files_mut(files: &mut Option<DurableFiles>) -> Result<&mut DurableFiles, DurableError> {

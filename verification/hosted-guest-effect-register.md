@@ -389,8 +389,11 @@ absent root produces that owner's empty header, and a sampling error is
 returned unchanged. The production durable engine reads the selected owner's
 root while holding the original writer guard. The composed proof derives the
 snapshot root from that owner's entry in the admitted map and carries a failed
-guard acquisition through without decoding. The native lock and recovery
-transition that supply the admitted map remain separate obligations. A test updates the target
+guard acquisition through without decoding. The checked guard decisions run under the native writer lock before and after
+recovery coordination. A closed observation cannot proceed, a poisoned or
+recovery-required observation routes to recovery, and the final guard must
+be unpoisoned with live files. Lock acquisition, worker coordination and
+physical recovery correspondence remain separate obligations. A test updates the target
 row between the two reads and checks that the result still comes from the
 original root. The production dependent-read helper also checks that any
 returned value came from the selected key at that same header, and that a

@@ -17,6 +17,16 @@ def consumer_defects():
     yield from authority.live_token_consumers()
     yield from tcp.audit_and_peer_defects()
     yield (
+        "durable root read can admit an unavailable engine",
+        Path("crates/astrid-storage/src/engine/durable/root_transition.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures out == if poisoned { Err(recovery) } else if !has_files { Err(closed) } else { Ok(()) },",
+            "    ensures true,",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "durable root read can ignore the writer guard or owner",
         Path("crates/astrid-storage/src/engine/durable/root_transition.rs"),
         lambda text: replace_once(

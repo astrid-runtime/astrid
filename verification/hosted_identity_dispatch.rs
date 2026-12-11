@@ -150,6 +150,32 @@ fn snapshot_capture_uses_the_requested_owner(
     )
 }
 
+fn identity_snapshot_requires_live_durable_media(
+    owner: u64, closed: bool, recovery_requested: bool, poisoned: bool, has_files: bool,
+    roots: &std::collections::BTreeMap<u64, u64>,
+) -> (out: Result<Option<u64>, u8>)
+    requires vstd::std_specs::btree::btree_map_inv(roots),
+    ensures out == if closed { Err(1) }
+        else if recovery_requested || poisoned { Err(2) }
+        else if !has_files { Err(1) }
+        else { Ok(roots@.get(owner)) },
+{
+    use crate::root_transition::{GuardState, guard_state, read_guarded, require_live_media};
+    use std::collections::BTreeMap;
+    let state = guard_state(closed, recovery_requested, poisoned);
+    if matches!(state, GuardState::Closed) { return Err(1); }
+    if matches!(state, GuardState::Recover) { return Err(2); }
+    if let Err(error) = require_live_media(poisoned, has_files, 2u8, 1u8) {
+        return Err(error);
+    }
+    let acquired = Ok(roots);
+    read_guarded(&owner, acquired,
+        |map: &BTreeMap<u64, u64>, subject: &u64| -> (root: Option<u64>)
+            requires vstd::std_specs::btree::btree_map_inv(map),
+            ensures root == map@.get(*subject),
+        { crate::root_transition::published(map, subject) })
+}
+
 fn identity_snapshot_samples_only_an_admitted_root(
     owner: u64,
     acquired: Result<&std::collections::BTreeMap<u64, u64>, u8>,

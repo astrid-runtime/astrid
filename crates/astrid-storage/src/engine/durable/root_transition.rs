@@ -208,6 +208,32 @@ pub(super) fn published<P:Ord,R:Copy>(roots:&BTreeMap<P,R>, owner:&P) -> (root:O
     sample(roots,owner,|slot:&R| -> (value:R) ensures value == *slot, {*slot})
 }
 
+pub(super) enum GuardState {
+    Closed,
+    Recover,
+    Ready,
+}
+
+/// Classify a lifecycle observation while its writer guard is held.
+pub(super) fn guard_state(closed: bool, recovery_requested: bool, poisoned: bool)
+    -> (out: GuardState)
+    ensures out == if closed { GuardState::Closed }
+        else if recovery_requested || poisoned { GuardState::Recover }
+        else { GuardState::Ready },
+{
+    if closed { GuardState::Closed }
+    else if recovery_requested || poisoned { GuardState::Recover }
+    else { GuardState::Ready }
+}
+
+/// Check the final guarded state before exposing any durable root or files.
+pub(super) fn require_live_media<E>(poisoned: bool, has_files: bool, recovery: E, closed: E)
+    -> (out: Result<(), E>)
+    ensures out == if poisoned { Err(recovery) } else if !has_files { Err(closed) } else { Ok(()) },
+{
+    if poisoned { Err(recovery) } else if !has_files { Err(closed) } else { Ok(()) }
+}
+
 /// Sample under the acquired writer guard, or propagate the acquisition error.
 pub(super) fn read_guarded<P, G, R, E, Read: FnOnce(G, &P) -> Option<R>>(
     owner: &P, acquired: Result<G, E>, read: Read,
