@@ -5,31 +5,43 @@ use vstd::prelude::*;
 verus! {
 /// For native IPv4, the shared block policy controls whether disclosure occurs.
 fn native_ipv4_dns_disclosure(
-    endpoint:([u8;4],u16),
+    endpoint:([u8;4],u16), bypass:bool,
 ) -> (out:Option<([u8;4],u16)>)
-    ensures out == if crate::ipv4_policy::blocked_prefix(endpoint.0@[0],endpoint.0@[1]) {
-        None
-    } else { Some(endpoint) },
+    ensures out == if bypass || !crate::ipv4_policy::blocked_prefix(endpoint.0@[0],endpoint.0@[1]) {
+        Some(endpoint)
+    } else { None },
 {
     crate::tcp_destinations::disclose_answer(&endpoint,
         |answer:&([u8;4],u16)| -> (allowed:bool)
-            ensures allowed == !crate::ipv4_policy::blocked_prefix(answer.0@[0],answer.0@[1]),
-        { !crate::ipv4_policy::blocked(answer.0) },
+            ensures allowed == (bypass || !crate::ipv4_policy::blocked_prefix(answer.0@[0],answer.0@[1])),
+        {
+            crate::http_hop::allow_address(bypass,answer.0,
+                |address:[u8;4]| -> (blocked:bool)
+                    ensures blocked == crate::ipv4_policy::blocked_prefix(address@[0],address@[1]),
+                { crate::ipv4_policy::blocked(address) })
+        },
         |answer:&([u8;4],u16)| -> (display:([u8;4],u16))
             ensures display == *answer, { *answer },
     )
 }
 
-/// Every IPv6 form classified as blocked is refused before display.
+/// Every IPv6 form classified as blocked is refused before display when the airlock is active.
 fn normalized_ipv6_dns_disclosure(
-    endpoint:([u16;8],u16),
+    endpoint:([u16;8],u16), bypass:bool,
 ) -> (out:Option<([u16;8],u16)>)
-    ensures out == if crate::ipv6_policy::blocked_segments(endpoint.0@) { None } else { Some(endpoint) },
+    ensures out == if bypass || !crate::ipv6_policy::blocked_segments(endpoint.0@) {
+        Some(endpoint)
+    } else { None },
 {
     crate::tcp_destinations::disclose_answer(&endpoint,
         |answer:&([u16;8],u16)| -> (allowed:bool)
-            ensures allowed == !crate::ipv6_policy::blocked_segments(answer.0@),
-        { !crate::ipv6_policy::blocked(answer.0) },
+            ensures allowed == (bypass || !crate::ipv6_policy::blocked_segments(answer.0@)),
+        {
+            crate::http_hop::allow_address(bypass,answer.0,
+                |address:[u16;8]| -> (blocked:bool)
+                    ensures blocked == crate::ipv6_policy::blocked_segments(address@),
+                { crate::ipv6_policy::blocked(address) })
+        },
         |answer:&([u16;8],u16)| -> (display:([u16;8],u16))
             ensures display == *answer, { *answer },
     )

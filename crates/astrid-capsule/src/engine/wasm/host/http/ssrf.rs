@@ -197,10 +197,7 @@ static SSRF_BYPASS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
 /// predicate has no env-var bypass, so the CLI bless prompt is never suppressed
 /// by a test/CI env var.
 pub(crate) fn is_safe_ip(ip: IpAddr) -> bool {
-    if *SSRF_BYPASS {
-        return true;
-    }
-    !astrid_core::net::ip_is_blocked(ip)
+    super::hop::allow_address(*SSRF_BYPASS, ip, astrid_core::net::ip_is_blocked)
 }
 
 /// Parse a URL host string into an IP literal, if it is one.

@@ -3,6 +3,16 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Use the explicit operator observation or apply the block policy to this address.
+pub(super) fn allow_address<I,Blocked>(bypass:bool, address:I, blocked:Blocked)
+    -> (allowed:bool)
+    where Blocked:FnOnce(I)->bool,
+    requires !bypass ==> blocked.requires((address,)),
+    ensures if bypass { allowed } else { blocked.ensures((address,),!allowed) },
+{
+    bypass || !blocked(address)
+}
+
 pub(super) struct Admitted<M,U> { method: M, url: U }
 
 impl<M: Copy,U: Copy> Admitted<M,U> {

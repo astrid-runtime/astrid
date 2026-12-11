@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "address disclosure may ignore a block decision when the airlock is enabled",
+        Path("crates/astrid-capsule/src/engine/wasm/host/http/hop.rs"),
+        lambda source: replace_once(source,
+            "ensures if bypass { allowed } else { blocked.ensures((address,),!allowed) },",
+            "ensures bypass ==> allowed,"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "IPv6 disclosure may ignore the shared normalized block policy",
         Path("crates/astrid-core/src/net/ipv6_policy.rs"),
         lambda source: replace_once(source,
