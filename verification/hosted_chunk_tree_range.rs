@@ -114,6 +114,14 @@ fn load_visits<R,E,L>(plan:&[child_range::Visit], read:L,
     out
 }
 
+/// Dispatch at the same depth boundary as production traversal.
+fn recursive_range_kind(record:&ObjectRecord,depth:u32) -> (out:child_range::RangeKind)
+    ensures (out is Inner) == (record.contents().0 == crate::ObjectKind::ChunkTree && depth > 0),
+        (out is Leaf) == (record.contents().0 == crate::ObjectKind::Chunk),
+{
+    child_range::range_kind(record,depth)
+}
+
 /// A recursive step decreases the depth and carries the exact selected record.
 fn recursive_child_context<R>(depth:u32,parent_ends:bool,visit:child_range::Visit,record:R,count:usize)
     -> (out:child_range::Child<R>)

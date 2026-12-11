@@ -474,6 +474,32 @@ pub(super) fn load<R,E,F>(plan:&[Visit],read:F) -> (out:Result<Vec<(Visit,R)>,Lo
     }
     Ok(pairs)
 }
+/// Select the range worker, refusing an inner record at terminal depth.
+pub(super) enum RangeKind {
+    Leaf,
+    Inner,
+    TerminalTree,
+    Unsupported,
+}
+
+pub(super) fn range_kind(record:&ObjectRecord,depth:u32) -> (out:RangeKind)
+    ensures match out {
+        RangeKind::Leaf => record.contents().0 == ObjectKind::Chunk,
+        RangeKind::Inner => record.contents().0 == ObjectKind::ChunkTree && depth > 0,
+        RangeKind::TerminalTree => record.contents().0 == ObjectKind::ChunkTree && depth == 0,
+        RangeKind::Unsupported => record.contents().0 != ObjectKind::Chunk
+            && record.contents().0 != ObjectKind::ChunkTree,
+    },
+{
+    match record.kind() {
+        ObjectKind::Chunk => RangeKind::Leaf,
+        ObjectKind::ChunkTree => {
+            if depth == 0 { RangeKind::TerminalTree } else { RangeKind::Inner }
+        },
+        _ => RangeKind::Unsupported,
+    }
+}
+
 /// Depth and end-of-file status inherited by a selected tree child.
 pub(super) fn child_context(parent_depth:u32,parent_ends:bool,position:usize,children:usize)
     -> (out:(u32,bool))

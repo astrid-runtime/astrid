@@ -462,10 +462,15 @@ fn append_loaded_range<S: ContentSource>(
     node: TraversalNode,
     traversal: &mut RangeTraversal<'_, '_, '_>,
 ) -> Result<(), ContentReadError<S::Error>> {
-    match node.record.kind() {
-        ObjectKind::Chunk => append_chunk_range(node, traversal),
-        ObjectKind::ChunkTree => append_tree_range(source, node, traversal),
-        _ => Err(ContentError::InvalidObject {
+    match child_range::range_kind(&node.record, node.shape.tree_depth) {
+        child_range::RangeKind::Leaf => append_chunk_range(node, traversal),
+        child_range::RangeKind::Inner => append_tree_range(source, node, traversal),
+        child_range::RangeKind::TerminalTree => Err(ContentError::InvalidObject {
+            object: node.object,
+            detail: "chunk tree exceeds canonical depth",
+        }
+        .into()),
+        child_range::RangeKind::Unsupported => Err(ContentError::InvalidObject {
             object: node.object,
             detail: "file content points to an unsupported object kind",
         }
@@ -523,13 +528,6 @@ fn append_tree_range<S: ContentSource>(
         base_offset,
         path,
     } = node;
-    if shape.tree_depth == 0 {
-        return Err(ContentError::InvalidObject {
-            object,
-            detail: "chunk tree exceeds canonical depth",
-        }
-        .into());
-    }
     let children = decode_tree(object, &record, shape)?;
     let child_count = u16::try_from(children.len()).map_err(|_| ContentError::LengthOverflow)?;
     let selected = child_range::select(

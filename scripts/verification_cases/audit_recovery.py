@@ -759,3 +759,12 @@ def audit_durability_consumers():
             "    if parent_depth == 0 { return None; }",
         ),
     )
+    yield (
+        "recursive range dispatch treats a terminal tree as an inner node",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "            if depth == 0 { RangeKind::TerminalTree } else { RangeKind::Inner }",
+            "            RangeKind::Inner",
+        ),
+    )
