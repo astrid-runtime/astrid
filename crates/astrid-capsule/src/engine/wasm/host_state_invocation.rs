@@ -314,16 +314,16 @@ impl HostState {
         let current_uid = publisher
             .as_ref()
             .and_then(|p| self.principal_directory.uid_for(p).ok());
-        if invalid_stamp
-            || (!self.system_runtime
-                && publisher
-                    .as_ref()
-                    .is_some_and(|publisher| publisher != &self.principal))
-            || (publisher.is_some()
-                && self
-                    .runtime_owner_uid
-                    .is_some_and(|owner| Some(owner) != current_uid))
-        {
+        if !recv_authority::publisher_allowed(
+            invalid_stamp,
+            self.system_runtime,
+            publisher
+                .as_ref()
+                .is_some_and(|publisher| publisher != &self.principal),
+            publisher.is_some(),
+            self.runtime_owner_uid
+                .is_some_and(|owner| Some(owner) != current_uid),
+        ) {
             self.restrict_recv_authority(Some(msg), publisher.as_ref());
             tracing::warn!(
                 owner = %self.principal,

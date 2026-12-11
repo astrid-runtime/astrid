@@ -288,6 +288,13 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "received publisher may bypass the runtime owner UID",
+            Path("crates/astrid-capsule/src/engine/wasm/recv_authority.rs"),
+            lambda text: replace_once(text,
+                "        && (!has_publisher || !wrong_owner_uid)\n}",
+                "}"),
+        ),
+        (
             "caller slot can retain the previous invocation on pooled return",
             Path("crates/astrid-capsule/src/engine/wasm/caller_slot.rs"),
             lambda text: replace_once(text, "    *slot = captured;", ""),

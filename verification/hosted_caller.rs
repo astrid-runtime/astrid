@@ -49,4 +49,36 @@ fn reused_store_discloses_only_the_new_caller(
     (cleared, caller_disclosure_requires_both_admissions(slot, true, true, next))
 }
 
+/// Receive preserves the outer caller or selects precisely the message and its authority.
+fn receive_caller_authority(
+    outer: Option<u64>, message: u64, interceptor: bool, hosted: bool, audit: bool,
+    invalid_stamp: bool, system_runtime: bool, different_principal: bool,
+    has_publisher: bool, wrong_owner_uid: bool,
+) -> (out: (Option<u64>, Option<bool>))
+    ensures out == if interceptor {
+        (outer, None)
+    } else if hosted && audit {
+        (None, Some(false))
+    } else {
+        (Some(message), Some(!invalid_stamp && (system_runtime || !different_principal)
+            && (!has_publisher || !wrong_owner_uid)))
+    },
+{
+    use crate::guest_recv_authority::{select, publisher_allowed, RecvAuthority};
+    let mut slot = outer;
+    match select(interceptor, hosted, audit) {
+        RecvAuthority::Preserve => (slot, None),
+        RecvAuthority::Restrict => {
+            crate::caller_slot::replace(&mut slot, None);
+            (slot, Some(false))
+        },
+        RecvAuthority::FromPublisher => {
+            let allowed = publisher_allowed(
+                invalid_stamp, system_runtime, different_principal, has_publisher, wrong_owner_uid);
+            crate::caller_slot::replace(&mut slot, Some(message));
+            (slot, Some(allowed))
+        },
+    }
+}
+
 }

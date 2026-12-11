@@ -31,4 +31,16 @@ pub(crate) fn select(
     }
 }
 
+/// Decide whether a publisher can install authority in the current runtime.
+pub(crate) fn publisher_allowed(
+    invalid_stamp: bool, system_runtime: bool, different_principal: bool,
+    has_publisher: bool, wrong_owner_uid: bool,
+) -> (allowed: bool)
+    ensures allowed == (!invalid_stamp && (system_runtime || !different_principal)
+        && (!has_publisher || !wrong_owner_uid)),
+{
+    !invalid_stamp && (system_runtime || !different_principal)
+        && (!has_publisher || !wrong_owner_uid)
+}
+
 }
