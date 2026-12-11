@@ -250,7 +250,10 @@ pub(super) async fn observe_exit(
 /// The question and the signal do not run under the core lock, so another
 /// waiter can reap the child between them. A leader that has already exited
 /// is reaped and reported; its group is not signalled, because that reap
-/// frees the pid.
+/// frees the pid. A child that is reaped after `Ok(None)` and before the
+/// signal leaves the same window that [`signal_running`] documents: the
+/// kernel may have recycled that pid, and the signal then names whatever
+/// owns it.
 pub(super) async fn retire_child(
     child: &mut tokio::process::Child,
 ) -> std::io::Result<std::process::ExitStatus> {
@@ -271,8 +274,14 @@ pub(super) async fn retire_child_with(
             Err(error) => return Err(error),
             Ok(None) => {
                 if let Some(pid) = child.id() {
-                    let _ = send_signal(pid, HostSignal::Kill);
-                    let _ = child.start_kill();
+                    let signalled = send_signal(pid, HostSignal::Kill).is_ok();
+                    let killed = child.start_kill().is_ok();
+                    if !signalled && !killed {
+                        // The child is still owned. The wait below keeps this
+                        // monitor until the exit is confirmed or the kernel
+                        // says the child is lost.
+                        tracing::warn!(pid, "retirement could not signal a running child");
+                    }
                 }
                 return wait_after_kill(child, |child| Box::pin(child.wait())).await;
             },
@@ -288,6 +297,12 @@ pub(super) async fn retire_child_with(
 /// the exit observable, and a recorded exit is worth more than the error.
 /// When that question says the child was reaped elsewhere, that is returned,
 /// so a pid that may have been recycled is never released as still owned.
+///
+/// A child that is still running keeps its monitor. The kill has been sent,
+/// but `start_kill` disarms `kill_on_drop`, so releasing the handle would
+/// publish a loss and free the row's interlock and capacity while the child
+/// could still run. This loop therefore asks again until the exit is
+/// confirmed or the kernel says the child is no longer this process's.
 pub(super) async fn wait_after_kill(
     child: &mut tokio::process::Child,
     mut wait: impl FnMut(&mut tokio::process::Child) -> ExitWait<'_>,
@@ -296,12 +311,13 @@ pub(super) async fn wait_after_kill(
         match wait(child).await {
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) if observation_lost(&error) => return Err(error),
-            Err(error) => {
-                return match child.try_wait() {
-                    Ok(Some(status)) => Ok(status),
-                    Ok(None) => Err(error),
-                    Err(reaped) => Err(reaped),
-                };
+            Err(_) => match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Err(reaped) if observation_lost(&reaped) => return Err(reaped),
+                // Interrupted, unobservable, or still running: the child is
+                // still owned, so no loss is published and the monitor keeps
+                // waiting for a confirmed exit.
+                Err(_) | Ok(None) => continue,
             },
             status => return status,
         }

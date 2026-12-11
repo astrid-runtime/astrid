@@ -1273,6 +1273,42 @@ async fn a_child_reaped_during_the_kill_wait_is_returned_as_lost() {
     .expect_err("a child reaped elsewhere is lost");
     assert!(observation_lost(&error), "{error:?}");
     assert_eq!(error.raw_os_error(), Some(Errno::ECHILD as i32));
+    // Another waiter reaped this child, so dropping the handle would signal a
+    // pid the kernel may have recycled. Forget it instead.
+    std::mem::forget(child);
+}
+
+/// A child that is still running after a failed wait keeps its monitor. The
+/// loop asks again until the exit is observable and never reports a loss,
+/// because `start_kill` disarmed `kill_on_drop` and a published loss would
+/// free the row's interlock and capacity while the child could still run.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_running_child_keeps_its_monitor_after_a_failed_wait() {
+    use super::entry::wait_after_kill;
+    use std::io::Error;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use nix::errno::Errno;
+    use nix::sys::signal::Signal;
+    use nix::unistd::Pid;
+
+    let mut child = running_child();
+    let pid = Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap());
+    let observations = AtomicUsize::new(0);
+    let status = wait_after_kill(&mut child, |_child| {
+        if observations.fetch_add(1, Ordering::SeqCst) == 2 {
+            nix::sys::signal::kill(pid, Signal::SIGKILL).expect("kill the child");
+        }
+        Box::pin(async { Err(Error::from_raw_os_error(Errno::EIO as i32)) })
+    })
+    .await
+    .expect("a running child is not reported as lost");
+    assert_eq!(status.signal(), Some(Signal::SIGKILL as i32));
+    assert!(
+        observations.load(Ordering::SeqCst) >= 3,
+        "the monitor must keep asking while the child runs"
+    );
 }
 
 /// A released handle that is still owned kills its child. A lost handle is
