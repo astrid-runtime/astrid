@@ -63,35 +63,52 @@ fn authenticated_visits<E,L>(plan:&[child_range::Visit],read:L,
         authentic_child(id,r,place@,image@,scheme,identify@)))
 }
 
-/// Resolve every selected child through the actual same-generation frame reader.
+spec fn staged_or_indexed(id:ObjectId,record:ObjectRecord,staged:Map<ObjectId,ObjectRecord>,
+    index:Map<ObjectId,crate::ArenaLocation>,image:Seq<u8>,scheme:crate::root_wire::Scheme,
+    digest:spec_fn(ObjectRecord)->Seq<u8>) -> bool
+{
+    if staged.contains_key(id) { record.same_contents(&staged[id]) }
+    else { authentic_child(id,record,index,image,scheme,digest) }
+}
+
+spec fn staged_indexed_batch(rows:Seq<(child_range::Visit,ObjectRecord)>,
+    plan:Seq<child_range::Visit>,staged:Map<ObjectId,ObjectRecord>,
+    index:Map<ObjectId,crate::ArenaLocation>,image:Seq<u8>,scheme:crate::root_wire::Scheme,
+    digest:spec_fn(ObjectRecord)->Seq<u8>) -> bool
+{
+    rows.len() == plan.len() && forall|i:int| 0 <= i < plan.len() ==>
+        #[trigger] rows[i].0 == plan[i] &&
+        staged_or_indexed(plan[i].object,rows[i].1,staged,index,image,scheme,digest)
+}
+
+/// Resolve each selected child from the transaction or same-generation frame reader.
 fn indexed_visits<D,M,H,I>(plan:&[child_range::Visit],owner:&u64,generation:u64,
+    staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
     pending:&std::collections::BTreeMap<ObjectId,
         crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
     index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
     reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
     hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
-    -> (out:Result<Vec<(child_range::Visit,ObjectRecord)>,child_range::LoadError<chunk_range::Error>>)
+    -> (out:Result<Vec<(child_range::Visit,ObjectRecord)>,child_range::LoadError<crate::record_source::Error<chunk_range::Error>>>)
     where M:crate::positional_read::Media,
         H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
     requires vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(staged),
         vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
         forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
         forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
-    ensures match out {
-        Ok(rows) => rows.len() == plan.len() &&
-            (forall|i:int| 0 <= i < plan.len() ==> #[trigger] rows@[i].0 == plan@[i] &&
-                authentic_child(plan@[i].object,rows@[i].1,index@,reader.file.image(),format.scheme,digest@)),
-        Err(_) => true,
-    },
+    ensures out matches Ok(rows) ==>
+        staged_indexed_batch(rows@,plan@,staged@,index@,reader.file.image(),format.scheme,digest@),
 {
-    let read = |key:ObjectId| -> (out:Result<Option<ObjectRecord>,chunk_range::Error>)
+    let engine = |captured_owner:&u64,key:ObjectId| -> (out:Result<Option<ObjectRecord>,chunk_range::Error>)
+        requires captured_owner == owner,
         ensures out matches Ok(Some(record)) ==> reader.generation == generation &&
             authentic_child(key,record,index@,reader.file.image(),format.scheme,digest@),
     {
         if pending.contains_key(&key) { return Err(chunk_range::Error::Outside); }
         let Ok(attempt) = crate::hosted_batch_slots::captured_index_selects_the_authenticated_record(
-            owner,key,generation,pending,index,reader,format,hash,identify,
+            captured_owner,key,generation,pending,index,reader,format,hash,identify,
         ) else { return Err(chunk_range::Error::Outside); };
         match crate::read_admission::finish_attempt(attempt) {
             core::ops::ControlFlow::Break(Some(owned)) => {
@@ -114,14 +131,30 @@ fn indexed_visits<D,M,H,I>(plan:&[child_range::Visit],owner:&u64,generation:u64,
             core::ops::ControlFlow::Continue(()) => Err(chunk_range::Error::Outside),
         }
     };
-    let out = authenticated_visits(plan,read,Ghost(index@),Ghost(reader.file.image()),format.scheme,digest);
-    if let Ok(ref rows) = out {
+    let read = |id:ObjectId| -> (out:Result<Option<ObjectRecord>,crate::record_source::Error<chunk_range::Error>>)
+        ensures out matches Ok(Some(record)) ==>
+            staged_or_indexed(id,record,staged@,index@,reader.file.image(),format.scheme,digest@),
+    {
+        let copy = |record:&ObjectRecord| -> (out:ObjectRecord)
+            ensures out.same_contents(record),
+        { record.owned_record() };
+        let result = crate::record_source::load(staged,owner,id,copy,engine)?;
+        proof {
+            if staged@.contains_key(id) { assert(copy.ensures((&staged@[id],),result)); }
+            else { assert(engine.ensures((owner,id),Ok(Some(result)))); }
+        }
+        Ok(Some(result))
+    };
+    let out = load_bound_visits(plan,read,Ghost(|id:ObjectId,r:ObjectRecord|
+        staged_or_indexed(id,r,staged@,index@,reader.file.image(),format.scheme,digest@)));
+    if let Ok(rows) = out {
         assert(rows.len() == plan.len());
         assert forall|i:int| 0 <= i < plan.len() implies #[trigger] rows@[i].0 == plan@[i] &&
-            authentic_child(plan@[i].object,rows@[i].1,index@,reader.file.image(),format.scheme,digest@) by {
+            staged_or_indexed(plan@[i].object,rows@[i].1,staged@,index@,reader.file.image(),format.scheme,digest@) by {
             assert(rows@[i].0 == plan@[i]);
         }
-        return out;
+        assert(staged_indexed_batch(rows@,plan@,staged@,index@,reader.file.image(),format.scheme,digest@));
+        return Ok(rows);
     }
     out
 }

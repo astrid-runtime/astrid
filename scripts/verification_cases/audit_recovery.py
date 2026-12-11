@@ -400,7 +400,20 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(
             text,
-            "            owner,key,generation,pending,index,reader,format,hash,identify,",
-            "            owner,ObjectId::new([0;32]),generation,pending,index,reader,format,hash,identify,",
+            "        if pending.contains_key(&key) { return Err(chunk_range::Error::Outside); }\n"
+            "        let Ok(attempt) = crate::hosted_batch_slots::captured_index_selects_the_authenticated_record(\n"
+            "            captured_owner,key,generation,pending,index,reader,format,hash,identify,",
+            "        if pending.contains_key(&key) { return Err(chunk_range::Error::Outside); }\n"
+            "        let Ok(attempt) = crate::hosted_batch_slots::captured_index_selects_the_authenticated_record(\n"
+            "            captured_owner,ObjectId::new([0;32]),generation,pending,index,reader,format,hash,identify,",
+        ),
+    )
+    yield (
+        "mixed chunk batch bypasses the staged record",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "        let result = crate::record_source::load(staged,owner,id,copy,engine)?;",
+            "        let result = crate::record_source::load(&std::collections::BTreeMap::new(),owner,id,copy,engine)?;",
         ),
     )
