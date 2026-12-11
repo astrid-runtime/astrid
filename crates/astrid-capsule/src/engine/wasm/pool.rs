@@ -508,7 +508,7 @@ impl return_policy::ConnectionBindings
 /// (streams/pollables) live in the `resource_table` cleared above, not in the
 /// ctx, whose sole content is the inherited-stderr stdio config.
 pub(super) fn clear_on_return(state: &mut HostState, reset_resources: bool) {
-    state.caller_context = None;
+    super::caller_slot::replace(&mut state.caller_context, None);
     state.tool_result = None;
     state.interceptor_active = false;
     state.invocation_kv = None;

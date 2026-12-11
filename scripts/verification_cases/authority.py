@@ -288,6 +288,11 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "caller slot can retain the previous invocation on pooled return",
+            Path("crates/astrid-capsule/src/engine/wasm/caller_slot.rs"),
+            lambda text: replace_once(text, "    *slot = captured;", ""),
+        ),
+        (
             "guest caller disclosure may validate the device of a different invocation",
             Path("crates/astrid-capsule/src/engine/wasm/host/sys/caller.rs"),
             lambda text: replace_once(text,

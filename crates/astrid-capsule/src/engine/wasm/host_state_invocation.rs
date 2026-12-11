@@ -178,7 +178,7 @@ impl HostState {
         message: Option<&astrid_events::ipc::IpcMessage>,
         publisher: Option<&astrid_core::PrincipalId>,
     ) {
-        self.caller_context = message.cloned();
+        crate::engine::wasm::caller_slot::replace(&mut self.caller_context, message.cloned());
         self.invocation_profile_authorized = false;
         self.invocation_storage_uid = None;
         self.invocation_profile = Some(Arc::new(astrid_core::profile::PrincipalProfile {
@@ -347,7 +347,7 @@ impl HostState {
             // onboarding can write config after a capsule is already loaded,
             // and a same-principal recv loop must observe the new file on the
             // next message without requiring a capsule reload.
-            self.caller_context = Some(msg.clone());
+            crate::engine::wasm::caller_slot::replace(&mut self.caller_context, Some(msg.clone()));
             self.invocation_env_overlay = self.recv_env_overlay(publisher.is_some());
             if self.invocation_home.is_none() {
                 self.install_recv_invocation_vfs(publisher.as_ref());
@@ -363,7 +363,7 @@ impl HostState {
             return;
         }
 
-        self.caller_context = Some(msg.clone());
+        crate::engine::wasm::caller_slot::replace(&mut self.caller_context, Some(msg.clone()));
 
         // The publishing principal, parsed once. Used two different ways
         // below, matching the split in the interceptor path

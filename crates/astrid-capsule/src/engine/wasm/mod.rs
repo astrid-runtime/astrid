@@ -100,6 +100,7 @@ pub(crate) use principal_tracker::PrincipalInvocationGuard;
 pub(super) use principal_tracker::PrincipalInvocationTracker;
 #[cfg(test)]
 pub(crate) use principal_tracker::QuiescenceObservationHook;
+mod caller_slot;
 #[cfg(test)]
 #[path = "lifecycle_audit_tests.rs"]
 mod lifecycle_audit_tests;
@@ -3460,7 +3461,7 @@ impl ExecutionEngine for WasmEngine {
 
             {
                 let state = s.data_mut();
-                state.caller_context = caller.cloned();
+                caller_slot::replace(&mut state.caller_context, caller.cloned());
                 // Mark the interceptor as active so any nested `ipc::recv`
                 // inside the handler (e.g. prompt-builder waiting on plugin
                 // hook responses) cannot wipe or rewrite `caller_context`

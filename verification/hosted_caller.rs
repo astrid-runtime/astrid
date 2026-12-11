@@ -33,4 +33,20 @@ fn caller_disclosure_requires_both_admissions(
     )
 }
 
+/// Returning a Store erases its caller before the next invocation installs a context.
+fn reused_store_discloses_only_the_new_caller(
+    previous: Option<(u64, u64, u64)>, next: Option<(u64, u64, u64)>,
+) -> (out: (Option<(u64, u64, u64)>, Result<(Option<u64>, u64, u64), u8>))
+    ensures out.0.is_none(), out.1 == Ok(match next {
+        Some((principal, source, timestamp)) => (Some(principal), source, timestamp),
+        None => (None, 0, 0),
+    }),
+{
+    let mut slot = previous;
+    crate::caller_slot::replace(&mut slot, None);
+    let cleared = slot;
+    crate::caller_slot::replace(&mut slot, next);
+    (cleared, caller_disclosure_requires_both_admissions(slot, true, true, next))
+}
+
 }
