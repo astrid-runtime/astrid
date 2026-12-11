@@ -41,6 +41,7 @@ impl Drop for ActiveRestart<'_> {
     }
 }
 
+mod cleanup_outcome;
 mod drained_generation;
 use drained_generation::DrainedGeneration;
 type RestartDrain<'a> = DrainedGeneration<RuntimeId, tokio::sync::MutexGuard<'a, ()>>;
@@ -687,19 +688,23 @@ async fn wait_for_retired_runtime(
     started: tokio::sync::oneshot::Receiver<()>,
     cleanup: tokio::task::JoinHandle<astrid_capsule_types::error::CapsuleResult<()>>,
 ) -> RestartOutcome {
-    if astrid_runtime::time::timeout(std::time::Duration::from_millis(950), started)
-        .await
-        .is_err()
-    {
-        tracing::debug!(capsule_id = %id, "Old runtime cleanup continues after replacement");
-        return RestartOutcome::OldInstanceLingering;
-    }
-    match cleanup.await {
-        Ok(Ok(())) => RestartOutcome::Clean,
-        Ok(Err(error)) => RestartOutcome::OldInstanceUnloadFailed(error),
-        Err(error) => RestartOutcome::OldInstanceUnloadFailed(CapsuleError::ExecutionFailed(
-            format!("retired runtime cleanup task: {error}"),
-        )),
+    use cleanup_outcome::CleanupOutcome;
+
+    let started = astrid_runtime::time::timeout(std::time::Duration::from_millis(950), started);
+    let observed = if started.await.is_ok() {
+        Some(cleanup.await)
+    } else {
+        None
+    };
+    match cleanup_outcome::classify(observed, |error| {
+        CapsuleError::ExecutionFailed(format!("retired runtime cleanup task: {error}"))
+    }) {
+        CleanupOutcome::Clean => RestartOutcome::Clean,
+        CleanupOutcome::Failed(error) => RestartOutcome::OldInstanceUnloadFailed(error),
+        CleanupOutcome::Lingering => {
+            tracing::debug!(capsule_id = %id, "Old runtime cleanup continues after replacement");
+            RestartOutcome::OldInstanceLingering
+        },
     }
 }
 

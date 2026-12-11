@@ -448,8 +448,11 @@ to the same native task adapter. If exclusive access is delayed, the restart
 reports cleanup still running after the existing observation window. That
 window does not bound the cleanup task or release its kernel work and, for
 install activation, device admission. The task holds the retired generation
-until its outstanding references leave and unload returns. Native tests
-exercise both the observation timeout and cancellation of a replacement caller.
+until its outstanding references leave and unload returns. The checked result
+classifier reports clean only for a successful cleanup join with successful
+unload. It preserves engine errors and passes a task join error to the native
+decoder. An elapsed observation window reports lingering. Native tests
+exercise each outcome and cancellation of a replacement caller.
 
 For explicit removal, the verified scope selector applies the full-runtime
 fence to the exact removed handle only when the registry selected teardown.

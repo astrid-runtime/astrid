@@ -260,6 +260,7 @@ INPUTS = [
     PAIR_PROFILE_EFFECT,
     ENV_REFRESH_TICKET,
     ACTIVATION_ENV_OWNER,
+    Path("crates/astrid-kernel/src/capsule_restart/cleanup_outcome.rs"),
     Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
     ROUTE_HANDOFF,
     LEASE_CALLBACK,

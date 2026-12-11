@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "restart reports a failed cleanup task as clean",
+            Path("crates/astrid-kernel/src/capsule_restart/cleanup_outcome.rs"),
+            lambda text: replace_once(text,
+                "Some(Err(error)) => CleanupOutcome::Failed(decode(error)),",
+                "Some(Err(_)) => CleanupOutcome::Clean,"),
+        ),
+        (
             "retired cleanup can submit a different work admission",
             Path("crates/astrid-kernel/src/capsule_retirement/custody.rs"),
             lambda text: replace_once(text,

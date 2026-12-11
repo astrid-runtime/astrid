@@ -218,6 +218,21 @@ async fn published_replacement_reports_the_actual_exclusive_unload_result() {
 }
 
 #[tokio::test]
+async fn cancelled_cleanup_task_is_reported_as_a_failure() {
+    let id = CapsuleId::from_static("restart-join-cancelled");
+    let (exclusive, started) = tokio::sync::oneshot::channel();
+    exclusive.send(()).unwrap();
+    let cleanup = tokio::spawn(std::future::pending::<CapsuleResult<()>>());
+    cleanup.abort();
+
+    let outcome = wait_for_retired_runtime(&id, started, cleanup).await;
+    assert!(
+        matches!(outcome, RestartOutcome::OldInstanceUnloadFailed(CapsuleError::ExecutionFailed(reason))
+            if reason.starts_with("retired runtime cleanup task: "))
+    );
+}
+
+#[tokio::test]
 async fn replacement_observation_timeout_leaves_the_retired_runtime_owned() {
     let id = CapsuleId::from_static("restart-held-runtime");
     let previous: Arc<dyn Capsule> = Arc::new(UnloadProbe {
