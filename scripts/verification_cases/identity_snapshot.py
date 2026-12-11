@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "durable record conversion can substitute the selected shared record",
+        Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
+        lambda s: replace_once(
+            s,
+            "Ok(Some(record)) => out matches Ok(Some(owned)) && owned.same_contents(&*record),",
+            "Ok(Some(_)) => out matches Ok(Some(_)),",
+        ),
+        Path("verification/hosted_record_source.rs"),
+    )
+    yield (
         "spill resolution can substitute a length before opening content",
         Path("crates/astrid-storage/src/kv/tree/spill_record.rs"),
         lambda s: replace_once(

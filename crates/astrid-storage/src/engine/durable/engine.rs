@@ -71,8 +71,7 @@ where
         principal: &P,
         id: ObjectId,
     ) -> Result<Option<ObjectRecord>, DurableError> {
-        self.shared_object_for(principal, id)
-            .map(|record| record.map(|record| record.as_ref().clone()))
+        read_admission::owned_read(self.shared_object_for(principal, id))
     }
 
     /// Return one immutable object through the principal-accounted decoded

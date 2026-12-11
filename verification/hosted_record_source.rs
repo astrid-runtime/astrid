@@ -22,6 +22,18 @@ fn selection(staged:&BTreeMap<ObjectId,ObjectRecord>,owner:u64,allowed:u64,id:Ob
     }
 }
 
+fn durable_record_read_preserves_shared_selection<E>(
+    selected: Result<Option<Arc<ObjectRecord>>,E>,
+) -> (out: Result<Option<ObjectRecord>,E>)
+    ensures match selected {
+        Err(error) => out == Err(error),
+        Ok(None) => out == Ok(None),
+        Ok(Some(record)) => out matches Ok(Some(owned)) && owned.same_contents(&*record),
+    },
+{
+    crate::read_admission::owned_read(selected)
+}
+
 fn copy_fields(record:&ObjectRecord,i:usize) {
     let copy = record.owned_record();
     let shared = source::shared(record);

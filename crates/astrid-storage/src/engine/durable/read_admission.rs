@@ -9,6 +9,21 @@ use vstd::{
 };
 
 verus! {
+
+/// Preserve exactly the selected shared record when returning an owned result.
+pub(super) fn owned_read<E>(
+    selected: Result<Option<std::sync::Arc<super::ObjectRecord>>,E>,
+) -> (out: Result<Option<super::ObjectRecord>,E>)
+    ensures match selected {
+        Err(error) => out == Err(error),
+        Ok(None) => out == Ok(None),
+        Ok(Some(record)) => out matches Ok(Some(owned)) && owned.same_contents(&*record),
+    },
+{
+    let Some(record) = selected? else { return Ok(None); };
+    Ok(Some(record.owned_record()))
+}
+
 pub(super) const LIFECYCLE_USABLE: u8 = 0;
 pub(super) const LIFECYCLE_CLOSED: u8 = 2;
 

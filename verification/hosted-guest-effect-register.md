@@ -510,6 +510,9 @@ and validation of the opened descriptor. A chunk result requires
 agreement between the slot length, stored wrapper length and opened
 descriptor. Physical object loading and verified content bytes enter
 that proof through their callback contracts.
+The durable adapter returns an owned copy of the exact shared record
+selected by its principal-accounted read. The checked conversion preserves
+canonical contents and owning references as well as absence and errors.
 Both readers pass only the slot returned by leaf lookup to value
 resolution. A lookup error or missing slot returns directly, and a
 resolution error is preserved.
