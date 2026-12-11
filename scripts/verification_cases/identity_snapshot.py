@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "accepted cache attachment may omit the global count update",
+        Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
+        lambda s: replace_once(
+            s,
+            "out.1 == if count == u64::MAX {u64::MAX} else {(count + 1) as u64},",
+            "true,",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+    yield (
         "cache attachment may publish a different reverse principal",
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda s: replace_once(

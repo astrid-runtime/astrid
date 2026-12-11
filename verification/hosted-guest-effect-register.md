@@ -523,8 +523,10 @@ The proof binds these checks to the respective post-eviction charges.
 The forward attachment publishes the requested object and charge in
 the selected principal partition. The checked attachment sends that
 same principal key to the owning record's reverse membership update.
-The compact membership set and global accounting counters remain inputs
-to this handoff proof.
+The global update uses checked accounting for the association's weight
+and increments its count with the existing saturation rule. The consumer
+composes the finite global budget check with this exact charge.
+The compact membership set remains a separate implementation step.
 The indexed-read consumer composes generation admission, frame
 authentication and decoding, and conversion of the same record to
 owned form. A stale reader retries. A successful arena read retains

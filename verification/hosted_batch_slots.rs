@@ -387,6 +387,22 @@ fn resident_lookup(owner:u64,requester:u64,stored:ObjectId,request:ObjectId,reco
     out
 }
 
+/// A finite global budget charges the exact post-admission association cost.
+fn accepted_attachment_updates_global_account(
+    resident:u64, association_bytes:u64, associations:u64, weight:u64, limit:u64,
+) -> (out:Option<(u64,u64)>)
+    requires association_bytes <= resident,
+    ensures if resident as int + weight as int <= limit {
+        out matches Some((bytes,count)) &&
+            bytes as int == association_bytes as int + weight as int &&
+            count == if associations == u64::MAX {u64::MAX} else {(associations + 1) as u64}
+    } else { out.is_none() },
+{
+    if crate::resident::fits_charge(resident,weight,Some(limit)) {
+        Some(crate::resident::charge_association(association_bytes,associations,weight))
+    } else { None }
+}
+
 /// Both membership directions receive the exact same principal key.
 fn attachment_keeps_both_principal_keys(
     owner:Arc<u64>, id:ObjectId, weight:u64, tick:u64,

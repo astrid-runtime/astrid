@@ -33,10 +33,12 @@ impl<P: Clone + Ord> CacheState<P> {
         partition.lru.insert((tick, object));
         partition.charged_bytes = partition.charged_bytes.saturating_add(weight);
         self.resident_record_bytes = self.resident_record_bytes.saturating_add(weight);
-        self.resident_association_bytes = self
-            .resident_association_bytes
-            .saturating_add(association_weight);
-        self.resident_associations = self.resident_associations.saturating_add(1);
+        (self.resident_association_bytes, self.resident_associations) =
+            resident::charge_association(
+                self.resident_association_bytes,
+                self.resident_associations,
+                association_weight,
+            );
         self.insertions = self.insertions.saturating_add(1);
     }
 

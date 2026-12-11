@@ -43,6 +43,15 @@ pub(super) struct Partition<V> {
     pub(super) charged_bytes:u64,
 }
 
+/// Charge one newly published association to the global account.
+pub(super) fn charge_association(bytes:u64, count:u64, weight:u64) -> (out:(u64,u64))
+    ensures out.0 == if bytes as int + weight as int > u64::MAX {u64::MAX}
+        else {(bytes as int + weight as int) as u64},
+        out.1 == if count == u64::MAX {u64::MAX} else {(count + 1) as u64},
+{
+    (bytes.saturating_add(weight),count.saturating_add(1))
+}
+
 /// Publish the charged membership into the already selected principal partition.
 pub(super) fn charge_attachment<V>(
     partition:&mut Partition<V>, id:ObjectId, weight:u64, tick:u64, projections:V,

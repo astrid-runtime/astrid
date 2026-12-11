@@ -656,10 +656,12 @@ where
             },
             |principal| physical.principals.insert(principal),
         );
-        self.resident_association_bytes = self
-            .resident_association_bytes
-            .saturating_add(association_weight::<P>());
-        self.resident_associations = self.resident_associations.saturating_add(1);
+        (self.resident_association_bytes, self.resident_associations) =
+            resident::charge_association(
+                self.resident_association_bytes,
+                self.resident_associations,
+                association_weight::<P>(),
+            );
         true
     }
 
