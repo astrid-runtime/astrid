@@ -254,6 +254,13 @@ pub(super) fn dns_bound_effect<I,T,Effect>(live:bool, input:I, effect:Effect)
     if live { Some(effect(input)) } else { None }
 }
 
+/// A missing device or caller binding cannot admit a DNS worker.
+pub(super) fn dns_worker_may_start(observed:Option<Option<bool>>) -> (out:bool)
+    ensures out == (observed == Some(Some(true))),
+{
+    observed == Some(Some(true))
+}
+
 /// Return the worker's owned admission only after its start check and resolver step.
 pub(super) fn run_admitted_dns_work<Work,Input,T,Gate,Resolve>(
     work:Work, input:Input, gate:Gate, resolve:Resolve,

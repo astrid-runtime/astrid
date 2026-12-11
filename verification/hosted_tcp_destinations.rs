@@ -533,19 +533,25 @@ fn dns_poll_uses_bound_input<I,T,Effect>(bound:bool, live_device:bool, cancelled
 fn dns_worker_start_respects_principal_retirement<I,T,Effect>(
     instance_closed:bool,
     entries:&std::collections::HashMap<u64,crate::principal_invocation_state::PrincipalInvocation>,
-    key:u64, input:I, effect:Effect,
+    key:u64, device_live:bool, bound:bool, cancelled:bool, input:I, effect:Effect,
 ) -> (out:Option<T>)
     where Effect:FnOnce(I)->T,
     requires vstd::std_specs::hash::hash_map_inv(entries),
-        !instance_closed && !crate::principal_invocation_state::binding(entries@,key).0
+        device_live && bound && !cancelled && !instance_closed && !crate::principal_invocation_state::binding(entries@,key).0
             ==> effect.requires((input,)),
-    ensures if instance_closed || crate::principal_invocation_state::binding(entries@,key).0 {
+    ensures if !device_live || !bound || cancelled || instance_closed || crate::principal_invocation_state::binding(entries@,key).0 {
         out.is_none()
     } else {
         out matches Some(value) && effect.ensures((input,),value)
     },
 {
-    let live = crate::principal_invocation_state::may_start_locked(instance_closed,entries,&key);
+    let observed = if device_live {
+        Some(if bound {
+            Some(!cancelled && crate::principal_invocation_state::may_start_locked(
+                instance_closed,entries,&key))
+        } else { None })
+    } else { None };
+    let live = crate::tcp_destinations::dns_worker_may_start(observed);
     crate::tcp_destinations::dns_bound_effect(live,input,effect)
 }
 

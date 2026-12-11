@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "DNS worker may start without a live binding",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "ensures out == (observed == Some(Some(true))),",
+            "ensures observed == Some(Some(true)) ==> out,"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "DNS audit completion may ignore a lost guest binding",
         Path("verification/hosted_tcp_destinations.rs"),
         lambda source: replace_once(source,

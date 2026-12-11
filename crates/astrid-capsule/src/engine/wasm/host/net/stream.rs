@@ -208,12 +208,13 @@ impl DnsWork {
                                 crate::engine::wasm::PrincipalInvocationGuard::may_start,
                             )
                     })
-                    .unwrap_or(false)
+                    .ok()
             };
-        match &self.admission.device {
-            Some(device) => device.with_live_poll(bound).unwrap_or(false),
-            None => bound(),
-        }
+        let observed = match &self.admission.device {
+            Some(device) => device.with_live_poll(bound),
+            None => Some(bound()),
+        };
+        super::destinations::dns_worker_may_start(observed)
     }
 }
 
