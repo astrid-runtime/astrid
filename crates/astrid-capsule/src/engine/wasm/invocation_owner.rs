@@ -13,6 +13,14 @@ pub(super) fn select_principal(
         .map_or_else(astrid_core::PrincipalId::default, Clone::clone)
 }
 
+pub(super) fn begin_tracked<T, P, G>(
+    tracker: Option<&T>,
+    principal: &P,
+    begin: impl FnOnce(&T, &P) -> Option<G>,
+) -> Option<Option<G>> {
+    admission::begin_tracked(tracker, principal, begin)
+}
+
 /// Unstamped runtimes use invocation-scoped authority. A stamped runtime
 /// requires an actual observation of its immutable owner.
 pub(super) fn accepts(expected: Option<PrincipalUid>, observed: Option<PrincipalUid>) -> bool {

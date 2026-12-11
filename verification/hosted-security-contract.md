@@ -491,7 +491,9 @@ exact installed handle returned by route publication to the hook constructor.
 The native invocation applies its own runtime admission. Its checked
 principal selector uses the loaded owner for this callerless hook and
 defaults only when there is no reserved owner. The same selected principal
-flows into invocation tracking and the profile checks.
+flows into invocation tracking and the profile checks. The checked tracker
+handoff binds the original tracker and principal. A tracked refusal stops
+the invocation, while an absent tracker permits the existing untracked path.
 
 For explicit removal, the verified scope selector applies the full-runtime
 fence to the exact removed handle only when the registry selected teardown.

@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "restart invocation treats a retired tracker as untracked",
+            Path("crates/astrid-capsule/src/engine/wasm/invocation_owner/admission.rs"),
+            lambda text: replace_once(text,
+                "Some(tracker) => Some(Some(begin(tracker, principal)?)),",
+                "Some(tracker) => Some(begin(tracker, principal)),"),
+        ),
+        (
             "callerless restart invocation can substitute the default principal for its owner",
             Path("crates/astrid-capsule/src/engine/wasm/invocation_owner/admission.rs"),
             lambda text: replace_once(text,

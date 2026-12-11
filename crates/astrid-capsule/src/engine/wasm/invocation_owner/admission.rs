@@ -15,6 +15,26 @@ pub(super) fn select_principal<'a, P>(
     }
 }
 
+/// Admit the exact invoking principal through the supplied runtime tracker.
+pub(super) fn begin_tracked<T, P, G, Begin: FnOnce(&T, &P) -> Option<G>>(
+    tracker: Option<&T>, principal: &P, begin: Begin,
+) -> (out: Option<Option<G>>)
+    requires tracker matches Some(tracker) ==> begin.requires((tracker, principal)),
+    ensures match tracker {
+        None => out == Some(None),
+        Some(tracker) => match out {
+            Some(Some(guard)) => begin.ensures((tracker, principal), Some(guard)),
+            Some(None) => false,
+            None => begin.ensures((tracker, principal), None),
+        },
+    },
+{
+    match tracker {
+        Some(tracker) => Some(Some(begin(tracker, principal)?)),
+        None => Some(None),
+    }
+}
+
 pub(super) fn accepts(expected: Option<[u8; 32]>, observed: Option<[u8; 32]>) -> (admitted: bool)
     ensures admitted == match expected {
         None => true,

@@ -3179,16 +3179,14 @@ impl ExecutionEngine for WasmEngine {
                 ),
             });
         }
-        let _invocation_guard = match self.principal_invocations.as_ref() {
-            Some(tracker) => match tracker.begin(&invoking_principal) {
-                Some(guard) => Some(guard),
-                None => {
-                    return Ok(crate::capsule::InterceptResult::Deny {
-                        reason: format!("principal '{invoking_principal}' capsule view is retired"),
-                    });
-                },
-            },
-            None => None,
+        let Some(_invocation_guard) = invocation_owner::begin_tracked(
+            self.principal_invocations.as_ref(),
+            &invoking_principal,
+            PrincipalInvocationTracker::begin,
+        ) else {
+            return Ok(crate::capsule::InterceptResult::Deny {
+                reason: format!("principal '{invoking_principal}' capsule view is retired"),
+            });
         };
 
         // Per-invocation timing for the live "sample" view (#816

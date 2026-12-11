@@ -380,6 +380,23 @@ fn callerless_restart_invocation_keeps_its_runtime_owner(owner: Option<&u64>, de
     }
 }
 
+fn restart_hook_admits_its_owner_on_the_selected_tracker(
+    owner: Option<&u64>, default: u64, tracker: Option<&u64>, retired: bool,
+) -> (out: Option<Option<(u64, u64)>>)
+    ensures out == match tracker {
+        None => Some(None),
+        Some(tracker) => if retired { None }
+            else { Some(Some((*tracker, match owner { Some(owner) => *owner, None => default }))) },
+    },
+{
+    let principal = callerless_restart_invocation_keeps_its_runtime_owner(owner, default);
+    crate::invocation_owner_admission::begin_tracked(tracker, &principal,
+        |selected: &u64, principal: &u64| -> (guard: Option<(u64, u64)>)
+            ensures guard == if retired { None } else { Some((*selected, *principal)) },
+        { if retired { None } else { Some((*selected, *principal)) } },
+    )
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,
