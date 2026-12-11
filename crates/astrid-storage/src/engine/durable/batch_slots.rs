@@ -132,6 +132,76 @@ pub(super) open spec fn captured_key<R,L,P,I>(id:ObjectId,records:Seq<(ObjectId,
     )
 }
 
+proof fn capture_keys_extend(ids:Seq<ObjectId>,n:int,pending:Seq<ObjectId>,indexed:Seq<ObjectId>,
+    next_pending:Seq<ObjectId>,next_indexed:Seq<ObjectId>)
+    requires 0 <= n < ids.len(),
+        pending.no_duplicates(), indexed.no_duplicates(),
+        pending.to_set().disjoint(indexed.to_set()),
+        pending.to_set().subset_of(ids.take(n).to_set()),
+        indexed.to_set().subset_of(ids.take(n).to_set()),
+        !pending.to_set().contains(ids[n]), !indexed.to_set().contains(ids[n]),
+        (next_pending == pending && next_indexed == indexed)
+            || (next_pending == pending.push(ids[n]) && next_indexed == indexed)
+            || (next_pending == pending && next_indexed == indexed.push(ids[n])),
+    ensures next_pending.no_duplicates(), next_indexed.no_duplicates(),
+        next_pending.to_set().disjoint(next_indexed.to_set()),
+        next_pending.to_set().subset_of(ids.take(n+1).to_set()),
+        next_indexed.to_set().subset_of(ids.take(n+1).to_set()),
+{
+    broadcast use vstd::seq_lib::lemma_seq_contains_after_push;
+    let prefix = ids.take(n);
+    let extended = ids.take(n+1);
+    let id = ids[n];
+    assert(extended =~= prefix.push(id));
+    prefix.to_set_ensures();
+    extended.to_set_ensures();
+    pending.to_set_ensures();
+    indexed.to_set_ensures();
+    next_pending.to_set_ensures();
+    next_indexed.to_set_ensures();
+    assert(next_pending.no_duplicates()) by {
+        assert forall|i:int,j:int| 0 <= i < j < next_pending.len() implies
+            #[trigger] next_pending[i] != #[trigger] next_pending[j] by {
+            if j == pending.len() {
+                assert(pending.contains(next_pending[i]));
+                assert(next_pending[j] == id);
+            }
+        };
+    };
+    assert(next_indexed.no_duplicates()) by {
+        assert forall|i:int,j:int| 0 <= i < j < next_indexed.len() implies
+            #[trigger] next_indexed[i] != #[trigger] next_indexed[j] by {
+            if j == indexed.len() {
+                assert(indexed.contains(next_indexed[i]));
+                assert(next_indexed[j] == id);
+            }
+        };
+    };
+    assert forall|key:ObjectId| #[trigger] next_pending.to_set().contains(key) implies
+        extended.to_set().contains(key) && !next_indexed.to_set().contains(key) by {
+        if pending.contains(key) {
+            assert(pending.to_set().contains(key));
+            assert(prefix.to_set().contains(key));
+            assert(prefix.contains(key));
+            assert(!indexed.to_set().contains(key));
+            assert(!indexed.contains(key));
+            if next_indexed.contains(key) { assert(key == id); }
+        } else {
+            assert(key == id);
+            assert(next_indexed == indexed);
+        }
+    };
+    assert forall|key:ObjectId| #[trigger] next_indexed.to_set().contains(key) implies
+        extended.to_set().contains(key) by {
+        if indexed.contains(key) {
+            assert(indexed.to_set().contains(key));
+            assert(prefix.to_set().contains(key));
+            assert(prefix.contains(key));
+        }
+        else { assert(key == id); }
+    };
+}
+
 /// Check pending WAL first for every missing object, consulting the index only on a miss.
 #[expect(clippy::too_many_lines, reason = "Verus loop invariants and proof blocks account for most lines")]
 pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pending:P,index:I)
@@ -141,6 +211,10 @@ pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pen
         forall|id:ObjectId| #[trigger] pending.requires((id,)),
         forall|id:ObjectId| #[trigger] index.requires((id,)),
     ensures
+        out.pending@.map(|_,row:(ObjectId,R)| row.0).no_duplicates(),
+        out.locations@.map(|_,row:(ObjectId,L)| row.0).no_duplicates(),
+        out.pending@.map(|_,row:(ObjectId,R)| row.0).to_set().disjoint(
+            out.locations@.map(|_,row:(ObjectId,L)| row.0).to_set()),
         forall|id:ObjectId| #[trigger] missing@.contains_key(id) ==>
             captured_key(id,out.pending@,out.locations@,pending,index),
         forall|i:int| 0 <= i < out.pending.len() ==> {
@@ -165,10 +239,27 @@ pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pen
         assert(original.unref().contains(*original[i]));
         assert(original.unref().to_set().contains(*original[i]));
     };
+    let ghost ids = original.unref();
+    assert forall|i:int,j:int| 0 <= i < j < ids.len() implies #[trigger] ids[i] != #[trigger] ids[j] by {
+        assert(ids[i] == *original[i]);
+        assert(ids[j] == *original[j]);
+        assert(original[i] != original[j]);
+        if ids[i] == ids[j] {
+            assert(original[i] == original[j]);
+        }
+    };
+    assert(ids.no_duplicates());
     let ghost mut visited = 0int;
     loop
         invariant 0 <= visited <= missing.len(), original.len() == missing.len(),
             keys.remaining() == original.skip(visited), original.unref().to_set() == missing@.dom(),
+            ids == original.unref(), ids.no_duplicates(),
+            records@.map(|_,row:(ObjectId,R)| row.0).no_duplicates(),
+            locations@.map(|_,row:(ObjectId,L)| row.0).no_duplicates(),
+            records@.map(|_,row:(ObjectId,R)| row.0).to_set().disjoint(
+                locations@.map(|_,row:(ObjectId,L)| row.0).to_set()),
+            records@.map(|_,row:(ObjectId,R)| row.0).to_set().subset_of(ids.take(visited).to_set()),
+            locations@.map(|_,row:(ObjectId,L)| row.0).to_set().subset_of(ids.take(visited).to_set()),
             forall|i:int| 0 <= i < visited ==>
                 captured_key(*#[trigger] original[i],records@,locations@,pending,index),
             forall|i:int| 0 <= i < original.len() ==> missing@.contains_key(*#[trigger] original[i]),
@@ -204,6 +295,20 @@ pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pen
         assert(missing@.contains_key(id));
         let ghost prior_records = records@;
         let ghost prior_locations = locations@;
+        let ghost pending_ids = prior_records.map(|_,row:(ObjectId,R)| row.0);
+        let ghost indexed_ids = prior_locations.map(|_,row:(ObjectId,L)| row.0);
+        proof {
+            assert(ids[visited] == id);
+            let prefix = ids.take(visited);
+            prefix.to_set_ensures();
+            assert(!prefix.contains(id)) by {
+                if prefix.contains(id) {
+                    let j = choose|j:int| 0 <= j < prefix.len() && prefix[j] == id;
+                    assert(ids[j] == id);
+                }
+            };
+            assert(!pending_ids.to_set().contains(id) && !indexed_ids.to_set().contains(id));
+        }
         let observed = pending(id);
         if let Some(record) = observed {
             assert(observed == Some(record));
@@ -254,6 +359,16 @@ pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pen
             }
         }
         proof {
+            let pending_after = records@.map(|_,row:(ObjectId,R)| row.0);
+            let indexed_after = locations@.map(|_,row:(ObjectId,L)| row.0);
+            if records.len() > prior_records.len() {
+                assert(pending_after =~= pending_ids.push(id));
+                assert(indexed_after == indexed_ids);
+            } else if locations.len() > prior_locations.len() {
+                assert(indexed_after =~= indexed_ids.push(id));
+                assert(pending_after == pending_ids);
+            }
+            capture_keys_extend(ids,visited,pending_ids,indexed_ids,pending_after,indexed_after);
             assert forall|row:(ObjectId,R)| #[trigger] prior_records.contains(row) implies records@.contains(row) by {
                 let i = choose|i:int| 0 <= i < prior_records.len() && #[trigger] prior_records[i] == row;
                 assert(records@[i] == prior_records[i]);

@@ -620,3 +620,13 @@ def audit_durability_consumers():
             "{ collect_physical_span(IndexedTable::new(),part,media,base,n,format,hash,identify) };",
         ),
     )
+    yield (
+        "projection capture duplicates an indexed request",
+        Path("crates/astrid-storage/src/engine/durable/batch_slots.rs"),
+        lambda text: replace_once(
+            text,
+            "                locations.push((id,at));",
+            "                locations.push((id,at));\n"
+            "                if let Some(again) = index(id) { locations.push((id,again)); }",
+        ),
+    )
