@@ -3,6 +3,30 @@ use std::collections::HashMap;
 use vstd::prelude::*;
 
 verus! {
+/// Records whether this checkout can return a component to the warm pool.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CheckoutState { Idle, Entered, Returned }
+
+impl CheckoutState {
+    pub(super) fn begin_call(&mut self)
+        ensures *final(self) == Self::Entered,
+    {
+        *self = Self::Entered;
+    }
+
+    pub(super) fn complete_call(&mut self)
+        ensures *final(self) == Self::Returned,
+    {
+        *self = Self::Returned;
+    }
+
+    pub(super) fn reusable(self) -> (allowed: bool)
+        ensures allowed == (self != Self::Entered),
+    {
+        !matches!(self, Self::Entered)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Policy { Discard, ResetAndReuse, PreserveAndReuse }
 

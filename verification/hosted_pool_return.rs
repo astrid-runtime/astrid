@@ -16,6 +16,24 @@ fn checkout(healthy: bool, free: bool, empty: bool, responses: &HashMap<u64, u64
         ensures r == (value.0, reset), { (value.0, reset) })
 }
 
+/// A cancelled or failed guest call cannot return either checkout kind to the pool.
+fn return_after_guest_entry(
+    returned: bool, healthy: bool, free: bool, empty: bool, responses: &HashMap<u64, u64>, store: u64,
+) -> (out: Returned<(u64, bool)>)
+    requires vstd::std_specs::hash::hash_map_inv(responses),
+    ensures match out {
+        Returned::Warm((id, reset)) => returned && healthy && id == store && reset == free
+            && (!free || (empty && responses@.len() == 0)),
+        Returned::Retired((id, reset)) => id == store && reset
+            && (!returned || !healthy || (free && (!empty || responses@.len() != 0))),
+    },
+{
+    let mut state = crate::pool_return::CheckoutState::Idle;
+    state.begin_call();
+    if returned { state.complete_call(); }
+    checkout(state.reusable() && healthy, free, empty, responses, store)
+}
+
 #[derive(Clone,Copy)]
 struct Identity { owner:u128, principal:u128 }
 

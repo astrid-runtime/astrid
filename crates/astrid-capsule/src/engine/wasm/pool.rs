@@ -304,7 +304,7 @@ impl CapsuleInstancePool {
             pooled: Some(pooled),
             available: Arc::clone(&self.available),
             reset_resources_on_return: self.reset_resources_on_return,
-            reusable: true,
+            call_state: return_policy::CheckoutState::Idle,
             _permit: permit,
         })
     }
@@ -415,17 +415,17 @@ pub(super) struct PoolCheckout {
     /// Mirrors [`CapsuleInstancePool::reset_resources_on_return`]; copied at
     /// checkout so the drop path needs no back-pointer to the pool.
     reset_resources_on_return: bool,
-    reusable: bool,
+    call_state: return_policy::CheckoutState,
     _permit: OwnedSemaphorePermit,
 }
 
 impl PoolCheckout {
     pub(super) fn begin_call(&mut self) {
-        self.reusable = false;
+        self.call_state.begin_call();
     }
 
     pub(super) fn complete_call(&mut self) {
-        self.reusable = true;
+        self.call_state.complete_call();
     }
 
     /// The leased instance handle (`Copy`), for typed-func lookup. Taking it
@@ -446,7 +446,7 @@ impl Drop for PoolCheckout {
         if let Some(pooled) = self.pooled.take() {
             let state = pooled.store.data();
             let decision = return_policy::policy(
-                self.reusable && pooled.store.can_reuse(),
+                self.call_state.reusable() && pooled.store.can_reuse(),
                 self.reset_resources_on_return,
                 &state.active_http_streams,
                 || state.resource_table.is_empty(),

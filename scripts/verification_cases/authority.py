@@ -300,6 +300,11 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "pool permits reuse after entering a guest that did not return",
+            Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs"),
+            lambda text: replace_once(text, "*self = Self::Entered;", "*self = Self::Idle;"),
+        ),
+        (
             "restart invocation omits the admitted environment read",
             Path("crates/astrid-capsule/src/engine/wasm/invocation_owner/admission.rs"),
             lambda text: replace_once(text, "Some(read(backend, uid, capsule))", "None"),
