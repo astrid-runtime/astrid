@@ -17,6 +17,16 @@ def consumer_defects():
     yield from authority.live_token_consumers()
     yield from tcp.audit_and_peer_defects()
     yield (
+        "recovered arena reader can retain its previous generation",
+        Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "        ensures reader.file == file, reader.generation != previous,\n            reader.generation == if previous == u64::MAX { 0 } else { previous + 1 },",
+            "        ensures reader.file == file,",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "recovery readiness loses the exact installed state",
         Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
         lambda text: replace_once(

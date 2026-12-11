@@ -398,7 +398,11 @@ state whose root map reached publication. The identity consumer samples that
 map by the requested owner. The checked activation handoff calls installation
 with that recovered state before publishing the usable lifecycle. The native
 installation restores roots, indexes, files, WAL and the arena reader under
-the writer guard. Lock acquisition, worker coordination, physical recovery,
+the writer guard. The checked arena reader constructor pairs that recovered
+file with the successor generation, which differs from the prior generation
+even on wraparound. The writer takes its generation from this reader. A
+composed check rejects the prior generation before native file decoding.
+Lock acquisition, worker coordination, physical recovery,
 field-level installation and atomic visibility remain refinement obligations. A test updates the target
 row between the two reads and checks that the result still comes from the
 original root. The production dependent-read helper also checks that any

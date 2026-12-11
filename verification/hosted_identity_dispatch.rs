@@ -150,6 +150,15 @@ fn snapshot_capture_uses_the_requested_owner(
     )
 }
 
+fn recovered_arena_read_rejects_the_previous_generation(
+    file: u64, previous: u64, object: crate::ObjectId, location: crate::ArenaLocation,
+) -> (out: Result<Option<u64>, u8>)
+    ensures out == Ok(None),
+{
+    let reader = crate::read_admission::Reader::recovered(file, previous);
+    reader.read(previous, object, location, |file: &u64, _, _| Ok(*file))
+}
+
 fn recovered_identity_activation_installs_the_exact_state(
     recovered: Result<(u64, u64), u8>,
 ) -> (out: Result<(u64, u64), u8>)

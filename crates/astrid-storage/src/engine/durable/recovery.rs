@@ -516,7 +516,7 @@ where
         drop(inner.representations.take());
         drop(self.arena_reader.write().take());
         self.object_cache.clear();
-        let next_generation = inner.arena_generation.wrapping_add(1);
+        let previous_generation = inner.arena_generation;
         let attempts = self.recovery_policy.attempts().get();
         let mut last_error = None;
         for attempt in 0..attempts {
@@ -558,11 +558,10 @@ where
                         .map(super::checkpoint_worker::wrap_representations);
                     *self.wal.lock() = wal;
                     inner.poisoned = false;
-                    inner.arena_generation = next_generation;
-                    *self.arena_reader.write() = Some(ArenaReader {
-                        file: recovered.arena_reader,
-                        generation: next_generation,
-                    });
+                    let reader =
+                        ArenaReader::recovered(recovered.arena_reader, previous_generation);
+                    inner.arena_generation = reader.generation();
+                    *self.arena_reader.write() = Some(reader);
                 },
                 |()| {
                     self.lifecycle

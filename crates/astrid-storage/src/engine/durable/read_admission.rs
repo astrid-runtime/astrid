@@ -17,6 +17,21 @@ pub(super) struct Reader<F> {
 }
 
 impl<F> Reader<F> {
+    /// Pair the reopened file with the next generation of the writer state.
+    pub(super) fn recovered(file: F, previous: u64) -> (reader: Self)
+        ensures reader.file == file, reader.generation != previous,
+            reader.generation == if previous == u64::MAX { 0 } else { previous + 1 },
+    {
+        let generation = previous.wrapping_add(1);
+        Self { file, generation }
+    }
+
+    pub(super) fn generation(&self) -> (generation: u64)
+        ensures generation == self.generation,
+    {
+        self.generation
+    }
+
     pub(super) fn read<'a,R,E,D:FnOnce(&'a F,ObjectId,ArenaLocation)->Result<R,E>>(
         &'a self,expected:u64,id:ObjectId,location:ArenaLocation,decode:D,
     ) -> (out:Result<Option<R>,E>)
