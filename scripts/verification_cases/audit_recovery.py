@@ -546,3 +546,12 @@ def audit_durability_consumers():
             "        if false { publish(batch,owner,id,record,put); }",
         ),
     )
+    yield (
+        "projection batch admits a retired generation",
+        Path("crates/astrid-storage/src/engine/durable/batch_slots.rs"),
+        lambda text: replace_once(
+            text,
+            "if self.generation == current { Some(BatchPublication",
+            "if self.generation <= current { Some(BatchPublication",
+        ),
+    )

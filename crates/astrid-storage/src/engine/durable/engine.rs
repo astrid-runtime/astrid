@@ -218,24 +218,26 @@ where
             let Some(reader) = reader_guard.as_ref() else {
                 return Err(DurableError::Closed);
             };
-            if reader.generation != generation {
+            let Some(batch_read) =
+                super::batch_slots::BatchRead::begin(generation, reader.generation)
+            else {
                 continue;
-            }
+            };
             let mut loaded =
                 read_indexed_objects(&reader.file, &locations, &self.identity, self.limits)?;
             loaded.extend(pending);
             drop(reader_guard);
             let inner = self.lock_usable_with(&mut recovery)?;
-            if inner.arena_generation != generation {
+            let Some(permit) = batch_read.confirm(inner.arena_generation) else {
                 continue;
-            }
+            };
             super::batch_slots::publish_all(
+                permit,
                 &mut batch,
                 principal,
                 ids,
                 loaded.into_iter().collect(),
                 |owner, object, record| self.object_cache.insert(owner, object, record),
-                vstd::prelude::Ghost::assume_new(),
                 vstd::prelude::Ghost::assume_new(),
             );
             return Ok(batch.records);

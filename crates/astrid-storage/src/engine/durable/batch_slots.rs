@@ -115,37 +115,73 @@ pub(super) fn publish<P,R,F>(batch:&mut Batch<R>,owner:&P,id:ObjectId,loaded:R,i
     let cached = insert(owner,id,loaded);
     install(batch.records.as_mut_slice(),&batch.missing,id,&cached);
 }
+/// A reader matched to the generation captured with the batch's locations.
+pub(super) struct BatchRead {
+    generation:u64,
+}
+
+impl BatchRead {
+    pub(super) closed spec fn captured(&self) -> u64 { self.generation }
+
+    pub(super) fn begin(captured:u64,reader:u64) -> (out:Option<Self>)
+        ensures out.is_some() == (captured == reader),
+            out matches Some(read) ==> read.captured() == captured && read.captured() == reader,
+    {
+        if captured == reader { Some(Self { generation:captured }) } else { None }
+    }
+
+    /// Confirm the captured generation while the caller holds the engine lock.
+    pub(super) fn confirm(self,current:u64) -> (out:Option<BatchPublication>)
+        ensures out.is_some() == (self.captured() == current),
+            out matches Some(permit) ==> permit.generation() == self.captured()
+                && permit.generation() == current,
+    {
+        if self.generation == current { Some(BatchPublication { #[cfg(verus_keep_ghost)] generation:current }) } else { None }
+    }
+}
+
+pub(super) struct BatchPublication {
+    #[cfg(verus_keep_ghost)]
+    generation:u64,
+}
+
+impl BatchPublication {
+    pub(super) closed spec fn generation(&self) -> u64 { self.generation }
+}
+
 pub(super) open spec fn ready<R>(missing:Map<ObjectId,Vec<usize>>,loaded:Seq<(ObjectId,R)>,id:ObjectId,slot:int) -> bool {
     waiting(missing,id,slot) && (exists|i:int| 0 <= i < loaded.len() && #[trigger] loaded[i].0 == id)
 }
 
+pub(super) type BatchWitness<R> = (Seq<(ObjectId,R)>,spec_fn(ObjectId,Arc<R>)->bool);
+
 /// Publish fetched records in order, preserving the provenance of every slot.
-pub(super) fn publish_all<P,R,F>(batch:&mut Batch<R>,owner:&P,_ids:&[ObjectId],
+pub(super) fn publish_all<P,R,F>(_permit:BatchPublication,batch:&mut Batch<R>,owner:&P,_ids:&[ObjectId],
     loaded:Vec<(ObjectId,R)>,insert:F,
-    Ghost(input):Ghost<Seq<(ObjectId,R)>>, Ghost(bound):Ghost<spec_fn(ObjectId,Arc<R>)->bool>)
+    Ghost(witness):Ghost<BatchWitness<R>>)
     where F:Fn(&P,ObjectId,R)->Arc<R>,
     requires btree_map_inv(&old(batch).missing),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
-        indexed(old(batch).missing@,_ids@), old(batch).records.len() == _ids.len(), input == loaded@,
+        indexed(old(batch).missing@,_ids@), old(batch).records.len() == _ids.len(), witness.0 == loaded@,
         forall|key:ObjectId,r:R| #[trigger] insert.requires((owner,key,r)),
         forall|i:int| 0 <= i < _ids.len() && (#[trigger] old(batch).records@[i]).is_some() ==>
-            bound(_ids@[i],old(batch).records@[i].unwrap()),
+            (witness.1)(_ids@[i],old(batch).records@[i].unwrap()),
         forall|i:int,cached:Arc<R>| 0 <= i < loaded@.len()
             && #[trigger] insert.ensures((owner,loaded@[i].0,loaded@[i].1),cached)
-            ==> bound(loaded@[i].0,cached),
+            ==> (witness.1)(loaded@[i].0,cached),
     ensures
-        forall|i:int| 0 <= i < _ids.len() && ready(old(batch).missing@,input,_ids@[i],i)
+        forall|i:int| 0 <= i < _ids.len() && ready(old(batch).missing@,witness.0,_ids@[i],i)
             ==> (#[trigger] final(batch).records@[i]).is_some(),
         final(batch).missing == old(batch).missing, final(batch).records.len() == _ids.len(),
         forall|i:int| 0 <= i < _ids.len() && (#[trigger] final(batch).records@[i]).is_some()
-            ==> bound(_ids@[i],final(batch).records@[i].unwrap()),
+            ==> (witness.1)(_ids@[i],final(batch).records@[i].unwrap()),
         forall|i:int| 0 <= i < _ids.len() && !waiting(old(batch).missing@,_ids@[i],i)
             ==> #[trigger] final(batch).records@[i] == old(batch).records@[i],
 {
-    let ghost records = input;
+    let ghost records = witness.0;
     let mut iter = loaded.into_iter();
     let ghost mut position = 0int;
     loop
-        invariant records == input, 0 <= position <= records.len(), iter.remaining() == records.skip(position),
+        invariant records == witness.0, 0 <= position <= records.len(), iter.remaining() == records.skip(position),
             batch.missing == old(batch).missing, btree_map_inv(&batch.missing),
             indexed(batch.missing@,_ids@), batch.records.len() == _ids.len(),
             forall|i:int| 0 <= i < _ids.len() && ready(batch.missing@,records.take(position),_ids@[i],i)
@@ -154,16 +190,16 @@ pub(super) fn publish_all<P,R,F>(batch:&mut Batch<R>,owner:&P,_ids:&[ObjectId],
             forall|key:ObjectId,r:R| #[trigger] insert.requires((owner,key,r)),
             forall|i:int,cached:Arc<R>| 0 <= i < records.len()
                 && #[trigger] insert.ensures((owner,records[i].0,records[i].1),cached)
-                ==> bound(records[i].0,cached),
+                ==> (witness.1)(records[i].0,cached),
             forall|i:int| 0 <= i < _ids.len() && (#[trigger] batch.records@[i]).is_some()
-                ==> bound(_ids@[i],batch.records@[i].unwrap()),
+                ==> (witness.1)(_ids@[i],batch.records@[i].unwrap()),
             forall|i:int| 0 <= i < _ids.len() && !waiting(batch.missing@,_ids@[i],i)
                 ==> #[trigger] batch.records@[i] == old(batch).records@[i],
         decreases records.len()-position,
     {
         let Some((id,record)) = iter.next() else {
             assert(position == records.len());
-            assert(records.take(position) =~= input);
+            assert(records.take(position) =~= witness.0);
             return;
         };
         assert((id,record) == records[position]);
@@ -179,10 +215,10 @@ pub(super) fn publish_all<P,R,F>(batch:&mut Batch<R>,owner:&P,_ids:&[ObjectId],
                 && forall|i:int| 0 <= i < _ids.len() ==> #[trigger] batch.records@[i] ==
                     if waiting(batch.missing@,id,i) { Some(cached) } else { before[i] };
             assert(insert.ensures((owner,records[position].0,records[position].1),kept));
-            assert(bound(id,kept));
+            assert((witness.1)(id,kept));
             assert forall|i:int| 0 <= i < _ids.len() implies {
                 let row = #[trigger] batch.records@[i];
-                &&& row.is_some() ==> bound(_ids@[i],row.unwrap())
+                &&& row.is_some() ==> (witness.1)(_ids@[i],row.unwrap())
                 &&& !waiting(batch.missing@,_ids@[i],i) ==> row == old(batch).records@[i]
             } by {
                 if waiting(batch.missing@,id,i) {

@@ -89,6 +89,16 @@ fn publish_one<P,F,I>(owner:&P,ids:&[ObjectId],id:ObjectId,loaded:ObjectRecord,p
     batch.records
 }
 
+/// Join the two generation checks used on either side of the unlocked read.
+fn projection_batch_permit(captured:u64,reader:u64,current:u64)
+    -> (out:Option<slots::BatchPublication>)
+    ensures out.is_some() == (captured == reader && reader == current),
+        out matches Some(permit) ==> permit.generation() == captured
+            && permit.generation() == reader && permit.generation() == current,
+{
+    slots::BatchRead::begin(captured,reader)?.confirm(current)
+}
+
 /// A competing generation or a missing object cannot publish a stale load.
 fn readmission<P:Copy>(owner:P,key:ObjectId,observed:u64,current:u64,indexed:Option<ObjectId>,
     pending:Option<ObjectId>,loaded:ObjectRecord) -> (out:Option<(P,ObjectId,ObjectRecord)>)
