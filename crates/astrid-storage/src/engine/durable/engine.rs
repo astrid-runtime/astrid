@@ -1,5 +1,5 @@
 use super::format::read_current_indexed_object;
-use super::read_admission::{self, Attempt};
+use super::read_admission;
 use super::{
     ARENA_FILE, ARENA_MAGIC, Arc, BTreeMap, BTreeSet, ClosureObjects, DurableEngine, DurableError,
     DurableInner, FaultPoint, InsertOutcome, LIFECYCLE_REQUIRES_RECOVERY, LIFECYCLE_USABLE,
@@ -111,7 +111,7 @@ where
                     id,
                 )
             };
-            match read_admission::attempt_snapshot(
+            let attempt = read_admission::attempt_snapshot(
                 principal,
                 snapshot,
                 |generation, object, location| {
@@ -135,10 +135,9 @@ where
                         &mut recovery,
                     )
                 },
-            )? {
-                Attempt::Found(record) => return Ok(Some(record)),
-                Attempt::Missing => return Ok(None),
-                Attempt::Retry => {},
+            )?;
+            if let core::ops::ControlFlow::Break(record) = read_admission::finish_attempt(attempt) {
+                return Ok(record);
             }
         }
     }

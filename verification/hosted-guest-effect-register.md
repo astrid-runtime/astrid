@@ -524,7 +524,9 @@ authenticated frame provenance through the durable fallback.
 A pending write-ahead log record selected at the requested ID takes
 precedence over the arena. The composed consumer checks that its owned
 contents survive retention only while the generation still matches
-and the object remains indexed or pending.
+and the object remains indexed or pending. The production completion
+step preserves the returned record, reports absence only on a missing
+attempt, and requests a fresh snapshot on retry.
 Both readers pass only the slot returned by leaf lookup to value
 resolution. A lookup error or missing slot returns directly, and a
 resolution error is preserved.

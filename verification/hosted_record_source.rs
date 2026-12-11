@@ -46,7 +46,7 @@ fn indexed_fallback_preserves_record<M,H,I>(
             (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == id.digest())
     },
 {
-    use crate::{indexed_frame,read_admission::Attempt};
+    use crate::indexed_frame;
     let engine = |principal:&u64,key:ObjectId|
         -> (result:Result<Option<ObjectRecord>,Option<indexed_frame::SingleError<M::Error>>>)
         ensures reader.generation != generation ==> result == Err(None),
@@ -59,9 +59,10 @@ fn indexed_fallback_preserves_record<M,H,I>(
         match crate::hosted_batch_slots::indexed_attempt_preserves_authenticated_record(
             principal,key,generation,loc,reader,format,hash,identify,
         ) {
-            Ok(Attempt::Found(record)) => Ok(Some(record)),
-            Ok(Attempt::Missing) => Ok(None),
-            Ok(Attempt::Retry) => Err(None),
+            Ok(attempt) => match crate::read_admission::finish_attempt(attempt) {
+                core::ops::ControlFlow::Break(record) => Ok(record),
+                core::ops::ControlFlow::Continue(()) => Err(None),
+            },
             Err(error) => Err(Some(error)),
         }
     };

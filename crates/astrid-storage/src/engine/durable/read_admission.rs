@@ -151,6 +151,23 @@ pub(super) fn retain_indexed<P,L,W,R,C,F>(
 
 pub(super) enum Attempt<C> { Missing, Retry, Found(C) }
 
+/// Translate one attempt into a reply or another snapshot iteration.
+pub(super) fn finish_attempt<T>(
+    attempt: Attempt<T>,
+) -> (out: core::ops::ControlFlow<Option<T>>)
+    ensures out == match attempt {
+        Attempt::Found(record) => core::ops::ControlFlow::Break(Some(record)),
+        Attempt::Missing => core::ops::ControlFlow::Break(None),
+        Attempt::Retry => core::ops::ControlFlow::Continue(()),
+    },
+{
+    match attempt {
+        Attempt::Found(record) => core::ops::ControlFlow::Break(Some(record)),
+        Attempt::Missing => core::ops::ControlFlow::Break(None),
+        Attempt::Retry => core::ops::ControlFlow::Continue(()),
+    }
+}
+
 pub(super) open spec fn offered<R,L,E,D:FnOnce(u64,ObjectId,L)->Result<Option<R>,E>>(
     id:ObjectId,generation:u64,pending:Option<R>,location:Option<L>,read:D,r:R,
 ) -> bool {

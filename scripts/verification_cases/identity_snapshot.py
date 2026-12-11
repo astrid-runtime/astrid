@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "retry can be reported as missing by durable read completion",
+        Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
+        lambda s: replace_once(
+            s,
+            "ensures out == match attempt {",
+            "ensures !(attempt is Retry) ==> out == match attempt {",
+        ),
+        Path("verification/hosted_record_source.rs"),
+    )
+    yield (
         "pending record retention can lose its current generation or membership",
         Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
         lambda s: replace_once(
