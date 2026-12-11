@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "snapshot can read through an overlay deletion",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda text: replace_once(
+            text,
+            "            None => out == Ok(None),\n            Some(stored) =>",
+            "            None => true,\n            Some(stored) =>",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "dependent snapshot can discard a read or selection error",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda text: replace_once(

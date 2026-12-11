@@ -95,16 +95,17 @@ where
         header: &TreeHeader<P>,
         key: &[u8],
     ) -> StorageResult<Option<Vec<u8>>> {
-        match header.overlay.get(key) {
-            Some(value) => Ok(value.clone()),
-            None => match header
+        super::related_selection::projected_value(
+            header.overlay.get(key),
+            || match header
                 .boundary
                 .filter(|certificate| certificate.matches_tree(header.tree))
             {
                 Some(certificate) => self.read_certified_tree_value(header, key, certificate),
                 None => self.get(header.tree, key),
             },
-        }
+            Clone::clone,
+        )
     }
 
     /// Live principal bound to this context.

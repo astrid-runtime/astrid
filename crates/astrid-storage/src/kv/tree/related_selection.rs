@@ -14,6 +14,33 @@ pub(super) fn address_target<Key, Encode: FnOnce(&[u8], &Key) -> Vec<u8>>(
     (key, address)
 }
 
+/// An overlay deletion is authoritative just like an overlay value.
+pub(super) fn projected_value<'a, V, E, Read, CopyValue>(
+    overlay: Option<&'a Option<V>>, read: Read, copy: CopyValue,
+) -> (out: Result<Option<V>, E>)
+    where Read: FnOnce() -> Result<Option<V>, E>, CopyValue: FnOnce(&'a V) -> V,
+    requires overlay.is_none() ==> read.requires(()),
+        match overlay {
+            Some(entry) => match entry { Some(value) => copy.requires((value,)), None => true },
+            None => true,
+        },
+    ensures match overlay {
+        None => read.ensures((), out),
+        Some(entry) => match entry {
+            None => out == Ok(None),
+            Some(stored) => out matches Ok(Some(value)) && copy.ensures((stored,), value),
+        },
+    },
+{
+    match overlay {
+        Some(entry) => match entry {
+            Some(value) => Ok(Some(copy(value))),
+            None => Ok(None),
+        },
+        None => read(),
+    }
+}
+
 pub(super) fn read_pair<C, H, K, Row, Key, V, E, First, Select, Read>(
     context: C, header: &H, first: K, load: First, select: Select, read: Read,
 ) -> (out: Result<Option<(Key, V)>, E>)

@@ -414,7 +414,9 @@ returned value came from the selected key at that same header, and that a
 missing result corresponds to an absent row. The checked dependent read
 preserves the first load, link selection, or target lookup error unchanged. The checked production row
 constructor preserves the namespace, selected logical key and exact value
-returned by this dependent read. Snapshot and point reads share
+returned by this dependent read. The checked point-read decision uses an
+overlay value or deletion before consulting the durable checkpoint. A deletion
+returns absence without reopening an older value. Snapshot and point reads share
 the same decoded user UUID binding. The production snapshot address check
 proves that the exact returned key is a canonical `user/` address in the
 requested namespace, before JSON decoding can begin. The checked production

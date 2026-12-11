@@ -289,6 +289,16 @@ fn related_identity_read_keeps_the_sampled_root(
     )
 }
 
+fn snapshot_overlay_precedes_the_durable_checkpoint(
+    overlay: Option<&Option<u64>>, checkpoint: Result<Option<u64>, u8>,
+) -> (out: Result<Option<u64>, u8>)
+    ensures out == match overlay { Some(entry) => Ok(*entry), None => checkpoint },
+{
+    crate::related_selection::projected_value(overlay,
+        || -> (stored: Result<Option<u64>, u8>) ensures stored == checkpoint, { checkpoint },
+        |value: &u64| -> (copy: u64) ensures copy == *value, { *value })
+}
+
 fn related_snapshot_propagates_the_first_error(
     first: Result<Option<u64>, u8>, target: Result<u64, u8>, second: Result<Option<u64>, u8>,
 ) -> (out: Result<Option<(u64, u64)>, u8>)
