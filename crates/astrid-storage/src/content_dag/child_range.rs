@@ -75,6 +75,27 @@ proof fn prefix_bound(children:Seq<(ObjectId,u64,u64)>,n:nat)
     } else { assert(children.take(n as int) =~= children); }
 }
 
+/// Read each requested object in order, returning the first source error unchanged.
+pub(crate) fn read_in_order<R,E,F>(ids:&[ObjectId],read:F) -> (out:Result<Vec<Option<R>>,E>)
+    where F:Fn(ObjectId)->Result<Option<R>,E>,
+    requires forall|id:ObjectId| #[trigger] read.requires((id,)),
+    ensures out matches Ok(rows) ==> rows.len() == ids.len() &&
+        forall|i:int| 0 <= i < ids.len() ==> #[trigger] read.ensures((ids@[i],),Ok(rows@[i])),
+{
+    let mut rows = Vec::new();
+    let mut index = 0;
+    while index < ids.len()
+        invariant index <= ids.len(), rows.len() == index,
+            forall|id:ObjectId| #[trigger] read.requires((id,)),
+            forall|i:int| 0 <= i < index ==> #[trigger] read.ensures((ids@[i],),Ok(rows@[i])),
+        decreases ids.len()-index,
+    {
+        rows.push(read(ids[index])?);
+        index = index.saturating_add(1);
+    }
+    Ok(rows)
+}
+
 pub(super) enum LoadError<E> { Source(E), Length(ObjectId), Missing(ObjectId) }
 
 pub(super) open spec fn keys(plan: Seq<Visit>) -> Seq<ObjectId> {

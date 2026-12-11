@@ -192,9 +192,9 @@ impl<P: Ord, E: KvProjectionEngine<P>> ContentSource for TreeContext<'_, P, E> {
     ) -> StorageResult<Vec<Option<Arc<ObjectRecord>>>> {
         // Follow the same source for each element: staged records stay local,
         // and engine misses retain single-read recovery/WAL semantics.
-        ids.iter()
-            .map(|id| self.load_shared_content_object(*id))
-            .collect()
+        crate::content_dag::child_range::read_in_order(ids, |id| {
+            self.load_shared_content_object(id)
+        })
     }
 }
 

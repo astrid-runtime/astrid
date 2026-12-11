@@ -15,6 +15,53 @@ fn accept(record:&ObjectRecord, version:ObjectFormatVersion, length:u64, count:u
     chunk_range::Chunk::from_record(record,version,length,count,depth)
 }
 
+fn load_visits<R,E,L>(plan:&[child_range::Visit], read:L,
+    expected:Ghost<spec_fn(ObjectId)->Result<Option<R>,E>>)
+    -> (out:Result<Vec<(child_range::Visit,R)>,child_range::LoadError<E>>)
+    where L:Fn(ObjectId)->Result<Option<R>,E>,
+    requires forall|id:ObjectId| #[trigger] read.requires((id,)),
+        forall|id:ObjectId,result:Result<Option<R>,E>|
+            #[trigger] read.ensures((id,),result) ==> result == (expected@)(id),
+    ensures out matches Ok(pairs) ==> pairs.len() == plan.len() &&
+        forall|i:int| 0 <= i < plan.len() ==> #[trigger] pairs@[i].0 == plan@[i] &&
+            (expected@)(plan@[i].object) == Ok(Some(pairs@[i].1)),
+{
+    let batch = |ids:Vec<ObjectId>| -> (result:Result<Vec<Option<R>>,E>)
+        ensures result matches Ok(rows) ==> rows.len() == ids.len() &&
+            forall|i:int| 0 <= i < ids.len() ==> (expected@)(#[trigger] ids@[i]) == Ok(rows@[i]),
+        {
+            let result = child_range::read_in_order(&ids, read);
+            proof {
+                if let Ok(rows) = &result {
+                    assert forall|i:int| 0 <= i < ids.len() implies
+                        (expected@)(#[trigger] ids@[i]) == Ok(rows@[i]) by {
+                        assert(read.ensures((ids@[i],), Ok(rows@[i])));
+                    }
+                }
+            }
+            result
+        };
+    let out = child_range::load(plan, batch);
+    proof {
+        if let Ok(pairs) = &out {
+            if plan.len() > 0 {
+                let (ids, rows) = choose|ids:Vec<ObjectId>,rows:Vec<Option<R>>|
+                    ids@ == child_range::keys(plan@) &&
+                    #[trigger] batch.ensures((ids,),Ok(rows)) && rows.len() == pairs.len() &&
+                    forall|i:int| 0 <= i < pairs.len() ==> #[trigger] pairs@[i].0 == plan@[i] &&
+                        rows@[i] == Some(pairs@[i].1);
+                assert forall|i:int| 0 <= i < plan.len() implies
+                    #[trigger] pairs@[i].0 == plan@[i] &&
+                    (expected@)(plan@[i].object) == Ok(Some(pairs@[i].1)) by {
+                    assert(ids@[i] == plan@[i].object);
+                    assert((expected@)(ids@[i]) == Ok(rows@[i]));
+                }
+            }
+        }
+    }
+    out
+}
+
 fn crossing<L>(children:&[(ObjectId,u64,u64)], version:ObjectFormatVersion, load:L,
     from:u64, to:u64, output:&mut chunk_range::RangeOutput, table:Ghost<spec_fn(ObjectId)->ObjectRecord>)
     -> (out:Result<(),chunk_range::Error>)

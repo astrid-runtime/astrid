@@ -41,6 +41,9 @@ def defects():
 
     source = Path("crates/astrid-storage/src/content_dag/child_range.rs")
     for name, old, new in [
+        ("ordered read may substitute a row",
+         "forall|i:int| 0 <= i < ids.len() ==> #[trigger] read.ensures((ids@[i],),Ok(rows@[i]))",
+         "true"),
         ("can omit an overlapping child", "plan@ == visits(children@,base,start,end)", "plan.len() <= children.len()"),
         ("can refuse a representable tree", "out.is_some() == (base + length(children@)", "out.is_some() ==> (base + length(children@)"),
     ]:
