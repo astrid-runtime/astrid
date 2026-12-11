@@ -41,6 +41,36 @@ pub(super) fn projected_value<'a, V, E, Read, CopyValue>(
     }
 }
 
+/// Select only a certificate for the exact captured checkpoint tree.
+pub(super) fn checkpoint_certificate<C, Root: FnOnce(&C) -> Option<super::ObjectId>>(
+    tree: Option<super::ObjectId>, boundary: Option<C>, root: Root,
+) -> (out: Option<C>)
+    requires boundary matches Some(certificate) ==> root.requires((&certificate,)),
+    ensures match boundary {
+        None => out.is_none(),
+        Some(certificate) => exists|observed: Option<super::ObjectId>|
+            #[trigger] root.ensures((&certificate,), observed)
+            && out == if observed == tree { Some(certificate) } else { None },
+    },
+{
+    let certificate = boundary?;
+    let observed = root(&certificate);
+    let matches = match (observed, tree) {
+        (Some(observed), Some(tree)) => observed.same(&tree),
+        (None, None) => true,
+        _ => false,
+    };
+    let out = if matches { Some(certificate) } else { None };
+    proof {
+        assert(exists|actual: Option<super::ObjectId>|
+            #[trigger] root.ensures((&certificate,), actual)
+            && out == if actual == tree { Some(certificate) } else { None }) by {
+            assert(root.ensures((&certificate,), observed));
+        }
+    }
+    out
+}
+
 pub(super) fn read_pair<C, H, K, Row, Key, V, E, First, Select, Read>(
     context: C, header: &H, first: K, load: First, select: Select, read: Read,
 ) -> (out: Result<Option<(Key, V)>, E>)

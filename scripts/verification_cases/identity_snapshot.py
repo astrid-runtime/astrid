@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "snapshot can select a certificate for another checkpoint",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda text: replace_once(
+            text,
+            "            && out == if observed == tree { Some(certificate) } else { None },",
+            "            && (out.is_none() || out == Some(certificate)),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "snapshot can read through an overlay deletion",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda text: replace_once(

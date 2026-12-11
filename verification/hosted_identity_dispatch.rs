@@ -289,6 +289,19 @@ fn related_identity_read_keeps_the_sampled_root(
     )
 }
 
+fn snapshot_uses_only_a_matching_checkpoint_certificate(
+    tree: Option<crate::ObjectId>, boundary: Option<(Option<crate::ObjectId>, u64)>,
+) -> (out: Option<(Option<crate::ObjectId>, u64)>)
+    ensures out == match boundary {
+        Some(certificate) if certificate.0 == tree => Some(certificate),
+        _ => None,
+    },
+{
+    crate::related_selection::checkpoint_certificate(tree, boundary,
+        |certificate: &(Option<crate::ObjectId>, u64)| -> (root: Option<crate::ObjectId>)
+            ensures root == certificate.0, { certificate.0 })
+}
+
 fn snapshot_overlay_precedes_the_durable_checkpoint(
     overlay: Option<&Option<u64>>, checkpoint: Result<Option<u64>, u8>,
 ) -> (out: Result<Option<u64>, u8>)

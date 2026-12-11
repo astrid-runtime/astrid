@@ -416,7 +416,9 @@ preserves the first load, link selection, or target lookup error unchanged. The 
 constructor preserves the namespace, selected logical key and exact value
 returned by this dependent read. The checked point-read decision uses an
 overlay value or deletion before consulting the durable checkpoint. A deletion
-returns absence without reopening an older value. Snapshot and point reads share
+returns absence without reopening an older value. The checked point-read
+selector accepts a checkpoint certificate only for the exact tree named by
+the captured header. A missing or foreign certificate uses ordinary validation. Snapshot and point reads share
 the same decoded user UUID binding. The production snapshot address check
 proves that the exact returned key is a canonical `user/` address in the
 requested namespace, before JSON decoding can begin. The checked production

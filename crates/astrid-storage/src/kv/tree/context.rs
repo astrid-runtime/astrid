@@ -97,10 +97,11 @@ where
     ) -> StorageResult<Option<Vec<u8>>> {
         super::related_selection::projected_value(
             header.overlay.get(key),
-            || match header
-                .boundary
-                .filter(|certificate| certificate.matches_tree(header.tree))
-            {
+            || match super::related_selection::checkpoint_certificate(
+                header.tree,
+                header.boundary,
+                |certificate| certificate.root(),
+            ) {
                 Some(certificate) => self.read_certified_tree_value(header, key, certificate),
                 None => self.get(header.tree, key),
             },
