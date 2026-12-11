@@ -4,14 +4,34 @@ use std::{io, path::Path, time::Duration};
 
 use astrid_core::local_transport;
 
+/// Hard ceiling on observing the callback pipe after the listener and its
+/// connections have been dropped.
+///
+/// Not operator configuration: retirement itself owns this guard, because
+/// resources must stay while the pipe can still be present. At the limit
+/// `wait_until_absent` returns [`io::ErrorKind::TimedOut`] and the caller
+/// leaves the mount resources in place.
+const ENDPOINT_RETIREMENT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Pause after a probe that still sees the callback pipe.
+///
+/// Not operator configuration: the pause only spaces probes inside
+/// `ENDPOINT_RETIREMENT_TIMEOUT`. When it elapses, retirement probes again.
+/// It does not remove mount resources and it does not end the wait.
+const ENDPOINT_RETIREMENT_INTERVAL: Duration = Duration::from_millis(25);
+
 /// Tokio can finish dropping a pipe before the IOCP cancellation completion
 /// releases the last native handle. Give that completion a bounded window
 /// without holding the mount reservation mutex. The caller still checks the
 /// selected endpoint under the mutex before removing its lease.
 pub(super) async fn wait_until_absent(path: &Path) -> io::Result<()> {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(ENDPOINT_RETIREMENT_TIMEOUT, async {
         loop {
             // The probe may wait in Win32, so keep it off the runtime worker.
+            // One task per probe: `timeout` drops this future at the deadline,
+            // and dropping a `spawn_blocking` task does not stop its thread.
+            // A single loop would keep the pool thread until that loop noticed
+            // the deadline itself.
             let endpoint = path.to_owned();
             let present = tokio::task::spawn_blocking(move || {
                 local_transport::endpoint_is_present(&endpoint)
@@ -21,7 +41,7 @@ pub(super) async fn wait_until_absent(path: &Path) -> io::Result<()> {
             if !present {
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::time::sleep(ENDPOINT_RETIREMENT_INTERVAL).await;
         }
     })
     .await
