@@ -106,7 +106,7 @@ def audit_and_peer_defects():
         "UDP disposal may select a different representation",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
         lambda source: replace_once(source,
-            "    ensures delete.ensures((rep,),out),",
+            "    ensures if owned { out matches Some(value) && delete.ensures((rep,),value) } else { out.is_none() },",
             "    ensures true,"),
         trace,
     )

@@ -330,10 +330,10 @@ fn publish_udp_ready_sentinel<P:Copy,C,E,B:crate::net_reservation::ReadinessTabl
     crate::net_reservation::register_readiness(table,())
 }
 
-fn dispose_udp_only_selects_the_supplied_entry(rep:u32) -> (selected:u32)
-    ensures selected == rep,
+fn dispose_udp_only_selects_the_supplied_entry(rep:u32, owned:bool) -> (selected:Option<u32>)
+    ensures selected == (if owned { Some(rep) } else { None }),
 {
-    crate::tcp_destinations::dispose_udp(rep, |entry:u32| -> (out:u32)
+    crate::tcp_destinations::dispose_udp(rep, owned, |entry:u32| -> (out:u32)
         ensures out == entry,
     { entry })
 }
