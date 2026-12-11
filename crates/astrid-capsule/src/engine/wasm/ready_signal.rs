@@ -13,6 +13,38 @@ pub(super) struct ReadyReceiver<R> {
     receiver: R,
 }
 
+pub(super) enum ReadyWait {
+    Ready,
+    Wait,
+    Crashed,
+}
+
+/// Classify the warm receiver read before starting a shared wait.
+pub(super) fn ready_wait(sample: Option<bool>) -> (out:ReadyWait)
+    ensures (out is Ready) == (sample == Some(true)),
+        (out is Wait) == (sample == Some(false)),
+        (out is Crashed) == sample.is_none(),
+{
+    match sample {
+        Some(true) => ReadyWait::Ready,
+        Some(false) => ReadyWait::Wait,
+        None => ReadyWait::Crashed,
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+fn replacement_wait_rejects_old_receiver(
+    generation:Option<u64>, retired:Option<u64>, latched:bool,
+) -> (out:ReadyWait)
+    ensures (out is Crashed) == (generation != retired),
+        (out is Ready) == (generation == retired && latched),
+        (out is Wait) == (generation == retired && !latched),
+{
+    let (_,receiver) = bind_channel(retired,((),latched));
+    ready_wait(receiver.observe(generation,
+        |value:&bool| -> (out:bool) ensures out == *value, { *value }))
+}
+
 pub(super) fn bind_channel<S, R>(
     generation: Option<u64>,
     endpoints: (S, R),

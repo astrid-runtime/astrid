@@ -373,6 +373,13 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "missing readiness observation may start the shared wait",
+            Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
+            lambda text: replace_once(text,
+                "None => ReadyWait::Crashed,",
+                "None => ReadyWait::Wait,"),
+        ),
+        (
             "readiness observation may read a different receiver",
             Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
             lambda text: replace_once(text,

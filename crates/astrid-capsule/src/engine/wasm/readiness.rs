@@ -10,7 +10,7 @@ use tokio::sync::{Mutex, watch};
 
 use crate::capsule::ReadyStatus;
 
-use super::ready_signal::{ReadyReceiver, ReadySignal, bind_channel};
+use super::ready_signal::{ReadyReceiver, ReadySignal, ReadyWait, bind_channel, ready_wait};
 
 pub(super) type WorkerReadiness = Mutex<ReadyReceiver<watch::Receiver<bool>>>;
 
@@ -29,10 +29,10 @@ pub(super) async fn wait_ready(
     generation: Option<u64>,
     timeout: Duration,
 ) -> ReadyStatus {
-    match all_workers_latched(ready_rxs, generation).await {
-        Some(true) => ReadyStatus::Ready,
-        Some(false) => wait_with_shared_timeout(ready_rxs, generation, timeout).await,
-        None => ReadyStatus::Crashed,
+    match ready_wait(all_workers_latched(ready_rxs, generation).await) {
+        ReadyWait::Ready => ReadyStatus::Ready,
+        ReadyWait::Wait => wait_with_shared_timeout(ready_rxs, generation, timeout).await,
+        ReadyWait::Crashed => ReadyStatus::Crashed,
     }
 }
 
