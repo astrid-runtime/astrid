@@ -31,7 +31,7 @@ enum AppendFailureStage {
 }
 
 struct FailAfterAppendStageStore {
-    inner: Arc<MemoryKvStore>,
+    inner: Arc<dyn KvStore>,
     stage: AppendFailureStage,
     fired: AtomicBool,
 }
@@ -458,7 +458,7 @@ async fn assert_single_append_stage_reopens_canonical(
     }
 
     let fault_store: Arc<dyn KvStore> = Arc::new(FailAfterAppendStageStore {
-        inner: Arc::clone(&backing),
+        inner: Arc::clone(&backing) as Arc<dyn KvStore>,
         stage,
         fired: AtomicBool::new(false),
     });
@@ -680,7 +680,7 @@ async fn a_mismatched_intent_head_is_refused_before_any_replay_write() {
     // index, head and commit marker still unwritten, so a replay that ran its
     // projection would change the store.
     let fault_store: Arc<dyn KvStore> = Arc::new(FailAfterAppendStageStore {
-        inner: Arc::clone(&backing),
+        inner: Arc::clone(&backing) as Arc<dyn KvStore>,
         stage: AppendFailureStage::Sequence,
         fired: AtomicBool::new(false),
     });
@@ -1119,3 +1119,113 @@ async fn test_concurrent_stores_multi_thread() {
 
 #[path = "storage/index_binding_tests.rs"]
 mod index_binding_tests;
+
+/// Exercise the same host-only projection as native boot, with no graceful
+/// drop or checkpoint between the interrupted append and startup recovery.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn append_intent_survives_abrupt_exit_on_hosted_audit_projection() {
+    use astrid_core::dirs::AstridHome;
+    use astrid_storage::{KvQuotaResolver, StateOwner, open_runtime_principal_store};
+
+    const CHILD_ROOT: &str = "ASTRID_HOSTED_AUDIT_REPLAY_FIXTURE_ROOT";
+    const TEST: &str = concat!(
+        "storage::tests::",
+        "append_intent_survives_abrupt_exit_on_hosted_audit_projection"
+    );
+    const INTERRUPTED: i32 = 77;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let quota: Arc<dyn KvQuotaResolver<StateOwner>> = Arc::new(|_: &StateOwner| Ok(None));
+    let key = Arc::new(KeyPair::from_secret_key(&[42; 32]).unwrap());
+    let session = SessionId::SYSTEM;
+    if let Some(path) = std::env::var_os(CHILD_ROOT) {
+        runtime.block_on(async {
+            let home = AstridHome::from_path(path);
+            let store = open_runtime_principal_store(&home, quota).await.unwrap();
+            let backend = store.system_control_kv("audit").unwrap().backend();
+            let scoped: Arc<dyn KvStore> = Arc::new(AuditSystemNamespace::new(backend).unwrap());
+            let fault = Arc::new(FailAfterAppendStageStore {
+                inner: Arc::clone(&scoped),
+                stage: AppendFailureStage::Sequence,
+                fired: AtomicBool::new(false),
+            });
+            let log = crate::AuditLog::with_test_storage(
+                Box::new(KvAuditStorage::from_test_store(fault)),
+                key,
+            );
+            let error = log
+                .append(
+                    session,
+                    AuditAction::ConfigReloaded,
+                    AuthorizationProof::System {
+                        reason: "interrupted append".into(),
+                    },
+                    AuditOutcome::success(),
+                )
+                .await
+                .expect_err("the fault must interrupt the append");
+            assert!(
+                error
+                    .to_string()
+                    .contains("injected single-append failure after Sequence")
+            );
+            assert!(
+                scoped
+                    .get(NS_APPEND_INTENTS, "current")
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            std::process::exit(INTERRUPTED);
+        });
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", TEST, "--nocapture"])
+        .env(CHILD_ROOT, directory.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        child.status.code(),
+        Some(INTERRUPTED),
+        "{}{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+
+    runtime.block_on(async {
+        let home = AstridHome::from_path(directory.path());
+        let store = open_runtime_principal_store(&home, quota).await.unwrap();
+        let backend = store.system_control_kv("audit").unwrap().backend();
+        let scoped = AuditSystemNamespace::new(Arc::clone(&backend)).unwrap();
+        assert!(
+            scoped
+                .get(NS_APPEND_INTENTS, "current")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let log = crate::AuditLog::open_with_kv_store(Arc::clone(&backend), key).unwrap();
+        log.prepare_http_pending_index().await.unwrap();
+        assert!(
+            scoped
+                .get(NS_APPEND_INTENTS, "current")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let entries = log.get_session_entries(&session).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(
+            &entries[0].authorization,
+            AuthorizationProof::System { reason } if reason == "interrupted append"
+        ));
+        assert!(log.verify_chain(&session).await.unwrap().valid);
+        log.close().await.unwrap();
+    });
+}
