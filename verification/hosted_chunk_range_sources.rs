@@ -34,6 +34,60 @@ fn load_owner_visits<E,L>(
         else { (expected@)(id) == Some(*r) }))
 }
 
+/// The KV ordered batch uses staging first and otherwise reads for the captured owner.
+fn staged_inner_visits<E,L>(tree:&ObjectRecord,version:ObjectFormatVersion,node:child_range::Visit,
+    fanout:usize,capacity:u64,bounds:(u32,u32),ends_file:bool,range:(u64,u64),
+    captured_owner:u64,staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,engine:L,
+    expected:Ghost<spec_fn(ObjectId)->Option<ObjectRecord>>)
+    -> (out:Option<Vec<(child_range::Visit,std::sync::Arc<ObjectRecord>)>>)
+    where L:Fn(&u64,ObjectId)->Result<Option<std::sync::Arc<ObjectRecord>>,E> + Copy,
+    requires vstd::std_specs::btree::btree_map_inv(staged),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|p:&u64,id:ObjectId| #[trigger] engine.requires((p,id)),
+        forall|p:&u64,id:ObjectId,r:std::sync::Arc<ObjectRecord>|
+            #[trigger] engine.ensures((p,id),Ok(Some(r))) ==> *p == captured_owner && (expected@)(id) == Some(*r),
+    ensures out matches Some(rows) ==> {
+        let plan = rows@.map_values(|pair:(child_range::Visit,std::sync::Arc<ObjectRecord>)| pair.0);
+        &&& child_range::tree_record(*tree,version)
+        &&& (range.0 <= range.1 ==> child_range::covered(plan,range.0,range.1)
+            == contribution(node,range.0,range.1))
+        &&& forall|i:int| 0 <= i < rows.len() ==> {
+            let pair = #[trigger] rows@[i];
+            &&& super::selected_child(*tree,pair.0,capacity,bounds,ends_file,range)
+            &&& owner_record(pair.0.object,pair.1,staged@,expected@)
+        }
+    },
+{
+    let batch = |ids:Vec<ObjectId>| -> (out:Result<Vec<Option<std::sync::Arc<ObjectRecord>>>,crate::record_source::Error<E>>)
+        ensures out matches Ok(rows) ==> rows.len() == ids.len() &&
+            forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() ==>
+                owner_record(ids@[i],rows@[i].unwrap(),staged@,expected@),
+    {
+        let read = |id:ObjectId| -> (out:Result<Option<std::sync::Arc<ObjectRecord>>,crate::record_source::Error<E>>)
+            ensures out matches Ok(Some(r)) ==> owner_record(id,r,staged@,expected@),
+        { Ok(Some(crate::record_source::load(staged,&captured_owner,id,crate::record_source::shared,engine)?)) };
+        let out = child_range::read_in_order(&ids,read);
+        proof {
+            if let Ok(rows) = &out {
+                assert forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() implies
+                    owner_record(ids@[i],rows@[i].unwrap(),staged@,expected@) by {
+                    assert(read.ensures((ids@[i],),Ok(rows@[i])));
+                }
+            }
+        }
+        out
+    };
+    super::load_admitted_tree(tree,version,node,fanout,capacity,bounds,ends_file,range,batch,
+        Ghost(|id:ObjectId,r:std::sync::Arc<ObjectRecord>| owner_record(id,r,staged@,expected@)))
+}
+
+spec fn owner_record(id:ObjectId,record:std::sync::Arc<ObjectRecord>,staged:Map<ObjectId,ObjectRecord>,
+    expected:spec_fn(ObjectId)->Option<ObjectRecord>) -> bool
+{
+    if staged.contains_key(id) { record.same_contents(&staged[id]) }
+    else { expected(id) == Some(*record) }
+}
+
 /// Each position carries its own captured frame and digest witness.
 spec fn authentic_child(id:ObjectId,owned:ObjectRecord,place:Map<ObjectId,crate::ArenaLocation>,
     image:Seq<u8>,scheme:crate::root_wire::Scheme,identify:spec_fn(ObjectRecord)->Seq<u8>) -> bool
