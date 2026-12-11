@@ -324,6 +324,136 @@ async fn elapsed_idle_deadline_denies_callback_status_and_sync_despite_renewal()
         .unwrap();
 }
 
+async fn issue_read_only(
+    kernel: &Arc<Kernel>,
+    caller: &PrincipalId,
+    mountpoint: &Path,
+) -> StorageMountLeaseV1 {
+    issue_lease(
+        kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".into(),
+        mountpoint.to_path_buf(),
+    )
+    .await
+    .unwrap()
+}
+
+fn callback_endpoint_is_present(path: &Path) -> bool {
+    astrid_core::local_transport::endpoint_is_present(path).expect("callback endpoint state")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retirement_drains_an_in_flight_read_and_keeps_another_mount() {
+    let root = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(root.path().join(".astrid"));
+    let kernel = Arc::new(crate::test_kernel_with_home(home).await);
+    let caller = PrincipalId::default();
+    let first = issue_read_only(&kernel, &caller, &root.path().join("mount-a")).await;
+    let second = issue_read_only(&kernel, &caller, &root.path().join("mount-b")).await;
+    let state = Arc::clone(kernel.storage_mounts.get(&first.mount_id).unwrap().value());
+    let gate = Arc::new(WorkerTestGate {
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    *state.effect_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    let first_mount_id = first.mount_id;
+    let first_callback = first.callback_path.clone();
+    let first_resources = first.resource_path.clone();
+    let second_mount_id = second.mount_id;
+    let second_callback = second.callback_path.clone();
+    let read = tokio::spawn(async move {
+        let mut stream = local_transport::connect(&first.callback_path)
+            .await
+            .unwrap();
+        let request = StorageFilesystemRequestV2 {
+            protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
+            request_id: "retiring-read".to_owned(),
+            lease_token: first.lease_token,
+            operation: encode_operation_v2(StorageFilesystemOperationV1::Read {
+                path: "idle.txt".to_owned(),
+                offset: 0,
+                length: 1,
+            }),
+        };
+        let bytes = serde_json::to_vec(&request).unwrap();
+        stream
+            .write_all(&u32::try_from(bytes.len()).unwrap().to_be_bytes())
+            .await
+            .unwrap();
+        stream.write_all(&bytes).await.unwrap();
+        let mut byte = [0];
+        stream.read(&mut byte).await
+    });
+    gate.entered.acquire().await.unwrap().forget();
+    assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 0);
+    state.expiry.elapse_idle_for_test();
+    let detach_state = Arc::clone(&state);
+    let detach_kernel = Arc::clone(&kernel);
+    let detach =
+        tokio::spawn(
+            async move { retire_lease(Some(detach_kernel.as_ref()), &detach_state).await },
+        );
+    // Listener exit closes the client before the paused worker is released.
+    // A Windows named pipe can disappear at that point even though the lease
+    // and its resources must remain registered until the worker drains.
+    let mut listener_exit = state.listener_exit.clone();
+    let exit = tokio::time::timeout(std::time::Duration::from_secs(10), listener_exit.changed())
+        .await
+        .expect("retiring callback listener did not exit");
+    assert!(exit.is_err(), "listener exit sender must close");
+    assert!(state.callbacks.while_open(|| ()).is_none());
+    {
+        let mut drain = std::pin::pin!(state.callbacks.close_and_drain());
+        assert!(
+            std::future::Future::poll(
+                drain.as_mut(),
+                &mut std::task::Context::from_waker(std::task::Waker::noop()),
+            )
+            .is_pending(),
+            "the paused worker must retain callback admission after listener exit"
+        );
+    }
+    assert!(
+        !detach.is_finished(),
+        "idle tick detached while a read was in flight"
+    );
+    assert!(kernel.storage_mount_mutations.try_lock().is_ok());
+    assert!(kernel.storage_mounts.contains_key(&first_mount_id));
+    assert!(kernel.storage_mounts.contains_key(&second_mount_id));
+    assert!(first_resources.is_dir());
+    assert!(callback_endpoint_is_present(&second_callback));
+    gate.release.add_permits(1);
+    let result = read.await.unwrap();
+    assert!(
+        matches!(&result, Ok(0))
+            || matches!(&result, Err(error) if error.kind() == io::ErrorKind::ConnectionReset),
+        "retired callback must close without returning a frame: {result:?}"
+    );
+    detach.await.unwrap().unwrap();
+    assert!(!kernel.storage_mounts.contains_key(&first_mount_id));
+    assert!(kernel.storage_mounts.contains_key(&second_mount_id));
+    assert!(!callback_endpoint_is_present(&first_callback));
+    assert!(!first_resources.exists());
+    assert!(callback_endpoint_is_present(&second_callback));
+    assert!(matches!(
+        callback(
+            &second,
+            &second.lease_token,
+            StorageFilesystemOperationV1::Sync,
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(_)
+    ));
+    revoke_lease_if_present(&kernel, &caller, false, second_mount_id)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn oversized_set_length_and_random_write_preflight_before_full_read() {
     let temporary = tempfile::tempdir().unwrap();

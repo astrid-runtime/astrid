@@ -555,6 +555,10 @@ pub(super) fn clear_on_return(state: &mut HostState, reset_resources: bool) {
 }
 
 #[cfg(test)]
+#[path = "pool/unload_tests.rs"]
+mod unload_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
