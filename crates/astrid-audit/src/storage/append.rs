@@ -100,17 +100,31 @@ impl KvAuditStorage {
             .await;
 
         let preparation = &prepared;
-        super::binding::after_commit(intent_written, |intent| async move {
+        let marked = super::binding::after_commit(intent_written, |intent| async move {
             self.commit_entry_and_head(preparation, &intent).await
         })?
-        .await?;
-        self.persist_chain_transition(entry, &prepared, &transition.next)
-            .await?;
-        self.persist_sealed_segment(segment_key.as_ref(), &transition.next)
-            .await?;
-        self.persist_append_global(&global).await?;
-        self.apply_http_pending_change(entry).await?;
-        self.remove_append_intent().await?;
+        .await;
+        let metadata_written = super::binding::after_write(
+            (entry, preparation, &transition.next),
+            marked,
+            |(entry, prepared, next)| self.persist_chain_transition(entry, prepared, next),
+        )?
+        .await;
+        let segment_written = super::binding::after_write(
+            (segment_key.as_ref(), &transition.next),
+            metadata_written,
+            |(segment, next)| self.persist_sealed_segment(segment, next),
+        )?
+        .await;
+        let global_written = super::binding::after_write(&global, segment_written, |global| {
+            self.persist_append_global(global)
+        })?
+        .await;
+        let pending_written = super::binding::after_write(entry, global_written, |entry| {
+            self.apply_http_pending_change(entry)
+        })?
+        .await;
+        super::binding::after_write((), pending_written, |()| self.remove_append_intent())?.await?;
         Ok(true)
     }
 

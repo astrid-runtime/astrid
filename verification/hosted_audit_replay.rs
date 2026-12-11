@@ -288,4 +288,26 @@ fn first_append_marker(projected: Result<u128, u8>, swapped: Result<bool, u8>)
     )
 }
 
+/// The first append publishes metadata only after the marker completes and
+/// removes the intent only after every subsequent write succeeds.
+fn finish_first_append(
+    entry: u128, marked: Result<(), u8>, metadata: Result<(), u8>,
+    segment: Result<(), u8>, global: Result<(), u8>, pending: Result<(), u8>,
+) -> (out: Result<u128, u8>)
+    ensures out == match (marked, metadata, segment, global, pending) {
+        (Err(error), _, _, _, _) => Err(error),
+        (Ok(()), Err(error), _, _, _) => Err(error),
+        (Ok(()), Ok(()), Err(error), _, _) => Err(error),
+        (Ok(()), Ok(()), Ok(()), Err(error), _) => Err(error),
+        (Ok(()), Ok(()), Ok(()), Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(()), Ok(()), Ok(()), Ok(())) => Ok(entry),
+    },
+{
+    let selected = crate::audit_binding::after_write(entry, marked,
+        |key: u128| -> (out: u128) ensures out == key, { key },
+    )?;
+    replay_global_publication(metadata, segment, None, selected)?;
+    replay_intent_removal(selected, global, pending)
+}
+
 }
