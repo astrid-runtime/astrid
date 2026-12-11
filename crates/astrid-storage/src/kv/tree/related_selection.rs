@@ -198,28 +198,34 @@ pub(super) fn read_pair<C, H, K, Row, Key, V, E, First, Select, Read>(
 }
 
 /// Publish a namespaced row from the dependent read at the captured header.
-pub(super) fn read_entry<C,H,K,Row,E,First,Select,Read>(
-    request:(C,&H,K),namespace:&str,load:First,select:Select,read:Read,
+pub(super) fn read_entry<C,H,Row,E,First,Select,Read>(
+    request:(C,&H,&str),namespace:&str,load:First,select:Select,read:Read,
 ) -> (out:Result<Option<KvEntry>,E>)
-    where First:FnOnce(C,&H,K)->Result<(C,Option<Row>),E>,
+    where First:FnOnce(C,&H,Vec<u8>)->Result<(C,Option<Row>),E>,
         Select:FnOnce(Row)->Result<String,E>,
         Read:FnOnce(C,&H,&Vec<u8>)->Result<Option<Vec<u8>>,E>,
-    requires load.requires((request.0,request.1,request.2)),
-        forall|next:C,row:Row|
-            #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) ==> select.requires((row,)),
-        forall|next:C,row:Row,key:String,text:&str,bytes:&Vec<u8>|
-            #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) &&
+    requires forall|first:Vec<u8>|
+        first@ == namespace.spec_bytes() + seq![0u8] + request.2.spec_bytes() ==>
+            #[trigger] load.requires((request.0,request.1,first)),
+        forall|first:Vec<u8>,next:C,row:Row|
+            first@ == namespace.spec_bytes() + seq![0u8] + request.2.spec_bytes() &&
+            #[trigger] load.ensures((request.0,request.1,first),Ok((next,Some(row)))) ==> select.requires((row,)),
+        forall|first:Vec<u8>,next:C,row:Row,key:String,text:&str,bytes:&Vec<u8>|
+            first@ == namespace.spec_bytes() + seq![0u8] + request.2.spec_bytes() &&
+            #[trigger] load.ensures((request.0,request.1,first),Ok((next,Some(row)))) &&
             #[trigger] select.ensures((row,),Ok(key)) &&
             text@ == key@ && bytes@ == namespace.spec_bytes() + seq![0u8] + #[trigger] text.spec_bytes()
             ==> #[trigger] read.requires((next,request.1,bytes)),
     ensures out matches Ok(Some(entry)) ==> entry.namespace@ == namespace@ &&
-        exists|next:C,row:Row,text:&str,bytes:&Vec<u8>|
-            #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) &&
+        exists|first:Vec<u8>,next:C,row:Row,text:&str,bytes:&Vec<u8>|
+            first@ == namespace.spec_bytes() + seq![0u8] + request.2.spec_bytes() &&
+            #[trigger] load.ensures((request.0,request.1,first),Ok((next,Some(row)))) &&
             #[trigger] select.ensures((row,),Ok(entry.key)) &&
             text@ == entry.key@ && bytes@ == namespace.spec_bytes() + seq![0u8] + #[trigger] text.spec_bytes() &&
             #[trigger] read.ensures((next,request.1,bytes),Ok(Some(entry.value))),
 {
     let ns = namespace.as_bytes();
+    let first = encoding::composite(ns,request.2.as_bytes());
     let ghost namespace_bytes = ns@;
     let address = |row:Row| -> (out:Result<(String,Vec<u8>),E>)
         requires select.requires((row,)),
@@ -243,22 +249,24 @@ pub(super) fn read_entry<C,H,K,Row,E,First,Select,Read>(
     {
         read(context,header,&target.1)
     };
-    let pair = read_pair(request.0,request.1,request.2,load,address,lookup)?;
+    let pair = read_pair(request.0,request.1,first,load,address,lookup)?;
     let entry = KvEntry::from_related(namespace.to_owned(),pair);
     proof {
         if let Some(entry) = &entry {
             let (next,row,target,value) = choose|next:C,row:Row,target:(String,Vec<u8>),value:Vec<u8>|
-                #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) &&
+                #[trigger] load.ensures((request.0,request.1,first),Ok((next,Some(row)))) &&
                 #[trigger] address.ensures((row,),Ok(target)) &&
                 #[trigger] lookup.ensures((next,request.1,&target),Ok(Some(value))) &&
                 pair == Some((target,value));
             assert(entry.key == target.0 && entry.value == value);
-            assert(exists|c:C,first:Row,text:&str,bytes:&Vec<u8>|
-                #[trigger] load.ensures((request.0,request.1,request.2),Ok((c,Some(first)))) &&
-                #[trigger] select.ensures((first,),Ok(entry.key)) &&
+            assert(exists|source:Vec<u8>,c:C,selected:Row,text:&str,bytes:&Vec<u8>|
+                source@ == namespace.spec_bytes() + seq![0u8] + request.2.spec_bytes() &&
+                #[trigger] load.ensures((request.0,request.1,source),Ok((c,Some(selected)))) &&
+                #[trigger] select.ensures((selected,),Ok(entry.key)) &&
                 text@ == entry.key@ && bytes@ == namespace.spec_bytes() + seq![0u8] + #[trigger] text.spec_bytes() &&
                 #[trigger] read.ensures((c,request.1,bytes),Ok(Some(entry.value)))) by {
                 assert(read.ensures((next,request.1,&target.1),Ok(Some(entry.value))));
+                assert(load.ensures((request.0,request.1,first),Ok((next,Some(row)))));
             }
         }
     }

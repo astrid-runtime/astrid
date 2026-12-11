@@ -453,16 +453,26 @@ fn dependent_snapshot_address_stays_in_the_requested_namespace(
 
 /// Compose both reads and the row publication using the same header.
 fn related_entry_keeps_second_read(
-    namespace:&str,root:&u64,key:String,value:Vec<u8>,
+    namespace:&str,first:&str,root:&u64,key:String,value:Vec<u8>,
 ) -> (out:Result<Option<crate::kv_entry::KvEntry>,u8>)
     ensures out matches Ok(Some(row)) ==> row.namespace@ == namespace@ && row.key == key && row.value == value,
 {
+    let first_address = crate::encoding::composite(namespace.as_bytes(),first.as_bytes());
     let address = crate::encoding::composite(namespace.as_bytes(),key.as_str().as_bytes());
     let other = Vec::<u8>::new();
+    let empty_key = String::new();
     crate::related_selection::read_entry(
-        (0u8,root,1u8),namespace,
-        |c:u8,_:&u64,k:u8| -> (out:Result<(u8,Option<u8>),u8>) ensures out == Ok((c,Some(k))), { Ok((c,Some(k))) },
-        |_:u8| -> (out:Result<String,u8>) ensures out == Ok(key), { Ok(key) },
+        (0u8,root,first),namespace,
+        |c:u8,_:&u64,physical:Vec<u8>| -> (out:Result<(u8,Option<bool>),u8>)
+            ensures out == Ok((c,Some(physical@ == first_address@))),
+        {
+            let matches = physical.as_slice() == first_address.as_slice();
+            if matches { assert(physical@ =~= first_address@); }
+            Ok((c,Some(matches)))
+        },
+        |matches:bool| -> (out:Result<String,u8>)
+            ensures out == if matches { Ok(key) } else { Ok(empty_key) },
+        { if matches { Ok(key) } else { Ok(empty_key) } },
         |_:u8,h:&u64,physical:&Vec<u8>| -> (out:Result<Option<Vec<u8>>,u8>)
             ensures out == if *h == *root && physical@ == address@ { Ok(Some(value)) }
                 else { Ok(Some(other)) },

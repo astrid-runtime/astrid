@@ -7,6 +7,17 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "native related read may load a different first key",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda s: replace_once(
+            s,
+            "        exists|first:Vec<u8>,next:C,row:Row,text:&str,bytes:&Vec<u8>|\n"
+            "            first@ == namespace.spec_bytes() + seq![0u8] + request.2.spec_bytes() &&",
+            "        exists|first:Vec<u8>,next:C,row:Row,text:&str,bytes:&Vec<u8>|",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "native related read may use a different physical key",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda s: replace_once(
@@ -23,13 +34,15 @@ def consumer_defects():
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda s: replace_once(
             s,
-            "        exists|next:C,row:Row,text:&str,bytes:&Vec<u8>|\n"
-            "            #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) &&\n"
+            "        exists|first:Vec<u8>,next:C,row:Row,text:&str,bytes:&Vec<u8>|\n"
+            "            first@ == namespace.spec_bytes() + seq![0u8] + request.2.spec_bytes() &&\n"
+            "            #[trigger] load.ensures((request.0,request.1,first),Ok((next,Some(row)))) &&\n"
             "            #[trigger] select.ensures((row,),Ok(entry.key)) &&\n"
             "            text@ == entry.key@ && bytes@ == namespace.spec_bytes() + seq![0u8] + #[trigger] text.spec_bytes() &&\n"
             "            #[trigger] read.ensures((next,request.1,bytes),Ok(Some(entry.value))),",
-            "        exists|next:C,row:Row|\n"
-            "            #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) &&\n"
+            "        exists|first:Vec<u8>,next:C,row:Row|\n"
+            "            first@ == namespace.spec_bytes() + seq![0u8] + request.2.spec_bytes() &&\n"
+            "            #[trigger] load.ensures((request.0,request.1,first),Ok((next,Some(row)))) &&\n"
             "            #[trigger] select.ensures((row,),Ok(entry.key)),",
         ),
         Path("verification/hosted_identity_dispatch.rs"),
