@@ -36,4 +36,14 @@ fn bounded_wait_preserves_requested_duration(requested:u64, ready:bool) -> (out:
     )
 }
 
+fn timer_uses_exact_host_slot_and_duration(slot:u64,duration:u64) -> (out:(u64,u64))
+    ensures out == (slot,duration),
+{
+    crate::sleep_admission::host_slot_timer(slot,duration,
+        |permit:u64, selected:u64| -> (timer:(u64,u64))
+            ensures timer == (permit,selected),
+        { (permit,selected) },
+    )
+}
+
 }

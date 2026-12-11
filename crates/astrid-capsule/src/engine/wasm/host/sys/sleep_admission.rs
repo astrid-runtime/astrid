@@ -26,6 +26,15 @@ pub(super) fn wait_for_guest_duration<T,E,Wait>(
     wait(selected)
 }
 
+/// Transfer the exact acquired host slot and admitted duration to the timer future.
+pub(super) fn host_slot_timer<S,D,T,Timer>(slot:S, duration:D, timer:Timer) -> (out:T)
+    where Timer:FnOnce(S,D)->T,
+    requires timer.requires((slot,duration)),
+    ensures timer.ensures((slot,duration),out),
+{
+    timer(slot,duration)
+}
+
 pub(super) fn complete_sleep<E>(
     timer_elapsed: bool, invocation_live: bool, device_live: bool,
     duration: u64, yielded: &mut bool, cancelled: E,

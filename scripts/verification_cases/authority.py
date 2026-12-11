@@ -272,6 +272,14 @@ def defects():
         ),
 
         (
+            "guest timer may substitute its acquired host slot",
+            sleep,
+            lambda text: replace_once(text,
+                "ensures timer.ensures((slot,duration),out),",
+                "ensures exists|other:S| #[trigger] timer.ensures((other,duration),out),"),
+            Path("verification/hosted_sleep_admission.rs"),
+        ),
+        (
             "guest sleep may wait for a different admitted duration",
             sleep,
             lambda text: replace_once(text,

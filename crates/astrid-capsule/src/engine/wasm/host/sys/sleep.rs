@@ -32,11 +32,15 @@ pub(super) fn wait(
     tokio::task::block_in_place(|| {
         handle.block_on(async {
             let timer = async {
-                let _permit = semaphore
+                let permit = semaphore
                     .acquire()
                     .await
                     .expect("host semaphore closed: capsule HostState was dropped");
-                tokio::time::sleep(duration).await;
+                sleep_admission::host_slot_timer(permit, duration, |permit, duration| async move {
+                    let _permit = permit;
+                    tokio::time::sleep(duration).await;
+                })
+                .await;
             };
             let admitted_timer = async {
                 if let Some(device) = device {
