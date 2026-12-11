@@ -8,17 +8,21 @@ use super::{
 pub(super) fn lookup_host(state: &HostState, host: &str) -> Result<Vec<String>, ErrorCode> {
     validate_host(host)?;
     let event = HostAuditEvent::NetLookup { host };
-    if !state.principal_egress_allows(host, None) {
-        record_net_denied(
-            state,
-            event,
-            "restricted principal network policy denied hostname",
-        );
-        return Err(ErrorCode::CapabilityDenied);
-    }
-    let Ok(admission) = state.begin_host_operation() else {
-        record_net_denied(state, event, "principal operation admission refused");
-        return Err(ErrorCode::CapabilityDenied);
+    let admission = match super::destinations::admit_lookup(
+        host,
+        |host| state.principal_egress_allows(host, None),
+        || state.begin_host_operation(),
+    ) {
+        Ok(admission) => admission,
+        Err(reason) => {
+            let reason = if reason.is_some() {
+                "principal operation admission refused"
+            } else {
+                "restricted principal network policy denied hostname"
+            };
+            record_net_denied(state, event, reason);
+            return Err(ErrorCode::CapabilityDenied);
+        },
     };
     let cancel = state.effective_cancel_token();
     if let Some(ref gate) = state.security {

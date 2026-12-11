@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "DNS caller admission may accept a hostname denied by principal policy",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "Ok(guard) => policy.ensures((host,),true) && begin.ensures((),Ok(guard)),",
+            "Ok(guard) => begin.ensures((),Ok(guard)),"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "DNS manifest cancellation may allow resolution",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
         lambda source: replace_once(source,

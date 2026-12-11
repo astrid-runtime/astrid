@@ -20,6 +20,23 @@ pub(super) fn disclose_answer<A,R,Check,Format>(
     if check(address) { Some(format(address)) } else { None }
 }
 
+/// Acquire the caller operation only for the hostname admitted by principal policy.
+pub(super) fn admit_lookup<'a,G,E,Policy,Begin>(
+    host:&'a str, policy:Policy, begin:Begin,
+) -> (out:Result<G,Option<E>>)
+    where Policy:FnOnce(&'a str)->bool, Begin:FnOnce()->Result<G,E>,
+    requires policy.requires((host,)),
+        policy.ensures((host,),true) ==> begin.requires(()),
+    ensures match out {
+        Err(None) => policy.ensures((host,),false),
+        Err(Some(error)) => policy.ensures((host,),true) && begin.ensures((),Err(error)),
+        Ok(guard) => policy.ensures((host,),true) && begin.ensures((),Ok(guard)),
+    },
+{
+    if !policy(host) { return Err(None); }
+    match begin() { Ok(guard) => Ok(guard), Err(error) => Err(Some(error)) }
+}
+
 /// Interpret the observed manifest check before entering write-ahead admission.
 pub(super) fn manifest_lookup<R>(observed:Option<Result<(),R>>) -> (out:Result<(),Option<R>>)
     ensures out == match observed {

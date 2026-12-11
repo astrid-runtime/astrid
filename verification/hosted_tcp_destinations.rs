@@ -3,6 +3,21 @@ use crate::tcp_destinations::{connect,Refusal};
 use vstd::prelude::*;
 
 verus! {
+/// The exact hostname must pass principal policy and acquire the operation guard.
+fn dns_caller_admission_uses_requested_host(
+    host:&str, permitted:&str, begin:Result<u64,u8>,
+) -> (out:Result<u64,Option<u8>>)
+    ensures out == if host@ == permitted@ {
+        match begin { Ok(guard) => Ok(guard), Err(error) => Err(Some(error)) }
+    } else { Err(None) },
+{
+    crate::tcp_destinations::admit_lookup(host,
+        |subject:&str| -> (allowed:bool) ensures allowed == (subject@ == permitted@),
+        { subject == permitted },
+        || -> (out:Result<u64,u8>) ensures out == begin, { begin },
+    )
+}
+
 /// A manifest denial or cancelled check stops the subsequent audited lookup.
 fn dns_manifest_decision_precedes_write_ahead<'a>(
     host:&'a str, observed:Option<Result<(),u8>>, admission:Result<(),Option<u8>>,
