@@ -635,6 +635,11 @@ mod hosted_checkpoint_totals;
 mod hosted_checkpoint_reference;
 mod hosted_checkpoint_page;
 mod hosted_checkpoint_leaf;
+mod storage_model {
+    pub(crate) use crate::{ObjectId, RootState};
+}
+#[path = "../crates/astrid-storage/src/kv/tree/commit_receipt.rs"]
+mod kv_commit_receipt;
 #[path = "../crates/astrid-storage/src/kv/tree/mutation_ack.rs"]
 mod mutation_ack;
 #[path = "../crates/astrid-storage/src/kv/tree/checkpoint_progress.rs"]

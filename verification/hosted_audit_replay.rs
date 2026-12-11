@@ -400,4 +400,23 @@ fn acknowledge_hosted_audit_write(
     )
 }
 
+/// A changed write cannot expose success through the acknowledgment gate
+/// until the engine receipt names the submitted commit and next generation.
+fn acknowledge_audit_root(
+    expected: Option<crate::RootState>, commit: crate::ObjectId, root: crate::RootState,
+) -> (out: Result<Option<bool>, crate::kv_commit_receipt::Mismatch>)
+    ensures (out == Ok(Some(true))) == (root.commit == commit && root.generation.value() as int
+        == match expected { Some(prior) => prior.generation.value() as int + 1, None => 0int }),
+{
+    crate::mutation_ack::finish(true, (expected, commit), true,
+        |transaction: (Option<crate::RootState>, crate::ObjectId)| -> (out: Result<bool, crate::kv_commit_receipt::Mismatch>)
+            ensures (out == Ok(true)) == (root.commit == transaction.1 && root.generation.value() as int
+                == match transaction.0 { Some(prior) => prior.generation.value() as int + 1, None => 0int }),
+        {
+            crate::kv_commit_receipt::validate(transaction.0, transaction.1, root)?;
+            Ok(true)
+        },
+    )
+}
+
 }

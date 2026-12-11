@@ -295,6 +295,11 @@ def consumer_defects():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(text, "ensures out == committed,\n        { committed },", "ensures out == Ok(true),\n        { Ok(true) },"),
     )
+    yield (
+        "KV root receipt accepts a crossed immutable commit",
+        Path("crates/astrid-storage/src/kv/tree/commit_receipt.rs"),
+        lambda text: replace_once(text, "if !root.commit.same(&commit) {", "if false {"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [

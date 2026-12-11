@@ -57,6 +57,7 @@ mod checkpoint_summary;
 mod checkpoint_totals;
 mod checkpoint_value;
 mod checkpoint_walk;
+mod commit_receipt;
 mod commit_result;
 mod context;
 mod delta;
