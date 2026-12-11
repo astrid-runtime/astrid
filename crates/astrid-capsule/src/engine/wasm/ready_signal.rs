@@ -37,6 +37,17 @@ impl<R> ReadyReceiver<R> {
     {
         if same_generation(current, self.generation) { Some(&self.receiver) } else { None }
     }
+
+    /// Observe only the receiver for the requested generation.
+    pub(super) fn observe<T,F>(&self, current: Option<u64>, inspect:F) -> (out:Option<T>)
+        where F:FnOnce(&R)->T,
+        requires current == self.binding().0 ==> inspect.requires((&self.binding().1,)),
+        ensures out.is_some() == (current == self.binding().0),
+            out matches Some(observation) ==> inspect.ensures((&self.binding().1,),observation),
+    {
+        let receiver = self.for_generation(current)?;
+        Some(inspect(receiver))
+    }
 }
 
 fn same_generation(current: Option<u64>, installed: Option<u64>) -> (matches: bool)
@@ -158,6 +169,22 @@ fn readiness_uses_the_matching_generation_and_sender(
         |channel: &u64| -> (published: u64) ensures published == *channel
         { *channel },
     )
+}
+
+#[cfg(verus_keep_ghost)]
+fn old_latch_cannot_satisfy_replacement(
+    retired: u64, replacement: u64, old_latch: bool, new_latch: bool,
+) -> (out:(Option<bool>,Option<bool>))
+    requires retired != replacement,
+    ensures out == (None,Some(new_latch)),
+{
+    let (_,old) = bind_channel(Some(retired),((),old_latch));
+    let (_,new) = bind_channel(Some(replacement),((),new_latch));
+    let old_observation = old.observe(Some(replacement),
+        |latch:&bool| -> (value:bool) ensures value == *latch, { *latch });
+    let new_observation = new.observe(Some(replacement),
+        |latch:&bool| -> (value:bool) ensures value == *latch, { *latch });
+    (old_observation,new_observation)
 }
 
 #[cfg(verus_keep_ghost)]

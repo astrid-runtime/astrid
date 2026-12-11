@@ -288,6 +288,14 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "readiness observation may read a different receiver",
+            Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
+            lambda text: replace_once(text,
+                "out matches Some(observation) ==> inspect.ensures((&self.binding().1,),observation),",
+                "out matches Some(observation) ==> exists|other: &R| #[trigger] inspect.ensures((other,),observation),"),
+            Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
+        ),
+        (
             "guest readiness may substitute the active generation",
             Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
             lambda text: replace_once(text,

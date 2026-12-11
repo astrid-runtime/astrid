@@ -49,7 +49,7 @@ async fn all_workers_latched(
     for rx_mutex in ready_rxs {
         let latched = {
             let rx = rx_mutex.lock().await;
-            *rx.for_generation(generation)?.borrow()
+            rx.observe(generation, |receiver| *receiver.borrow())?
         };
         if !latched {
             return Some(false);
@@ -69,10 +69,10 @@ async fn wait_with_shared_timeout(
     let mut rxs = Vec::with_capacity(ready_rxs.len());
     for rx_mutex in ready_rxs {
         let rx = rx_mutex.lock().await;
-        let Some(rx) = rx.for_generation(generation) else {
+        let Some(rx) = rx.observe(generation, Clone::clone) else {
             return ReadyStatus::Crashed;
         };
-        rxs.push(rx.clone());
+        rxs.push(rx);
     }
     let wait_all = async {
         for rx in &mut rxs {
