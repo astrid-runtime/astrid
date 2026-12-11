@@ -201,8 +201,9 @@ fn restart_writer_requires_all_current_viewers(
             }
         }
     }
+    let quiesced = crate::drained_generation::QuiescedGeneration::observe(runtime, Ok::<(), ()>(())).unwrap();
     let Ok(receipt) = crate::drained_generation::DrainedGeneration::after_viewer_check(
-        runtime, lock, pending.as_slice(),
+        quiesced, lock, pending.as_slice(),
     ) else { return None; };
     let observed = crate::view_lookup::resolve(live, &principal, &capsule);
     receipt.with_replacement(observed, &capsule, |selected: &u64, _: &u64| -> (generation: u64)

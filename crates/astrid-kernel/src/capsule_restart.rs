@@ -591,12 +591,14 @@ impl Kernel {
             // The instance retirement fence closes those admissions as well.
             let remaining =
                 deadline.saturating_duration_since(astrid_runtime::time::Instant::now());
-            astrid_runtime::time::timeout(remaining, old.quiesce_all())
+            let observed = astrid_runtime::time::timeout(remaining, old.quiesce_all())
                 .await
                 .map_err(|_| RestartDrainTimeout {
                     id: id.clone(),
                     phase: "runtime drain",
-                })?;
+                });
+            let quiesced =
+                drained_generation::QuiescedGeneration::observe(current_runtime.clone(), observed)?;
             let remaining =
                 deadline.saturating_duration_since(astrid_runtime::time::Instant::now());
             let load_guard =
@@ -617,7 +619,7 @@ impl Kernel {
                 .principals_viewing_runtime(current_runtime);
             let pending = drained_generation::pending_viewers(&attached, &drained);
             let load_guard = match DrainedGeneration::after_viewer_check(
-                current_runtime.clone(),
+                quiesced,
                 load_guard,
                 pending.as_slice(),
             ) {

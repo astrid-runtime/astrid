@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "restart accepts a timed-out whole runtime as quiesced",
+            Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
+            lambda text: replace_once(text,
+                "        observation?;\n        Ok(Self { generation })",
+                "        Ok(Self { generation })"),
+        ),
+        (
             "restart retry cancels a different pending viewer",
             Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
             lambda text: replace_once(text,

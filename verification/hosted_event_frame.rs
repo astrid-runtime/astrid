@@ -206,9 +206,9 @@ fn activation_environment(
 // drain, and transfers the candidate only after its activated readiness succeeds.
 fn drained_generation_matches_current(
     drained: u64, observed: Option<&u64>, pending: &[u64], lock: u64,
-    reserved: u64, runtime: u64, permit: u64, activated: bool, ready: bool,
+    reserved: u64, runtime: u64, permit: u64, activated: bool, ready: bool, runtime_drained: bool,
 ) -> (out: (Option<(u64, u64, u64)>, Option<(u64, u64)>))
-    ensures out == if pending@.len() == 0 && observed == Some(&drained) && activated && ready {
+    ensures out == if pending@.len() == 0 && observed == Some(&drained) && activated && ready && runtime_drained {
         (Some((drained, reserved, runtime)), None)
     } else {
         (None, Some((runtime, permit)))
@@ -217,7 +217,10 @@ fn drained_generation_matches_current(
     use crate::capsule_candidate_ownership::{Readiness, transfer};
 
     let mut slot = Some((runtime, permit));
-    let Ok(receipt) = crate::drained_generation::DrainedGeneration::after_viewer_check(drained, lock, pending)
+    let observation: Result<(), ()> = if runtime_drained { Ok(()) } else { Err(()) };
+    let Ok(quiesced) = crate::drained_generation::QuiescedGeneration::observe(drained, observation)
+        else { return (None, slot); };
+    let Ok(receipt) = crate::drained_generation::DrainedGeneration::after_viewer_check(quiesced, lock, pending)
         else { return (None, slot); };
     let Some((current, replacement)) = receipt.with_replacement(observed, &reserved,
         |current: &u64, replacement: &u64| -> (selected: (u64, u64))

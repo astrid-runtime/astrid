@@ -162,6 +162,27 @@ fn finished_viewer<P: Eq>(finished: &[P], viewer: &P) -> (found: bool)
     false
 }
 
+/// A successful whole-runtime observation for the generation being retired.
+pub(super) struct QuiescedGeneration<I> {
+    generation: I,
+}
+
+impl<I> QuiescedGeneration<I> {
+    pub(super) closed spec fn generation(self) -> I {
+        self.generation
+    }
+
+    pub(super) fn observe<E>(generation: I, observation: Result<(), E>) -> (out: Result<Self, E>)
+        ensures match observation {
+            Ok(()) => out matches Ok(receipt) && receipt.generation() == generation,
+            Err(error) => out == Err(error),
+        },
+    {
+        observation?;
+        Ok(Self { generation })
+    }
+}
+
 pub(super) struct DrainedGeneration<I, G> {
     generation: I,
     _load_guard: G,
@@ -174,14 +195,14 @@ impl<I, G> DrainedGeneration<I, G> {
 
     /// Mint only after the whole-instance drain and final viewer observation.
     pub(super) fn after_viewer_check<P>(
-        generation: I, load_guard: G, remaining_viewers: &[P],
+        quiesced: QuiescedGeneration<I>, load_guard: G, remaining_viewers: &[P],
     ) -> (result: Result<Self, G>)
         ensures result matches Ok(drained) ==> remaining_viewers@.len() == 0
-                && drained.binding() == (generation, load_guard),
+                && drained.binding() == (quiesced.generation(), load_guard),
             result matches Err(held) ==> remaining_viewers@.len() > 0 && held == load_guard,
     {
         if remaining_viewers.is_empty() {
-            Ok(Self { generation, _load_guard: load_guard })
+            Ok(Self { generation: quiesced.generation, _load_guard: load_guard })
         } else {
             Err(load_guard)
         }
