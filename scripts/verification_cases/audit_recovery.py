@@ -867,3 +867,12 @@ def audit_durability_consumers():
             "    let child_depth = context.0;",
         ),
     )
+    yield (
+        "inner planning uses zero instead of the admitted node base",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    let plan = select(&rows,base,range.0,range.1).ok_or(PlanError::Overflow)?;",
+            "    let plan = select(&rows,0,range.0,range.1).ok_or(PlanError::Overflow)?;",
+        ),
+    )

@@ -180,6 +180,11 @@ pub(super) open spec fn selected_child(record:ObjectRecord,visit:Visit,capacity:
         <= visit.length <= super::chunk_range::max_profile_bytes(visit.chunks,bounds.1)
 }
 
+pub(super) open spec fn wire_rows(record:ObjectRecord) -> Seq<(ObjectId,u64,u64)> {
+    let r = record.contents();
+    Seq::new(r.3.len(), |i:int| wire_child(r.2,i,r.3[i]))
+}
+
 /// Decode the inner node and select the exact overlapping positions in wire order.
 pub(super) fn plan_tree<P>(record:&ObjectRecord,version:ObjectFormatVersion,shape:&RangeShape<P>,
     fanout:usize,capacity:u64,bounds:(u32,u32),window:(u64,(u64,u64)))
@@ -190,6 +195,7 @@ pub(super) fn plan_tree<P>(record:&ObjectRecord,version:ObjectFormatVersion,shap
         &&& tree_record(*record,version)
         &&& declared_tree(r.2,r.3.len(),shape.logical_bytes,shape.chunk_count,fanout)
         &&& count == r.3.len()
+        &&& plan@ == visits(wire_rows(*record),base,range.0,range.1)
         &&& (range.0 <= range.1 ==> covered(plan@,range.0,range.1)
             == clip(base as int+shape.logical_bytes,range.0,range.1)-clip(base as int,range.0,range.1))
         &&& forall|i:int| 0 <= i < plan.len() ==>
@@ -201,6 +207,14 @@ pub(super) fn plan_tree<P>(record:&ObjectRecord,version:ObjectFormatVersion,shap
         Ok(rows) => rows,
         Err(error) => return Err(PlanError::Tree(error)),
     };
+    proof {
+        let wire = wire_rows(*record);
+        assert(rows@ =~= wire) by {
+            assert forall|i:int| 0 <= i < rows.len() implies rows@[i] == wire[i] by {
+                assert(child_shape(record.contents().2,record.contents().3,capacity,i,rows@[i]));
+            }
+        }
+    }
     let count = u16::try_from(rows.len()).map_err(|_| PlanError::Overflow)?;
     let plan = select(&rows,base,range.0,range.1).ok_or(PlanError::Overflow)?;
     assert forall|i:int| 0 <= i < plan.len() implies
@@ -229,16 +243,17 @@ pub(super) fn load_tree<R,P,E,F>(record:&ObjectRecord,version:ObjectFormatVersio
         let r = record.contents();
         let (fanout,capacity,bounds) = limits;
         let (base,range) = window;
-        let visits = pairs@.map_values(|pair:(Visit,R)| pair.0);
+        let selected = pairs@.map_values(|pair:(Visit,R)| pair.0);
         &&& tree_record(*record,version)
         &&& declared_tree(r.2,r.3.len(),shape.logical_bytes,shape.chunk_count,fanout)
         &&& count == r.3.len()
-        &&& (range.0 <= range.1 ==> covered(visits,range.0,range.1)
+        &&& selected == visits(wire_rows(*record),base,range.0,range.1)
+        &&& (range.0 <= range.1 ==> covered(selected,range.0,range.1)
             == clip(base as int+shape.logical_bytes,range.0,range.1)-clip(base as int,range.0,range.1))
         &&& forall|i:int| 0 <= i < pairs.len() ==>
             selected_child(*record,(#[trigger] pairs@[i]).0,capacity,bounds,shape.ends_file,range)
         &&& (pairs.len() == 0 || exists|ids:Vec<ObjectId>,rows:Vec<Option<R>>|
-            ids@ == keys(visits) && #[trigger] read.ensures((ids,),Ok(rows)) && rows.len() == pairs.len()
+            ids@ == keys(selected) && #[trigger] read.ensures((ids,),Ok(rows)) && rows.len() == pairs.len()
             && forall|i:int| 0 <= i < pairs.len() ==> #[trigger] rows@[i] == Some(pairs@[i].1))
     },
 {
