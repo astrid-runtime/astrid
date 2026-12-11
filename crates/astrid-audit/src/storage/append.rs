@@ -633,3 +633,7 @@ fn sealed_segment_key(
         })
         .transpose()
 }
+
+#[cfg(test)]
+#[path = "append_replay_tests.rs"]
+mod replay_tests;
