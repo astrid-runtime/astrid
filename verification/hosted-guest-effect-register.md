@@ -521,6 +521,10 @@ digest to the requested object ID. A second consumer composes that
 arena result with the tree's record source. It returns the staged
 record at the exact address when present, or preserves the same
 authenticated frame provenance through the durable fallback.
+A pending write-ahead log record selected at the requested ID takes
+precedence over the arena. The composed consumer checks that its owned
+contents survive retention only while the generation still matches
+and the object remains indexed or pending.
 Both readers pass only the slot returned by leaf lookup to value
 resolution. A lookup error or missing slot returns directly, and a
 resolution error is preserved.

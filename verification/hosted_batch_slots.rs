@@ -168,6 +168,72 @@ fn indexed_snapshot<D>(owner:u64,id:ObjectId,generation:u64,reader_generation:u6
     else {assert(result == Ok(Attempt::Found((owner,id,disk))));}
 }
 
+/// A captured pending record wins over the arena and is released only
+/// after retention rechecks the current generation and indexed membership.
+fn pending_attempt_preserves_owned_record<D>(
+    owner:&u64, id:ObjectId, generation:u64, current:u64,
+    pending:&std::collections::BTreeMap<ObjectId,crate::overlay_object::Object<Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+) -> (out:Result<crate::read_admission::Attempt<(u64,ObjectId,ObjectRecord)>,u8>)
+    requires vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),vstd::std_specs::btree::btree_map_inv(current_index),
+        pending@.contains_key(id),
+    ensures
+        out matches Ok(crate::read_admission::Attempt::Found((p,k,record))) ==>
+            generation == current && (current_pending@.contains_key(id) || current_index@.contains_key(id)) &&
+            p == *owner && k == id && record.same_contents(&*pending@[id].record),
+{
+    use crate::read_admission;
+    let snapshot = crate::overlay_object::read_snapshot(pending,index,generation,id);
+    let no_disk = |_:u64,_:ObjectId,_:crate::ArenaLocation| -> (out:Result<Option<ObjectRecord>,u8>)
+        ensures out == Err(1u8), { Err(1u8) };
+    let retain = |owner:&u64,key:ObjectId,sampled:u64,record:ObjectRecord|
+        -> (out:Result<Option<(u64,ObjectId,ObjectRecord)>,u8>)
+        ensures if sampled == current && (current_pending@.contains_key(key) || current_index@.contains_key(key)) {
+            out matches Ok(Some((p,k,owned))) && p == *owner && k == key && owned.same_contents(&record)
+        } else { out == Ok(None) },
+    {
+        let kept = read_admission::retain_indexed(owner,key,(sampled,current),record,current_index,current_pending,
+            |owner:&u64,key:ObjectId,record:ObjectRecord| -> (out:(u64,ObjectId,Arc<ObjectRecord>))
+                ensures out.0 == *owner && out.1 == key && *out.2 == record,
+            { (*owner,key,Arc::new(record)) },
+        );
+        match kept {
+            Some((owner,key,shared)) => match read_admission::owned_read::<u8>(Ok(Some(shared))) {
+                Ok(Some(owned)) => Ok(Some((owner,key,owned))),
+                _ => Err(2u8),
+            },
+            None => Ok(None),
+        }
+    };
+    assert(snapshot.pending is Some);
+    let ghost captured = snapshot.pending.unwrap();
+    let ghost placement = snapshot.location;
+    let out = read_admission::attempt_snapshot(owner,snapshot,no_disk,retain);
+    proof {
+        if let Ok(read_admission::Attempt::Found(result)) = &out {
+            let record = choose|r:ObjectRecord|
+                #[trigger] read_admission::offered(id,generation,Some(captured),placement,no_disk,r) &&
+                retain.ensures((owner,id,generation,r),Ok(Some(*result)));
+            assert(record == captured);
+            assert(result.2.same_contents(&captured));
+            assert(captured.same_contents(&*pending@[id].record));
+            assert(result.2.same_contents(&*pending@[id].record)) by {
+                let old = pending@[id].record;
+                assert forall|i:int| 0 <= i < result.2.contents().3.len() implies
+                    (#[trigger] result.2.contents().3[i]).fields() == old.contents().3[i].fields() by {
+                    assert(result.2.contents().3[i].fields() == captured.contents().3[i].fields());
+                    assert(captured.contents().3[i].fields() == old.contents().3[i].fields());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Bind the indexed attempt and its owned result to the authenticated media frame.
 pub(super) fn indexed_attempt_preserves_authenticated_record<M,H,I>(
     owner: &u64, id: ObjectId, generation: u64, loc: crate::ArenaLocation,

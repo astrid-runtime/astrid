@@ -7,6 +7,18 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "pending record retention can lose its current generation or membership",
+        Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
+        lambda s: replace_once(
+            s,
+            "ensures out.is_some() == (generations.0 == generations.1 &&\n"
+            "        (index@.contains_key(id) || pending@.contains_key(id))),",
+            "ensures (generations.0 == generations.1 &&\n"
+            "        (index@.contains_key(id) || pending@.contains_key(id))) ==> out.is_some(),",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+    yield (
         "owned tree record may lose the authenticated frame provenance",
         Path("verification/hosted_batch_slots.rs"),
         lambda s: replace_once(
