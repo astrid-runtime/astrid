@@ -167,6 +167,10 @@ fn every_host_call_class_is_listed() {
             actor: None,
             command: "c".to_owned(),
         },
+        AuditAction::NetLookup {
+            actor: None,
+            host: "h".to_owned(),
+        },
     ];
     let classes: Vec<_> = actions
         .iter()
