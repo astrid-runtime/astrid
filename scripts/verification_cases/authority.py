@@ -300,6 +300,11 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "process launch accepts a context with no host gate",
+            Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
+            lambda text: replace_once(text, "None => Some(MISSING_HOST_GATE.to_owned()),", "None => None,"),
+        ),
+        (
             "pool permits reuse after entering a guest that did not return",
             Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs"),
             lambda text: replace_once(text, "*self = Self::Entered;", "*self = Self::Idle;"),

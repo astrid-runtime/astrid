@@ -4,6 +4,24 @@ use vstd::prelude::*;
 
 verus! {
 
+pub(super) const MISSING_HOST_GATE: &str = "no security gate configured";
+
+/// Obtain a decision for the exact executable from the configured host gate.
+pub(super) fn host_refusal<'a, G: ?Sized, Check: FnOnce(&'a G, &str, &str) -> Option<String>>(
+    gate: Option<&'a G>, capsule: &str, command: &str, check: Check,
+) -> (refusal: Option<String>)
+    requires gate matches Some(gate) ==> check.requires((gate, capsule, command)),
+    ensures match gate {
+        None => refusal matches Some(reason) && reason@ == MISSING_HOST_GATE@,
+        Some(gate) => check.ensures((gate, capsule, command), refusal),
+    },
+{
+    match gate {
+        Some(gate) => check(gate, capsule, command),
+        None => Some(MISSING_HOST_GATE.to_owned()),
+    }
+}
+
 #[cfg(verus_keep_ghost)]
 pub(super) enum Check<P,E,M> {
     Principal(Seq<char>, bool),

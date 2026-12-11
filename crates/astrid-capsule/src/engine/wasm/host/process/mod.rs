@@ -186,8 +186,6 @@ impl process::Host for HostState {
             audit_process(self, "astrid:process/host.spawn", &cmd_for_audit, &result);
             return result;
         }
-        let security = self.security.clone();
-        let capsule_id = self.capsule_id.as_str().to_owned();
         let handle = self.runtime_handle.clone();
         let semaphore = self.blocking_semaphore.clone();
         let cancel_token = self.effective_cancel_token();
@@ -206,25 +204,8 @@ impl process::Host for HostState {
             return Err(ErrorCode::CapabilityDenied);
         }
 
-        if let Some(sec) = security {
-            let cmd = request.cmd.to_string();
-            let check = util::bounded_block_on(&handle, &semaphore, async move {
-                sec.check_host_process(&capsule_id, &cmd).await
-            });
-            if let Err(reason) = check {
-                // Gate-denied spawn: record the denial as `Denied` (exactly
-                // once) and fail closed before any exec.
-                record_process_denied(self, "astrid:process/host.spawn", &cmd_for_audit, &reason);
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        } else {
-            // No security gate configured → spawn is denied fail-closed.
-            record_process_denied(
-                self,
-                "astrid:process/host.spawn",
-                &cmd_for_audit,
-                "no security gate configured",
-            );
+        if let Some(reason) = self.process_host_refusal(self.capsule_id.as_str(), &request.cmd) {
+            record_process_denied(self, "astrid:process/host.spawn", &cmd_for_audit, &reason);
             return Err(ErrorCode::CapabilityDenied);
         }
 
@@ -400,10 +381,7 @@ impl process::Host for HostState {
             return Err(ErrorCode::Quota);
         }
 
-        let security = self.security.clone();
-        let capsule_id = self.capsule_id.as_str().to_owned();
         let handle = self.runtime_handle.clone();
-        let semaphore = self.blocking_semaphore.clone();
 
         if !self.principal_process_allows(&request.cmd) {
             record_process_denied(
@@ -415,26 +393,12 @@ impl process::Host for HostState {
             return Err(ErrorCode::CapabilityDenied);
         }
 
-        if let Some(sec) = security {
-            let cmd = request.cmd.to_string();
-            let check = util::bounded_block_on(&handle, &semaphore, async move {
-                sec.check_host_process(&capsule_id, &cmd).await
-            });
-            if let Err(reason) = check {
-                record_process_denied(
-                    self,
-                    "astrid:process/host.spawn-background",
-                    &cmd_for_audit,
-                    &reason,
-                );
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        } else {
+        if let Some(reason) = self.process_host_refusal(self.capsule_id.as_str(), &request.cmd) {
             record_process_denied(
                 self,
                 "astrid:process/host.spawn-background",
                 &cmd_for_audit,
-                "no security gate configured",
+                &reason,
             );
             return Err(ErrorCode::CapabilityDenied);
         }

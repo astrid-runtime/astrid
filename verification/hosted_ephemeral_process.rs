@@ -5,6 +5,17 @@ use vstd::prelude::*;
 use vstd::std_specs::hash::hash_map_inv;
 
 verus! {
+
+/// The production selector shared by the three spawn variants rejects
+/// a context constructed without a host gate before a host check can run.
+fn gate_free_context_refuses_process_launch(capsule: &str, command: &str)
+    -> (out: Option<String>)
+    ensures out matches Some(reason) && reason@ == "no security gate configured"@,
+{
+    crate::spawn_admission::host_refusal(None::<&u64>, capsule, command,
+        |_: &u64, _: &str, _: &str| None)
+}
+
 struct Dispatch { calls: Vec<u32> }
 
 impl process_batch::Reaper<u32> for Dispatch {

@@ -2,7 +2,7 @@
 use super::super::{admit_spawn, authenticated_principal, record_process_denied, spawn_admission};
 use super::{ErrorCode, PrincipalId};
 use crate::context::ProcessStorageMount;
-use crate::engine::wasm::{host::util, host_state::HostState};
+use crate::engine::wasm::host_state::HostState;
 
 struct NativeGate<'a>(&'a HostState);
 
@@ -12,15 +12,7 @@ impl spawn_admission::Gate<PrincipalId, ErrorCode, Option<ProcessStorageMount>> 
     }
 
     fn host(&mut self, capsule: &str, command: &str) -> Option<String> {
-        let Some(gate) = self.0.security.as_ref() else {
-            return Some("no security gate configured".to_owned());
-        };
-        util::bounded_block_on(
-            &self.0.runtime_handle,
-            &self.0.blocking_semaphore,
-            gate.check_host_process(capsule, command),
-        )
-        .err()
+        self.0.process_host_refusal(capsule, command)
     }
 
     fn owner(&mut self) -> Option<PrincipalId> {
