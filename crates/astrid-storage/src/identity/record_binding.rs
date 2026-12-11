@@ -87,4 +87,29 @@ pub(super) fn bind_row<Row, Key: ?Sized, Actual, E, Compare, Address>(
     bound
 }
 
+/// Only retain an address-validated row whose observed user matches the query.
+pub(super) fn select_link_for_user<Row, E, Owner: FnOnce(&Row) -> [u8; 16]>(
+    bound: Result<Row, E>, expected: [u8; 16], owner: Owner,
+) -> (selected: Result<Option<Row>, E>)
+    requires forall|row: Row| bound == Ok(row) ==> owner.requires((&row,)),
+    ensures match bound {
+        Err(error) => selected == Err(error),
+        Ok(row) => exists|id: [u8; 16]| #[trigger] owner.ensures((&row,), id)
+            && selected == Ok(if id@ == expected@ { Some(row) } else { None }),
+    },
+{
+    let row = bound?;
+    let id = owner(&row);
+    let matches = id.as_slice() == expected.as_slice();
+    if matches { assert(id@ =~= expected@); }
+    assert(matches == (id@ == expected@));
+    let selected = if matches { Some(row) } else { None };
+    proof {
+        assert(exists|observed: [u8; 16]| #[trigger] owner.ensures((&row,), observed)
+            && selected == if observed@ == expected@ { Some(row) } else { None })
+            by { assert(owner.ensures((&row,), id)); }
+    }
+    Ok(selected)
+}
+
 }

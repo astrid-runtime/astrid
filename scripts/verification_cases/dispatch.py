@@ -187,6 +187,11 @@ def defects():
             lambda source: replace_once(source, "key.push_str(platform_user);", ""),
         ),
         (
+            "identity reverse scan may disclose a link belonging to another user",
+            Path("crates/astrid-storage/src/identity/record_binding.rs"),
+            lambda source: replace_once(source, "let selected = if matches", "let selected = if true"),
+        ),
+        (
             "identity reads may disclose a record at a different address",
             Path("crates/astrid-storage/src/identity/record_binding.rs"),
             lambda source: replace_once(source, "let bound = if same", "let bound = if true"),

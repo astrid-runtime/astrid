@@ -379,7 +379,9 @@ recovers its acknowledged unlink while preserving a user and a link on a
 different platform. Resolve, link, unlink and stored-link binding share the
 checked durable address encoder. For normalized platforms without a slash,
 the proof shows that equal addresses imply identical platform and user
-components. The machine-checked refinement from identity requests
+components. The reverse scan uses a checked filter that retains only rows
+bound to their storage address and matching the original queried UUID.
+The machine-checked refinement from identity requests
 to physical recovery, and from retirement to backend completion, remains open.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
@@ -388,7 +390,7 @@ to physical recovery, and from retirement to backend completion, remains open.
 | `identity-link` | Writes a platform/user link to the parsed Astrid user UUID | `identity.rs` | Bind both identities, method and durable store write to the checked effect. |
 | `identity-unlink` | Removes the platform/user link or reports it missing | `identity.rs` | Bind the removed link and result to the checked target under races. |
 | `identity-create-user` | Creates a user with optional display name and returns its UUID | `identity.rs` | Bind the created identity and durable commit to this admitted invocation. |
-| `identity-list-links` | Lists and discloses links for the parsed Astrid user UUID | `identity.rs` | Bind each returned link to the requested user and backend snapshot. |
+| `identity-list-links` | Lists and discloses links for the parsed Astrid user UUID | `identity.rs` | Refine the checked row selection to the backend snapshot traversal. |
 
 ### Request-context effect register
 

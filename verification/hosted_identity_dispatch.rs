@@ -81,4 +81,24 @@ fn unlink_at_same_address_selects_same_link(
     same
 }
 
+fn reverse_link_matches_queried_user(
+    expected_key: u64, row: (u64, [u8; 16], u64), requested_user: [u8; 16], mismatch: u8,
+) -> (out: Result<Option<(u64, [u8; 16], u64)>, u8>)
+    ensures out == if row.0 != expected_key {
+        Err(mismatch)
+    } else if row.1@ == requested_user@ {
+        Ok(Some(row))
+    } else {
+        Ok(None)
+    },
+{
+    use crate::identity_record_binding::{bind_row, select_link_for_user};
+    let bound = bind_row(row, &expected_key, mismatch,
+        |row: &(u64, [u8; 16], u64)| -> (key: u64) ensures key == row.0, { row.0 },
+        |expected: &u64, observed: &u64| -> (same: bool)
+            ensures same == (*expected == *observed), { *expected == *observed });
+    select_link_for_user(bound, requested_user,
+        |row: &(u64, [u8; 16], u64)| -> (id: [u8; 16]) ensures id == row.1, { row.1 })
+}
+
 }

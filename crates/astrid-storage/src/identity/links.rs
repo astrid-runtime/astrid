@@ -52,8 +52,12 @@ impl KvIdentityStore {
                             "invalid stored frontend link {key}: {error}"
                         ))
                     })?;
-                    let link = Self::bind_link_address(key, link)?;
-                    if link.astrid_user_id == user {
+                    let bound = Self::bind_link_address(key, link);
+                    if let Some(link) = super::record_binding::select_link_for_user(
+                        bound,
+                        user.into_bytes(),
+                        |row| row.astrid_user_id.into_bytes(),
+                    )? {
                         selected.lock().push((key.to_owned(), link));
                     }
                     Ok(())
