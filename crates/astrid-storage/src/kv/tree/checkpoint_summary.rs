@@ -4,7 +4,7 @@ use super::{
     checkpoint_descent::Loaded,
     checkpoint_page::{Branch, Node},
     checkpoint_range::Child,
-    checkpoint_totals::NodeTotals,
+    checkpoint_totals::{NodeTotals, TotalOverflow},
     encoding,
 };
 use std::collections::BTreeMap;
@@ -359,6 +359,64 @@ pub(super) fn admit_branch_children(branch:&Branch<ObjectId,NodeTotals>,children
         i = i.saturating_add(1);
     }
     Ok(())
+}
+
+pub(super) open spec fn validated_totals(children:Seq<ValidatedNode>,n:nat) -> (nat,nat,nat)
+    decreases n,
+{
+    if n == 0 { (0,0,0) } else {
+        let old = validated_totals(children,(n-1) as nat);
+        let t = children[n-1].totals;
+        (old.0+t.entries as nat,old.1+t.logical_bytes as nat,old.2+t.quota_bytes as nat)
+    }
+}
+
+pub(super) enum BranchSummaryError { Admission(BranchValidationError), Overflow(TotalOverflow), Totals, Empty }
+
+pub(super) open spec fn summarized_branch(
+    branch:&Branch<ObjectId,NodeTotals>,children:Seq<ValidatedNode>,summary:ValidatedNode,
+) -> bool {
+    &&& children.len() == branch.children.len() && children.len() > 0
+    &&& admitted_prefix(branch,children,children.len() as int)
+    &&& summary.minimum_key@ == children.first().minimum_key@
+    &&& summary.maximum_key@ == children.last().maximum_key@
+    &&& summary.level == branch.level && summary.totals == branch.totals
+    &&& (summary.totals.entries as nat,summary.totals.logical_bytes as nat,summary.totals.quota_bytes as nat)
+        == validated_totals(children,children.len() as nat)
+}
+
+/// Derive the parent summary from the validated children and check its advertised totals.
+pub(super) fn summarize_branch(branch:&Branch<ObjectId,NodeTotals>,children:&[ValidatedNode])
+    -> (out:Result<ValidatedNode,BranchSummaryError>)
+    ensures out matches Ok(summary) ==> summarized_branch(branch,children@,summary),
+{
+    match admit_branch_children(branch,children) {
+        Ok(()) => {},
+        Err(error) => return Err(BranchSummaryError::Admission(error)),
+    }
+    let mut total = NodeTotals {entries:0,logical_bytes:0,quota_bytes:0};
+    let mut i = 0usize;
+    while i < children.len()
+        invariant i <= children.len(),
+            (total.entries as nat,total.logical_bytes as nat,total.quota_bytes as nat) == validated_totals(children@,i as nat),
+        decreases children.len()-i,
+    {
+        total = match total.checked_add(children[i].totals) {
+            Ok(sum) => sum,
+            Err(error) => return Err(BranchSummaryError::Overflow(error)),
+        };
+        i = i.saturating_add(1);
+    }
+    if total.entries != branch.totals.entries || total.logical_bytes != branch.totals.logical_bytes
+        || total.quota_bytes != branch.totals.quota_bytes {
+        return Err(BranchSummaryError::Totals);
+    }
+    let Some(first) = children.first() else {return Err(BranchSummaryError::Empty);};
+    let Some(last) = children.last() else {return Err(BranchSummaryError::Empty);};
+    Ok(ValidatedNode {
+        minimum_key:first.minimum_key.clone(),maximum_key:last.maximum_key.clone(),
+        level:branch.level,totals:total,
+    })
 }
 
 /// Check fence ordering before evaluating sums, preserving native error precedence.

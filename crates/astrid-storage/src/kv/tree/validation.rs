@@ -10,11 +10,11 @@ use crate::engine::KvProjectionEngine;
 use crate::storage_model::ObjectId;
 
 use super::checkpoint_summary::{
-    self, BranchValidationError, ExpansionError, ValidatedNode, ValidationMark,
+    self, BranchSummaryError, BranchValidationError, ExpansionError, ValidatedNode, ValidationMark,
 };
 use super::checkpoint_totals::TotalOverflow;
 use super::context::TreeContext;
-use super::node::{Node, NodeHandle, NodeTotals, ValueSlot};
+use super::node::{Node, NodeHandle, ValueSlot};
 use crate::error::{StorageError, StorageResult};
 use crate::kv::tree_error::invalid;
 use crate::kv::{validate_key, validate_namespace};
@@ -356,44 +356,27 @@ where
                         .map_err(|_| {
                             invalid(handle.object, "persistent KV child validation is missing")
                         })?;
-                checkpoint_summary::admit_branch_children(branch, &children).map_err(|error| {
+                checkpoint_summary::summarize_branch(branch, &children).map_err(|error| {
                     let message = match error {
-                        BranchValidationError::Summary => "persistent KV child summary disagrees",
-                        BranchValidationError::Overlap => "persistent KV child ranges overlap",
+                        BranchSummaryError::Admission(BranchValidationError::Summary) => {
+                            "persistent KV child summary disagrees"
+                        },
+                        BranchSummaryError::Admission(BranchValidationError::Overlap) => {
+                            "persistent KV child ranges overlap"
+                        },
+                        BranchSummaryError::Overflow(TotalOverflow::Entries) => {
+                            "persistent KV entry total overflow"
+                        },
+                        BranchSummaryError::Overflow(TotalOverflow::LogicalBytes) => {
+                            "persistent KV logical total overflow"
+                        },
+                        BranchSummaryError::Overflow(TotalOverflow::QuotaBytes) => {
+                            "persistent KV quota total overflow"
+                        },
+                        BranchSummaryError::Totals => "persistent KV branch totals disagree",
+                        BranchSummaryError::Empty => "persistent KV branch is empty",
                     };
                     invalid(handle.object, message)
-                })?;
-                let totals = children
-                    .iter()
-                    .try_fold(NodeTotals::default(), |total, child| {
-                        total.checked_add(child.totals).map_err(|error| {
-                            let message = match error {
-                                TotalOverflow::Entries => "persistent KV entry total overflow",
-                                TotalOverflow::LogicalBytes => {
-                                    "persistent KV logical total overflow"
-                                },
-                                TotalOverflow::QuotaBytes => "persistent KV quota total overflow",
-                            };
-                            invalid(handle.object, message)
-                        })
-                    })?;
-                if totals != branch.totals {
-                    return Err(invalid(
-                        handle.object,
-                        "persistent KV branch totals disagree",
-                    ));
-                }
-                Ok(ValidatedNode {
-                    minimum_key: children
-                        .first()
-                        .map(|child| child.minimum_key.clone())
-                        .ok_or_else(|| invalid(handle.object, "persistent KV branch is empty"))?,
-                    maximum_key: children
-                        .last()
-                        .map(|child| child.maximum_key.clone())
-                        .ok_or_else(|| invalid(handle.object, "persistent KV branch is empty"))?,
-                    level: branch.level,
-                    totals,
                 })
             },
         }
@@ -407,7 +390,7 @@ mod tests {
 
     use super::*;
     use crate::kv::tree::node::{
-        ChildPointer, LeafEntry, ValueSlot, branch_record, decode_node, leaf_record,
+        ChildPointer, LeafEntry, NodeTotals, ValueSlot, branch_record, decode_node, leaf_record,
     };
 
     #[derive(Default)]

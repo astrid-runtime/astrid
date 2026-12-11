@@ -1236,3 +1236,12 @@ def audit_durability_consumers():
             "if i > 0 && false {",
         ),
     )
+    yield (
+        "checkpoint parent uses its first child's upper bound",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_summary.rs"),
+        lambda text: replace_once(
+            text,
+            "maximum_key:last.maximum_key.clone()",
+            "maximum_key:first.maximum_key.clone()",
+        ),
+    )
