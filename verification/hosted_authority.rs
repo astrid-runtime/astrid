@@ -900,6 +900,7 @@ mod invocation;
 mod runtime_work_state;
 mod hosted_mount_retirement_receipts;
 mod hosted_runtime_work;
+mod hosted_mount_reply_progress;
 mod hosted_mount_admission;
 mod hosted_shutdown_outcomes;
 mod hosted_shutdown_collection;

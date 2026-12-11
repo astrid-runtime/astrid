@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import audit_recovery, authority, device_authority, file_descriptor, file_open, http, mcp, mount_consumers, mount_work, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, tcp, workspace_commit
+from . import audit_recovery, authority, device_authority, file_descriptor, file_open, http, identity_snapshot, mcp, mount_consumers, mount_work, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, tcp, workspace_commit
 from .common import (
     AUTHORITY,
     MODEL,
@@ -16,86 +16,7 @@ def consumer_defects():
     yield from device_authority.request_identity_defects()
     yield from authority.live_token_consumers()
     yield from tcp.audit_and_peer_defects()
-    yield (
-        "identity snapshot decoder loses the selected row bytes",
-        Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
-        lambda text: replace_once(
-            text,
-            "            #[trigger] spells_user_key(id@, key@) && #[trigger] decode.ensures((value,), Ok(row))",
-            "            #[trigger] spells_user_key(id@, key@)",
-        ),
-        Path("verification/hosted_identity_dispatch.rs"),
-    )
-    yield (
-        "recovered arena reader can retain its previous generation",
-        Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
-        lambda text: replace_once(
-            text,
-            "        ensures reader.file == file, reader.generation != previous,\n            reader.generation == if previous == u64::MAX { 0 } else { previous + 1 },",
-            "        ensures reader.file == file,",
-        ),
-        Path("verification/hosted_identity_dispatch.rs"),
-    )
-    yield (
-        "recovery readiness loses the exact installed state",
-        Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
-        lambda text: replace_once(
-            text,
-            "            && install.ensures((state,), installed) && ready.ensures((&installed,), ()),",
-            "            && ready.ensures((&installed,), ()),",
-        ),
-        Path("verification/hosted_identity_dispatch.rs"),
-    )
-    yield (
-        "in-process recovery loses the published root map",
-        Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
-        lambda text: replace_once(
-            text,
-            "            Ok(installed) => installed == state && publish.ensures((&state,), Ok(())),",
-            "            Ok(_) => publish.ensures((&state,), Ok(())),",
-        ),
-        Path("verification/hosted_identity_dispatch.rs"),
-    )
-    yield (
-        "durable root read can admit an unavailable engine",
-        Path("crates/astrid-storage/src/engine/durable/root_transition.rs"),
-        lambda text: replace_once(
-            text,
-            "    ensures out == if poisoned { Err(recovery) } else if !has_files { Err(closed) } else { Ok(()) },",
-            "    ensures true,",
-        ),
-        Path("verification/hosted_identity_dispatch.rs"),
-    )
-    yield (
-        "durable root read can ignore the writer guard or owner",
-        Path("crates/astrid-storage/src/engine/durable/root_transition.rs"),
-        lambda text: replace_once(
-            text,
-            "        Ok(guard) => out matches Ok(root) && read.ensures((guard, owner), root),",
-            "        Ok(_) => out.is_ok(),",
-        ),
-        Path("verification/hosted_identity_dispatch.rs"),
-    )
-    yield (
-        "identity snapshot loses the sampled root and owner",
-        Path("crates/astrid-storage/src/kv/tree/root_capture.rs"),
-        lambda text: replace_once(
-            text,
-            "    ensures captured(owner, pin, sample, empty, decode, out),",
-            "    ensures true,",
-        ),
-        Path("verification/hosted_identity_dispatch.rs"),
-    )
-    yield (
-        "identity snapshot loses the namespace of the user key",
-        Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
-        lambda text: replace_once(
-            text,
-            "        (out == Err(AddressError::Namespace)) == (expected@ != observed@),\n",
-            "",
-        ),
-        Path("verification/hosted_identity_dispatch.rs"),
-    )
+    yield from identity_snapshot.consumer_defects()
     for label, clause in [
         ("writer identity", "ensures spells(id@, text@),"),
         ("reader identity", "ensures forall|id: [u8; 16]| #[trigger] spells(id@, text@) ==> out == Some(id),"),

@@ -327,6 +327,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/capsule_registry/identity.rs"),
     Path("crates/astrid-kernel/src/runtime_work/state.rs"),
     Path("verification/hosted_runtime_work.rs"),
+    Path("verification/hosted_mount_reply_progress.rs"),
     Path("verification/hosted_mount_retirement_receipts.rs"),
     Path("verification/hosted_mount_admission.rs"),
     Path("verification/hosted_shutdown_outcomes.rs"),

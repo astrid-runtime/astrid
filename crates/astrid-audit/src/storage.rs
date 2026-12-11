@@ -505,34 +505,6 @@ impl KvAuditStorage {
             .await
             .map_err(|e| AuditError::StorageError(e.to_string()))
     }
-
-    async fn load_global_metadata(&self) -> AuditResult<(Option<Vec<u8>>, GlobalMetadata)> {
-        let bytes = self
-            .store
-            .get(NS_GLOBAL_METADATA, "current")
-            .await
-            .map_err(|e| AuditError::StorageError(e.to_string()))?;
-        let metadata = bytes
-            .as_deref()
-            .map(serde_json::from_slice)
-            .transpose()
-            .map_err(|e| AuditError::SerializationError(e.to_string()))?
-            .unwrap_or_default();
-        Ok((bytes, metadata))
-    }
-
-    async fn persist_global_metadata(
-        &self,
-        expected: Option<&[u8]>,
-        metadata: &GlobalMetadata,
-    ) -> AuditResult<bool> {
-        let bytes = serde_json::to_vec(metadata)
-            .map_err(|e| AuditError::SerializationError(e.to_string()))?;
-        self.store
-            .compare_and_swap(NS_GLOBAL_METADATA, "current", expected, bytes)
-            .await
-            .map_err(|e| AuditError::StorageError(e.to_string()))
-    }
 }
 
 #[async_trait]
