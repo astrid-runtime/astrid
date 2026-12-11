@@ -371,9 +371,11 @@ user record and display-name index in one native KV batch. The checked
 planning helper supplies the same generated user to both row constructors.
 A process-exit regression reopens the native durable engine and compares the
 lookup by name with the lookup by the stored UUID. The non-atomic compatibility
-backend keeps its existing behavior. Physical link persistence and
-machine-checked correspondence between retirement and backend completion
-remain refinement obligations.
+backend keeps its existing behavior. A native process-exit regression
+recovers an acknowledged link through direct lookup and reverse scan, then
+recovers its acknowledged unlink while preserving a user and a link on a
+different platform. The machine-checked refinement from identity requests
+to physical recovery, and from retirement to backend completion, remains open.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
 | --- | --- | --- | --- |
