@@ -235,10 +235,12 @@ fn named_identity_creation_survives_abrupt_exit_as_one_batch() {
             )
             .unwrap(),
         );
-        let backend =
-            TreeKvStore::<String, TestIdentity, Resolver, _>::from_engine(engine, Resolver);
-        let scope = ScopedKvStore::new(Arc::new(backend), "alice:capsule:identity").unwrap();
-        KvIdentityStore::new(scope)
+        let backend: Arc<dyn crate::KvStore> =
+            Arc::new(
+                TreeKvStore::<String, TestIdentity, Resolver, _>::from_engine(engine, Resolver),
+            );
+        let scope = ScopedKvStore::new(Arc::clone(&backend), "alice:capsule:identity").unwrap();
+        (KvIdentityStore::new(scope), backend)
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -247,7 +249,7 @@ fn named_identity_creation_survives_abrupt_exit_as_one_batch() {
     if std::env::var_os(CHILD_RUN).is_some() {
         let path = std::env::var_os(CHILD_ROOT).expect("child root");
         runtime.block_on(async {
-            let store = open(std::path::Path::new(&path));
+            let (store, _backend) = open(std::path::Path::new(&path));
             store.create_user(Some("named fixture")).await.unwrap();
             // Do not run destructors, checkpoint, or close the store.
             std::process::exit(COMMITTED);
@@ -268,7 +270,7 @@ fn named_identity_creation_survives_abrupt_exit_as_one_batch() {
     );
 
     runtime.block_on(async {
-        let store = open(temp.path());
+        let (store, backend) = open(temp.path());
         let from_name = store
             .get_user_by_name("named fixture")
             .await
@@ -277,5 +279,6 @@ fn named_identity_creation_survives_abrupt_exit_as_one_batch() {
         let from_id = store.get_user(from_name.id).await.unwrap().unwrap();
         assert_eq!(from_name.id, from_id.id);
         assert_eq!(from_id.display_name.as_deref(), Some("named fixture"));
+        backend.close().await.unwrap();
     });
 }

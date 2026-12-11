@@ -260,6 +260,11 @@ impl IdentityStore for KvIdentityStore {
             user = user.with_display_name(name);
         }
 
+        // Index by display name when one is provided. The name index is a
+        // best-effort lookup for config resolution, not a uniqueness
+        // constraint: the last writer wins, and `get_user_by_name` finds the
+        // most recently created user with that name. Where the backend supports
+        // an atomic batch, the row and its index commit together.
         self.persist_frontend_user(&user).await?;
 
         Ok(user)
