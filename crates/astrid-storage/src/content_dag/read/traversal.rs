@@ -41,7 +41,7 @@ pub(in crate::content_dag) fn verified_chunks<S: ContentSource>(
     let shape = ExpectedShape {
         logical_bytes: descriptor.logical_bytes(),
         chunk_count: descriptor.chunk_count(),
-        tree_depth: canonical_tree_depth(descriptor.chunk_count()),
+        tree_depth: child_range::canonical_tiers(descriptor.chunk_count()).0,
         profile: descriptor.profile(),
         ends_file: true,
     };
@@ -157,7 +157,7 @@ fn traverse_decoded_range<S: ContentSource>(
     let shape = ExpectedShape {
         logical_bytes,
         chunk_count,
-        tree_depth: canonical_tree_depth(chunk_count),
+        tree_depth: child_range::canonical_tiers(chunk_count).0,
         profile,
         ends_file: true,
     };
@@ -526,7 +526,7 @@ fn append_tree_range<S: ContentSource>(
         &shape,
         (
             CHUNK_TREE_FANOUT,
-            tree_capacity(shape.tree_depth.saturating_sub(1)),
+            child_range::tree_capacity(shape.tree_depth.saturating_sub(1)),
             (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
         ),
         (base_offset, (traversal.range.start, traversal.range.end)),
@@ -713,7 +713,7 @@ fn decode_tree(
     record: &ObjectRecord,
     shape: ExpectedShape,
 ) -> Result<Vec<(ObjectId, u64, u64)>, ContentError> {
-    let child_capacity = tree_capacity(shape.tree_depth.saturating_sub(1));
+    let child_capacity = child_range::tree_capacity(shape.tree_depth.saturating_sub(1));
     child_range::admit_tree(
         record,
         FORMAT_VERSION,
@@ -769,22 +769,6 @@ fn profile_error(object: ObjectId, error: chunk_range::ProfileError) -> ContentE
             detail: "content shape violates the declared chunking profile",
         },
     }
-}
-
-fn canonical_tree_depth(chunk_count: u64) -> u32 {
-    let mut depth = 0_u32;
-    let mut capacity = 1_u64;
-    while capacity < chunk_count {
-        capacity = capacity.saturating_mul(CHUNK_TREE_FANOUT as u64);
-        depth = depth.saturating_add(1);
-    }
-    depth
-}
-
-fn tree_capacity(depth: u32) -> u64 {
-    (0..depth).fold(1_u64, |capacity, _| {
-        capacity.saturating_mul(CHUNK_TREE_FANOUT as u64)
-    })
 }
 
 pub(super) fn load<S: ContentSource>(

@@ -7,6 +7,69 @@ use vstd::prelude::*;
 use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
+pub(crate) const FANOUT: usize = 128;
+
+pub(super) open spec fn tier_capacity(depth:nat) -> nat {
+    if depth == 0 { 1 }
+    else if depth == 1 { 128 }
+    else if depth == 2 { 16384 }
+    else if depth == 3 { 2097152 }
+    else if depth == 4 { 268435456 }
+    else if depth == 5 { 34359738368 }
+    else if depth == 6 { 4398046511104 }
+    else if depth == 7 { 562949953421312 }
+    else if depth == 8 { 72057594037927936 }
+    else if depth == 9 { 9223372036854775808 }
+    else { u64::MAX as nat }
+}
+
+pub(super) proof fn next_tier(depth:nat)
+    ensures tier_capacity(depth+1) == if tier_capacity(depth)*128 > u64::MAX {
+        u64::MAX as nat
+    } else { tier_capacity(depth)*128 },
+{}
+
+/// Find the first tier that can hold the file, and the preceding tier's capacity.
+pub(super) fn canonical_tiers(chunks:u64) -> (out:(u32,u64))
+    ensures out.0 <= 10, chunks <= tier_capacity(out.0 as nat),
+        out.0 == 0 ==> chunks <= 1 && out.1 == 1,
+        out.0 > 0 ==> out.1 == tier_capacity((out.0-1) as nat) && out.1 < chunks,
+{
+    let mut depth = 0u32;
+    let mut capacity = 1u64;
+    let mut previous = 1u64;
+    while capacity < chunks
+        invariant depth <= 10, capacity == tier_capacity(depth as nat),
+            depth == 10 ==> capacity == u64::MAX,
+            depth == 0 ==> previous == 1,
+            depth > 0 ==> previous < chunks && previous == tier_capacity((depth-1) as nat),
+        decreases 10-depth,
+    {
+        previous = capacity;
+        capacity = capacity.saturating_mul(FANOUT as u64);
+        proof { next_tier(depth as nat); }
+        depth = depth.saturating_add(1);
+    }
+    (depth,previous)
+}
+
+/// Capacity for the declared depth, saturating at the representation limit.
+pub(super) fn tree_capacity(depth:u32) -> (out:u64)
+    ensures out == tier_capacity(depth as nat),
+{
+    let mut capacity = 1u64;
+    let mut i = 0u32;
+    while i < depth
+        invariant i <= depth, capacity == tier_capacity(i as nat),
+        decreases depth-i,
+    {
+        proof { next_tier(i as nat); }
+        capacity = capacity.saturating_mul(FANOUT as u64);
+        i = i.saturating_add(1);
+    }
+    capacity
+}
+
 /// The tree header contains a child count followed by two little-endian totals.
 pub(super) fn tree_header(bytes:&[u8]) -> (out:Option<(usize,u64,u64)>)
     ensures out.is_some() == (bytes.len() >= 18),

@@ -993,3 +993,12 @@ def audit_durability_consumers():
             "            object:root,record:descriptor,",
         ),
     )
+    yield (
+        "canonical chunk depth adds a tier for an already fitting count",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    while capacity < chunks",
+            "    while capacity <= chunks",
+        ),
+    )

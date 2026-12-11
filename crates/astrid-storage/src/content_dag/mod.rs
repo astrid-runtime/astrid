@@ -54,7 +54,7 @@ pub use stream::{ContentObjectSink, ContentStreamError, StreamedContent, build_c
 ///
 /// The value is part of the version-one file-DAG construction profile. It
 /// bounds traversal metadata while keeping trees shallow for large content.
-pub const CHUNK_TREE_FANOUT: usize = 128;
+pub const CHUNK_TREE_FANOUT: usize = child_range::FANOUT;
 
 /// Persistent content-defined chunking parameters.
 ///
