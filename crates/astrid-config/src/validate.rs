@@ -379,13 +379,14 @@ fn validate_audit(config: &Config) -> ConfigResult<()> {
 /// kernel's host-audit records spell them. `net_accept` is not listed: the
 /// remote peer has already connected when the host call sees it, so there is
 /// no effect left to hold back.
-pub const HOST_AUDIT_FAIL_CLOSED_CLASSES: [&str; 6] = [
+pub const HOST_AUDIT_FAIL_CLOSED_CLASSES: [&str; 7] = [
     "file_read",
     "file_write",
     "file_delete",
     "net_connect",
     "net_bind",
     "process_spawn",
+    "net_lookup",
 ];
 
 fn validate_rate_limits(config: &Config) -> ConfigResult<()> {
@@ -507,7 +508,11 @@ mod tests {
     #[test]
     fn test_host_fail_closed_accepts_known_classes_only() {
         let mut config = Config::default();
-        config.audit.host_fail_closed = vec!["process_spawn".to_owned(), "file_delete".to_owned()];
+        config.audit.host_fail_closed = vec![
+            "process_spawn".to_owned(),
+            "file_delete".to_owned(),
+            "net_lookup".to_owned(),
+        ];
         assert!(validate(&config).is_ok());
         config.audit.host_fail_closed.push("payments".to_owned());
         let error = validate(&config).expect_err("unknown class");
