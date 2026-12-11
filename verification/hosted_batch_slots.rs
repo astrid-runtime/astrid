@@ -387,6 +387,34 @@ fn resident_lookup(owner:u64,requester:u64,stored:ObjectId,request:ObjectId,reco
     out
 }
 
+/// A hole created by removal cannot hide a later duplicate.
+fn inline_membership_does_not_duplicate_after_removal(
+    principal:Arc<u64>, other:Arc<u64>,
+) -> (result:crate::resident::InlineInsert)
+    ensures result is AlreadyPresent,
+{
+    let slots = [None, Some(Arc::clone(&other)), Some(Arc::clone(&principal))];
+    let compare = |old:&Arc<u64>,requested:&Arc<u64>| -> (same:bool)
+        ensures same == (**old == **requested),
+    { **old == **requested };
+    let out = crate::resident::inline_insert(&slots,&principal,compare);
+    assert(slots@[2] == Some(principal));
+    proof {
+        match out {
+            crate::resident::InlineInsert::AlreadyPresent => {},
+            crate::resident::InlineInsert::Vacant(_) => {
+                let impossible = choose|s:&Arc<u64>| slots@[2] == Some(*s) &&
+                    compare.ensures((s,&principal),false);
+                assert(*impossible == principal);
+            },
+            crate::resident::InlineInsert::Promote => {
+                assert(slots@[0].is_some());
+            },
+        }
+    }
+    out
+}
+
 /// A finite global budget charges the exact post-admission association cost.
 fn accepted_attachment_updates_global_account(
     resident:u64, association_bytes:u64, associations:u64, weight:u64, limit:u64,

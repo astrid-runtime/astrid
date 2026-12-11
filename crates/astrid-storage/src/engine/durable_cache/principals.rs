@@ -20,18 +20,18 @@ impl<P: Ord> CachedPrincipals<P> {
     pub(super) fn insert(&mut self, principal: Arc<P>) {
         match self {
             Self::Inline(inline) => {
-                if inline.iter().flatten().any(|old| old == &principal) {
-                    return;
-                }
-                if let Some(slot) = inline.iter_mut().find(|slot| slot.is_none()) {
-                    *slot = Some(principal);
-                } else {
-                    let mut shared = BTreeSet::new();
-                    for old in inline.iter_mut().filter_map(Option::take) {
-                        shared.insert(old);
-                    }
-                    shared.insert(principal);
-                    *self = Self::Shared(shared);
+                use super::resident::{InlineInsert, inline_insert};
+                match inline_insert(inline, &principal, |old, requested| old == requested) {
+                    InlineInsert::AlreadyPresent => {},
+                    InlineInsert::Vacant(index) => inline[index] = Some(principal),
+                    InlineInsert::Promote => {
+                        let mut shared = BTreeSet::new();
+                        for old in inline.iter_mut().filter_map(Option::take) {
+                            shared.insert(old);
+                        }
+                        shared.insert(principal);
+                        *self = Self::Shared(shared);
+                    },
                 }
             },
             Self::Shared(shared) => {

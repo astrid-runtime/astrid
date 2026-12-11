@@ -12,6 +12,55 @@ use vstd::{
 };
 
 verus! {
+pub(super) enum InlineInsert { AlreadyPresent, Vacant(usize), Promote }
+
+/// Prefer a matching entry anywhere in the inline set over filling a hole.
+pub(super) fn inline_insert<P,Eq>(
+    slots:&[Option<Arc<P>>;3], principal:&Arc<P>, equal:Eq,
+) -> (out:InlineInsert)
+    where Eq:Fn(&Arc<P>,&Arc<P>)->bool,
+    requires forall|stored:&Arc<P>| #[trigger] equal.requires((stored,principal)),
+    ensures match out {
+        InlineInsert::AlreadyPresent => exists|i:int,stored:&Arc<P>|
+            #![trigger slots@[i], equal.ensures((stored,principal),true)]
+            0 <= i < 3 && slots@[i] == Some(*stored) && equal.ensures((stored,principal),true),
+        InlineInsert::Vacant(i) => i < 3 && slots@[i as int].is_none() &&
+            (forall|j:int| 0 <= j < i ==> #[trigger] slots@[j].is_some()) &&
+            (forall|j:int| 0 <= j < 3 && #[trigger] slots@[j].is_some() ==>
+                exists|s:&Arc<P>| slots@[j] == Some(*s) && #[trigger] equal.ensures((s,principal),false)),
+        InlineInsert::Promote => forall|i:int| 0 <= i < 3 ==>
+            #[trigger] slots@[i].is_some() && (exists|s:&Arc<P>| slots@[i] == Some(*s) && #[trigger] equal.ensures((s,principal),false)),
+    },
+{
+    let mut vacancy: Option<usize> = None;
+    let mut i = 0usize;
+    while i < 3
+        invariant i <= 3,
+            forall|stored:&Arc<P>| #[trigger] equal.requires((stored,principal)),
+            vacancy matches Some(j) ==> j < i && slots@[j as int].is_none(),
+            forall|j:int| 0 <= j < i && (vacancy.is_none() || j < vacancy.unwrap()) ==> #[trigger] slots@[j].is_some(),
+            forall|j:int| 0 <= j < i && #[trigger] slots@[j].is_some() ==>
+                exists|s:&Arc<P>| slots@[j] == Some(*s) && #[trigger] equal.ensures((s,principal),false),
+        decreases 3-i,
+    {
+        match &slots[i] {
+            Some(stored) => {
+                let same = equal(stored,principal);
+                if same { return InlineInsert::AlreadyPresent; }
+                assert(exists|s:&Arc<P>| slots@[i as int] == Some(*s) && #[trigger] equal.ensures((s,principal),false)) by {
+                    assert(equal.ensures((stored,principal),false));
+                };
+            },
+            None => if vacancy.is_none() { vacancy = Some(i); },
+        }
+        i = i.saturating_add(1);
+    }
+    match vacancy {
+        Some(i) => InlineInsert::Vacant(i),
+        None => InlineInsert::Promote,
+    }
+}
+
 /// Check the post-eviction charge without accepting arithmetic overflow.
 pub(super) fn fits_charge(charged:u64, added:u64, limit:Option<u64>) -> (out:bool)
     ensures out == match limit {None => true, Some(limit) => charged as int + added as int <= limit},

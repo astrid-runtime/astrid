@@ -7,6 +7,17 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "inline cache membership may fill a hole before detecting a duplicate",
+        Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
+        lambda s: replace_once(
+            s,
+            "(forall|j:int| 0 <= j < 3 && #[trigger] slots@[j].is_some() ==>\n"
+            "                exists|s:&Arc<P>| slots@[j] == Some(*s) && #[trigger] equal.ensures((s,principal),false)),",
+            "true,",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+    yield (
         "accepted cache attachment may omit the global count update",
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda s: replace_once(
