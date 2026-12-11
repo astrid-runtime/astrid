@@ -106,6 +106,31 @@ pub(super) fn checkpoint_certificate<C, Root: FnOnce(&C) -> Option<super::Object
     out
 }
 
+/// Send the requested key to the checkpoint reader selected by this boundary.
+pub(super) fn read_checkpoint<'a, State, C, T, Root, Certified, Ordinary>(
+    state: State, tree: Option<super::ObjectId>, boundary: Option<C>, key: &'a [u8],
+    root: Root, certified: Certified, ordinary: Ordinary,
+) -> (out: T)
+    where Root: FnOnce(&C) -> Option<super::ObjectId>,
+        Certified: FnOnce(State, Option<super::ObjectId>, &'a [u8], C) -> T,
+        Ordinary: FnOnce(State, Option<super::ObjectId>, &'a [u8]) -> T,
+    requires ordinary.requires((state,tree,key)),
+        boundary matches Some(certificate) ==> root.requires((&certificate,))
+            && certified.requires((state,tree,key,certificate)),
+    ensures match boundary {
+        None => ordinary.ensures((state,tree,key),out),
+        Some(certificate) => exists|observed: Option<super::ObjectId>|
+            #[trigger] root.ensures((&certificate,), observed)
+            && if observed == tree { certified.ensures((state,tree,key,certificate),out) }
+                else { ordinary.ensures((state,tree,key),out) },
+    },
+{
+    match checkpoint_certificate(tree, boundary, root) {
+        Some(certificate) => certified(state,tree,key,certificate),
+        None => ordinary(state,tree,key),
+    }
+}
+
 /// A certified value read requires the carrying owner and a nonempty matching tree.
 pub(super) fn admits_certified_slot(
     owner_matches: bool, tree: Option<super::ObjectId>, certificate: Option<super::ObjectId>,

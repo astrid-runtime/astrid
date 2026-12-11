@@ -490,6 +490,10 @@ capture for the requested owner. A capture error reaches the caller
 without entering the lookup. For each physical key, the checked
 overlay lookup copies the exact value if present, honors a tombstone,
 and consults the checkpoint at the same key only on an overlay miss.
+Checkpoint dispatch forwards that key through the certified route only
+for a matching checkpoint root, and through the ordinary route otherwise.
+The certified slot still requires the carrying header's owner and nonempty
+root before using the certificate to admit file content.
 The checked publication reports absence only if one of those exact reads
 returned no row. An error from the first read, key selector or second
 read reaches the caller unchanged. The native adapter maps the exact

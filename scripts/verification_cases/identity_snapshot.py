@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "certified checkpoint routing may change the requested key",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda s: replace_once(
+            s,
+            "if observed == tree { certified.ensures((state,tree,key,certificate),out) }",
+            "if observed == tree { exists|other: &'a [u8]| certified.ensures((state,tree,other,certificate),out) }",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "projected read may return bytes outside its overlay key",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda s: replace_once(s, "Some(Some(value)) => out matches Ok(Some(bytes)) && bytes@ == value@,", "Some(Some(_)) => out matches Ok(Some(_)),"),

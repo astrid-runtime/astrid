@@ -500,6 +500,23 @@ fn snapshot_uses_only_a_matching_checkpoint_certificate(
             ensures root == certificate.0, { certificate.0 })
 }
 
+fn checkpoint_reader_preserves_the_key_and_selected_route<'a>(
+    tree: Option<crate::ObjectId>, boundary: Option<(Option<crate::ObjectId>, u64)>, key: &'a [u8],
+) -> (out: (Option<u64>, &'a [u8]))
+    ensures out.1@ == key@,
+        out.0 == match boundary { Some(certificate) if certificate.0 == tree => Some(certificate.1), _ => None },
+{
+    crate::related_selection::read_checkpoint((), tree, boundary, key,
+        |certificate: &(Option<crate::ObjectId>, u64)| -> (root: Option<crate::ObjectId>)
+            ensures root == certificate.0, { certificate.0 },
+        |_: (), _: Option<crate::ObjectId>, selected: &'a [u8], certificate: (Option<crate::ObjectId>, u64)|
+            -> (out: (Option<u64>, &'a [u8]))
+            ensures out.0 == Some(certificate.1) && out.1@ == selected@, { (Some(certificate.1), selected) },
+        |_: (), _: Option<crate::ObjectId>, selected: &'a [u8]| -> (out: (Option<u64>, &'a [u8]))
+            ensures out.0.is_none() && out.1@ == selected@, { (None, selected) },
+    )
+}
+
 fn snapshot_overlay_precedes_the_durable_checkpoint(
     overlay: Option<&Option<u64>>, checkpoint: Result<Option<u64>, u8>,
 ) -> (out: Result<Option<u64>, u8>)
