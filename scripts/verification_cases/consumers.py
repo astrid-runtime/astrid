@@ -234,7 +234,12 @@ def consumer_defects():
     yield (
         "process log drain reverses the buffered byte order",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
-        lambda text: replace_once(text, "buffer.pop_front()", "buffer.pop_back()"),
+        lambda text: replace_once(text, "let byte = buffer.pop_front()", "let byte = buffer.pop_back()"),
+    )
+    yield (
+        "process log retention evicts the newest byte",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
+        lambda text: replace_once(text, "        let _ = buffer.pop_front();", "        let _ = buffer.pop_back();"),
     )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")

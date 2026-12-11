@@ -103,16 +103,51 @@ pub(super) fn drain_log_bytes(buffer: &mut VecDeque<u8>) -> (out: Vec<u8>)
     ensures out@ == old(buffer)@, final(buffer)@.len() == 0,
 {
     let ghost original = buffer@;
-    let mut bytes = Vec::with_capacity(buffer.len());
-    while let Some(byte) = buffer.pop_front()
-        invariant bytes@ + buffer@ == original,
-        decreases buffer@.len(),
+    let mut remaining = buffer.len();
+    let mut bytes = Vec::with_capacity(remaining);
+    while remaining > 0
+        invariant bytes@ + buffer@ == original, remaining == buffer@.len(),
+        decreases remaining,
     {
+        let byte = buffer.pop_front().expect("nonempty buffer");
         bytes.push(byte);
+        remaining -= 1;
         assert(bytes@ + buffer@ =~= original);
     }
     assert(bytes@ =~= original);
     bytes
+}
+
+/// Keep the newest bytes of the stream, in production arrival order.
+pub(super) fn append_log_bytes(buffer: &mut VecDeque<u8>, incoming: &[u8], capacity: usize)
+    ensures ({
+        let joined = old(buffer)@ + incoming@;
+        final(buffer)@ == joined.skip(if joined.len() > capacity { (joined.len() - capacity) as int } else { 0 })
+    }),
+{
+    let ghost old_bytes = buffer@;
+    let mut i = 0;
+    while i < incoming.len()
+        invariant i <= incoming.len(), buffer@ == old_bytes + incoming@.take(i as int),
+        decreases incoming.len() - i,
+    {
+        buffer.push_back(incoming[i]);
+        i += 1;
+        assert(buffer@ =~= old_bytes + incoming@.take(i as int));
+    }
+    assert(buffer@ =~= old_bytes + incoming@);
+    let ghost joined = buffer@;
+    let excess = buffer.len().saturating_sub(capacity);
+    let mut removed = 0;
+    while removed < excess
+        invariant removed <= excess, excess <= joined.len(),
+            buffer@ == joined.skip(removed as int),
+        decreases excess - removed,
+    {
+        let _ = buffer.pop_front();
+        removed += 1;
+        assert(buffer@ =~= joined.skip(removed as int));
+    }
 }
 
 #[cfg(verus_keep_ghost)]

@@ -140,11 +140,11 @@ pub(super) fn spawn_reader_task<R>(
                 Ok(0) => break,
                 Ok(n) => {
                     let mut locked = buffer.lock().unwrap_or_else(|e| e.into_inner());
-                    locked.extend(&chunk[..n]);
-                    let excess = locked.len().saturating_sub(MAX_BUFFER_BYTES);
-                    if excess > 0 {
-                        locked.drain(..excess);
-                    }
+                    super::spawn_admission::append_log_bytes(
+                        &mut locked,
+                        &chunk[..n],
+                        MAX_BUFFER_BYTES,
+                    );
                 },
                 Err(_) => break,
             }
