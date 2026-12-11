@@ -115,6 +115,109 @@ pub(super) fn publish<P,R,F>(batch:&mut Batch<R>,owner:&P,id:ObjectId,loaded:R,i
     let cached = insert(owner,id,loaded);
     install(batch.records.as_mut_slice(),&batch.missing,id,&cached);
 }
+pub(super) struct CapturedMisses<R,L> {
+    pub(super) pending:Vec<(ObjectId,R)>,
+    pub(super) locations:Vec<(ObjectId,L)>,
+}
+
+/// Check pending WAL first for every missing object, consulting the index only on a miss.
+pub(super) fn capture_misses<R,L,P,I>(missing:&BTreeMap<ObjectId,Vec<usize>>,pending:P,index:I)
+    -> (out:CapturedMisses<R,L>)
+    where P:Fn(ObjectId)->Option<R>, I:Fn(ObjectId)->Option<L>,
+    requires btree_map_inv(missing), obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|id:ObjectId| #[trigger] pending.requires((id,)),
+        forall|id:ObjectId| #[trigger] index.requires((id,)),
+    ensures
+        forall|i:int| 0 <= i < out.pending.len() ==> {
+            let row = #[trigger] out.pending@[i];
+            &&& missing@.contains_key(row.0)
+            &&& pending.ensures((row.0,),Some(row.1))
+        },
+        forall|i:int| 0 <= i < out.locations.len() ==> {
+            let row = #[trigger] out.locations@[i];
+            &&& missing@.contains_key(row.0)
+            &&& pending.ensures((row.0,),None)
+            &&& index.ensures((row.0,),Some(row.1))
+        },
+{
+    let mut records:Vec<(ObjectId,R)> = Vec::new();
+    let mut locations:Vec<(ObjectId,L)> = Vec::new();
+    let mut keys = missing.keys();
+    let ghost original = keys.remaining();
+    assert forall|i:int| 0 <= i < original.len() implies missing@.contains_key(*#[trigger] original[i]) by {
+        assert(original.unref()[i] == *original[i]);
+        assert(original.unref().contains(*original[i]));
+        assert(original.unref().to_set().contains(*original[i]));
+    };
+    let ghost mut visited = 0int;
+    loop
+        invariant 0 <= visited <= missing.len(), original.len() == missing.len(),
+            keys.remaining() == original.skip(visited),
+            forall|i:int| 0 <= i < original.len() ==> missing@.contains_key(*#[trigger] original[i]),
+            forall|id:ObjectId| #[trigger] pending.requires((id,)),
+            forall|id:ObjectId| #[trigger] index.requires((id,)),
+            forall|i:int| 0 <= i < records.len() ==> {
+                let row = #[trigger] records@[i];
+                &&& missing@.contains_key(row.0)
+                &&& pending.ensures((row.0,),Some(row.1))
+            },
+            forall|i:int| 0 <= i < locations.len() ==> {
+                let row = #[trigger] locations@[i];
+                &&& missing@.contains_key(row.0)
+                &&& pending.ensures((row.0,),None)
+                &&& index.ensures((row.0,),Some(row.1))
+            },
+        decreases missing.len()-visited,
+    {
+        let Some(key) = keys.next() else {
+            return CapturedMisses { pending:records, locations };
+        };
+        assert(key == original[visited]);
+        let id = *key;
+        assert(missing@.contains_key(id));
+        let observed = pending(id);
+        if let Some(record) = observed {
+            assert(observed == Some(record));
+            let ghost before = records@;
+            records.push((id,record));
+            assert(records@ =~= before.push((id,record)));
+            assert forall|i:int| 0 <= i < records.len() implies {
+                let row = #[trigger] records@[i];
+                &&& missing@.contains_key(row.0)
+                &&& pending.ensures((row.0,),Some(row.1))
+            } by {
+                if i < before.len() { assert(records@[i] == before[i]); }
+                else {
+                    assert(records@[i] == (id,record));
+                    assert(pending.ensures((id,),Some(record)));
+                }
+            };
+        } else {
+            assert(observed == None::<R>);
+            let location = index(id);
+            if let Some(at) = location {
+                assert(location == Some(at));
+                let ghost before = locations@;
+                locations.push((id,at));
+                assert(locations@ =~= before.push((id,at)));
+                assert forall|i:int| 0 <= i < locations.len() implies {
+                    let row = #[trigger] locations@[i];
+                    &&& missing@.contains_key(row.0)
+                    &&& pending.ensures((row.0,),None)
+                    &&& index.ensures((row.0,),Some(row.1))
+                } by {
+                    if i < before.len() { assert(locations@[i] == before[i]); }
+                    else {
+                        assert(locations@[i] == (id,at));
+                        assert(pending.ensures((id,),None) && index.ensures((id,),Some(at)));
+                    }
+                };
+            }
+        }
+        proof { visited = visited + 1; };
+    }
+}
+
 /// A reader matched to the generation captured with the batch's locations.
 pub(super) struct BatchRead {
     generation:u64,

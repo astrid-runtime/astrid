@@ -199,20 +199,17 @@ where
         loop {
             let (pending, locations, generation) = {
                 let inner = self.lock_usable_with(&mut recovery)?;
-                let mut pending = Vec::new();
-                let locations = batch
-                    .missing
-                    .keys()
-                    .filter_map(|id| {
-                        if let Some(object) = inner.pending_wal.get_object(id) {
-                            pending.push((*id, object.record().clone()));
-                            None
-                        } else {
-                            inner.index.get(id).copied().map(|location| (*id, location))
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                (pending, locations, inner.arena_generation)
+                let captured = super::batch_slots::capture_misses(
+                    &batch.missing,
+                    |id| {
+                        inner
+                            .pending_wal
+                            .get_object(&id)
+                            .map(|object| object.record().clone())
+                    },
+                    |id| inner.index.get(&id).copied(),
+                );
+                (captured.pending, captured.locations, inner.arena_generation)
             };
             let reader_guard = self.arena_reader.read();
             let Some(reader) = reader_guard.as_ref() else {

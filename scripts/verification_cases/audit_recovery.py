@@ -555,3 +555,12 @@ def audit_durability_consumers():
             "if self.generation <= current { Some(BatchPublication",
         ),
     )
+    yield (
+        "projection batch substitutes the pending record key",
+        Path("crates/astrid-storage/src/engine/durable/batch_slots.rs"),
+        lambda text: replace_once(
+            text,
+            "            records.push((id,record));",
+            "            records.push((ObjectId::new([0;32]),record));",
+        ),
+    )
