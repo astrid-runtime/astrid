@@ -504,7 +504,12 @@ open and descriptor checks are composed in production, so the descriptor
 comes from the open of that exact wrapper file and open errors are preserved.
 The persisted wrapper parser dispatches only its sole owning content
 reference and the admitted length. Invalid shape and invalid references
-end the read before it reaches the opener.
+end the read before it reaches the opener. A Verus consumer composes
+lookup of the spilled slot, dispatch of the persisted owning reference,
+and validation of the opened descriptor. A chunk result requires
+agreement between the slot length, stored wrapper length and opened
+descriptor. Physical object loading and verified content bytes enter
+that proof through their callback contracts.
 Both readers pass only the slot returned by leaf lookup to value
 resolution. A lookup error or missing slot returns directly, and a
 resolution error is preserved.

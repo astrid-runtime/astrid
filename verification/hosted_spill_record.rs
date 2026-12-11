@@ -35,10 +35,27 @@ fn chunk_slot(id:ObjectId,file:ObjectId,stored:u64,declared:u64,maximum:u32,body
         ensures r.contents() == fields ==> (if key == id && n == stored && n > maximum {out matches Ok(v) && v@ == body@}
             else {out == Err(2u8)}) {
         proof {vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();}
-        match spill::file(r,n,maximum) {
-            Ok(target) if key.same(&id) && target.same(&file) => Ok(body),
-            _ => Err(2u8),
-        }
+        spill::with_file(r,n,maximum,
+            |target:ObjectId, length:u64| -> (out:Result<Vec<u8>,u8>)
+                ensures if key == id && target == file && length == stored {
+                    out matches Ok(bytes) && bytes@ == body@
+                } else {out == Err(2u8)},
+            {
+                if key.same(&id) && length == stored {
+                    let opened = crate::related_selection::open_value(target,length,
+                        |selected:ObjectId| -> (out:Result<(ObjectId,u64),u8>)
+                            ensures out == Ok((selected,stored)),
+                        {Ok((selected,stored))},
+                        |opened:&(ObjectId,u64)| -> (metadata:(ObjectId,u64,bool))
+                            ensures metadata == (opened.0,opened.1,opened.0 == file),
+                        {(opened.0,opened.1,opened.0.same(&file))},
+                        || -> (e:u8) ensures e == 2u8, {2u8},
+                    );
+                    match opened {Ok(_) => Ok(body), Err(error) => Err(error)}
+                } else {Err(2u8)}
+            },
+            |_:spill::Error| -> (error:u8) ensures error == 2u8, {2u8},
+        )
     };
     let out = spill::resolve(&slot,plain,chunked,load,chunk);
     assert(if declared == stored && declared > maximum {out matches Ok(v) && v@ == body@}

@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "spill resolution can substitute a length before opening content",
+        Path("crates/astrid-storage/src/kv/tree/spill_record.rs"),
+        lambda s: replace_once(
+            s,
+            "if r.contents().1 == chunked.number() {chunk.ensures((object,length,&r),Ok(v))}",
+            "if r.contents().1 == chunked.number() {exists|other:u64| #[trigger] chunk.ensures((object,other,&r),Ok(v))}",
+        ),
+        Path("verification/hosted_spill_record.rs"),
+    )
+    yield (
         "persisted wrapper dispatch may open a different owning file",
         Path("crates/astrid-storage/src/kv/tree/spill_record.rs"),
         lambda s: replace_once(
