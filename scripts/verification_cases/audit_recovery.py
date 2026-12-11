@@ -248,10 +248,12 @@ def audit_durability_consumers():
         lambda text: replace_once(
             text,
             "        let mut output = chunk_range::RangeOutput::Buffer(&mut bytes);\n"
-            "        assert(output.snapshot() == chunk_range::Output::Bytes(prefix));",
+            "        assert(output.snapshot() == chunk_range::Output::Bytes(prefix));\n"
+            "        chunk_range::emit(&chunk,v.base,from,to,&mut output)?;",
             "        bytes = Vec::new();\n"
             "        let mut output = chunk_range::RangeOutput::Buffer(&mut bytes);\n"
-            "        assert(output.snapshot() == chunk_range::Output::Bytes(prefix));",
+            "        assert(output.snapshot() == chunk_range::Output::Bytes(prefix));\n"
+            "        chunk_range::emit(&chunk,v.base,from,to,&mut output)?;",
         ),
     )
     yield (
@@ -288,8 +290,8 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_tree_range.rs"),
         lambda text: replace_once(
             text,
-            "    Ok(bytes.clone())\n}\n\n/// Lift the child reconstruction contract",
-            "    Ok(Vec::new())\n}\n\n/// Lift the child reconstruction contract",
+            "    Ok(bytes.clone())\n}\n\n/// The staged record wins at its exact key.",
+            "    Ok(Vec::new())\n}\n\n/// The staged record wins at its exact key.",
         ),
     )
     yield (
@@ -326,5 +328,14 @@ def audit_durability_consumers():
             text,
             "super::file_wire::complete_range(expected,written,result,mismatch)",
             "super::file_wire::complete_range(expected,expected,result,mismatch)",
+        ),
+    )
+    yield (
+        "owner-scoped range releases an unrelated buffer",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    Ok(bytes.clone())\n}\n\n/// Lift the child reconstruction contract",
+            "    Ok(Vec::new())\n}\n\n/// Lift the child reconstruction contract",
         ),
     )

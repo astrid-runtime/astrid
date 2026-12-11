@@ -416,6 +416,123 @@ fn leaf_range<L>(children:&[(ObjectId,u64,u64)],version:ObjectFormatVersion,read
     Ok(bytes.clone())
 }
 
+/// The staged record wins at its exact key. A cache miss uses the record
+/// supplied by the engine for the captured owner and requested object.
+spec fn owner_payload(staged:Map<ObjectId,ObjectRecord>,
+    expected:spec_fn(ObjectId)->Option<ObjectRecord>,id:ObjectId) -> Seq<u8>
+{
+    if staged.contains_key(id) { staged[id].contents().2 }
+    else if let Some(record) = expected(id) { record.contents().2 }
+    else { Seq::empty() }
+}
+
+spec fn payload_slice(visit:child_range::Visit,payload:Seq<u8>,start:u64,end:u64) -> Seq<u8> {
+    payload.subrange(chunk_range::begin(visit.base,start),
+        chunk_range::limit(visit.base,end,payload.len()))
+}
+
+proof fn same_sibling_bytes<R>(pairs:Seq<(child_range::Visit,R)>,
+    left:spec_fn(child_range::Visit,R)->Seq<u8>,right:spec_fn(child_range::Visit,R)->Seq<u8>)
+    requires forall|i:int| 0 <= i < pairs.len() ==> {
+        let pair = #[trigger] pairs[i];
+        left(pair.0,pair.1) == right(pair.0,pair.1)
+    },
+    ensures sibling_bytes(pairs,left) == sibling_bytes(pairs,right),
+    decreases pairs.len(),
+{
+    if pairs.len() > 0 {
+        let prior = pairs.drop_last();
+        assert forall|i:int| 0 <= i < prior.len() implies {
+            let pair = #[trigger] prior[i];
+            left(pair.0,pair.1) == right(pair.0,pair.1)
+        } by {
+            assert(prior[i] == pairs[i]);
+            assert(left(pairs[i].0,pairs[i].1) == right(pairs[i].0,pairs[i].1));
+        }
+        same_sibling_bytes(prior,left,right);
+        let i = pairs.len() as int-1;
+        assert(pairs.last() == pairs[i]);
+        assert(left(pairs[i].0,pairs[i].1) == right(pairs[i].0,pairs[i].1));
+    }
+}
+
+spec fn owner_sibling_bytes(pairs:Seq<(child_range::Visit,std::sync::Arc<ObjectRecord>)>,
+    staged:Map<ObjectId,ObjectRecord>,expected:spec_fn(ObjectId)->Option<ObjectRecord>,
+    start:u64,end:u64) -> Seq<u8>
+{
+    sibling_bytes(pairs,|v:child_range::Visit,_r:std::sync::Arc<ObjectRecord>|
+        payload_slice(v,owner_payload(staged,expected,v.object),start,end))
+}
+
+/// Join the production owner-scoped batch to its exact bytes before release.
+fn owner_leaf_range<E,L>(plan:&[child_range::Visit],owner:u64,
+    staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,engine:L,
+    expected:Ghost<spec_fn(ObjectId)->Option<ObjectRecord>>,version:ObjectFormatVersion,
+    start:u64,end:u64,length:usize) -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where L:Fn(&u64,ObjectId)->Result<Option<std::sync::Arc<ObjectRecord>>,E> + Copy,
+    requires vstd::std_specs::btree::btree_map_inv(staged),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|p:&u64,id:ObjectId| #[trigger] engine.requires((p,id)),
+        forall|p:&u64,id:ObjectId,r:std::sync::Arc<ObjectRecord>|
+            #[trigger] engine.ensures((p,id),Ok(Some(r))) ==> *p == owner && (expected@)(id) == Some(*r),
+    ensures out matches Ok(bytes) ==> bytes.len() == length &&
+        (exists|pairs:Seq<(child_range::Visit,std::sync::Arc<ObjectRecord>)>|
+            #[trigger] owner_sibling_bytes(pairs,staged@,expected@,start,end) == bytes@ &&
+            pairs.map_values(|pair:(child_range::Visit,std::sync::Arc<ObjectRecord>)| pair.0) == plan@),
+{
+    let Ok(pairs) = load_owner_visits(plan,owner,staged,engine,expected) else {
+        return Err(chunk_range::Error::Outside);
+    };
+    let ghost actual = |v:child_range::Visit,r:std::sync::Arc<ObjectRecord>|
+        payload_slice(v,r.contents().2,start,end);
+    let ghost selected = |v:child_range::Visit,_r:std::sync::Arc<ObjectRecord>|
+        payload_slice(v,owner_payload(staged@,expected@,v.object),start,end);
+    proof {
+        assert forall|i:int| 0 <= i < pairs.len() implies {
+            let pair = #[trigger] pairs@[i];
+            actual(pair.0,pair.1) == selected(pair.0,pair.1)
+        } by {
+            let pair = pairs@[i];
+            assert(pair.0 == plan@[i]);
+            if staged@.contains_key(pair.0.object) {
+                assert(pair.1.same_contents(&staged@[pair.0.object]));
+            } else {
+                assert((expected@)(pair.0.object) == Some(*pair.1));
+            }
+        }
+        same_sibling_bytes(pairs@,actual,selected);
+        assert(pairs@.map_values(|pair:(child_range::Visit,std::sync::Arc<ObjectRecord>)| pair.0) =~= plan@);
+    }
+    let visit = |mut bytes:Vec<u8>,v:child_range::Visit,r:std::sync::Arc<ObjectRecord>|
+        -> (out:Result<Vec<u8>,chunk_range::Error>)
+        ensures out matches Ok(next) ==> next@ == bytes@ + actual(v,r),
+    {
+        let chunk = chunk_range::Chunk::from_record(&*r,version,v.length,v.chunks,0)
+            .ok_or(chunk_range::Error::Outside)?;
+        let ghost prefix = bytes@;
+        let mut output = chunk_range::RangeOutput::Buffer(&mut bytes);
+        assert(output.snapshot() == chunk_range::Output::Bytes(prefix));
+        chunk_range::emit(&chunk,v.base,start,end,&mut output)?;
+        let chunk_range::RangeOutput::Buffer(bytes) = output else {
+            assert(false);
+            return Err(chunk_range::Error::Outside);
+        };
+        Ok(bytes.clone())
+    };
+    let mut bytes = append_siblings(pairs,Vec::new(),visit,Ghost(actual))?;
+    let ghost assembled = bytes@;
+    assert(assembled =~= owner_sibling_bytes(pairs@,staged@,expected@,start,end));
+    let output = chunk_range::RangeOutput::Buffer(&mut bytes);
+    assert(output.snapshot() == chunk_range::Output::Bytes(assembled));
+    chunk_range::RangeOutput::complete(&output,length,(),
+        || -> (error:chunk_range::Error) ensures error is Outside, { chunk_range::Error::Outside })?;
+    let chunk_range::RangeOutput::Buffer(bytes) = output else {
+        assert(false);
+        return Err(chunk_range::Error::Outside);
+    };
+    Ok(bytes.clone())
+}
+
 /// Lift the child reconstruction contract through one decoded inner node.
 fn inner_range<R,E,P,L,F>(bytes:&[u8],refs:&[crate::ObjectReference],capacity:u64,
     node:child_range::Visit,start:u64,end:u64,profile:P,read:L,append:F,
