@@ -3,6 +3,17 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Keep a selected logical key paired with the address produced for it.
+pub(super) fn address_target<Key, Encode: FnOnce(&[u8], &Key) -> Vec<u8>>(
+    namespace: &[u8], key: Key, encode: Encode,
+) -> (out: (Key, Vec<u8>))
+    requires encode.requires((namespace, &key)),
+    ensures out.0 == key, encode.ensures((namespace, &key), out.1),
+{
+    let address = encode(namespace, &key);
+    (key, address)
+}
+
 pub(super) fn read_pair<C, H, K, Row, Key, V, E, First, Select, Read>(
     context: C, header: &H, first: K, load: First, select: Select, read: Read,
 ) -> (out: Result<Option<(Key, V)>, E>)

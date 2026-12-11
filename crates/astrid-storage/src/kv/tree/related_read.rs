@@ -41,8 +41,11 @@ where
                     |row| {
                         let key = select(&row)?;
                         validate_key(&key)?;
-                        let composite = composite_key(&namespace, &key);
-                        Ok((key, composite))
+                        Ok(super::related_selection::address_target(
+                            namespace.as_bytes(),
+                            key,
+                            |namespace, key| super::encoding::composite(namespace, key.as_bytes()),
+                        ))
                     },
                     |context, header, (_, key)| context.projected_get(header, key),
                 )?;

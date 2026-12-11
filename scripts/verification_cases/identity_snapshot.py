@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "dependent snapshot target can leave its namespace",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures out.0 == key, encode.ensures((namespace, &key), out.1),",
+            "    ensures out.0 == key,",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "dependent snapshot can return a different row",
         Path("crates/astrid-storage/src/kv/entry.rs"),
         lambda text: replace_once(

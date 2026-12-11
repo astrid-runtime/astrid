@@ -289,6 +289,17 @@ fn related_identity_read_keeps_the_sampled_root(
     )
 }
 
+fn dependent_snapshot_address_stays_in_the_requested_namespace(
+    namespace: &[u8], key: Vec<u8>,
+) -> (out: (Vec<u8>, Vec<u8>))
+    ensures out.0 == key, out.1@ == namespace@ + seq![0u8] + key@,
+{
+    crate::related_selection::address_target(namespace, key,
+        |namespace: &[u8], key: &Vec<u8>| -> (address: Vec<u8>)
+            ensures address@ == namespace@ + seq![0u8] + key@,
+        { crate::encoding::composite(namespace, key.as_slice()) })
+}
+
 fn related_snapshot_publishes_the_exact_key_and_value(
     namespace: String, key: String, physical: Vec<u8>, value: Vec<u8>,
 ) -> (out: Option<crate::kv_entry::KvEntry>)

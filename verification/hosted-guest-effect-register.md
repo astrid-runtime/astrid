@@ -385,7 +385,8 @@ Direct resolution uses a checked handoff from the address-validated link
 to the exact UUID supplied to the user lookup. The native snapshot's
 first-row selector also proves that the decoder receives the fetched link
 bytes, the decoded link passes the requested address check, and the second
-lookup comes from that bound link's UUID. Native direct resolution
+lookup comes from that bound link's UUID. The checked target encoder pairs
+the logical key with its composite address in the original namespace. Native direct resolution
 reads both rows through one captured projection. The checked capture passes
 only the requested owner's sampled root and pinned memo to the decoder. An
 absent root produces that owner's empty header, and a sampling error is
