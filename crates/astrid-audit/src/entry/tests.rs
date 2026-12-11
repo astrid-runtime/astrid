@@ -3,6 +3,70 @@
 use super::*;
 use astrid_crypto::KeyPair;
 
+/// `AuditAction` is append-only. Its internally tagged wire format uses names,
+/// so serialization round trips cannot detect a change in declaration order.
+#[test]
+fn audit_action_declaration_keeps_existing_variant_order() {
+    let definition = include_str!("../entry.rs")
+        .split_once("pub enum AuditAction {\n")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    let declarations = definition.lines().filter_map(|line| {
+        let line = line.strip_prefix("    ")?;
+        if !line.starts_with(|ch: char| ch.is_ascii_uppercase()) {
+            return None;
+        }
+        line.split(|ch: char| !ch.is_ascii_alphanumeric()).next()
+    });
+    let existing = [
+        "McpToolCall",
+        "CapsuleToolCall",
+        "McpResourceRead",
+        "McpPromptGet",
+        "McpElicitation",
+        "McpUrlElicitation",
+        "McpSampling",
+        "FileRead",
+        "FileWrite",
+        "FileDelete",
+        "NetConnect",
+        "NetBind",
+        "ProcessSpawn",
+        "CapabilityCreated",
+        "CapabilityRevoked",
+        "ApprovalRequested",
+        "ApprovalGranted",
+        "ApprovalDenied",
+        "SessionStarted",
+        "SessionEnded",
+        "ContextSummarized",
+        "LlmRequest",
+        "ServerStarted",
+        "ServerStopped",
+        "ElicitationSent",
+        "ElicitationReceived",
+        "SecurityViolation",
+        "SubAgentSpawned",
+        "ConfigReloaded",
+        "AdminRequest",
+        "NetAccept",
+        "HostCallRun",
+        "HostCallLoss",
+        "HostCallGap",
+        "HostCallAdmitted",
+        "HttpRequest",
+        "HttpResponse",
+        "CapabilityChanged",
+        "CapsuleInstalled",
+        "CapsuleLoaded",
+        "NetLookup",
+    ];
+    assert!(declarations.take(existing.len()).eq(existing));
+}
+
 fn test_keypair() -> KeyPair {
     KeyPair::generate()
 }
