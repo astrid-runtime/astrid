@@ -290,7 +290,14 @@ def defects():
         (
             "an unready capsule candidate can reach registry publication",
             Path("crates/astrid-kernel/src/capsule_candidate/ownership.rs"),
-            lambda text: replace_once(text, "    if !ready {\n        return Ok(None);\n    }\n", ""),
+            lambda text: replace_once(text, "    if !matches!(readiness, Readiness::Ready) {\n        return Ok(None);\n    }\n", ""),
+        ),
+        (
+            "replacement publication accepts readiness before activation",
+            Path("crates/astrid-kernel/src/capsule_candidate/ownership.rs"),
+            lambda text: replace_once(text,
+                "let admitted = ready && matches!(self, Self::Activated);",
+                "let admitted = ready;"),
         ),
         (
             "startup consumes readiness from a different runtime generation",

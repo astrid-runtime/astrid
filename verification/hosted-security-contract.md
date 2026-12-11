@@ -410,8 +410,11 @@ outstanding receiver and advances by one after a successful observation. A faile
 observation preserves the observed prefix and the adapter reports a crash. The
 adapter returns ready when the prefix reaches the full receiver count. Tokio
 watch delivery and shared timeout arbitration remain native assumptions. The
-checked production ownership transition
-refuses an unready candidate and retains its runtime and permits for cleanup.
+checked candidate publication gate starts pending, enters the activated
+state only after the candidate’s activation succeeds, and advances to ready
+only after its readiness observation succeeds. An activation error, failed
+readiness, or cancelled wait leaves publication unavailable. The checked
+ownership transition retains the runtime and permits on refusal.
 For a ready candidate it transfers the exact runtime to the synchronous registry
 operation. On normal rejection the slot retains the
 returned runtime and its original permit. The native registry's rejection

@@ -4310,34 +4310,6 @@ impl RestartTracker {
     }
 }
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-async fn activate_and_wait_ready(
-    id: &astrid_capsule_types::CapsuleId,
-    candidate: &mut dyn astrid_capsule::capsule::Capsule,
-) -> Result<(), anyhow::Error> {
-    use astrid_capsule::capsule::ReadyStatus;
-
-    let activation_timeout = std::time::Duration::from_secs(30);
-    let readiness_timeout = std::time::Duration::from_millis(500);
-    match astrid_runtime::time::timeout(activation_timeout, candidate.activate()).await {
-        Ok(result) => result?,
-        Err(_) => anyhow::bail!(
-            "candidate generation for '{id}' did not activate within {}ms",
-            activation_timeout.as_millis()
-        ),
-    }
-    match candidate.wait_ready(readiness_timeout).await {
-        ReadyStatus::Ready => Ok(()),
-        ReadyStatus::Timeout => anyhow::bail!(
-            "candidate generation for '{id}' did not signal ready within {}ms",
-            readiness_timeout.as_millis()
-        ),
-        ReadyStatus::Crashed => {
-            anyhow::bail!("candidate generation for '{id}' exited before signaling ready")
-        },
-    }
-}
-
 fn watchdog_principals(registry: &astrid_capsule::registry::CapsuleRegistry) -> Vec<PrincipalId> {
     let unique: std::collections::HashSet<_> = registry
         .cloned_values_with_principal()

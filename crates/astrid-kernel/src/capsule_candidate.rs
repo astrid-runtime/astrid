@@ -1,8 +1,12 @@
 //! Keep an unpublished runtime and its drain permits owned during cancellation.
 
-use astrid_capsule::{capsule::Capsule, error::CapsuleResult};
+use astrid_capsule::{
+    capsule::{Capsule, ReadyStatus},
+    error::CapsuleResult,
+};
 
 use crate::runtime_work::OwnedWorkPermit;
+use ownership::Readiness;
 
 pub(crate) mod ownership;
 
@@ -16,7 +20,7 @@ struct Admission {
 pub(super) struct CapsuleCandidate {
     executor: tokio::runtime::Handle,
     pending: Option<(Runtime, Admission)>,
-    ready: bool,
+    readiness: Readiness,
 }
 
 impl CapsuleCandidate {
@@ -28,7 +32,7 @@ impl CapsuleCandidate {
     ) -> Self {
         Self {
             executor,
-            ready: false,
+            readiness: Readiness::Pending,
             pending: Some((
                 runtime,
                 Admission {
@@ -47,7 +51,7 @@ impl CapsuleCandidate {
             runtime,
             None,
         );
-        candidate.ready = true;
+        candidate.readiness = Readiness::Ready;
         candidate
     }
 
@@ -85,13 +89,35 @@ impl CapsuleCandidate {
         id: &astrid_capsule_types::CapsuleId,
         activation: Option<&crate::capsule_restart::InstallRoute<'_>>,
     ) -> anyhow::Result<()> {
-        self.ready = false;
+        self.readiness = Readiness::Pending;
         let _permit = activation
             .map(crate::capsule_restart::InstallRoute::permit)
             .transpose()?;
-        crate::activate_and_wait_ready(id, self.runtime_mut()).await?;
-        self.ready = true;
-        Ok(())
+        let activation_timeout = std::time::Duration::from_secs(30);
+        let readiness_timeout = std::time::Duration::from_millis(500);
+        match astrid_runtime::time::timeout(activation_timeout, self.runtime_mut().activate()).await
+        {
+            Ok(result) => result?,
+            Err(_) => anyhow::bail!(
+                "candidate generation for '{id}' did not activate within {}ms",
+                activation_timeout.as_millis()
+            ),
+        }
+        self.readiness = Readiness::Activated;
+        let status = self.runtime().wait_ready(readiness_timeout).await;
+        if self.readiness.observe(status.is_ready()) {
+            return Ok(());
+        }
+        match status {
+            ReadyStatus::Timeout => anyhow::bail!(
+                "candidate generation for '{id}' did not signal ready within {}ms",
+                readiness_timeout.as_millis()
+            ),
+            ReadyStatus::Crashed => {
+                anyhow::bail!("candidate generation for '{id}' exited before signaling ready")
+            },
+            ReadyStatus::Ready => anyhow::bail!("candidate generation for '{id}' is not activated"),
+        }
     }
 
     /// Transfer a ready candidate synchronously to the registry. On refusal
@@ -100,7 +126,7 @@ impl CapsuleCandidate {
         &mut self,
         register: impl FnOnce(Runtime) -> Result<T, (Runtime, anyhow::Error)>,
     ) -> anyhow::Result<T> {
-        ownership::transfer(&mut self.pending, self.ready, register)?.ok_or_else(|| {
+        ownership::transfer(&mut self.pending, &self.readiness, register)?.ok_or_else(|| {
             anyhow::anyhow!("candidate activation and readiness are required before publication")
         })
     }
