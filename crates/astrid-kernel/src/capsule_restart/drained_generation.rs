@@ -117,19 +117,19 @@ impl<I, G> DrainedGeneration<I, G> {
         }
     }
 
-    /// Invoke the registry writer only with the generation this receipt drained.
-    pub(super) fn with_current<R, Publish: FnOnce(&I) -> R>(
-        &self, observed: Option<&I>, publish: Publish,
+    /// Keep the reserved replacement paired with the exact drained predecessor.
+    pub(super) fn with_replacement<R, Publish: FnOnce(&I, &I) -> R>(
+        &self, observed: Option<&I>, reserved: &I, publish: Publish,
     ) -> (out: Option<R>)
         where I: Eq,
         requires obeys_concrete_eq::<I>(),
             (observed matches Some(candidate) && *candidate == self.binding().0)
-                ==> publish.requires((&self.binding().0,)),
+                ==> publish.requires((&self.binding().0, reserved)),
         ensures out.is_some() == (observed matches Some(candidate) && *candidate == self.binding().0),
-            out matches Some(value) ==> publish.ensures((&self.binding().0,), value),
+            out matches Some(value) ==> publish.ensures((&self.binding().0, reserved), value),
     {
         let current = self.current(observed)?;
-        Some(publish(current))
+        Some(publish(current, reserved))
     }
 
 }

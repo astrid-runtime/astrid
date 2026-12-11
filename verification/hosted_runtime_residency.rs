@@ -178,7 +178,7 @@ fn restart_writer_requires_all_current_viewers(
         runtime, lock, pending.as_slice(),
     ) else { return None; };
     let observed = crate::view_lookup::resolve(live, &principal, &capsule);
-    receipt.with_current(observed, |selected: &u64| -> (generation: u64)
+    receipt.with_replacement(observed, &capsule, |selected: &u64, _: &u64| -> (generation: u64)
         ensures generation == *selected,
     { *selected })
 }

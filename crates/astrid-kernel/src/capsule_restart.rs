@@ -409,30 +409,34 @@ impl Kernel {
             .map(|install| install.uid)
             .or(prepared.principal_uid);
         drained
-            .with_current(observed.as_ref(), |current_runtime| {
-                self.while_publishing_capsule(principal, uid, id, activation, || {
-                    prepared.capsule.transfer(|runtime| {
-                        let replaced = match owner {
-                            None => registry.try_replace_system_runtime_reserved(
-                                current_runtime,
-                                runtime,
-                                prepared.runtime_id.clone(),
-                            ),
-                            Some(uid) => registry.try_replace_principal_runtime_reserved(
-                                current_runtime,
-                                runtime,
-                                prepared.runtime_id.clone(),
-                                principal,
-                                uid,
-                            ),
-                        };
-                        let replaced = replaced.map_err(|rejected| {
-                            (rejected.capsule, anyhow::anyhow!(rejected.error))
-                        })?;
-                        Ok(publish_replacement_routes(&registry, replaced))
+            .with_replacement(
+                observed.as_ref(),
+                &prepared.runtime_id,
+                |current_runtime, reserved| {
+                    self.while_publishing_capsule(principal, uid, id, activation, || {
+                        prepared.capsule.transfer(|runtime| {
+                            let replaced = match owner {
+                                None => registry.try_replace_system_runtime_reserved(
+                                    current_runtime,
+                                    runtime,
+                                    reserved.clone(),
+                                ),
+                                Some(uid) => registry.try_replace_principal_runtime_reserved(
+                                    current_runtime,
+                                    runtime,
+                                    reserved.clone(),
+                                    principal,
+                                    uid,
+                                ),
+                            };
+                            let replaced = replaced.map_err(|rejected| {
+                                (rejected.capsule, anyhow::anyhow!(rejected.error))
+                            })?;
+                            Ok(publish_replacement_routes(&registry, replaced))
+                        })
                     })
-                })
-            })
+                },
+            )
             .transpose()
     }
 

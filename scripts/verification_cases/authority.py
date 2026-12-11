@@ -293,6 +293,13 @@ def defects():
             lambda text: replace_once(text, "    if !matches!(readiness, Readiness::Ready) {\n        return Ok(None);\n    }\n", ""),
         ),
         (
+            "restart publication can substitute the drained generation for the reservation",
+            Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
+            lambda text: replace_once(text,
+                "Some(publish(current, reserved))",
+                "Some(publish(current, current))"),
+        ),
+        (
             "replacement publication accepts readiness before activation",
             Path("crates/astrid-kernel/src/capsule_candidate/ownership.rs"),
             lambda text: replace_once(text,

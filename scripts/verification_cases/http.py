@@ -240,7 +240,7 @@ def defects():
         "restart registry writer may receive another generation",
         drain,
         lambda s: replace_once(
-            s, "out matches Some(value) ==> publish.ensures((&self.binding().0,), value)", "true",
+            s, "out matches Some(value) ==> publish.ensures((&self.binding().0, reserved), value)", "true",
         ),
         event_frame,
     )
