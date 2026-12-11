@@ -41,6 +41,22 @@ pub(super) fn admit_handle<T, Owner: FnOnce(&T, &str) -> bool>(
     if owns(&entry, principal) { HandleAdmission::Owned(entry) } else { HandleAdmission::Foreign }
 }
 
+/// Read the PID from the exact child reached through the admitted table row.
+pub(super) fn observe_child_pid<'a, P: ?Sized, C: ?Sized + 'a, Child, Pid>(
+    process: &'a P, child: Child, pid: Pid,
+) -> (out: Option<u32>)
+    where Child: FnOnce(&'a P) -> Option<&'a C>, Pid: FnOnce(&C) -> Option<u32>,
+    requires child.requires((process,)),
+        forall|target: &C| #[trigger] child.ensures((process,), Some(target))
+            ==> pid.requires((target,)),
+    ensures child.ensures((process,), None) && out.is_none()
+        || exists|target: &C| #[trigger] child.ensures((process,), Some(target))
+            && pid.ensures((target,), out),
+{
+    let target = child(process)?;
+    pid(target)
+}
+
 #[cfg(verus_keep_ghost)]
 pub(super) enum Check<P,E,M> {
     Principal(Seq<char>, bool),

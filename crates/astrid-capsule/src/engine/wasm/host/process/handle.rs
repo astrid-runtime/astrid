@@ -44,6 +44,14 @@ fn owned_handle<T>(
     }
 }
 
+fn observed_child_pid(process: &ManagedProcess) -> Option<u32> {
+    super::spawn_admission::observe_child_pid(
+        process,
+        |row| row.child.as_ref(),
+        tokio::process::Child::id,
+    )
+}
+
 impl HostProcessHandle for HostState {
     fn read_logs(&mut self, self_: Resource<ProcessHandle>) -> Result<ReadLogsResult, ErrorCode> {
         let _authority = self.begin_process_operation()?;
@@ -145,11 +153,7 @@ impl HostProcessHandle for HostState {
             // `None` once the child has been polled and reaped, which
             // we treat as Closed here. The std variant returned `u32`
             // unconditionally.
-            let pid = proc
-                .child
-                .as_ref()
-                .and_then(tokio::process::Child::id)
-                .ok_or(ErrorCode::Closed)?;
+            let pid = observed_child_pid(proc).ok_or(ErrorCode::Closed)?;
             let nix_sig = match sig {
                 ProcessSignal::Term => nix::sys::signal::Signal::SIGTERM,
                 ProcessSignal::Hup => nix::sys::signal::Signal::SIGHUP,
@@ -337,10 +341,7 @@ impl HostProcessHandle for HostState {
             &principal,
             |row| &row.creator,
         )?;
-        proc.child
-            .as_ref()
-            .and_then(tokio::process::Child::id)
-            .ok_or(ErrorCode::Closed)
+        observed_child_pid(proc).ok_or(ErrorCode::Closed)
     }
 
     fn subscribe_exit(

@@ -104,6 +104,25 @@ fn typed_process_handle_keeps_its_creator(entry: Option<(u64, bool)>, principal:
     )
 }
 
+fn disclosed_process_pid(
+    entry: Option<(bool, Option<u32>)>, principal: &str,
+) -> (out: Option<u32>)
+    ensures out == match entry { Some((true, id)) => id, _ => None },
+{
+    use crate::spawn_admission::HandleAdmission;
+    let admitted = crate::spawn_admission::admit_handle(entry, principal,
+        |row: &(bool, Option<u32>), _: &str| -> (allowed: bool)
+            ensures allowed == row.0, { row.0 },
+    );
+    let HandleAdmission::Owned(row) = admitted else { return None; };
+    crate::spawn_admission::observe_child_pid(&row,
+        |row: &(bool, Option<u32>)| -> (child: Option<&Option<u32>>)
+            ensures child == Some(&row.1), { Some(&row.1) },
+        |child: &Option<u32>| -> (pid: Option<u32>)
+            ensures pid == *child, { *child },
+    )
+}
+
 // The observed group and fallback outcomes are defined only for the selected
 // entry's PID and requested signal. Foreign or absent entries return early.
 fn signal(entries: &HashMap<[u8;32],Entry<u32>>, key: &[u8;32], principal: &[u8], capsule: &[u8],

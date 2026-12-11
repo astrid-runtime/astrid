@@ -196,6 +196,11 @@ def consumer_defects():
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(text, "if owns(&entry, principal) { HandleAdmission::Owned(entry) } else { HandleAdmission::Foreign }", "let _ = owns(&entry, principal); HandleAdmission::Owned(entry)"),
     )
+    yield (
+        "process handle loses the child PID observation",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
+        lambda text: replace_once(text, "    pid(target)\n", "    let _ = pid(target); None\n"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [
