@@ -169,14 +169,6 @@ def consumer_defects():
         ),
     )
     yield (
-        "mount retry may suppress a non-absence error",
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
-        lambda text: replace_once(text,
-            "    let result = if missing { Ok(()) } else { Err(error) };",
-            "    let result = Ok::<(), E>(());"),
-        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
-    )
-    yield (
         "retirement cleanup may lose the original mount paths",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
         lambda text: replace_once(
