@@ -55,9 +55,9 @@ mod tests {
     async fn cleanup_without_kernel_preserves_manifest_until_pipe_retires() {
         let work = tempfile::tempdir().unwrap();
         let resource = work.path().join("lease");
-        std::fs::create_dir(&resource).unwrap();
+        astrid_core::platform_fs::ensure_private_directory(&resource).unwrap();
         let manifest = resource.join(super::super::LEASE_MANIFEST_NAME);
-        std::fs::write(&manifest, b"fixture").unwrap();
+        astrid_core::platform_fs::atomic_create_private_file(&manifest, b"fixture").unwrap();
         let endpoint = work.path().join("callback");
         let listener = local_transport::bind(&endpoint).unwrap();
 
