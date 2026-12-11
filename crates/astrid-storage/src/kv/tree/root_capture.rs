@@ -62,4 +62,21 @@ pub(super) fn with_header<P, H, T, E, Capture, Read>(
     result
 }
 
+/// Derive the read context from the same header supplied to the operation.
+pub(super) fn with_context<'a, H, C, T, E, Context, Read>(
+    header: &'a H, context: Context, read: Read,
+) -> (out: Result<T, E>)
+    where Context: FnOnce(&'a H) -> C, Read: FnOnce(C, &'a H) -> Result<T, E>,
+    requires context.requires((header,)),
+        forall|selected: C| #[trigger] context.ensures((header,), selected)
+            ==> read.requires((selected, header)),
+    ensures exists|selected: C| #[trigger] context.ensures((header,), selected)
+        && #[trigger] read.ensures((selected, header), out),
+{
+    let selected = context(header);
+    let out = read(selected, header);
+    assert(context.ensures((header,), selected));
+    out
+}
+
 }

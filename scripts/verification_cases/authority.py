@@ -300,6 +300,14 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "snapshot operation can use a context from a different header",
+            Path("crates/astrid-storage/src/kv/tree/root_capture.rs"),
+            lambda text: replace_once(text,
+                "ensures exists|selected: C| #[trigger] context.ensures((header,), selected)",
+                "ensures exists|selected: C, other: &H| #[trigger] context.ensures((other,), selected)"),
+            Path("verification/hosted_identity_dispatch.rs"),
+        ),
+        (
             "restart reports a failed cleanup task as clean",
             Path("crates/astrid-kernel/src/capsule_restart/cleanup_outcome.rs"),
             lambda text: replace_once(text,

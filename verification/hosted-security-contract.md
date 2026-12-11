@@ -785,9 +785,11 @@ acknowledged named creation, linking and unlinking on native storage.
 
 Native resolution uses one captured storage projection. The checked
 composition connects the decoded link address and user key to the exact
-UUID and optional display name handed to the guest response. Snapshot
-capture, JSON decoding, scheduler behavior and physical recovery still
-require refinement to those checked contracts. See the
+UUID and optional display name handed to the guest response. The native
+tree reader samples one root and uses its decoded header for both the context
+constructor and the related reads. The checked handoff ties the context and
+both reads to that header. Physical root and content acquisition, JSON decoding,
+scheduler behavior and recovery still require refinement to those contracts. See the
 [guest identity register](hosted-guest-effect-register.md#guest-identity-effect-register)
 for the operation-level evidence and open obligations.
 

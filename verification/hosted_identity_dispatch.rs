@@ -423,14 +423,29 @@ fn related_identity_read_uses_the_captured_header(
         |header: &IdentityReadHeader| -> (answer: Result<Option<(u64, IdentityReadRow)>, u8>)
             ensures answer == Ok(Some((key, (*header, key)))),
         {
-            crate::related_selection::read_pair(
-                (), header, key,
-                |_: (), header: &IdentityReadHeader, key: u64| -> (loaded: Result<((), Option<IdentityReadRow>), u8>)
-                    ensures loaded == Ok(((), Some((*header, key)))), { Ok(((), Some((*header, key)))) },
-                |row: IdentityReadRow| -> (selected: Result<u64, u8>)
-                    ensures selected == Ok(row.1), { Ok(row.1) },
-                |_: (), header: &IdentityReadHeader, key: &u64| -> (value: Result<Option<IdentityReadRow>, u8>)
-                    ensures value == Ok(Some((*header, *key))), { Ok(Some((*header, *key))) },
+            crate::root_capture::with_context(
+                header,
+                |captured: &IdentityReadHeader| -> (context: u64)
+                    ensures context == captured.0,
+                { captured.0 },
+                |context: u64, captured: &IdentityReadHeader|
+                    -> (answer: Result<Option<(u64, IdentityReadRow)>, u8>)
+                    ensures answer == Ok(Some((key, ((context, captured.1), key)))),
+                {
+                    crate::related_selection::read_pair(
+                        context, captured, key,
+                        |context: u64, header: &IdentityReadHeader, key: u64|
+                            -> (loaded: Result<(u64, Option<IdentityReadRow>), u8>)
+                            ensures loaded == Ok((context, Some((*header, key)))),
+                        { Ok((context, Some((*header, key)))) },
+                        |row: IdentityReadRow| -> (selected: Result<u64, u8>)
+                            ensures selected == Ok(row.1), { Ok(row.1) },
+                        |owner: u64, header: &IdentityReadHeader, key: &u64|
+                            -> (value: Result<Option<IdentityReadRow>, u8>)
+                            ensures value == Ok(Some(((owner, header.1), *key))),
+                        { Ok(Some(((owner, header.1), *key))) },
+                    )
+                },
             )
         },
     )

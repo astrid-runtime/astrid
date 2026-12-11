@@ -376,8 +376,11 @@ where
             owner,
             |owner| self.header(owner),
             |header| {
-                let mut context = TreeContext::new(self.engine.as_ref(), &header.owner);
-                read(&mut context, header)
+                root_capture::with_context(
+                    header,
+                    |header| TreeContext::new(self.engine.as_ref(), &header.owner),
+                    |mut context, header| read(&mut context, header),
+                )
             },
         )
     }
