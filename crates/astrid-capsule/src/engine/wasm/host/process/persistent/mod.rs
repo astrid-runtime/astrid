@@ -171,7 +171,7 @@ impl PersistentProcessRegistry {
             .try_fill_bytes(&mut hash_key)
             .expect("OS CSPRNG unavailable while creating process registry hash key");
         Self {
-            entries: Mutex::new(HashMap::new()),
+            entries: Mutex::new(selection::empty_registry()),
             monitors: TaskTracker::new(),
             hash_key,
             runtime,

@@ -10,6 +10,12 @@ use vstd::{
 verus! {
 broadcast use vstd::std_specs::hash::group_hash_axioms;
 
+pub(super) fn empty_registry<K: Eq + Hash, T>() -> (entries: HashMap<K, T>)
+    ensures hash_map_inv(&entries), entries@ == Map::empty(),
+{
+    HashMap::new()
+}
+
 pub(super) fn matches(principal: &[u8], capsule: &[u8], creator: &[u8], package: &[u8]) -> (yes: bool)
     ensures yes == (principal@ == creator@ && capsule@ == package@),
 {

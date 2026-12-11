@@ -300,6 +300,12 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "one-shot process registry drops its empty-state guarantee",
+            Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/selection.rs"),
+            lambda text: replace_once(text, "ensures hash_map_inv(&entries), entries@ == Map::empty(),", "ensures hash_map_inv(&entries),"),
+            Path("verification/hosted_process_selection.rs"),
+        ),
+        (
             "one-shot process construction loses tracker provenance",
             Path("crates/astrid-capsule/src/engine/wasm/one_shot_process.rs"),
             lambda text: replace_once(text, "tracker.ensures((), state.2), ", ""),

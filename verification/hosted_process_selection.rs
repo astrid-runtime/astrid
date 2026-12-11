@@ -69,6 +69,26 @@ fn resolve<'a,T>(entries: &'a HashMap<[u8;32],Entry<T>>, key: &[u8;32],
         ensures yes == (e.creator@ == principal@ && e.package@ == capsule@),
     { process_selection::matches(principal,capsule,e.creator.as_slice(),e.package.as_slice()) })
 }
+/// A newly constructed one-shot registry has neither an owned process to
+/// operate on nor a record that release can remove, regardless of the key.
+fn one_shot_registry_refuses_every_target(key: &[u8; 32], principal: &[u8], capsule: &[u8])
+    -> (absent: bool)
+    requires obeys_key_model::<[u8; 32]>(), obeys_concrete_eq::<[u8; 32]>(),
+    ensures absent,
+{
+    let (_, (), (), mut entries): (Option<u64>, (), (), HashMap<[u8; 32], Entry<u64>>) =
+        crate::one_shot_process::fresh(
+            || (), || (),
+            || -> (out: HashMap<[u8; 32], Entry<u64>>)
+                ensures hash_map_inv(&out), out@ == Map::empty(),
+            { process_selection::empty_registry() },
+        );
+    let selected = resolve(&entries, key, principal, capsule) matches Selection::Absent;
+    let removed = process_selection::release(&mut entries, key, |_: &Entry<u64>| true,
+        |_: &Entry<u64>| false) matches process_selection::Release::Absent;
+    selected && removed
+}
+
 // The observed group and fallback outcomes are defined only for the selected
 // entry's PID and requested signal. Foreign or absent entries return early.
 fn signal(entries: &HashMap<[u8;32],Entry<u32>>, key: &[u8;32], principal: &[u8], capsule: &[u8],
