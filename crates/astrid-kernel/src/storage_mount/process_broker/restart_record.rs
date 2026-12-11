@@ -819,3 +819,7 @@ fn read_launch_bytes_at(
 #[cfg(test)]
 #[path = "restart_record/tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "restart_record/startup_recovery_tests.rs"]
+mod startup_recovery_tests;
