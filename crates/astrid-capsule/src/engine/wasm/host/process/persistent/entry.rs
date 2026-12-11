@@ -1,5 +1,7 @@
 //! Per-process state, the monitor / reader tasks, and reaping primitives.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -149,18 +151,18 @@ pub(super) fn is_unobserved(core: &Arc<Mutex<ProcessCore>>) -> bool {
         == Phase::Unobserved
 }
 
-/// Signal a stored pid only while the row is `Running`.
+/// Signal a stored pid's process group only while the row is `Running`.
 ///
 /// The core lock is held across the phase check and the signal, and the
-/// monitor takes the same lock to publish a lost child and to release its
-/// handle. A caller that sees the loss therefore never signals. A caller
-/// that saw `Running` has signalled before the loss was published, but not
-/// necessarily before the kernel reaped the child: the wait that observes
-/// the loss runs outside this lock, so a signal that takes the lock between
-/// that reap and the publication still names the stored pid, which the
-/// kernel may have recycled. Closing that window needs a pidfd taken at
-/// spawn. `Ok(false)` means nothing was sent because the row is no longer
-/// running.
+/// monitor takes the same lock to publish an exit or a lost child and to
+/// release its handle. A caller that sees the exit or the loss therefore
+/// never signals. A caller that saw `Running` has signalled before that was
+/// published, but not necessarily before the kernel reaped the child: the
+/// wait runs outside this lock, so a signal that takes the lock between the
+/// reap and the publication still names the stored pid's group, and the
+/// kernel may have recycled that pid. Closing that window needs a pidfd
+/// taken at spawn. `Ok(false)` means nothing was sent because the row is no
+/// longer running.
 pub(super) fn signal_running(
     core: &Arc<Mutex<ProcessCore>>,
     os_pid: u32,
@@ -186,26 +188,101 @@ pub(super) fn signal_running_with(
     signal(os_pid, sig).map(|()| true)
 }
 
+/// Whether a failed exit observation means the child is no longer this
+/// process's.
+///
+/// Only the kernel's "no such child" does: another `waitpid` reaped the child,
+/// so its pid is free and may have been recycled, and nothing may signal it.
+/// Every other error leaves the child owned. The pinned standard library does
+/// not retry an interrupted `waitpid`, so an interruption reaches this arm and
+/// says nothing about the child.
+#[cfg(unix)]
+pub(super) fn observation_lost(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(nix::errno::Errno::ECHILD as i32)
+}
+
+/// A live `Child` owns its process handle on Windows, so a wait error cannot
+/// mean another waiter reaped the child. The handle is dropped normally, which
+/// runs `kill_on_drop` on a process this daemon still owns.
+#[cfg(not(unix))]
+pub(super) fn observation_lost(_error: &std::io::Error) -> bool {
+    false
+}
+
+/// The exit observation the monitor awaits, named so a test can supply one.
+type ExitWait<'a> =
+    Pin<Box<dyn Future<Output = std::io::Result<std::process::ExitStatus>> + Send + 'a>>;
+
+/// Await the child's exit, or retire it when the monitor is cancelled.
+///
+/// A lost child returns its error. An interrupted observation is asked again:
+/// it is not a loss, and retiring on it would kill a child that is still
+/// running. Any other error leaves the child owned but unobserved, so the
+/// monitor retires it: it asks once more, kills the child if it still runs,
+/// and waits for that exit.
+pub(super) async fn observe_exit(
+    child: &mut tokio::process::Child,
+    terminate: &CancellationToken,
+    mut wait: impl FnMut(&mut tokio::process::Child) -> ExitWait<'_>,
+) -> std::io::Result<std::process::ExitStatus> {
+    'observe: loop {
+        tokio::select! {
+            biased;
+            status = wait(child) => match status {
+                Ok(status) => return Ok(status),
+                Err(error) if observation_lost(&error) => return Err(error),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue 'observe,
+                Err(_) => return retire_child(child).await,
+            },
+            () = terminate.cancelled() => return retire_child(child).await,
+        }
+    }
+}
+
 /// Retire a child the monitor still holds.
 ///
-/// A wait fails when something else reaped the child, which frees its pid for
-/// reuse. `try_wait` asks the kernel immediately before any signal: an exit
-/// that is already observable is reaped, an error means this process no longer
-/// owns the child and its pid is never signalled, and only `Ok(None)` leaves a
-/// running child to kill.
+/// `try_wait` asks the kernel immediately before any signal: an exit that is
+/// already observable is reaped, `ECHILD` means this process no longer owns
+/// the child and its pid is never signalled, an interrupted question is asked
+/// again, and only `Ok(None)` leaves a running child to kill.
+///
+/// The question and the signal do not run under the core lock, so another
+/// waiter can reap the child between them. A leader that has already exited
+/// is reaped and reported; its group is not signalled, because that reap
+/// frees the pid.
 pub(super) async fn retire_child(
     child: &mut tokio::process::Child,
 ) -> std::io::Result<std::process::ExitStatus> {
-    match child.try_wait() {
-        Ok(Some(status)) => Ok(status),
-        Err(error) => Err(error),
-        Ok(None) => {
-            if let Some(pid) = child.id() {
-                let _ = send_signal(pid, HostSignal::Kill);
-                let _ = child.start_kill();
-            }
-            child.wait().await
-        },
+    retire_child_with(child, tokio::process::Child::try_wait).await
+}
+
+/// [`retire_child`] with the observation named, so a test can interrupt it.
+pub(super) async fn retire_child_with(
+    child: &mut tokio::process::Child,
+    mut try_wait: impl FnMut(
+        &mut tokio::process::Child,
+    ) -> std::io::Result<Option<std::process::ExitStatus>>,
+) -> std::io::Result<std::process::ExitStatus> {
+    loop {
+        match try_wait(child) {
+            Ok(Some(status)) => return Ok(status),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+            Ok(None) => {
+                if let Some(pid) = child.id() {
+                    let _ = send_signal(pid, HostSignal::Kill);
+                    let _ = child.start_kill();
+                }
+                // The wait after the kill is asked again when it is
+                // interrupted, so the exit that follows the kill is recorded.
+                loop {
+                    match child.wait().await {
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                        other => return other,
+                    }
+                }
+            },
+        }
     }
 }
 
@@ -245,12 +322,10 @@ pub(super) fn spawn_monitor(
         async move {
             let os_pid = child.id();
             // A finished wait wins a tie with retirement: an exit that is
-            // already observable is reported, never replaced by a kill.
-            let status = tokio::select! {
-                biased;
-                status = child.wait() => status,
-                () = terminate.cancelled() => retire_child(&mut child).await,
-            };
+            // already observable is reported, never replaced by a kill. Only
+            // `ECHILD` is a lost child; any other wait error is retired while
+            // this process still owns it.
+            let status = observe_exit(&mut child, &terminate, |child| Box::pin(child.wait())).await;
             let record = match status {
                 Ok(status) => ExitRecord {
                     exit_code: status.code(),
@@ -270,13 +345,19 @@ pub(super) fn spawn_monitor(
                         state.exited_at = Some(Instant::now());
                         state.stdin = None;
                         state.stdin_open = false;
-                        // `wait` failed, so this pid may already have been
-                        // reaped and recycled. Dropping `child` would run
-                        // `kill_on_drop` and SIGKILL whatever now owns it, and
-                        // the pinned Tokio release cannot disarm that on a live
-                        // `Child`. Forget the handle instead; its descriptor
-                        // stays open for the life of the daemon.
-                        std::mem::forget(child);
+                        if observation_lost(&error) {
+                            // Another waiter reaped this pid, so the kernel may
+                            // already have recycled it. Dropping `child` would
+                            // run `kill_on_drop` and SIGKILL whatever now owns
+                            // it, and the pinned Tokio release cannot disarm
+                            // that on a live `Child`. Forget the handle instead;
+                            // its descriptor stays open for the life of the
+                            // daemon.
+                            std::mem::forget(child);
+                        }
+                        // Otherwise the child is still this process's. It is
+                        // dropped here, under the lock, so `kill_on_drop`
+                        // ends a child whose exit could not be observed.
                     }
                     // Wake existing waiters after publishing the loss. The monitor
                     // still owns cleanup until the retained row is released.

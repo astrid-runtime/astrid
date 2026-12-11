@@ -2,6 +2,8 @@
 //! processes (no sandbox wrap — these exercise the registry's lifecycle:
 //! reader tasks, the monitor task, ownership re-checks, caps, and reaping).
 
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt as _;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1025,4 +1027,170 @@ async fn lost_monitor_keeps_its_cleanup_until_the_row_is_released() {
         .unwrap();
     assert_member_running(&mut member, "after release");
     release_cleanup.send(()).unwrap();
+}
+
+/// A child that runs until it is killed, in its own process group.
+#[cfg(unix)]
+fn running_child() -> tokio::process::Child {
+    use std::os::unix::process::CommandExt as _;
+
+    let mut command = std::process::Command::new("sleep");
+    command.arg("60").stdin(Stdio::null()).process_group(0);
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true);
+    command.spawn().expect("spawn running child")
+}
+
+/// Only `ECHILD` means another waiter reaped the child. The pinned standard
+/// library does not retry an interrupted `waitpid`, so an interruption is an
+/// ordinary error and must leave the child owned.
+#[cfg(unix)]
+#[test]
+fn only_echild_means_the_child_is_no_longer_ours() {
+    use super::entry::observation_lost;
+    use std::io::{Error, ErrorKind};
+
+    use nix::errno::Errno;
+
+    let lost = Error::from_raw_os_error(Errno::ECHILD as i32);
+    assert!(observation_lost(&lost));
+    let interrupted = Error::from_raw_os_error(Errno::EINTR as i32);
+    assert_eq!(interrupted.kind(), ErrorKind::Interrupted);
+    assert!(!observation_lost(&interrupted));
+    let unobservable = Error::from_raw_os_error(Errno::EIO as i32);
+    assert!(!observation_lost(&unobservable));
+    assert!(!observation_lost(&Error::other("pidfd poll failed")));
+}
+
+/// An interrupted observation is asked again. Retiring on it would kill a
+/// child that is still running; treating it as a loss would strand one.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_interrupted_observation_is_asked_again() {
+    use super::entry::observe_exit;
+    use std::io::{Error, ErrorKind};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use nix::sys::signal::Signal;
+    use tokio_util::sync::CancellationToken;
+
+    let mut child = running_child();
+    let observations = Arc::new(AtomicUsize::new(0));
+    let still_running = Arc::new(AtomicBool::new(false));
+    let terminate = CancellationToken::new();
+    let task = {
+        let observations = Arc::clone(&observations);
+        let still_running = Arc::clone(&still_running);
+        let terminate = terminate.clone();
+        tokio::spawn(async move {
+            observe_exit(&mut child, &terminate, move |child| {
+                if observations.load(Ordering::SeqCst) == 0 {
+                    observations.store(1, Ordering::SeqCst);
+                    return Box::pin(async { Err(Error::from(ErrorKind::Interrupted)) });
+                }
+                // Stored before the count the test waits on, so it is read
+                // after the question that answers it.
+                still_running.store(matches!(child.try_wait(), Ok(None)), Ordering::SeqCst);
+                observations.store(2, Ordering::SeqCst);
+                Box::pin(child.wait())
+            })
+            .await
+        })
+    };
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while observations.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the interrupted observation is asked again");
+    assert!(
+        still_running.load(Ordering::SeqCst),
+        "an interrupted observation must not retire the child"
+    );
+    terminate.cancel();
+    let status = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("retirement finishes")
+        .unwrap()
+        .expect("the exit after cancellation is observed");
+    assert_eq!(status.signal(), Some(Signal::SIGKILL as i32));
+    assert_eq!(observations.load(Ordering::SeqCst), 2);
+}
+
+/// Any error but `ECHILD` and an interruption leaves the child owned but
+/// unobserved, so the monitor retires it and records the exit that follows.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unobservable_child_is_retired_not_lost() {
+    use super::entry::observe_exit;
+    use std::io::Error;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use nix::errno::Errno;
+    use nix::sys::signal::Signal;
+    use tokio_util::sync::CancellationToken;
+
+    let mut child = running_child();
+    let observations = AtomicUsize::new(0);
+    let status = observe_exit(&mut child, &CancellationToken::new(), |_child| {
+        observations.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(Error::from_raw_os_error(Errno::EIO as i32)) })
+    })
+    .await
+    .expect("a child this process still owns is retired");
+    assert_eq!(observations.load(Ordering::SeqCst), 1);
+    assert_eq!(status.signal(), Some(Signal::SIGKILL as i32));
+}
+
+/// `ECHILD` is returned as the loss. The child is not asked again and not
+/// killed through this handle, because its pid may have been recycled.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reaped_child_is_returned_as_lost_and_left_alone() {
+    use super::entry::observe_exit;
+    use std::io::Error;
+
+    use nix::errno::Errno;
+    use tokio_util::sync::CancellationToken;
+
+    let mut child = running_child();
+    let error = observe_exit(&mut child, &CancellationToken::new(), |_| {
+        Box::pin(async { Err(Error::from_raw_os_error(Errno::ECHILD as i32)) })
+    })
+    .await
+    .expect_err("ECHILD is a lost child");
+    assert_eq!(error.raw_os_error(), Some(Errno::ECHILD as i32));
+    assert!(
+        matches!(child.try_wait(), Ok(None)),
+        "a lost observation must not retire a child that is still running"
+    );
+}
+
+/// Retirement asks again after an interrupted `try_wait`, then kills a child
+/// that is still running and records that exit.
+#[cfg(unix)]
+#[tokio::test]
+async fn retirement_asks_again_after_an_interrupted_observation() {
+    use super::entry::retire_child_with;
+    use std::cell::Cell;
+    use std::io::{Error, ErrorKind};
+
+    use nix::sys::signal::Signal;
+
+    let mut child = running_child();
+    let questions = Cell::new(0_usize);
+    let status = retire_child_with(&mut child, |child| {
+        if questions.get() == 0 {
+            questions.set(1);
+            return Err(Error::from(ErrorKind::Interrupted));
+        }
+        questions.set(2);
+        child.try_wait()
+    })
+    .await
+    .expect("the interrupted question is asked again");
+    assert_eq!(questions.get(), 2);
+    assert_eq!(status.signal(), Some(Signal::SIGKILL as i32));
 }
