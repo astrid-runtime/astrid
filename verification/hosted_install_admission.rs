@@ -265,6 +265,37 @@ fn admit_install_route(
     }
 }
 
+/// Compose release, device admission, owner binding, package entries and guarded root.
+fn released_install_route_requires_current_publication(
+    owner: u64, required: bool, authorized: bool, permitted: bool, binding_matches: bool,
+    receipt: CapsulePublicationIdentity, catalog: [Option<ObjectId>; 4],
+    root: RootState, guarded: Option<RootState>,
+) -> (out: Result<u64, u8>)
+    ensures out == if required && !authorized { Err(1u8) }
+        else if permitted && binding_matches
+            && catalog[0] == Some(receipt.files().0)
+            && catalog[1] == Some(receipt.files().1)
+            && catalog[2] == Some(receipt.files().2)
+            && catalog[3] == receipt.files().3
+            && guarded == Some(root) { Ok(owner) } else { Err(2u8) },
+{
+    let route = (owner, receipt, root);
+    crate::install_env_edit::with_route_release(required, authorized, route,
+        |selected: (u64, CapsulePublicationIdentity, RootState)| -> (published: Result<u64, u8>)
+            ensures published == if permitted && binding_matches
+                && catalog[0] == Some(selected.1.files().0)
+                && catalog[1] == Some(selected.1.files().1)
+                && catalog[2] == Some(selected.1.files().2)
+                && catalog[3] == selected.1.files().3
+                && guarded == Some(selected.2) { Ok(selected.0) } else { Err(2u8) },
+        {
+            admit_install_route(selected.0, permitted, binding_matches, selected.1,
+                catalog, selected.2, guarded).ok_or(2u8)
+        },
+        || -> (error: u8) ensures error == 1u8, { 1u8 },
+    )
+}
+
 /// Exercise the concrete package comparison and pair guard with a selected
 /// runtime generation that must pass through the guarded callback unchanged.
 fn attach_shared_runtime(

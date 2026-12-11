@@ -168,7 +168,9 @@ before publication. The same receipt checks the view again under the registry
 write guard before publishing. A checked environment-release gate sends
 the same install route into the native owner and durable package guards.
 A required release that is absent returns an error without invoking those
-guards or the publication callback. A native
+guards or the publication callback. The install proof composes the release
+check with device admission, the owner binding, exact package entries and
+a current guarded root. A native
 regression replaces the view while the old instance is draining and confirms
 that restart leaves the competing generation registered and live. Native joins,
 authority observations, and the complete async sequencing remain production

@@ -300,6 +300,14 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "install release can carry another package into publication",
+            Path("crates/astrid-kernel/src/kernel_router/install/env_edit.rs"),
+            lambda text: replace_once(text,
+                "ensures if !required || authorized { publish.ensures((route,), out) }",
+                "ensures if !required || authorized { exists|other: A| #[trigger] publish.ensures((other,), out) }"),
+            Path("verification/hosted_install_admission.rs"),
+        ),
+        (
             "install route publication skips its environment release check",
             Path("crates/astrid-kernel/src/kernel_router/install/env_edit.rs"),
             lambda text: replace_once(text,
