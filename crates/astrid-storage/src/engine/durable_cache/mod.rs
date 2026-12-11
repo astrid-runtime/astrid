@@ -646,13 +646,12 @@ where
         };
         let membership = Arc::clone(&principal_key);
         let partition = self.principals.entry(principal_key).or_default();
-        partition.charged_bytes = partition.charged_bytes.saturating_add(weight);
-        partition.entries.insert(
+        resident::charge_attachment(
+            partition,
             object,
-            PrincipalEntry {
-                last_access: physical.last_access,
-                projections: BTreeMap::new(),
-            },
+            weight,
+            physical.last_access,
+            BTreeMap::new(),
         );
         physical.principals.insert(membership);
         self.resident_association_bytes = self

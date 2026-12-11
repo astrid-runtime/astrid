@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "admitted cache attachment may publish the wrong object or charge",
+        Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
+        lambda s: replace_once(
+            s,
+            "final(partition).entries@ == old(partition).entries@.insert(id,PrincipalEntry {last_access:tick,projections}),",
+            "true,",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+    yield (
         "cache charge check may permit an over-budget attachment",
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda s: replace_once(

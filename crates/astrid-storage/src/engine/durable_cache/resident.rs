@@ -43,6 +43,23 @@ pub(super) struct Partition<V> {
     pub(super) charged_bytes:u64,
 }
 
+/// Publish the charged membership into the already selected principal partition.
+pub(super) fn charge_attachment<V>(
+    partition:&mut Partition<V>, id:ObjectId, weight:u64, tick:u64, projections:V,
+)
+    requires btree_map_inv(&old(partition).entries),
+        obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures btree_map_inv(&final(partition).entries),
+        final(partition).entries@ == old(partition).entries@.insert(id,PrincipalEntry {last_access:tick,projections}),
+        final(partition).lru == old(partition).lru,
+        final(partition).charged_bytes ==
+            if old(partition).charged_bytes as int + weight as int > u64::MAX {u64::MAX}
+            else {(old(partition).charged_bytes as int + weight as int) as u64},
+{
+    partition.charged_bytes = partition.charged_bytes.saturating_add(weight);
+    partition.entries.insert(id,PrincipalEntry {last_access:tick,projections});
+}
+
 fn partition<'a,P:Ord,V>(map:&'a mut BTreeMap<Arc<P>,V>,p:&P) -> (out:Option<&'a mut V>)
     requires btree_map_inv(old(map)),obeys_cmp::<Arc<P>>(),obeys_cmp::<&P>(),obeys_cmp_concrete_eq::<&P>(),obeys_cmp_concrete_eq::<P>(),
         vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<P>,P>(),

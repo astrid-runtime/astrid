@@ -520,7 +520,9 @@ record. The attached-cache consumer composes that proof with the actual
 resident partition lookup and recency update. Both global and
 principal capacity checks for a new attachment use checked addition.
 The proof binds these checks to the respective post-eviction charges.
-Publishing the new attachment remains separate.
+The forward attachment publishes the requested object and charge in
+the selected principal partition. The inverse membership update remains
+a separate production step.
 The indexed-read consumer composes generation admission, frame
 authentication and decoding, and conversion of the same record to
 owned form. A stale reader retries. A successful arena read retains

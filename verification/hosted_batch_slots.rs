@@ -387,6 +387,29 @@ fn resident_lookup(owner:u64,requester:u64,stored:ObjectId,request:ObjectId,reco
     out
 }
 
+/// A new finite-budget attachment charges exactly its admitted record weight.
+fn admitted_attachment_records_the_selected_object(
+    partition:&mut crate::resident::Partition<u64>,
+    id:ObjectId, weight:u64, tick:u64, limit:u64,
+) -> (out:bool)
+    requires vstd::std_specs::btree::btree_map_inv(&old(partition).entries),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures if out {
+        final(partition).charged_bytes as int == old(partition).charged_bytes as int + weight as int &&
+        final(partition).charged_bytes <= limit &&
+        final(partition).entries@ == old(partition).entries@.insert(id,crate::resident::PrincipalEntry {last_access:tick,projections:0u64}) &&
+        final(partition).lru == old(partition).lru
+    } else {
+        old(partition).charged_bytes as int + weight as int > limit && *final(partition) == *old(partition)
+    },
+{
+    if !crate::resident::fits_charge(partition.charged_bytes,weight,Some(limit)) {
+        return false;
+    }
+    crate::resident::charge_attachment(partition,id,weight,tick,0u64);
+    true
+}
+
 /// A new attachment must fit both live charges after the respective evictions.
 fn attachment_fits_both_charges(
     resident_bytes:u64, association_bytes:u64, global_limit:u64,
