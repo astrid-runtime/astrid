@@ -201,6 +201,11 @@ def consumer_defects():
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(text, "    pid(target)\n", "    let _ = pid(target); None\n"),
     )
+    yield (
+        "process disposal accounts for an unsuccessful deletion",
+        Path("verification/hosted_io_disposal.rs"),
+        lambda text: replace_once(text, "        if deleted {", "        if true {"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [

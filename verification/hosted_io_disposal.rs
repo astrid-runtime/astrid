@@ -90,4 +90,26 @@ fn legacy_process_drop(table:u64, rep:u32, owned:bool, creator:bool, entry:Resul
     }
 }
 
+/// The destructor updates accounting only when deletion returns the chosen row.
+fn process_drop_accounting(
+    table: u64, rep: u32, owned: bool, creator: bool, entry: Result<bool, u8>,
+    deleted: bool, total: usize, creator_count: usize,
+) -> (out: (usize, usize))
+    ensures ({
+        let removed = owned && creator && entry == Ok(false) && deleted;
+        out.0 == (if removed && total > 0 { (total - 1) as usize } else { total })
+        && out.1 == (if removed && creator_count > 0 { (creator_count - 1) as usize } else { creator_count })
+    }),
+{
+    if let Some(Ok((_, _))) = legacy_process_drop(table, rep, owned, creator, entry) {
+        if deleted {
+            return (
+                crate::io_disposal::remaining_count(total, true),
+                crate::io_disposal::remaining_count(creator_count, true),
+            );
+        }
+    }
+    (total, creator_count)
+}
+
 }

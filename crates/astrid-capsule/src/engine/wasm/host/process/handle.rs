@@ -399,12 +399,13 @@ impl HostProcessHandle for HostState {
             Resource::<ManagedProcess>::new_own(slot),
             wasmtime::component::ResourceTable::delete,
         ) {
-            if let Some(pid) = managed.child.as_ref().and_then(tokio::process::Child::id) {
+            if let Some(pid) = observed_child_pid(&managed) {
                 self.process_tracker.unregister(pid);
             }
-            self.process_count_total = self.process_count_total.saturating_sub(1);
+            self.process_count_total =
+                super::super::io::release::remaining_count(self.process_count_total, true);
             if let Some(count) = self.process_count_by_principal.get_mut(&managed.creator) {
-                *count = count.saturating_sub(1);
+                *count = super::super::io::release::remaining_count(*count, true);
                 if *count == 0 {
                     self.process_count_by_principal.remove(&managed.creator);
                 }
