@@ -534,6 +534,23 @@ proof fn nested_extent(depth:nat,node:child_range::Visit,record:ObjectRecord,
     }
 }
 
+/// Refusal leaves the output untouched, and success appends the observed slice.
+fn observed_leaf<'a>(chunk:&chunk_range::Chunk<'a>,base:u64,start:u64,end:u64,
+    output:&mut chunk_range::RangeOutput,allowed:bool) -> (out:Result<Result<usize,chunk_range::Error>,u8>)
+    ensures !allowed ==> out == Err(7u8) && final(output).snapshot() == old(output).snapshot(),
+        out matches Ok(Ok(n)) ==> allowed && n == chunk_range::limit(base,end,chunk.payload().len())
+            - chunk_range::begin(base,start) && chunk_range::appended(old(output).snapshot(),final(output).snapshot(),
+                chunk.payload().subrange(chunk_range::begin(base,start),chunk_range::limit(base,end,chunk.payload().len()))),
+{
+    proof { chunk.observed_payload(); }
+    chunk_range::emit_observed(chunk,base,start,end,output,
+        |observed:&'a [u8]| -> (result:Result<(),u8>)
+            requires observed@ == chunk.payload(),
+            ensures result == if allowed { Ok(()) } else { Err(7u8) },
+        { if allowed { Ok(()) } else { Err(7u8) } },
+    )
+}
+
 /// The production output gate releases its result only for the actual buffer
 /// length, and the count-only validation mode applies the same rule.
 fn finish_range<T>(output:&chunk_range::RangeOutput,expected:usize,result:T)

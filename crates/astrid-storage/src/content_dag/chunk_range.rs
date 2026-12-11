@@ -15,6 +15,12 @@ pub(super) open spec fn valid(record: ObjectRecord, version: ObjectFormatVersion
 impl<'a> Chunk<'a> {
     pub(super) closed spec fn payload(&self) -> Seq<u8> { self.0@ }
 
+    pub(super) closed spec fn observed_bytes(&self) -> &'a [u8] { self.0 }
+
+    pub(super) proof fn observed_payload(&self)
+        ensures self.observed_bytes()@ == self.payload(),
+    {}
+
     pub(super) fn from_record(record: &'a ObjectRecord, version: ObjectFormatVersion,
         length: u64, count: u64, depth: u32) -> (out: Option<Self>)
         ensures out.is_some() == valid(*record,version,length,count,depth),
@@ -31,7 +37,7 @@ impl<'a> Chunk<'a> {
     }
 
     pub(super) fn bytes(&self) -> (out: &'a [u8])
-        ensures out@ == self.payload(),
+        ensures out@ == self.payload(), out == self.observed_bytes(),
     { self.0 }
 }
 
@@ -88,6 +94,40 @@ pub(super) open spec fn appended(before:Output,after:Output,s:Seq<u8>) -> bool {
 
 pub(super) open spec fn count_fits(prior:Output,n:int) -> bool {
     match prior { Output::Count(k) => k+n <= usize::MAX, Output::Bytes(_) => true }
+}
+
+/// Run the boundary observer on the same immutable payload that is emitted.
+pub(super) fn emit_observed<'a,E,F>(chunk:&Chunk<'a>,base:u64,start:u64,end:u64,
+    output:&mut RangeOutput,observe:F) -> (out:Result<Result<usize,Error>,E>)
+    where F:FnOnce(&'a [u8])->Result<(),E>,
+    requires observe.requires((chunk.observed_bytes(),)),
+    ensures
+        out matches Ok(Ok(n)) ==> {
+            let lo = begin(base,start);
+            let hi = limit(base,end,chunk.payload().len());
+            &&& 0 <= lo <= hi <= chunk.payload().len() && n == hi-lo
+            &&& appended(old(output).snapshot(),final(output).snapshot(),chunk.payload().subrange(lo,hi))
+        },
+        !(out matches Ok(Ok(_))) ==> final(output).snapshot() == old(output).snapshot(),
+        observe.ensures((chunk.observed_bytes(),),match out { Ok(_) => Ok(()), Err(error) => Err(error) }),
+{
+    let bytes = chunk.bytes();
+    let observed = observe(bytes);
+    let result = match observed {
+        Ok(_unit) => {
+            assert(observed == Ok(_unit));
+            assert(_unit == ());
+            Ok(emit(chunk,base,start,end,output))
+        },
+        Err(error) => {
+            assert(observed == Err(error));
+            Err(error)
+        },
+    };
+    assert(observed == match result { Ok(_) => Ok(()), Err(error) => Err(error) });
+    assert(observe.ensures((bytes,),observed));
+
+    result
 }
 
 pub(super) fn emit(chunk: &Chunk, base:u64, start:u64, end:u64, output:&mut RangeOutput)

@@ -465,3 +465,8 @@ def audit_durability_consumers():
         ),
         Path("verification/hosted_chunk_tree_range.rs"),
     )
+    yield (
+        "native leaf emission observes a different payload",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "let observed = observe(bytes);", "let observed = observe(&[]);"),
+    )

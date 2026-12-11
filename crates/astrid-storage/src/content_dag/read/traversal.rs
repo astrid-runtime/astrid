@@ -485,16 +485,19 @@ fn append_chunk_range<E>(
         path,
     } = node;
     let chunk = validate_chunk(object, &record, shape)?;
-    if let Some(boundaries) = traversal.boundaries.as_mut() {
-        boundaries.observe(object, base_offset, chunk.bytes(), &path, shape.profile)?;
-    }
-    let written = chunk_range::emit(
+    let written = chunk_range::emit_observed(
         &chunk,
         base_offset,
         traversal.range.start,
         traversal.range.end,
         traversal.output,
-    )
+        |bytes| {
+            if let Some(boundaries) = traversal.boundaries.as_mut() {
+                boundaries.observe(object, base_offset, bytes, &path, shape.profile)?;
+            }
+            Ok::<(), ContentError>(())
+        },
+    )?
     .map_err(|error| match error {
         chunk_range::Error::Overflow => ContentError::LengthOverflow,
         chunk_range::Error::Outside => ContentError::InvalidObject {
