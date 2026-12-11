@@ -44,13 +44,16 @@ proof fn collected_trace<'a,D,A>(rows:Seq<IndexedRow>,states:Seq<IndexedTable>,d
     where D:Fn(crate::ObjectId,frame::ArenaLocation)->Result<(crate::ObjectRecord,&'a [u8]),crate::indexed_frame::Error>,
         A:Fn(IndexedTable,crate::ObjectId,frame::ArenaLocation,crate::ObjectRecord,&'a [u8])
             ->Result<IndexedTable,crate::indexed_frame::Error>,
-    requires 0 <= n <= rows.len(), rows.map_values(|row:IndexedRow| row.0).no_duplicates(),
+    requires 0 <= n <= rows.len(), rows.map(|_,row:IndexedRow| row.0).no_duplicates(),
         vstd::std_specs::btree::btree_map_inv(&states.first()),
         crate::indexed_frame::delivered(rows.take(n),states,decode,accept),
         forall|table:IndexedTable,id:crate::ObjectId,loc:frame::ArenaLocation,r:crate::ObjectRecord,p:&'a [u8],next:IndexedTable|
             #[trigger] accept.ensures((table,id,loc,r,p),Ok(next))
                 ==> vstd::std_specs::btree::btree_map_inv(&next) && next@ == table@.insert(id,r),
     ensures vstd::std_specs::btree::btree_map_inv(&states.last()),
+        states.last()@.dom() == states.first()@.dom().union(crate::journal_preload::selected(rows.take(n))),
+        forall|id:crate::ObjectId| !crate::journal_preload::selected(rows.take(n)).contains(id)
+            ==> #[trigger] states.last()@[id] == states.first()@[id],
         forall|j:int| 0 <= j < n ==> {
             let row = #[trigger] rows[j];
             states.last()@.contains_key(row.0) &&
@@ -58,7 +61,13 @@ proof fn collected_trace<'a,D,A>(rows:Seq<IndexedRow>,states:Seq<IndexedTable>,d
         },
     decreases n,
 {
-    if n == 0 { assert(states.first() == states.last()); return; }
+    if n == 0 {
+        assert(states.first() == states.last());
+        assert(rows.take(n) =~= Seq::empty());
+        assert(crate::journal_preload::selected(rows.take(n)) =~= Set::empty());
+        assert(states.first()@.dom().union(Set::empty()) =~= states.first()@.dom());
+        return;
+    }
     let prior = states.drop_last();
     let prefix = rows.take(n-1);
     assert forall|i:int| 0 <= i < prefix.len() implies
@@ -66,7 +75,23 @@ proof fn collected_trace<'a,D,A>(rows:Seq<IndexedRow>,states:Seq<IndexedTable>,d
         assert(prefix[i] == rows.take(n)[i]);
     };
     assert(crate::indexed_frame::delivered(prefix,prior,decode,accept));
+    assert(prior.first() == states.first());
     collected_trace(rows,prior,decode,accept,n-1);
+    crate::hosted_journal_history::split_ids(rows,n-1,n);
+    assert(rows.subrange(n-1,n) =~= seq![rows[n-1]]);
+    assert(rows.subrange(n-1,n).map(|_,row:IndexedRow|row.0) =~= seq![rows[n-1].0]);
+    let singleton = rows.subrange(n-1,n).map(|_,row:IndexedRow|row.0);
+    singleton.to_set_ensures();
+    assert forall|id:crate::ObjectId| singleton.to_set().contains(id) == (id == rows[n-1].0) by {
+        if singleton.contains(id) {
+            let i = choose|i:int| 0 <= i < singleton.len() && singleton[i] == id;
+            assert(i == 0);
+        } else if id == rows[n-1].0 {
+            assert(singleton[0] == id);
+            assert(singleton.contains(id));
+        }
+    };
+    assert(crate::journal_preload::selected(rows.subrange(n-1,n)) =~= set![rows[n-1].0]);
     let row = rows[n-1];
     assert(rows.take(n)[n-1] == row);
     assert(crate::indexed_frame::sent(row,prior.last(),states.last(),decode,accept));
@@ -74,13 +99,19 @@ proof fn collected_trace<'a,D,A>(rows:Seq<IndexedRow>,states:Seq<IndexedTable>,d
         #[trigger] decode.ensures((row.0,row.1),Ok((r,p)))
         && accept.ensures((prior.last(),row.0,row.1,r,p),Ok(states.last()));
     assert(states.last()@ == prior.last()@.insert(row.0,r));
+    assert(states.last()@.dom() =~= states.first()@.dom().union(crate::journal_preload::selected(rows.take(n))));
+    assert forall|id:crate::ObjectId| !crate::journal_preload::selected(rows.take(n)).contains(id)
+        implies #[trigger] states.last()@[id] == states.first()@[id] by {
+        assert(id != row.0);
+        assert(!crate::journal_preload::selected(prefix).contains(id));
+    };
     assert forall|j:int| 0 <= j < n implies {
         let earlier = #[trigger] rows[j];
         states.last()@.contains_key(earlier.0) &&
             exists|p:&'a [u8]| #[trigger] decode.ensures((earlier.0,earlier.1),Ok((states.last()@[earlier.0],p)))
     } by {
         if j < n-1 {
-            assert(rows.map_values(|row:IndexedRow| row.0)[j] != rows.map_values(|row:IndexedRow| row.0)[n-1]);
+            assert(rows.map(|_,row:IndexedRow| row.0)[j] != rows.map(|_,row:IndexedRow| row.0)[n-1]);
             assert(states.last()@[rows[j].0] == prior.last()@[rows[j].0]);
         } else {
             assert(states.last()@[row.0] == r);
@@ -94,18 +125,24 @@ fn collect_indexed_span<'a,H,I>(table:IndexedTable,rows:&[IndexedRow],span:&'a [
     format:crate::indexed_frame::Format,hash:H,identify:I)
     -> (out:Result<IndexedTable,crate::indexed_frame::Error>)
     where H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&crate::ObjectRecord)->[u8;32]+Copy,
-    requires vstd::std_specs::btree::btree_map_inv(&table),rows@.map_values(|row:IndexedRow|row.0).no_duplicates(),
+    requires vstd::std_specs::btree::btree_map_inv(&table),rows@.map(|_,row:IndexedRow|row.0).no_duplicates(),
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
         forall|n:u64,p:&[u8]| #[trigger] hash.requires((format.magic,n,p)),
         forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
-    ensures out matches Ok(records) ==> forall|j:int| 0 <= j < rows.len() ==> {
-        let row = #[trigger] rows@[j];
-        let start = row.1.offset as int - base + frame::WIDTH;
-        let body = span@.subrange(start,start+row.1.payload_len);
-        &&& crate::indexed_frame::fits(span@,base,row.1)
-        &&& records@.contains_key(row.0)
-        &&& crate::verified_record::record_at(body,40,format.scheme,records@[row.0])
-        &&& body.subrange(8,40) == row.0.digest()
+    ensures out matches Ok(records) ==> {
+        &&& vstd::std_specs::btree::btree_map_inv(&records)
+        &&& records@.dom() == table@.dom().union(crate::journal_preload::selected(rows@))
+        &&& forall|id:crate::ObjectId| !crate::journal_preload::selected(rows@).contains(id)
+            ==> #[trigger] records@[id] == table@[id]
+        &&& forall|j:int| 0 <= j < rows.len() ==> {
+            let row = #[trigger] rows@[j];
+            let start = row.1.offset as int - base + frame::WIDTH;
+            let body = span@.subrange(start,start+row.1.payload_len);
+            &&& crate::indexed_frame::fits(span@,base,row.1)
+            &&& records@.contains_key(row.0)
+            &&& crate::verified_record::record_at(body,40,format.scheme,records@[row.0])
+            &&& body.subrange(8,40) == row.0.digest()
+        }
     },
 {
     let decode = |id:crate::ObjectId,loc:frame::ArenaLocation| -> (res:Result<(crate::ObjectRecord,&'a [u8]),crate::indexed_frame::Error>)
@@ -167,22 +204,34 @@ fn collect_physical_span<M,H,I>(table:IndexedTable,rows:&[IndexedRow],media:&M,s
     -> (out:Result<IndexedTable,crate::positional_read::SpanError<M::Error,crate::indexed_frame::Error>>)
     where M:crate::positional_read::Media,
         H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&crate::ObjectRecord)->[u8;32]+Copy,
-    requires vstd::std_specs::btree::btree_map_inv(&table),rows@.map_values(|row:IndexedRow|row.0).no_duplicates(),
+    requires vstd::std_specs::btree::btree_map_inv(&table),rows@.map(|_,row:IndexedRow|row.0).no_duplicates(),
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
         forall|n:u64,p:&[u8]| #[trigger] hash.requires((format.magic,n,p)),
         forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
-    ensures out matches Ok(records) ==> forall|i:int| 0 <= i < rows.len() ==> {
-        let row = #[trigger] rows@[i];
-        &&& records@.contains_key(row.0)
-        &&& crate::hosted_journal_history::media_record(media.image(),row,format.scheme,records@[row.0])
+    ensures out matches Ok(records) ==> {
+        &&& vstd::std_specs::btree::btree_map_inv(&records)
+        &&& records@.dom() == table@.dom().union(crate::journal_preload::selected(rows@))
+        &&& forall|id:crate::ObjectId| !crate::journal_preload::selected(rows@).contains(id)
+            ==> #[trigger] records@[id] == table@[id]
+        &&& forall|i:int| 0 <= i < rows.len() ==> {
+            let row = #[trigger] rows@[i];
+            &&& records@.contains_key(row.0)
+            &&& crate::hosted_journal_history::media_record(media.image(),row,format.scheme,records@[row.0])
+        }
     },
 {
     let consume = |span:&[u8],base:u64| -> (result:Result<IndexedTable,crate::indexed_frame::Error>)
         requires base == start, crate::positional_read::interval(media,start,size,span),
-        ensures result matches Ok(records) ==> forall|i:int| 0 <= i < rows.len() ==> {
-            let row = #[trigger] rows@[i];
-            &&& records@.contains_key(row.0)
-            &&& crate::hosted_journal_history::media_record(media.image(),row,format.scheme,records@[row.0])
+        ensures result matches Ok(records) ==> {
+            &&& vstd::std_specs::btree::btree_map_inv(&records)
+            &&& records@.dom() == table@.dom().union(crate::journal_preload::selected(rows@))
+            &&& forall|id:crate::ObjectId| !crate::journal_preload::selected(rows@).contains(id)
+                ==> #[trigger] records@[id] == table@[id]
+            &&& forall|i:int| 0 <= i < rows.len() ==> {
+                let row = #[trigger] rows@[i];
+                &&& records@.contains_key(row.0)
+                &&& crate::hosted_journal_history::media_record(media.image(),row,format.scheme,records@[row.0])
+            }
         },
     {
         let records = collect_indexed_span(table,rows,span,base,format,hash,identify)?;
@@ -207,6 +256,130 @@ fn collect_physical_span<M,H,I>(table:IndexedTable,rows:&[IndexedRow],media:&M,s
         if let Ok(records) = &out {
             let span = choose|span:&[u8]| crate::positional_read::interval(media,start,size,span)
                 && #[trigger] consume.ensures((span,start),Ok(*records));
+        }
+    }
+    out
+}
+
+spec fn preserves_physical_rows(image:Seq<u8>,rows:Seq<IndexedRow>,scheme:crate::root_wire::Scheme,
+    table:IndexedTable) -> bool
+{
+    forall|i:int| 0 <= i < rows.len() ==> {
+        let row = #[trigger] rows[i];
+        table@.contains_key(row.0) &&
+            crate::hosted_journal_history::media_record(image,row,scheme,table@[row.0])
+    }
+}
+
+proof fn collected_dispatch<E,V:Fn(IndexedTable,&[IndexedRow],u64,u64)->Result<IndexedTable,E>>(
+    rows:Seq<IndexedRow>,n:int,initial:IndexedTable,table:IndexedTable,limit:u64,visit:V,
+    image:Seq<u8>,scheme:crate::root_wire::Scheme)
+    requires 0 <= n <= rows.len(), rows.map(|_,row:IndexedRow|row.0).no_duplicates(),
+        vstd::std_specs::btree::btree_map_inv(&initial), initial@.dom() == Set::<crate::ObjectId>::empty(),
+        crate::indexed_frame::dispatched(rows,n,initial,table,limit,visit),
+        forall|prior:IndexedTable,part:&[IndexedRow],base:u64,size:u64,next:IndexedTable|
+            #[trigger] visit.ensures((prior,part,base,size),Ok(next)) ==> {
+                &&& vstd::std_specs::btree::btree_map_inv(&next)
+                &&& next@.dom() == prior@.dom().union(crate::journal_preload::selected(part@))
+                &&& forall|id:crate::ObjectId| prior@.contains_key(id)
+                    && !crate::journal_preload::selected(part@).contains(id) ==> #[trigger] next@[id] == prior@[id]
+                &&& preserves_physical_rows(image,part@,scheme,next)
+            },
+    ensures vstd::std_specs::btree::btree_map_inv(&table),
+        table@.dom() == crate::journal_preload::selected(rows.take(n)),
+        preserves_physical_rows(image,rows.take(n),scheme,table),
+    decreases n,
+{
+    if n == 0 {
+        assert(rows.take(n) =~= Seq::empty());
+        assert(crate::journal_preload::selected(rows.take(n)) =~= Set::empty());
+        return;
+    }
+    let (lo,prior,part,size) = choose|lo:int,prior:IndexedTable,part:&[IndexedRow],size:u64|
+        crate::indexed_frame::batch(rows,lo,n,limit) && part@ == rows.subrange(lo,n)
+        && size as int == crate::indexed_frame::frame_end(rows[n-1].1)-rows[lo].1.offset
+        && #[trigger] visit.ensures((prior,part,rows[lo].1.offset,size),Ok(table))
+        && crate::indexed_frame::dispatched(rows,lo,initial,prior,limit,visit);
+    collected_dispatch(rows,lo,initial,prior,limit,visit,image,scheme);
+    crate::hosted_journal_history::split_ids(rows,lo,n);
+    assert forall|i:int| 0 <= i < n implies {
+        let row = #[trigger] rows.take(n)[i];
+        table@.contains_key(row.0) &&
+            crate::hosted_journal_history::media_record(image,row,scheme,table@[row.0])
+    } by {
+        let row = rows[i];
+        assert(row == rows.take(n)[i]);
+        if i < lo {
+            assert(row == rows.take(lo)[i]);
+            let keys = rows.take(lo).map(|_,r:IndexedRow|r.0);
+            assert(keys[i] == row.0);
+            assert(keys.contains(row.0));
+            keys.to_set_ensures();
+            assert(crate::journal_preload::selected(rows.take(lo)).contains(row.0));
+            assert(!crate::journal_preload::selected(part@).contains(row.0));
+            assert(table@[row.0] == prior@[row.0]);
+        } else {
+            assert(part@[i-lo] == row);
+        }
+    };
+}
+
+/// Collect the complete sorted request across all positional spans.
+fn collect_physical_batch<M,H,I>(requested:&[IndexedRow],media:&M,target:u64,
+    format:crate::indexed_frame::Format,hash:H,identify:I)
+    -> (out:Result<IndexedTable,crate::indexed_frame::DispatchError<crate::positional_read::SpanError<M::Error,crate::indexed_frame::Error>>>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&crate::ObjectRecord)->[u8;32]+Copy,
+    requires requested@.map(|_,row:IndexedRow|row.0).no_duplicates(),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|n:u64,p:&[u8]| #[trigger] hash.requires((format.magic,n,p)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok(table) ==> table@.dom() == crate::journal_preload::selected(requested@)
+        && preserves_physical_rows(media.image(),requested@,format.scheme,table),
+{
+    let ordered = crate::indexed_frame::ordered(requested);
+    proof { crate::hosted_journal_history::permute_frontier(requested@,ordered@); }
+    let initial = IndexedTable::new();
+    assert(initial@.dom() =~= Set::<crate::ObjectId>::empty());
+    let visit = |prior:IndexedTable,part:&[IndexedRow],base:u64,n:u64|
+        -> (result:Result<IndexedTable,crate::positional_read::SpanError<M::Error,crate::indexed_frame::Error>>)
+        requires vstd::std_specs::btree::btree_map_inv(&prior), part@.map(|_,row:IndexedRow|row.0).no_duplicates(),
+        ensures result matches Ok(next) ==> {
+            &&& vstd::std_specs::btree::btree_map_inv(&next)
+            &&& next@.dom() == prior@.dom().union(crate::journal_preload::selected(part@))
+            &&& forall|id:crate::ObjectId| prior@.contains_key(id)
+                && !crate::journal_preload::selected(part@).contains(id) ==> #[trigger] next@[id] == prior@[id]
+            &&& preserves_physical_rows(media.image(),part@,format.scheme,next)
+        },
+    { collect_physical_span(prior,part,media,base,n,format,hash,identify) };
+    assert forall|lo:int,hi:int,t:IndexedTable,p:&[IndexedRow],n:u64|
+        #[trigger] crate::indexed_frame::batch(ordered@,lo,hi,format.limit)
+        && #[trigger] crate::indexed_frame::dispatched(ordered@,lo,initial,t,format.limit,visit)
+        && p@ == ordered@.subrange(lo,hi)
+        && n as int == crate::indexed_frame::frame_end(ordered@[hi-1].1)-ordered@[lo].1.offset
+        implies #[trigger] visit.requires((t,p,ordered@[lo].1.offset,n)) by {
+        collected_dispatch(ordered@,lo,initial,t,format.limit,visit,media.image(),format.scheme);
+        crate::hosted_journal_history::split_ids(ordered@,lo,hi);
+    };
+    let out = crate::indexed_frame::dispatch(&ordered,target,format.limit,initial,visit);
+    proof {
+        if let Ok(table) = &out {
+            collected_dispatch(ordered@,ordered.len() as int,initial,*table,format.limit,visit,media.image(),format.scheme);
+            assert(ordered@.take(ordered.len() as int) =~= ordered@);
+            requested@.to_multiset_ensures();
+            ordered@.to_multiset_ensures();
+            assert forall|i:int| 0 <= i < requested.len() implies {
+                let row = #[trigger] requested@[i];
+                table@.contains_key(row.0) &&
+                    crate::hosted_journal_history::media_record(media.image(),row,format.scheme,table@[row.0])
+            } by {
+                let row = requested@[i];
+                assert(requested@.contains(row));
+                assert(requested@.to_multiset().count(row) > 0);
+                assert(ordered@.to_multiset().count(row) > 0);
+                assert(ordered@.contains(row));
+                let j = choose|j:int| 0 <= j < ordered.len() && #[trigger] ordered@[j] == row;
+            };
         }
     }
     out

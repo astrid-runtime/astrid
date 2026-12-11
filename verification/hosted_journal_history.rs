@@ -428,7 +428,7 @@ proof fn extend_wave(start:Map<crate::ObjectId,crate::ObjectRecord>,seen:Set<cra
 
 /// Reordering complete rows preserves distinct frontier IDs, including when
 /// two different IDs name the same physical offset.
-proof fn permute_frontier(input:Seq<ReadRow>,output:Seq<ReadRow>)
+pub(super) proof fn permute_frontier(input:Seq<ReadRow>,output:Seq<ReadRow>)
     requires input.to_multiset() == output.to_multiset(), input.map(|_,r:ReadRow|r.0).no_duplicates(),
     ensures output.map(|_,r:ReadRow|r.0).no_duplicates(),
         crate::journal_preload::selected(output) == crate::journal_preload::selected(input),
@@ -656,7 +656,7 @@ fn read_wave<'a,D:Fn(crate::ObjectId,crate::ArenaLocation)->Decoded<'a>>(
 
 /// The two pieces of a disjoint index interval contain exactly the IDs
 /// in that interval, even when distinct IDs have the same physical offset.
-proof fn split_ids(rows:Seq<ReadRow>,lo:int,hi:int)
+pub(super) proof fn split_ids(rows:Seq<ReadRow>,lo:int,hi:int)
     requires 0 <= lo <= hi <= rows.len(), rows.map(|_,r:ReadRow|r.0).no_duplicates(),
     ensures crate::journal_preload::selected(rows.take(hi)) ==
             crate::journal_preload::selected(rows.take(lo)).union(crate::journal_preload::selected(rows.subrange(lo,hi))),

@@ -611,3 +611,12 @@ def audit_durability_consumers():
             "        let records = collect_indexed_span(table,rows,span,0,format,hash,identify)?;",
         ),
     )
+    yield (
+        "physical indexed dispatch discards records from earlier spans",
+        Path("verification/hosted_indexed_collection.rs"),
+        lambda text: replace_once(
+            text,
+            "{ collect_physical_span(prior,part,media,base,n,format,hash,identify) };",
+            "{ collect_physical_span(IndexedTable::new(),part,media,base,n,format,hash,identify) };",
+        ),
+    )
