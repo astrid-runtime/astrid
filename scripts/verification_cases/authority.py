@@ -288,6 +288,14 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "guest log publication may use a different record",
+            Path("crates/astrid-capsule/src/engine/wasm/native_logs/dispatch.rs"),
+            lambda text: replace_once(text,
+                "&& publish.ensures((record,operation,session),receipt),",
+                "&& (exists|other:R| #[trigger] publish.ensures((other,operation,session),receipt)),"),
+            Path("verification/hosted_native_log.rs"),
+        ),
+        (
             "empty capability allowlist can appear held",
             Path("crates/astrid-capsule-types/src/manifest/capability_value.rs"),
             lambda text: replace_once(text,

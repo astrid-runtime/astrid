@@ -3,6 +3,23 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Publish only after both native admissions, keeping their guards through the callback.
+pub(crate) fn admitted_guest_log<R,E,O,D,T,Publish>(
+    record:R, admission:Result<(O,D),E>, publish:Publish,
+) -> (out:Result<T,E>)
+    where Publish:FnOnce(R,O,D)->T,
+    requires forall|operation:O, session:D| admission == Ok((operation,session))
+        ==> publish.requires((record,operation,session)),
+    ensures match admission {
+        Err(error) => out == Err(error),
+        Ok((operation,session)) => out matches Ok(receipt)
+            && publish.ensures((record,operation,session),receipt),
+    },
+{
+    let (operation,session) = admission?;
+    Ok(publish(record,operation,session))
+}
+
 pub(crate) enum DaemonPolicy { Always, OnFailure }
 
 impl DaemonPolicy {

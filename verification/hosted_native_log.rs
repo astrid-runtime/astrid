@@ -253,4 +253,19 @@ fn windows_handle<H,D,P,E,A:crate::windows_append_confirmation::Checks<H,D,P,E>>
     crate::windows_append_confirmation::finish(io,file,root,parent,root_directory,path)
 }
 
+fn guest_log_publication_requires_both_guards(
+    record:(u64,u8,u64), principal_live:bool, device_live:bool,
+) -> (out:Result<((u64,u8,u64),u64,u64),u8>)
+    ensures out == if !principal_live { Err(1) } else if !device_live { Err(2) }
+        else { Ok((record,11,22)) },
+{
+    let admission = if !principal_live { Err(1) } else if !device_live { Err(2) }
+        else { Ok((11,22)) };
+    crate::native_log_dispatch::admitted_guest_log(record,admission,
+        |value:(u64,u8,u64), operation:u64, session:u64| -> (receipt:((u64,u8,u64),u64,u64))
+            ensures receipt == (value,operation,session),
+        { (value,operation,session) },
+    )
+}
+
 }

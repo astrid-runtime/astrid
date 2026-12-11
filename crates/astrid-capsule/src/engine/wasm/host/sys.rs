@@ -85,35 +85,39 @@ impl sys::Host for HostState {
     }
 
     fn log(&mut self, level: LogLevel, message: String) {
-        let Ok(operation) = self.begin_host_operation() else {
-            return;
-        };
-        let Ok(_device) = self.begin_device_operation() else {
-            return;
-        };
-        #[cfg(test)]
-        LOG_ADMITTED.with(|hook| {
-            if let Some(entered) = hook.borrow_mut().take() {
-                entered.send(()).expect("log admission observer is alive");
-            }
+        let admission = self.begin_host_operation().and_then(|operation| {
+            self.begin_device_operation()
+                .map(|session| (operation, session))
         });
-        let capsule_id = self.capsule_id.as_str().to_owned();
-        let resolved = crate::engine::wasm::native_logs::resolve(self, operation.as_ref());
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or_else(|_| "0".to_string(), |d| format!("{:.3}", d.as_secs_f64()));
+        let _ = log_dispatch::admitted_guest_log(
+            (level, message),
+            admission,
+            |(level, message), operation, _device| {
+                #[cfg(test)]
+                LOG_ADMITTED.with(|hook| {
+                    if let Some(entered) = hook.borrow_mut().take() {
+                        entered.send(()).expect("log admission observer is alive");
+                    }
+                });
+                let capsule_id = self.capsule_id.as_str().to_owned();
+                let resolved = crate::engine::wasm::native_logs::resolve(self, operation.as_ref());
+                let timestamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or_else(|_| "0".to_string(), |d| format!("{:.3}", d.as_secs_f64()));
 
-        let record = GuestLogRecord {
-            timestamp: &timestamp,
-            capsule_id: &capsule_id,
-            message: &message,
-            level,
-        };
-        log_dispatch::dispatch(
-            &mut GuestLogOutput,
-            &resolved,
-            &record,
-            daemon_policy(level),
+                let record = GuestLogRecord {
+                    timestamp: &timestamp,
+                    capsule_id: &capsule_id,
+                    message: &message,
+                    level,
+                };
+                log_dispatch::dispatch(
+                    &mut GuestLogOutput,
+                    &resolved,
+                    &record,
+                    daemon_policy(level),
+                );
+            },
         );
     }
 
