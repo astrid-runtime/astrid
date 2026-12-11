@@ -61,7 +61,11 @@ def error_in(output: str, relative: Path) -> bool:
     return any(Path(os.path.normpath(location)) == relative for location in PROOF_ERROR.findall(output))
 
 
-def defects() -> list[tuple[str, Path, Callable[[str], str]]]:
+SourceDefect = tuple[str, Path, Callable[[str], str]]
+LocatedDefect = tuple[str, Path, Callable[[str], str], Path]
+
+
+def defects() -> list[SourceDefect | LocatedDefect]:
     vacuity = [
         (f"false assertion in the body of {item}", MODEL, lambda text, item=item: contradict_function(text, item))
         for item in cases.PROOF_ITEMS
@@ -145,7 +149,7 @@ def main() -> int:
     parser.add_argument("--shard-index", type=int, default=0, help="zero-based shard index")
     parser.add_argument("--shard-count", type=int, default=1, help="number of disjoint shards")
     args = parser.parse_args()
-    checks = [(*check, None) for check in defects()] + list(consumer_defects())
+    checks = [*defects(), *consumer_defects()]
     if not 0 <= args.shard_index < args.shard_count <= len(checks):
         parser.error("require 0 <= shard-index < shard-count <= number of checks")
     total = len(checks)
