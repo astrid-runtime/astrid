@@ -280,6 +280,14 @@ def defects():
             Path("verification/hosted_sleep_admission.rs"),
         ),
         (
+            "composed sleep can mark progress after failed admission",
+            Path("verification/hosted_sleep_admission.rs"),
+            lambda text: replace_once(text,
+                "Err(error) => Err(error),\n                Ok((_,session))",
+                "Err(error) => { progress = true; Err(error) },\n                Ok((_,session))"),
+            Path("verification/hosted_sleep_admission.rs"),
+        ),
+        (
             "cancelled sleep admission may report a capability denial",
             sleep,
             lambda text: replace_once(text,

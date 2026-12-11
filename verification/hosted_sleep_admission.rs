@@ -75,4 +75,53 @@ fn sleep_uses_the_admitted_device_and_operation(
     )
 }
 
+/// Connect bounded admission, guard acquisition, timer completion and progress.
+fn guest_sleep_preserves_progress_on_every_refusal(
+    requested:u64, operation:Result<u64,u8>, device:Result<u64,u8>,
+    timer_elapsed:bool, invocation_live:bool, device_live:bool, previous:bool,
+) -> (out:(Result<(),u8>,bool))
+    ensures out == if requested > SLEEP_NS_CAP { (Err(1),previous) }
+        else { sleep_after_bound(requested,operation,device,timer_elapsed,invocation_live,device_live,previous) },
+{
+    let selected = crate::sleep_admission::wait_for_guest_duration(requested,1u8,
+        |duration:u64| -> (out:Result<(Result<(),u8>,bool),u8>)
+            ensures out == Ok(sleep_after_bound(
+                duration,operation,device,timer_elapsed,invocation_live,device_live,previous)),
+        {
+            let admission = sleep_uses_the_admitted_device_and_operation(operation,device);
+            let mut progress = previous;
+            let outcome = match admission {
+                Err(error) => Err(error),
+                Ok((_,session)) => {
+                    let guard = Some(if device_live { Some(session) } else { None });
+                    finish_with_device_guard(
+                        guard,timer_elapsed,invocation_live,duration,&mut progress,2u8)
+                },
+            };
+            Ok((outcome,progress))
+        },
+    );
+    match selected {
+        Ok(outcome) => outcome,
+        Err(error) => (Err(error),previous),
+    }
+}
+
+spec fn sleep_after_bound(
+    duration:u64, operation:Result<u64,u8>, device:Result<u64,u8>,
+    timer_elapsed:bool, invocation_live:bool, device_live:bool, previous:bool,
+) -> (Result<(),u8>,bool) {
+    match operation {
+        Err(error) => (Err(error),previous),
+        Ok(_) => match device {
+            Err(error) => (Err(error),previous),
+            Ok(_) => if timer_elapsed && invocation_live && device_live {
+                (Ok(()),previous || duration > 0)
+            } else {
+                (Err(2),previous)
+            },
+        },
+    }
+}
+
 }
