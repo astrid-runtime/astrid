@@ -244,7 +244,7 @@ pub(super) fn disclose_dns_answers(answers: &[std::net::SocketAddr]) -> Vec<Stri
             super::destinations::disclose_answer(
                 address,
                 |address| super::is_safe_ip(address.ip()),
-                std::string::ToString::to_string,
+                |address| address.ip().to_string(),
             )
         },
         vstd::prelude::Ghost::assume_new(),
@@ -370,6 +370,36 @@ where
         None => fut.await.map_err(|e| format!("write error: {e}"))?,
     };
     Ok(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// Wait for the manifest decision while the caller retains its operation guard.
+pub(super) fn authorize_outbound_tcp(
+    state: &super::HostState,
+    host: &str,
+    port: u16,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(), super::ErrorCode> {
+    use super::{ErrorCode, HostAuditEvent, record_net_denied, util};
+
+    let Some(gate) = state.security.as_ref() else {
+        return Ok(());
+    };
+    let check = util::bounded_block_on_cancellable(
+        &state.runtime_handle,
+        &state.blocking_semaphore,
+        cancel,
+        gate.check_net_connect(state.capsule_id.as_str(), host, port),
+    );
+    let (reason, error) = match check {
+        Some(Ok(())) => return Ok(()),
+        Some(Err(reason)) => (std::borrow::Cow::Owned(reason), ErrorCode::CapabilityDenied),
+        None => (
+            std::borrow::Cow::Borrowed("cancelled while waiting for manifest authorization"),
+            ErrorCode::Closed,
+        ),
+    };
+    record_net_denied(state, HostAuditEvent::NetConnect { host, port }, &reason);
+    Err(error)
 }
 
 #[cfg(test)]

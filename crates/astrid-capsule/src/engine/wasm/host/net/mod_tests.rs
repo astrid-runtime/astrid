@@ -10,6 +10,119 @@ use crate::engine::wasm::bindings::astrid::net::host::{Host as _, HostTcpListene
 use crate::engine::wasm::host_state::HostState;
 use crate::engine::wasm::test_fixtures::minimal_host_state;
 
+#[tokio::test(flavor = "multi_thread")]
+async fn lookup_host_returns_ip_literals_without_a_port() {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+
+    for ip in ["1.1.1.1", "2606:4700:4700::1111"] {
+        // Numeric inputs exercise the host import without querying external DNS.
+        assert_eq!(state.lookup_host(ip.into()).unwrap(), [ip]);
+    }
+}
+
+#[tokio::test]
+async fn outbound_tcp_refuses_retired_principal_before_waiting_for_capacity() {
+    use crate::engine::wasm::PrincipalInvocationTracker;
+
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let tracker = Arc::new(PrincipalInvocationTracker::default());
+    let principal = state.effective_principal();
+    tracker.retire(&principal);
+    state.principal_invocations = Some(tracker);
+
+    assert!(matches!(
+        state.connect_tcp("1.1.1.1".into(), 443),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+}
+
+struct PendingTcpManifest(tokio::sync::Notify);
+
+#[async_trait::async_trait]
+impl crate::security::CapsuleSecurityGate for PendingTcpManifest {
+    async fn check_http_request(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+        unreachable!()
+    }
+
+    async fn check_file_read(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<&std::path::Path>,
+    ) -> Result<(), String> {
+        unreachable!()
+    }
+
+    async fn check_file_write(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<&std::path::Path>,
+    ) -> Result<(), String> {
+        unreachable!()
+    }
+
+    async fn check_host_process(&self, _: &str, _: &str) -> Result<(), String> {
+        unreachable!()
+    }
+
+    async fn check_net_connect(&self, _: &str, _: &str, _: u16) -> Result<(), String> {
+        self.0.notify_one();
+        // Bound the test even if the host stops responding to cancellation.
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        Err("test authorization timed out".into())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outbound_tcp_manifest_wait_releases_principal_guard_after_cancel() {
+    use crate::engine::wasm::PrincipalInvocationTracker;
+    use crate::engine::wasm::host::audit_sink_tests::{
+        CapturedEvent, CapturedOutcome, state_with_sink,
+    };
+
+    let (mut state, sink) = state_with_sink(tokio::runtime::Handle::current());
+    let instance_cancel = state.cancel_token.clone();
+    state.invocation_cancel_token = Some(instance_cancel.child_token());
+    let gate = Arc::new(PendingTcpManifest(tokio::sync::Notify::new()));
+    state.security = Some(gate.clone());
+    let tracker = Arc::new(PrincipalInvocationTracker::default());
+    state.principal_invocations = Some(Arc::clone(&tracker));
+    let principal = state.effective_principal();
+    let cancel = state.effective_cancel_token();
+    let dial = tokio::task::spawn_blocking(move || state.connect_tcp("1.1.1.1".into(), 443));
+    let span = std::time::Duration::from_secs(5);
+    tokio::time::timeout(span, gate.0.notified()).await.unwrap();
+
+    tracker.retire(&principal);
+    let mut drained = Box::pin(tracker.wait_for_quiescence(&principal));
+    let drained_early = tokio::select! {
+        biased;
+        () = &mut drained => true,
+        () = std::future::ready(()) => false,
+    };
+    cancel.cancel();
+    let result = tokio::time::timeout(span, dial).await.unwrap().unwrap();
+
+    assert!(
+        !drained_early,
+        "manifest authorization must retain the principal guard"
+    );
+    assert!(matches!(result, Err(ErrorCode::Closed)));
+    assert!(!instance_cancel.is_cancelled());
+    let records = sink.snapshot();
+    assert!(
+        matches!(
+            records.as_slice(),
+            [(actor, CapturedEvent::NetConnect(host, 443), CapturedOutcome::Denied(reason))]
+                if *actor == principal && host == "1.1.1.1"
+                    && reason == "cancelled while waiting for manifest authorization"
+        ),
+        "{records:?}"
+    );
+    tokio::time::timeout(span, drained).await.unwrap();
+}
+
 #[tokio::test]
 async fn udp_stub_pollable_and_destructor_preserve_unrelated_resources() {
     use super::net::{HostUdpSocket, UdpSocket};
@@ -144,6 +257,17 @@ fn unix_listener_drop_removes_only_its_owned_slot() {
     HostUnixListener::drop(&mut state, Resource::new_own(unrelated.rep())).unwrap();
     assert_eq!(state.resource_table.get(&unrelated).unwrap(), &"keep");
     HostUnixListener::drop(&mut state, Resource::new_borrow(listener.rep())).unwrap();
+    assert!(state.resource_table.get(&chosen).is_ok());
+    // An id that names no row is a successful no-op and removes nothing.
+    const ABSENT: u32 = 9_999;
+    assert!(
+        state
+            .resource_table
+            .get(&Resource::<UnixListenerSlot>::new_borrow(ABSENT))
+            .is_err()
+    );
+    HostUnixListener::drop(&mut state, Resource::new_own(ABSENT)).unwrap();
+    assert_eq!(state.resource_table.get(&unrelated).unwrap(), &"keep");
     assert!(state.resource_table.get(&chosen).is_ok());
     HostUnixListener::drop(&mut state, listener).unwrap();
     assert!(state.resource_table.get(&chosen).is_err());
@@ -495,10 +619,14 @@ fn dns_disclosure_keeps_admitted_addresses_in_resolver_order() {
     let first: std::net::SocketAddr = "1.1.1.1:0".parse().unwrap();
     let second: std::net::SocketAddr = "[2606:4700:4700::1111]:0".parse().unwrap();
     let local = "127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap();
-    let mut expected = vec![second.to_string(), first.to_string(), second.to_string()];
+    let mut expected = vec![
+        second.ip().to_string(),
+        first.ip().to_string(),
+        second.ip().to_string(),
+    ];
     // The native airlock has an operator-controlled development bypass.
     if is_safe_ip(local.ip()) {
-        expected.insert(1, local.to_string());
+        expected.insert(1, local.ip().to_string());
     }
     assert_eq!(
         stream::disclose_dns_answers(&[second, local, first, second]),
@@ -518,7 +646,7 @@ async fn dns_live_caller_gets_addresses_and_releases_admission() {
     let principal = state.effective_principal();
 
     // A numeric public address exercises native resolution without external DNS.
-    assert_eq!(state.lookup_host("1.1.1.1".into()).unwrap(), ["1.1.1.1:0"]);
+    assert_eq!(state.lookup_host("1.1.1.1".into()).unwrap(), ["1.1.1.1"]);
     assert_eq!(tracker.active(&principal), 0);
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
