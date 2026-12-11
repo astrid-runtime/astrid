@@ -22,4 +22,21 @@ fn query_binds_registry_scope_and_capability(
     )
 }
 
+fn enumeration_preserves_only_admitted_snapshot(
+    captured: u64, principal_live: bool, device_live: bool,
+) -> (out: Option<u64>)
+    ensures out == if principal_live && device_live { Some(captured) } else { None },
+{
+    crate::guest_capability_lookup::enumerate(captured,
+        || -> (admission: Result<(), u8>)
+            ensures admission == if principal_live { Ok(()) } else { Err(1) },
+        { if principal_live { Ok(()) } else { Err(1) } },
+        || -> (admission: Result<(), u8>)
+            ensures admission == if device_live { Ok(()) } else { Err(2) },
+        { if device_live { Ok(()) } else { Err(2) } },
+        |snapshot: u64| -> (out: u64) ensures out == snapshot,
+        { snapshot },
+    ).ok()
+}
+
 }

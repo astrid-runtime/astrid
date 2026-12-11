@@ -20,4 +20,25 @@ pub(super) fn allowed<P: Copy, S: Copy, N: Copy, C, Find, Check>(
     }
 }
 
+/// Release the Store's capability snapshot only while both guards are owned.
+pub(super) fn enumerate<S: Copy, T, E, O, D, Begin, Device, Snapshot>(
+    captured: S, begin: Begin, device: Device, snapshot: Snapshot,
+) -> (out: Result<T, E>)
+    where Begin: FnOnce() -> Result<O, E>, Device: FnOnce() -> Result<D, E>,
+          Snapshot: FnOnce(S) -> T,
+    requires begin.requires(()), device.requires(()), snapshot.requires((captured,)),
+    ensures match out {
+        Ok(value) => exists|operation: O, session: D|
+            #[trigger] begin.ensures((), Ok(operation)) && #[trigger] device.ensures((), Ok(session))
+                && snapshot.ensures((captured,), value),
+        Err(error) => begin.ensures((), Err(error))
+            || (exists|operation: O| #[trigger] begin.ensures((), Ok(operation))
+                && device.ensures((), Err(error))),
+    },
+{
+    let _operation = begin()?;
+    let _device = device()?;
+    Ok(snapshot(captured))
+}
+
 }

@@ -256,20 +256,15 @@ impl sys::Host for HostState {
     }
 
     fn enumerate_capabilities(&mut self) -> Vec<String> {
-        let Ok(_operation) = self.begin_host_operation() else {
-            return Vec::new();
-        };
-        let Ok(_device) = self.begin_device_operation() else {
-            return Vec::new();
-        };
-        // Infallible self-introspection (the WIT returns a bare `list<string>`,
-        // no `result`). The held-capability snapshot is taken once at load
-        // (`CapabilitiesDef::held_names`) and stored on `HostState`, so this
-        // never consults `capsule_registry` — there is no `registry-
-        // unavailable` failure mode to surface, and an empty list is the valid
-        // "no capabilities" answer. The set is the list dual of a self
-        // `check-capsule-capability`.
-        self.capability_names.clone()
+        // This WIT import returns an empty list on refusal. Successful calls
+        // read the same manifest-derived snapshot captured when the Store loaded.
+        capability_lookup::enumerate(
+            &self.capability_names,
+            || self.begin_host_operation(),
+            || self.begin_device_operation(),
+            Vec::clone,
+        )
+        .unwrap_or_default()
     }
 }
 

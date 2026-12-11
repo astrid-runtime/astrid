@@ -288,6 +288,11 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "capability enumeration may ignore device admission",
+            Path("crates/astrid-capsule/src/engine/wasm/host/sys/capability_lookup.rs"),
+            lambda text: replace_once(text, "    let _device = device()?;\n", ""),
+        ),
+        (
             "capability query may check a different capability name",
             Path("crates/astrid-capsule/src/engine/wasm/host/sys/capability_lookup.rs"),
             lambda text: replace_once(text,
