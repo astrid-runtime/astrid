@@ -144,22 +144,21 @@ fn load_owner_visits<E,L>(
 }
 
 fn crossing<L>(children:&[(ObjectId,u64,u64)], version:ObjectFormatVersion, load:L,
-    from:u64, to:u64, output:&mut chunk_range::RangeOutput, table:Ghost<spec_fn(ObjectId)->ObjectRecord>)
-    -> (out:Result<(),chunk_range::Error>)
+    from:u64, to:u64, table:Ghost<spec_fn(ObjectId)->ObjectRecord>)
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
     where L:Fn(ObjectId)->ObjectRecord,
     requires children.len() == 2, children@[0].1 + children@[1].1 <= u64::MAX,
         from < children@[0].1 < to <= children@[0].1 + children@[1].1,
-        old(output).snapshot() is Bytes,
+        to - from <= usize::MAX,
         forall|id:ObjectId| #[trigger] load.requires((id,)),
         forall|id:ObjectId,r:ObjectRecord| #[trigger] load.ensures((id,),r) ==> r == (table@)(id),
         forall|i:int| 0 <= i < 2 ==> chunk_range::valid((table@)(#[trigger] children@[i].0),
             version,children@[i].1,children@[i].2,0),
-    ensures out.is_ok(), ({
-        let a = (table@)(children@[0].0).contents().2;
-        let b = (table@)(children@[1].0).contents().2;
-        (final(output).snapshot() matches chunk_range::Output::Bytes(bytes) &&
-            bytes == old(output).snapshot()->Bytes_0 + a.skip(from as int) + b.take(to - children@[0].1))
-    }),
+    ensures out matches Ok(bytes) && bytes@ ==
+        (table@)(children@[0].0).contents().2.skip(from as int) +
+        (table@)(children@[1].0).contents().2.take(to - children@[0].1),
+        out matches Ok(bytes) && bytes.len() == to - from,
+
 {
     let ghost xs = children@;
     proof {
@@ -175,10 +174,17 @@ fn crossing<L>(children:&[(ObjectId,u64,u64)], version:ObjectFormatVersion, load
     let b = load(right.object);
     let first = chunk_range::Chunk::from_record(&a, version,left.length,left.chunks,0).unwrap();
     let second = chunk_range::Chunk::from_record(&b, version,right.length,right.chunks,0).unwrap();
-    chunk_range::emit(&first,left.base,from,to,output)?;
-    chunk_range::emit(&second,right.base,from,to,output)?;
+    let mut bytes = Vec::new();
+    let mut output = chunk_range::RangeOutput::Buffer(&mut bytes);
+    chunk_range::emit(&first,left.base,from,to,&mut output)?;
+    chunk_range::emit(&second,right.base,from,to,&mut output)?;
+    let chunk_range::RangeOutput::Buffer(bytes) = output else { assert(false); return Err(chunk_range::Error::Outside); };
     assert(a.contents().2.subrange(from as int,a.contents().2.len() as int) =~= a.contents().2.skip(from as int));
     assert(b.contents().2.subrange(0,to - right.base) =~= b.contents().2.take(to - right.base));
-    Ok(())
+    let expected = to.saturating_sub(from) as usize;
+    crate::file_wire::complete_range(expected, bytes.len(), bytes.clone(),
+        || -> (error: chunk_range::Error) ensures error == chunk_range::Error::Outside,
+        { chunk_range::Error::Outside },
+    )
 }
 }

@@ -221,3 +221,8 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_tree_range.rs"),
         lambda text: replace_once(text, "source::load(staged,&owner,id,crate::record_source::shared,engine)", "source::load(staged,&owner,ObjectId::new([0;32]),crate::record_source::shared,engine)"),
     )
+    yield (
+        "completed chunk range returns a different buffer",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(text, "complete_range(expected, bytes.len(), bytes.clone(),", "complete_range(expected, 0, Vec::new(),"),
+    )
