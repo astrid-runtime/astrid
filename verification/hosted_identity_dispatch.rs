@@ -289,6 +289,14 @@ fn related_identity_read_keeps_the_sampled_root(
     )
 }
 
+fn foreign_owner_cannot_use_a_matching_checkpoint_certificate(
+    observed: u64, owner: u64, tree: crate::ObjectId,
+) -> (out: bool)
+    ensures out == (observed == owner),
+{
+    crate::related_selection::admits_certified_slot(observed == owner, Some(tree), Some(tree))
+}
+
 fn snapshot_uses_only_a_matching_checkpoint_certificate(
     tree: Option<crate::ObjectId>, boundary: Option<(Option<crate::ObjectId>, u64)>,
 ) -> (out: Option<(Option<crate::ObjectId>, u64)>)

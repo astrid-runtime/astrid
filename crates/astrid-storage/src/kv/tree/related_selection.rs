@@ -71,6 +71,18 @@ pub(super) fn checkpoint_certificate<C, Root: FnOnce(&C) -> Option<super::Object
     out
 }
 
+/// A certified value read requires the carrying owner and a nonempty matching tree.
+pub(super) fn admits_certified_slot(
+    owner_matches: bool, tree: Option<super::ObjectId>, certificate: Option<super::ObjectId>,
+) -> (out: bool)
+    ensures out == (owner_matches && certificate.is_some() && certificate == tree),
+{
+    match (certificate, tree) {
+        (Some(certificate), Some(tree)) => owner_matches && certificate.same(&tree),
+        _ => false,
+    }
+}
+
 pub(super) fn read_pair<C, H, K, Row, Key, V, E, First, Select, Read>(
     context: C, header: &H, first: K, load: First, select: Select, read: Read,
 ) -> (out: Result<Option<(Key, V)>, E>)

@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "certified snapshot can ignore the carrying owner",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures out == (owner_matches && certificate.is_some() && certificate == tree),",
+            "    ensures out ==> certificate.is_some() && certificate == tree,",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "snapshot can select a certificate for another checkpoint",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda text: replace_once(
