@@ -3,16 +3,16 @@
 use parking_lot::Mutex;
 use std::sync::Arc;
 
+use super::snapshot_address::RelatedIdentity;
 use super::{AstridUserId, FrontendLink, IdentityError, KvIdentityStore, PersistedUser, Uuid};
 use crate::StorageError;
-use crate::kv::KvRelatedRead;
 
 impl KvIdentityStore {
     /// Use the native projection for both rows when the backend enables it.
     pub(super) async fn resolve_link_snapshot(
         &self,
         address: &str,
-    ) -> Result<KvRelatedRead, IdentityError> {
+    ) -> Result<RelatedIdentity<AstridUserId>, IdentityError> {
         let first = address.to_owned();
         let selected = Arc::new(Mutex::new(None));
         let capture = Arc::clone(&selected);
@@ -39,22 +39,18 @@ impl KvIdentityStore {
                 }),
             )
             .await
-            .map_err(super::persistence::storage_error)?;
-        match outcome {
-            KvRelatedRead::Found(row) => {
-                let key = selected.lock();
-                super::snapshot_address::require_selected_key(
-                    key.as_deref().map(str::as_bytes),
-                    row.key.as_bytes(),
-                    (),
-                    IdentityError::Storage(
-                        "identity snapshot did not return the selected user key".into(),
-                    ),
-                )?;
-                Ok(KvRelatedRead::Found(row))
+            .map_err(super::persistence::storage_error);
+        let selected = selected.lock().take();
+        super::snapshot_address::finish_related(
+            outcome,
+            selected.as_deref().map(str::as_bytes),
+            || {
+                IdentityError::Storage(
+                    "identity snapshot did not return the selected user key".into(),
+                )
             },
-            other => Ok(other),
-        }
+            |row| self.snapshot_user(row),
+        )
     }
 
     pub(super) fn snapshot_user(

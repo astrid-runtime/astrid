@@ -214,6 +214,26 @@ fn identity_related_reply_key<R>(selected:Option<&[u8]>,observed:&[u8],row:R) ->
     crate::identity_snapshot_address::require_selected_key(selected,observed,row,1u8)
 }
 
+/// A failed or missing native snapshot cannot request a compatibility lookup.
+fn identity_reply_only_unsupported_can_fall_back(
+    reply:Result<crate::kv_entry::KvRelatedRead,u8>,
+) -> (out:Result<crate::identity_snapshot_address::RelatedIdentity<()>,u8>)
+    ensures match reply {
+        Err(error) => out == Err(error),
+        Ok(crate::kv_entry::KvRelatedRead::Unsupported) =>
+            out == Ok(crate::identity_snapshot_address::RelatedIdentity::Compatibility),
+        Ok(crate::kv_entry::KvRelatedRead::Missing) =>
+            out == Ok(crate::identity_snapshot_address::RelatedIdentity::Snapshot(None)),
+        Ok(crate::kv_entry::KvRelatedRead::Found(_)) => out == Err(9u8),
+    },
+{
+    crate::identity_snapshot_address::finish_related(
+        reply,None,
+        || -> (out:u8) ensures out == 9u8, { 9u8 },
+        |_:&crate::kv_entry::KvEntry| -> (out:Result<(),u8>) ensures out == Ok(()), { Ok(()) },
+    )
+}
+
 fn snapshot_capture_uses_the_requested_owner(
     owner: u64, sampled: Result<Option<u64>, u8>,
 ) -> (out: Result<(u64, Option<(u64, u64)>), u8>)

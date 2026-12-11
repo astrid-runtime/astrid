@@ -4,6 +4,10 @@
 use super::record_binding;
 #[cfg(verus_keep_ghost)]
 use crate::identity_record_binding as record_binding;
+#[cfg(not(verus_keep_ghost))]
+use crate::kv::{KvEntry, KvRelatedRead};
+#[cfg(verus_keep_ghost)]
+use crate::kv_entry::{KvEntry, KvRelatedRead};
 #[cfg(verus_keep_ghost)]
 use crate::marker_key as uuid_text;
 #[cfg(not(verus_keep_ghost))]
@@ -94,6 +98,45 @@ pub(super) fn require_selected_key<T,E>(
     } else {
         Err(mismatch)
     }
+}
+
+/// Dispatch a backend reply, with fallback only for an explicitly unsupported read.
+pub(super) fn finish_related<T,E,D>(
+    reply:Result<KvRelatedRead,E>,selected:Option<&[u8]>,mismatch:impl FnOnce()->E,decode:D,
+) -> (out:Result<RelatedIdentity<T>,E>)
+    where D:FnOnce(&KvEntry)->Result<T,E>,
+    requires forall|row:KvEntry| reply == Ok(KvRelatedRead::Found(row)) ==> decode.requires((&row,)),
+        reply is Ok ==> mismatch.requires(()),
+    ensures match reply {
+        Err(error) => out == Err(error),
+        Ok(KvRelatedRead::Unsupported) => out == Ok(RelatedIdentity::Compatibility),
+        Ok(KvRelatedRead::Missing) => out == Ok(RelatedIdentity::Snapshot(None)),
+        Ok(KvRelatedRead::Found(row)) =>
+            exists|bytes:&[u8]| #[trigger] row.spells_key(bytes@) &&
+            (if selected matches Some(key) && key@ == bytes@ {
+                match out {
+                    Ok(RelatedIdentity::Snapshot(Some(user))) => decode.ensures((&row,),Ok(user)),
+                    Err(error) => decode.ensures((&row,),Err(error)),
+                    _ => false,
+                }
+            } else { out matches Err(error) && mismatch.ensures((),error) }),
+    },
+{
+    match reply? {
+        KvRelatedRead::Unsupported => Ok(RelatedIdentity::Compatibility),
+        KvRelatedRead::Missing => Ok(RelatedIdentity::Snapshot(None)),
+        KvRelatedRead::Found(row) => {
+            let observed = row.key_bytes();
+            require_selected_key(selected,observed,(),mismatch())?;
+            let user = decode(&row)?;
+            Ok(RelatedIdentity::Snapshot(Some(user)))
+        },
+    }
+}
+
+pub(super) enum RelatedIdentity<T> {
+    Compatibility,
+    Snapshot(Option<T>),
 }
 
 /// Admit only canonical user addresses within the scope of this read.

@@ -490,6 +490,10 @@ returned no row. An error from the first read, key selector or second
 read reaches the caller unchanged. The native adapter maps the exact
 returned row to `Found` and absence to `Missing`, and passes storage errors
 through. This mapping cannot select the compatibility fallback.
+The checked identity adapter permits compatibility point reads only when the
+backend explicitly returns Unsupported. It forwards snapshot errors and
+returns absence for Missing. A Found row reaches the decoder only after the
+selector key matches the returned key.
 The UTF-8 adapter converts the generated ASCII bytes to a storage string. A native regression
 confirms that a mismatched user row is refused. Compatibility backends keep
 their separate point reads. The checked guest response projection passes

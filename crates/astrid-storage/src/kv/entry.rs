@@ -1,5 +1,7 @@
 //! Namespaced KV result rows.
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
 
@@ -44,6 +46,19 @@ impl KvRelatedRead {
 type RelatedRow = ((String, Vec<u8>), Vec<u8>);
 
 impl KvEntry {
+    pub(crate) open spec fn spells_key(&self,bytes:Seq<u8>) -> bool {
+        exists|text:&str| #[trigger] text.spec_bytes() == bytes && text@ == self.key@
+    }
+
+    pub(crate) fn key_bytes(&self) -> (out:&[u8])
+        ensures self.spells_key(out@),
+    {
+        let text = self.key.as_str();
+        let bytes = text.as_bytes();
+        assert(exists|s:&str| #[trigger] s.spec_bytes() == bytes@ && s@ == self.key@);
+        bytes
+    }
+
     /// Convert the dependent read's exact selected key and bytes to a row.
     pub(crate) fn from_related(
         namespace: String, pair: Option<RelatedRow>,

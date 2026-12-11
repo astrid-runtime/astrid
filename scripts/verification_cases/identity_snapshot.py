@@ -7,6 +7,15 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "identity snapshot errors may trigger compatibility lookup",
+        Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
+        lambda s: replace_once(
+            s, "        Err(error) => out == Err(error),\n        Ok(KvRelatedRead::Unsupported)",
+            "        Err(_) => true,\n        Ok(KvRelatedRead::Unsupported)",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "native related reply can replace a storage error with absence",
         Path("crates/astrid-storage/src/kv/entry.rs"),
         lambda s: replace_once(
