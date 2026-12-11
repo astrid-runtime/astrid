@@ -157,4 +157,45 @@ fn replay_decoded_intent(
     } else { Ok(None) }
 }
 
+/// Compose the production recovery gates from the bytes read to eligibility
+/// for intent removal. Every failure prevents the rest of the sequence.
+fn replay_finishes_only_after_every_write(
+    bytes: Option<Vec<u8>>, recorded: Option<(u128, u128)>,
+    marked: Result<(), u8>, head: Result<(), u8>, metadata: Result<(), u8>,
+    segment: Result<(), u8>, global: Result<(), u8>, pending: Result<(), u8>,
+) -> (out: Result<Option<u128>, u8>)
+    ensures out == match bytes {
+        None => Ok(None),
+        Some(data) if data@.len() == 0 => Err(7u8),
+        Some(data) if recorded == Some((data@[0] as u128, data@.len() as u128)) =>
+            match marked {
+                Err(e) => Err(e),
+                Ok(()) => match head {
+                    Err(e) => Err(e),
+                    Ok(()) => match metadata {
+                        Err(e) => Err(e),
+                        Ok(()) => match segment {
+                            Err(e) => Err(e),
+                            Ok(()) => match global {
+                                Err(e) => Err(e),
+                                Ok(()) => match pending {
+                                    Err(e) => Err(e),
+                                    Ok(()) => Ok(Some(data@[0] as u128)),
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        Some(_) => Ok(None),
+    },
+{
+    let Some(entry) = replay_decoded_intent(bytes, recorded, marked)? else {
+        return Ok(None);
+    };
+    crate::audit_binding::after_write((), head, |_: ()| -> (unit: ()) ensures unit == (), { () })?;
+    replay_global_publication(metadata, segment, None, entry)?;
+    Ok(Some(replay_intent_removal(entry, global, pending)?))
+}
+
 }
