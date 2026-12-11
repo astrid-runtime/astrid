@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "certified read may use a different admitted descriptor",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda s: replace_once(
+            s,
+            "&& #[trigger] read.ensures((admitted,), out)),",
+            "&& (exists|different: Admitted| #[trigger] read.ensures((different,), out))),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "checkpoint slot authorization may drop the owner binding",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda s: replace_once(

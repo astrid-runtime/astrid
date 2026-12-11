@@ -461,6 +461,25 @@ fn checkpoint_content_release_requires_complete_extent<T>(
         || -> (error: u8) ensures error == 1, { 1 })
 }
 
+fn certified_read_uses_only_the_admitted_descriptor(
+    opened: (crate::ObjectId, u64), member: crate::ObjectId,
+) -> (out: Result<(crate::ObjectId, u64), u8>)
+    ensures out == if opened.0 == member { Ok(opened) } else { Err(1) },
+{
+    crate::related_selection::read_opened(opened,
+        |descriptor: (crate::ObjectId, u64)| -> (out: Result<(crate::ObjectId, u64), u8>)
+            ensures out == if descriptor.0 == member { Ok(descriptor) } else { Err(1) },
+        {
+            match checkpoint_membership_releases_only_the_opened_descriptor(descriptor, member) {
+                Some(descriptor) => Ok(descriptor),
+                None => Err(1),
+            }
+        },
+        |admitted: (crate::ObjectId, u64)| -> (out: Result<(crate::ObjectId, u64), u8>)
+            ensures out == Ok(admitted), { Ok(admitted) },
+    )
+}
+
 fn checkpoint_membership_releases_only_the_opened_descriptor(
     opened: (crate::ObjectId, u64), member: crate::ObjectId,
 ) -> (out: Option<(crate::ObjectId, u64)>)

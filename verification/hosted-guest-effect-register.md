@@ -495,7 +495,9 @@ for a matching checkpoint root, and through the ordinary route otherwise.
 The certified slot still requires the carrying header's owner and nonempty
 root before using the certificate to admit file content. The checked
 slot dispatch carries the same slot into either reader, and carries
-the matching certificate into the certified reader.
+the matching certificate into the certified reader. The content reader
+receives the exact admitted descriptor derived from the opened file.
+An admission failure ends the read.
 Both readers pass only the slot returned by leaf lookup to value
 resolution. A lookup error or missing slot returns directly, and a
 resolution error is preserved.

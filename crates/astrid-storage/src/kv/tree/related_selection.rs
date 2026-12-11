@@ -188,6 +188,25 @@ pub(super) fn resolve_lookup<S, V, E, Resolve>(
     }
 }
 
+/// Read only the content admitted from the exact opened descriptor.
+pub(super) fn read_opened<Opened, Admitted, Value, E, Admit, Read>(
+    opened: Opened, admit: Admit, read: Read,
+) -> (out: Result<Value, E>)
+    where Admit: FnOnce(Opened) -> Result<Admitted, E>,
+        Read: FnOnce(Admitted) -> Result<Value, E>,
+    requires admit.requires((opened,)),
+        forall|admitted: Admitted| #[trigger] admit.ensures((opened,), Ok(admitted))
+            ==> read.requires((admitted,)),
+    ensures (out matches Err(error) && admit.ensures((opened,), Err(error)))
+        || (exists|admitted: Admitted| #[trigger] admit.ensures((opened,), Ok(admitted))
+            && #[trigger] read.ensures((admitted,), out)),
+{
+    let admitted = admit(opened)?;
+    let out = read(admitted);
+    assert(admit.ensures((opened,), Ok(admitted)));
+    out
+}
+
 /// Admit an opened descriptor only for the file and length selected by the spill record.
 pub(super) fn opened_value_matches(
     file: super::ObjectId, opened: super::ObjectId, declared: u64, observed: u64, profile_matches: bool,
