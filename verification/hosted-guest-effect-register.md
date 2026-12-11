@@ -4,6 +4,12 @@
 
 The function and implicit destructor counts below come from the resolved kernel world. Each adapter path is relative to `crates/astrid-capsule/src/engine/wasm/host`. The table identifies where to start tracing each family. A trace must also account for callbacks, shared backends and errors that publish state before returning.
 
+The linker inventory test builds a component from this same resolved world,
+checks that the component imports every listed function and resource at its
+declared interface version, and pre-instantiates it with the production
+registration function. The test checks registration and type compatibility.
+Effect mediation still depends on the individual adapter proofs below.
+
 | Interface | Functions | Drops | Adapter | Effect obligation |
 | --- | ---: | ---: | --- | --- |
 | `astrid:approval/host@1.0.0` | 1 | 0 | `approval.rs` | Bind the action, target, requester and responder through approval, allowance lookup and persistence. |

@@ -9110,6 +9110,7 @@ dependencies = [
  "wasm-encoder 0.257.1",
  "wasm-metadata 0.257.1",
  "wasmparser 0.257.1",
+ "wat",
  "wit-parser 0.257.1",
 ]
 

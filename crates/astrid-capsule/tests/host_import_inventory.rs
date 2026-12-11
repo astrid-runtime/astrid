@@ -4,8 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::Path;
 
-use wit_component::WitPrinter;
-use wit_parser::{Resolve, TypeDefKind, WorldId, WorldItem};
+use astrid_capsule::engine::wasm::configure_kernel_linker;
+use wasmtime::component::{Component, Linker, types::ComponentItem};
+use wit_component::{
+    ComponentEncoder, StringEncoding, WitPrinter, dummy_module, embed_component_metadata,
+};
+use wit_parser::{LiftLowerAbi, ManglingAndAbi, Resolve, TypeDefKind, WorldId, WorldItem};
 
 #[test]
 fn kernel_world_matches_the_host_import_inventory() {
@@ -17,6 +21,80 @@ fn kernel_world_matches_the_host_import_inventory() {
         inventory(&resolve, world),
         include_str!("fixtures/host-imports.txt")
     );
+}
+
+#[test]
+fn resolved_kernel_world_links_through_production_registration() {
+    let mut resolve = Resolve::default();
+    let wit = Path::new(env!("CARGO_MANIFEST_DIR")).join("wit-staging");
+    let (package, _) = resolve.push_dir(wit).unwrap();
+    let world = resolve.packages[package].worlds["kernel"];
+    // Use the full version in core import names so both ABI revisions link.
+    let mut module = dummy_module(&resolve, world, ManglingAndAbi::Legacy(LiftLowerAbi::Sync));
+    embed_component_metadata(&mut module, &resolve, world, StringEncoding::UTF8).unwrap();
+    let bytes = ComponentEncoder::default()
+        .validate(true)
+        .merge_imports_based_on_semver(false)
+        .module(&module)
+        .unwrap()
+        .encode()
+        .unwrap();
+    let engine = wasmtime::Engine::default();
+    let component = Component::from_binary(&engine, &bytes).unwrap();
+
+    // Confirm the generated fixture actually requests every function and
+    // resource. Link success alone cannot detect an omission in the fixture.
+    let ty = component.component_type();
+    for item in resolve.worlds[world].imports.values() {
+        let WorldItem::Interface { id, .. } = item else {
+            panic!("classify the new world-level import in the hosted security contract");
+        };
+        let interface = &resolve.interfaces[*id];
+        let name = resolve.id_of(*id).unwrap();
+        let resources = interface
+            .types
+            .values()
+            .filter(|ty| matches!(resolve.types[**ty].kind, TypeDefKind::Resource))
+            .count();
+        if interface.functions.is_empty() && resources == 0 {
+            continue;
+        }
+        let Some(ComponentItem::ComponentInstance(instance)) =
+            ty.get_import(&engine, &name).map(|item| item.ty)
+        else {
+            panic!("missing component import {name}");
+        };
+        let functions: BTreeSet<_> = instance
+            .exports(&engine)
+            .filter_map(|(name, item)| {
+                matches!(item.ty, ComponentItem::ComponentFunc(_)).then_some(name)
+            })
+            .collect();
+        assert_eq!(
+            functions,
+            interface.functions.keys().map(String::as_str).collect(),
+            "{name} functions"
+        );
+        let imported_resources: BTreeSet<_> = instance
+            .exports(&engine)
+            .filter_map(|(name, item)| {
+                matches!(item.ty, ComponentItem::Resource(_)).then_some(name)
+            })
+            .collect();
+        for (resource, id) in &interface.types {
+            if matches!(resolve.types[*id].kind, TypeDefKind::Resource) {
+                assert!(
+                    imported_resources.contains(resource.as_str()),
+                    "{name} resource {resource}"
+                );
+            }
+        }
+    }
+
+    let mut linker = Linker::new(&engine);
+    assert!(linker.instantiate_pre(&component).is_err());
+    configure_kernel_linker(&mut linker).unwrap();
+    linker.instantiate_pre(&component).unwrap();
 }
 
 fn inventory(resolve: &Resolve, world: WorldId) -> String {
@@ -226,14 +304,17 @@ fn effect_register_names_every_resolved_import_and_drop(section_name: &str, inte
         let mut cells = row.trim_matches('|').split('|').map(str::trim);
         let name = cells.next().unwrap().trim_matches('`');
         assert!(!cells.next().unwrap().is_empty(), "{name} effect");
-        let adapter = cells.next().unwrap().trim_matches('`');
-        assert!(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("src/engine/wasm/host")
-                .join(adapter)
-                .is_file(),
-            "{name} adapter"
-        );
+        for adapter in cells.next().unwrap().split(',') {
+            let adapter = adapter.trim().trim_matches('`');
+            assert!(
+                !adapter.is_empty()
+                    && Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("src/engine/wasm/host")
+                        .join(adapter)
+                        .is_file(),
+                "{name} adapter {adapter}"
+            );
+        }
         assert!(!cells.next().unwrap().is_empty(), "{name} proof obligation");
         assert!(documented.insert(name.to_owned()), "duplicate {name}");
     }
