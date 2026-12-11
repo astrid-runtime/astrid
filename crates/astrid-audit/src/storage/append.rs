@@ -274,10 +274,11 @@ impl KvAuditStorage {
         };
         let bytes = serde_json::to_vec(&intent)
             .map_err(|error| AuditError::SerializationError(error.to_string()))?;
-        self.store
-            .set(NS_APPEND_INTENTS, APPEND_INTENT_KEY, bytes)
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
+        super::binding::intent_address(NS_APPEND_INTENTS, APPEND_INTENT_KEY, |namespace, key| {
+            self.store.set(namespace, key, bytes)
+        })
+        .await
+        .map_err(|error| AuditError::StorageError(error.to_string()))?;
         Ok(intent)
     }
 
@@ -321,11 +322,12 @@ impl KvAuditStorage {
     }
 
     async fn remove_append_intent(&self) -> AuditResult<()> {
-        self.store
-            .delete(NS_APPEND_INTENTS, APPEND_INTENT_KEY)
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))
-            .map(|_| ())
+        super::binding::intent_address(NS_APPEND_INTENTS, APPEND_INTENT_KEY, |namespace, key| {
+            self.store.delete(namespace, key)
+        })
+        .await
+        .map_err(|error| AuditError::StorageError(error.to_string()))
+        .map(|_| ())
     }
 
     async fn prepare_append(

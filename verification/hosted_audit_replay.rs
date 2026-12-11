@@ -217,4 +217,24 @@ fn replay_observes_requested_intent<'a>(
     )
 }
 
+/// Recovery can remove only the address selected for the append intent, and
+/// only once pending-state restoration succeeds.
+fn replay_removes_intent_at_its_address<'a>(
+    namespace: &'a str, key: &'a str, pending: Result<(), u8>,
+) -> (out: Result<(&'a str, &'a str), u8>)
+    ensures out == match pending { Ok(()) => Ok((namespace, key)), Err(error) => Err(error) },
+{
+    crate::audit_binding::after_write((namespace, key), pending,
+        |at: (&'a str, &'a str)| -> (work: (&'a str, &'a str))
+            ensures work == at,
+        {
+            crate::audit_binding::intent_address(at.0, at.1,
+                |ns: &'a str, key: &'a str| -> (observed: (&'a str, &'a str))
+                    ensures observed == (ns, key),
+                { (ns, key) },
+            )
+        },
+    )
+}
+
 }
