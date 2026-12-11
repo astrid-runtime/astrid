@@ -200,14 +200,8 @@ fn traverse_decoded_range<S: ContentSource>(
     .map_err(Into::into)
 }
 
-#[derive(Clone, Copy)]
-struct ExpectedShape {
-    logical_bytes: u64,
-    chunk_count: u64,
-    tree_depth: u32,
-    profile: ChunkingProfile,
-    ends_file: bool,
-}
+type ExpectedShape = child_range::RangeShape<ChunkingProfile>;
+type TraversalNode = child_range::RangeNode<Arc<ObjectRecord>, ChunkingProfile, Vec<TreeStep>>;
 
 #[derive(Clone, Copy)]
 struct RequestedRange {
@@ -219,14 +213,6 @@ struct LoadedChunk {
     object: ObjectId,
     start: u64,
     bytes: Vec<u8>,
-    path: Vec<TreeStep>,
-}
-
-struct TraversalNode {
-    object: ObjectId,
-    record: Arc<ObjectRecord>,
-    shape: ExpectedShape,
-    base_offset: u64,
     path: Vec<TreeStep>,
 }
 
@@ -576,24 +562,8 @@ fn append_tree_range<S: ContentSource>(
             traversal,
             (shape.tree_depth, shape.ends_file, usize::from(child_count)),
             |traversal, child| {
-                let child_shape = ExpectedShape {
-                    logical_bytes: child.visit.length,
-                    chunk_count: child.visit.chunks,
-                    tree_depth: child.depth,
-                    profile: shape.profile,
-                    ends_file: child.ends_file,
-                };
-                append_loaded_range(
-                    source,
-                    TraversalNode {
-                        object: child.visit.object,
-                        record: child.record,
-                        shape: child_shape,
-                        base_offset: child.visit.base,
-                        path: child_path,
-                    },
-                    traversal,
-                )?;
+                let node = child.into_range_node(shape.profile, child_path);
+                append_loaded_range(source, node, traversal)?;
                 Ok(traversal)
             },
             || {

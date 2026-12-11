@@ -786,3 +786,12 @@ def audit_durability_consumers():
             "    let result = if true { return Err(reject()); } else { child.append(state,step) };",
         ),
     )
+    yield (
+        "native recursive node discards the selected base offset",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "            base_offset:self.visit.base,",
+            "            base_offset:0,",
+        ),
+    )

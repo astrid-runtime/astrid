@@ -549,7 +549,46 @@ pub(super) fn recursive_child<R>(visit:Visit,record:R,parent_depth:u32,parent_en
     Some(Child { visit,record,depth,ends_file })
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct RangeShape<P> {
+    pub(super) logical_bytes:u64,
+    pub(super) chunk_count:u64,
+    pub(super) tree_depth:u32,
+    pub(super) profile:P,
+    pub(super) ends_file:bool,
+}
+
+pub(super) struct RangeNode<R,P,Q> {
+    pub(super) object:ObjectId,
+    pub(super) record:R,
+    pub(super) shape:RangeShape<P>,
+    pub(super) base_offset:u64,
+    pub(super) path:Q,
+}
+
 impl<R> Child<R> {
+    /// Construct the exact node passed to the recursive walker.
+    pub(super) fn into_range_node<P,Q>(self,profile:P,path:Q) -> (out:RangeNode<R,P,Q>)
+        ensures out.object == self.visit.object && out.record == self.record
+            && out.shape.logical_bytes == self.visit.length && out.shape.chunk_count == self.visit.chunks
+            && out.shape.tree_depth == self.depth && out.shape.profile == profile
+            && out.shape.ends_file == self.ends_file && out.base_offset == self.visit.base && out.path == path,
+    {
+        RangeNode {
+            object:self.visit.object,
+            record:self.record,
+            shape:RangeShape {
+                logical_bytes:self.visit.length,
+                chunk_count:self.visit.chunks,
+                tree_depth:self.depth,
+                profile,
+                ends_file:self.ends_file,
+            },
+            base_offset:self.visit.base,
+            path,
+        }
+    }
+
     /// Hand the exact child and traversal state to the recursive step.
     pub(super) fn append<S,E,F>(self,state:S,step:F) -> (out:Result<S,E>)
         where F:FnOnce(S,Child<R>)->Result<S,E>,
