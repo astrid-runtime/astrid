@@ -162,4 +162,15 @@ pub(super) fn load<R,E,F>(plan:&[Visit],read:F) -> (out:Result<Vec<(Visit,R)>,Lo
     }
     Ok(pairs)
 }
+/// Pass the selected visit and its paired record together into recursion.
+pub(super) fn descend<R,T,E,VisitChild>(
+    pair: (Visit,R), visit: VisitChild,
+) -> (out: Result<T,E>)
+    where VisitChild: FnOnce(Visit,R) -> Result<T,E>,
+    requires visit.requires((pair.0,pair.1)),
+    ensures visit.ensures((pair.0,pair.1),out),
+{
+    visit(pair.0,pair.1)
+}
+
 }

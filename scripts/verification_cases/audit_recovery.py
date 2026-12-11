@@ -226,3 +226,9 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_tree_range.rs"),
         lambda text: replace_once(text, "complete_range(expected, bytes.len(), bytes.clone(),", "complete_range(expected, bytes.len(), Vec::new(),"),
     )
+    yield (
+        "chunk recursion loses the paired visit and record",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(text, "ensures visit.ensures((pair.0,pair.1),out),", "ensures true,"),
+        Path("verification/hosted_chunk_tree_range.rs"),
+    )

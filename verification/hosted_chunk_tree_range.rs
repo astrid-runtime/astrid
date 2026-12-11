@@ -179,10 +179,20 @@ fn crossing<L>(children:&[(ObjectId,u64,u64)], version:ObjectFormatVersion, load
     let (right,b) = &records[1];
     let first = chunk_range::Chunk::from_record(a, version,left.length,left.chunks,0).unwrap();
     let second = chunk_range::Chunk::from_record(b, version,right.length,right.chunks,0).unwrap();
+    let (first_base, first) = child_range::descend((*left, first),
+        |visit:child_range::Visit, chunk:chunk_range::Chunk| -> (out:Result<(u64,chunk_range::Chunk),chunk_range::Error>)
+            ensures out == Ok((visit.base,chunk)),
+        { Ok((visit.base,chunk)) },
+    )?;
+    let (second_base, second) = child_range::descend((*right, second),
+        |visit:child_range::Visit, chunk:chunk_range::Chunk| -> (out:Result<(u64,chunk_range::Chunk),chunk_range::Error>)
+            ensures out == Ok((visit.base,chunk)),
+        { Ok((visit.base,chunk)) },
+    )?;
     let mut bytes = Vec::new();
     let mut output = chunk_range::RangeOutput::Buffer(&mut bytes);
-    chunk_range::emit(&first,left.base,from,to,&mut output)?;
-    chunk_range::emit(&second,right.base,from,to,&mut output)?;
+    chunk_range::emit(&first,first_base,from,to,&mut output)?;
+    chunk_range::emit(&second,second_base,from,to,&mut output)?;
     let chunk_range::RangeOutput::Buffer(bytes) = output else { assert(false); return Err(chunk_range::Error::Outside); };
     assert(a.contents().2.subrange(from as int,a.contents().2.len() as int) =~= a.contents().2.skip(from as int));
     assert(b.contents().2.subrange(0,to - right.base) =~= b.contents().2.take(to - right.base));

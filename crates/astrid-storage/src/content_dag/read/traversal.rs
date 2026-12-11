@@ -552,37 +552,40 @@ fn append_tree_range<S: ContentSource>(
             },
         })?;
     drop(selected);
-    for (visit, record) in loaded {
-        let child_path = if traversal.boundaries.is_some() {
-            let mut child_path = path.clone();
-            child_path.push(TreeStep {
-                tree: object,
-                child_index: u16::try_from(visit.index)
-                    .map_err(|_| ContentError::LengthOverflow)?,
-                child_count,
-            });
-            child_path
-        } else {
-            Vec::new()
-        };
-        let child_shape = ExpectedShape {
-            logical_bytes: visit.length,
-            chunk_count: visit.chunks,
-            tree_depth: shape.tree_depth.saturating_sub(1),
-            profile: shape.profile,
-            ends_file: shape.ends_file && visit.index.saturating_add(1) == usize::from(child_count),
-        };
-        append_loaded_range(
-            source,
-            TraversalNode {
-                object: visit.object,
-                record,
-                shape: child_shape,
-                base_offset: visit.base,
-                path: child_path,
-            },
-            traversal,
-        )?;
+    for child in loaded {
+        child_range::descend(child, |visit, record| {
+            let child_path = if traversal.boundaries.is_some() {
+                let mut child_path = path.clone();
+                child_path.push(TreeStep {
+                    tree: object,
+                    child_index: u16::try_from(visit.index)
+                        .map_err(|_| ContentError::LengthOverflow)?,
+                    child_count,
+                });
+                child_path
+            } else {
+                Vec::new()
+            };
+            let child_shape = ExpectedShape {
+                logical_bytes: visit.length,
+                chunk_count: visit.chunks,
+                tree_depth: shape.tree_depth.saturating_sub(1),
+                profile: shape.profile,
+                ends_file: shape.ends_file
+                    && visit.index.saturating_add(1) == usize::from(child_count),
+            };
+            append_loaded_range(
+                source,
+                TraversalNode {
+                    object: visit.object,
+                    record,
+                    shape: child_shape,
+                    base_offset: visit.base,
+                    path: child_path,
+                },
+                traversal,
+            )
+        })?;
     }
     Ok(())
 }
