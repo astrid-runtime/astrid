@@ -1236,6 +1236,32 @@ async fn a_failed_wait_after_the_kill_still_records_the_exit() {
     assert_eq!(recorded.signal(), Some(Signal::SIGKILL as i32));
 }
 
+/// A child that another waiter reaps while the kill is awaited is returned
+/// as lost, so its handle is forgotten and its pid is not signalled.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_child_reaped_during_the_kill_wait_is_returned_as_lost() {
+    use super::entry::{observation_lost, wait_after_kill};
+    use std::io::Error;
+
+    use nix::errno::Errno;
+    use nix::sys::signal::Signal;
+    use nix::unistd::Pid;
+
+    let mut child = running_child();
+    let pid = Pid::from_raw(i32::try_from(child.id().unwrap()).unwrap());
+    nix::sys::signal::kill(pid, Signal::SIGKILL).expect("kill the child");
+    // Another waiter reaps it, so the handle's own question says ECHILD.
+    nix::sys::wait::waitpid(pid, None).expect("reap the child elsewhere");
+    let error = wait_after_kill(&mut child, |_child| {
+        Box::pin(async { Err(Error::from_raw_os_error(Errno::EIO as i32)) })
+    })
+    .await
+    .expect_err("a child reaped elsewhere is lost");
+    assert!(observation_lost(&error), "{error:?}");
+    assert_eq!(error.raw_os_error(), Some(Errno::ECHILD as i32));
+}
+
 /// A released handle that is still owned kills its child. A lost handle is
 /// forgotten and signals nothing.
 #[cfg(unix)]

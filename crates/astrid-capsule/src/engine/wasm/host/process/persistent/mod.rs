@@ -538,8 +538,10 @@ impl PersistentProcessRegistry {
     ///
     /// `wait-timeout` while the monitor is still open but never confirms an
     /// exit; the entry stays. `unknown` when the monitor lost the child:
-    /// nothing is signalled, no exit is invented, and
-    /// [`release`](Self::release) accepts the row. Should a monitor end without
+    /// nothing is signalled once the loss is published, no exit is invented,
+    /// and [`release`](Self::release) accepts the row. A signal that takes the
+    /// core lock before that publication can still name the stored pid's
+    /// group; [`signal_running`] states that window. Should a monitor end without
     /// recording anything, its row stays running: `stop` reports `unknown`
     /// because its exit channel is closed, `release` refuses it, and the idle
     /// sweep removes it. After a confirmed exit, `stop` removes the row and

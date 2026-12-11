@@ -285,6 +285,8 @@ pub(super) async fn retire_child_with(
 /// An interrupted wait is asked again. A lost child stays lost. Any other
 /// failure is answered with one more `try_wait`: the kill has usually made
 /// the exit observable, and a recorded exit is worth more than the error.
+/// When that question says the child was reaped elsewhere, that is returned,
+/// so a pid that may have been recycled is never released as still owned.
 pub(super) async fn wait_after_kill(
     child: &mut tokio::process::Child,
     mut wait: impl FnMut(&mut tokio::process::Child) -> ExitWait<'_>,
@@ -296,7 +298,8 @@ pub(super) async fn wait_after_kill(
             Err(error) => {
                 return match child.try_wait() {
                     Ok(Some(status)) => Ok(status),
-                    _ => Err(error),
+                    Ok(None) => Err(error),
+                    Err(reaped) => Err(reaped),
                 };
             },
             status => return status,
