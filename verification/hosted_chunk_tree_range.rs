@@ -143,14 +143,15 @@ fn load_owner_visits<E,L>(
     out
 }
 
-/// Only the last child of an end-of-file parent inherits that status.
-fn recursive_child_context(depth:u32,parent_ends:bool,visit:child_range::Visit,count:usize)
-    -> (out:(u32,bool))
-    requires visit.index < count,
-    ensures out.0 as int == if depth==0 {0int} else {depth as int-1},
-        out.1 == (parent_ends && visit.index as int+1==count),
+/// A recursive step decreases the depth and carries the exact selected record.
+fn recursive_child_context<R>(depth:u32,parent_ends:bool,visit:child_range::Visit,record:R,count:usize)
+    -> (out:child_range::Child<R>)
+    requires depth > 0, visit.index < count,
+    ensures out.visit == visit, out.record == record,
+        out.depth as int+1 == depth,
+        out.ends_file == (parent_ends && visit.index as int+1==count),
 {
-    child_range::child_context(depth,parent_ends,visit.index,count)
+    child_range::recursive_child(visit,record,depth,parent_ends,count)
 }
 
 /// The native sibling loop gives recursion the loaded pairs in exact input order.

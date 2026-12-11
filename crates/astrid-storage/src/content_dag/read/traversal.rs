@@ -565,10 +565,16 @@ fn append_tree_range<S: ContentSource>(
         } else {
             Vec::new()
         };
-        let (tree_depth, ends_file) = child_range::child_context(
+        let child_range::Child {
+            visit,
+            record,
+            depth: tree_depth,
+            ends_file,
+        } = child_range::recursive_child(
+            visit,
+            record,
             shape.tree_depth,
             shape.ends_file,
-            visit.index,
             usize::from(child_count),
         );
         let child_shape = ExpectedShape {

@@ -310,3 +310,12 @@ def audit_durability_consumers():
             "            assert(level_steps(levels(below,pair.0,pair.1),levels,start,end));",
         ),
     )
+    yield (
+        "chunk recursion keeps the parent depth",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    Child { visit,record,depth,ends_file }",
+            "    Child { visit,record,depth:parent_depth,ends_file }",
+        ),
+    )

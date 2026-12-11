@@ -382,6 +382,25 @@ pub(super) fn child_context(parent_depth:u32,parent_ends:bool,position:usize,chi
     (parent_depth.saturating_sub(1),parent_ends && position.saturating_add(1)==children)
 }
 
+pub(super) struct Child<R> {
+    pub(super) visit:Visit,
+    pub(super) record:R,
+    pub(super) depth:u32,
+    pub(super) ends_file:bool,
+}
+
+/// Keep the recursive arguments attached to the selected visit and record.
+pub(super) fn recursive_child<R>(visit:Visit,record:R,parent_depth:u32,parent_ends:bool,children:usize)
+    -> (child:Child<R>)
+    ensures child.visit == visit && child.record == record,
+        child.depth as int == if parent_depth == 0 { 0int } else { parent_depth as int-1 },
+        child.ends_file == (parent_ends &&
+            (if visit.index == usize::MAX { visit.index as int } else { visit.index as int+1 }) == children),
+{
+    let (depth,ends_file) = child_context(parent_depth,parent_ends,visit.index,children);
+    Child { visit,record,depth,ends_file }
+}
+
 /// Pass the selected visit and its paired record together into recursion.
 pub(super) fn descend<R,T,E,VisitChild>(
     pair: (Visit,R), visit: VisitChild,
