@@ -590,17 +590,23 @@ async fn cancelled_lookup_host_does_not_wait_for_manifest_capacity() {
     let cancel = state.effective_cancel_token();
     let (started, entered) = tokio::sync::oneshot::channel();
     let lookup = tokio::task::spawn_blocking(move || {
-        let _ = started.send(());
-        state.lookup_host("1.1.1.1".into())
+        super::util::HOST_CAPACITY_WAIT.set(Some(started));
+        let result = state.lookup_host("1.1.1.1".into());
+        super::util::HOST_CAPACITY_WAIT.set(None);
+        result
     });
-    entered.await.unwrap();
+    let span = std::time::Duration::from_secs(5);
+    let waiting = tokio::time::timeout(span, entered).await;
     cancel.cancel();
-    let stopped = tokio::time::timeout(std::time::Duration::from_secs(5), lookup).await;
+    let stopped = tokio::time::timeout(span, lookup).await;
     if stopped.is_err() {
         // Permit the blocking worker to exit even when the regression fails.
         slots.add_permits(1);
     }
     assert!(matches!(stopped.unwrap().unwrap(), Err(ErrorCode::Closed)));
+    waiting
+        .expect("lookup must wait for manifest capacity")
+        .unwrap();
     assert!(!instance_cancel.is_cancelled());
     assert!(sink.admits.lock().unwrap().is_empty());
     assert!(matches!(
