@@ -182,6 +182,28 @@ fn identity_user_key_roundtrip(id: [u8;16], namespace: &[u8])
     user_id(namespace,namespace,&key)
 }
 
+/// The dependent snapshot key spells the user UUID of the checked link.
+fn dependent_snapshot_user_key(
+    expected:&str,value:&[u8],platform:&str,name:&str,user:[u8;16],
+) -> (out:Result<Vec<u8>,u8>)
+    ensures out matches Ok(key) ==> expected@ == crate::identity_record_binding::link_address(platform@,name@) &&
+        crate::identity_snapshot_address::spells_user_key(user@,key@),
+{
+    use crate::identity_record_binding::{bind_link_key,link_address,link_key};
+    crate::identity_snapshot_address::resolve_user_key(
+        expected,value,
+        |_:&[u8]| -> (out:Result<[u8;16],u8>) ensures out == Ok(user), { Ok(user) },
+        |address:&str,row:[u8;16]| -> (out:Result<[u8;16],u8>)
+            ensures out == if address@ == link_address(platform@,name@) { Ok(row) } else { Err(2u8) },
+        {
+            bind_link_key(row,address,2u8,
+                |_:&[u8;16]| -> (out:String) ensures out@ == link_address(platform@,name@),
+                { link_key(platform,name) })
+        },
+        |row:&[u8;16]| -> (out:[u8;16]) ensures out == *row, { *row },
+    )
+}
+
 fn snapshot_capture_uses_the_requested_owner(
     owner: u64, sampled: Result<Option<u64>, u8>,
 ) -> (out: Result<(u64, Option<(u64, u64)>), u8>)

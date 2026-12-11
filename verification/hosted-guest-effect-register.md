@@ -469,6 +469,9 @@ requested link key and the key derived from the decoded link. An address
 mismatch cannot contribute a user lookup target. The production user-key
 builder writes the canonical spelling of that UUID. The verifier checks
 that the snapshot address parser returns the original UUID from this key.
+The production related-read selector composes link decoding, link address
+binding and UUID extraction with that encoder. The returned key spells the
+UUID from the exact link admitted by those steps.
 The UTF-8 adapter converts the generated ASCII bytes to a storage string. A native regression
 confirms that a mismatched user row is refused. Compatibility backends keep
 their separate point reads. The checked guest response projection passes

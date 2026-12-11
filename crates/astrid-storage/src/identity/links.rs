@@ -20,7 +20,7 @@ impl KvIdentityStore {
                 self.kv.namespace(),
                 address,
                 Box::new(move |value| {
-                    super::record_binding::decode_link(
+                    super::snapshot_address::resolve_user_key(
                         first.as_str(),
                         value,
                         |bytes| {
@@ -28,9 +28,9 @@ impl KvIdentityStore {
                                 .map_err(|error| StorageError::Serialization(error.to_string()))
                         },
                         Self::bind_link_address,
-                        |row| row.astrid_user_id,
-                        Self::user_key,
+                        |row| row.astrid_user_id.into_bytes(),
                     )
+                    .map(Self::user_key_text)
                 }),
             )
             .await

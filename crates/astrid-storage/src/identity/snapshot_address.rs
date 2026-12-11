@@ -40,6 +40,45 @@ pub(super) fn encode_user_key(id:&[u8;16]) -> (out:Vec<u8>)
     key
 }
 
+/// Select a user storage key only from the address-validated link returned by the decoder.
+pub(super) fn resolve_user_key<Row,E,D,B,I>(
+    address:&str,value:&[u8],decode:D,bind:B,identity:I,
+) -> (out:Result<Vec<u8>,E>)
+    where D:FnOnce(&[u8])->Result<Row,E>,B:FnOnce(&str,Row)->Result<Row,E>,
+        I:FnOnce(&Row)->[u8;16],
+    requires decode.requires((value,)),
+        forall|row:Row| #[trigger] decode.ensures((value,),Ok(row)) ==> bind.requires((address,row)),
+        forall|row:Row,bound:Row| #[trigger] bind.ensures((address,row),Ok(bound)) ==> identity.requires((&bound,)),
+    ensures match out {
+        Ok(key) => exists|row:Row,bound:Row,id:[u8;16]|
+            #[trigger] decode.ensures((value,),Ok(row)) &&
+            #[trigger] bind.ensures((address,row),Ok(bound)) &&
+            #[trigger] identity.ensures((&bound,),id) && spells_user_key(id@,key@),
+        Err(error) => decode.ensures((value,),Err(error)) || exists|row:Row|
+            #[trigger] decode.ensures((value,),Ok(row)) && #[trigger] bind.ensures((address,row),Err(error)),
+    },
+{
+    let encode = |id:[u8;16]| -> (key:Vec<u8>) ensures spells_user_key(id@,key@),
+    { encode_user_key(&id) };
+    let out = record_binding::decode_link(address,value,decode,bind,identity,encode);
+    proof {
+        if let Ok(key) = &out {
+            let (row,bound,id,target) = choose|row:Row,bound:Row,id:[u8;16],target:Vec<u8>|
+                #[trigger] decode.ensures((value,),Ok(row)) && #[trigger] bind.ensures((address,row),Ok(bound)) &&
+                #[trigger] identity.ensures((&bound,),id) && #[trigger] encode.ensures((id,),target) &&
+                out == Ok(target);
+            assert(spells_user_key(id@,key@));
+            assert(exists|r:Row,b:Row,selected:[u8;16]|
+                #[trigger] decode.ensures((value,),Ok(r)) && #[trigger] bind.ensures((address,r),Ok(b)) &&
+                #[trigger] identity.ensures((&b,),selected) && spells_user_key(selected@,key@)) by {
+                assert(decode.ensures((value,),Ok(row)) && bind.ensures((address,row),Ok(bound)) &&
+                    identity.ensures((&bound,),id) && spells_user_key(id@,key@));
+            }
+        }
+    }
+    out
+}
+
 /// Admit only canonical user addresses within the scope of this read.
 pub(super) fn user_id(expected: &[u8], observed: &[u8], key: &[u8])
     -> (out: Result<[u8; 16], AddressError>)

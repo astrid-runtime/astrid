@@ -107,8 +107,11 @@ impl KvIdentityStore {
 
     /// Build the KV key for a user record.
     fn user_key(id: Uuid) -> String {
-        String::from_utf8(snapshot_address::encode_user_key(id.as_bytes()))
-            .expect("the canonical UUID key contains only ASCII")
+        Self::user_key_text(snapshot_address::encode_user_key(id.as_bytes()))
+    }
+
+    fn user_key_text(key: Vec<u8>) -> String {
+        String::from_utf8(key).expect("the canonical UUID key contains only ASCII")
     }
 
     /// Build the KV key for a platform link.

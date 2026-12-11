@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "dependent identity key may misrepresent the selected UUID",
+        Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
+        lambda s: replace_once(
+            s,
+            "            #[trigger] identity.ensures((&bound,),id) && spells_user_key(id@,key@),",
+            "            #[trigger] identity.ensures((&bound,),id),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "identity key encoder may spell a different UUID",
         Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
         lambda s: replace_once(s, "ensures spells_user_key(id@,out@),", "ensures out.len() == 41,"),
