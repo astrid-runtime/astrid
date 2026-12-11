@@ -24,7 +24,7 @@ use astrid_core::identity::{PrincipalGenesis, PrincipalIdentity, PrincipalUid};
 use astrid_core::principal::PrincipalId;
 
 use crate::PrincipalDirectory;
-use crate::kv::ScopedKvStore;
+use crate::kv::{KvRelatedRead, ScopedKvStore};
 
 mod create_commit;
 mod deletion;
@@ -395,6 +395,12 @@ impl IdentityStore for KvIdentityStore {
 
         let normalized = normalize_platform(platform);
         let key = Self::link_key(&normalized, platform_user_id);
+
+        match self.resolve_link_snapshot(&key).await? {
+            KvRelatedRead::Found(row) => return Self::snapshot_user(&row).map(Some),
+            KvRelatedRead::Missing => return Ok(None),
+            KvRelatedRead::Unsupported => {},
+        }
 
         let link: Option<FrontendLink> = self
             .kv

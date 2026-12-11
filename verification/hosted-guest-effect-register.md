@@ -382,7 +382,10 @@ the proof shows that equal addresses imply identical platform and user
 components. The reverse scan uses a checked filter that retains only rows
 bound to their storage address and matching the original queried UUID.
 Direct resolution uses a checked handoff from the address-validated link
-to the exact UUID supplied to the user lookup.
+to the exact UUID supplied to the user lookup. Native direct resolution
+reads both rows through one captured projection. A test updates the target
+row between the two reads and checks that the result still comes from the
+original root. Compatibility backends keep their separate point reads.
 The machine-checked refinement from identity requests
 to physical recovery, and from retirement to backend completion, remains open.
 

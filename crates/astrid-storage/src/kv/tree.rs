@@ -32,6 +32,7 @@ use crate::principal_graph::PRINCIPAL_GRAPH_VERSION;
 use super::encoding;
 
 mod adapter;
+mod related_read;
 #[cfg(verus_keep_ghost)]
 use crate::storage_model::ReferenceKind;
 mod checkpoint_branch;

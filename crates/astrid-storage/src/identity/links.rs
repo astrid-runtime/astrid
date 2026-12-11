@@ -3,10 +3,53 @@
 use parking_lot::Mutex;
 use std::sync::Arc;
 
-use super::{FrontendLink, IdentityError, KvIdentityStore, Uuid};
+use super::{AstridUserId, FrontendLink, IdentityError, KvIdentityStore, PersistedUser, Uuid};
 use crate::StorageError;
+use crate::kv::KvRelatedRead;
 
 impl KvIdentityStore {
+    /// Use the native projection for both rows when the backend enables it.
+    pub(super) async fn resolve_link_snapshot(
+        &self,
+        address: &str,
+    ) -> Result<KvRelatedRead, IdentityError> {
+        let first = address.to_owned();
+        self.kv
+            .backend()
+            .get_related(
+                self.kv.namespace(),
+                address,
+                Box::new(move |value| {
+                    let row = serde_json::from_slice(value)
+                        .map_err(|error| StorageError::Serialization(error.to_string()))?;
+                    let bound = Self::bind_link_address(&first, row);
+                    super::record_binding::resolve_link(
+                        bound.map(Some),
+                        |row| row.astrid_user_id,
+                        Self::user_key,
+                    )?
+                    .ok_or_else(|| {
+                        StorageError::Internal("validated link lost its lookup key".into())
+                    })
+                }),
+            )
+            .await
+            .map_err(super::persistence::storage_error)
+    }
+
+    pub(super) fn snapshot_user(row: &crate::kv::KvEntry) -> Result<AstridUserId, IdentityError> {
+        let record: PersistedUser =
+            serde_json::from_slice(&row.value).map_err(super::persistence::storage_error)?;
+        let bound = super::record_binding::bind_row(
+            record,
+            row.key.as_str(),
+            IdentityError::Storage(format!("stored user does not match address {}", row.key)),
+            |record| Self::user_key(record.user.id),
+            |expected, observed| expected == observed.as_str(),
+        )?;
+        Ok(bound.user)
+    }
+
     pub(super) fn bind_link_address(
         key: &str,
         link: FrontendLink,

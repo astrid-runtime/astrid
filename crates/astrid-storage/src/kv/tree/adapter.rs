@@ -13,8 +13,8 @@ use crate::error::{StorageError, StorageResult};
 use crate::kv::principal::KvPrincipalResolver;
 use crate::kv::{
     KvBatchCondition, KvBatchMutation, KvBatchOutcome, KvConditionResult, KvEntry, KvMutationBatch,
-    KvStore, KvWriteAdmission, composite_key, namespace_range_end, namespace_range_start,
-    prefix_range_end, validate_key, validate_namespace, validate_prefix,
+    KvRelatedKey, KvRelatedRead, KvStore, KvWriteAdmission, composite_key, namespace_range_end,
+    namespace_range_start, prefix_range_end, validate_key, validate_namespace, validate_prefix,
 };
 
 #[async_trait]
@@ -70,6 +70,15 @@ where
             }))
         })
         .await
+    }
+
+    async fn get_related(
+        &self,
+        namespace: &str,
+        key: &str,
+        select: KvRelatedKey,
+    ) -> StorageResult<KvRelatedRead> {
+        self.read_related(namespace, key, select).await
     }
 
     async fn set(&self, namespace: &str, key: &str, value: Vec<u8>) -> StorageResult<()> {
@@ -450,7 +459,7 @@ where
 }
 
 #[cfg(not(target_family = "wasm"))]
-async fn run_blocking<T, F>(operation: F) -> StorageResult<T>
+pub(super) async fn run_blocking<T, F>(operation: F) -> StorageResult<T>
 where
     T: Send + 'static,
     F: FnOnce() -> StorageResult<T> + Send + 'static,
@@ -463,7 +472,7 @@ where
 }
 
 #[cfg(target_family = "wasm")]
-async fn run_blocking<T, F>(operation: F) -> StorageResult<T>
+pub(super) async fn run_blocking<T, F>(operation: F) -> StorageResult<T>
 where
     F: FnOnce() -> StorageResult<T>,
 {

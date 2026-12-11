@@ -177,6 +177,19 @@ pub type KvEntryVisitor = Box<dyn FnMut(&str, &str, &[u8]) -> StorageResult<()> 
 /// The returned lifetime must stay owned by that worker through completion.
 pub type KvWriteAdmission = Box<dyn FnOnce() -> Option<Box<dyn Send>> + Send>;
 
+/// Select a second key from the first row of a same-namespace snapshot.
+pub type KvRelatedKey = Box<dyn FnOnce(&[u8]) -> StorageResult<String> + Send>;
+
+/// Outcome of a related read from a native snapshot.
+pub enum KvRelatedRead {
+    /// This backend uses the compatibility point-read API.
+    Unsupported,
+    /// The first or second row was absent at the sampled root.
+    Missing,
+    /// The exact selected key and its value at the sampled root.
+    Found(KvEntry),
+}
+
 /// Raw key-value store trait.
 ///
 /// Provides namespaced byte-level storage. All operations are scoped
@@ -187,6 +200,19 @@ pub trait KvStore: Send + Sync {
     ///
     /// Returns `None` if the key does not exist.
     async fn get(&self, namespace: &str, key: &str) -> StorageResult<Option<Vec<u8>>>;
+
+    /// Read a row, select a related key, and read its value at the same root.
+    ///
+    /// Backends without snapshot support return `Unsupported` without invoking
+    /// the selector. The selector runs once when the first row exists.
+    async fn get_related(
+        &self,
+        _namespace: &str,
+        _key: &str,
+        _select: KvRelatedKey,
+    ) -> StorageResult<KvRelatedRead> {
+        Ok(KvRelatedRead::Unsupported)
+    }
 
     /// Set a value for a namespace and key.
     ///

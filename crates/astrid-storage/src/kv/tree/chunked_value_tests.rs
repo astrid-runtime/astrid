@@ -375,3 +375,64 @@ fn acknowledged_identity_link_and_unlink_survive_abrupt_exit() {
         );
     });
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn identity_related_read_keeps_both_rows_at_one_root() {
+    use crate::kv::KvRelatedRead;
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+
+    let store = Arc::new(
+        TreeKvStore::<String, TestIdentity, Resolver, MeasuringEngine>::from_engine(
+            Arc::new(MeasuringEngine::new()),
+            Resolver,
+        ),
+    );
+    let namespace = "alice:capsule:identity";
+    store
+        .set(namespace, "link", b"user".to_vec())
+        .await
+        .unwrap();
+    store
+        .set(namespace, "user", b"before".to_vec())
+        .await
+        .unwrap();
+
+    let (entered, paused) = oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let reader = store.clone();
+    let bound = Duration::from_secs(10);
+    let pending = tokio::spawn(async move {
+        reader
+            .get_related(
+                namespace,
+                "link",
+                Box::new(move |row| {
+                    let key = std::str::from_utf8(row).unwrap().to_owned();
+                    entered.send(()).unwrap();
+                    resume.recv_timeout(bound).unwrap();
+                    Ok(key)
+                }),
+            )
+            .await
+            .unwrap()
+    });
+
+    tokio::time::timeout(bound, paused).await.unwrap().unwrap();
+    let updated =
+        tokio::time::timeout(bound, store.set(namespace, "user", b"after".to_vec())).await;
+    release.send(()).unwrap();
+    updated.unwrap().unwrap();
+
+    let KvRelatedRead::Found(row) = tokio::time::timeout(bound, pending).await.unwrap().unwrap()
+    else {
+        panic!("related user was missing from the captured root");
+    };
+    assert_eq!(row.namespace, namespace);
+    assert_eq!(row.key, "user");
+    assert_eq!(row.value, b"before");
+    assert_eq!(
+        store.get(namespace, "user").await.unwrap().unwrap(),
+        b"after"
+    );
+}

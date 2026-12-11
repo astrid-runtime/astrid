@@ -132,6 +132,6 @@ fn indexed_name(user: &AstridUserId) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
-fn storage_error(error: impl std::fmt::Display) -> IdentityError {
+pub(super) fn storage_error(error: impl std::fmt::Display) -> IdentityError {
     IdentityError::Storage(error.to_string())
 }
