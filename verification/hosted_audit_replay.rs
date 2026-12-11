@@ -489,18 +489,23 @@ fn replay_audit_inline_delta(
     namespace: &str, key: &str, root: crate::RootState, object: crate::ObjectId,
     candidate: Option<Vec<u8>>, initial: crate::overlay::OverlayMap,
     totals: crate::checkpoint_totals::NodeTotals, tree: Option<crate::ObjectId>, checkpoint: Option<Vec<u8>>,
+    rows: Vec<crate::delta_mutation::Mutation>,
 ) -> (out: Result<Option<Vec<u8>>, crate::overlay_batch::Failure<u8>>)
     requires initial.ordered_snapshot(),
+        0 < rows.len(),
+        rows@[0].value == match candidate {
+            Some(bytes) => Some(crate::checkpoint_value::ValueSlot::Inline(bytes)), None => None,
+        },
+        rows@[0].key@ == vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+            + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@),
+        forall|i:int| 1 <= i < rows.len() ==> #[trigger] rows@[i].key@ != rows@[0].key@,
     ensures out matches Ok(value) ==> crate::kv_replacement::bytes(value)
         == crate::kv_replacement::bytes(candidate),
 {
-    use crate::{checkpoint_value::ValueSlot,
-        delta_mutation::Mutation, overlay_batch as batch, replay_values::Bytes};
+    use crate::{checkpoint_value::ValueSlot, overlay_batch as batch, replay_values::Bytes};
     let (scope, encoded) = hosted_append_intent_address(namespace, key);
     let address = crate::encoding::composite(scope.as_bytes(), encoded.as_str().as_bytes());
     let ghost physical = address@;
-    let slot = match candidate { Some(bytes) => Some(ValueSlot::Inline(bytes)), None => None };
-    let rows = [Mutation { key: address, value: slot }];
     let saved_checkpoint = &checkpoint;
     let read = |_: (), _: Option<crate::ObjectId>, _: &Vec<u8>| -> (out: Result<((), Bytes), u8>)
         ensures out matches Ok(((), bytes)) && crate::kv_replacement::bytes(bytes) == crate::kv_replacement::bytes(*saved_checkpoint),
@@ -520,10 +525,12 @@ fn replay_audit_inline_delta(
     let (_, recovered, _) = result?;
     proof {
         let h = choose|h: Seq<batch::State<()>>| #[trigger] batch::history(((), initial.root, totals),
-            tree, object, rows@, read, value, h) && h.len() == 2 && h.last().1 == recovered.root;
+            tree, object, rows@, read, value, h) && h.len() == rows.len() + 1 && h.last().1 == recovered.root;
         assert(saved is Ok);
         assert(batch::transition(h[0], tree, object, &rows@[0], read, value, Ok(h[1])));
         let pair = choose|p: (Bytes, Bytes)| #[trigger] batch::installed(h[0], tree, &rows@[0], read, value, h[1], p);
+        assert(crate::traversal::lookup_spec(h[1].1,physical) == Some(pair.1));
+        audit_delta_suffix_keeps_value(((), initial.root, totals),tree,object,rows@,read,value,h,1,rows.len() as int,physical);
         assert(recovered.value_at(physical) == Some(pair.1));
         if initial.value_at(physical).is_none() {
             let (context, bytes) = choose|context: (), bytes: Bytes|
@@ -539,6 +546,31 @@ fn replay_audit_inline_delta(
     match read_recovered_audit_overlay(namespace, key, root, Some(root), &recovered, Ok(None)) {
         Some(Ok(value)) => Ok(value),
         _ => { assert(false); Ok(None) },
+    }
+}
+
+/// Every later mutation at a different address preserves the earlier value.
+proof fn audit_delta_suffix_keeps_value<C,E,L,V>(
+    initial: crate::overlay_batch::State<C>, tree: Option<crate::ObjectId>, object: crate::ObjectId,
+    rows: Seq<crate::delta_mutation::Mutation>, lookup: L, load: V,
+    states: Seq<crate::overlay_batch::State<C>>, start: int, end: int, key: Seq<u8>,
+)
+    where L: Fn(C,Option<crate::ObjectId>,&Vec<u8>)->Result<(C,crate::replay_values::Bytes),E>,
+        V: Fn(C,&crate::checkpoint_value::ValueSlot)->Result<(C,Vec<u8>),E>,
+    requires crate::overlay_batch::history(initial,tree,object,rows,lookup,load,states),
+        0 <= start <= end < states.len(),
+        forall|i:int| start <= i < end ==> #[trigger] rows[i].key@ != key,
+    ensures crate::traversal::lookup_spec(states[end].1,key)
+        == crate::traversal::lookup_spec(states[start].1,key),
+    decreases end - start,
+{
+    if end > start {
+        audit_delta_suffix_keeps_value(initial,tree,object,rows,lookup,load,states,start,end-1,key);
+        let row = rows[end-1];
+        assert(crate::overlay_batch::transition(states[end-1],tree,object,&row,lookup,load,Ok(states[end])));
+        let pair = choose|pair: (crate::replay_values::Bytes,crate::replay_values::Bytes)|
+            #[trigger] crate::overlay_batch::installed(states[end-1],tree,&row,lookup,load,states[end],pair);
+        assert(crate::traversal::lookup_spec(states[end].1,key) == crate::traversal::lookup_spec(states[end-1].1,key));
     }
 }
 
