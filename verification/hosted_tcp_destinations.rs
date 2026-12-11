@@ -3,6 +3,23 @@ use crate::tcp_destinations::{connect,Refusal};
 use vstd::prelude::*;
 
 verus! {
+/// A manifest denial or cancelled check stops the subsequent audited lookup.
+fn dns_manifest_decision_precedes_write_ahead<'a>(
+    host:&'a str, observed:Option<Result<(),u8>>, admission:Result<(),Option<u8>>,
+) -> (out:Result<&'a str,Option<u8>>)
+    ensures out == match observed {
+        Some(Ok(())) => match admission { Ok(()) => Ok(host), Err(error) => Err(error) },
+        Some(Err(reason)) => Err(Some(reason)),
+        None => Err(None),
+    },
+{
+    crate::tcp_destinations::manifest_lookup(observed)?;
+    crate::tcp_destinations::audited_lookup(host,
+        |_:&'a str| -> (out:Result<(),Option<u8>>) ensures out == admission, { admission },
+        |name:&'a str| -> (out:Result<&'a str,Option<u8>>) ensures out == Ok(name), { Ok(name) },
+    )
+}
+
 /// The DNS completion audit observes the same name and success or failure returned to the caller.
 fn dns_completion_audit_preserves_result(
     host:&str, result:Result<u16,u8>,

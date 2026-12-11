@@ -20,6 +20,21 @@ pub(super) fn disclose_answer<A,R,Check,Format>(
     if check(address) { Some(format(address)) } else { None }
 }
 
+/// Interpret the observed manifest check before entering write-ahead admission.
+pub(super) fn manifest_lookup<R>(observed:Option<Result<(),R>>) -> (out:Result<(),Option<R>>)
+    ensures out == match observed {
+        Some(Ok(())) => Ok(()),
+        Some(Err(reason)) => Err(Some(reason)),
+        None => Err(None),
+    },
+{
+    match observed {
+        Some(Ok(())) => Ok(()),
+        Some(Err(reason)) => Err(Some(reason)),
+        None => Err(None),
+    }
+}
+
 /// Run write-ahead admission for the same name passed to the resolver.
 pub(super) fn audited_lookup<'a,R,E,Audit,Resolve>(host:&'a str,audit:Audit,resolve:Resolve)
     -> (out:Result<R,E>)

@@ -39,13 +39,13 @@ pub(super) fn lookup_host(state: &HostState, host: &str) -> Result<Vec<String>, 
         let check = util::bounded_block_on_cancellable(&rt, &semaphore, &cancel, async move {
             gate.check_net_connect(&capsule_id, host, 0).await
         });
-        match check {
-            Some(Ok(())) => {},
-            Some(Err(reason)) => {
+        match super::destinations::manifest_lookup(check) {
+            Ok(()) => {},
+            Err(Some(reason)) => {
                 record_net_denied(state, event, &reason);
                 return Err(ErrorCode::CapabilityDenied);
             },
-            None => {
+            Err(None) => {
                 // A failed effect would assert that the manifest gate passed.
                 record_net_denied(
                     state,

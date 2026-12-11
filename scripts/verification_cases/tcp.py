@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "DNS manifest cancellation may allow resolution",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "ensures out == match observed {\n        Some(Ok(())) => Ok(()),",
+            "ensures observed.is_some() ==> out == match observed {\n        Some(Ok(())) => Ok(()),"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "DNS completion audit can report a different resolver result",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
         lambda source: replace_once(source,
