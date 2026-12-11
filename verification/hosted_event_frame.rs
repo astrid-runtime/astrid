@@ -397,6 +397,27 @@ fn restart_hook_admits_its_owner_on_the_selected_tracker(
     )
 }
 
+fn callerless_hook_profiles_the_same_owner(
+    owner: Option<&u64>, default: u64, cache: Option<&u64>, available: bool, enabled: bool,
+) -> (out: Result<Option<(u64, u64)>, u8>)
+    ensures out == match cache {
+        None => Ok(None),
+        Some(cache) => if !available { Err(1u8) }
+            else if !enabled { Err(2u8) }
+            else { Ok(Some((*cache, match owner { Some(owner) => *owner, None => default }))) },
+    },
+{
+    let principal = callerless_restart_invocation_keeps_its_runtime_owner(owner, default);
+    crate::invocation_owner_admission::admitted_profile(cache, &principal,
+        |cache: &u64, owner: &u64| -> (result: Result<(u64, u64), u8>)
+            ensures result == if available { Ok((*cache, *owner)) } else { Err(1u8) },
+        { if available { Ok((*cache, *owner)) } else { Err(1u8) } },
+        |profile: &(u64, u64), owner: &u64| -> (result: Result<(), u8>)
+            ensures result == if enabled && profile.1 == *owner { Ok(()) } else { Err(2u8) },
+        { if enabled && profile.1 == *owner { Ok(()) } else { Err(2u8) } },
+    )
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

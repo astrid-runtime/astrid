@@ -3208,26 +3208,24 @@ impl ExecutionEngine for WasmEngine {
         // a principal can drive, not just the admin IPC. In-flight
         // invocations finish under the old value (we only check at
         // entry); new invocations are refused.
-        let invocation_profile: Option<Arc<astrid_core::profile::PrincipalProfile>> =
-            match self.profile_cache.as_ref() {
-                Some(cache) => {
-                    let profile = cache.resolve(&invoking_principal).map_err(|e| {
-                        tracing::error!(principal = %invoking_principal, error = %e,
-                            "profile load failed; denying invocation (issue #666)");
-                        CapsuleError::WasmError(format!(
-                            "principal '{invoking_principal}' profile invalid: {e}"
-                        ))
-                    })?;
-                    check_principal_enabled(
-                        &profile,
-                        &invoking_principal,
-                        self.manifest.package.name.as_str(),
-                        action,
-                    )?;
-                    Some(profile)
-                },
-                None => None,
-            };
+        let invocation_profile = invocation_owner::admitted_profile(
+            self.profile_cache.as_ref(),
+            &invoking_principal,
+            |cache, principal| {
+                cache.resolve(principal).map_err(|e| {
+                tracing::error!(%principal, error = %e, "profile load failed; denying invocation (issue #666)");
+                CapsuleError::WasmError(format!("principal '{principal}' profile invalid: {e}"))
+            })
+            },
+            |profile, principal| {
+                check_principal_enabled(
+                    profile,
+                    principal,
+                    self.manifest.package.name.as_str(),
+                    action,
+                )
+            },
+        )?;
 
         // ── Per-principal CPU-rate DENY gate (PR2, security boundary) ──────
         //

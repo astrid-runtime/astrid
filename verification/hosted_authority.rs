@@ -488,6 +488,7 @@ mod recovered_record;
 mod hosted_record_model;
 mod hosted_arena_placement;
 mod hosted_arena_append;
+mod hosted_arena_vectors;
 mod hosted_recovery_barrier;
 mod hosted_live_checkpoint;
 mod hosted_checkpoint_recovery;
@@ -495,7 +496,6 @@ mod hosted_duplicate_recovery;
 mod hosted_checkpoint_scan;
 mod hosted_record_roundtrip;
 mod hosted_closure_model;
-
 #[path = "../crates/astrid-storage/src/engine/durable/group/receipt.rs"]
 mod group_receipt;
 #[path = "../crates/astrid-storage/src/engine/durable/frontier.rs"]
@@ -536,7 +536,6 @@ mod hosted_wal_binding;
 mod hosted_wal_stream;
 #[path = "../crates/astrid-storage/src/engine/durable/root_wire.rs"]
 mod root_wire;
-
 #[path = "../crates/astrid-storage/src/kv/encoding.rs"]
 mod encoding;
 #[path = "../crates/astrid-storage/src/kv/tree/context/replacement.rs"]
@@ -642,7 +641,6 @@ mod checkpoint_progress;
 mod checkpoint_walk;
 mod hosted_checkpoint_walk;
 mod hosted_checkpoint_membership;
-
 #[path = "../crates/astrid-storage/src/kv/tree/overlay/traversal.rs"]
 mod traversal;
 #[path = "../crates/astrid-storage/src/kv/tree/overlay/snapshot.rs"]
@@ -650,7 +648,6 @@ mod overlay;
 #[path = "../crates/astrid-storage/src/kv/tree/overlay/range.rs"]
 mod overlay_range;
 mod hosted_overlay_range;
-
 #[path = "../crates/astrid-storage/src/kv/tree/overlay/update.rs"]
 mod overlay_update;
 use overlay_update as update;
@@ -658,10 +655,8 @@ use overlay_update as update;
 mod overlay_batch;
 use overlay_batch as batch;
 mod hosted_overlay_batch;
-
 #[path = "../crates/astrid-kernel/src/kernel_router/principal_scope.rs"]
 mod principal_scope;
-
 #[path = "../crates/astrid-storage/src/principal_directory/binding.rs"]
 mod principal_binding;
 #[path = "../crates/astrid-capsule/src/grant_owner.rs"]
@@ -678,10 +673,8 @@ mod grant_result_selection;
 mod hosted_projection_diagnostic;
 #[path = "../crates/astrid-events/src/bus/native_prompt/topic.rs"]
 mod native_prompt_topic;
-
 #[path = "../crates/astrid-events/src/bus/publication.rs"]
 mod bus_publication;
-
 #[path = "../crates/astrid-kernel/src/capsule_materialization/cache_address.rs"]
 mod cache_address;
 
@@ -690,7 +683,6 @@ type PrincipalUid = u64;
 #[path = "../crates/astrid-capsule/src/registry/runtime_scope.rs"]
 mod runtime_scope;
 use runtime_scope::RuntimeScope;
-
 #[path = "../crates/astrid-capsule/src/registry/generation.rs"]
 mod runtime_generation;
 use runtime_generation as generation;
@@ -712,16 +704,13 @@ mod uplink_index;
 mod viewers;
 #[path = "../crates/astrid-capsule/src/registry/dependent_views.rs"]
 mod dependent_views;
-
 #[path = "../crates/astrid-capsule/src/registry/view_owner.rs"]
 mod view_owner;
-
 #[path = "../crates/astrid-events/src/route/gate/state.rs"]
 mod route_gate;
 #[path = "../crates/astrid-events/src/ipc_ticket.rs"]
 mod ipc_ticket;
 mod hosted_route_retirement;
-
 #[path = "../crates/astrid-events/src/route/scope.rs"]
 mod route_scope;
 mod hosted_guest_audit;
@@ -731,13 +720,10 @@ mod native_audit_release;
 mod native_audit_reply_capability;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/ipc/audit_release/decision.rs"]
 mod guest_audit_release;
-
 #[path = "../crates/astrid-core/src/principal/syntax.rs"]
 mod principal_syntax;
-
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/net/ingress_frame.rs"]
 mod ingress_frame;
-
 #[path = "../crates/astrid-core/src/profile/device_registration.rs"]
 mod device_registration;
 #[path = "../crates/astrid-core/src/profile/device_sessions/phase.rs"]
@@ -748,7 +734,6 @@ mod device_challenge;
 mod device_admission;
 #[path = "../crates/astrid-uplink/src/native/transport_identity.rs"]
 mod native_transport_identity;
-
 #[path = "../crates/astrid-capsule/src/engine/wasm/request_identity.rs"]
 mod request_identity;
 mod hosted_request_identity;
@@ -780,35 +765,26 @@ mod staged_replace;
 mod document_io;
 #[path = "../crates/astrid-core/src/dirs/profile_name.rs"]
 mod profile_name;
-
 #[path = "../crates/astrid-uplink/src/native/recipient.rs"]
 mod native_recipient;
 mod hosted_broker_reply;
-
 #[path = "../crates/astrid-uplink/src/native/topic_policy.rs"]
 mod native_topic_policy;
-
 #[path = "../crates/astrid-uplink/src/frame_segments.rs"]
 mod native_frame_segments;
 #[path = "../crates/astrid-uplink/src/native/delivery_queue.rs"]
 mod native_delivery_queue;
-
 #[path = "../crates/astrid-uplink/src/native/reply_claim.rs"]
 mod native_reply_claim;
-
 #[path = "../crates/astrid-events/src/admission/commit.rs"]
 mod delivery_commit;
-
 #[path = "../crates/astrid-events/src/ordered_dispatch.rs"]
 mod ordered_dispatch;
-
 #[path = "../crates/astrid-core/src/session_token/registered_bearer.rs"]
 mod registered_bearer;
-
 #[path = "../crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs"]
 mod pool_return;
 mod hosted_pool_return;
-
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/io/splice.rs"]
 mod io_splice;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"]
@@ -828,14 +804,11 @@ mod tcp_bind_target;
 mod net_reservation;
 mod hosted_tcp_destinations;
 mod hosted_io_splice;
-
 #[path = "../crates/astrid-kernel/src/runtime_residency.rs"]
 mod runtime_residency;
 mod hosted_runtime_residency;
-
 #[path = "../crates/astrid-core/src/principal/retirement.rs"]
 mod principal_fences;
-
 #[path = "../crates/astrid-storage/src/ownership/pending.rs"]
 mod pending_deletions;
 use pending_deletions as pending;
@@ -849,7 +822,6 @@ mod recovery;
 mod hosted_retirement_recovery;
 #[path = "../crates/astrid-kernel/src/authority_recovery/publication.rs"]
 mod retirement_publication;
-
 #[path = "../crates/astrid-mcp/src/server/supervision_policy.rs"]
 mod mcp_supervision_policy;
 #[path = "../crates/astrid-storage/src/principal_state/lifecycle/native_containment/policy.rs"]
@@ -921,7 +893,6 @@ mod mrtr_redemption;
 mod hosted_mrtr_context;
 #[path = "../crates/astrid-cli/src/commands/mcp/server/invocation.rs"]
 mod invocation;
-
 #[path = "../crates/astrid-kernel/src/runtime_work/state.rs"]
 mod runtime_work_state;
 mod hosted_mount_retirement_receipts;
@@ -930,13 +901,11 @@ mod hosted_mount_reply_progress;
 mod hosted_mount_admission;
 mod hosted_shutdown_outcomes;
 mod hosted_shutdown_collection;
-
 #[path = "../crates/astrid-kernel/src/kernel_router/install/env_edit.rs"]
 mod install_env_edit;
 #[path = "../crates/astrid-storage/src/capsule_registry/install_attempt/decision.rs"]
 mod install_attempt_decision;
 mod hosted_install_env;
-
 #[path = "../crates/astrid-kernel/src/kernel_router/install_batch/owners/identity.rs"]
 mod install_batch_identity;
 mod hosted_install_batch_identity;

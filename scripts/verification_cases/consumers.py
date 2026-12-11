@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import audit_recovery, authority, device_authority, file_descriptor, file_open, http, identity_snapshot, mcp, mount_consumers, mount_work, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, tcp, workspace_commit
+from . import audit_recovery, device_authority, file_descriptor, file_open, http, identity_snapshot, mcp, mount_consumers, mount_work, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, tcp, token_consumers, workspace_commit
 from .common import (
     AUTHORITY,
     MODEL,
@@ -14,7 +14,7 @@ def consumer_defects():
     """Weaken a production guarantee and require its trace consumer to fail."""
     yield from audit_recovery.audit_admission_consumers()
     yield from device_authority.request_identity_defects()
-    yield from authority.live_token_consumers()
+    yield from token_consumers.live_token_consumers()
     yield from tcp.audit_and_peer_defects()
     yield from identity_snapshot.consumer_defects()
     for label, clause in [
@@ -34,7 +34,7 @@ def consumer_defects():
             f"token recovery map loses {label}", AUTHORITY,
             lambda s, clause=clause: replace_once(s, clause, "true"), MODEL,
         )
-    yield from authority.marker_batch_consumers()
+    yield from token_consumers.marker_batch_consumers()
     yield from persistent_process.defects()
     yield from workspace_commit.defects()
     yield from file_descriptor.defects()

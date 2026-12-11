@@ -494,6 +494,8 @@ defaults only when there is no reserved owner. The same selected principal
 flows into invocation tracking and the profile checks. The checked tracker
 handoff binds the original tracker and principal. A tracked refusal stops
 the invocation, while an absent tracker permits the existing untracked path.
+When a profile cache is present, the checked profile gate resolves and tests
+the same principal. A lookup error or disabled profile stops the invocation.
 
 For explicit removal, the verified scope selector applies the full-runtime
 fence to the exact removed handle only when the registry selected teardown.
@@ -961,66 +963,5 @@ The routed IPC delivery inventory and evidence continue in [the hosted routed IP
 
 The native socket, private input, paired-device removal, and runtime/storage refinement inventory continues in [the hosted native transport contract](hosted-native-transport-contract.md).
 
-
-The process projection cache checks that the last released reference still
-belongs to the cached projection before starting final cleanup. Final
-release and retry pass the exact registry key and allocation to the same
-lookup and eviction code under the cache mutex. A later replacement survives.
-Launch rollback uses the retry path after inserting its fence and releasing
-the cache lock. Cached reuse checks provider liveness before incrementing
-the selected projection's references and constructing its handle.
-Native mutex, pointer identity and atomic reference behavior supply the
-adapter correspondence. A provider may exit after a successful observation.
-
-The checked provider-stop decision requires an observed reap of the owned
-child before reporting shutdown, even when STOP was acknowledged. A reap
-without an acknowledgement requires the native adapter to confirm the control
-endpoint is absent or stale. The OS wait and endpoint classification remain
-native observations.
-
-
-Projection revocation supplies the exact workspace and any issued home and
-shared IDs to the checked snapshot builder. A missing row represents no
-remaining live allocation. A row with a different embedded lease ID
-refuses the entire snapshot before sealing. The common native retirement
-loop takes a sealed snapshot and checks each returned receipt. It reports
-an earlier cleanup failure even after later retirements succeed. The native
-registry supplies lookup and identity observations.
-
-The teardown state requires stopped providers, then successful detachment
-of every projection mountpoint before lease retirement. A subsequent
-success cannot erase an earlier detachment failure. Windows junction cleanup
-passes the same path to inspection, conditional unlink and the fresh
-detachment check. An unmount error is preserved while the mount remains
-visible. Successful unlink still requires a fresh absence observation.
-Path identity across these operations, OS inspection and physical
-WinFsp detachment remain native obligations.
-
-The revocation receipt carries the root captured from the locked cleanup
-state. Root removal consumes that receipt, and cleanup acknowledgement
-requires successful removal at that root. Filesystem removal, path identity
-across host renames and physical cleanup durability remain native obligations.
-
-The native projection regressions exercise an invalid later registry row
-with no preceding seal, and an earlier cleanup failure with continued
-retirement and a successful retry. Linux containment and native Windows
-CI require those tests to be present. Linux's native restart regressions
-exercise both acknowledged revocation and cancellation before listener
-exit. After retirement and fresh boot they test the old mount ID and
-credential against the management and callback paths. Both wire versions
-preserve each request ID and the exact refusal on a reused connection.
-
-The checked reply writer binds the selected listener, versioned envelope,
-serializer result and length-prefixed frame. Checked consumers require
-complete progress before flush and refuse a write or flush when a fresh
-deadline observation expires. Native tests exercise expiry during a partial
-write or a pending flush. The native Windows inventory also requires partial
-cleanup and manifest-lock retry, which keep the selected mount sealed.
-
-The proof relies on specified native observations at its boundaries. The
-adapter must still establish that locks span the real polls, clock samples
-refer to the same lease, Serde produces the stated wire encoding, and native
-transport operations have the observed effects. Whole-runtime effect
-completeness and production adapter refinement remain open. See the
-[projection restart contract](hosted-projection-restart-contract.md) for
-the detailed transitions, restart evidence, and persistence assumptions.
+See the [projection restart contract](hosted-projection-restart-contract.md)
+for cleanup, detachment, revocation, and restart evidence.

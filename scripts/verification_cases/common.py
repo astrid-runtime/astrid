@@ -305,6 +305,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
     Path("verification/hosted_arena_placement.rs"),
     Path("verification/hosted_arena_append.rs"),
+    Path("verification/hosted_arena_vectors.rs"),
     Path("verification/hosted_recovery_barrier.rs"),
     Path("verification/hosted_live_checkpoint.rs"),
     Path("verification/hosted_checkpoint_recovery.rs"),

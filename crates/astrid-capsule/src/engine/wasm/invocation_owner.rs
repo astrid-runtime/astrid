@@ -21,6 +21,15 @@ pub(super) fn begin_tracked<T, P, G>(
     admission::begin_tracked(tracker, principal, begin)
 }
 
+pub(super) fn admitted_profile<C, P, T, E>(
+    cache: Option<&C>,
+    principal: &P,
+    resolve: impl FnOnce(&C, &P) -> Result<T, E>,
+    check: impl FnOnce(&T, &P) -> Result<(), E>,
+) -> Result<Option<T>, E> {
+    admission::admitted_profile(cache, principal, resolve, check)
+}
+
 /// Unstamped runtimes use invocation-scoped authority. A stamped runtime
 /// requires an actual observation of its immutable owner.
 pub(super) fn accepts(expected: Option<PrincipalUid>, observed: Option<PrincipalUid>) -> bool {
