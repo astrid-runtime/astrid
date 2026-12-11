@@ -44,6 +44,7 @@ use crate::engine::wasm::host_state::{
 };
 
 pub(crate) mod client_lifecycle;
+mod dns;
 pub(crate) use client_lifecycle::disconnect_remaining_clients;
 pub(crate) mod handshake;
 mod ingress_frame;
@@ -813,27 +814,17 @@ impl net::Host for HostState {
             return Err(ErrorCode::CapabilityDenied);
         }
 
-        if let Some(ref gate) = self.security {
-            let capsule_id = self.capsule_id.as_str().to_owned();
-            let host_for_check = host.clone();
-            let gate = gate.clone();
-            let rt = self.runtime_handle.clone();
-            let semaphore = self.blocking_semaphore.clone();
-            let check = util::bounded_block_on(&rt, &semaphore, async move {
-                gate.check_net_connect(&capsule_id, &host_for_check, port)
-                    .await
-            });
-            if let Err(reason) = check {
-                // Deny path: record before the early return — the
-                // success-path audit below is never reached (exactly-once).
-                record_net_denied(
-                    self,
-                    HostAuditEvent::NetConnect { host: &host, port },
-                    &reason,
-                );
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        }
+        let _admission = self.begin_host_operation().map_err(|()| {
+            record_net_denied(
+                self,
+                HostAuditEvent::NetConnect { host: &host, port },
+                "principal network operation is no longer admitted",
+            );
+            ErrorCode::CapabilityDenied
+        })?;
+        let cancel_token = self.effective_cancel_token();
+
+        stream::authorize_outbound_tcp(self, &host, port, &cancel_token)?;
 
         if self.capsule_net_stream_count.load(Ordering::Acquire) >= MAX_ACTIVE_STREAMS {
             let result: Result<Resource<TcpStream>, ErrorCode> = Err(ErrorCode::Quota);
@@ -844,8 +835,6 @@ impl net::Host for HostState {
 
         let rt_handle = self.runtime_handle.clone();
         let blocking_semaphore = self.blocking_semaphore.clone();
-        let cancel_token = self.effective_cancel_token();
-
         let connect_result = util::bounded_block_on_cancellable(
             &rt_handle,
             &blocking_semaphore,
@@ -927,54 +916,7 @@ impl net::Host for HostState {
     }
 
     fn lookup_host(&mut self, host: String) -> Result<Vec<String>, ErrorCode> {
-        validate_host(&host)?;
-        if !self.principal_egress_allows(&host, None) {
-            return Err(ErrorCode::CapabilityDenied);
-        }
-        if let Some(ref gate) = self.security {
-            let capsule_id = self.capsule_id.as_str().to_owned();
-            let host_for_check = host.clone();
-            let gate = gate.clone();
-            let rt = self.runtime_handle.clone();
-            let semaphore = self.blocking_semaphore.clone();
-            // Port 0 here is "no specific port": the gate is being
-            // asked "may this capsule resolve this hostname?" rather
-            // than "may it connect to host:port?". Manifest entries
-            // that pin a port (`api.example.com:443`) must therefore
-            // have a permissive sibling (`api.example.com:*`) to
-            // permit resolution — strict per-port gating today
-            // requires splitting the manifest into resolve-only and
-            // connect-only entries. A dedicated `check_net_resolve`
-            // gate method is tracked as a future refinement so this
-            // overload of port 0 can be removed.
-            let check = util::bounded_block_on(&rt, &semaphore, async move {
-                gate.check_net_connect(&capsule_id, &host_for_check, 0)
-                    .await
-            });
-            if check.is_err() {
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        }
-
-        let rt = self.runtime_handle.clone();
-        let sem = self.blocking_semaphore.clone();
-        let host_owned = host.clone();
-        // Collect inside the closure so the borrow on `host_owned` ends
-        // before the async block returns — the iterator from
-        // `tokio::net::lookup_host` borrows its host string.
-        let resolved: Vec<std::net::SocketAddr> = util::bounded_block_on(&rt, &sem, async move {
-            tokio::net::lookup_host((host_owned.as_str(), 0))
-                .await
-                .map(|it| it.collect::<Vec<_>>())
-        })
-        .map_err(|_| ErrorCode::NameUnresolvable)?;
-        let mut out = Vec::new();
-        for addr in resolved {
-            if is_safe_ip(addr.ip()) {
-                out.push(addr.to_string());
-            }
-        }
-        Ok(out)
+        dns::lookup_host(self, &host)
     }
 }
 
