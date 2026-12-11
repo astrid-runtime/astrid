@@ -1,5 +1,6 @@
 //! Admission before persistent process preparation. The native gate supplies
 //! the live policy decisions, caller identity, cancellation and audit sink.
+use std::collections::VecDeque;
 use vstd::prelude::*;
 
 verus! {
@@ -95,6 +96,23 @@ pub(super) fn read_log_pair<P, T, Out, Err>(
     ensures stdout.ensures((process,), out.0), stderr.ensures((process,), out.1),
 {
     (stdout(process), stderr(process))
+}
+
+/// Drain the locked stream in order, leaving no retained bytes.
+pub(super) fn drain_log_bytes(buffer: &mut VecDeque<u8>) -> (out: Vec<u8>)
+    ensures out@ == old(buffer)@, final(buffer)@.len() == 0,
+{
+    let ghost original = buffer@;
+    let mut bytes = Vec::with_capacity(buffer.len());
+    while let Some(byte) = buffer.pop_front()
+        invariant bytes@ + buffer@ == original,
+        decreases buffer@.len(),
+    {
+        bytes.push(byte);
+        assert(bytes@ + buffer@ =~= original);
+    }
+    assert(bytes@ =~= original);
+    bytes
 }
 
 #[cfg(verus_keep_ghost)]

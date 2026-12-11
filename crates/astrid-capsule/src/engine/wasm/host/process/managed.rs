@@ -119,7 +119,7 @@ impl Drop for ManagedProcess {
 /// Drain a buffer into a lossy UTF-8 string.
 pub(super) fn drain_buffer(buf: &Mutex<VecDeque<u8>>) -> String {
     let mut locked = buf.lock().unwrap_or_else(|e| e.into_inner());
-    let bytes: Vec<u8> = locked.drain(..).collect();
+    let bytes = super::spawn_admission::drain_log_bytes(&mut locked);
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
