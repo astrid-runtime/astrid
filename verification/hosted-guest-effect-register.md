@@ -395,9 +395,11 @@ recovery-required observation routes to recovery, and the final guard must
 be unpoisoned with live files. The checked in-process recovery handoff
 propagates media and publication errors, and returns the exact recovered
 state whose root map reached publication. The identity consumer samples that
-map by the requested owner. Lock acquisition, worker coordination, physical
-recovery and the native installation of the recovered state remain separate
-refinement obligations. A test updates the target
+map by the requested owner. The checked activation handoff calls installation
+with that recovered state before publishing the usable lifecycle. The native
+installation restores roots, indexes, files, WAL and the arena reader under
+the writer guard. Lock acquisition, worker coordination, physical recovery,
+field-level installation and atomic visibility remain refinement obligations. A test updates the target
 row between the two reads and checks that the result still comes from the
 original root. The production dependent-read helper also checks that any
 returned value came from the selected key at that same header, and that a

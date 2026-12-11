@@ -543,8 +543,9 @@ where
             let recovered = super::recovery_barrier::publish_recovered(recovered, |(state, _)| {
                 self.published_roots.replace(&state.roots_by_principal)
             });
-            match recovered {
-                Ok((recovered, wal)) => {
+            let installed = super::recovery_barrier::install_before_ready(
+                recovered,
+                |(recovered, wal)| {
                     inner.roots_by_principal = recovered.roots_by_principal;
                     inner.index = recovered.index;
                     inner.pending_index_locations.clear();
@@ -562,10 +563,14 @@ where
                         file: recovered.arena_reader,
                         generation: next_generation,
                     });
+                },
+                |()| {
                     self.lifecycle
                         .store(LIFECYCLE_USABLE, std::sync::atomic::Ordering::Release);
-                    return Ok(true);
                 },
+            );
+            match installed {
+                Ok(()) => return Ok(true),
                 Err(error) => {
                     let retryable = matches!(error, DurableError::Io { .. });
                     last_error = Some(error);

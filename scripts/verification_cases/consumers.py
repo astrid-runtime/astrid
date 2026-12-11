@@ -17,6 +17,16 @@ def consumer_defects():
     yield from authority.live_token_consumers()
     yield from tcp.audit_and_peer_defects()
     yield (
+        "recovery readiness loses the exact installed state",
+        Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
+        lambda text: replace_once(
+            text,
+            "            && install.ensures((state,), installed) && ready.ensures((&installed,), ()),",
+            "            && ready.ensures((&installed,), ()),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "in-process recovery loses the published root map",
         Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
         lambda text: replace_once(

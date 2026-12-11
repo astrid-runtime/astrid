@@ -150,6 +150,18 @@ fn snapshot_capture_uses_the_requested_owner(
     )
 }
 
+fn recovered_identity_activation_installs_the_exact_state(
+    recovered: Result<(u64, u64), u8>,
+) -> (out: Result<(u64, u64), u8>)
+    ensures out == recovered,
+{
+    crate::recovery_barrier::install_before_ready(
+        recovered,
+        |state: (u64, u64)| -> (installed: (u64, u64)) ensures installed == state, { state },
+        |_: &(u64, u64)| (),
+    )
+}
+
 fn recovered_identity_root_uses_the_published_map(
     recovered: Result<&std::collections::BTreeMap<u64, u64>, u8>, owner: u64,
     publication: Result<(), u8>,

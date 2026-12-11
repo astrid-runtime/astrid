@@ -71,6 +71,26 @@ pub(super) fn publish_recovered<S, E, Publish: FnOnce(&S) -> Result<(), E>>(
     Ok(state)
 }
 
+/// Enable readers only after installing the durably prepared state.
+pub(super) fn install_before_ready<S, T, E, Install, Ready>(
+    recovered: Result<S, E>, install: Install, ready: Ready,
+) -> (out: Result<T, E>)
+    where Install: FnOnce(S) -> T, Ready: FnOnce(&T),
+    requires recovered matches Ok(state) ==> install.requires((state,)),
+        forall|state: S, installed: T| recovered == Ok(state)
+            && #[trigger] install.ensures((state,), installed) ==> ready.requires((&installed,)),
+    ensures match recovered {
+        Err(error) => out == Err(error),
+        Ok(state) => out matches Ok(installed)
+            && install.ensures((state,), installed) && ready.ensures((&installed,), ()),
+    },
+{
+    let state = recovered?;
+    let installed = install(state);
+    ready(&installed);
+    Ok(installed)
+}
+
 /// The live checkpoint publishes any new representation before syncing the root journal.
 /// Each completed phase supplies the handle for the next phase; the final handle permits retirement.
 pub(super) fn stabilize_fold<S,E,A,R,J,V>(initial:S,arena:A,representations:R,roots:J,volume:V)
