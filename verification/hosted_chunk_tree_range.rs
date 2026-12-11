@@ -201,6 +201,97 @@ proof fn ordered_prefix<R,F>(pairs:Seq<(child_range::Visit,R)>,
     }
 }
 
+/// Concatenate the contribution of each selected child in tree order.
+spec fn sibling_bytes<R>(pairs:Seq<(child_range::Visit,R)>,
+    content:spec_fn(child_range::Visit,R)->Seq<u8>) -> Seq<u8>
+    decreases pairs.len(),
+{
+    if pairs.len() == 0 {
+        Seq::empty()
+    } else {
+        sibling_bytes(pairs.drop_last(),content) + content(pairs.last().0,pairs.last().1)
+    }
+}
+
+proof fn sibling_prefix<R,F>(pairs:Seq<(child_range::Visit,R)>, states:Seq<Vec<u8>>,
+    visit:F, content:spec_fn(child_range::Visit,R)->Seq<u8>, n:nat)
+    where F:Fn(Vec<u8>,child_range::Visit,R)->Result<Vec<u8>,chunk_range::Error>,
+    requires n <= pairs.len(), states.len() == pairs.len()+1,
+        forall|i:int| 0 <= i < pairs.len() ==>
+            #[trigger] visit.ensures((states[i],pairs[i].0,pairs[i].1),Ok(states[i+1])),
+        forall|prior:Vec<u8>,v:child_range::Visit,r:R,next:Vec<u8>|
+            #[trigger] visit.ensures((prior,v,r),Ok(next)) ==> next@ == prior@ + content(v,r),
+    ensures states[n as int]@ == states.first()@ + sibling_bytes(pairs.take(n as int),content),
+    decreases n,
+{
+    if n == 0 {
+        assert(pairs.take(0) =~= Seq::empty());
+        assert(states.first()@ + Seq::<u8>::empty() =~= states.first()@);
+    } else {
+        let i = n as int-1;
+        sibling_prefix(pairs,states,visit,content,(n-1) as nat);
+        assert(visit.ensures((states[i],pairs[i].0,pairs[i].1),Ok(states[i+1])));
+        let prefix = pairs.take(n as int);
+        assert(prefix.drop_last() =~= pairs.take(i));
+        assert(prefix.last() == pairs[i]);
+        assert((states.first()@ + sibling_bytes(pairs.take(i),content)) + content(pairs[i].0,pairs[i].1)
+            =~= states.first()@ + (sibling_bytes(pairs.take(i),content) + content(pairs[i].0,pairs[i].1)));
+    }
+}
+
+/// A recursive callback that appends its subtree's requested bytes composes
+/// across every sibling, with any already-written output kept as the prefix.
+fn append_siblings<R,F>(pairs:Vec<(child_range::Visit,R)>, initial:Vec<u8>,visit:F,
+    content:Ghost<spec_fn(child_range::Visit,R)->Seq<u8>>)
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where F:Fn(Vec<u8>,child_range::Visit,R)->Result<Vec<u8>,chunk_range::Error>,
+    requires forall|prior:Vec<u8>,v:child_range::Visit,r:R| #[trigger] visit.requires((prior,v,r)),
+        forall|prior:Vec<u8>,v:child_range::Visit,r:R,next:Vec<u8>|
+            #[trigger] visit.ensures((prior,v,r),Ok(next)) ==> next@ == prior@ + (content@)(v,r),
+    ensures out matches Ok(bytes) ==> bytes@ == initial@ + sibling_bytes(pairs@,content@),
+{
+    let out = child_range::descend_in_order(pairs,initial,visit);
+    if let Ok(ref bytes) = out {
+        let ghost states = choose|states:Seq<Vec<u8>>|
+            #[trigger] states.first() == initial && states.last() == *bytes && states.len() == pairs.len()+1
+            && forall|i:int| 0 <= i < pairs.len() ==>
+                #[trigger] visit.ensures((states[i],pairs@[i].0,pairs@[i].1),Ok(states[i+1]));
+        proof {
+            sibling_prefix(pairs@,states,visit,content@,pairs.len() as nat);
+            assert(pairs@.take(pairs.len() as int) =~= pairs@);
+        }
+    }
+    out
+}
+
+/// Leaf callbacks validate the selected record and append only its overlap.
+fn append_chunk_siblings(pairs:Vec<(child_range::Visit,ObjectRecord)>,initial:Vec<u8>,
+    version:ObjectFormatVersion,from:u64,to:u64) -> (out:Result<Vec<u8>,chunk_range::Error>)
+    ensures out matches Ok(bytes) ==> bytes@ == initial@ + sibling_bytes(pairs@,
+        |v:child_range::Visit,r:ObjectRecord| r.contents().2.subrange(
+            chunk_range::begin(v.base,from),chunk_range::limit(v.base,to,r.contents().2.len()))),
+{
+    let visit = |mut bytes:Vec<u8>,v:child_range::Visit,r:ObjectRecord|
+        -> (out:Result<Vec<u8>,chunk_range::Error>)
+        ensures out matches Ok(next) ==> next@ == bytes@ + r.contents().2.subrange(
+            chunk_range::begin(v.base,from),chunk_range::limit(v.base,to,r.contents().2.len())),
+    {
+        let chunk = chunk_range::Chunk::from_record(&r,version,v.length,v.chunks,0)
+            .ok_or(chunk_range::Error::Outside)?;
+        let ghost prefix = bytes@;
+        let mut output = chunk_range::RangeOutput::Buffer(&mut bytes);
+        assert(output.snapshot() == chunk_range::Output::Bytes(prefix));
+        chunk_range::emit(&chunk,v.base,from,to,&mut output)?;
+        let chunk_range::RangeOutput::Buffer(bytes) = output else {
+            assert(false);
+            return Err(chunk_range::Error::Outside);
+        };
+        Ok(bytes.clone())
+    };
+    append_siblings(pairs,initial,visit,Ghost(|v:child_range::Visit,r:ObjectRecord| r.contents().2.subrange(
+        chunk_range::begin(v.base,from),chunk_range::limit(v.base,to,r.contents().2.len()))))
+}
+
 /// Follow ordered batch loading through validation and release of a crossing range.
 fn crossing<L>(children:&[(ObjectId,u64,u64)], version:ObjectFormatVersion, load:L,
     from:u64, to:u64, table:Ghost<spec_fn(ObjectId)->ObjectRecord>)

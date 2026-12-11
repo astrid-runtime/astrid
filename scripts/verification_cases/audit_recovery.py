@@ -242,3 +242,15 @@ def audit_durability_consumers():
         Path("crates/astrid-storage/src/content_dag/child_range.rs"),
         lambda text: replace_once(text, "        assert(pair == pairs@[n]);", "        if pair.0.index == 0 { return Ok(state); }\n        assert(pair == pairs@[n]);"),
     )
+    yield (
+        "chunk range drops the bytes accumulated by earlier siblings",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "        let mut output = chunk_range::RangeOutput::Buffer(&mut bytes);\n"
+            "        assert(output.snapshot() == chunk_range::Output::Bytes(prefix));",
+            "        bytes = Vec::new();\n"
+            "        let mut output = chunk_range::RangeOutput::Buffer(&mut bytes);\n"
+            "        assert(output.snapshot() == chunk_range::Output::Bytes(prefix));",
+        ),
+    )
