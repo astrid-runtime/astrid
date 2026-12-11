@@ -35,6 +35,31 @@ pub(super) fn with_usable_cache<T,E,R,F>(
     Ok(probe())
 }
 
+/// Bind an admitted cache hit to the exact requester and object supplied by the caller.
+pub(super) fn probe_object<P,T,E,R,F>(
+    observed:u8,closed:E,owner:&P,object:ObjectId,recover:R,probe:F,
+) -> (out:Result<Option<T>,E>)
+    where R:FnOnce()->Result<(),E>,F:FnOnce(&P,ObjectId)->Option<T>,
+    requires observed != LIFECYCLE_CLOSED && observed != LIFECYCLE_USABLE ==> recover.requires(()),
+        (observed == LIFECYCLE_USABLE || observed != LIFECYCLE_CLOSED && recover.ensures((),Ok(()))) ==>
+            probe.requires((owner,object)),
+    ensures match out {
+        Ok(result) => observed != LIFECYCLE_CLOSED &&
+            (observed == LIFECYCLE_USABLE || recover.ensures((),Ok(()))) &&
+            probe.ensures((owner,object),result),
+        Err(error) => observed == LIFECYCLE_CLOSED && error == closed ||
+            observed != LIFECYCLE_CLOSED && observed != LIFECYCLE_USABLE && recover.ensures((),Err(error)),
+    },
+{
+    let cached = || -> (out:Option<T>)
+        requires probe.requires((owner,object)),
+        ensures probe.ensures((owner,object),out),
+    {
+        probe(owner,object)
+    };
+    with_usable_cache(observed,closed,recover,cached)
+}
+
 /// The opened file and its generation are replaced together under the reader lock.
 #[derive(Debug)]
 pub(super) struct Reader<F> {

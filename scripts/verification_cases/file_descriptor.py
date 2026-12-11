@@ -71,6 +71,13 @@ def defects():
         Path("verification/hosted_batch_slots.rs"),
     )
 
+    yield (
+        "cache lookup may lose the requesting owner or object",
+        Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
+        lambda s: replace_once(s, "            probe.ensures((owner,object),result),", "            true,"),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+
     source = Path("crates/astrid-storage/src/content_dag/file_wire.rs")
     trace = Path("verification/hosted_file_descriptor.rs")
     for name, old, new in [

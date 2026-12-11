@@ -93,9 +93,14 @@ where
     ) -> Result<Option<Arc<ObjectRecord>>, DurableError> {
         let mut recovery = RecoveryScope::default();
         loop {
-            if let Some(record) =
-                self.with_usable_cache(&mut recovery, || self.object_cache.get(principal, id))?
-            {
+            if let Some(record) = read_admission::probe_object(
+                self.lifecycle.load(std::sync::atomic::Ordering::Acquire),
+                DurableError::Closed,
+                principal,
+                id,
+                || self.lock_usable_with(&mut recovery).map(|_| ()),
+                |owner, object| self.object_cache.get(owner, object),
+            )? {
                 return Ok(Some(record));
             }
             let snapshot = {

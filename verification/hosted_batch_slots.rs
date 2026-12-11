@@ -17,6 +17,22 @@ fn cached_read<T>(observed:u8,recovery:Result<(),u8>,cached:T) -> (out:Result<T,
     crate::read_admission::with_usable_cache(observed,255u8,recover,probe)
 }
 
+/// The production gate passes the caller's keys unchanged to the admitted cache probe.
+fn keyed_cache_read<P:Copy,T,F>(owner:P,id:ObjectId,observed:u8,recovery:Result<(),u8>,probe:F,
+    expected:Ghost<spec_fn(P,ObjectId)->Option<T>>) -> (out:Result<Option<T>,u8>)
+    where F:FnOnce(&P,ObjectId)->Option<T>,
+    requires forall|p:&P,k:ObjectId| #[trigger] probe.requires((p,k)),
+        forall|p:&P,k:ObjectId,r:Option<T>| #[trigger] probe.ensures((p,k),r) ==> r == (expected@)(*p,k),
+    ensures out == match observed {
+        crate::read_admission::LIFECYCLE_USABLE => Ok((expected@)(owner,id)),
+        crate::read_admission::LIFECYCLE_CLOSED => Err(255u8),
+        _ => match recovery { Ok(()) => Ok((expected@)(owner,id)), Err(error) => Err(error) },
+    },
+{
+    let recover = || -> (out:Result<(),u8>) ensures out == recovery, { recovery };
+    crate::read_admission::probe_object(observed,255u8,&owner,id,recover,probe)
+}
+
 fn publish_one<P,F,I>(owner:&P,ids:&[ObjectId],id:ObjectId,loaded:ObjectRecord,probe:F,insert:I,
     cache:Ghost<spec_fn(P,ObjectId)->Option<Arc<ObjectRecord>>>)
     -> (out:Vec<Option<Arc<ObjectRecord>>>)

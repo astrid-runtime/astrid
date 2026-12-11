@@ -449,7 +449,8 @@ The same snapshot supplies the object ID and generation to both the read
 and the retention step. The shared-object cache probe runs only after the
 production lifecycle gate observes a usable engine or guarded recovery
 succeeds. A closed engine refuses the probe, and a recovery error is
-returned unchanged.
+returned unchanged. The checked cache probe carries the exact requesting
+owner and object ID through lifecycle admission.
 Snapshot and point reads share
 the same decoded user UUID binding. The production snapshot address check
 proves that the exact returned key is a canonical `user/` address in the
