@@ -301,3 +301,12 @@ def audit_durability_consumers():
             "    let out = append_siblings(Vec::new(),Vec::new(),append,child_bytes);",
         ),
     )
+    yield (
+        "nested chunk range omits the child induction step",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "            nested_extent(below,pair.0,pair.1,levels,reached,start,end);",
+            "            assert(level_steps(levels(below,pair.0,pair.1),levels,start,end));",
+        ),
+    )

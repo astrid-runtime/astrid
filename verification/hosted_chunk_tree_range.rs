@@ -426,6 +426,7 @@ fn inner_range<R,E,P,L,F>(bytes:&[u8],refs:&[crate::ObjectReference],capacity:u6
             {
                 let plan = child_range::visits(rows,node.base,start,end);
                 loaded.len() == plan.len() &&
+                child_range::covered(plan,start,end) == contribution(node,start,end) &&
                 forall|j:int| 0 <= j < loaded.len() ==>
                     #[trigger] loaded[j] == (plan[j],(record_at@)(plan[j].object))
             }),
@@ -461,6 +462,72 @@ fn inner_range<R,E,P,L,F>(bytes:&[u8],refs:&[crate::ObjectReference],capacity:u6
         }
     }
     out
+}
+
+/// One successful level of reconstruction, with selected visits in read order.
+ghost struct RangeLevel {
+    depth:nat,
+    node:child_range::Visit,
+    record:ObjectRecord,
+    children:Seq<(child_range::Visit,ObjectRecord)>,
+    bytes:Seq<u8>,
+}
+
+spec fn level_steps(level:RangeLevel,levels:spec_fn(nat,child_range::Visit,ObjectRecord)->RangeLevel,
+    start:u64,end:u64) -> bool
+{
+    if level.depth == 0 {
+        &&& child_range::intersects(level.node,start,end)
+        &&& level.record.contents().2.len() == level.node.length
+        &&& level.bytes == level.record.contents().2.subrange(
+            chunk_range::begin(level.node.base,start),
+            chunk_range::limit(level.node.base,end,level.record.contents().2.len()))
+    } else {
+        &&& child_range::covered(level.children.map_values(
+            |pair:(child_range::Visit,ObjectRecord)| pair.0),start,end) == contribution(level.node,start,end)
+        &&& level.bytes == sibling_bytes(level.children,
+            |v:child_range::Visit,r:ObjectRecord| levels((level.depth-1) as nat,v,r).bytes)
+    }
+}
+
+/// A finite chain of successful decoded inner steps and validated leaves
+/// preserves the exact range length through every level.
+proof fn nested_extent(depth:nat,node:child_range::Visit,record:ObjectRecord,
+    levels:spec_fn(nat,child_range::Visit,ObjectRecord)->RangeLevel,
+    reached:spec_fn(nat,child_range::Visit,ObjectRecord)->bool,start:u64,end:u64)
+    requires start <= end, reached(depth,node,record),
+        forall|d:nat,v:child_range::Visit,r:ObjectRecord| d <= depth && #[trigger] reached(d,v,r) ==> {
+            let level = levels(d,v,r);
+            &&& level.depth == d && level.node == v && level.record == r
+            &&& level_steps(level,levels,start,end)
+            &&& (d > 0 ==> forall|i:int| 0 <= i < level.children.len() ==> {
+                let pair = #[trigger] level.children[i];
+                reached((d-1) as nat,pair.0,pair.1)
+            })
+        },
+    ensures levels(depth,node,record).bytes.len() == contribution(node,start,end),
+    decreases depth,
+{
+    let level = levels(depth,node,record);
+    assert(level_steps(level,levels,start,end));
+    if depth == 0 {
+        assert(child_range::intersects(node,start,end));
+        leaf_extent(node,record,start,end);
+    } else {
+        let below = (depth-1) as nat;
+        let pairs = level.children;
+        let plan = pairs.map_values(|pair:(child_range::Visit,ObjectRecord)| pair.0);
+        let bytes = |v:child_range::Visit,r:ObjectRecord| levels(below,v,r).bytes;
+        assert forall|i:int| 0 <= i < plan.len() implies {
+            let pair = #[trigger] pairs[i];
+            pair.0 == plan[i] && bytes(pair.0,pair.1).len() == contribution(plan[i],start,end)
+        } by {
+            let pair = pairs[i];
+            assert(reached(below,pair.0,pair.1));
+            nested_extent(below,pair.0,pair.1,levels,reached,start,end);
+        }
+        sibling_extent(pairs,plan,bytes,start,end);
+    }
 }
 
 /// Follow ordered batch loading through validation and release of a crossing range.
