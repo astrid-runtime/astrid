@@ -335,8 +335,8 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_tree_range.rs"),
         lambda text: replace_once(
             text,
-            "    Ok(bytes.clone())\n}\n\n/// Follow a durable leaf from the captured index",
-            "    Ok(Vec::new())\n}\n\n/// Follow a durable leaf from the captured index",
+            "    Ok(bytes.clone())\n}\n\n/// Use the staged record or the captured authenticated index",
+            "    Ok(Vec::new())\n}\n\n/// Use the staged record or the captured authenticated index",
         ),
     )
     yield (
@@ -344,7 +344,7 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_tree_range.rs"),
         lambda text: replace_once(
             text,
-            "    let out = bytes.clone();\n    assert(out@ == payload_slice(visit,record.contents().2,start,end));",
-            "    let out = Vec::new();\n    assert(out@ == payload_slice(visit,record.contents().2,start,end));",
+            "    let out = bytes.clone();\n    assert(out@ == payload_slice(visit,owned.contents().2,start,end));",
+            "    let out = Vec::new();\n    assert(out@ == payload_slice(visit,owned.contents().2,start,end));",
         ),
     )

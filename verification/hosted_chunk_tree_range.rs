@@ -533,8 +533,9 @@ fn owner_leaf_range<E,L>(plan:&[child_range::Visit],owner:u64,
     Ok(bytes.clone())
 }
 
-/// Follow a durable leaf from the captured index to the released byte range.
+/// Use the staged record or the captured authenticated index for leaf readback.
 fn indexed_leaf_range<D,M,H,I>(visit:child_range::Visit,owner:&u64,generation:u64,
+    staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
     pending:&std::collections::BTreeMap<ObjectId,
         crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
     index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
@@ -545,34 +546,69 @@ fn indexed_leaf_range<D,M,H,I>(visit:child_range::Visit,owner:&u64,generation:u6
         H:FnOnce([u8;8],u64,&[u8])->[u8;32], I:FnOnce(&ObjectRecord)->[u8;32],
     requires vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
         vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
-        !pending@.contains_key(visit.object),
+        vstd::std_specs::btree::btree_map_inv(staged),
+        !staged@.contains_key(visit.object) ==> !pending@.contains_key(visit.object),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
         forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
     ensures out matches Ok(bytes) ==> {
         let id = visit.object;
         &&& bytes.len() == length
-        &&& index@.contains_key(id) && reader.generation == generation
-        &&& exists|record:ObjectRecord,body:Vec<u8>|
+        &&& if staged@.contains_key(id) {
+            bytes@ == payload_slice(visit,staged@[id].contents().2,start,end)
+        } else {
+            &&& index@.contains_key(id) && reader.generation == generation
+            &&& exists|record:ObjectRecord,body:Vec<u8>|
             #[trigger] crate::verified_record::record_at(body@,40,format.scheme,record)
             && body@ == reader.file.image().subrange(index@[id].offset as int+52,
                 index@[id].offset as int+52+index@[id].payload_len)
             && bytes@ == payload_slice(visit,record.contents().2,start,end)
             && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == id.digest())
+        }
     },
 {
-    let Ok(attempt) = crate::hosted_batch_slots::captured_index_selects_the_authenticated_record(
-        owner,visit.object,generation,pending,index,reader,format,hash,identify,
-    ) else { return Err(chunk_range::Error::Outside); };
-    let core::ops::ControlFlow::Break(Some(owned)) = crate::read_admission::finish_attempt(attempt)
+    let id = visit.object;
+    let engine = |captured_owner:&u64,key:ObjectId|
+        -> (out:Result<Option<ObjectRecord>,chunk_range::Error>)
+        requires captured_owner == owner, key == id, !staged@.contains_key(key),
+        ensures out matches Ok(Some(owned)) ==> {
+            &&& index@.contains_key(key) && reader.generation == generation
+            &&& exists|record:ObjectRecord,body:Vec<u8>|
+                #[trigger] owned.same_contents(&record)
+                && #[trigger] crate::verified_record::record_at(body@,40,format.scheme,record)
+                && body@ == reader.file.image().subrange(index@[key].offset as int+52,
+                    index@[key].offset as int+52+index@[key].payload_len)
+                && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == key.digest())
+        },
+    {
+        let Ok(attempt) = crate::hosted_batch_slots::captured_index_selects_the_authenticated_record(
+            captured_owner,key,generation,pending,index,reader,format,hash,identify,
+        ) else { return Err(chunk_range::Error::Outside); };
+        match crate::read_admission::finish_attempt(attempt) {
+            core::ops::ControlFlow::Break(record) => Ok(record),
+            core::ops::ControlFlow::Continue(()) => Err(chunk_range::Error::Outside),
+        }
+    };
+    let copy = |record:&ObjectRecord| -> (out:ObjectRecord)
+        ensures out.same_contents(record),
+    { record.owned_record() };
+    let read = |captured_owner:&u64,key:ObjectId|
+        -> (out:Result<Option<ObjectRecord>,chunk_range::Error>)
+        requires captured_owner == owner, key == id,
+        ensures !staged@.contains_key(key) ==> engine.ensures((captured_owner,key),out),
+    {
+        if staged.contains_key(&key) { Ok(None) } else { engine(captured_owner,key) }
+    };
+    let Ok(owned) = crate::record_source::load(staged,owner,id,copy,read)
         else { return Err(chunk_range::Error::Outside); };
-    let ghost id = visit.object;
-    assert(attempt == crate::read_admission::Attempt::Found(owned));
-    let ghost (record,body) = choose|record:ObjectRecord,body:Vec<u8>|
-        #[trigger] owned.same_contents(&record)
-        && #[trigger] crate::verified_record::record_at(body@,40,format.scheme,record)
-        && body@ == reader.file.image().subrange(index@[id].offset as int+52,
-            index@[id].offset as int+52+index@[id].payload_len)
-        && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == id.digest());
+    proof {
+        if staged@.contains_key(id) {
+            assert(copy.ensures((&staged@[id],),owned));
+            assert(owned.same_contents(&staged@[id]));
+        } else {
+            assert(read.ensures((owner,id),Ok(Some(owned))));
+            assert(engine.ensures((owner,id),Ok(Some(owned))));
+        }
+    }
     let chunk = chunk_range::Chunk::from_record(&owned,version,visit.length,visit.chunks,0)
         .ok_or(chunk_range::Error::Outside)?;
     let mut bytes = Vec::new();
@@ -585,10 +621,20 @@ fn indexed_leaf_range<D,M,H,I>(visit:child_range::Visit,owner:&u64,generation:u6
         assert(false);
         return Err(chunk_range::Error::Outside);
     };
-    assert(bytes@ =~= payload_slice(visit,record.contents().2,start,end));
     let out = bytes.clone();
-    assert(out@ == payload_slice(visit,record.contents().2,start,end));
-    assert(crate::verified_record::record_at(body@,40,format.scheme,record));
+    assert(out@ == payload_slice(visit,owned.contents().2,start,end));
+    proof {
+        if !staged@.contains_key(id) {
+            let (record,body) = choose|record:ObjectRecord,body:Vec<u8>|
+                #[trigger] owned.same_contents(&record)
+                && #[trigger] crate::verified_record::record_at(body@,40,format.scheme,record)
+                && body@ == reader.file.image().subrange(index@[id].offset as int+52,
+                    index@[id].offset as int+52+index@[id].payload_len)
+                && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == id.digest());
+            assert(out@ == payload_slice(visit,record.contents().2,start,end));
+            assert(crate::verified_record::record_at(body@,40,format.scheme,record));
+        }
+    }
     Ok(out)
 }
 
