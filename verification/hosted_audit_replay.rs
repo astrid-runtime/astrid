@@ -813,7 +813,7 @@ mod spill_root {
     }
 
     /// The admitted descriptor and its owning root supply the recursive decoder's node.
-    fn decode_loaded_spill<L,B,Decode,R,E>(
+    pub(super) fn decode_loaded_spill<L,B,Decode,R,E>(
         wrapper:&crate::ObjectRecord,length:u64,maximum:u32,version:crate::ObjectFormatVersion,
         load:L,read:B,decode:Decode,reject:E,
         source:Ghost<spec_fn(crate::ObjectId)->crate::ObjectRecord>,
@@ -1116,6 +1116,121 @@ mod recovery_row {
                         && #[trigger] resolve.ensures((slot,),Ok(bytes))
                         && decode.ensures((&bytes,),Ok(*intent));
                     assert(slot_bytes(slot,bytes,plain,chunked,load,chunk));
+                }
+            }
+        }
+        out
+    }
+
+    spec fn chunked_intent_bytes<L>(wrapper:&crate::ObjectRecord,length:u64,maximum:u32,
+        bytes:Vec<u8>,load:L,source:spec_fn(crate::ObjectId)->crate::ObjectRecord) -> bool
+        where L:Fn(crate::ObjectId)->Result<Option<crate::ObjectRecord>,u8>,
+    {
+        exists|file:crate::ObjectId,descriptor:crate::ObjectRecord,visit:crate::child_range::Visit,
+            root:crate::ObjectRecord,depth:u32|
+            #![trigger load.ensures((file,),Ok(Some(descriptor))), crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source)]
+            crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
+            && load.ensures((file,),Ok(Some(descriptor)))
+            && descriptor.contents().3.len() == 1
+            && descriptor.contents().3[0].fields() == (crate::file_wire::CONTENT@,visit.object,crate::ReferenceKind::Owns)
+            && load.ensures((visit.object,),Ok(Some(root)))
+            && visit.base == 0 && visit.length == length
+            && bytes@ == crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source)
+    }
+
+    /// Resolve the selected checkpoint slot all the way to the exact reconstructed decoder input.
+    fn decode_checkpoint_with_spill<S,Read,L,B,Decode,R>(
+        namespace:&str,key:&str,requested:crate::RootState,recovered:Option<crate::RootState>,
+        overlay:&crate::overlay::OverlayMap,state:S,tree:Option<crate::ObjectId>,load_page:Read,
+        plain:crate::ObjectFormatVersion,chunked:crate::ObjectFormatVersion,file_version:crate::ObjectFormatVersion,
+        maximum:u32,load:L,read:B,decode:Decode,errors:(u8,u8,u8),
+        source:Ghost<spec_fn(crate::ObjectId)->crate::ObjectRecord>,
+    ) -> (out:Result<Option<R>,u8>)
+        where Read:Fn(S,crate::ObjectId)->Result<(S,crate::checkpoint_descent::Loaded),u8>,
+            L:Fn(crate::ObjectId)->Result<Option<crate::ObjectRecord>,u8>+Copy,
+            B:Fn(Vec<crate::ObjectId>)->Result<Vec<Option<crate::ObjectRecord>>,u8>+Copy,
+            Decode:FnOnce(&Vec<u8>)->Result<R,u8>,
+        requires forall|s:S,id:crate::ObjectId| #[trigger] load_page.requires((s,id)),
+            forall|id:crate::ObjectId| #[trigger] load.requires((id,)),
+            forall|ids:Vec<crate::ObjectId>| #[trigger] read.requires((ids,)),
+            forall|ids:Vec<crate::ObjectId>,rows:Vec<Option<crate::ObjectRecord>>,i:int|
+                #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
+                && (#[trigger] rows@[i]).is_some() ==> rows@[i].unwrap().same_contents(&(source@)(ids@[i])),
+            forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
+        ensures ({
+            let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+                + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
+            out matches Ok(Some(intent)) ==> (recovered == Some(requested) && overlay.value_at(address).is_none()
+                ==> exists|root:crate::ObjectId,slot:&Slot,bytes:Vec<u8>|
+                    #![trigger crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot))), decode.ensures((&bytes,),Ok(intent))]
+                    tree == Some(root)
+                    && crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot)))
+                    && decode.ensures((&bytes,),Ok(intent))
+                    && match *slot {
+                        Slot::Inline(data) => bytes@ == data@,
+                        Slot::Spilled{object,length} => exists|wrapper:crate::ObjectRecord|
+                            #[trigger] load.ensures((object,),Ok(Some(wrapper)))
+                            && if wrapper.contents().1 == chunked.number() {
+                                chunked_intent_bytes(&wrapper,length,maximum,bytes,load,source@)
+                            } else {
+                                crate::spill_record::valid_payload(&wrapper,plain,length) && bytes@ == wrapper.contents().2
+                            },
+                    })
+        }),
+    {
+        let load_value = |id:crate::ObjectId| -> (result:Result<crate::ObjectRecord,u8>)
+            ensures result matches Ok(record) ==> load.ensures((id,),Ok(Some(record))),
+        { load(id)?.ok_or(errors.2) };
+        let chunk = |_id:crate::ObjectId,length:u64,wrapper:&crate::ObjectRecord|
+            -> (result:Result<Vec<u8>,u8>)
+            ensures result matches Ok(bytes) ==> chunked_intent_bytes(wrapper,length,maximum,bytes,load,source@),
+        {
+            if length == 0 { return Err(errors.2); }
+            let retain_bytes = |bytes:&Vec<u8>| -> (out:Result<Vec<u8>,u8>)
+                ensures out matches Ok(copy) && copy@ == bytes@,
+            { Ok(bytes.clone()) };
+            let decoded = super::spill_root::decode_loaded_spill(
+                wrapper,length,maximum,file_version,load,read,retain_bytes,errors.2,source)?;
+            let bytes = decoded.ok_or(errors.2)?;
+            proof {
+                let (file,descriptor,visit,root,depth,raw) = choose|file:crate::ObjectId,descriptor:crate::ObjectRecord,
+                    visit:crate::child_range::Visit,root:crate::ObjectRecord,depth:u32,raw:Vec<u8>|
+                    #![trigger load.ensures((file,),Ok(Some(descriptor))), retain_bytes.ensures((&raw,),Ok(bytes)), crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source@)]
+                    crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
+                    && load.ensures((file,),Ok(Some(descriptor)))
+                    && descriptor.contents().3.len() == 1
+                    && descriptor.contents().3[0].fields() == (crate::file_wire::CONTENT@,visit.object,crate::ReferenceKind::Owns)
+                    && load.ensures((visit.object,),Ok(Some(root)))
+                    && visit.base == 0 && visit.length == length
+                    && retain_bytes.ensures((&raw,),Ok(bytes))
+                    && raw@ == crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source@);
+                assert(bytes@ == raw@);
+                assert(chunked_intent_bytes(wrapper,length,maximum,bytes,load,source@));
+            }
+            Ok(bytes)
+        };
+        let out = decode_checkpoint_value(namespace,key,requested,recovered,overlay,state,tree,load_page,
+            plain,chunked,load_value,chunk,decode,errors.0,errors.1,errors.2);
+        proof {
+            let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+                + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
+            if let Ok(Some(intent)) = &out {
+                if recovered == Some(requested) && overlay.value_at(address).is_none() {
+                    let (root,slot,bytes) = choose|root:crate::ObjectId,slot:&Slot,bytes:Vec<u8>|
+                        #![trigger crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot))), decode.ensures((&bytes,),Ok(*intent))]
+                        tree == Some(root)
+                        && crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot)))
+                        && slot_bytes(slot,bytes,plain,chunked,load_value,chunk)
+                        && decode.ensures((&bytes,),Ok(*intent));
+                    if let Slot::Spilled{object,length} = *slot {
+                        let record = choose|r:crate::ObjectRecord| #[trigger] load_value.ensures((object,),Ok(r)) &&
+                            if r.contents().1 == chunked.number() {
+                                chunk.ensures((object,length,&r),Ok(bytes))
+                            } else {
+                                crate::spill_record::valid_payload(&r,plain,length) && bytes@ == r.contents().2
+                            };
+                        assert(load.ensures((object,),Ok(Some(record))));
+                    }
                 }
             }
         }

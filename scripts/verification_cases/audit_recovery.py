@@ -1038,3 +1038,12 @@ def audit_durability_consumers():
             "                Ok(_) => Ok(Vec::new()),\n                Err(crate::spill_record::ResolveError::Source(error))",
         ),
     )
+    yield (
+        "chunked audit checkpoint passes a different spill length",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "                wrapper,length,maximum,file_version,load,read,retain_bytes,errors.2,source)?;",
+            "                wrapper,1,maximum,file_version,load,read,retain_bytes,errors.2,source)?;",
+        ),
+    )
