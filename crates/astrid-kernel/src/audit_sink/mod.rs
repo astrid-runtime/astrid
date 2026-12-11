@@ -146,7 +146,7 @@ pub struct AuditSinkHealth {
     pub persisted: u64,
     /// Calls counted by durable loss entries instead of their own entry.
     pub lost: u64,
-    /// Failed durable append attempts (each is retried).
+    /// Failed durable append attempts or interrupted detached writes.
     pub failed: u64,
     /// Calls that met a full queue and went into a loss entry.
     pub queue_full: u64,
@@ -319,6 +319,7 @@ pub struct KernelAuditSink {
     session_id: SessionId,
     /// Ordered lane and its writer. Producers never block on a full queue.
     queue: Arc<AuditQueue>,
+    detached_http: Arc<crate::runtime_work::RuntimeWork>,
     policy: HostAuditPolicy,
     /// Capsule code identity stamped on every entry this handle writes.
     /// `None` on the kernel's own handle; set on the per-capsule handles the
@@ -379,6 +380,7 @@ impl KernelAuditSink {
         Self {
             session_id: session_id.clone(),
             queue: AuditQueue::new(Arc::clone(&audit_log), session_id, policy, marker),
+            detached_http: Arc::default(),
             policy,
             actor: None,
             audit_log,
@@ -397,6 +399,12 @@ impl KernelAuditSink {
     /// lane run closed.
     pub fn shutdown(&self) {
         self.queue.shutdown();
+    }
+
+    /// Drain detached HTTP submissions before stopping and draining the writer.
+    pub(crate) async fn shutdown_with_detached_http(&self) {
+        self.detached_http.close().await;
+        self.shutdown();
     }
 
     /// Map a neutral host event onto the internal audit action, stamped with
@@ -515,6 +523,27 @@ impl KernelAuditSink {
             .shared
             .lanes()
             .push_call(principal, call, Instant::now());
+        self.finish_enqueue(principal, pushed);
+    }
+
+    fn http_completion_call(
+        &self,
+        principal: &PrincipalId,
+        event: HostAuditEvent<'_>,
+        outcome: HostAuditOutcome<'_>,
+    ) -> Call {
+        let mut action = Self::to_action(event, self.actor.as_deref().cloned());
+        self.stamp_http_sequence(principal, &mut action);
+        let (outcome, detail) = Self::classify(outcome);
+        Call {
+            action,
+            outcome,
+            detail,
+            at: Timestamp::now(),
+        }
+    }
+
+    fn finish_enqueue(&self, principal: &PrincipalId, pushed: Pushed) {
         match pushed {
             Pushed::Folded => {},
             Pushed::Queued | Pushed::Lost => self.queue.shared.wake.notify_one(),
@@ -635,6 +664,88 @@ impl HostAuditSink for KernelAuditSink {
             actor: Some(Arc::new(coverage::to_capsule_actor(&actor))),
             ..self.clone()
         }))
+    }
+
+    fn complete_http_detached(
+        self: Arc<Self>,
+        principal: PrincipalId,
+        completion: astrid_capsule::DetachedHttpCompletion,
+    ) where
+        Self: 'static,
+    {
+        let Some(_permit) = self.detached_http.admit() else {
+            let mut health = self.queue.shared.health();
+            health.dropped_after_shutdown = health.dropped_after_shutdown.saturating_add(1);
+            warn!(
+                security_event = true,
+                "detached HTTP audit completion reported after shutdown"
+            );
+            return;
+        };
+        let (event, outcome) = completion.borrow_event();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            // The dedicated writer owns the response before returning to the
+            // caller. Dropping the caller's runtime cannot cancel its append.
+            self.enqueue(
+                &principal,
+                self.http_completion_call(&principal, event, outcome),
+            );
+            return;
+        }
+        // A synchronous caller can wait for durability without depending on a
+        // separate executor. If runtime construction fails, let the writer
+        // take custody before releasing the shutdown permit.
+        match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => {
+                let receipt = runtime.block_on(self.commit(&principal, event, outcome));
+                if receipt.entry_id.is_none() {
+                    // A direct append that returned no durable entry is not a
+                    // retry. Hand the same record to the writer, which retries
+                    // it or writes one signed loss, before the permit drops.
+                    self.enqueue(
+                        &principal,
+                        self.http_completion_call(&principal, event, outcome),
+                    );
+                }
+            },
+            Err(error) => {
+                warn!(security_event = true, %error, "using audit writer for detached HTTP completion");
+                self.enqueue(
+                    &principal,
+                    self.http_completion_call(&principal, event, outcome),
+                );
+            },
+        }
+    }
+
+    fn complete_http(
+        self: Arc<Self>,
+        principal: PrincipalId,
+        completion: astrid_capsule::DetachedHttpCompletion,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+    where
+        Self: 'static,
+    {
+        let Some(_permit) = self.detached_http.admit() else {
+            self.finish_enqueue(&principal, Pushed::Closed);
+            return Box::pin(std::future::ready(()));
+        };
+        let (event, outcome) = completion.borrow_event();
+        let call = self.http_completion_call(&principal, event, outcome);
+        let (committed, observer) = tokio::sync::oneshot::channel();
+        let pushed = self.queue.shared.lanes().push_waited_http_completion(
+            &principal,
+            call,
+            committed,
+            Instant::now(),
+        );
+        self.finish_enqueue(&principal, pushed);
+        Box::pin(async move {
+            let _ = observer.await;
+        })
     }
 
     fn commit<'a>(

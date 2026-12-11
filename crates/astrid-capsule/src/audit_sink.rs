@@ -30,8 +30,11 @@
 //! before the effect; the effect runs only once a write-ahead entry is
 //! durable.
 
-//! HTTP requests and completions can await a durable receipt through
+//! HTTP requests can await a durable receipt through
 //! [`HostAuditSink::commit`]; append failures remain explicit in that receipt.
+//! A request's completion is handed to [`HostAuditSink::complete_http`], which
+//! waits for the sink to retry it, count a signed loss, or drop it, and
+//! returns no receipt.
 
 mod coverage;
 
@@ -217,13 +220,53 @@ pub trait HostAuditSink: Send + Sync {
         None
     }
 
+    /// Arrange a completion for a caller that cannot await its append.
+    /// Durable sinks can take ownership before returning.
+    fn complete_http_detached(
+        self: std::sync::Arc<Self>,
+        principal: astrid_core::PrincipalId,
+        completion: DetachedHttpCompletion,
+    ) where
+        Self: 'static,
+    {
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(async move {
+                    let (event, outcome) = completion.borrow_event();
+                    self.commit(&principal, event, outcome).await;
+                });
+            },
+            Err(_) => {
+                let (event, outcome) = completion.borrow_event();
+                self.record(&principal, event, outcome);
+            },
+        }
+    }
+
+    /// Wait for an HTTP completion. A durable sink can take ownership before
+    /// returning the future so callers can cancel the wait independently.
+    fn complete_http(
+        self: std::sync::Arc<Self>,
+        principal: astrid_core::PrincipalId,
+        completion: DetachedHttpCompletion,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+    where
+        Self: 'static,
+    {
+        Box::pin(async move {
+            let (event, outcome) = completion.borrow_event();
+            self.commit(&principal, event, outcome).await;
+        })
+    }
+
     /// Append one record and wait until it is durable.
     ///
     /// For records that must not be lost to queue pressure or must precede
-    /// an effect: the HTTP host awaits this before a request leaves the host
-    /// and for the request's completion. A failed append must not fail the
-    /// caller; it returns a receipt without an `entry_id` and is logged. The
-    /// default enqueues the record through [`record`](Self::record) and
+    /// an effect: the HTTP host awaits this before a request leaves the host.
+    /// A request's completion is handed to the lane instead, where capacity
+    /// pressure is accounted as a signed loss. A failed append must not fail
+    /// the caller; it returns a receipt without an `entry_id` and is logged.
+    /// The default enqueues the record through [`record`](Self::record) and
     /// returns an empty receipt.
     fn commit<'a>(
         &'a self,
@@ -233,6 +276,43 @@ pub trait HostAuditSink: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = HostAuditReceipt> + Send + 'a>> {
         self.record(principal, event, outcome);
         Box::pin(std::future::ready(HostAuditReceipt::default()))
+    }
+}
+
+/// Owned HTTP response audit data transferred by a synchronous destructor.
+pub struct DetachedHttpCompletion {
+    /// Receipt of the preceding request entry.
+    pub request: HostAuditReceipt,
+    /// Status observed before completion.
+    pub status: Option<u16>,
+    /// Hash over the observed bytes.
+    pub body_hash: Option<astrid_crypto::ContentHash>,
+    /// Number of observed bytes.
+    pub body_len: u64,
+    /// Whether the complete body was observed.
+    pub complete: bool,
+    /// Provider request identifiers observed on the response.
+    pub request_ids: Vec<(String, String)>,
+    /// Failure detail when the result was unsuccessful.
+    pub failure: Option<String>,
+}
+
+impl DetachedHttpCompletion {
+    /// Borrow the complete event and its outcome from the same record.
+    pub fn borrow_event(&self) -> (HostAuditEvent<'_>, HostAuditOutcome<'_>) {
+        (
+            HostAuditEvent::HttpResponse(HostHttpResponse {
+                request: &self.request,
+                status: self.status,
+                body_hash: self.body_hash,
+                body_len: self.body_len,
+                complete: self.complete,
+                provider_request_ids: &self.request_ids,
+            }),
+            self.failure
+                .as_deref()
+                .map_or(HostAuditOutcome::Allowed, HostAuditOutcome::Failed),
+        )
     }
 }
 

@@ -790,3 +790,77 @@ fn fail_closed_classes_match_the_record_classes() {
         })
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn storage_failure_releases_http_waiters_and_retries_the_records() {
+    let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
+    let session = SessionId::new();
+    let principal = principal();
+    log.set_global_retention_caps(1, u64::MAX).await.unwrap();
+    let request = log
+        .append_with_principal(
+            session.clone(),
+            principal.clone(),
+            AuditAction::FileRead {
+                actor: None,
+                path: "/fills-the-log".into(),
+            },
+            AuthorizationProof::System {
+                reason: "test".into(),
+            },
+            AuditOutcome::success(),
+        )
+        .await
+        .unwrap();
+    let sink = Arc::new(KernelAuditSink::with_policy(
+        Arc::clone(&log),
+        session.clone(),
+        policy(10, 8, 64),
+    ));
+    let submit = || {
+        Arc::clone(&sink).complete_http(
+            principal.clone(),
+            astrid_capsule::DetachedHttpCompletion {
+                request: astrid_capsule::HostAuditReceipt {
+                    sequence: Some(7),
+                    entry_id: Some(request.clone()),
+                },
+                status: Some(206),
+                body_hash: None,
+                body_len: 0,
+                complete: false,
+                request_ids: Vec::new(),
+                failure: None,
+            },
+        )
+    };
+    let first = submit();
+    tokio::time::timeout(std::time::Duration::from_secs(5), first)
+        .await
+        .expect("a failed append releases its observer");
+    assert_eq!(sink.health().persisted, 0);
+    tokio::time::timeout(std::time::Duration::from_secs(5), submit())
+        .await
+        .expect("a queued observer behind a failing append is also released");
+    assert_eq!(sink.health().persisted, 0);
+    log.set_global_retention_caps(1_000, u64::MAX)
+        .await
+        .unwrap();
+    sink.shutdown_with_detached_http().await;
+    let entries = log
+        .get_principal_entries(&session, Some(&principal))
+        .await
+        .unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| matches!(
+                &entry.action,
+                AuditAction::HttpResponse { request_entry_id: Some(id), status: Some(206), .. }
+                    if *id == request
+            ))
+            .count(),
+        2
+    );
+    assert!(log.verify_chain(&session).await.unwrap().valid);
+}

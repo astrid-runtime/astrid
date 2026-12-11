@@ -76,6 +76,7 @@ fn read(path: &str, outcome: HostCallOutcome) -> Call {
 fn describe(slot: &Slot) -> String {
     let kind = match &slot.kind {
         SlotKind::Run { .. } => "run",
+        SlotKind::HttpCompletion { .. } => "http",
         SlotKind::Loss { .. } => "loss",
         SlotKind::Admit { .. } => "admit",
         SlotKind::Gap { .. } => "gap",
@@ -320,4 +321,46 @@ fn chain_with_a_waiting_admission_is_taken_first() {
     assert!(!lanes.urgent());
     let rest: Vec<_> = lanes.take(8, now).iter().map(describe).collect();
     assert_eq!(rest, ["bob:run:1", "bob:run:1", "bob:run:1", "alice:run:1"]);
+}
+
+#[test]
+fn detached_http_completion_is_loss_accounted_at_lane_capacity() {
+    let now = Instant::now();
+    let principal = alice();
+    let mut lanes = Lanes::new(1, false);
+    let body_hash = ContentHash::hash(b"partial");
+    let call = || Call {
+        action: AuditAction::HttpResponse {
+            sequence: 7,
+            run_id: "fixture".into(),
+            request_entry_id: None,
+            status: Some(206),
+            body_hash: Some(body_hash),
+            body_len: 7,
+            complete: false,
+            provider_request_ids: Vec::new(),
+            actor: None,
+        },
+        outcome: HostCallOutcome::Ok,
+        detail: String::new(),
+        at: Timestamp::now(),
+    };
+    assert_eq!(lanes.push_call(&principal, call(), now), Pushed::Queued);
+    for _ in 0..10 {
+        assert_eq!(lanes.push_call(&principal, call(), now), Pushed::Lost);
+    }
+    assert_eq!(lanes.queued_calls, 11);
+    assert_eq!(lanes.queue_full, 10);
+    let slots = lanes.take(11, now);
+    assert_eq!(slots.len(), 2);
+    assert!(matches!(
+        slots[0].request(&SessionId::SYSTEM).2,
+        AuditAction::HttpResponse {
+            sequence: 7, status: Some(206), body_hash: Some(hash), complete: false, ..
+        } if hash == body_hash
+    ));
+    assert!(matches!(
+        slots[1].request(&SessionId::SYSTEM).2,
+        AuditAction::HostCallLoss { calls, .. } if calls.count == 10
+    ));
 }

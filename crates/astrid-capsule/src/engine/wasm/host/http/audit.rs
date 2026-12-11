@@ -43,7 +43,6 @@ use zeroize::Zeroizing;
 
 use crate::audit_sink::{
     HostAuditEvent, HostAuditOutcome, HostAuditReceipt, HostAuditSink, HostHttpRequest,
-    HostHttpResponse,
 };
 use crate::engine::wasm::host_state::HostState;
 
@@ -416,8 +415,8 @@ impl ExchangeInner {
     }
 }
 
-/// A completion record ready to be written through the durable path, so
-/// queue pressure cannot drop it.
+/// A completion record ready for a direct append or detached sink handoff.
+/// A bounded sink can account for detached overflow in a signed loss entry.
 pub(super) struct Completion {
     sink: Arc<dyn HostAuditSink>,
     principal: PrincipalId,
@@ -431,49 +430,42 @@ pub(super) struct Completion {
 }
 
 impl Completion {
-    /// Append the completion and wait until it is durable.
+    /// Hand the completion to the sink and wait until it has been admitted.
+    ///
+    /// The sink owns the append from there: it retries the record, counts one
+    /// signed loss, or drops it under its own rules, so this return is not a
+    /// durability receipt.
     pub(super) async fn commit(self) {
-        let outcome = self
-            .failure
-            .as_deref()
-            .map_or(HostAuditOutcome::Allowed, HostAuditOutcome::Failed);
-        let event = HostAuditEvent::HttpResponse(HostHttpResponse {
-            request: &self.receipt,
-            status: self.status,
-            body_hash: self.body_hash,
-            body_len: self.body_len,
-            complete: self.complete,
-            provider_request_ids: &self.request_ids,
-        });
-        self.sink.commit(&self.principal, event, outcome).await;
+        let (sink, principal, record) = self.into_parts();
+        sink.complete_http(principal, record).await;
     }
 
-    /// Append the completion from a synchronous context: on the current
-    /// runtime when there is one, else through the sink's queue.
+    /// Transfer the completion to the sink from a synchronous context.
     fn detach(self) {
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn(self.commit());
+        let (sink, principal, record) = self.into_parts();
+        sink.complete_http_detached(principal, record);
+    }
+
+    fn into_parts(
+        self,
+    ) -> (
+        Arc<dyn HostAuditSink>,
+        PrincipalId,
+        crate::audit_sink::DetachedHttpCompletion,
+    ) {
+        (
+            self.sink,
+            self.principal,
+            crate::audit_sink::DetachedHttpCompletion {
+                request: self.receipt,
+                status: self.status,
+                body_hash: self.body_hash,
+                body_len: self.body_len,
+                complete: self.complete,
+                request_ids: self.request_ids,
+                failure: self.failure,
             },
-            Err(_) => {
-                let outcome = self
-                    .failure
-                    .as_deref()
-                    .map_or(HostAuditOutcome::Allowed, HostAuditOutcome::Failed);
-                self.sink.record(
-                    &self.principal,
-                    HostAuditEvent::HttpResponse(HostHttpResponse {
-                        request: &self.receipt,
-                        status: self.status,
-                        body_hash: self.body_hash,
-                        body_len: self.body_len,
-                        complete: self.complete,
-                        provider_request_ids: &self.request_ids,
-                    }),
-                    outcome,
-                );
-            },
-        }
+        )
     }
 }
 
