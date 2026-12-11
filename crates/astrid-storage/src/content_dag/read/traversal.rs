@@ -574,6 +574,10 @@ fn append_tree_range<S: ContentSource>(
             shape.ends_file,
             usize::from(child_count),
         )
+        .ok_or(ContentError::InvalidObject {
+            object,
+            detail: "invalid recursive chunk-tree child",
+        })?
         .append(traversal, |traversal, child| {
             let child_shape = ExpectedShape {
                 logical_bytes: child.visit.length,

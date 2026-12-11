@@ -317,8 +317,8 @@ def audit_durability_consumers():
         Path("crates/astrid-storage/src/content_dag/child_range.rs"),
         lambda text: replace_once(
             text,
-            "    Child { visit,record,depth,ends_file }",
-            "    Child { visit,record,depth:parent_depth,ends_file }",
+            "    Some(Child { visit,record,depth,ends_file })",
+            "    Some(Child { visit,record,depth:parent_depth,ends_file })",
         ),
     )
     yield (
@@ -748,5 +748,14 @@ def audit_durability_consumers():
             text,
             "            nested_bytes(below,pair.0,pair.1,levels,reached,start,end);",
             "            assert(level_steps(levels(below,pair.0,pair.1),levels,start,end));",
+        ),
+    )
+    yield (
+        "recursive descent accepts an out-of-range child",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    if parent_depth == 0 || visit.index >= children { return None; }",
+            "    if parent_depth == 0 { return None; }",
         ),
     )

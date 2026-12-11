@@ -490,16 +490,17 @@ pub(super) struct Child<R> {
     pub(super) ends_file:bool,
 }
 
-/// Keep the recursive arguments attached to the selected visit and record.
+/// Admit a recursive step only for a selected child of a nonterminal node.
 pub(super) fn recursive_child<R>(visit:Visit,record:R,parent_depth:u32,parent_ends:bool,children:usize)
-    -> (child:Child<R>)
-    ensures child.visit == visit && child.record == record,
-        child.depth as int == if parent_depth == 0 { 0int } else { parent_depth as int-1 },
-        child.ends_file == (parent_ends &&
-            (if visit.index == usize::MAX { visit.index as int } else { visit.index as int+1 }) == children),
+    -> (out:Option<Child<R>>)
+    ensures out.is_some() == (parent_depth > 0 && visit.index < children),
+        out matches Some(child) ==> child.visit == visit && child.record == record
+            && child.depth as int+1 == parent_depth
+            && child.ends_file == (parent_ends && visit.index as int+1 == children),
 {
+    if parent_depth == 0 || visit.index >= children { return None; }
     let (depth,ends_file) = child_context(parent_depth,parent_ends,visit.index,children);
-    Child { visit,record,depth,ends_file }
+    Some(Child { visit,record,depth,ends_file })
 }
 
 impl<R> Child<R> {

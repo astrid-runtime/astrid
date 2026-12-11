@@ -122,7 +122,7 @@ fn recursive_child_context<R>(depth:u32,parent_ends:bool,visit:child_range::Visi
         out.depth as int+1 == depth,
         out.ends_file == (parent_ends && visit.index as int+1==count),
 {
-    child_range::recursive_child(visit,record,depth,parent_ends,count)
+    child_range::recursive_child(visit,record,depth,parent_ends,count).unwrap()
 }
 
 /// A successful handoff keeps the exact child contribution after the prior bytes.
@@ -850,7 +850,8 @@ pub(super) fn release_child_range<R,F>(pairs:Vec<(child_range::Visit,R)>,context
     let step = |prior:Vec<u8>,visit:child_range::Visit,record:R| -> (result:Result<Vec<u8>,chunk_range::Error>)
         ensures result matches Ok(next) ==> next@ == prior@ + (content@)(visit,record),
     {
-        let child = child_range::recursive_child(visit,record,context.0,context.1,context.2);
+        let child = child_range::recursive_child(visit,record,context.0,context.1,context.2)
+            .ok_or(chunk_range::Error::Outside)?;
         let forward = |buffer:Vec<u8>,selected:child_range::Child<R>| -> (out:Result<Vec<u8>,chunk_range::Error>)
             requires append.requires((buffer,selected)),
             ensures append.ensures((buffer,selected),out),
