@@ -288,6 +288,14 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "secret redaction may register a different value from disclosure",
+            Path("crates/astrid-capsule/src/engine/wasm/host/sys/config.rs"),
+            lambda text: replace_once(text,
+                "&& note.ensures((disclosed,), recorded),",
+                "&& (exists|other: &T| #[trigger] note.ensures((other,), recorded)),"),
+            Path("verification/hosted_config.rs"),
+        ),
+        (
             "declared secret may fall back to a non-secret configuration value",
             Path("crates/astrid-capsule/src/engine/wasm/host/sys/config.rs"),
             lambda text: replace_once(text,

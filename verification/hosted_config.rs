@@ -26,4 +26,17 @@ fn configuration_source_and_key(
     )
 }
 
+/// Only a returned secret reaches the audit redaction adapter.
+fn configuration_redaction_uses_disclosed_value(
+    secret: bool, value: Option<u64>,
+) -> (out: (Option<u64>, Option<u64>))
+    ensures out == (value, if secret { value } else { None }),
+{
+    let receipt = crate::guest_config::note_disclosure(secret, &value,
+        |disclosed: &u64| -> (recorded: u64) ensures recorded == *disclosed,
+        { *disclosed },
+    );
+    (value, receipt)
+}
+
 }

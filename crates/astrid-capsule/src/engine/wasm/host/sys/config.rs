@@ -26,4 +26,23 @@ pub(super) fn config_value<K: Copy, T, Secret, Overlay, Default>(
     }
 }
 
+/// Register the exact disclosed secret with the audit redaction adapter.
+pub(super) fn note_disclosure<T, R, Note>(
+    secret: bool, value: &Option<T>, note: Note,
+) -> (receipt: Option<R>)
+    where Note: FnOnce(&T) -> R,
+    requires forall|disclosed: &T| secret && value == &Some(*disclosed)
+        ==> note.requires((disclosed,)),
+    ensures match (secret, value) {
+        (true, Some(disclosed)) => receipt matches Some(recorded)
+            && note.ensures((disclosed,), recorded),
+        _ => receipt.is_none(),
+    },
+{
+    match (secret, value) {
+        (true, Some(disclosed)) => Some(note(disclosed)),
+        _ => None,
+    }
+}
+
 }

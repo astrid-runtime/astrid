@@ -48,11 +48,10 @@ impl sys::Host for HostState {
                 Some(value) => Some(serde_json::to_string(value).unwrap_or_default()),
             },
         );
-        if secret {
-            // Outbound HTTP audit uses the disclosed value for redaction.
-            self.revealed_secrets
-                .note(value.as_deref().unwrap_or_default());
-        }
+        // Outbound HTTP audit uses the disclosed value for redaction.
+        let _ = config::note_disclosure(secret, &value, |value| {
+            self.revealed_secrets.note(value);
+        });
         Ok(value)
     }
 
