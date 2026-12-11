@@ -62,7 +62,7 @@ impl KvAuditStorage {
     }
 }
 
-const NS_HTTP_PENDING_META: &str = "audit:http_pending_meta";
+pub(super) const NS_HTTP_PENDING_META: &str = "audit:http_pending_meta";
 const VERSION_KEY: &str = "version";
 const VERSION: &[u8] = b"1";
 
@@ -71,13 +71,15 @@ impl KvAuditStorage {
     /// singleton; the append lock also serializes compatibility writers.
     pub(crate) async fn prepare_http_pending_index(&self) -> AuditResult<()> {
         let _guard = super::DURABLE_APPEND_LOCK.lock().await;
-        self.recover_append_intents().await?;
-        match self
-            .store
-            .get(NS_HTTP_PENDING_META, VERSION_KEY)
-            .await
-            .map_err(storage_error)?
-        {
+        let replayed = self.recover_append_intents().await;
+        let version = super::binding::after_write(
+            (NS_HTTP_PENDING_META, VERSION_KEY),
+            replayed,
+            |(namespace, key)| self.store.get(namespace, key),
+        )?
+        .await
+        .map_err(storage_error)?;
+        match version {
             Some(version) if version == VERSION => return Ok(()),
             Some(_) => {
                 return Err(AuditError::StorageError(

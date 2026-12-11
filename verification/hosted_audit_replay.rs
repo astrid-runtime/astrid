@@ -310,4 +310,17 @@ fn finish_first_append(
     replay_intent_removal(selected, global, pending)
 }
 
+/// Startup reaches the pending-index version read only after replay succeeds.
+fn startup_pending_index_after_replay<'a>(
+    namespace: &'a str, key: &'a str, replayed: Result<(), u8>,
+) -> (out: Result<(&'a str, &'a str), u8>)
+    ensures out == match replayed { Ok(()) => Ok((namespace, key)), Err(error) => Err(error) },
+{
+    crate::audit_binding::after_write((namespace, key), replayed,
+        |address: (&'a str, &'a str)| -> (work: (&'a str, &'a str))
+            ensures work == address,
+        { address },
+    )
+}
+
 }

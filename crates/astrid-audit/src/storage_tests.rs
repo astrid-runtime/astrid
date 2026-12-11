@@ -633,6 +633,8 @@ async fn snapshot_namespaces(store: &dyn KvStore) -> Vec<(String, String, Vec<u8
         NS_GLOBAL_METADATA,
         NS_SEGMENT_INDEX,
         NS_KEY_REGISTRY,
+        http_pending::NS_HTTP_PENDING,
+        http_pending::NS_HTTP_PENDING_META,
     ] {
         let mut keys = store.list_keys(namespace).await.unwrap();
         keys.sort();
@@ -723,9 +725,9 @@ async fn a_mismatched_intent_head_is_refused_before_any_replay_write() {
             store: Arc::clone(&fault_store),
         };
         let error = recovered
-            .recover_append_intents()
+            .prepare_http_pending_index()
             .await
-            .expect_err("a mismatched recorded head is refused");
+            .expect_err("startup refuses a mismatched recorded head before preparing the index");
         assert!(
             matches!(
                 &error,
