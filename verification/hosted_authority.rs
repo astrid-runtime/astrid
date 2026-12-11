@@ -180,6 +180,9 @@ mod hosted_clock;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/sys/caller.rs"]
 mod guest_caller;
 mod hosted_caller;
+#[path = "../crates/astrid-capsule/src/engine/wasm/host/sys/config.rs"]
+mod guest_config;
+mod hosted_config;
 #[path = "../crates/astrid-capsule/src/engine/wasm/caller_slot.rs"]
 mod caller_slot;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs"]

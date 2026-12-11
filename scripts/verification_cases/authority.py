@@ -288,6 +288,13 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "declared secret may fall back to a non-secret configuration value",
+            Path("crates/astrid-capsule/src/engine/wasm/host/sys/config.rs"),
+            lambda text: replace_once(text,
+                "        read_secret(key)\n",
+                "        match read_secret(key) { Some(value) => Some(value), None => read_default(key) }\n"),
+        ),
+        (
             "received publisher may be resolved through a different alias",
             Path("crates/astrid-capsule/src/engine/wasm/recv_authority.rs"),
             lambda text: replace_once(text,

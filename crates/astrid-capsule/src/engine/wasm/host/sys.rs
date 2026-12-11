@@ -33,33 +33,27 @@ impl sys::Host for HostState {
         let _device = self
             .begin_device_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
-        // Manifest-declared secrets route through the host-only SecretStore
-        // projections at invocation time, never through `self.config` or the
-        // guest's ordinary KV namespace. Lookup precedence is the effective
-        // principal scope followed by the host/system scope.
-        if self.secret_env.contains(&key) {
-            let value = resolve_secret(self, &key);
-            // Remember the value host-side so outbound HTTP audit
-            // commitments can redact it (see `host::http::audit`).
-            self.revealed_secrets.note(&value);
-            return Ok(if value.is_empty() { None } else { Some(value) });
+        let secret = self.secret_env.contains(&key);
+        let value = config::config_value(
+            key.as_str(),
+            secret,
+            |key| {
+                let value = resolve_secret(self, key);
+                if value.is_empty() { None } else { Some(value) }
+            },
+            |key| self.invocation_env_overlay.as_ref()?.get(key).cloned(),
+            |key| match self.config.get(key) {
+                None => None,
+                Some(serde_json::Value::String(value)) => Some(value.clone()),
+                Some(value) => Some(serde_json::to_string(value).unwrap_or_default()),
+            },
+        );
+        if secret {
+            // Outbound HTTP audit uses the disclosed value for redaction.
+            self.revealed_secrets
+                .note(value.as_deref().unwrap_or_default());
         }
-
-        // Per-invocation env overlay: operator-written values for the
-        // invoking principal, loaded from the host-only typed KV projection.
-        // Wins over `self.config` (manifest/load-time defaults) so the
-        // gateway's env route takes effect without requiring a capsule reload.
-        if let Some(overlay) = self.invocation_env_overlay.as_ref()
-            && let Some(value) = overlay.get(&key)
-        {
-            return Ok(Some(value.clone()));
-        }
-
-        match self.config.get(&key) {
-            None => Ok(None),
-            Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
-            Some(v) => Ok(Some(serde_json::to_string(v).unwrap_or_default())),
-        }
+        Ok(value)
     }
 
     fn get_caller(&mut self) -> Result<CallerContext, ErrorCode> {
@@ -302,6 +296,9 @@ mod sleep_admission;
 
 #[path = "sys/caller.rs"]
 mod caller;
+
+#[path = "sys/config.rs"]
+mod config;
 
 #[path = "sys/clock.rs"]
 mod clock;
