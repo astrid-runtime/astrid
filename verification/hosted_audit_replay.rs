@@ -444,4 +444,43 @@ fn read_recovered_audit_snapshot(
     )
 }
 
+/// Read the exact key from the published root's recovered overlay. Its value or
+/// tombstone takes precedence over the checkpoint result at that address.
+fn read_recovered_audit_overlay(
+    namespace: &str, key: &str, requested: crate::RootState, recovered: Option<crate::RootState>,
+    overlay: &crate::overlay::OverlayMap, checkpoint: Result<Option<Vec<u8>>, u8>,
+) -> (out: Option<Result<Option<Vec<u8>>, u8>>)
+    ensures ({
+        let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+            + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
+        if recovered != Some(requested) { out.is_none() }
+        else { match overlay.value_at(address) {
+            None => out == Some(checkpoint),
+            Some(None) => out == Some(Ok(None)),
+            Some(Some(stored)) => out matches Some(Ok(Some(value))) && value@ == stored@,
+        } }
+    }),
+{
+    let (scope, encoded) = hosted_append_intent_address(namespace, key);
+    let address = crate::encoding::composite(scope.as_bytes(), encoded.as_str().as_bytes());
+    let ghost physical = address@;
+    crate::hot_lookup::at_root(recovered, Some(requested), &address,
+        |key: &Vec<u8>| -> (result: Option<Result<Option<Vec<u8>>, u8>>)
+            requires key@ == physical,
+            ensures match overlay.value_at(physical) {
+                None => result == Some(checkpoint),
+                Some(None) => result == Some(Ok(None)),
+                Some(Some(stored)) => result matches Some(Ok(Some(value))) && value@ == stored@,
+            },
+        {
+            Some(crate::related_selection::read_projected(overlay, key.as_slice(),
+                |key: &[u8]| -> (value: Result<Option<Vec<u8>>, u8>)
+                    requires key@ == physical,
+                    ensures value == checkpoint,
+                { checkpoint },
+            ))
+        },
+    )
+}
+
 }

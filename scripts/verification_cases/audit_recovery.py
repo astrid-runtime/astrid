@@ -187,5 +187,10 @@ def audit_durability_consumers():
     yield (
         "audit readback ignores the recovered root",
         Path("verification/hosted_audit_replay.rs"),
-        lambda text: replace_once(text, "crate::hot_lookup::at_root(recovered, Some(requested), &address,", "crate::hot_lookup::at_root(Some(requested), Some(requested), &address,"),
+        lambda text: replace_once(text, "crate::hot_lookup::at_root(recovered, Some(requested), &address,\n        |physical:", "crate::hot_lookup::at_root(Some(requested), Some(requested), &address,\n        |physical:"),
+    )
+    yield (
+        "audit projection read ignores the recovered overlay",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(text, "Some(crate::related_selection::read_projected(overlay, key.as_slice(),", "Some(crate::related_selection::read_projected(&crate::overlay::OverlayMap::empty(), key.as_slice(),"),
     )
