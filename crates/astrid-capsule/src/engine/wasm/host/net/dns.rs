@@ -84,7 +84,7 @@ fn resolve(state: &HostState, host: &str) -> Result<Vec<String>, ErrorCode> {
     let mut out = Vec::new();
     for addr in resolved {
         if is_safe_ip(addr.ip()) {
-            out.push(addr.to_string());
+            out.push(addr.ip().to_string());
         }
     }
     Ok(out)
