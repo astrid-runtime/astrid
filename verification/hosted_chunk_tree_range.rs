@@ -1,6 +1,7 @@
 //! A range spanning adjacent children emits the left suffix followed by the right prefix.
 use crate::{ObjectId, ObjectRecord, ObjectFormatVersion, child_range, chunk_range};
 use vstd::prelude::*;
+use vstd::std_specs::iter::IteratorSpec;
 
 #[path = "hosted_chunk_range_sources.rs"]
 mod sources;
@@ -1085,11 +1086,17 @@ spec fn sourced_children(record:ObjectRecord,base:u64,range:(u64,u64),
         .map_values(|visit:child_range::Visit| (visit,source(visit.object)))
 }
 
+spec fn sourced_tree(range:(u64,u64),source:spec_fn(ObjectId)->ObjectRecord)
+    -> spec_fn(nat,child_range::Visit,ObjectRecord)->Seq<(child_range::Visit,ObjectRecord)>
+{
+    |_d:nat,v:child_range::Visit,r:ObjectRecord| sourced_children(r,v.base,range,source)
+}
+
 spec fn sourced_range(depth:nat,visit:child_range::Visit,record:ObjectRecord,
     range:(u64,u64),source:spec_fn(ObjectId)->ObjectRecord) -> Seq<u8>
 {
     reconstructed_bytes(depth,visit,record,
-        |_d:nat,v:child_range::Visit,r:ObjectRecord| sourced_children(r,v.base,range,source),range.0,range.1)
+        sourced_tree(range,source),range.0,range.1)
 }
 
 /// Discharge the inner worker's output relation against the deterministic tree.
@@ -1117,11 +1124,126 @@ proof fn exact_inner_range(node:ProofRangeNode,limits:(usize,u64,(u32,u32)),rang
             assert(pairs.map_values(|pair:(child_range::Visit,ObjectRecord)| pair.0)[i] == pairs[i].0);
         }
     }
-    let children = |_d:nat,v:child_range::Visit,r:ObjectRecord| sourced_children(r,v.base,range,source);
+    let children = sourced_tree(range,source);
     let actual = |v:child_range::Visit,r:ObjectRecord| content(depth,v,r);
     same_ordered_output(depth as nat,pairs,actual,children,range.0,range.1);
     reveal_with_fuel(reconstructed_bytes,2);
     assert(children(node.shape.tree_depth as nat,node.path,node.record) == pairs);
+}
+
+/// Reconstruct the selected records with a checked recursive call at each child.
+fn append_sourced_range<E,B>(node:ProofRangeNode,initial:Vec<u8>,version:ObjectFormatVersion,
+    limits:(usize,u64,(u32,u32)),range:(u64,u64),read:B,source:Ghost<spec_fn(ObjectId)->ObjectRecord>)
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where B:Fn(Vec<ObjectId>)->Result<Vec<Option<ObjectRecord>>,E>+Copy,
+    requires node.shape.logical_bytes == node.path.length, node.base_offset == node.path.base,
+        child_range::intersects(node.path,range.0,range.1), range.0 <= range.1,
+        forall|ids:Vec<ObjectId>| #[trigger] read.requires((ids,)),
+        forall|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>,i:int|
+            #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
+            && (#[trigger] rows@[i]).is_some() ==> rows@[i].unwrap() == (source@)(ids@[i]),
+    ensures out matches Ok(bytes) ==> bytes@ == initial@
+        + sourced_range(node.shape.tree_depth as nat,node.path,node.record,range,source@),
+    decreases node.shape.tree_depth,
+{
+    let kind = child_range::range_kind(&node.record,node.shape.tree_depth);
+    match kind {
+        child_range::RangeKind::Leaf => {
+            if node.shape.tree_depth != 0 || node.shape.chunk_count != 1 {
+                return Err(chunk_range::Error::Outside);
+            }
+            let bytes = append_terminal_node(initial,node,version,limits.2,range,true)?;
+            proof { reveal_with_fuel(reconstructed_bytes,2); }
+            Ok(bytes)
+        },
+        child_range::RangeKind::Inner => {
+            let batch = |ids:Vec<ObjectId>| -> (out:Result<Vec<Option<ObjectRecord>>,E>)
+                requires read.requires((ids,)),
+                ensures read.ensures((ids,),out),
+            { read(ids) };
+            let Ok((count,loaded)) = child_range::load_tree(
+                &node.record,version,&node.shape,limits,(node.base_offset,range),batch)
+                else { return Err(chunk_range::Error::Outside); };
+            let ghost pairs = loaded@;
+            proof {
+                let visits = exact_visits(node,range);
+                if loaded.len() > 0 {
+                    let (ids,rows) = choose|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>|
+                        ids@ == child_range::keys(visits) && #[trigger] batch.ensures((ids,),Ok(rows))
+                        && rows.len() == loaded.len()
+                        && forall|i:int| 0 <= i < loaded.len() ==> #[trigger] rows@[i] == Some(pairs[i].1);
+                    assert(read.ensures((ids,),Ok(rows)));
+                    assert forall|i:int| 0 <= i < loaded.len() implies
+                        #[trigger] pairs[i] == (visits[i],(source@)(visits[i].object)) by {
+                        assert(ids@[i] == visits[i].object);
+                        assert(rows@[i] == Some(pairs[i].1));
+                        assert(pairs[i].0 == visits[i]);
+                    }
+                }
+                assert(pairs =~= sourced_children(node.record,node.base_offset,range,source@));
+            }
+            let depth = node.shape.tree_depth;
+            let ghost below = (depth-1) as nat;
+            let ghost children = sourced_tree(range,source@);
+            let ghost prefix = initial@;
+            let mut bytes = initial;
+            let ghost mut i = 0int;
+            let mut iter = loaded.into_iter();
+            loop
+                invariant
+                    0 <= i <= pairs.len(), iter.remaining() == pairs.skip(i),
+                    depth > 0, below + 1 == depth, depth == node.shape.tree_depth,
+                    count == node.record.contents().3.len(),
+                    children == sourced_tree(range,source@),
+                    children(depth as nat,node.path,node.record) == pairs,
+                    prefix == initial@,
+                    forall|j:int| 0 <= j < pairs.len() ==>
+                        child_range::selected_child(node.record,(#[trigger] pairs[j]).0,limits.1,limits.2,node.shape.ends_file,range),
+                    forall|ids:Vec<ObjectId>| #[trigger] read.requires((ids,)),
+                    forall|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>,j:int|
+                        #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= j < ids.len() && j < rows.len()
+                        && (#[trigger] rows@[j]).is_some() ==> rows@[j].unwrap() == (source@)(ids@[j]),
+                    range.0 <= range.1,
+                    bytes@ == prefix + reconstructed_siblings(below,pairs.take(i),children,range.0,range.1),
+                decreases pairs.len()-i,
+            {
+                let Some(pair) = iter.next() else {
+                    assert(i == pairs.len());
+                    proof {
+                        assert(pairs.take(i) =~= pairs);
+                        reveal_with_fuel(reconstructed_bytes,2);
+                        assert(children(depth as nat,node.path,node.record) == pairs);
+                        assert(sourced_range(depth as nat,node.path,node.record,range,source@)
+                            == reconstructed_siblings(below,pairs,children,range.0,range.1));
+                    }
+                    return Ok(bytes);
+                };
+                assert(pair == pairs[i]);
+                let (visit,record) = pair;
+                assert(child_range::selected_child(node.record,visit,limits.1,limits.2,node.shape.ends_file,range));
+                let Some(child) = child_range::recursive_child(visit,record,depth,node.shape.ends_file,usize::from(count))
+                    else { return Err(chunk_range::Error::Outside); };
+                let next = child.into_range_node((),visit);
+                let ghost before = bytes@;
+                assert(next.shape.tree_depth as nat == below && next.path == pair.0 && next.record == pair.1);
+                bytes = append_sourced_range(next,bytes,version,limits,range,read,source)?;
+                proof {
+                    let selected = pairs.take(i+1);
+                    assert(selected.last() == pair);
+                    assert(selected.drop_last() =~= pairs.take(i));
+                    let suffix = reconstructed_bytes(below,pair.0,pair.1,children,range.0,range.1);
+                    assert(suffix == sourced_range(below,pair.0,pair.1,range,source@));
+                    assert(bytes@ == before + suffix);
+                    reveal_with_fuel(reconstructed_siblings,2);
+                    let completed = reconstructed_siblings(below,pairs.take(i),children,range.0,range.1);
+                    assert(reconstructed_siblings(below,selected,children,range.0,range.1) == completed + suffix);
+                    assert((prefix + completed) + suffix =~= prefix + (completed + suffix));
+                    i = i+1;
+                }
+            }
+        },
+        _ => Err(chunk_range::Error::Outside),
+    }
 }
 
 /// The production output gate releases its result only for the actual buffer

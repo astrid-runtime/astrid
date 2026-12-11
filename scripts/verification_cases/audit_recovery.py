@@ -885,3 +885,12 @@ def audit_durability_consumers():
             "    let expected = Seq::empty();",
         ),
     )
+    yield (
+        "executable recursive range skips a selected child",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "                bytes = append_sourced_range(next,bytes,version,limits,range,read,source)?;",
+            "                bytes = bytes.clone();",
+        ),
+    )
