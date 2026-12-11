@@ -353,11 +353,13 @@ where
                     children.push(take_validated_child(handle.object, pointer, computed)?);
                 }
                 for (index, (pointer, child)) in branch.children.iter().zip(&children).enumerate() {
-                    if pointer.lower_bound != child.minimum_key
-                        || pointer.level != child.level
-                        || pointer.totals != child.totals
-                        || child.level.checked_add(1) != Some(branch.level)
-                    {
+                    if !super::checkpoint_summary::admits_validated_child(
+                        pointer,
+                        branch.level,
+                        &child.minimum_key,
+                        child.level,
+                        child.totals,
+                    ) {
                         return Err(invalid(
                             handle.object,
                             "persistent KV child summary disagrees",
@@ -366,7 +368,10 @@ where
                     if let Some(previous) = index
                         .checked_sub(1)
                         .and_then(|previous| children.get(previous))
-                        && previous.maximum_key >= child.minimum_key
+                        && !super::encoding::bytewise_less(
+                            &previous.maximum_key,
+                            &child.minimum_key,
+                        )
                     {
                         return Err(invalid(handle.object, "persistent KV child ranges overlap"));
                     }

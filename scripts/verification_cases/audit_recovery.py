@@ -1155,3 +1155,12 @@ def audit_durability_consumers():
             "self.quota_bytes.checked_add(child.logical_bytes).ok_or(TotalOverflow::QuotaBytes)?",
         ),
     )
+    yield (
+        "checkpoint validation ignores the advertised child quota",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_summary.rs"),
+        lambda text: replace_once(
+            text,
+            "&& pointer.totals.quota_bytes == totals.quota_bytes",
+            "&& pointer.totals.logical_bytes == totals.logical_bytes",
+        ),
+    )

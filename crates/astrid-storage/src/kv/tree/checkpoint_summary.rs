@@ -51,6 +51,24 @@ pub(super) fn sum<I>(rows:&[Child<I,NodeTotals>]) -> (out:Option<NodeTotals>)
     Some(total)
 }
 
+pub(super) open spec fn matches_validated_child<I>(pointer:&Child<I,NodeTotals>,parent_level:u16,
+    minimum:Seq<u8>,level:u16,totals:NodeTotals) -> bool {
+    pointer.lower_bound@ == minimum && pointer.level == level && pointer.totals == totals
+        && level as int + 1 == parent_level
+}
+
+/// Compare the advertised child against the independently validated summary.
+pub(super) fn admits_validated_child<I>(pointer:&Child<I,NodeTotals>,parent_level:u16,
+    minimum:&[u8],level:u16,totals:NodeTotals) -> (accepted:bool)
+    ensures accepted == matches_validated_child(pointer,parent_level,minimum@,level,totals),
+{
+    matches!(encoding::bytewise_cmp(&pointer.lower_bound,minimum),std::cmp::Ordering::Equal)
+        && pointer.level == level && pointer.totals.entries == totals.entries
+        && pointer.totals.logical_bytes == totals.logical_bytes
+        && pointer.totals.quota_bytes == totals.quota_bytes
+        && level.checked_add(1) == Some(parent_level)
+}
+
 /// Check fence ordering before evaluating sums, preserving native error precedence.
 fn canonical<I>(rows:&[Child<I,NodeTotals>],expected:NodeTotals) -> (out:Option<bool>)
     ensures out == if !ordered(rows@,rows.len() as nat) { Some(false) } else {
