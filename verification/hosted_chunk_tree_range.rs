@@ -80,6 +80,69 @@ fn load_visits<R,E,L>(plan:&[child_range::Visit], read:L,
     out
 }
 
+/// Compose the native ordered batch with its staged-or-owner-scoped source.
+/// Duplicate visits remain distinct positions, each with its selected record.
+fn load_owner_visits<E,L>(
+    plan: &[child_range::Visit], owner: u64,
+    staged: &std::collections::BTreeMap<ObjectId,ObjectRecord>, engine: L,
+    expected: Ghost<spec_fn(ObjectId)->Option<ObjectRecord>>,
+) -> (out: Result<Vec<(child_range::Visit,std::sync::Arc<ObjectRecord>)>,
+    child_range::LoadError<crate::record_source::Error<E>>>)
+    where L: Fn(&u64,ObjectId)->Result<Option<std::sync::Arc<ObjectRecord>>,E> + Copy,
+    requires vstd::std_specs::btree::btree_map_inv(staged),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|p:&u64,id:ObjectId| #[trigger] engine.requires((p,id)),
+        forall|p:&u64,id:ObjectId,r:std::sync::Arc<ObjectRecord>|
+            #[trigger] engine.ensures((p,id),Ok(Some(r))) ==> *p == owner && (expected@)(id) == Some(*r),
+    ensures out matches Ok(rows) ==> rows.len() == plan.len() &&
+        forall|i:int| 0 <= i < rows.len() ==> #[trigger] rows@[i].0 == plan@[i] &&
+            if staged@.contains_key(plan@[i].object) {
+                rows@[i].1.same_contents(&staged@[plan@[i].object])
+            } else { (expected@)(plan@[i].object) == Some(*rows@[i].1) },
+{
+    let read = |id: ObjectId| -> (out: Result<Option<std::sync::Arc<ObjectRecord>>,crate::record_source::Error<E>>)
+        ensures out matches Ok(Some(r)) ==> if staged@.contains_key(id) {
+            r.same_contents(&staged@[id])
+        } else { (expected@)(id) == Some(*r) },
+    { Ok(Some(crate::record_source::load(staged,&owner,id,crate::record_source::shared,engine)?)) };
+    let batch = |ids: Vec<ObjectId>| -> (out: Result<Vec<Option<std::sync::Arc<ObjectRecord>>>,crate::record_source::Error<E>>)
+        ensures out matches Ok(rows) ==> rows.len() == ids.len() &&
+            forall|i:int| 0 <= i < rows.len() && #[trigger] rows@[i].is_some() ==>
+                (if staged@.contains_key(ids@[i]) { rows@[i].unwrap().same_contents(&staged@[ids@[i]]) }
+                    else { (expected@)(ids@[i]) == Some(*rows@[i].unwrap()) }),
+    {
+        let result = child_range::read_in_order(&ids,read);
+        proof {
+            if let Ok(rows) = &result {
+                assert forall|i:int| 0 <= i < rows.len() && #[trigger] rows@[i].is_some() implies
+                    (if staged@.contains_key(ids@[i]) { rows@[i].unwrap().same_contents(&staged@[ids@[i]]) }
+                        else { (expected@)(ids@[i]) == Some(*rows@[i].unwrap()) }) by {
+                    assert(read.ensures((ids@[i],),Ok(rows@[i])));
+                }
+            }
+        }
+        result
+    };
+    let out = child_range::load(plan,batch);
+    proof {
+        if let Ok(pairs) = &out {
+            if plan.len() > 0 {
+                let (ids,rows) = choose|ids:Vec<ObjectId>,rows:Vec<Option<std::sync::Arc<ObjectRecord>>>|
+                    ids@ == child_range::keys(plan@) && #[trigger] batch.ensures((ids,),Ok(rows)) && rows.len() == pairs.len()
+                    && forall|i:int| 0 <= i < pairs.len() ==> #[trigger] pairs@[i].0 == plan@[i] && rows@[i] == Some(pairs@[i].1);
+                assert forall|i:int| 0 <= i < pairs.len() implies #[trigger] pairs@[i].0 == plan@[i] &&
+                    if staged@.contains_key(plan@[i].object) {pairs@[i].1.same_contents(&staged@[plan@[i].object])}
+                    else {(expected@)(plan@[i].object) == Some(*pairs@[i].1)} by {
+                    assert(ids@[i] == plan@[i].object);
+                    assert(pairs@[i].0 == plan@[i]);
+                    assert(rows@[i] == Some(pairs@[i].1));
+                }
+            }
+        }
+    }
+    out
+}
+
 fn crossing<L>(children:&[(ObjectId,u64,u64)], version:ObjectFormatVersion, load:L,
     from:u64, to:u64, output:&mut chunk_range::RangeOutput, table:Ghost<spec_fn(ObjectId)->ObjectRecord>)
     -> (out:Result<(),chunk_range::Error>)

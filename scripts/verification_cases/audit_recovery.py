@@ -216,3 +216,8 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "Ok(record) => load.ensures((object,),Ok(Some(record))),", "Ok(_) => true,"),
         Path("verification/hosted_chunk_tree_range.rs"),
     )
+    yield (
+        "chunk batch substitutes the selected source object",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(text, "source::load(staged,&owner,id,crate::record_source::shared,engine)", "source::load(staged,&owner,ObjectId::new([0;32]),crate::record_source::shared,engine)"),
+    )
