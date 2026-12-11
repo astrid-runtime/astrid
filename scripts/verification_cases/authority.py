@@ -234,6 +234,14 @@ def defects():
             lambda text: replace_once(text, "if workers.is_empty() && services.is_empty()", "if workers.is_empty()"),
         ),
         (
+            "persistent monitor wait may use a different registry",
+            Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/cleanup.rs"),
+            lambda text: replace_once(text,
+                "wait.ensures((registry,),out),",
+                "exists|other:I| #[trigger] wait.ensures((other,),out),"),
+            Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/cleanup.rs"),
+        ),
+        (
             "Wasm unload retry may ignore remaining run workers",
             Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
             lambda text: replace_once(text,

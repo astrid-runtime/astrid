@@ -11,6 +11,31 @@ use vstd::std_specs::{
 verus! {
 broadcast use {vstd::std_specs::hash::group_hash_axioms, vstd::seq_lib::group_seq_properties};
 
+/// Start the monitor wait only after the registry has been sealed and swept.
+pub(super) fn seal_sweep_wait<I,T,Seal,Sweep,Wait>(
+    registry:I, seal:Seal, sweep:Sweep, wait:Wait,
+) -> (out:T)
+    where I:Copy, Seal:FnOnce(I), Sweep:FnOnce(I), Wait:FnOnce(I)->T,
+    requires seal.requires((registry,)), sweep.requires((registry,)), wait.requires((registry,)),
+    ensures seal.ensures((registry,),()), sweep.ensures((registry,),()),
+        wait.ensures((registry,),out),
+{
+    seal(registry);
+    sweep(registry);
+    wait(registry)
+}
+
+#[cfg(verus_keep_ghost)]
+fn monitor_wait_uses_the_sealed_registry(registry:u64) -> (out:u64)
+    ensures out == registry,
+{
+    seal_sweep_wait(registry,
+        |_:u64| {},
+        |_:u64| {},
+        |selected:u64| -> (out:u64) ensures out == selected, { selected },
+    )
+}
+
 /// Replace the live registry while holding its mutex. Reap the old map after unlock.
 pub(super) fn take_all<K: Eq + Hash, T>(entries: &mut HashMap<K,T>) -> (drained: HashMap<K,T>)
     requires hash_map_inv(old(entries)),

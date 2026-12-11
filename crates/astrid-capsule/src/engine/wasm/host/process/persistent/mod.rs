@@ -649,12 +649,16 @@ impl PersistentProcessRegistry {
     /// Seal registration and wait for every monitor, including those whose
     /// entries were already removed by a principal or the idle reaper.
     pub(crate) async fn shutdown_and_wait(&self) {
-        {
-            let _entries = self.lock();
-            self.monitors.close();
-        }
-        self.shutdown();
-        self.monitors.wait().await;
+        cleanup::seal_sweep_wait(
+            self,
+            |registry| {
+                let _entries = registry.lock();
+                registry.monitors.close();
+            },
+            Self::shutdown,
+            |registry| registry.monitors.wait(),
+        )
+        .await;
     }
 
     /// Kill and remove entries owned by one retiring principal only.
