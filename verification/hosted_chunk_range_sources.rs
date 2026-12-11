@@ -185,6 +185,55 @@ spec fn staged_or_durable(id:ObjectId,record:ObjectRecord,staged:Map<ObjectId,Ob
     } else { authentic_child(id,record,index,image,scheme,digest) }
 }
 
+proof fn same_content_witness(left:&ObjectRecord,right:&ObjectRecord,common:&ObjectRecord)
+    requires left.same_contents(common), right.same_contents(common),
+    ensures left.same_contents(right),
+{
+    assert forall|i:int| 0 <= i < left.contents().3.len() implies
+        (#[trigger] left.contents().3[i]).fields() == (#[trigger] right.contents().3[i]).fields() by {
+        assert(left.contents().3[i].fields() == common.contents().3[i].fields());
+        assert(right.contents().3[i].fields() == common.contents().3[i].fields());
+    }
+}
+
+/// Two successful observations from one captured source agree on logical contents.
+proof fn same_captured_record(id:ObjectId,left:ObjectRecord,right:ObjectRecord,staged:Map<ObjectId,ObjectRecord>,
+    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,owner:u64,
+    pending:Map<ObjectId,ObjectRecord>,members:Set<ObjectId>,generations:(u64,u64),
+    index:Map<ObjectId,crate::ArenaLocation>,image:Seq<u8>,scheme:crate::root_wire::Scheme,
+    digest:spec_fn(ObjectRecord)->Seq<u8>)
+    requires staged_or_durable(id,left,staged,warm,owner,pending,members,generations.0,generations.1,index,image,scheme,digest),
+        staged_or_durable(id,right,staged,warm,owner,pending,members,generations.0,generations.1,index,image,scheme,digest),
+    ensures left.same_contents(&right),
+{
+    if staged.contains_key(id) {
+        same_content_witness(&left,&right,&staged[id]);
+    } else if warm.is_some() && warm.unwrap().0 == owner && warm.unwrap().1 == id {
+        same_content_witness(&left,&right,&*warm.unwrap().2);
+    } else if pending.contains_key(id) {
+        same_content_witness(&left,&right,&pending[id]);
+    } else {
+        let a = choose|r:ObjectRecord| #[trigger] left.same_contents(&r)
+            && crate::verified_record::record_at(image.subrange(index[id].offset as int+52,
+                index[id].offset as int+52+index[id].payload_len),40,scheme,r)
+            && digest(r) == id.digest();
+        let b = choose|r:ObjectRecord| #[trigger] right.same_contents(&r)
+            && crate::verified_record::record_at(image.subrange(index[id].offset as int+52,
+                index[id].offset as int+52+index[id].payload_len),40,scheme,r)
+            && digest(r) == id.digest();
+        let body = image.subrange(index[id].offset as int+52,index[id].offset as int+52+index[id].payload_len);
+        crate::verified_record::same_decoded_record(body,40,scheme,a,b);
+        assert(right.same_contents(&a)) by {
+            assert forall|i:int| 0 <= i < right.contents().3.len() implies
+                (#[trigger] right.contents().3[i]).fields() == a.contents().3[i].fields() by {
+                assert(right.contents().3[i].fields() == b.contents().3[i].fields());
+                assert(a.contents().3[i].fields() == b.contents().3[i].fields());
+            }
+        };
+        same_content_witness(&left,&right,&a);
+    }
+}
+
 spec fn staged_durable_batch(rows:Seq<(child_range::Visit,ObjectRecord)>,
     plan:Seq<child_range::Visit>,staged:Map<ObjectId,ObjectRecord>,
     warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,owner:u64,

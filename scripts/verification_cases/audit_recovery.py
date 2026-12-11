@@ -930,3 +930,12 @@ def audit_durability_consumers():
             "    crate::verified_record::same_decoded_record(Seq::empty(),40,scheme,left,right);",
         ),
     )
+    yield (
+        "captured source compares indexed records against an unrelated frame",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "        crate::verified_record::same_decoded_record(body,40,scheme,a,b);",
+            "        crate::verified_record::same_decoded_record(Seq::empty(),40,scheme,a,b);",
+        ),
+    )
