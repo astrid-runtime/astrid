@@ -428,3 +428,12 @@ def audit_durability_consumers():
             "                current_pending,current_index,",
         ),
     )
+    yield (
+        "warm chunk batch uses the stored key in place of the requested key",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "                *cache_owner,*captured_owner,*cache_key,key,std::sync::Arc::clone(cached),lifecycle,recovery,0,0,",
+            "                *cache_owner,*captured_owner,*cache_key,*cache_key,std::sync::Arc::clone(cached),lifecycle,recovery,0,0,",
+        ),
+    )
