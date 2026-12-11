@@ -71,7 +71,7 @@ use config::{
 };
 use entry::{
     ExitCleanup, HostSignal, PersistentEntry, Phase, ProcessCore, current_exit, is_unobserved,
-    map_signal, reap_entry, send_signal, spawn_monitor, spawn_ring_reader, wait_for_exit,
+    map_signal, reap_entry, signal_running, spawn_monitor, spawn_ring_reader, wait_for_exit,
 };
 use ids::mint_id;
 use ring::{LogRing, Stream, decode_cursor, encode_cursor};
@@ -435,6 +435,10 @@ impl PersistentProcessRegistry {
 
     /// Fire-and-forget signal to the child's process group. A signal to an
     /// already-exited (but unreaped) id is an idempotent success.
+    ///
+    /// The signal is sent under the core lock while the row is running, so it
+    /// cannot name a pid after the monitor has published that it lost the
+    /// child.
     pub(in crate::engine::wasm::host::process) fn signal(
         &self,
         id: &str,
@@ -443,14 +447,7 @@ impl PersistentProcessRegistry {
         sig: ProcessSignal,
     ) -> Result<(), ErrorCode> {
         let r = self.resolve(id, principal, capsule_id)?;
-        if r.core
-            .lock()
-            .map(|c| c.phase != Phase::Running)
-            .unwrap_or(true)
-        {
-            return Ok(());
-        }
-        send_signal(r.os_pid, map_signal(sig))
+        signal_running(&r.core, r.os_pid, map_signal(sig)).map(|_| ())
     }
 
     /// Write to stdin (requires `keep-stdin-open`).
@@ -547,6 +544,7 @@ impl PersistentProcessRegistry {
     /// sweep removes it. After a confirmed exit, `stop` removes the row and
     /// waits up to `MAX_STOP_GRACE` for the monitor's cleanup before returning
     /// the confirmed exit. The monitor retains cleanup ownership on timeout.
+    /// Every signal is sent under the core lock while the row is running.
     pub(in crate::engine::wasm::host::process) async fn stop(
         &self,
         id: &str,
@@ -575,8 +573,9 @@ impl PersistentProcessRegistry {
                 }
                 confirmed_exit(Ok(*rx.borrow()), r.os_pid)?
             } else {
-                refuse_if_unobserved(&r.core)?;
-                let _ = send_signal(r.os_pid, HostSignal::Term);
+                if !stop_signal(&r.core, r.os_pid, HostSignal::Term)? {
+                    refuse_if_unobserved(&r.core)?;
+                }
                 match tokio::time::timeout(grace, wait_for_exit(&mut rx)).await {
                     Err(_) => {
                         refuse_if_unobserved(&r.core)?;
@@ -587,8 +586,9 @@ impl PersistentProcessRegistry {
                         if recorded.is_some() || !monitor_open {
                             confirmed_exit(Ok(recorded), r.os_pid)?
                         } else {
-                            refuse_if_unobserved(&r.core)?;
-                            let _ = send_signal(r.os_pid, HostSignal::Kill);
+                            if !stop_signal(&r.core, r.os_pid, HostSignal::Kill)? {
+                                refuse_if_unobserved(&r.core)?;
+                            }
                             let observation =
                                 tokio::time::timeout(MAX_STOP_GRACE, wait_for_exit(&mut rx)).await;
                             refuse_if_unobserved(&r.core)?;
@@ -754,6 +754,17 @@ fn refuse_if_unobserved(core: &Arc<Mutex<ProcessCore>>) -> Result<(), ErrorCode>
     } else {
         Ok(())
     }
+}
+
+/// Send a stop signal under the core lock. `Ok(false)` means the row is no
+/// longer running. A signal the kernel refuses is not an error here: the wait
+/// that follows is what confirms the exit.
+fn stop_signal(
+    core: &Arc<Mutex<ProcessCore>>,
+    os_pid: u32,
+    sig: HostSignal,
+) -> Result<bool, ErrorCode> {
+    signal_running(core, os_pid, sig).or(Ok(true))
 }
 
 fn confirmed_exit(

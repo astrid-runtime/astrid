@@ -569,6 +569,28 @@ fn reaped_leader_with_group_member() -> (
     u32,
     GroupMember,
 ) {
+    let (leader, stdout, stderr, leader_pid, member) = group_leader_with_member();
+    let leader_nix = nix::unistd::Pid::from_raw(i32::try_from(leader_pid).expect("leader pid"));
+    // Reap the leader out from under the `Child` so the monitor's wait fails
+    // instead of recording an exit. Kill the pid, not the group.
+    nix::sys::signal::kill(leader_nix, nix::sys::signal::Signal::SIGKILL).expect("kill leader");
+    nix::sys::wait::waitpid(leader_nix, None).expect("reap leader");
+    assert!(
+        member.alive(),
+        "reaping the leader must not signal its group"
+    );
+    (leader, stdout, stderr, leader_pid, member)
+}
+
+/// Spawn a process-group leader and join a second child to its group.
+#[cfg(unix)]
+fn group_leader_with_member() -> (
+    tokio::process::Child,
+    tokio::process::ChildStdout,
+    tokio::process::ChildStderr,
+    u32,
+    GroupMember,
+) {
     use std::os::unix::process::CommandExt as _;
 
     let mut leader_cmd = std::process::Command::new("sleep");
@@ -601,17 +623,18 @@ fn reaped_leader_with_group_member() -> (
         leader_pgid,
         "member must share the leader group"
     );
-
-    // Reap the leader out from under the `Child` so the monitor's wait fails
-    // instead of recording an exit. Kill the pid, not the group.
-    let leader_nix = nix::unistd::Pid::from_raw(leader_pgid);
-    nix::sys::signal::kill(leader_nix, nix::sys::signal::Signal::SIGKILL).expect("kill leader");
-    nix::sys::wait::waitpid(leader_nix, None).expect("reap leader");
-    assert!(
-        member.alive(),
-        "reaping the leader must not signal its group"
-    );
     (leader, stdout, stderr, leader_pid, member)
+}
+
+/// A signal takes a little while to land, so keep asking the member for the
+/// whole budget.
+#[cfg(unix)]
+async fn assert_member_keeps_running(member: &mut GroupMember, budget: Duration) {
+    let deadline = Instant::now() + budget;
+    while Instant::now() < deadline {
+        assert_member_running(member, "within the watch window");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 #[cfg(unix)]
@@ -718,6 +741,105 @@ async fn lost_monitor_is_terminal_and_does_not_signal() {
             },
             Err(error) => panic!("observe the control child: {error}"),
         }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stored_pid_is_signalled_only_under_the_core_lock() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::Phase;
+    use super::entry::{HostSignal, send_signal, signal_running_with};
+
+    let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
+    let principal = PrincipalId::new("owner").unwrap();
+    let (child, stdout, stderr, pid) = spawn_raw("exec sleep 60");
+    let id = registry
+        .spawn(params(&principal, "cap", child, stdout, stderr, pid, 1))
+        .unwrap();
+    let resolved = registry.resolve(&id, &principal, "cap").unwrap();
+    let core = Arc::clone(&resolved.core);
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&sent);
+
+    // SIGCONT leaves a sleeping child alone. The point is the lock.
+    let was_sent = signal_running_with(
+        &resolved.core,
+        resolved.os_pid,
+        HostSignal::Cont,
+        |pid, sig| {
+            assert!(
+                core.try_lock().is_err(),
+                "a stored pid is signalled under the core lock"
+            );
+            counted.fetch_add(1, Ordering::SeqCst);
+            send_signal(pid, sig)
+        },
+    )
+    .unwrap();
+    assert!(was_sent);
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+
+    core.lock().unwrap().phase = Phase::Unobserved;
+    let was_sent =
+        signal_running_with(&resolved.core, resolved.os_pid, HostSignal::Kill, |_, _| {
+            panic!("a row that is not running is never signalled")
+        })
+        .unwrap();
+    assert!(!was_sent);
+    assert_eq!(sent.load(Ordering::SeqCst), 1);
+    registry.shutdown();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn retirement_does_not_signal_a_child_this_process_no_longer_owns() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    use super::entry::retire_child;
+
+    let (mut lost, _stdout, _stderr, _pid, mut member) = reaped_leader_with_group_member();
+    assert!(
+        retire_child(&mut lost).await.is_err(),
+        "a reaped leader has no status left to read"
+    );
+    // The handle's own drop kill names the reaped pid, so keep it.
+    std::mem::forget(lost);
+    assert_member_running(&mut member, "after retiring a lost child");
+    assert_member_keeps_running(&mut member, Duration::from_millis(100)).await;
+
+    let (mut live, _stdout, _stderr, _pid, mut member) = group_leader_with_member();
+    let status = retire_child(&mut live)
+        .await
+        .expect("a running child is killed and reaped");
+    assert_eq!(status.signal(), Some(9), "the child is killed");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while matches!(member.0.try_wait(), Ok(None)) {
+        assert!(
+            Instant::now() < deadline,
+            "the group signal must reach the member"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn retirement_seen_with_a_lost_child_does_not_signal_its_group() {
+    for _ in 0..8 {
+        let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
+        let principal = PrincipalId::new("owner").unwrap();
+        let (child, stdout, stderr, pid, mut member) = reaped_leader_with_group_member();
+        registry
+            .spawn(params(&principal, "cap", child, stdout, stderr, pid, 1))
+            .unwrap();
+        // Retire the row before yielding, so the monitor's first poll sees the
+        // failed wait and the retirement together.
+        registry.shutdown_for(&principal);
+        registry.shutdown_and_wait().await;
+        assert_member_running(&mut member, "retired next to a lost child");
+        assert_member_keeps_running(&mut member, Duration::from_millis(40)).await;
     }
 }
 
