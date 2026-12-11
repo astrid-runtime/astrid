@@ -185,6 +185,7 @@ fn resolve_projection<P: Clone + Ord, E: KvProjectionEngine<P>>(
         captured,
         |owner, id| super::memo_projection::current(&validation.projections.lock(), owner, id),
         |owner, id| decode_kv_component(engine, owner, id, validation),
+        |id| invalid(id, "decoded KV projection disagrees with the captured head"),
     )
 }
 

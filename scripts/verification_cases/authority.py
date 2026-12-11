@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "a cold snapshot can publish a projection for another head",
+            Path("crates/astrid-storage/src/kv/tree/memo_projection.rs"),
+            lambda text: replace_once(text,
+                "    if !p.matches(id) {",
+                "    if false {"),
+        ),
+        (
             "snapshot operation can use a context from a different header",
             Path("crates/astrid-storage/src/kv/tree/root_capture.rs"),
             lambda text: replace_once(text,
@@ -872,8 +879,8 @@ def marker_batch_consumers():
     for label, clause, weaker in [
         ("captured snapshot", "out == Ok((captured.unwrap(),None))", "out.is_ok()"),
         ("current snapshot", "p.head == Some(id) && lookup.ensures((owner,id),Some(p))", "p.head == Some(id)"),
-        ("cold projection", "decode.ensures((owner,id),Ok((p,c)))", "true"),
-        ("cold rejection", "&& decode.ensures((owner,id),Err(e))", ""),
+        ("cold projection", "None) && decode.ensures((owner,id),Ok((p,c))),", "None),"),
+        ("cold rejection", "decode.ensures((owner,id),Err(e))\n                ||", "true\n                ||"),
     ]:
         yield (
             f"KV projection selection loses {label}", projection,

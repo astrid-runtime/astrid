@@ -135,7 +135,11 @@ fn projection_for_root(
     requires vstd::std_specs::btree::btree_map_inv(before),vstd::std_specs::btree::btree_map_inv(now),
     ensures if before@.contains_key(owner) && before@[owner].head==Some(head) {out == Ok((before@[owner],None))}
         else if now@.contains_key(owner) && now@[owner].head==Some(head) {out == Ok((now@[owner],None))}
-        else {match cold {Ok((p,c)) => out==Ok((p,Some(c))),Err(e) => out==Err(e)}},
+        else {match cold {
+            Ok((p,c)) if p.head == Some(head) => out==Ok((p,Some(c))),
+            Ok(_) => out==Err(3u8),
+            Err(e) => out==Err(e),
+        }},
 {
     assert(vstd::laws_cmp::obeys_cmp::<u64>());
     assert(vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>());
@@ -150,7 +154,9 @@ fn projection_for_root(
         #[trigger] lookup.ensures((&owner,head),Some(m)) implies m.head == Some(head) by {
         assert(m == now@[owner]);
     }
-    crate::memo_projection::resolve(&owner,head,captured,lookup,decode)
+    crate::memo_projection::resolve(&owner,head,captured,lookup,decode,
+        |_: ObjectId| -> (error: u8) ensures error == 3u8, { 3u8 },
+    )
 }
 
 }

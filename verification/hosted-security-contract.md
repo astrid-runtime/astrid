@@ -788,7 +788,9 @@ composition connects the decoded link address and user key to the exact
 UUID and optional display name handed to the guest response. The native
 tree reader samples one root and uses its decoded header for both the context
 constructor and the related reads. The checked handoff ties the context and
-both reads to that header. Physical root and content acquisition, JSON decoding,
+both reads to that header. A cold projection decode must return the captured
+component head before its projection or checkpoint certificate can be used.
+Physical root and content acquisition, JSON decoding,
 scheduler behavior and recovery still require refinement to those contracts. See the
 [guest identity register](hosted-guest-effect-register.md#guest-identity-effect-register)
 for the operation-level evidence and open obligations.

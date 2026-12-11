@@ -92,21 +92,28 @@ pub(super) fn read_root<P,G,T,E,L,Z,D>(owner:&P,root:super::RootState,graph:L,em
 
 /// Prefer the already captured projection, then query the current owner memo,
 /// then decode the addressed component. Only decoding produces a certificate.
-pub(super) fn resolve<P,B,C,E,L,D>(owner:&P,id:ObjectId,captured:Option<Projection<B>>,lookup:L,decode:D)
+pub(super) fn resolve<P,B,C,E,L,D,M>(owner:&P,id:ObjectId,captured:Option<Projection<B>>,lookup:L,decode:D,mismatch:M)
     -> (out:Result<(Projection<B>,Option<C>),E>)
     where L:FnOnce(&P,ObjectId)->Option<Projection<B>>,D:FnOnce(&P,ObjectId)->Result<(Projection<B>,C),E>,
-    requires lookup.requires((owner,id)),decode.requires((owner,id)),
+        M:FnOnce(ObjectId)->E,
+    requires lookup.requires((owner,id)),decode.requires((owner,id)),mismatch.requires((id,)),
         forall|m:Projection<B>| #[trigger] lookup.ensures((owner,id),Some(m)) ==> m.head == Some(id),
     ensures if captured matches Some(p) && p.head == Some(id) { out == Ok((captured.unwrap(),None)) }
         else { match out {
             Ok((p,None)) => p.head == Some(id) && lookup.ensures((owner,id),Some(p)),
-            Ok((p,Some(c))) => lookup.ensures((owner,id),None) && decode.ensures((owner,id),Ok((p,c))),
-            Err(e) => lookup.ensures((owner,id),None) && decode.ensures((owner,id),Err(e)),
+            Ok((p,Some(c))) => p.head == Some(id) && lookup.ensures((owner,id),None) && decode.ensures((owner,id),Ok((p,c))),
+            Err(e) => lookup.ensures((owner,id),None) && (decode.ensures((owner,id),Err(e))
+                || exists|p:Projection<B>,c:C| #[trigger] decode.ensures((owner,id),Ok((p,c)))
+                    && p.head != Some(id) && mismatch.ensures((id,),e)),
         } },
 {
     match captured { Some(p) if p.matches(id) => return Ok((p,None)),_ => {} }
     if let Some(p) = lookup(owner,id) { return Ok((p,None)); }
     let (p,c) = decode(owner,id)?;
+    if !p.matches(id) {
+        assert(decode.ensures((owner,id),Ok((p,c))));
+        return Err(mismatch(id));
+    }
     Ok((p,Some(c)))
 }
 }
