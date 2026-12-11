@@ -168,6 +168,61 @@ pub(super) fn finish_attempt<T>(
     }
 }
 
+/// Run point reads until the exact owner and object have a terminal observation.
+#[verifier::exec_allows_no_decreases_clause]
+pub(super) fn read_until_current<P,S,T,E,Probe,Read>(
+    owner:&P,id:ObjectId,state:S,probe:Probe,read:Read,
+) -> (out:Result<Option<T>,E>)
+    where Probe:Fn(S,&P,ObjectId)->Result<(S,Option<T>),E>,
+        Read:Fn(S,&P,ObjectId)->Result<(S,Attempt<T>),E>,
+    requires forall|s:S| #[trigger] probe.requires((s,owner,id)),
+        forall|s:S| #[trigger] read.requires((s,owner,id)),
+    ensures match out {
+        Ok(Some(record)) => (exists|before:S,after:S|
+            #[trigger] probe.ensures((before,owner,id),Ok((after,Some(record))))) ||
+            (exists|before:S,after_probe:S,after_read:S|
+                #[trigger] probe.ensures((before,owner,id),Ok((after_probe,None))) &&
+                #[trigger] read.ensures((after_probe,owner,id),Ok((after_read,Attempt::Found(record))))),
+        Ok(None) => exists|before:S,after_probe:S,after_read:S|
+            #[trigger] probe.ensures((before,owner,id),Ok((after_probe,None))) &&
+            #[trigger] read.ensures((after_probe,owner,id),Ok((after_read,Attempt::Missing))),
+        Err(error) => (exists|before:S| #[trigger] probe.ensures((before,owner,id),Err(error))) ||
+            (exists|before:S,after_probe:S|
+                #[trigger] probe.ensures((before,owner,id),Ok((after_probe,None))) &&
+                #[trigger] read.ensures((after_probe,owner,id),Err(error))),
+    },
+{
+    let mut current = state;
+    loop
+        invariant forall|s:S| #[trigger] probe.requires((s,owner,id)),
+            forall|s:S| #[trigger] read.requires((s,owner,id)),
+    {
+        let ghost before = current;
+        let (after_probe,cached) = probe(current,owner,id)?;
+        if let Some(record) = cached {
+            return Ok(Some(record));
+        }
+        let ghost probed = after_probe;
+        let (after_read,attempt) = read(after_probe,owner,id)?;
+        assert(probe.ensures((before,owner,id),Ok((probed,None))));
+        let ghost observed = attempt;
+        let ghost finished = after_read;
+        match finish_attempt(attempt) {
+            core::ops::ControlFlow::Break(record) => {
+                proof {
+                    match record {
+                        Some(_) => assert(observed == Attempt::Found(record.unwrap())),
+                        None => assert(observed == Attempt::Missing),
+                    }
+                    assert(read.ensures((probed,owner,id),Ok((finished,observed))));
+                }
+                return Ok(record);
+            },
+            core::ops::ControlFlow::Continue(()) => current = after_read,
+        }
+    }
+}
+
 pub(super) open spec fn offered<R,L,E,D:FnOnce(u64,ObjectId,L)->Result<Option<R>,E>>(
     id:ObjectId,generation:u64,pending:Option<R>,location:Option<L>,read:D,r:R,
 ) -> bool {

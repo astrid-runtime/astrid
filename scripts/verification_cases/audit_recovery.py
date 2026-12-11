@@ -1083,3 +1083,12 @@ def audit_durability_consumers():
             "crate::projection_record::read_at(p,crate::ObjectId::new([0;32]),delta_version,crate::projection_record::ROOT_LABEL,delta_read,check)",
         ),
     )
+    yield (
+        "durable point retry reads a different object",
+        Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "let (after_read,attempt) = read(after_probe,owner,id)?;",
+            "let (after_read,attempt) = read(after_probe,owner,ObjectId::new([0;32]))?;",
+        ),
+    )
