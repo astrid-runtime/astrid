@@ -26,22 +26,23 @@ fn authenticated_position<M:crate::positional_read::Media,H>(
     out
 }
 
-/// The single-object reader returns a record decoded from the validated reply.
-fn single_indexed_record<F,H>(
-    loc:frame::ArenaLocation, id:crate::ObjectId, scheme:crate::root_wire::Scheme,
-    read:F, identify:H,
-) -> (out:Result<(crate::ObjectRecord,Vec<u8>),crate::indexed_frame::SingleError<u8>>)
-    where F:FnOnce(u64)->Result<(Vec<u8>,[u8;32]),u8>,
-        H:FnOnce(&crate::ObjectRecord)->[u8;32],
-    requires read.requires((loc.offset,)),
+/// The indexed reader returns the object and raw bytes of the same authenticated frame.
+fn single_indexed_record<M,H,I>(
+    media:&M,loc:frame::ArenaLocation,id:crate::ObjectId,format:crate::indexed_frame::Format,
+    hash:H,identify:I,
+) -> (out:Result<(crate::ObjectRecord,Vec<u8>),crate::indexed_frame::SingleError<M::Error>>)
+    where M:crate::positional_read::Media,H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+        I:FnOnce(&crate::ObjectRecord)->[u8;32],
+    requires forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
         forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
-    ensures out matches Ok((r,bytes)) ==> read.ensures((loc.offset,),Ok((bytes,loc.checksum))) &&
-        crate::verified_record::record_at(bytes@,40,scheme,r) &&
+    ensures out matches Ok((r,bytes)) ==> bytes@ ==
+        media.image().subrange(loc.offset as int+52,loc.offset as int+52+loc.payload_len) &&
+        frame::hashed(hash,format.magic,bytes@,loc.checksum) &&
+        crate::verified_record::record_at(bytes@,40,format.scheme,r) &&
         (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@ == id.digest()),
 {
-    crate::indexed_frame::read_single(loc,id,scheme,read,identify)
+    crate::indexed_frame::read_single(media,loc,id,format,hash,identify)
 }
-
 
 /// Check the physical frame domain, format, declared length and digest before replaying its payload.
 pub(super) fn physical_frame<H:FnOnce([u8;8],u64,&[u8])->[u8;32]>(header:&[u8;52],magic:[u8;8],version:u16,

@@ -183,14 +183,9 @@ pub(super) enum AuthenticationError {
     Payload(super::arena_frame::PayloadError),
 }
 
-/// Authenticate one frame from its exact physical interval before returning its payload.
-#[expect(clippy::redundant_closure, reason = "Verus requires an explicit closure for enum constructors")]
-pub(super) fn authenticated_frame<M:Media,H>(
-    media:&M, offset:u64, magic:[u8;8], version:u16, limit:u64, hash:H,
-) -> (out:FrameResult<M::Error,AuthenticationError>)
-    where H:FnOnce([u8;8],u64,&[u8])->[u8;32],
-    requires forall|n:u64,b:&[u8]| #[trigger] hash.requires((magic,n,b)),
-    ensures out matches Ok((p,sum)) ==> {
+pub(super) open spec fn authenticated<M:Media,H:FnOnce([u8;8],u64,&[u8])->[u8;32]>(
+    media:&M, offset:u64, magic:[u8;8], version:u16, limit:u64, hash:H, p:Vec<u8>, sum:[u8;32],
+) -> bool {
         let start = offset as int;
         let h = media.image().subrange(start,start+52);
         &&& start+52+p.len() <= media.image().len()
@@ -201,7 +196,16 @@ pub(super) fn authenticated_frame<M:Media,H>(
         &&& p.len() <= limit && p.len() == vstd::bytes::spec_u64_from_le_bytes(h.subrange(12,20))
         &&& sum@ == h.subrange(20,52)
         &&& super::arena_frame::hashed(hash,magic,p@,sum)
-    },
+    }
+
+/// Authenticate one frame from its exact physical interval before returning its payload.
+#[expect(clippy::redundant_closure, reason = "Verus requires an explicit closure for enum constructors")]
+pub(super) fn authenticated_frame<M:Media,H>(
+    media:&M, offset:u64, magic:[u8;8], version:u16, limit:u64, hash:H,
+) -> (out:FrameResult<M::Error,AuthenticationError>)
+    where H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+    requires forall|n:u64,b:&[u8]| #[trigger] hash.requires((magic,n,b)),
+    ensures out matches Ok((p,sum)) ==> authenticated(media,offset,magic,version,limit,hash,p,sum),
 {
     use super::arena_frame::{DecodedFrameHeader, positioned_header, check_payload};
     let decode = |raw:&[u8;52]| -> (out:Result<DecodedFrameHeader,AuthenticationError>)

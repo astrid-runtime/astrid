@@ -7,7 +7,7 @@ use super::positional_read::{SpanError, with_span};
 use super::{
     ARENA_FILE, ARENA_MAGIC, ArenaLocation, DurableError, DurableIo, FRAME_HEADER_LEN,
     FRAME_VERSION, ObjectId, ObjectRecord, PersistentObjectIdentity, RecoveryLimits, corrupt,
-    frame_checksum, io_error, read_frame_at,
+    frame_checksum, io_error,
 };
 
 #[cfg(test)]
@@ -40,21 +40,24 @@ pub(in crate::engine::durable) fn read_indexed_object_with_payload<
     identity: &I,
     limits: RecoveryLimits,
 ) -> Result<(ObjectRecord, Vec<u8>), DurableError> {
-    use super::indexed_frame::{SingleError, read_single};
-    let scheme = identity.scheme();
+    use super::indexed_frame::{Format, SingleError, read_single};
     read_single(
+        arena,
         location,
         expected_id,
-        scheme.into(),
-        |offset| {
-            let frame = read_frame_at(arena, ARENA_FILE, ARENA_MAGIC, offset, limits)?;
-            let checksum = frame.checksum();
-            Ok((frame.into_payload(), checksum))
+        Format {
+            magic: ARENA_MAGIC,
+            version: FRAME_VERSION,
+            limit: limits.max_frame_bytes,
+            scheme: identity.scheme().into(),
         },
+        frame_checksum,
         |record| *identity.identify(record).as_bytes(),
     )
     .map_err(|error| match error {
-        SingleError::Read(error) => error,
+        SingleError::Read(error) => {
+            super::positioned::frame_read_error(ARENA_FILE, location.offset, limits, error)
+        },
         SingleError::Placement => corrupt(
             ARENA_FILE,
             location.offset,

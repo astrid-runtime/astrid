@@ -1,4 +1,4 @@
-//! Authenticate one selected object inside a coalesced arena read.
+//! Authenticate indexed objects read individually or in a coalesced span.
 use super::{
     ArenaLocation, ObjectId, ObjectRecord, arena_span as span, root_wire::Scheme,
     verified_record as record,
@@ -8,28 +8,48 @@ use vstd::prelude::*;
 verus! {
 pub(super) enum Error { Bounds, Envelope(span::Error), Record(record::Error<record::BodyError>) }
 
-pub(super) enum SingleError<E> { Read(E), Placement, Record(record::Error<record::BodyError>) }
+type FrameReadError<E> =
+    super::positional_read::FrameError<E,super::positional_read::AuthenticationError>;
 
-/// Decode the same payload whose physical placement and checksum were accepted.
-pub(super) fn read_single<E,F,H>(
-    loc:ArenaLocation, id:ObjectId, scheme:Scheme, read:F, identify:H,
-) -> (out:Result<(ObjectRecord,Vec<u8>),SingleError<E>>)
-    where F:FnOnce(u64)->Result<(Vec<u8>,[u8;32]),E>,
-        H:FnOnce(&ObjectRecord)->[u8;32],
-    requires read.requires((loc.offset,)),
+type FrameReadResult<E> = Result<(Vec<u8>,[u8;32]),FrameReadError<E>>;
+
+pub(super) enum SingleError<E> {
+    Read(FrameReadError<E>),
+    Placement,
+    Record(record::Error<record::BodyError>),
+}
+
+/// Decode the exact media payload authenticated against the selected index entry.
+pub(super) fn read_single<M,H,I>(
+    media:&M, loc:ArenaLocation, id:ObjectId, format:Format, hash:H, identify:I,
+) -> (out:Result<(ObjectRecord,Vec<u8>),SingleError<M::Error>>)
+    where M:super::positional_read::Media, H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+        I:FnOnce(&ObjectRecord)->[u8;32],
+    requires forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
         forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
     ensures out matches Ok((r,bytes)) ==> bytes.len() == loc.payload_len &&
-        read.ensures((loc.offset,),Ok((bytes,loc.checksum))) &&
-        record::tag(bytes@,0,scheme) && id.digest() == bytes@.subrange(8,40) &&
-        record::record_at(bytes@,40,scheme,r) &&
+        super::positional_read::authenticated(media,loc.offset,format.magic,format.version,
+            format.limit,hash,bytes,loc.checksum) &&
+        record::tag(bytes@,0,format.scheme) && id.digest() == bytes@.subrange(8,40) &&
+        record::record_at(bytes@,40,format.scheme,r) &&
         (exists|digest:[u8;32]| #[trigger] identify.ensures((&r,),digest) && digest@ == id.digest()),
 {
+    use super::positional_read::authenticated_frame;
+    let read = |offset:u64| -> (out:FrameReadResult<M::Error>)
+        ensures out matches Ok((p,sum)) ==>
+            super::positional_read::authenticated(media,offset,format.magic,format.version,format.limit,hash,p,sum),
+    {
+        authenticated_frame(media,offset,format.magic,format.version,format.limit,hash)
+    };
     let bytes = match span::at_location(loc.offset,loc.payload_len,loc.checksum,read) {
         Ok(bytes) => bytes,
         Err(span::IndexedError::Read(error)) => return Err(SingleError::Read(error)),
         Err(span::IndexedError::Placement) => return Err(SingleError::Placement),
     };
-    let r = record::confirmed(&bytes,scheme,id,identify).map_err(|e| SingleError::Record(e))?;
+    let r = match record::confirmed(&bytes,format.scheme,id,identify) {
+        Ok(r) => r,
+        Err(error) => return Err(SingleError::Record(error)),
+    };
     Ok((r,bytes))
 }
 

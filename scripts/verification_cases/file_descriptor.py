@@ -8,13 +8,29 @@ def defects():
     yield (
         "positional authentication may return an unchecked checksum",
         Path("crates/astrid-storage/src/engine/durable/format/positional_read.rs"),
-        lambda s: replace_once(s, "&&& super::arena_frame::hashed(hash,magic,p@,sum)", "&&& true"),
-        Path("verification/hosted_arena_append.rs"),
+        lambda s: replace_once(
+            s,
+            "ensures out matches Ok((p,sum)) ==> authenticated(media,offset,magic,version,limit,hash,p,sum),",
+            "ensures out matches Ok((p,sum)) ==> p.len() <= limit,",
+        ),
+        Path("crates/astrid-storage/src/engine/durable/format/indexed_frame.rs"),
     )
     yield (
         "single indexed read may substitute its decoded record",
         Path("crates/astrid-storage/src/engine/durable/format/indexed_frame.rs"),
-        lambda s: replace_once(s, "record::record_at(bytes@,40,scheme,r) &&", "true &&"),
+        lambda s: replace_once(s, "record::record_at(bytes@,40,format.scheme,r) &&", "true &&"),
+        Path("verification/hosted_arena_append.rs"),
+    )
+
+    yield (
+        "single indexed read may lose the authenticated media interval",
+        Path("crates/astrid-storage/src/engine/durable/format/indexed_frame.rs"),
+        lambda s: replace_once(
+            s,
+            "super::positional_read::authenticated(media,loc.offset,format.magic,format.version,\n"
+            "            format.limit,hash,bytes,loc.checksum) &&",
+            "true &&",
+        ),
         Path("verification/hosted_arena_append.rs"),
     )
 

@@ -434,7 +434,10 @@ checksum, then decodes the exact returned payload and checks that the
 canonical record identifies as the requested object. The shared production
 positional reader proves header interpretation, declared payload length and
 checksum validation for those exact media intervals, given the media and
-hash provider contracts. Snapshot and point reads share
+hash provider contracts. The production indexed reader composes these checks
+into one proof from the indexed media interval to the returned decoded
+record, tied to the requested object ID and the index's checksum.
+Snapshot and point reads share
 the same decoded user UUID binding. The production snapshot address check
 proves that the exact returned key is a canonical `user/` address in the
 requested namespace, before JSON decoding can begin. The checked production

@@ -39,7 +39,6 @@ pub(in crate::engine::durable) fn read_frame_at<F: DurableIo>(
     offset: u64,
     limits: RecoveryLimits,
 ) -> Result<ValidatedFrame, DurableError> {
-    use positional_read::{AuthenticationError, FrameError};
     let (payload, checksum) = positional_read::authenticated_frame(
         file,
         offset,
@@ -48,7 +47,18 @@ pub(in crate::engine::durable) fn read_frame_at<F: DurableIo>(
         limits.max_frame_bytes,
         frame_checksum,
     )
-    .map_err(|error| match error {
+    .map_err(|error| frame_read_error(file_name, offset, limits, error))?;
+    Ok(ValidatedFrame { payload, checksum })
+}
+
+pub(super) fn frame_read_error(
+    file_name: &'static str,
+    offset: u64,
+    limits: RecoveryLimits,
+    error: positional_read::FrameError<std::io::Error, positional_read::AuthenticationError>,
+) -> DurableError {
+    use positional_read::{AuthenticationError, FrameError};
+    match error {
         FrameError::Header(e) => io_error("read indexed durable frame header", positional_error(e)),
         FrameError::Payload(e) => {
             io_error("read indexed durable frame payload", positional_error(e))
@@ -60,6 +70,5 @@ pub(in crate::engine::durable) fn read_frame_at<F: DurableIo>(
             positioned_payload_error(file_name, offset, &error)
         },
         FrameError::Capacity => DurableError::EncodingOverflow,
-    })?;
-    Ok(ValidatedFrame { payload, checksum })
+    }
 }
