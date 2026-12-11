@@ -8,7 +8,7 @@ mod device_scope;
 /// `astrid-capsule-install` library so the daemon and the CLI reach
 /// disk through the same code path.
 mod install;
-pub(crate) use install::env_edit::route_release_allowed;
+pub(crate) use install::env_edit::{route_release_allowed, with_route_release};
 pub(crate) use install::env_journal::{
     Journal as InstallEnvironmentJournal, recover as recover_install_environment,
 };

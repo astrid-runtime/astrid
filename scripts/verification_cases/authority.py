@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "install route publication skips its environment release check",
+            Path("crates/astrid-kernel/src/kernel_router/install/env_edit.rs"),
+            lambda text: replace_once(text,
+                "if route_release_allowed(required, authorized) { publish(route) }",
+                "if true { publish(route) }"),
+        ),
+        (
             "restart admits install publication after failed release",
             Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
             lambda text: replace_once(text,

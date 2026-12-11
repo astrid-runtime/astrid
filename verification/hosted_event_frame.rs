@@ -281,6 +281,20 @@ fn restart_publication_reuses_prepared_install_route(
     ))
 }
 
+fn released_install_publication_uses_the_same_route(
+    install: u64, required: bool, authorized: bool, current: bool,
+) -> (out: Result<u64, u8>)
+    ensures out == if required && !authorized { Err(1u8) }
+        else if current { Ok(install) } else { Err(2u8) },
+{
+    crate::install_env_edit::with_route_release(required, authorized, install,
+        |route: u64| -> (result: Result<u64, u8>)
+            ensures result == if current { Ok(route) } else { Err(2u8) },
+        { if current { Ok(route) } else { Err(2u8) } },
+        || -> (error: u8) ensures error == 1u8, { 1u8 },
+    )
+}
+
 enum RouteStep {
     Unexpected,
     Retired(u64),

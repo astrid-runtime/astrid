@@ -78,6 +78,21 @@ pub(crate) fn route_release_allowed(required: bool, authorized: bool) -> (allowe
     !required || authorized
 }
 
+/// Execute the guarded publication with its original route after release admission.
+pub(crate) fn with_route_release<A, T, E, Publish, Refuse>(
+    required: bool, authorized: bool, route: A, publish: Publish, refuse: Refuse,
+) -> (out: Result<T, E>)
+    where Publish: FnOnce(A) -> Result<T, E>, Refuse: FnOnce() -> E,
+    requires
+        (!required || authorized) ==> publish.requires((route,)),
+        required && !authorized ==> refuse.requires(()),
+    ensures if !required || authorized { publish.ensures((route,), out) }
+        else { out matches Err(error) && refuse.ensures((), error) },
+{
+    if route_release_allowed(required, authorized) { publish(route) }
+    else { Err(refuse()) }
+}
+
 pub(super) enum BootAction {
     Finish,
     Compensate,

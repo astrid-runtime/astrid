@@ -11,7 +11,7 @@ use astrid_storage::{CapsulePublicationIdentity, PackageLaunchAuthority};
 use crate::{
     BoundMaterialization, Kernel,
     capsule_materialization::LoadSource,
-    kernel_router::{InstallEnvironmentJournal, route_release_allowed},
+    kernel_router::{InstallEnvironmentJournal, route_release_allowed, with_route_release},
 };
 
 pub(crate) struct InstallRoute<'a> {
@@ -205,8 +205,17 @@ impl<'a> InstallRoute<'a> {
         kernel: &Kernel,
         effect: impl FnOnce() -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
-        self.require_environment_release()?;
-        self.with_current_package(kernel, effect)
+        with_route_release(
+            self.environment.is_some(),
+            self.release_authorized.load(Ordering::Acquire),
+            self,
+            |route| route.with_current_package(kernel, effect),
+            || {
+                anyhow::anyhow!(
+                    "installed capsule environment has no durable route release decision"
+                )
+            },
+        )
     }
 
     /// Guard a synchronous pre-publication effect without releasing environment values.

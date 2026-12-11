@@ -165,7 +165,10 @@ checked preparation passes the exact install route and drained generation
 to the native future constructor only on a matching observation. Successful
 release carries that exact route into publication. A release error returns
 before publication. The same receipt checks the view again under the registry
-write guard before publishing. A native
+write guard before publishing. A checked environment-release gate sends
+the same install route into the native owner and durable package guards.
+A required release that is absent returns an error without invoking those
+guards or the publication callback. A native
 regression replaces the view while the old instance is draining and confirms
 that restart leaves the competing generation registered and live. Native joins,
 authority observations, and the complete async sequencing remain production
