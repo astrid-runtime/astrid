@@ -684,3 +684,12 @@ def audit_durability_consumers():
             "    if false { retain(Arc::clone(&shared)); }",
         ),
     )
+    yield (
+        "collected table publication skips map conversion",
+        Path("verification/hosted_indexed_collection.rs"),
+        lambda text: replace_once(
+            text,
+            "    let loaded = crate::batch_slots::publication_rows(table,Ghost(collected));",
+            "    let loaded = Vec::new();",
+        ),
+    )

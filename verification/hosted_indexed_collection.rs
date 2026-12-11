@@ -579,4 +579,49 @@ fn retain_projection_record<F>(record:crate::ObjectRecord,retain:F) -> (out:std:
     crate::batch_slots::retain_fetched(record,retain)
 }
 
+/// Publish using the same map conversion and non-substituting cache admission as production.
+fn publish_collected_table<P,F>(input:crate::batch_slots::Batch<crate::ObjectRecord>,
+    owner:&P,ids:&[crate::ObjectId],table:IndexedTable,generations:(u64,u64,u64),retain:F,
+    Ghost(hot):Ghost<spec_fn(crate::ObjectId,std::sync::Arc<crate::ObjectRecord>)->bool>)
+    -> (out:Option<Vec<Option<std::sync::Arc<crate::ObjectRecord>>>>)
+    where F:Fn(&P,crate::ObjectId,std::sync::Arc<crate::ObjectRecord>)+Copy,
+    requires
+        vstd::std_specs::btree::btree_map_inv(&input.missing),vstd::std_specs::btree::btree_map_inv(&table),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        crate::batch_slots::indexed(input.missing@,ids@), input.records.len() == ids.len(),
+        forall|i:int| 0 <= i < ids.len() ==> (#[trigger] input.records@[i]).is_none()
+            == crate::batch_slots::waiting(input.missing@,ids@[i],i),
+        forall|id:crate::ObjectId,record:std::sync::Arc<crate::ObjectRecord>| #[trigger] retain.requires((owner,id,record)),
+        forall|i:int| 0 <= i < ids.len() && (#[trigger] input.records@[i]).is_some()
+            ==> hot(ids@[i],input.records@[i].unwrap()),
+    ensures out.is_some() == (generations.0 == generations.1 && generations.1 == generations.2),
+        out matches Some(rows) ==> {
+            &&& rows.len() == ids.len()
+            &&& forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some()
+                ==> hot(ids@[i],rows@[i].unwrap())
+                    || (table@.contains_key(ids@[i]) && *rows@[i].unwrap() == table@[ids@[i]])
+            &&& forall|i:int| 0 <= i < ids.len() && (#[trigger] input.records@[i]).is_some()
+                ==> rows@[i] == input.records@[i]
+            &&& forall|i:int| 0 <= i < ids.len() && table@.contains_key(#[trigger] ids@[i])
+                ==> rows@[i].is_some()
+        },
+{
+    let ghost collected = table@;
+    let loaded = crate::batch_slots::publication_rows(table,Ghost(collected));
+    assert(crate::transaction_records::represents(collected,loaded@));
+    let put = |p:&P,id:crate::ObjectId,record:crate::ObjectRecord| -> (out:std::sync::Arc<crate::ObjectRecord>)
+        requires forall|shared:std::sync::Arc<crate::ObjectRecord>| #[trigger] retain.requires((p,id,shared)),
+        ensures *out == record,
+    {
+        let keep = |shared:std::sync::Arc<crate::ObjectRecord>|
+            requires retain.requires((p,id,shared)),
+        { retain(p,id,shared); };
+        retain_projection_record(record,keep)
+    };
+    assert forall|id:crate::ObjectId,r:crate::ObjectRecord| #[trigger] put.requires((owner,id,r)) by {};
+    publish_projection_misses(input,owner,ids,loaded,generations,put,
+        Ghost((collected,|id:crate::ObjectId,r:std::sync::Arc<crate::ObjectRecord>|
+            hot(id,r) || (collected.contains_key(id) && *r == collected[id]))))
+}
+
 }
