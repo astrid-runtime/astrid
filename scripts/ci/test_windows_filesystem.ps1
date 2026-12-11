@@ -152,3 +152,6 @@ Invoke-NativeCargoTest -CargoArgs @(
     "-p", "astrid-kernel", "--lib", "native_projection_inspect",
     "--", "--nocapture"
 )
+
+& "$PSScriptRoot/test_windows_endpoint_retirement.ps1" -Target $Target
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

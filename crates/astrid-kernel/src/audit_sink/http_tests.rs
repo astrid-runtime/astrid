@@ -2,6 +2,7 @@
 //! per-principal request sequence, and completions linked to their request.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use astrid_audit::{AuditAction, AuditLog, AuditOutcome, AuthorizationProof};
 use astrid_capsule::{
@@ -11,6 +12,10 @@ use astrid_capsule::{
 use astrid_config::types::AuditConfig;
 use astrid_core::{PrincipalId, SessionId};
 use astrid_crypto::{ContentHash, KeyPair};
+use astrid_storage::{
+    KvBatchOutcome, KvMutationBatch, KvStore, MemoryKvStore, StorageError, StorageResult,
+};
+use async_trait::async_trait;
 
 use super::{HostAuditPolicy, KernelAuditSink};
 
@@ -958,3 +963,5 @@ async fn http_response_keeps_the_request_run_and_capsule_across_sinks() {
     assert!(entries[1].is_completed_by_http_response(&entries[3]));
     assert!(log.verify_chain(&session).await.unwrap().valid);
 }
+
+mod detached_shutdown_tests;

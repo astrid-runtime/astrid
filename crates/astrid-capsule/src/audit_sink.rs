@@ -30,8 +30,11 @@
 //! before the effect; the effect runs only once a write-ahead entry is
 //! durable.
 
-//! HTTP requests and completions can await a durable receipt through
+//! HTTP requests can await a durable receipt through
 //! [`HostAuditSink::commit`]; append failures remain explicit in that receipt.
+//! A request's completion is handed to [`HostAuditSink::complete_http`], which
+//! waits for the sink to retry it, count a signed loss, or drop it, and
+//! returns no receipt.
 
 mod coverage;
 
