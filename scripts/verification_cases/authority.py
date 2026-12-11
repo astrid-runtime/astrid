@@ -226,12 +226,20 @@ def defects():
         (
             "Wasm teardown resets channels but skips its owned process sweep",
             Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
-            lambda text: replace_once(text, "        shutdown(processes);", "        let _ = processes;"),
+            lambda text: replace_once(text, "    let stopped = shutdown(processes);\n    (Some(stopped), reset(channels))", "    (None, reset(channels))"),
         ),
         (
             "Wasm teardown finalizes while process services still own runtime state",
             Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
             lambda text: replace_once(text, "if workers.is_empty() && services.is_empty()", "if workers.is_empty()"),
+        ),
+        (
+            "Wasm teardown reset can use different readiness channels",
+            Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
+            lambda text: replace_once(text,
+                "reset.ensures((channels,), out.1),",
+                "exists|other:C| #[trigger] reset.ensures((other,), out.1),"),
+            Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),
         ),
         (
             "Wasm teardown may finalize with a live service after releasing a worker",

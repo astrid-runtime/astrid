@@ -37,25 +37,30 @@ pub(super) fn after_workers_join<R, W, S, F: FnOnce() -> R>(
     if workers.is_empty() && services.is_empty() { Some(finish()) } else { None }
 }
 
-pub(super) fn shut_down_processes_then_reset<T, S, C, R>(
+pub(super) fn shut_down_processes_then_reset<T, S, C, R, H, F>(
     registry: &mut Option<T>,
     channels: C,
     shutdown: S,
     reset: R,
-)
-    where S: FnOnce(T), R: FnOnce(C),
+) -> (out: (Option<H>, F))
+    where S: FnOnce(T) -> H, R: FnOnce(C) -> F,
     requires
         *old(registry) matches Some(processes) ==> shutdown.requires((processes,)),
         reset.requires((channels,)),
     ensures
         final(registry).is_none(),
-        *old(registry) matches Some(processes) ==> shutdown.ensures((processes,), ()),
-        reset.ensures((channels,), ()),
+        match *old(registry) {
+            Some(processes) => out.0 matches Some(receipt)
+                && shutdown.ensures((processes,), receipt),
+            None => out.0.is_none(),
+        },
+        reset.ensures((channels,), out.1),
 {
-    if let Some(processes) = registry.take() {
-        shutdown(processes);
-    }
-    reset(channels);
+    let Some(processes) = registry.take() else {
+        return (None, reset(channels));
+    };
+    let stopped = shutdown(processes);
+    (Some(stopped), reset(channels))
 }
 
 /// A join observation can release only the selected worker. Finalization
@@ -87,6 +92,22 @@ fn join_one_then_finalize(
     let finalized = after_workers_join(workers.as_slice(),services,
         || -> (receipt:u64) ensures receipt == 1, { 1 });
     (removed,finalized)
+}
+
+/// Capture the exact process registry removed during worker finalization
+/// and the channel state passed to the reset operation.
+#[cfg(verus_keep_ghost)]
+fn reset_preserves_shutdown_operands(
+    registry:&mut Option<u64>, channels:(u64,u64),
+) -> (receipt:(Option<u64>,(u64,u64)))
+    ensures final(registry).is_none(),
+        receipt == (*old(registry),channels),
+{
+    shut_down_processes_then_reset(
+        registry,channels,
+        |processes:u64| -> (out:u64) ensures out == processes, { processes },
+        |selected:(u64,u64)| -> (out:(u64,u64)) ensures out == selected, { selected },
+    )
 }
 
 }
