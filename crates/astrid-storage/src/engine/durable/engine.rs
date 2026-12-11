@@ -238,7 +238,11 @@ where
                 principal,
                 ids,
                 super::batch_slots::publication_rows(loaded, vstd::prelude::Ghost::assume_new()),
-                |owner, object, record| self.object_cache.insert(owner, object, record),
+                |owner, object, record| {
+                    super::batch_slots::retain_fetched(record, |shared| {
+                        let _ = self.object_cache.insert_shared(owner, object, &shared);
+                    })
+                },
                 vstd::prelude::Ghost::assume_new(),
             );
             return Ok(batch.records);

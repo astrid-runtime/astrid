@@ -675,3 +675,12 @@ def audit_durability_consumers():
             "        let record = map.remove(&id).expect(\"the first key belongs to this map\");",
         ),
     )
+    yield (
+        "projection publication skips cache retention of the fetched record",
+        Path("crates/astrid-storage/src/engine/durable/batch_slots.rs"),
+        lambda text: replace_once(
+            text,
+            "    retain(Arc::clone(&shared));",
+            "    if false { retain(Arc::clone(&shared)); }",
+        ),
+    )

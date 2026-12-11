@@ -570,4 +570,13 @@ fn publish_projection_misses<P,F>(input:crate::batch_slots::Batch<crate::ObjectR
     Some(batch.records)
 }
 
+/// Cache retention receives the fetched record without choosing the publication result.
+fn retain_projection_record<F>(record:crate::ObjectRecord,retain:F) -> (out:std::sync::Arc<crate::ObjectRecord>)
+    where F:FnOnce(std::sync::Arc<crate::ObjectRecord>),
+    requires forall|shared:std::sync::Arc<crate::ObjectRecord>| #[trigger] retain.requires((shared,)),
+    ensures *out == record, retain.ensures((out,),()),
+{
+    crate::batch_slots::retain_fetched(record,retain)
+}
+
 }

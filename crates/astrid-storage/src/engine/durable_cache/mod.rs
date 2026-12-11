@@ -207,9 +207,17 @@ where
         object: ObjectId,
         record: ObjectRecord,
     ) -> Arc<ObjectRecord> {
+        self.insert_shared(principal, object, &Arc::new(record))
+    }
+
+    pub(super) fn insert_shared(
+        &self,
+        principal: &P,
+        object: ObjectId,
+        record: &Arc<ObjectRecord>,
+    ) -> Arc<ObjectRecord> {
         let _accounting = self.accounting.lock();
-        let record = Arc::new(record);
-        let weight = cache_weight(&record);
+        let weight = cache_weight(record);
         let association_weight = association_weight::<P>();
         let initial_weight = weight.saturating_add(association_weight);
         let (global_required, principal_required) = {
@@ -244,7 +252,7 @@ where
         state.trim_principal(principal, principal_capacity);
         let result = 'cache: {
             if !global_capacity.accepts(initial_weight) || !principal_capacity.accepts(weight) {
-                break 'cache Arc::clone(&record);
+                break 'cache Arc::clone(record);
             }
 
             if state.entries.contains_key(&object) {
@@ -258,12 +266,12 @@ where
                     if !state.can_fit_global(association_weight, global_capacity)
                         || !state.attach_principal(principal, object, weight, principal_capacity)
                     {
-                        break 'cache Arc::clone(&record);
+                        break 'cache Arc::clone(record);
                     }
                 }
                 break 'cache state
                     .touch(principal, object)
-                    .unwrap_or_else(|| Arc::clone(&record));
+                    .unwrap_or_else(|| Arc::clone(record));
             }
 
             state.evict_principal_until_fits(principal, weight, principal_capacity);
@@ -271,11 +279,11 @@ where
             if !state.can_fit_principal(principal, weight, principal_capacity)
                 || !state.can_fit_global(initial_weight, global_capacity)
             {
-                break 'cache Arc::clone(&record);
+                break 'cache Arc::clone(record);
             }
 
-            state.admit_record(principal, object, Arc::clone(&record), weight);
-            Arc::clone(&record)
+            state.admit_record(principal, object, Arc::clone(record), weight);
+            Arc::clone(record)
         };
         let resident = state.resident_bytes();
         let charged = state.principal_charge(principal);

@@ -535,6 +535,17 @@ pub(super) fn publication_rows<R>(mut map:BTreeMap<ObjectId,R>,
     }
 }
 
+/// Offer the fetched record to the cache and return that same allocation.
+pub(super) fn retain_fetched<R,F>(record:R,retain:F) -> (out:Arc<R>)
+    where F:FnOnce(Arc<R>),
+    requires forall|shared:Arc<R>| *shared == record ==> #[trigger] retain.requires((shared,)),
+    ensures *out == record, retain.ensures((out,),()),
+{
+    let shared = Arc::new(record);
+    retain(Arc::clone(&shared));
+    shared
+}
+
 pub(super) type BatchWitness<R> = (Seq<(ObjectId,R)>,spec_fn(ObjectId,Arc<R>)->bool);
 
 /// Publish fetched records in order, preserving the provenance of every slot.
