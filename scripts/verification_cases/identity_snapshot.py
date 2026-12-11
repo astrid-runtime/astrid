@@ -7,6 +7,17 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "checkpoint content can release an incomplete extent",
+        Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
+        lambda text: replace_once(
+            text,
+            "    ensures if expected == written { out == Ok(result) }\n"
+            "        else { out matches Err(error) && mismatch.ensures((), error) },",
+            "    ensures out.is_ok() ==> out == Ok(result),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "checkpoint membership can release another opened descriptor",
         Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
         lambda text: replace_once(

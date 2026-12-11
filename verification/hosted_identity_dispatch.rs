@@ -289,6 +289,15 @@ fn related_identity_read_keeps_the_sampled_root(
     )
 }
 
+fn checkpoint_content_release_requires_complete_extent<T>(
+    expected: usize, written: usize, result: T,
+) -> (out: Result<T, u8>)
+    ensures out == if expected == written { Ok(result) } else { Err(1) },
+{
+    crate::file_wire::complete_range(expected, written, result,
+        || -> (error: u8) ensures error == 1, { 1 })
+}
+
 fn checkpoint_membership_releases_only_the_opened_descriptor(
     opened: (crate::ObjectId, u64), member: crate::ObjectId,
 ) -> (out: Option<(crate::ObjectId, u64)>)

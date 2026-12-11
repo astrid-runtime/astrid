@@ -186,16 +186,18 @@ fn traverse_decoded_range<S: ContentSource>(
     if let Some(boundaries) = &mut boundaries {
         boundaries.validate_neighbors(source, content, shape, logical_bytes)?;
     }
-    if output.len() != capacity {
-        return Err(ContentError::InvalidObject {
+    file_wire::complete_range(capacity, output.len(), boundaries, || {
+        ContentError::InvalidObject {
             object: file,
             detail: "content tree reconstructed the wrong range length",
         }
-        .into());
-    }
-    Ok(boundaries
-        .map(BoundaryWindow::into_delta)
-        .unwrap_or_default())
+    })
+    .map(|boundaries| {
+        boundaries
+            .map(BoundaryWindow::into_delta)
+            .unwrap_or_default()
+    })
+    .map_err(Into::into)
 }
 
 #[derive(Clone, Copy)]

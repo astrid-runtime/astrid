@@ -180,4 +180,15 @@ pub(super) fn admit_membership<T, Identify: FnOnce(&T) -> ObjectId>(
     out
 }
 
+/// Release a traversal result only when the output matches the requested extent.
+pub(super) fn complete_range<T, E>(
+    expected: usize, written: usize, result: T, mismatch: impl FnOnce() -> E,
+) -> (out: Result<T, E>)
+    requires expected != written ==> mismatch.requires(()),
+    ensures if expected == written { out == Ok(result) }
+        else { out matches Err(error) && mismatch.ensures((), error) },
+{
+    if expected == written { Ok(result) } else { Err(mismatch()) }
+}
+
 }
