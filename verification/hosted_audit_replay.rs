@@ -616,6 +616,7 @@ fn decode_audit_spill<L,C>(
 
 /// Successful replay returns the final matching write or deletion, including
 /// bytes loaded by the exact persisted spill descriptor.
+#[verifier::rlimit(25)]
 fn replay_audit_delta<L,C>(
     namespace: &str, key: &str, root: crate::RootState, object: crate::ObjectId,
     candidate: Option<Vec<u8>>, initial: crate::overlay::OverlayMap,
@@ -1313,11 +1314,10 @@ mod recovery_row {
         &&& graph_read.ensures((owner,g.state_id),Ok(g.state))
         &&& (crate::header_graph::state_edge(*g.commit) matches Some(edge)
             && edge.fields() == (b"state"@,g.state_id,crate::ReferenceKind::Owns))
-        &&& match crate::header_graph::kv_edge(*g.state) {
-            None => empty.ensures((),projection),
-            Some(edge) => edge.fields().2 == crate::ReferenceKind::Owns
-                && resolve.ensures((owner,edge.fields().1),Ok(projection)),
-        }
+        &&& ((crate::header_graph::kv_edge(*g.state).is_none() && empty.ensures((),projection))
+            || exists|id:crate::ObjectId| #[trigger] resolve.ensures((owner,id),Ok(projection))
+                && (crate::header_graph::kv_edge(*g.state) matches Some(edge)
+                    && edge.fields() == (b"kv"@,id,crate::ReferenceKind::Owns)))
     }
 
     /// Recover the KV component through the actual commit and state graph reader.
@@ -1384,6 +1384,116 @@ mod recovery_row {
                 assert(exists|captured:crate::header_graph::Graph,projection:CapturedProjection|
                     #[trigger] audit_graph_selected(owner,requested,graph_read,resolve,empty,captured,projection));
 
+            }
+        }
+        out
+    }
+
+    /// Rebuild the audit checkpoint and overlay from the selected owner's delta chain.
+    fn replay_audit_projection<'a,S,L,M,I,K,W,A>(owner:&'a u64,head:crate::ObjectId,load:L,measure:M,start:I,
+        values:(K,W),translate:A) -> (out:Result<CapturedProjection,u8>)
+        where L:Fn(&u64,crate::ObjectId)->Result<crate::delta_chain::Head,u8>,
+            M:FnOnce(&u64,Option<crate::ObjectId>)->Result<crate::projection_recovery::Measured<(),()>,u8>,
+            I:FnOnce(&'a u64)->S,
+            K:Fn(S,Option<crate::ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),u8>+Copy,
+            W:Fn(S,&Slot)->Result<(S,Vec<u8>),u8>+Copy,
+            A:Fn(crate::ObjectId,crate::delta_totals::ApplyError<u8>)->u8,
+        requires vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),
+            vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|p:&u64,id:crate::ObjectId| #[trigger] load.requires((p,id)),
+            forall|tree:Option<crate::ObjectId>| #[trigger] measure.requires((owner,tree)),
+            start.requires((owner,)),
+            forall|s:S,t:Option<crate::ObjectId>,key:&Vec<u8>| #[trigger] values.0.requires((s,t,key)),
+            forall|s:S,v:&Slot| #[trigger] values.1.requires((s,v)),
+            forall|id:crate::ObjectId,e:crate::delta_totals::ApplyError<u8>| #[trigger] translate.requires((id,e)),
+        ensures out matches Ok(projection) ==>
+            crate::projection_recovery::recovered(owner,head,load,measure,(projection,())),
+    {
+        match crate::projection_recovery::read(owner,head,load,measure,start,values,translate) {
+            Ok((projection,())) => Ok(projection),
+            Err(_) => Err(3),
+        }
+    }
+
+    spec fn audit_projection_replayed<G,D,M>(owner:&u64,root:crate::RootState,graph:G,delta:D,measure:M,
+        captured:crate::header_graph::Graph,projection:CapturedProjection) -> bool
+        where G:Fn(&u64,crate::ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,u8>,
+            D:Fn(&u64,crate::ObjectId)->Result<crate::delta_chain::Head,u8>,
+            M:FnOnce(&u64,Option<crate::ObjectId>)->Result<crate::projection_recovery::Measured<(),()>,u8>,
+    {
+        &&& graph.ensures((owner,root.commit),Ok(captured.commit))
+        &&& graph.ensures((owner,captured.state_id),Ok(captured.state))
+        &&& match crate::header_graph::kv_edge(*captured.state) {
+            Some(edge) => crate::projection_recovery::recovered(owner,edge.fields().1,delta,measure,(projection,())),
+            None => projection.overlay.is_empty_snapshot() && projection.tree.is_none(),
+        }
+    }
+
+    /// Decode an audit intent using the projection rebuilt from the owning component.
+    fn decode_replayed_audit<'a,S,T,G,D,M,I,K,W,A,Read,L,B,Decode,R>(
+        namespace:&str,key:&str,owner:&'a u64,requested:crate::RootState,recovered:Option<crate::RootState>,
+        graph_version:crate::ObjectFormatVersion,graph_read:G,delta:D,measure:M,start:I,values:(K,W),translate:A,
+        state:T,load_page:Read,versions:(crate::ObjectFormatVersion,crate::ObjectFormatVersion,crate::ObjectFormatVersion),
+        maximum:u32,load:L,read:B,decode:Decode,errors:(u8,u8,u8),
+        source:Ghost<spec_fn(crate::ObjectId)->crate::ObjectRecord>,
+    ) -> (out:Result<Option<R>,u8>)
+        where G:Fn(&u64,crate::ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,u8>,
+            D:Fn(&u64,crate::ObjectId)->Result<crate::delta_chain::Head,u8>,
+            M:FnOnce(&u64,Option<crate::ObjectId>)->Result<crate::projection_recovery::Measured<(),()>,u8>,
+            I:FnOnce(&'a u64)->S,
+            K:Fn(S,Option<crate::ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),u8>+Copy,
+            W:Fn(S,&Slot)->Result<(S,Vec<u8>),u8>+Copy,
+            A:Fn(crate::ObjectId,crate::delta_totals::ApplyError<u8>)->u8,
+            Read:Fn(T,crate::ObjectId)->Result<(T,crate::checkpoint_descent::Loaded),u8>,
+            L:Fn(crate::ObjectId)->Result<Option<crate::ObjectRecord>,u8>+Copy,
+            B:Fn(Vec<crate::ObjectId>)->Result<Vec<Option<crate::ObjectRecord>>,u8>+Copy,
+            Decode:FnOnce(&Vec<u8>)->Result<R,u8>,
+        requires vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),
+            vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+            forall|id:crate::ObjectId| #[trigger] graph_read.requires((owner,id)),
+            forall|p:&u64,id:crate::ObjectId| #[trigger] delta.requires((p,id)),
+            forall|tree:Option<crate::ObjectId>| #[trigger] measure.requires((owner,tree)),
+            start.requires((owner,)),
+            forall|s:S,t:Option<crate::ObjectId>,key:&Vec<u8>| #[trigger] values.0.requires((s,t,key)),
+            forall|s:S,v:&Slot| #[trigger] values.1.requires((s,v)),
+            forall|id:crate::ObjectId,e:crate::delta_totals::ApplyError<u8>| #[trigger] translate.requires((id,e)),
+            forall|s:T,id:crate::ObjectId| #[trigger] load_page.requires((s,id)),
+            forall|id:crate::ObjectId| #[trigger] load.requires((id,)),
+            forall|ids:Vec<crate::ObjectId>| #[trigger] read.requires((ids,)),
+            forall|ids:Vec<crate::ObjectId>,rows:Vec<Option<crate::ObjectRecord>>,i:int|
+                #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
+                && (#[trigger] rows@[i]).is_some() ==> rows@[i].unwrap().same_contents(&(source@)(ids@[i])),
+            forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
+        ensures (recovered != Some(requested) ==> out == Err(errors.0)),
+            out matches Ok(Some(_)) ==> exists|g:crate::header_graph::Graph,projection:CapturedProjection|
+                #[trigger] audit_projection_replayed(owner,requested,graph_read,delta,measure,g,projection),
+
+    {
+        let resolve = |_p:&u64,id:crate::ObjectId| -> (out:Result<CapturedProjection,u8>)
+            ensures out matches Ok(projection) ==>
+                crate::projection_recovery::recovered(owner,id,delta,measure,(projection,())),
+        { replay_audit_projection(owner,id,delta,measure,start,values,translate) };
+        let empty = || -> (out:CapturedProjection)
+            ensures out.overlay.is_empty_snapshot(), out.tree.is_none(),
+        {
+            CapturedProjection { head:None, tree:None, overlay:crate::overlay::OverlayMap::empty(),
+                depth:0,delta_bytes:0,totals:crate::checkpoint_totals::NodeTotals {entries:0,logical_bytes:0,quota_bytes:0},
+                boundary:None }
+        };
+        let out = decode_audit_root_graph(namespace,key,owner,requested,recovered,graph_version,graph_read,resolve,
+            empty,state,load_page,versions,maximum,load,read,decode,errors,source);
+        proof {
+            if let Ok(Some(_)) = &out {
+                let (g,p) = choose|g:crate::header_graph::Graph,p:CapturedProjection|
+                    #[trigger] audit_graph_selected(owner,requested,graph_read,resolve,empty,g,p);
+                if empty.ensures((),p) {
+                    assert(p.overlay.is_empty_snapshot() && p.tree.is_none());
+                }
+                assert forall|id:crate::ObjectId| #[trigger] resolve.ensures((owner,id),Ok(p))
+                    implies crate::projection_recovery::recovered(owner,id,delta,measure,(p,())) by {}
+                assert(audit_projection_replayed(owner,requested,graph_read,delta,measure,g,p));
+                assert(exists|captured:crate::header_graph::Graph,projection:CapturedProjection|
+                    #[trigger] audit_projection_replayed(owner,requested,graph_read,delta,measure,captured,projection));
             }
         }
         out

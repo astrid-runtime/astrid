@@ -1065,3 +1065,12 @@ def audit_durability_consumers():
             "            match crate::header_graph::read_kv(principal,root,graph_version,graph_read) {\n                Ok((graph,_)) => Ok((graph,None)),",
         ),
     )
+    yield (
+        "audit projection replay substitutes a different component head",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "        { replay_audit_projection(owner,id,delta,measure,start,values,translate) };",
+            "        { replay_audit_projection(owner,crate::ObjectId::new([0;32]),delta,measure,start,values,translate) };",
+        ),
+    )
