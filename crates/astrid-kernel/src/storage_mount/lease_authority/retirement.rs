@@ -291,10 +291,10 @@ pub(crate) fn cleanup_and_acknowledge<I, L, Cleanup, Remove>(
 }
 
 /// Pass both cleanup paths from the retired lease to the same removal.
-pub(crate) fn remove_selected_paths<L, P, R, Paths, Remove>(
-    lease: &L, paths: Paths, remove: Remove,
+pub(crate) fn remove_selected_paths<'a, L, P, R, Paths, Remove>(
+    lease: &'a L, paths: Paths, remove: Remove,
 ) -> (result: R)
-    where Paths: FnOnce(&L) -> (P, P), Remove: FnOnce(P, P) -> R,
+    where Paths: FnOnce(&'a L) -> (P, P), Remove: FnOnce(P, P) -> R,
     requires paths.requires((lease,)),
         forall|root: P, endpoint: P| #[trigger] paths.ensures((lease,), (root, endpoint))
             ==> remove.requires((root, endpoint)),
