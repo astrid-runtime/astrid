@@ -304,9 +304,17 @@ impl HostUnixListener for HostState {
     }
 
     fn drop(&mut self, rep: Resource<UnixListener>) -> wasmtime::Result<()> {
-        let _ = self
-            .resource_table
-            .delete::<UnixListenerSlot>(Resource::new_own(rep.rep()));
+        if rep.owned()
+            && self
+                .resource_table
+                .get(&Resource::<UnixListenerSlot>::new_borrow(rep.rep()))
+                .is_ok()
+        {
+            // `delete` removes the table entry before downcasting it.
+            let _ = self
+                .resource_table
+                .delete::<UnixListenerSlot>(Resource::new_own(rep.rep()));
+        }
         Ok(())
     }
 }

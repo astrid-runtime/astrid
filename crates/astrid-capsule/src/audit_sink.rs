@@ -85,6 +85,11 @@ pub enum HostAuditEvent<'a> {
         /// The destination port.
         port: u16,
     },
+    /// A standalone hostname resolution.
+    NetLookup {
+        /// The requested hostname.
+        host: &'a str,
+    },
     /// A socket bind.
     NetBind {
         /// The bind address.

@@ -74,6 +74,8 @@ const MAX_AUDIT_STR_BYTES: usize = 1024;
 /// How long a fail-closed host call waits for its write-ahead entry.
 const FAIL_CLOSED_WAIT: Duration = Duration::from_secs(10);
 
+const _: () = assert!(HOST_CALL_CLASSES.len() <= u8::BITS as usize);
+
 /// Operator policy for the host-audit writer. Built from [`AuditConfig`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostAuditPolicy {
@@ -123,6 +125,7 @@ impl HostAuditPolicy {
             HostAuditEvent::NetBind { .. } => 4,
             HostAuditEvent::NetAccept { .. } => 5,
             HostAuditEvent::ProcessSpawn { .. } => 6,
+            HostAuditEvent::NetLookup { .. } => 7,
             HostAuditEvent::FileProbe { .. }
             | HostAuditEvent::HttpRequest(_)
             | HostAuditEvent::HttpResponse(_)
@@ -433,6 +436,10 @@ impl KernelAuditSink {
             HostAuditEvent::NetConnect { host, port } => AuditAction::NetConnect {
                 host: truncate_guest_str(host),
                 port,
+                actor,
+            },
+            HostAuditEvent::NetLookup { host } => AuditAction::NetLookup {
+                host: truncate_guest_str(host),
                 actor,
             },
             HostAuditEvent::NetBind { addr } => AuditAction::NetBind {

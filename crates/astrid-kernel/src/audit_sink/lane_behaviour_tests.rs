@@ -777,6 +777,7 @@ fn fail_closed_classes_match_the_record_classes() {
         HostAuditEvent::FileDelete { path: "/p" },
         HostAuditEvent::NetConnect { host: "h", port: 1 },
         HostAuditEvent::NetBind { addr: "a" },
+        HostAuditEvent::NetLookup { host: "h" },
         HostAuditEvent::ProcessSpawn { command: "c" },
     ] {
         assert!(policy.fails_closed(&event), "{event:?}");
