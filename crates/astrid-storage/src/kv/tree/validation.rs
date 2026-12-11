@@ -198,10 +198,20 @@ where
                 continue;
             }
 
-            let handle = self.node(object)?;
-            let validated = self.validate_page(&handle, &mut computed)?;
-            computed.insert(object, validated);
-            checkpoint_summary::finish_validation(&mut marks, object);
+            computed = checkpoint_summary::complete_validation(
+                &mut marks,
+                computed,
+                &mut *self,
+                object,
+                |context, address| {
+                    let page = context.node(address)?;
+                    Ok((context, page))
+                },
+                |context, page, mut summaries| {
+                    let summary = context.validate_page(&page, &mut summaries)?;
+                    Ok((summaries, summary))
+                },
+            )?;
         }
 
         let validated = checkpoint_summary::take_validated(&mut computed, root)

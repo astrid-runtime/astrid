@@ -1191,3 +1191,12 @@ def audit_durability_consumers():
             "let (next,page) = match load(state,ObjectId::new([0;32])) {",
         ),
     )
+    yield (
+        "checkpoint completion publishes under a different address",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_summary.rs"),
+        lambda text: replace_once(
+            text,
+            "remaining.insert(object,summary);",
+            "remaining.insert(ObjectId::new([0;32]),summary);",
+        ),
+    )

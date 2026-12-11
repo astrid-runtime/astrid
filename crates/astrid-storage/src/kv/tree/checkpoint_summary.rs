@@ -166,6 +166,43 @@ pub(super) fn finish_validation(marks:&mut BTreeMap<ObjectId,ValidationMark>,id:
     marks.insert(id,ValidationMark::Complete);
 }
 
+/// Load, validate and publish the summary for the scheduled completion address.
+pub(super) fn complete_validation<S,V,E,Load,Validate>(
+    marks:&mut BTreeMap<ObjectId,ValidationMark>,computed:BTreeMap<ObjectId,V>,
+    state:S,object:ObjectId,load:Load,validate:Validate,
+) -> (out:Result<BTreeMap<ObjectId,V>,E>)
+    where Load:FnOnce(S,ObjectId)->Result<(S,Loaded),E>,
+        Validate:FnOnce(S,Loaded,BTreeMap<ObjectId,V>)->Result<(BTreeMap<ObjectId,V>,V),E>,
+    requires btree_map_inv(old(marks)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        load.requires((state,object)),
+        forall|next:S,page:Loaded| #[trigger] load.ensures((state,object),Ok((next,page))) ==>
+            validate.requires((next,page,computed)),
+        forall|next:S,page:Loaded,remaining:BTreeMap<ObjectId,V>,summary:V|
+            #[trigger] validate.ensures((next,page,computed),Ok((remaining,summary))) ==> btree_map_inv(&remaining),
+    ensures btree_map_inv(final(marks)),
+        match out {
+            Ok(done) => btree_map_inv(&done)
+                && final(marks)@ == old(marks)@.insert(object,ValidationMark::Complete)
+                && (exists|next:S,page:Loaded,remaining:BTreeMap<ObjectId,V>,summary:V|
+                    #[trigger] load.ensures((state,object),Ok((next,page))) &&
+                    #[trigger] validate.ensures((next,page,computed),Ok((remaining,summary))) &&
+                    done@ == remaining@.insert(object,summary)),
+            Err(error) => final(marks)@ == old(marks)@ && (load.ensures((state,object),Err(error)) ||
+                exists|next:S,page:Loaded| #[trigger] load.ensures((state,object),Ok((next,page))) &&
+                    #[trigger] validate.ensures((next,page,computed),Err(error))),
+        },
+{
+    let (next,page) = load(state,object)?;
+    let ghost loaded = page;
+    let ghost loaded_state = next;
+    let (mut remaining,summary) = validate(next,page,computed)?;
+    let ghost pending = remaining;
+    assert(validate.ensures((loaded_state,loaded,computed),Ok((pending,summary))));
+    remaining.insert(object,summary);
+    finish_validation(marks,object);
+    Ok(remaining)
+}
+
 /// Consume completed validation at the scheduled object address exactly once.
 pub(super) fn take_validated<V>(computed:&mut BTreeMap<ObjectId,V>,id:ObjectId) -> (out:Option<V>)
     requires btree_map_inv(old(computed)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
