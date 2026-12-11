@@ -218,7 +218,7 @@ def audit_durability_consumers():
     )
     yield (
         "chunk batch substitutes the selected source object",
-        Path("verification/hosted_chunk_tree_range.rs"),
+        Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(text, "source::load(staged,&owner,id,crate::record_source::shared,engine)", "source::load(staged,&owner,ObjectId::new([0;32]),crate::record_source::shared,engine)"),
     )
     yield (
@@ -290,8 +290,8 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_tree_range.rs"),
         lambda text: replace_once(
             text,
-            "    Ok(bytes.clone())\n}\n\n/// The staged record wins at its exact key.",
-            "    Ok(Vec::new())\n}\n\n/// The staged record wins at its exact key.",
+            "    Ok(bytes.clone())\n}\n\n/// Lift the child reconstruction contract",
+            "    Ok(Vec::new())\n}\n\n/// Lift the child reconstruction contract",
         ),
     )
     yield (
@@ -332,7 +332,7 @@ def audit_durability_consumers():
     )
     yield (
         "owner-scoped range releases an unrelated buffer",
-        Path("verification/hosted_chunk_tree_range.rs"),
+        Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(
             text,
             "    Ok(bytes.clone())\n}\n\n/// Use the staged record or the captured authenticated index",
@@ -341,7 +341,7 @@ def audit_durability_consumers():
     )
     yield (
         "indexed leaf returns a buffer unrelated to the authenticated frame",
-        Path("verification/hosted_chunk_tree_range.rs"),
+        Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(
             text,
             "    let out = bytes.clone();\n    assert(out@ == payload_slice(visit,owned.contents().2,start,end));",
@@ -350,7 +350,7 @@ def audit_durability_consumers():
     )
     yield (
         "pending leaf substitutes its captured generation for the current one",
-        Path("verification/hosted_chunk_tree_range.rs"),
+        Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(
             text,
             "                captured_owner,key,generation,current,pending,index,current_pending,current_index,",
@@ -359,7 +359,7 @@ def audit_durability_consumers():
     )
     yield (
         "warm leaf lookup substitutes the stored key for the requested key",
-        Path("verification/hosted_chunk_tree_range.rs"),
+        Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(
             text,
             "            cache_owner,*captured_owner,cache_key,key,cached,lifecycle,recovery,tick,projection,",
@@ -368,10 +368,20 @@ def audit_durability_consumers():
     )
     yield (
         "retained leaf accepts the recorded owner as the requester",
-        Path("verification/hosted_chunk_tree_range.rs"),
+        Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(
             text,
             "        resident_owner,requester,resident_key,request,resident,lifecycle,recovery,0,0,",
             "        resident_owner,resident_owner,resident_key,request,resident,lifecycle,recovery,0,0,",
+        ),
+    )
+    yield (
+        "retained leaf releases a range with no extent check",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "    chunk_range::RangeOutput::complete(&output,expected_extent,(),\n"
+            "        || -> (error:chunk_range::Error) ensures error is Outside, { chunk_range::Error::Outside })?;",
+            "",
         ),
     )
