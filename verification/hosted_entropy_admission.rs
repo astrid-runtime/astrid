@@ -35,4 +35,23 @@ fn admitted_read_binds_the_native_length(
         { if fail { Err(2) } else { Ok(selected) } })
 }
 
+/// The guest receives the bytes written by the successful entropy adapter.
+fn completed_entropy_preserves_fill(fail: bool) -> (out: Result<Vec<u8>, u64>)
+    ensures if fail { out == Err(2) }
+        else { out matches Ok(bytes) && bytes@ == seq![0x42u8] },
+{
+    crate::entropy_admission::fill_random(1,
+        || -> (error:u64) ensures error == 3, { 3 },
+        |mut buffer:Vec<u8>| -> (result:Result<Vec<u8>,u64>)
+            requires buffer@.len() == 1,
+            ensures if fail { result == Err(2) }
+                else { result matches Ok(bytes) && bytes@ == seq![0x42u8] },
+        {
+            buffer.set(0, 0x42);
+            assert(buffer@ =~= seq![0x42u8]);
+            if fail { Err(2) } else { Ok(buffer) }
+        },
+    )
+}
+
 }

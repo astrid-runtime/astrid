@@ -36,16 +36,24 @@ pub(super) fn admitted_random<T, E, Generate>(
 }
 
 
-/// Fill only the selected buffer and disclose it only after successful fill.
+/// Return the successful fill's exact buffer, after checking its length.
 pub(super) fn fill_random<E, Fill, Invalid>(length: usize, invalid_fill: Invalid, fill: Fill)
     -> (result: Result<Vec<u8>, E>)
-    where Fill: FnOnce(&mut [u8]) -> Result<(), E>, Invalid: FnOnce() -> E,
-    requires invalid_fill.requires(()),
-        forall|buffer: &mut [u8]| buffer@.len() == length ==> fill.requires((buffer,)),
-    ensures result matches Ok(bytes) ==> bytes@.len() == length,
+    where Fill: FnOnce(Vec<u8>) -> Result<Vec<u8>, E>, Invalid: FnOnce() -> E,
+    requires forall|buffer: Vec<u8>| buffer@ == Seq::new(length as nat, |_: int| 0u8)
+            ==> fill.requires((buffer,)),
+        invalid_fill.requires(()),
+    ensures exists|buffer: Vec<u8>, observation: Result<Vec<u8>, E>|
+        buffer@ == Seq::new(length as nat, |_: int| 0u8)
+        && #[trigger] fill.ensures((buffer,), observation)
+        && match observation {
+            Err(error) => result == Err(error),
+            Ok(bytes) if bytes@.len() == length => result == Ok(bytes),
+            Ok(_) => result matches Err(error) && invalid_fill.ensures((), error),
+        },
 {
-    let mut buffer = vec![0u8; length];
-    fill(buffer.as_mut_slice())?;
+    let buffer = vec![0u8; length];
+    let buffer = fill(buffer)?;
     if buffer.len() != length { return Err(invalid_fill()); }
     Ok(buffer)
 }

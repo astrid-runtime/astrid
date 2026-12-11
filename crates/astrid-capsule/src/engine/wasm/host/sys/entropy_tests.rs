@@ -25,7 +25,7 @@ fn a_failed_entropy_fill_discards_the_partially_written_buffer() {
     let result = entropy_admission::fill_random(
         32,
         || "buffer size changed",
-        |buffer| {
+        |mut buffer| {
             attempts += 1;
             assert_eq!(buffer.len(), 32);
             buffer[0] = 0x42;

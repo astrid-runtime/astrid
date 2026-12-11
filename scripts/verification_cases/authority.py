@@ -280,6 +280,14 @@ def defects():
             lambda text: replace_once(text, "if !timer_elapsed || !invocation_live || !device_live {", "if !timer_elapsed || !device_live {"),
         ),
         (
+            "ambient entropy consumer may replace bytes supplied by the successful fill",
+            Path("crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"),
+            lambda text: replace_once(text,
+                "Ok(bytes) if bytes@.len() == length => result == Ok(bytes),",
+                "Ok(bytes) if bytes@.len() == length => result matches Ok(output) && output@.len() == length,"),
+            Path("verification/hosted_entropy_admission.rs"),
+        ),
+        (
             "ambient entropy accepts a changed output length",
             Path("crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"),
             lambda text: replace_once(text, "    if buffer.len() != length { return Err(invalid_fill()); }\n", ""),

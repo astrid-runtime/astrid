@@ -200,10 +200,11 @@ impl sys::Host for HostState {
             entropy_admission::fill_random(
                 len,
                 || ErrorCode::Unknown("entropy buffer length changed".into()),
-                |buffer| {
-                    SysRng
-                        .try_fill_bytes(buffer)
-                        .map_err(|e| ErrorCode::Unknown(format!("entropy source unavailable: {e}")))
+                |mut buffer| {
+                    SysRng.try_fill_bytes(&mut buffer).map_err(|e| {
+                        ErrorCode::Unknown(format!("entropy source unavailable: {e}"))
+                    })?;
+                    Ok(buffer)
                 },
             )
         })
