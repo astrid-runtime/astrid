@@ -232,3 +232,8 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "ensures visit.ensures((pair.0,pair.1),out),", "ensures true,"),
         Path("verification/hosted_chunk_tree_range.rs"),
     )
+    yield (
+        "chunk recursion treats every child as the end of the file",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(text, "parent_ends && position.saturating_add(1)==children", "parent_ends"),
+    )

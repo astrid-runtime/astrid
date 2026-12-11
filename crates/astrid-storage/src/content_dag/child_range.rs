@@ -162,6 +162,15 @@ pub(super) fn load<R,E,F>(plan:&[Visit],read:F) -> (out:Result<Vec<(Visit,R)>,Lo
     }
     Ok(pairs)
 }
+/// Depth and end-of-file status inherited by a selected tree child.
+pub(super) fn child_context(parent_depth:u32,parent_ends:bool,position:usize,children:usize)
+    -> (out:(u32,bool))
+    ensures out.0 as int == if parent_depth==0 {0int} else {parent_depth as int-1},
+        out.1 == (parent_ends && (if position==usize::MAX {position as int} else {position as int+1})==children),
+{
+    (parent_depth.saturating_sub(1),parent_ends && position.saturating_add(1)==children)
+}
+
 /// Pass the selected visit and its paired record together into recursion.
 pub(super) fn descend<R,T,E,VisitChild>(
     pair: (Visit,R), visit: VisitChild,

@@ -566,13 +566,18 @@ fn append_tree_range<S: ContentSource>(
             } else {
                 Vec::new()
             };
+            let (tree_depth, ends_file) = child_range::child_context(
+                shape.tree_depth,
+                shape.ends_file,
+                visit.index,
+                usize::from(child_count),
+            );
             let child_shape = ExpectedShape {
                 logical_bytes: visit.length,
                 chunk_count: visit.chunks,
-                tree_depth: shape.tree_depth.saturating_sub(1),
+                tree_depth,
                 profile: shape.profile,
-                ends_file: shape.ends_file
-                    && visit.index.saturating_add(1) == usize::from(child_count),
+                ends_file,
             };
             append_loaded_range(
                 source,

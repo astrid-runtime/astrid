@@ -143,6 +143,16 @@ fn load_owner_visits<E,L>(
     out
 }
 
+/// Only the last child of an end-of-file parent inherits that status.
+fn recursive_child_context(depth:u32,parent_ends:bool,visit:child_range::Visit,count:usize)
+    -> (out:(u32,bool))
+    requires visit.index < count,
+    ensures out.0 as int == if depth==0 {0int} else {depth as int-1},
+        out.1 == (parent_ends && visit.index as int+1==count),
+{
+    child_range::child_context(depth,parent_ends,visit.index,count)
+}
+
 /// Follow ordered batch loading through validation and release of a crossing range.
 fn crossing<L>(children:&[(ObjectId,u64,u64)], version:ObjectFormatVersion, load:L,
     from:u64, to:u64, table:Ghost<spec_fn(ObjectId)->ObjectRecord>)
