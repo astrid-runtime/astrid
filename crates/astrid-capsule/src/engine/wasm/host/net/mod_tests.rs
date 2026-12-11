@@ -147,6 +147,39 @@ async fn udp_stub_pollable_and_destructor_preserve_unrelated_resources() {
 }
 
 #[test]
+fn unix_listener_drop_removes_only_its_owned_slot() {
+    use super::net::HostUnixListener;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut state = minimal_host_state(runtime.handle().clone());
+    let listener = state.bind_unix().unwrap();
+    let unrelated = state.resource_table.push("keep").unwrap();
+    let chosen = Resource::<UnixListenerSlot>::new_borrow(listener.rep());
+
+    HostUnixListener::drop(&mut state, Resource::new_own(unrelated.rep())).unwrap();
+    assert_eq!(state.resource_table.get(&unrelated).unwrap(), &"keep");
+    HostUnixListener::drop(&mut state, Resource::new_borrow(listener.rep())).unwrap();
+    assert!(state.resource_table.get(&chosen).is_ok());
+    // An id that names no row is a successful no-op and removes nothing.
+    const ABSENT: u32 = 9_999;
+    assert!(
+        state
+            .resource_table
+            .get(&Resource::<UnixListenerSlot>::new_borrow(ABSENT))
+            .is_err()
+    );
+    HostUnixListener::drop(&mut state, Resource::new_own(ABSENT)).unwrap();
+    assert_eq!(state.resource_table.get(&unrelated).unwrap(), &"keep");
+    assert!(state.resource_table.get(&chosen).is_ok());
+    HostUnixListener::drop(&mut state, listener).unwrap();
+    assert!(state.resource_table.get(&chosen).is_err());
+    assert_eq!(state.resource_table.delete(unrelated).unwrap(), "keep");
+    assert!(state.resource_table.is_empty());
+}
+
+#[test]
 fn max_active_streams_pinned() {
     assert_eq!(MAX_ACTIVE_STREAMS, 8);
     assert_eq!(MAX_ACTIVE_TCP_LISTENERS, 4);
