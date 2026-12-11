@@ -362,8 +362,9 @@ retains the selected store and owned request through the permission check.
 The same request selects the capability and carries every operand to backend
 dispatch. A refusal never constructs the backend future. The native import
 regression exercises all five operations and verifies that denied operations
-leave the links and users intact. The production dispatcher owns both guards
-while waiting for storage. A native regression pauses a write after dispatch,
+leave the links and users intact. The checked dispatch transfers the original
+invocation and device guards with the checked request. The production storage
+future owns both guards through the backend call. A native regression pauses a write after dispatch,
 aborts the caller and checks that both principal and device retirement wait
 until the admitted write completes. Named frontend creation submits the
 user record and display-name index in one native KV batch. The checked

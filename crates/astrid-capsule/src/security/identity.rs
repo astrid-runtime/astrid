@@ -59,21 +59,23 @@ impl IdentityEffect {
 }
 
 /// Bind the permission query to the same owned operands and store that
-/// dispatch will use once the asynchronous gate returns.
-pub(crate) struct IdentityDispatch<S> {
+/// dispatch will use once the asynchronous gate returns. The dispatch owns
+/// the admission guards and transfers them with the request.
+pub(crate) struct IdentityDispatch<S, G> {
     store: S,
     effect: IdentityEffect,
+    guards: G,
 }
 
-impl<S> IdentityDispatch<S> {
-    pub(crate) closed spec fn target(&self) -> (S, IdentityEffect) {
-        (self.store, self.effect)
+impl<S, G> IdentityDispatch<S, G> {
+    pub(crate) closed spec fn target(&self) -> (S, IdentityEffect, G) {
+        (self.store, self.effect, self.guards)
     }
 
-    pub(crate) fn new(store: S, effect: IdentityEffect) -> (dispatch: Self)
-        ensures dispatch.target() == (store, effect),
+    pub(crate) fn new(store: S, effect: IdentityEffect, guards: G) -> (dispatch: Self)
+        ensures dispatch.target() == (store, effect, guards),
     {
-        Self { store, effect }
+        Self { store, effect, guards }
     }
 
     pub(crate) fn operation(&self) -> (operation: IdentityOperation)
@@ -83,7 +85,7 @@ impl<S> IdentityDispatch<S> {
     }
 
     /// Only a successful permission decision can construct the backend work.
-    pub(crate) fn after_check<E, R, Dispatch: FnOnce(S, IdentityEffect) -> R>(
+    pub(crate) fn after_check<E, R, Dispatch: FnOnce(S, IdentityEffect, G) -> R>(
         self, permission: Result<(), E>, dispatch: Dispatch,
     ) -> (out: Result<R, E>)
         requires permission.is_ok() ==> dispatch.requires(self.target()),
@@ -93,7 +95,7 @@ impl<S> IdentityDispatch<S> {
         },
     {
         permission?;
-        Ok(dispatch(self.store, self.effect))
+        Ok(dispatch(self.store, self.effect, self.guards))
     }
 }
 

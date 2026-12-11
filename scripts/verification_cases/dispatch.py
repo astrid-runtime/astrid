@@ -190,7 +190,17 @@ def defects():
         (
             "identity store work may be constructed after permission denial",
             Path("crates/astrid-capsule/src/security/identity.rs"),
-            lambda source: replace_once(source, "        permission?;\n        Ok(dispatch(self.store, self.effect))", "        Ok(dispatch(self.store, self.effect))"),
+            lambda source: replace_once(source, "        permission?;\n        Ok(dispatch(self.store, self.effect, self.guards))", "        Ok(dispatch(self.store, self.effect, self.guards))"),
+        ),
+        (
+            "identity dispatch does not guarantee custody of the original guards",
+            Path("crates/astrid-capsule/src/security/identity.rs"),
+            lambda source: replace_once(
+                source,
+                "ensures dispatch.target() == (store, effect, guards),",
+                "ensures dispatch.target().0 == store, dispatch.target().1 == effect,",
+            ),
+            Path("verification/hosted_identity_dispatch.rs"),
         ),
         (
             "identity link effect checks the resolve grant",

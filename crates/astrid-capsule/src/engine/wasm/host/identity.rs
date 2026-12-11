@@ -1,5 +1,6 @@
 //! `astrid:identity@1.0.0` host implementation.
 
+use crate::engine::wasm::PrincipalInvocationGuard;
 use crate::engine::wasm::bindings::astrid::identity::host::{
     self as identity, ErrorCode, IdentityCreateUserRequest, IdentityCreateUserResponse,
     IdentityLinkRequest, IdentityResolveRequest, IdentityResolveResponse, IdentityUnlinkRequest,
@@ -8,6 +9,7 @@ use crate::engine::wasm::bindings::astrid::identity::host::{
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
 use crate::security::{IdentityDispatch, IdentityEffect};
+use astrid_core::profile::device_sessions::DeviceSession;
 
 fn map_store_err(err: impl std::fmt::Display) -> ErrorCode {
     let s = err.to_string();
@@ -50,9 +52,8 @@ impl HostState {
         let security = self.security.clone().ok_or(ErrorCode::CapabilityDenied)?;
         let capsule_id = self.capsule_id.to_string();
 
-        let dispatch = IdentityDispatch::new(identity_store, effect);
+        let dispatch = IdentityDispatch::new(identity_store, effect, (invocation, device));
         util::bounded_block_on(&self.runtime_handle, &self.blocking_semaphore, async move {
-            let _admission = (invocation, device);
             let permission = security
                 .check_identity(&capsule_id, dispatch.operation())
                 .await
@@ -67,7 +68,9 @@ impl HostState {
 async fn dispatch_identity_store(
     identity_store: std::sync::Arc<dyn astrid_storage::IdentityStore>,
     effect: IdentityEffect,
+    guards: (Option<PrincipalInvocationGuard>, Option<DeviceSession>),
 ) -> Result<IdentityOutput, ErrorCode> {
+    let _admission = guards;
     match effect {
         IdentityEffect::Resolve {
             platform,

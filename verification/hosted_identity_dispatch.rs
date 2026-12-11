@@ -4,36 +4,36 @@ use vstd::prelude::*;
 
 verus! {
 
-fn selected_identity_effect(
-    store: u64, effect: IdentityEffect, grants: &[String], denied: u8,
-) -> (out: Result<(u64, IdentityEffect), u8>)
+fn selected_identity_effect<G>(
+    store: u64, effect: IdentityEffect, guards: G, grants: &[String], denied: u8,
+) -> (out: Result<(u64, IdentityEffect, G), u8>)
     ensures out == if exists|i: int| 0 <= i < grants.len()
         && effect.operation_spec().accepts(grants[i]@) {
-        Ok((store, effect))
+        Ok((store, effect, guards))
     } else {
         Err(denied)
     },
 {
-    let request = IdentityDispatch::new(store, effect);
+    let request = IdentityDispatch::new(store, effect, guards);
     let operation = request.operation();
     let permission = if operation.permitted_by(grants) { Ok(()) } else { Err(denied) };
     request.after_check(permission,
-        |selected: u64, admitted: IdentityEffect| -> (work: (u64, IdentityEffect))
-            ensures work == (selected, admitted),
-        { (selected, admitted) })
+        |selected: u64, admitted: IdentityEffect, held: G| -> (work: (u64, IdentityEffect, G))
+            ensures work == (selected, admitted, held),
+        { (selected, admitted, held) })
 }
 
-fn denied_link_does_not_dispatch(
+fn denied_link_does_not_dispatch<G>(
     store: u64, platform: String, platform_user: String, user: [u8; 16],
-    method: String, grants: &[String], denied: u8,
-) -> (out: Result<(u64, IdentityEffect), u8>)
+    method: String, guards: G, grants: &[String], denied: u8,
+) -> (out: Result<(u64, IdentityEffect, G), u8>)
     requires forall|i: int| 0 <= i < grants.len()
         ==> !IdentityOperation::Link.accepts(grants[i]@),
     ensures out == Err(denied),
 {
     selected_identity_effect(store, IdentityEffect::Link {
         platform, platform_user_id: platform_user, user_id: user, method,
-    }, grants, denied)
+    }, guards, grants, denied)
 }
 
 fn new_named_user_rows(user: u128, name: u64) -> (out: (u128, (u128, u64)))
