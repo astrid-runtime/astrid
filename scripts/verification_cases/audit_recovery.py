@@ -957,3 +957,12 @@ def audit_durability_consumers():
             "        captured_object(ObjectId::new([0;32]),owner,generation,current,staged,warm,lifecycle,recovery,\n",
         ),
     )
+    yield (
+        "spilled audit intent decoding substitutes unrelated bytes",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "    let result = crate::audit_binding::decode_intent(Some(bytes),decode);",
+            "    let result = crate::audit_binding::decode_intent(Some(Vec::new()),decode);",
+        ),
+    )

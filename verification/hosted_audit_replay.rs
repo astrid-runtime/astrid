@@ -217,6 +217,61 @@ fn replay_observes_requested_intent<'a>(
     )
 }
 
+/// A spilled audit intent decodes only the bytes reconstructed for its owning file.
+fn decode_spilled_intent<Open,Read,Decode,R,E>(
+    wrapper:&crate::ObjectRecord,length:u64,maximum:u32,open:Open,read:Read,decode:Decode,
+    wrapper_error:E,descriptor_error:E,contents:Ghost<spec_fn(crate::ObjectId)->Seq<u8>>,
+) -> (out:Result<Option<R>,E>)
+    where Open:FnOnce(crate::ObjectId)->Result<(crate::ObjectId,u64,bool),E>,
+        Read:FnOnce((crate::ObjectId,u64,bool))->Result<Vec<u8>,E>,
+        Decode:FnOnce(&Vec<u8>)->Result<R,E>,
+    requires forall|file:crate::ObjectId| #[trigger] open.requires((file,)),
+        forall|opened:(crate::ObjectId,u64,bool)| #[trigger] read.requires((opened,)),
+        forall|opened:(crate::ObjectId,u64,bool),bytes:Vec<u8>|
+            #[trigger] read.ensures((opened,),Ok(bytes)) ==> bytes@ == (contents@)(opened.0),
+        forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
+    ensures out matches Ok(Some(intent)) ==> exists|file:crate::ObjectId,bytes:Vec<u8>|
+        crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
+        && open.ensures((file,),Ok((file,length,true)))
+        && #[trigger] read.ensures(((file,length,true),),Ok(bytes))
+        && bytes@ == (contents@)(file) && decode.ensures((&bytes,),Ok(intent)),
+        out != Ok(None),
+{
+    let from_file = |file:crate::ObjectId,declared:u64| -> (result:Result<(crate::ObjectId,u64,bool),E>)
+        requires declared == length, open.requires((file,)),
+        ensures result matches Ok(opened) ==> opened == (file,length,true) && open.ensures((file,),Ok(opened)),
+    {
+        crate::related_selection::open_value(file,declared,open,
+            |opened:&(crate::ObjectId,u64,bool)| -> (metadata:(crate::ObjectId,u64,bool))
+                ensures metadata == *opened,
+            { *opened },
+            || descriptor_error)
+    };
+    let admit = |record:&crate::ObjectRecord| -> (result:Result<(crate::ObjectId,u64,bool),E>)
+        requires record == wrapper,
+        ensures result matches Ok(opened) ==>
+            crate::spill_record::file_target(record,length,maximum) == Ok(opened.0)
+            && opened == (opened.0,length,true) && open.ensures((opened.0,),Ok(opened)),
+    {
+        crate::spill_record::with_file(record,length,maximum,from_file,|_:crate::spill_record::Error| wrapper_error)
+    };
+    let bytes = crate::related_selection::read_opened(wrapper,admit,read)?;
+    let result = crate::audit_binding::decode_intent(Some(bytes),decode);
+    proof {
+        if let Ok(Some(intent)) = &result {
+            let opened = choose|opened:(crate::ObjectId,u64,bool)|
+                #[trigger] admit.ensures((wrapper,),Ok(opened)) && #[trigger] read.ensures((opened,),Ok(bytes));
+            assert(read.ensures(((opened.0,length,true),),Ok(bytes)));
+            assert(exists|file:crate::ObjectId,raw:Vec<u8>|
+                crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
+                && open.ensures((file,),Ok((file,length,true)))
+                && #[trigger] read.ensures(((file,length,true),),Ok(raw))
+                && raw@ == (contents@)(file) && decode.ensures((&raw,),Ok(*intent)));
+        }
+    }
+    result
+}
+
 /// Recovery can remove only the address selected for the append intent, and
 /// only once pending-state restoration succeeds.
 fn replay_removes_intent_at_its_address<'a>(
