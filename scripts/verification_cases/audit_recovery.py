@@ -1110,3 +1110,12 @@ def audit_durability_consumers():
             "match captured_object(ObjectId::new([0;32]),p,generation,current,&staged,warm,lifecycle,recovery,pending,index,",
         ),
     )
+    yield (
+        "captured projection chain substitutes its starting head",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "let result = replay_audit_projection(owner,id,fetch,measure,start,values,translate);",
+            "let result = replay_audit_projection(owner,ObjectId::new([0;32]),fetch,measure,start,values,translate);",
+        ),
+    )

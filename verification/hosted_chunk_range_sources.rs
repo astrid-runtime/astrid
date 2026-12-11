@@ -68,6 +68,100 @@ pub(super) fn captured_projection_head<D,M,H,I,F>(id:ObjectId,owner:&u64,generat
     }
 }
 
+spec fn captured_source<D>(warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
+    pending:Map<ObjectId,crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    members:Set<ObjectId>,generation:u64,current:u64,index:Map<ObjectId,crate::ArenaLocation>,image:Seq<u8>,
+    scheme:crate::root_wire::Scheme,digest:spec_fn(ObjectRecord)->Seq<u8>,
+) -> spec_fn(u64,ObjectId,ObjectRecord)->bool {
+    |p:u64,k:ObjectId,r:ObjectRecord|
+        staged_or_durable(k,r,Map::empty(),warm,p,pending_records(pending),members,generation,current,index,image,scheme,digest)
+}
+
+/// Replay every predecessor from the same captured durable source.
+/// Decode the exact record obtained from a captured durable source.
+fn replay_captured_projection<'a,D,M,H,I,F,S,Measure,Start,K,W,A>(id:ObjectId,owner:&'a u64,generation:u64,current:u64,
+    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
+    lifecycle:u8,recovery:Result<(),u8>,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>,
+    version:ObjectFormatVersion,check:F,measure:Measure,start:Start,values:(K,W),translate:A)
+    -> (out:Result<crate::memo_projection::Projection<()>,u8>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy, F:Fn(&[u8])->Option<u8>+Copy,
+        Measure:FnOnce(&u64,Option<ObjectId>)->Result<crate::projection_recovery::Measured<(),()>,u8>,
+        Start:FnOnce(&'a u64)->S,
+        K:Fn(S,Option<ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),u8>+Copy,
+        W:Fn(S,&crate::checkpoint_value::ValueSlot)->Result<(S,Vec<u8>),u8>+Copy,
+        A:Fn(ObjectId,crate::delta_totals::ApplyError<u8>)->u8,
+    requires vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),
+        vstd::std_specs::btree::btree_map_inv(current_index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+        forall|key:&[u8]| #[trigger] check.requires((key,)),
+        forall|tree:Option<ObjectId>| #[trigger] measure.requires((owner,tree)),
+        start.requires((owner,)),
+        forall|s:S,t:Option<ObjectId>,key:&Vec<u8>| #[trigger] values.0.requires((s,t,key)),
+        forall|s:S,v:&crate::checkpoint_value::ValueSlot| #[trigger] values.1.requires((s,v)),
+        forall|id:ObjectId,e:crate::delta_totals::ApplyError<u8>| #[trigger] translate.requires((id,e)),
+    ensures out matches Ok(projection) ==> exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
+        #[trigger] crate::hosted_audit_replay::recovery_row::admitted_chain(owner,id,version,check,chain,end,projection,
+            captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
+                generation,current,index@,reader.file.image(),format.scheme,digest@)),
+
+{
+    use crate::hosted_audit_replay::recovery_row::{admitted_chain,admitted_projection_record,replay_audit_projection,step_head};
+    let source = Ghost(captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
+        generation,current,index@,reader.file.image(),format.scheme,digest@));
+    let fetch = |p:&u64,k:ObjectId| -> (result:Result<crate::delta_chain::Head,u8>)
+        ensures result matches Ok(head) ==> admitted_projection_record(p,k,version,check,head,source@),
+    {
+        captured_projection_head(k,p,generation,current,warm,lifecycle,recovery,pending,index,
+            current_pending,current_index,reader,format,hash,identify,digest,version,check)
+    };
+    let result = replay_audit_projection(owner,id,fetch,measure,start,values,translate);
+    proof {
+        if let Ok(projection) = &result {
+            reveal(crate::projection_recovery::recovered);
+            let (chain,end,measurement) = choose|chain:crate::delta_chain::Chain,end:Option<ObjectId>,
+                measurement:crate::projection_recovery::Measured<(),()>|
+                #[trigger] crate::delta_chain::complete(owner,id,chain,end,fetch)
+                && #[trigger] measure.ensures((owner,chain.tree),Ok(measurement))
+                && projection.head == Some(id) && projection.tree == chain.tree && projection.overlay.ordered_snapshot()
+                && (forall|key:Seq<u8>| #[trigger] projection.overlay.presence(key) ==
+                    crate::projection_recovery::after_chain(chain.newest_first@,chain.newest_first.len() as nat,key));
+            let steps = chain.newest_first@;
+            if steps.len() == 0 {
+                crate::delta_chain::empty_end(owner,id,steps,end,fetch);
+            } else {
+                crate::delta_chain::at(owner,id,steps,end,fetch,0);
+            }
+            assert forall|i:int| 0 <= i < steps.len() implies
+                #[trigger] admitted_projection_record(owner,steps[i].object,version,check,step_head(steps,end,i),source@) by {
+                crate::delta_chain::at(owner,id,steps,end,fetch,i);
+            }
+            if let Some(last) = end {
+                assert(admitted_projection_record(owner,last,version,check,
+                    crate::delta_chain::Head::Checkpoint {tree:chain.tree,totals:chain.totals},source@));
+            }
+            assert(admitted_chain(owner,id,version,check,chain,end,*projection,source@));
+        }
+    }
+    result
+}
+
     }
 }
 

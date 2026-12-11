@@ -899,7 +899,7 @@ mod spill_root {
     }
 }
 
-mod recovery_row {
+pub(crate) mod recovery_row {
     use super::hosted_append_intent_address;
     use vstd::prelude::*;
 
@@ -1238,7 +1238,7 @@ mod recovery_row {
         out
     }
 
-    type CapturedProjection = crate::memo_projection::Projection<()>;
+    pub(crate) type CapturedProjection = crate::memo_projection::Projection<()>;
 
     /// Read only the tree and overlay selected by the requesting owner's captured root.
     fn decode_captured_checkpoint<S,Graph,Read,L,B,Decode,R,Project,Empty>(
@@ -1390,7 +1390,7 @@ mod recovery_row {
     }
 
     /// Rebuild the audit checkpoint and overlay from the selected owner's delta chain.
-    fn replay_audit_projection<'a,S,L,M,I,K,W,A>(owner:&'a u64,head:crate::ObjectId,load:L,measure:M,start:I,
+    pub(crate) fn replay_audit_projection<'a,S,L,M,I,K,W,A>(owner:&'a u64,head:crate::ObjectId,load:L,measure:M,start:I,
         values:(K,W),translate:A) -> (out:Result<CapturedProjection,u8>)
         where L:Fn(&u64,crate::ObjectId)->Result<crate::delta_chain::Head,u8>,
             M:FnOnce(&u64,Option<crate::ObjectId>)->Result<crate::projection_recovery::Measured<(),()>,u8>,
@@ -1487,7 +1487,7 @@ mod recovery_row {
         }
     }
 
-    spec fn admitted_projection_record(owner:&u64,id:crate::ObjectId,
+    pub(crate) open spec fn admitted_projection_record(owner:&u64,id:crate::ObjectId,
         version:crate::ObjectFormatVersion,check:impl Fn(&[u8])->Option<u8>,head:crate::delta_chain::Head,
         source:spec_fn(u64,crate::ObjectId,crate::ObjectRecord)->bool,
     ) -> bool {
@@ -1496,7 +1496,7 @@ mod recovery_row {
             && source(*owner,id,*r)
     }
 
-    spec fn step_head(steps:Seq<crate::delta_chain::Step>,end:Option<crate::ObjectId>,i:int) -> crate::delta_chain::Head {
+    pub(crate) open spec fn step_head(steps:Seq<crate::delta_chain::Step>,end:Option<crate::ObjectId>,i:int) -> crate::delta_chain::Head {
         let step = steps[i];
         crate::delta_chain::Head::Delta {
             previous: if i+1 < steps.len() {Some(steps[i+1].object)} else {end},
@@ -1504,7 +1504,7 @@ mod recovery_row {
         }
     }
 
-    spec fn admitted_chain<F>(owner:&u64,id:crate::ObjectId,version:crate::ObjectFormatVersion,check:F,
+    pub(crate) open spec fn admitted_chain<F>(owner:&u64,id:crate::ObjectId,version:crate::ObjectFormatVersion,check:F,
         chain:crate::delta_chain::Chain,end:Option<crate::ObjectId>,projection:CapturedProjection,
         source:spec_fn(u64,crate::ObjectId,crate::ObjectRecord)->bool) -> bool
         where F:Fn(&[u8])->Option<u8>,
