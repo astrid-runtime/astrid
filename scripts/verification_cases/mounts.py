@@ -359,7 +359,11 @@ def defects():
         (
             "mount cleanup discards a non-missing error",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
-            lambda text: replace_once(text, "    if absent { Ok(()) } else { removal }", "    Ok(())"),
+            lambda text: replace_once(
+                text,
+                "    let result = if missing { Ok(()) } else { Err(error) };",
+                "    let result = Ok::<(), E>(());",
+            ),
         ),
         (
             "mount cleanup accepts another listener's exit",

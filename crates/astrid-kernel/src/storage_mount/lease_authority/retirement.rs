@@ -316,11 +316,27 @@ pub(crate) fn remove_selected_paths<'a, L, P, R, Paths, Remove>(
 }
 
 /// Retry may treat a missing resource as completed. Preserve all other errors.
-pub(crate) fn absent_is_removed<E>(removal: Result<(), E>, absent: bool)
-    -> (result: Result<(), E>)
-    ensures result == if absent { Ok(()) } else { removal },
+pub(crate) fn absent_is_removed<E, Absent: FnOnce(&E) -> bool>(
+    removal: Result<(), E>, absent: Absent,
+) -> (result: Result<(), E>)
+    requires removal matches Err(error) ==> absent.requires((&error,)),
+    ensures match removal {
+        Ok(()) => result == Ok(()),
+        Err(error) => exists|missing: bool|
+            #[trigger] absent.ensures((&error,), missing)
+            && result == if missing { Ok(()) } else { Err(error) },
+    },
 {
-    if absent { Ok(()) } else { removal }
+    let Err(error) = removal else { return Ok(()); };
+    let missing = absent(&error);
+    let result = if missing { Ok(()) } else { Err(error) };
+    proof {
+        assert(exists|observed: bool| #[trigger] absent.ensures((&error,), observed)
+            && result == if observed { Ok(()) } else { Err(error) }) by {
+            assert(absent.ensures((&error,), missing));
+        }
+    }
+    result
 }
 
 /// Proceed with the next removal only when the preceding adapter succeeded.

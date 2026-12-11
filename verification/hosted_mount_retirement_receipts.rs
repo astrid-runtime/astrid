@@ -71,7 +71,7 @@ fn retry_acknowledges_only_the_selected_mount(
             requires *selected == lease,
             ensures result == Ok(()),
         {
-            let endpoint = absent_is_removed(Err(String::new()), true);
+            let endpoint = absent_is_removed(Err(String::new()), |_: &String| -> (out: bool) ensures out, { true });
             finish_resource_cleanup(
                 endpoint, selected,
                 |root: &u64| -> (result: Result<(), String>)

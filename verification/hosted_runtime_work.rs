@@ -289,7 +289,28 @@ fn retry_mount_cleanup(
     let normalize = |outcome: Result<(), u64>| -> (normalized: Result<(), u64>)
         ensures normalized == if outcome == Err(0) { Ok(()) } else { outcome }
     {
-        absent_is_removed(outcome, matches!(outcome, Err(0)))
+        let absent = |error: &u64| -> (missing: bool) ensures missing == (*error == 0), { *error == 0 };
+        let normalized = absent_is_removed(outcome, absent);
+        match outcome {
+            Err(error) => {
+                proof {
+                    let missing = choose|missing: bool| #[trigger] absent.ensures((&error,), missing)
+                        && normalized == if missing { Ok(()) } else { Err(error) };
+                    assert(missing == (error == 0));
+                    assert(normalized == if error == 0 { Ok(()) } else { Err(error) });
+                    assert(outcome == Err(error));
+                    assert((outcome == Err(0)) == (error == 0));
+                    assert(normalized == if outcome == Err(0) { Ok(()) } else { outcome });
+                }
+            },
+            Ok(value) => {
+                assert(outcome == Ok(value));
+                assert(outcome != Err(0));
+                assert(normalized == Ok(value));
+                assert(normalized == if outcome == Err(0) { Ok(()) } else { outcome });
+            },
+        }
+        normalized
     };
     normalize(endpoint)?;
     normalize(manifest)?;
