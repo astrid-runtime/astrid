@@ -64,7 +64,7 @@ pub const HOST_CALL_FOLD_DOMAIN: &str = "astrid.audit.host-call-fold.v1";
 
 /// Host-call classes, in the spelling used by digests, tallies and the
 /// `audit.host_fail_closed` configuration.
-pub const HOST_CALL_CLASSES: [&str; 7] = [
+pub const HOST_CALL_CLASSES: [&str; 8] = [
     "file_read",
     "file_write",
     "file_delete",
@@ -72,6 +72,7 @@ pub const HOST_CALL_CLASSES: [&str; 7] = [
     "net_bind",
     "net_accept",
     "process_spawn",
+    "net_lookup",
 ];
 
 /// How a host call ended, as the host-audit lane classifies it.
@@ -233,6 +234,7 @@ pub fn host_call_class(action: &AuditAction) -> Option<&'static str> {
         AuditAction::FileDelete { .. } => Some("file_delete"),
         AuditAction::NetConnect { .. } => Some("net_connect"),
         AuditAction::NetBind { .. } => Some("net_bind"),
+        AuditAction::NetLookup { .. } => Some("net_lookup"),
         AuditAction::NetAccept { .. } => Some("net_accept"),
         AuditAction::ProcessSpawn { .. } => Some("process_spawn"),
         AuditAction::HttpRequest { .. } => Some("http_request"),

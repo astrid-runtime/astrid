@@ -77,6 +77,7 @@ impl Call {
                 | AuditAction::FileDelete { .. }
                 | AuditAction::NetConnect { .. }
                 | AuditAction::NetBind { .. }
+                | AuditAction::NetLookup { .. }
                 | AuditAction::NetAccept { .. }
                 | AuditAction::ProcessSpawn { .. }
         ) {
