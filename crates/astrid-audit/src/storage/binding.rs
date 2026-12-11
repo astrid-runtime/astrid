@@ -116,4 +116,22 @@ pub(super) fn after_write<H, E, W, Publish>(
     Ok(publish(head))
 }
 
+/// Decode the exact bytes returned by the intent read, if any.
+pub(super) fn decode_intent<R, E, Decode: FnOnce(&Vec<u8>) -> Result<R, E>>(
+    bytes: Option<Vec<u8>>, decode: Decode,
+) -> (out: Result<Option<R>, E>)
+    requires bytes matches Some(bytes) ==> decode.requires((&bytes,)),
+    ensures match (bytes, out) {
+        (None, Ok(None)) => true,
+        (Some(bytes), Ok(Some(row))) => decode.ensures((&bytes,), Ok(row)),
+        (Some(bytes), Err(error)) => decode.ensures((&bytes,), Err(error)),
+        _ => false,
+    },
+{
+    match bytes {
+        Some(bytes) => Ok(Some(decode(&bytes)?)),
+        None => Ok(None),
+    }
+}
+
 }

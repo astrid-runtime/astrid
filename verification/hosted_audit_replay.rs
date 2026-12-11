@@ -131,4 +131,30 @@ fn replay_intent_removal(
     )
 }
 
+/// A missing or undecodable intent cannot start head publication.
+fn replay_decoded_intent(
+    bytes: Option<Vec<u8>>, recorded: Option<(u128, u128)>, marked: Result<(), u8>,
+) -> (out: Result<Option<u128>, u8>)
+    ensures out == match bytes {
+        None => Ok(None),
+        Some(data) if data@.len() == 0 => Err(7u8),
+        Some(data) if recorded == Some((data@[0] as u128, data@.len() as u128)) =>
+            match marked { Ok(()) => Ok(Some(data@[0] as u128)), Err(error) => Err(error) },
+        Some(_) => Ok(None),
+    },
+{
+    let row = crate::audit_binding::decode_intent(bytes,
+        |data: &Vec<u8>| -> (out: Result<(u128, u128), u8>)
+            ensures out == if data@.len() == 0 { Err(7u8) }
+                else { Ok((data@[0] as u128, data@.len() as u128)) },
+        { if data.is_empty() { Err(7u8) } else { Ok((data[0] as u128, data.len() as u128)) } },
+    )?;
+    if let Some(row) = row {
+        match replay_publication(row, recorded, marked) {
+            Some(result) => Ok(Some(result?)),
+            None => Ok(None),
+        }
+    } else { Ok(None) }
+}
+
 }

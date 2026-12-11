@@ -116,11 +116,13 @@ impl KvAuditStorage {
             .get(NS_APPEND_INTENTS, APPEND_INTENT_KEY)
             .await
             .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        let Some(bytes) = bytes else {
+        let Some(intent) = super::binding::decode_intent(bytes, |bytes| {
+            serde_json::from_slice::<AppendIntent>(bytes)
+                .map_err(|error| AuditError::SerializationError(error.to_string()))
+        })?
+        else {
             return Ok(());
         };
-        let intent: AppendIntent = serde_json::from_slice(&bytes)
-            .map_err(|error| AuditError::SerializationError(error.to_string()))?;
         let projection = super::binding::replay_head(
             (intent.entry.id.0, intent.entry.content_hash()),
             intent

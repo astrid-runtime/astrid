@@ -246,6 +246,11 @@ def consumer_defects():
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(text, "    written?;", "    let _ = written;"),
     )
+    yield (
+        "audit replay decodes unrelated intent bytes",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text, "Some(bytes) => Ok(Some(decode(&bytes)?)),", "Some(_) => Ok(Some(decode(&Vec::new())?)),"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [
