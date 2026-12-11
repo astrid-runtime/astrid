@@ -630,3 +630,20 @@ def audit_durability_consumers():
             "                if let Some(again) = index(id) { locations.push((id,again)); }",
         ),
     )
+    yield (
+        "projection collection admits a record outside the captured keys",
+        Path("verification/hosted_indexed_collection.rs"),
+        lambda text: replace_once(
+            replace_once(
+                text,
+                "P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>, X:",
+                "P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>+Copy, X:",
+            ),
+            "    Some(table)\n}\n\n}",
+            "    let stray_id = crate::ObjectId::new([0;32]);\n"
+            "    if let Some(stray_record) = pending(stray_id) {\n"
+            "        crate::indexed_frame::collect_record(&mut table,stray_id,stray_record);\n"
+            "    }\n"
+            "    Some(table)\n}\n\n}",
+        ),
+    )

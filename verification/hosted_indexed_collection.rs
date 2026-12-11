@@ -334,7 +334,8 @@ fn collect_physical_batch<M,H,I>(requested:&[IndexedRow],media:&M,target:u64,
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
         forall|n:u64,p:&[u8]| #[trigger] hash.requires((format.magic,n,p)),
         forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
-    ensures out matches Ok(table) ==> table@.dom() == crate::journal_preload::selected(requested@)
+    ensures out matches Ok(table) ==> vstd::std_specs::btree::btree_map_inv(&table)
+        && table@.dom() == crate::journal_preload::selected(requested@)
         && preserves_physical_rows(media.image(),requested@,format.scheme,table),
 {
     let ordered = crate::indexed_frame::ordered(requested);
@@ -383,6 +384,112 @@ fn collect_physical_batch<M,H,I>(requested:&[IndexedRow],media:&M,target:u64,
         }
     }
     out
+}
+
+/// A captured pending key never collides with an indexed key or another pending row.
+proof fn merged_capture(base:Map<crate::ObjectId,crate::ObjectRecord>,
+    pending:Seq<(crate::ObjectId,crate::ObjectRecord)>,n:int)
+    requires 0 <= n <= pending.len(), pending.map(|_,r:(crate::ObjectId,crate::ObjectRecord)|r.0).no_duplicates(),
+        base.dom().disjoint(pending.map(|_,r:(crate::ObjectId,crate::ObjectRecord)|r.0).to_set()),
+    ensures
+        forall|id:crate::ObjectId| #[trigger] base.contains_key(id) ==>
+            crate::batch_slots::overlay(base,pending.take(n)).contains_key(id)
+            && crate::batch_slots::overlay(base,pending.take(n))[id] == base[id],
+        forall|i:int| 0 <= i < n ==> {
+            let row = #[trigger] pending[i];
+            let out = crate::batch_slots::overlay(base,pending.take(n));
+            out.contains_key(row.0) && out[row.0] == row.1
+        },
+        forall|id:crate::ObjectId| #[trigger] crate::batch_slots::overlay(base,pending.take(n)).contains_key(id)
+            ==> base.contains_key(id) || exists|i:int| 0 <= i < n && #[trigger] pending[i].0 == id,
+    decreases n,
+{
+    if n == 0 {
+        assert(pending.take(n) =~= Seq::empty());
+        return;
+    }
+    merged_capture(base,pending,n-1);
+    let key = pending[n-1].0;
+    let ids = pending.map(|_,r:(crate::ObjectId,crate::ObjectRecord)|r.0);
+    ids.to_set_ensures();
+    assert(ids[n-1] == key);
+    assert(ids.contains(key));
+    assert(ids.to_set().contains(key));
+    assert(!base.contains_key(key));
+    assert(pending.take(n).drop_last() =~= pending.take(n-1));
+    assert(pending.take(n).last() == pending[n-1]);
+    assert forall|i:int| 0 <= i < n implies {
+        let row = #[trigger] pending[i];
+        let out = crate::batch_slots::overlay(base,pending.take(n));
+        out.contains_key(row.0) && out[row.0] == row.1
+    } by {
+        if i < n-1 { assert(ids[i] != ids[n-1]); }
+    };
+    assert forall|id:crate::ObjectId| #[trigger] crate::batch_slots::overlay(base,pending.take(n)).contains_key(id)
+        implies base.contains_key(id) || exists|i:int| 0 <= i < n && #[trigger] pending[i].0 == id by {
+        if id == key {
+            assert(pending[n-1].0 == id);
+            assert(exists|i:int| 0 <= i < n && #[trigger] pending[i].0 == id);
+        } else {
+            assert(crate::batch_slots::overlay(base,pending.take(n-1)).contains_key(id));
+            if !base.contains_key(id) {
+                let i = choose|i:int| 0 <= i < n-1 && #[trigger] pending[i].0 == id;
+                assert(exists|j:int| 0 <= j < n && #[trigger] pending[j].0 == id);
+            }
+        }
+    };
+}
+
+/// Compose the production pending-first capture with the physical collection and overlay.
+fn collect_projection_misses<M,H,I,P,X>(
+    missing:&std::collections::BTreeMap<crate::ObjectId,Vec<usize>>,pending:P,index:X,
+    media:&M,target:u64,format:crate::indexed_frame::Format,hash:H,identify:I)
+    -> (out:Option<IndexedTable>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&crate::ObjectRecord)->[u8;32]+Copy,
+        P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>, X:Fn(crate::ObjectId)->Option<frame::ArenaLocation>,
+    requires vstd::std_specs::btree::btree_map_inv(missing),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|id:crate::ObjectId| #[trigger] pending.requires((id,)),
+        forall|id:crate::ObjectId| #[trigger] index.requires((id,)),
+        forall|n:u64,p:&[u8]| #[trigger] hash.requires((format.magic,n,p)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Some(table) ==> forall|id:crate::ObjectId| #[trigger] table@.contains_key(id) ==> {
+        &&& missing@.contains_key(id)
+        &&& (pending.ensures((id,),Some(table@[id])) || (pending.ensures((id,),None)
+            && exists|loc:frame::ArenaLocation| #[trigger] index.ensures((id,),Some(loc))
+                && crate::hosted_journal_history::media_record(media.image(),(id,loc),format.scheme,table@[id])))
+    },
+{
+    let captured = crate::batch_slots::capture_misses(missing,pending,index);
+    let Ok(mut table) = collect_physical_batch(&captured.locations,media,target,format,hash,identify)
+        else { return None; };
+    let ghost original = table;
+    let ghost records = captured.pending@;
+    let ghost locations = captured.locations@;
+    proof { merged_capture(original@,records,records.len() as int); }
+    crate::batch_slots::merge_pending(&mut table,captured.pending,Ghost(records));
+    assert(records.take(records.len() as int) =~= records);
+    assert forall|id:crate::ObjectId| #[trigger] table@.contains_key(id) implies {
+        &&& missing@.contains_key(id)
+        &&& (pending.ensures((id,),Some(table@[id])) || (pending.ensures((id,),None)
+            && exists|loc:frame::ArenaLocation| #[trigger] index.ensures((id,),Some(loc))
+                && crate::hosted_journal_history::media_record(media.image(),(id,loc),format.scheme,table@[id])))
+    } by {
+        if original@.contains_key(id) {
+            let keys = locations.map(|_,row:IndexedRow|row.0);
+            keys.to_set_ensures();
+            assert(keys.contains(id));
+            let i = choose|i:int| 0 <= i < locations.len() && #[trigger] locations[i].0 == id;
+            let row = locations[i];
+            assert(crate::hosted_journal_history::media_record(media.image(),row,format.scheme,original@[id]));
+            assert(table@[id] == original@[id]);
+        } else {
+            let i = choose|i:int| 0 <= i < records.len() && #[trigger] records[i].0 == id;
+            assert(table@[id] == records[i].1);
+        }
+    };
+    Some(table)
 }
 
 }
