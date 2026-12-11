@@ -169,7 +169,7 @@ pub enum HostAuditOutcome<'a> {
 /// decided allow/deny by the time it reports; [`record`](Self::record) is a
 /// side effect, never a gate. The only gate is [`admit`](Self::admit), and
 /// only for classes the operator configured as fail-closed.
-pub trait HostAuditSink: Send + Sync + 'static {
+pub trait HostAuditSink: Send + Sync {
     /// Record one sensitive host call against `principal`'s audit chain.
     fn record(
         &self,
@@ -218,7 +218,9 @@ pub trait HostAuditSink: Send + Sync + 'static {
         self: std::sync::Arc<Self>,
         principal: astrid_core::PrincipalId,
         completion: DetachedHttpCompletion,
-    ) {
+    ) where
+        Self: 'static,
+    {
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn(async move {
@@ -239,7 +241,10 @@ pub trait HostAuditSink: Send + Sync + 'static {
         self: std::sync::Arc<Self>,
         principal: astrid_core::PrincipalId,
         completion: DetachedHttpCompletion,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+    where
+        Self: 'static,
+    {
         Box::pin(async move {
             let (event, outcome) = completion.borrow_event();
             self.commit(&principal, event, outcome).await;

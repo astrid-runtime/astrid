@@ -670,7 +670,9 @@ impl HostAuditSink for KernelAuditSink {
         self: Arc<Self>,
         principal: PrincipalId,
         completion: astrid_capsule::DetachedHttpCompletion,
-    ) {
+    ) where
+        Self: 'static,
+    {
         let Some(_permit) = self.detached_http.admit() else {
             let mut health = self.queue.shared.health();
             health.dropped_after_shutdown = health.dropped_after_shutdown.saturating_add(1);
@@ -717,7 +719,10 @@ impl HostAuditSink for KernelAuditSink {
         self: Arc<Self>,
         principal: PrincipalId,
         completion: astrid_capsule::DetachedHttpCompletion,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+    where
+        Self: 'static,
+    {
         let Some(_permit) = self.detached_http.admit() else {
             self.finish_enqueue(&principal, Pushed::Closed);
             return Box::pin(std::future::ready(()));
