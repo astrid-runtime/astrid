@@ -63,25 +63,29 @@ impl sys::Host for HostState {
     }
 
     fn get_caller(&mut self) -> Result<CallerContext, ErrorCode> {
-        let _operation = self
-            .begin_host_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        let _device = self
-            .begin_device_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        if let Some(ref msg) = self.caller_context {
-            Ok(CallerContext {
-                principal: msg.principal.clone(),
-                source_id: msg.source_id.to_string(),
-                timestamp: msg.timestamp.to_rfc3339(),
-            })
-        } else {
-            Ok(CallerContext {
-                principal: None,
-                source_id: String::new(),
-                timestamp: String::new(),
-            })
-        }
+        caller::disclose_caller(
+            self.caller_context.as_ref(),
+            || {
+                self.begin_host_operation()
+                    .map_err(|()| ErrorCode::CapabilityDenied)
+            },
+            || {
+                self.begin_device_operation()
+                    .map_err(|()| ErrorCode::CapabilityDenied)
+            },
+            |context| match context {
+                Some(message) => CallerContext {
+                    principal: message.principal.clone(),
+                    source_id: message.source_id.to_string(),
+                    timestamp: message.timestamp.to_rfc3339(),
+                },
+                None => CallerContext {
+                    principal: None,
+                    source_id: String::new(),
+                    timestamp: String::new(),
+                },
+            },
+        )
     }
 
     fn log(&mut self, level: LogLevel, message: String) {
@@ -292,6 +296,9 @@ mod sleep;
 
 #[path = "sys/sleep_admission.rs"]
 mod sleep_admission;
+
+#[path = "sys/caller.rs"]
+mod caller;
 
 #[path = "sys/clock.rs"]
 mod clock;

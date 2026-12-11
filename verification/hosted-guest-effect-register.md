@@ -307,7 +307,7 @@ native correspondence.
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
 | --- | --- | --- | --- |
 | `get-config` | Discloses a configured or principal-overlay value, including a declared secret; records a revealed secret for HTTP audit redaction | `sys.rs` | Bind the key, invoking principal, secret scope, returned value and redaction record across retirement. |
-| `get-caller` | Discloses the captured caller principal, source and timestamp | `sys.rs` | Bind the caller context to this invocation and device generation. |
+| `get-caller` | Discloses the captured caller principal, source and timestamp | `sys.rs` | The checked disclosure requires successful invocation and device admission and renders the exact captured context, including the absent-context case. Capturing that context and relating both native guards to the same invocation and registration remain open. |
 | `log` | Publishes a guest log to configured native outputs | `sys.rs` | Bind log level, payload, capsule identity and selected output to the admitted invocation and live device. |
 | `signal-ready` | Publishes readiness only through the selected sender for the active Store generation | `sys.rs` | Relate the checked readiness publication, native watch delivery and the principal operation guard to activation, retirement and restart. |
 | `clock-ms` | Discloses wall-clock time from the host clock | `sys.rs` | The checked conversion returns zero before the epoch and saturates large readings. SystemTime supplies the trusted wall-clock sample. |

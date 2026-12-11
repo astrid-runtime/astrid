@@ -65,6 +65,8 @@ INPUTS = [
     Path("verification/hosted_entropy_admission.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/sys/clock.rs"),
     Path("verification/hosted_clock.rs"),
+    Path("crates/astrid-capsule/src/engine/wasm/host/sys/caller.rs"),
+    Path("verification/hosted_caller.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/worker_join.rs"),

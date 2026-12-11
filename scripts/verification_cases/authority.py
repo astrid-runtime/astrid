@@ -288,6 +288,11 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "guest caller disclosure can ignore device admission",
+            Path("crates/astrid-capsule/src/engine/wasm/host/sys/caller.rs"),
+            lambda text: replace_once(text, "    let _device = device()?;\n", ""),
+        ),
+        (
             "guest clock can wrap past its ABI width",
             Path("crates/astrid-capsule/src/engine/wasm/host/sys/clock.rs"),
             lambda text: replace_once(text,
