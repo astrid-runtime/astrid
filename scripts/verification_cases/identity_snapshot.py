@@ -7,6 +7,17 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "opened checkpoint content can be released with the wrong declared length",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda s: replace_once(
+            s,
+            "out == if metadata.0 == file && metadata.1 == declared && metadata.2 { Some(opened) } else { None },",
+            "((metadata.0 == file && metadata.2 && metadata.1 != declared) ||\n"
+            "            out == if metadata.0 == file && metadata.1 == declared && metadata.2 { Some(opened) } else { None }),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "certified read may use a different admitted descriptor",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda s: replace_once(

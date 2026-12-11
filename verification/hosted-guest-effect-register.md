@@ -497,7 +497,9 @@ root before using the certificate to admit file content. The checked
 slot dispatch carries the same slot into either reader, and carries
 the matching certificate into the certified reader. The content reader
 receives the exact admitted descriptor derived from the opened file.
-An admission failure ends the read.
+An admission failure ends the read. Before either chunked reader can use
+an opened file, the checked descriptor gate binds the exact released value
+to the wrapper file, declared length and required chunking profile.
 Both readers pass only the slot returned by leaf lookup to value
 resolution. A lookup error or missing slot returns directly, and a
 resolution error is preserved.

@@ -461,6 +461,17 @@ fn checkpoint_content_release_requires_complete_extent<T>(
         || -> (error: u8) ensures error == 1, { 1 })
 }
 
+fn opened_content_must_match_wrapper_before_it_can_be_read(
+    opened: (crate::ObjectId, u64, bool), file: crate::ObjectId, declared: u64,
+) -> (out: Option<(crate::ObjectId, u64, bool)>)
+    ensures out == if opened.0 == file && opened.1 == declared && opened.2 { Some(opened) } else { None },
+{
+    crate::related_selection::validate_opened(opened, file, declared,
+        |descriptor: &(crate::ObjectId, u64, bool)| -> (metadata: (crate::ObjectId, u64, bool))
+            ensures metadata == *descriptor, { *descriptor },
+    )
+}
+
 fn certified_read_uses_only_the_admitted_descriptor(
     opened: (crate::ObjectId, u64), member: crate::ObjectId,
 ) -> (out: Result<(crate::ObjectId, u64), u8>)

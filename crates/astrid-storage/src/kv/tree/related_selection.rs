@@ -207,6 +207,24 @@ pub(super) fn read_opened<Opened, Admitted, Value, E, Admit, Read>(
     out
 }
 
+/// Release the opened value only after checking its own descriptor.
+pub(super) fn validate_opened<Opened, Describe>(
+    opened: Opened, file: super::ObjectId, declared: u64, describe: Describe,
+) -> (out: Option<Opened>)
+    where Describe: FnOnce(&Opened) -> (super::ObjectId,u64,bool),
+    requires describe.requires((&opened,)),
+    ensures exists|metadata: (super::ObjectId,u64,bool)|
+        #[trigger] describe.ensures((&opened,), metadata) &&
+            out == if metadata.0 == file && metadata.1 == declared && metadata.2 { Some(opened) } else { None },
+{
+    let metadata = describe(&opened);
+    let out = if opened_value_matches(file, metadata.0, declared, metadata.1, metadata.2) {
+        Some(opened)
+    } else { None };
+    assert(describe.ensures((&opened,), metadata));
+    out
+}
+
 /// Admit an opened descriptor only for the file and length selected by the spill record.
 pub(super) fn opened_value_matches(
     file: super::ObjectId, opened: super::ObjectId, declared: u64, observed: u64, profile_matches: bool,
