@@ -150,6 +150,38 @@ fn snapshot_capture_uses_the_requested_owner(
     )
 }
 
+fn identity_snapshot_samples_only_an_admitted_root(
+    owner: u64,
+    acquired: Result<&std::collections::BTreeMap<u64, u64>, u8>,
+) -> (out: Result<(u64, Option<u64>), u8>)
+    requires acquired matches Ok(roots) ==> vstd::std_specs::btree::btree_map_inv(roots),
+    ensures out == match acquired {
+        Err(error) => Err(error),
+        Ok(roots) => Ok((owner, roots@.get(owner))),
+    },
+{
+    use std::collections::BTreeMap;
+    crate::root_capture::read(
+        owner,
+        |_| (),
+        |owner: &u64| -> (sample: Result<Option<u64>, u8>)
+            ensures sample == match acquired {
+                Err(error) => Err(error),
+                Ok(roots) => Ok(roots@.get(*owner)),
+            },
+        {
+            crate::root_transition::read_guarded(owner, acquired,
+                |roots: &BTreeMap<u64, u64>, subject: &u64| -> (root: Option<u64>)
+                    requires vstd::std_specs::btree::btree_map_inv(roots),
+                    ensures root == roots@.get(*subject),
+                { crate::root_transition::published(roots, subject) })
+        },
+        |owner: u64| -> (header: (u64, Option<u64>)) ensures header == (owner, None), { (owner, None) },
+        |owner: u64, root: u64, _: ()| -> (decoded: Result<(u64, Option<u64>), u8>)
+            ensures decoded == Ok((owner, Some(root))), { Ok((owner, Some(root))) },
+    )
+}
+
 fn related_identity_read_keeps_the_sampled_root(
     root: &u64, key: u64,
 ) -> (out: Result<Option<(u64, (u64, u64))>, u8>)

@@ -648,11 +648,9 @@ where
     ///
     /// Returns a recovery error when authoritative reopen cannot complete.
     pub fn root(&self, principal: &P) -> Result<Option<RootState>, DurableError> {
-        let inner = self.lock_usable()?;
-        Ok(super::root_transition::published(
-            &inner.roots_by_principal,
-            principal,
-        ))
+        super::root_transition::read_guarded(principal, self.lock_usable(), |inner, owner| {
+            super::root_transition::published(&inner.roots_by_principal, owner)
+        })
     }
 
     // Keep the writer guard until the synchronous effect returns. The effect

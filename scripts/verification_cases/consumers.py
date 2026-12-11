@@ -17,6 +17,16 @@ def consumer_defects():
     yield from authority.live_token_consumers()
     yield from tcp.audit_and_peer_defects()
     yield (
+        "durable root read can ignore the writer guard or owner",
+        Path("crates/astrid-storage/src/engine/durable/root_transition.rs"),
+        lambda text: replace_once(
+            text,
+            "        Ok(guard) => out matches Ok(root) && read.ensures((guard, owner), root),",
+            "        Ok(_) => out.is_ok(),",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "identity snapshot loses the sampled root and owner",
         Path("crates/astrid-storage/src/kv/tree/root_capture.rs"),
         lambda text: replace_once(

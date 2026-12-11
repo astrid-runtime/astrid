@@ -208,6 +208,20 @@ pub(super) fn published<P:Ord,R:Copy>(roots:&BTreeMap<P,R>, owner:&P) -> (root:O
     sample(roots,owner,|slot:&R| -> (value:R) ensures value == *slot, {*slot})
 }
 
+/// Sample under the acquired writer guard, or propagate the acquisition error.
+pub(super) fn read_guarded<P, G, R, E, Read: FnOnce(G, &P) -> Option<R>>(
+    owner: &P, acquired: Result<G, E>, read: Read,
+) -> (out: Result<Option<R>, E>)
+    requires acquired matches Ok(guard) ==> read.requires((guard, owner)),
+    ensures match acquired {
+        Err(error) => out == Err(error),
+        Ok(guard) => out matches Ok(root) && read.ensures((guard, owner), root),
+    },
+{
+    let guard = acquired?;
+    Ok(read(guard, owner))
+}
+
 /// Group preparation observes the latest accepted entry for this owner.
 pub(super) fn current<P:Ord,R:Copy>(pending:&BTreeMap<P,R>, published:&BTreeMap<P,R>, owner:&P)
     -> (root:Option<R>)
