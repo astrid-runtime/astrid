@@ -1290,3 +1290,12 @@ def audit_durability_consumers():
             "let result = validate_postorder(state,ObjectId::new([0;32]),load,validate);",
         ),
     )
+    yield (
+        "audit checkpoint measurement uses a different root",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "validate_checkpoint((),root,page,check,translate)",
+            "validate_checkpoint((),ObjectId::new([0;32]),page,check,translate)",
+        ),
+    )

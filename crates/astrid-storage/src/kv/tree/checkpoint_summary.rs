@@ -558,7 +558,7 @@ pub(super) open spec fn completed_summary<S,V,E,L,F>(address:ObjectId,summary:V,
 }
 
 #[cfg(verus_keep_ghost)]
-type Completion<S,V> = (ObjectId,V,S,S,S,Loaded,BTreeMap<ObjectId,V>,BTreeMap<ObjectId,V>);
+pub(super) type Completion<S,V> = (ObjectId,V,S,S,S,Loaded,BTreeMap<ObjectId,V>,BTreeMap<ObjectId,V>);
 
 /// Every summary available to a completed page came from an earlier completion.
 pub(super) open spec fn completion_history<S,V,E,L,F>(history:Seq<Completion<S,V>>,load:L,validate:F) -> bool
@@ -716,7 +716,7 @@ pub(super) open spec fn validated_checkpoint<S,E,L,F>(root:ObjectId,summary:Vali
 
 /// Run the verified traversal with the concrete leaf and branch validator.
 #[cfg(verus_keep_ghost)]
-fn validate_checkpoint<S,E,L,F,A>(state:S,root:ObjectId,load:L,check:F,map_error:A)
+pub(super) fn validate_checkpoint<S,E,L,F,A>(state:S,root:ObjectId,load:L,check:F,map_error:A)
     -> (out:Result<ValidatedNode,TraversalError<E>>)
     where L:Fn(S,ObjectId)->Result<(S,Loaded),E>+Copy,
         F:Fn(&ValueSlot)->Result<(),E>+Copy, A:Fn(ObjectId,PageValidationError<E>)->E+Copy,
