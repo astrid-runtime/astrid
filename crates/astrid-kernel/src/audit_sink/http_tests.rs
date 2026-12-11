@@ -562,6 +562,7 @@ fn restart_reconciles_only_unanswered_http_requests_and_is_idempotent() {
     }
 }
 
+#[cfg(unix)]
 async fn assert_recovered_http_audit(
     reopened: &crate::Kernel,
     original: &astrid_audit::AuditEntry,
