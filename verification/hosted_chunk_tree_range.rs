@@ -641,15 +641,10 @@ proof fn nested_extent(depth:nat,node:child_range::Visit,record:ObjectRecord,
 }
 
 /// Tie a selected visit to its admitted reference and file profile.
-pub(super) closed spec fn selected_child(record:ObjectRecord,visit:child_range::Visit,capacity:u64,
+pub(super) open spec fn selected_child(record:ObjectRecord,visit:child_range::Visit,capacity:u64,
     bounds:(u32,u32),ends_file:bool,range:(u64,u64)) -> bool
 {
-    let r = record.contents();
-    &&& child_range::intersects(visit,range.0,range.1)
-    &&& visit.index < r.3.len()
-    &&& child_range::child_shape(r.2,r.3,capacity,visit.index as int,(visit.object,visit.length,visit.chunks))
-    &&& chunk_range::min_profile_bytes(visit.chunks,bounds.0,ends_file && visit.index as int+1 == r.3.len())
-        <= visit.length <= chunk_range::max_profile_bytes(visit.chunks,bounds.1)
+    child_range::selected_child(record,visit,capacity,bounds,ends_file,range)
 }
 
 /// Select directly from the admitted record, retaining each exact wire position.
@@ -667,15 +662,8 @@ fn select_admitted_tree(record:&ObjectRecord,version:ObjectFormatVersion,node:ch
             selected_child(*record,#[trigger] plan@[i],capacity,bounds,shape.ends_file,range)
     },
 {
-    let Ok(rows) = child_range::admit_tree(record,version,shape,fanout,capacity,bounds)
+    let Ok((_,plan)) = child_range::plan_tree(record,version,shape,fanout,capacity,bounds,(node.base,range))
         else { return None; };
-    let plan = child_range::select(&rows,node.base,range.0,range.1)?;
-    assert forall|i:int| 0 <= i < plan.len() implies
-        selected_child(*record,#[trigger] plan@[i],capacity,bounds,shape.ends_file,range) by {
-        let v = plan@[i];
-        assert(child_range::visit_position(rows@,node.base,v));
-        assert(rows@[v.index as int] == (v.object,v.length,v.chunks));
-    }
     Some(plan)
 }
 

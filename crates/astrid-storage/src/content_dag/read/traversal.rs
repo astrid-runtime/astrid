@@ -520,16 +520,19 @@ fn append_tree_range<S: ContentSource>(
         base_offset,
         path,
     } = node;
-    let children = decode_tree(object, &record, shape)?;
-    let child_count = u16::try_from(children.len()).map_err(|_| ContentError::LengthOverflow)?;
-    let selected = child_range::select(
-        &children,
-        base_offset,
-        traversal.range.start,
-        traversal.range.end,
+    let (child_count, selected) = child_range::plan_tree(
+        &record,
+        FORMAT_VERSION,
+        &shape,
+        CHUNK_TREE_FANOUT,
+        tree_capacity(shape.tree_depth.saturating_sub(1)),
+        (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
+        (base_offset, (traversal.range.start, traversal.range.end)),
     )
-    .ok_or(ContentError::LengthOverflow)?;
-    drop(children);
+    .map_err(|error| match error {
+        child_range::PlanError::Tree(error) => tree_error(object, error),
+        child_range::PlanError::Overflow => ContentError::LengthOverflow,
+    })?;
     let loaded = child_range::load(&selected, |ids| source.load_shared_content_objects(&ids))
         .map_err(|error| match error {
             child_range::LoadError::Source(error) => ContentReadError::Source(error),
@@ -714,7 +717,11 @@ fn decode_tree(
         child_capacity,
         (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
     )
-    .map_err(|error| match error {
+    .map_err(|error| tree_error(object, error))
+}
+
+fn tree_error(object: ObjectId, error: child_range::TreeError) -> ContentError {
+    match error {
         child_range::TreeError::Record => ContentError::InvalidObject {
             object,
             detail: "invalid chunk-tree object",
@@ -724,7 +731,7 @@ fn decode_tree(
             detail: "chunk-tree header is inconsistent",
         },
         child_range::TreeError::Child(error) => tree_child_error(object, &error),
-    })
+    }
 }
 
 fn tree_child_error(

@@ -822,3 +822,12 @@ def audit_durability_consumers():
             "        let last = index.saturating_add(1) == count;",
         ),
     )
+    yield (
+        "inner range planning discards the selected positions",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    Ok((count,plan))",
+            "    Ok((count,Vec::new()))",
+        ),
+    )

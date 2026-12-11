@@ -164,6 +164,54 @@ pub(super) fn admit_tree<P>(record:&ObjectRecord,version:ObjectFormatVersion,sha
     Ok(rows)
 }
 
+pub(super) enum PlanError {
+    Tree(TreeError),
+    Overflow,
+}
+
+pub(super) open spec fn selected_child(record:ObjectRecord,visit:Visit,capacity:u64,
+    bounds:(u32,u32),ends_file:bool,range:(u64,u64)) -> bool
+{
+    let r = record.contents();
+    &&& intersects(visit,range.0,range.1)
+    &&& visit.index < r.3.len()
+    &&& child_shape(r.2,r.3,capacity,visit.index as int,(visit.object,visit.length,visit.chunks))
+    &&& super::chunk_range::min_profile_bytes(visit.chunks,bounds.0,ends_file && visit.index as int+1 == r.3.len())
+        <= visit.length <= super::chunk_range::max_profile_bytes(visit.chunks,bounds.1)
+}
+
+/// Decode the inner node and select the exact overlapping positions in wire order.
+pub(super) fn plan_tree<P>(record:&ObjectRecord,version:ObjectFormatVersion,shape:&RangeShape<P>,
+    fanout:usize,capacity:u64,bounds:(u32,u32),window:(u64,(u64,u64)))
+    -> (out:Result<(u16,Vec<Visit>),PlanError>)
+    ensures out matches Ok((count,plan)) ==> {
+        let r = record.contents();
+        let (base,range) = window;
+        &&& tree_record(*record,version)
+        &&& declared_tree(r.2,r.3.len(),shape.logical_bytes,shape.chunk_count,fanout)
+        &&& count == r.3.len()
+        &&& (range.0 <= range.1 ==> covered(plan@,range.0,range.1)
+            == clip(base as int+shape.logical_bytes,range.0,range.1)-clip(base as int,range.0,range.1))
+        &&& forall|i:int| 0 <= i < plan.len() ==>
+            selected_child(*record,#[trigger] plan@[i],capacity,bounds,shape.ends_file,range)
+    },
+{
+    let (base,range) = window;
+    let rows = match admit_tree(record,version,shape,fanout,capacity,bounds) {
+        Ok(rows) => rows,
+        Err(error) => return Err(PlanError::Tree(error)),
+    };
+    let count = u16::try_from(rows.len()).map_err(|_| PlanError::Overflow)?;
+    let plan = select(&rows,base,range.0,range.1).ok_or(PlanError::Overflow)?;
+    assert forall|i:int| 0 <= i < plan.len() implies
+        selected_child(*record,#[trigger] plan@[i],capacity,bounds,shape.ends_file,range) by {
+        let v = plan@[i];
+        assert(visit_position(rows@,base,v));
+        assert(rows@[v.index as int] == (v.object,v.length,v.chunks));
+    }
+    Ok((count,plan))
+}
+
 /// Decode and validate each child in reference order and check both header totals.
 pub(super) fn tree_children<E,F>(bytes:&[u8],refs:&[ObjectReference], capacity:u64,
     logical:u64,chunks:u64,profile:F) -> (out:Result<Vec<(ObjectId,u64,u64)>,ChildError<E>>)
