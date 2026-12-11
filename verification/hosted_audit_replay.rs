@@ -323,4 +323,13 @@ fn startup_pending_index_after_replay<'a>(
     )
 }
 
+/// Intent creation, replay reads, and removal observe the same hosted address.
+fn hosted_append_intent_address(namespace: &str, key: &str)
+    -> (address: (&'static str, String))
+    ensures address.0@ == "system:control:audit"@,
+        address.1@ == namespace@ + seq![':'] + key@,
+{
+    (crate::audit_binding::AUDIT_SYSTEM_NAMESPACE, crate::audit_binding::system_key(namespace, key))
+}
+
 }

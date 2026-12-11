@@ -2,6 +2,19 @@
 use vstd::prelude::*;
 
 verus! {
+/// Host-only storage namespace shared by point operations and atomic batches.
+pub(super) const AUDIT_SYSTEM_NAMESPACE: &str = "system:control:audit";
+
+/// Preserve the historical audit key encoding used by the hosted store.
+pub(super) fn system_key(namespace: &str, key: &str) -> (encoded: String)
+    ensures encoded@ == namespace@ + seq![':'] + key@,
+{
+    let mut encoded = namespace.to_owned();
+    encoded.push(':');
+    encoded.push_str(key);
+    encoded
+}
+
 pub(super) enum Index {
     Entry(u128),
     Session(u128),

@@ -1,5 +1,6 @@
 //! Host-only namespace adapter for the authoritative system audit projection.
 
+use super::binding::{AUDIT_SYSTEM_NAMESPACE, system_key};
 use astrid_storage::{
     KvBatchCondition, KvBatchMutation, KvBatchOutcome, KvEntryKey, KvMutationBatch, KvStore,
     ScopedKvStore, StorageResult,
@@ -22,21 +23,13 @@ pub(super) struct AuditSystemNamespace {
 
 impl AuditSystemNamespace {
     pub(super) fn new(store: Arc<dyn KvStore>) -> AuditResult<Self> {
-        let scoped = ScopedKvStore::new(store, "system:control:audit")
+        let scoped = ScopedKvStore::new(store, AUDIT_SYSTEM_NAMESPACE)
             .map_err(|error| AuditError::StorageError(error.to_string()))?;
         Ok(Self { scoped })
     }
 
-    fn key(namespace: &str, key: &str) -> String {
-        format!("{namespace}:{key}")
-    }
-
-    fn prefix(namespace: &str, prefix: &str) -> String {
-        format!("{namespace}:{prefix}")
-    }
-
     fn strip_namespace(namespace: &str, key: &str) -> Option<String> {
-        key.strip_prefix(&format!("{namespace}:"))
+        key.strip_prefix(&system_key(namespace, ""))
             .map(ToOwned::to_owned)
     }
 }
@@ -48,23 +41,23 @@ impl KvStore for AuditSystemNamespace {
     }
 
     async fn get(&self, namespace: &str, key: &str) -> StorageResult<Option<Vec<u8>>> {
-        self.scoped.get(&Self::key(namespace, key)).await
+        self.scoped.get(&system_key(namespace, key)).await
     }
 
     async fn set(&self, namespace: &str, key: &str, value: Vec<u8>) -> StorageResult<()> {
-        self.scoped.set(&Self::key(namespace, key), value).await
+        self.scoped.set(&system_key(namespace, key), value).await
     }
 
     async fn delete(&self, namespace: &str, key: &str) -> StorageResult<bool> {
-        self.scoped.delete(&Self::key(namespace, key)).await
+        self.scoped.delete(&system_key(namespace, key)).await
     }
 
     async fn exists(&self, namespace: &str, key: &str) -> StorageResult<bool> {
-        self.scoped.exists(&Self::key(namespace, key)).await
+        self.scoped.exists(&system_key(namespace, key)).await
     }
 
     async fn list_keys(&self, namespace: &str) -> StorageResult<Vec<String>> {
-        let prefix = format!("{namespace}:");
+        let prefix = system_key(namespace, "");
         Ok(self
             .scoped
             .list_keys_with_prefix(&prefix)
@@ -79,7 +72,7 @@ impl KvStore for AuditSystemNamespace {
         namespace: &str,
         prefix: &str,
     ) -> StorageResult<Vec<String>> {
-        let full_prefix = Self::prefix(namespace, prefix);
+        let full_prefix = system_key(namespace, prefix);
         Ok(self
             .scoped
             .list_keys_with_prefix(&full_prefix)
@@ -97,8 +90,8 @@ impl KvStore for AuditSystemNamespace {
         after: Option<&str>,
         limit: usize,
     ) -> StorageResult<Vec<String>> {
-        let full_prefix = Self::prefix(namespace, prefix);
-        let full_after = after.map(|cursor| Self::key(namespace, cursor));
+        let full_prefix = system_key(namespace, prefix);
+        let full_after = after.map(|cursor| system_key(namespace, cursor));
         Ok(self
             .scoped
             .backend()
@@ -123,7 +116,7 @@ impl KvStore for AuditSystemNamespace {
         new: Vec<u8>,
     ) -> StorageResult<bool> {
         self.scoped
-            .compare_and_swap(&Self::key(namespace, key), expected, new)
+            .compare_and_swap(&system_key(namespace, key), expected, new)
             .await
     }
 
@@ -152,12 +145,12 @@ impl KvStore for AuditSystemNamespace {
     }
 
     async fn clear_namespace(&self, namespace: &str) -> StorageResult<u64> {
-        self.scoped.clear_prefix(&format!("{namespace}:")).await
+        self.scoped.clear_prefix(&system_key(namespace, "")).await
     }
 
     async fn clear_prefix(&self, namespace: &str, prefix: &str) -> StorageResult<u64> {
         self.scoped
-            .clear_prefix(&Self::prefix(namespace, prefix))
+            .clear_prefix(&system_key(namespace, prefix))
             .await
     }
 
@@ -176,7 +169,7 @@ impl AuditSystemNamespace {
         // one owner and cannot commit a cross-owner batch.
         KvEntryKey::new(
             self.scoped.namespace(),
-            Self::key(key.namespace(), key.key()),
+            system_key(key.namespace(), key.key()),
         )
         .expect("validated audit namespace key")
     }

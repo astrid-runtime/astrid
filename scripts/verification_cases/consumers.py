@@ -273,6 +273,12 @@ def consumer_defects():
         lambda text: replace_once(text, "(Ok(true), Ok(work)) => mark.ensures((key,), work),", "(Ok(true), Ok(_)) => true,"),
         Path("verification/hosted_audit_replay.rs"),
     )
+    yield (
+        "audit address loses the host-only storage namespace",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text, 'AUDIT_SYSTEM_NAMESPACE: &str = "system:control:audit";', 'AUDIT_SYSTEM_NAMESPACE: &str = "system:control:other";'),
+        Path("verification/hosted_audit_replay.rs"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [
