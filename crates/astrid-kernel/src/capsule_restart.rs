@@ -397,10 +397,14 @@ impl Kernel {
         }
         if let Some(activation) = activation {
             let observed = self.capsules.read().await.runtime_id_for(principal, id);
-            if drained.current(observed.as_ref()).is_none() {
+            let Some(release) =
+                drained.prepare_current(observed.as_ref(), activation, |route, _| {
+                    route.authorize_environment_release(self)
+                })
+            else {
                 return Ok(None);
-            }
-            activation.authorize_environment_release(self).await?;
+            };
+            release.await?;
         }
         let mut registry = self.capsules.write().await;
         let observed = registry.runtime_id_for(principal, id);

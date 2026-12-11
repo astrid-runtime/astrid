@@ -300,6 +300,14 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "restart environment preparation can substitute the install route",
+            Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
+            lambda text: replace_once(text,
+                "out matches Some(value) ==> prepare.ensures((input, &self.binding().0), value),",
+                "out matches Some(value) ==> exists|other: A| #[trigger] prepare.ensures((other, &self.binding().0), value),"),
+            Path("verification/hosted_event_frame.rs"),
+        ),
+        (
             "restart selects pending viewers from the completed viewer list",
             Path("crates/astrid-kernel/src/capsule_restart/drained_generation.rs"),
             lambda text: replace_once(text,

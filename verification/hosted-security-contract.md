@@ -160,8 +160,10 @@ or the same lifecycle guard with the exact pending viewers for retry. The checke
 those pending viewers on the same runtime and copies the identical ordered
 list into the next timed drain pass. A missing
 or replaced generation cannot use the receipt. An install checks the receipt
-against the current view before preparing durable environment release, then
-checks it again under the registry write guard before publishing. A native
+against the current view before preparing durable environment release. The
+checked preparation passes the exact install route and drained generation
+to the native future constructor only on a matching observation. The same
+receipt checks the view again under the registry write guard before publishing. A native
 regression replaces the view while the old instance is draining and confirms
 that restart leaves the competing generation registered and live. Native joins,
 authority observations, and the complete async sequencing remain production

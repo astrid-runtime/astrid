@@ -259,6 +259,21 @@ impl<I, G> DrainedGeneration<I, G> {
         }
     }
 
+    /// Construct the native preparation future only while the old view is current.
+    pub(super) fn prepare_current<A, R, Prepare: FnOnce(A, &I) -> R>(
+        &self, observed: Option<&I>, input: A, prepare: Prepare,
+    ) -> (out: Option<R>)
+        where I: Eq,
+        requires obeys_concrete_eq::<I>(),
+            (observed matches Some(candidate) && *candidate == self.binding().0)
+                ==> prepare.requires((input, &self.binding().0)),
+        ensures out.is_some() == (observed matches Some(candidate) && *candidate == self.binding().0),
+            out matches Some(value) ==> prepare.ensures((input, &self.binding().0), value),
+    {
+        let current = self.current(observed)?;
+        Some(prepare(input, current))
+    }
+
     /// Keep the reserved replacement paired with the exact drained predecessor.
     pub(super) fn with_replacement<R, Publish: FnOnce(&I, &I) -> R>(
         &self, observed: Option<&I>, reserved: &I, publish: Publish,

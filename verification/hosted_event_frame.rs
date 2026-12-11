@@ -237,6 +237,21 @@ fn drained_generation_matches_current(
     (published, slot)
 }
 
+fn restart_environment_preparation_keeps_drained_generation(
+    drained: u64, observed: Option<&u64>, activation: u64, lock: u64,
+) -> (out: Option<(u64, u64)>)
+    ensures out == if observed == Some(&drained) { Some((activation, drained)) } else { None },
+{
+    use crate::drained_generation::{DrainedGeneration, QuiescedGeneration};
+    let done = QuiescedGeneration::observe(drained, Ok::<(), ()>(())).unwrap();
+    let receipt = DrainedGeneration::after_viewer_check(done, lock, &[] as &[u64]).unwrap();
+    receipt.prepare_current(observed, activation,
+        |route: u64, generation: &u64| -> (prepared: (u64, u64))
+            ensures prepared == (route, *generation),
+        { (route, *generation) },
+    )
+}
+
 enum RouteStep {
     Unexpected,
     Retired(u64),
