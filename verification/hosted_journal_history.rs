@@ -734,6 +734,16 @@ pub(super) closed spec fn media_record(image:Seq<u8>,row:ReadRow,scheme:root_wir
     &&& row.0.digest()==body.subrange(8,40)
 }
 
+pub(super) proof fn certify_media_record(image:Seq<u8>,row:ReadRow,scheme:root_wire::Scheme,r:crate::ObjectRecord)
+    requires
+        40 <= row.1.payload_len,
+        row.1.offset as int + 52 + row.1.payload_len <= image.len(),
+        crate::verified_record::record_at(
+            image.subrange(row.1.offset as int + 52,row.1.offset as int + 52 + row.1.payload_len),40,scheme,r),
+        row.0.digest() == image.subrange(row.1.offset as int + 52,row.1.offset as int + 52 + row.1.payload_len).subrange(8,40),
+    ensures media_record(image,row,scheme,r),
+{}
+
 /// Canonical object bytes within the indexed physical arena frame. The length
 /// comes from the stored record header following the identity prefix.
 pub(crate) open spec fn component_bytes(image:Seq<u8>,location:crate::ArenaLocation) -> Seq<u8> {

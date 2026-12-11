@@ -102,6 +102,7 @@ fn collect_indexed_span<'a,H,I>(table:IndexedTable,rows:&[IndexedRow],span:&'a [
         let row = #[trigger] rows@[j];
         let start = row.1.offset as int - base + frame::WIDTH;
         let body = span@.subrange(start,start+row.1.payload_len);
+        &&& crate::indexed_frame::fits(span@,base,row.1)
         &&& records@.contains_key(row.0)
         &&& crate::verified_record::record_at(body,40,format.scheme,records@[row.0])
         &&& body.subrange(8,40) == row.0.digest()
@@ -110,6 +111,7 @@ fn collect_indexed_span<'a,H,I>(table:IndexedTable,rows:&[IndexedRow],span:&'a [
     let decode = |id:crate::ObjectId,loc:frame::ArenaLocation| -> (res:Result<(crate::ObjectRecord,&'a [u8]),crate::indexed_frame::Error>)
         ensures res matches Ok((r,p)) ==> {
             let start = loc.offset as int - base + frame::WIDTH;
+            &&& crate::indexed_frame::fits(span@,base,loc)
             &&& p@ == span@.subrange(start,start+loc.payload_len)
             &&& crate::verified_record::record_at(p@,40,format.scheme,r)
             &&& p@.subrange(8,40) == id.digest()
@@ -146,6 +148,7 @@ fn collect_indexed_span<'a,H,I>(table:IndexedTable,rows:&[IndexedRow],span:&'a [
                 let row = #[trigger] rows@[j];
                 let start = row.1.offset as int - base + frame::WIDTH;
                 let body = span@.subrange(start,start+row.1.payload_len);
+                &&& crate::indexed_frame::fits(span@,base,row.1)
                 &&& t@.contains_key(row.0)
                 &&& crate::verified_record::record_at(body,40,format.scheme,t@[row.0])
                 &&& body.subrange(8,40) == row.0.digest()
@@ -156,6 +159,57 @@ fn collect_indexed_span<'a,H,I>(table:IndexedTable,rows:&[IndexedRow],span:&'a [
         }
     }
     result
+}
+
+/// Translate the span-relative payload to its absolute position on the same medium.
+fn collect_physical_span<M,H,I>(table:IndexedTable,rows:&[IndexedRow],media:&M,start:u64,size:u64,
+    format:crate::indexed_frame::Format,hash:H,identify:I)
+    -> (out:Result<IndexedTable,crate::positional_read::SpanError<M::Error,crate::indexed_frame::Error>>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&crate::ObjectRecord)->[u8;32]+Copy,
+    requires vstd::std_specs::btree::btree_map_inv(&table),rows@.map_values(|row:IndexedRow|row.0).no_duplicates(),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|n:u64,p:&[u8]| #[trigger] hash.requires((format.magic,n,p)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok(records) ==> forall|i:int| 0 <= i < rows.len() ==> {
+        let row = #[trigger] rows@[i];
+        &&& records@.contains_key(row.0)
+        &&& crate::hosted_journal_history::media_record(media.image(),row,format.scheme,records@[row.0])
+    },
+{
+    let consume = |span:&[u8],base:u64| -> (result:Result<IndexedTable,crate::indexed_frame::Error>)
+        requires base == start, crate::positional_read::interval(media,start,size,span),
+        ensures result matches Ok(records) ==> forall|i:int| 0 <= i < rows.len() ==> {
+            let row = #[trigger] rows@[i];
+            &&& records@.contains_key(row.0)
+            &&& crate::hosted_journal_history::media_record(media.image(),row,format.scheme,records@[row.0])
+        },
+    {
+        let records = collect_indexed_span(table,rows,span,base,format,hash,identify)?;
+        assert forall|i:int| 0 <= i < rows.len() implies {
+            let row = #[trigger] rows@[i];
+            &&& records@.contains_key(row.0)
+            &&& crate::hosted_journal_history::media_record(media.image(),row,format.scheme,records@[row.0])
+        } by {
+            let row = rows@[i];
+            let relative = row.1.offset as int - base + frame::WIDTH;
+            let physical = row.1.offset as int + frame::WIDTH;
+            assert(crate::indexed_frame::fits(span@,base,row.1));
+            assert(size >= frame::WIDTH);
+            assert(span@.subrange(relative,relative+row.1.payload_len)
+                =~= media.image().subrange(physical,physical+row.1.payload_len));
+            crate::hosted_journal_history::certify_media_record(media.image(),row,format.scheme,records@[row.0]);
+        };
+        Ok(records)
+    };
+    let out = crate::positional_read::with_span(media,start,size,consume);
+    proof {
+        if let Ok(records) = &out {
+            let span = choose|span:&[u8]| crate::positional_read::interval(media,start,size,span)
+                && #[trigger] consume.ensures((span,start),Ok(*records));
+        }
+    }
+    out
 }
 
 }

@@ -602,3 +602,12 @@ def audit_durability_consumers():
             "            states.last()@.contains_key(row.0)",
         ),
     )
+    yield (
+        "physical indexed collection substitutes the positional base",
+        Path("verification/hosted_indexed_collection.rs"),
+        lambda text: replace_once(
+            text,
+            "        let records = collect_indexed_span(table,rows,span,base,format,hash,identify)?;",
+            "        let records = collect_indexed_span(table,rows,span,0,format,hash,identify)?;",
+        ),
+    )
