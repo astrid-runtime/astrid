@@ -107,7 +107,8 @@ impl KvIdentityStore {
 
     /// Build the KV key for a user record.
     fn user_key(id: Uuid) -> String {
-        format!("user/{id}")
+        String::from_utf8(snapshot_address::encode_user_key(id.as_bytes()))
+            .expect("the canonical UUID key contains only ASCII")
     }
 
     /// Build the KV key for a platform link.
@@ -536,6 +537,18 @@ mod principal_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn canonical_user_keys_match_existing_storage_spelling() {
+        let mut bytes = [0; 16];
+        for byte in u8::MIN..=u8::MAX {
+            for (index, position) in bytes.iter_mut().enumerate() {
+                *position = byte.wrapping_add(u8::try_from(index).unwrap());
+            }
+            let id = Uuid::from_bytes(bytes);
+            assert_eq!(KvIdentityStore::user_key(id), format!("user/{id}"));
+        }
+    }
+
     use std::sync::Arc;
 
     use super::*;

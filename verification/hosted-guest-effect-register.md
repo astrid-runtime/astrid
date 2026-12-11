@@ -466,7 +466,10 @@ Production composes the address check, row decoding and UUID comparison
 before projecting the accepted row into the guest user result. The frontend
 link lookup and link scan both use checked exact equality between the
 requested link key and the key derived from the decoded link. An address
-mismatch cannot contribute a user lookup target. A native regression
+mismatch cannot contribute a user lookup target. The production user-key
+builder writes the canonical spelling of that UUID. The verifier checks
+that the snapshot address parser returns the original UUID from this key.
+The UTF-8 adapter converts the generated ASCII bytes to a storage string. A native regression
 confirms that a mismatched user row is refused. Compatibility backends keep
 their separate point reads. The checked guest response projection passes
 through the selected user's optional display name and uses the shared

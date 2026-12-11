@@ -25,6 +25,21 @@ pub(super) open spec fn spells_user_key(id: Seq<u8>, key: Seq<u8>) -> bool {
         && uuid_text::spells(id, key.skip(prefix.len() as int))
 }
 
+/// Produce the exact canonical storage address for this UUID.
+pub(super) fn encode_user_key(id:&[u8;16]) -> (out:Vec<u8>)
+    ensures spells_user_key(id@,out@),
+{
+    let suffix = uuid_text::encode(id);
+    let mut key = Vec::with_capacity(41);
+    assert(key@ =~= Seq::<u8>::empty());
+    key.extend_from_slice(USER_PREFIX);
+    key.extend_from_slice(&suffix);
+    assert(key@ =~= USER_PREFIX@ + suffix@);
+    assert(key@.take(5) =~= USER_PREFIX@);
+    assert(key@.skip(5) =~= suffix@);
+    key
+}
+
 /// Admit only canonical user addresses within the scope of this read.
 pub(super) fn user_id(expected: &[u8], observed: &[u8], key: &[u8])
     -> (out: Result<[u8; 16], AddressError>)

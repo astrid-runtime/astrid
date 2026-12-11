@@ -172,6 +172,16 @@ fn snapshot_link_key_binds_target(
     )
 }
 
+/// The key encoder round-trips through the snapshot address check.
+fn identity_user_key_roundtrip(id: [u8;16], namespace: &[u8])
+    -> (out:Result<[u8;16],crate::identity_snapshot_address::AddressError>)
+    ensures out == Ok(id),
+{
+    use crate::identity_snapshot_address::{encode_user_key, user_id};
+    let key = encode_user_key(&id);
+    user_id(namespace,namespace,&key)
+}
+
 fn snapshot_capture_uses_the_requested_owner(
     owner: u64, sampled: Result<Option<u64>, u8>,
 ) -> (out: Result<(u64, Option<(u64, u64)>), u8>)
