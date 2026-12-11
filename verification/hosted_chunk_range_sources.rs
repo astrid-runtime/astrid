@@ -1,6 +1,6 @@
 //! Leaf byte provenance across staged, pending, indexed, and warmed records.
 use crate::{ObjectFormatVersion, ObjectId, ObjectRecord, child_range, chunk_range};
-use super::{append_chunk_siblings, append_siblings, load_bound_visits, sibling_bytes};
+use super::{append_chunk_siblings, append_siblings, contribution, load_bound_visits, sibling_bytes, sibling_extent};
 use vstd::prelude::*;
 
 verus! {
@@ -271,6 +271,80 @@ fn mixed_leaf_range<D,M,H,I>(plan:&[child_range::Visit],owner:&u64,generation:u6
     let released = bytes.clone();
     assert(released@ == admitted_leaf_bytes(rows@,start,end));
     Ok(released)
+}
+
+/// Compose native inner-node decoding and source-bound loads with the child append contract.
+fn mixed_inner_range<D,M,H,I,P,F>(node:child_range::Visit,tree:&ObjectRecord,capacity:u64,owner:&u64,generation:u64,current:u64,
+    staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
+    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
+    lifecycle:u8,recovery:Result<(),u8>,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>,
+    profile:P,append:F,child_bytes:Ghost<spec_fn(child_range::Visit,ObjectRecord)->Seq<u8>>,
+    start:u64,end:u64)
+
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
+        P:Fn(usize,u64,u64)->Result<(),chunk_range::Error>,
+        F:Fn(Vec<u8>,child_range::Visit,ObjectRecord)->Result<Vec<u8>,chunk_range::Error>,
+    requires start <= end,
+        forall|i:usize,l:u64,c:u64| #[trigger] profile.requires((i,l,c)),
+        forall|bytes:Vec<u8>,v:child_range::Visit,r:ObjectRecord| #[trigger] append.requires((bytes,v,r)),
+        forall|bytes:Vec<u8>,v:child_range::Visit,r:ObjectRecord,next:Vec<u8>|
+            #[trigger] append.ensures((bytes,v,r),Ok(next)) ==> next@ == bytes@ + (child_bytes@)(v,r),
+        forall|v:child_range::Visit,r:ObjectRecord| child_range::intersects(v,start,end) ==> (#[trigger] (child_bytes@)(v,r)).len() == contribution(v,start,end),
+        vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(staged),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),
+        vstd::std_specs::btree::btree_map_inv(current_index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+    ensures out matches Ok(bytes) ==> bytes.len() == contribution(node,start,end) &&
+        (exists|decoded:Seq<(ObjectId,u64,u64)>,rows:Seq<(child_range::Visit,ObjectRecord)>|
+            #![trigger child_range::length(decoded), sibling_bytes(rows,child_bytes@)]
+            child_range::length(decoded) == node.length && child_range::count_chunks(decoded) == node.chunks &&
+            decoded.len() == tree.contents().3.len() &&
+            (forall|i:int| 0 <= i < decoded.len() ==>
+                child_range::admitted_child(tree.contents().2,tree.contents().3,capacity,profile,i,#[trigger] decoded[i])) &&
+            staged_durable_batch(rows,child_range::visits(decoded,node.base,start,end),staged@,warm,*owner,
+                pending_records(pending@),current_pending@.dom().union(current_index@.dom()),
+                generation,current,index@,reader.file.image(),format.scheme,digest@) &&
+            bytes@ == sibling_bytes(rows,child_bytes@)),
+{
+    let Ok(decoded) = child_range::tree_children(
+        tree.canonical_bytes(),tree.references(),capacity,node.length,node.chunks,profile,
+    ) else { return Err(chunk_range::Error::Outside); };
+    let plan = child_range::select(&decoded,node.base,start,end).ok_or(chunk_range::Error::Overflow)?;
+    let Ok(rows) = indexed_visits(&plan,owner,generation,current,staged,warm,lifecycle,recovery,
+        pending,index,current_pending,current_index,reader,format,hash,identify,digest)
+        else { return Err(chunk_range::Error::Outside); };
+    proof {
+        assert forall|i:int| 0 <= i < plan.len() implies {
+            let row = #[trigger] rows@[i];
+            row.0 == plan@[i] && (child_bytes@)(row.0,row.1).len() == contribution(plan@[i],start,end)
+        } by {
+            assert(rows@[i].0 == plan@[i]);
+            assert(child_range::intersects(plan@[i],start,end));
+        }
+        sibling_extent(rows@,plan@,child_bytes@,start,end);
+    }
+    let bytes = append_siblings(rows,Vec::new(),append,child_bytes)?;
+    assert(bytes@ =~= sibling_bytes(rows@,child_bytes@));
+    assert(child_range::length(decoded@) == node.length);
+    Ok(bytes)
 }
 
 /// The staged record wins at its exact key. A cache miss uses the record

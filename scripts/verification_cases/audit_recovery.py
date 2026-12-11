@@ -446,3 +446,12 @@ def audit_durability_consumers():
             "    let released = Vec::new();\n    assert(released@ == admitted_leaf_bytes(rows@,start,end));",
         ),
     )
+    yield (
+        "mixed inner range omits its authenticated child batch",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "    let bytes = append_siblings(rows,Vec::new(),append,child_bytes)?;",
+            "    let bytes = append_siblings(Vec::new(),Vec::new(),append,child_bytes)?;",
+        ),
+    )
