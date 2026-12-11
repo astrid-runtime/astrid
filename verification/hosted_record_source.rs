@@ -22,6 +22,52 @@ fn selection(staged:&BTreeMap<ObjectId,ObjectRecord>,owner:u64,allowed:u64,id:Ob
     }
 }
 
+/// The tree's owned record is either the staged record at this ID or the
+/// canonical record decoded from the matching durable frame. The consumer
+/// exposes a retry as a marker to rule out success for a stale attempt.
+fn indexed_fallback_preserves_record<M,H,I>(
+    staged:&BTreeMap<ObjectId,ObjectRecord>, owner:u64, id:ObjectId,
+    generation:u64, loc:crate::ArenaLocation, reader:&crate::read_admission::Reader<M>,
+    format:crate::indexed_frame::Format, hash:H, identify:I,
+) -> (out:Result<ObjectRecord,source::Error<Option<crate::indexed_frame::SingleError<M::Error>>>>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32], I:FnOnce(&ObjectRecord)->[u8;32],
+    requires btree_map_inv(staged),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures if staged@.contains_key(id) {
+        out matches Ok(record) && record.same_contents(&staged@[id])
+    } else {
+        &&& reader.generation != generation ==> out == Err(source::Error::Source(None))
+        &&& out matches Ok(owned) ==> exists|record:ObjectRecord,bytes:Vec<u8>|
+            #[trigger] owned.same_contents(&record) &&
+            #[trigger] crate::verified_record::record_at(bytes@,40,format.scheme,record) &&
+            bytes@ == reader.file.image().subrange(loc.offset as int+52,loc.offset as int+52+loc.payload_len) &&
+            (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == id.digest())
+    },
+{
+    use crate::{indexed_frame,read_admission::Attempt};
+    let engine = |principal:&u64,key:ObjectId|
+        -> (result:Result<Option<ObjectRecord>,Option<indexed_frame::SingleError<M::Error>>>)
+        ensures reader.generation != generation ==> result == Err(None),
+            result matches Ok(Some(owned)) ==> exists|record:ObjectRecord,bytes:Vec<u8>|
+                #[trigger] owned.same_contents(&record) &&
+                #[trigger] crate::verified_record::record_at(bytes@,40,format.scheme,record) &&
+                bytes@ == reader.file.image().subrange(loc.offset as int+52,loc.offset as int+52+loc.payload_len) &&
+                (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest) && digest@ == key.digest()),
+    {
+        match crate::hosted_batch_slots::indexed_attempt_preserves_authenticated_record(
+            principal,key,generation,loc,reader,format,hash,identify,
+        ) {
+            Ok(Attempt::Found(record)) => Ok(Some(record)),
+            Ok(Attempt::Missing) => Ok(None),
+            Ok(Attempt::Retry) => Err(None),
+            Err(error) => Err(Some(error)),
+        }
+    };
+    source::load(staged,&owner,id,ObjectRecord::owned_record,engine)
+}
+
 fn durable_record_read_preserves_shared_selection<E>(
     selected: Result<Option<Arc<ObjectRecord>>,E>,
 ) -> (out: Result<Option<ObjectRecord>,E>)

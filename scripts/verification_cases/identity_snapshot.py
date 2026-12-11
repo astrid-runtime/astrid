@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "owned tree record may lose the authenticated frame provenance",
+        Path("verification/hosted_batch_slots.rs"),
+        lambda s: replace_once(
+            s,
+            "#[trigger] owned.same_contents(&record) &&",
+            "true &&",
+        ),
+        Path("verification/hosted_record_source.rs"),
+    )
+    yield (
         "indexed attempt can retain a record from outside the captured frame",
         Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
         lambda s: replace_once(

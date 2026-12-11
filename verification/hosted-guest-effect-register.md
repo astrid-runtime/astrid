@@ -517,7 +517,10 @@ The indexed-read consumer composes generation admission, frame
 authentication and decoding, and conversion of the same record to
 owned form. A stale reader retries. A successful arena read retains
 the contents decoded from the indexed media span and binds the record
-digest to the requested object ID.
+digest to the requested object ID. A second consumer composes that
+arena result with the tree's record source. It returns the staged
+record at the exact address when present, or preserves the same
+authenticated frame provenance through the durable fallback.
 Both readers pass only the slot returned by leaf lookup to value
 resolution. A lookup error or missing slot returns directly, and a
 resolution error is preserved.

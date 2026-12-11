@@ -169,7 +169,7 @@ fn indexed_snapshot<D>(owner:u64,id:ObjectId,generation:u64,reader_generation:u6
 }
 
 /// Bind the indexed attempt and its owned result to the authenticated media frame.
-fn indexed_attempt_preserves_authenticated_record<M,H,I>(
+pub(super) fn indexed_attempt_preserves_authenticated_record<M,H,I>(
     owner: &u64, id: ObjectId, generation: u64, loc: crate::ArenaLocation,
     reader: &crate::read_admission::Reader<M>, format: crate::indexed_frame::Format,
     hash: H, identify: I,
