@@ -300,6 +300,11 @@ def consumer_defects():
         Path("crates/astrid-storage/src/kv/tree/commit_receipt.rs"),
         lambda text: replace_once(text, "if !root.commit.same(&commit) {", "if false {"),
     )
+    yield (
+        "WAL replay ignores validation of the acknowledged KV receipt",
+        Path("verification/hosted_committed_wal_root.rs"),
+        lambda text: replace_once(text, "let Ok(acknowledged) = crate::kv_commit_receipt::validate(prior, commit, receipt_root) else {", "let Ok(acknowledged) = Ok::<_, ()>(receipt_root) else {"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [

@@ -154,4 +154,50 @@ fn scan_and_replay<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usiz
     result
 }
 
+/// A validated write receipt and stable WAL replay agree on the committed
+/// root. Replay still derives its member from the checked transaction bytes.
+fn replay_acknowledged_kv_root<'a,H,F>(
+    stream: &'a [u8], start: usize, limit: u64, chunk_size: usize, hash: H,
+    checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>, finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+    history: &mut BTreeMap<u64,(RootState,u64)>, index: usize, scheme: Scheme, name: &[u8],
+    prior: Option<RootState>, commit: crate::ObjectId, receipt_root: RootState,
+    decoded: Option<u64>, encoded: Vec<u8>, witness: Ghost<Option<Layout<'a>>>,
+) -> (out: Option<Replay>)
+    where H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F: FnOnce(&[u8])->[u8;32],
+    requires btree_map_inv(old(history)),
+        forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v) ==> v==(checksum@)(p@),
+        forall|p:&[u8]| #[trigger] finish.requires((p,)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
+        witness@ matches Some(w) ==> complete(w,stream@,start,limit,checksum@,digest@),
+    ensures btree_map_inv(final(history)),
+        match out {
+            Some(Replay::Decided(Decision::Applied(bytes))) => {
+                &&& decoded.is_some()
+                &&& receipt_root.commit == commit
+                &&& receipt_root.generation.value() as int == match prior {
+                    Some(old) => old.generation.value() as int + 1, None => 0int,
+                }
+                &&& bytes@ == crate::journal_transition::wire(name@,scheme,prior,receipt_root)
+                &&& final(history)@.contains_key(decoded.unwrap())
+                &&& final(history)@[decoded.unwrap()].0 == receipt_root
+                &&& final(history)@.remove(decoded.unwrap()) == old(history)@.remove(decoded.unwrap())
+            },
+            _ => final(history)@ == old(history)@,
+        },
+{
+    let Ok(acknowledged) = crate::kv_commit_receipt::validate(prior, commit, receipt_root) else {
+        return None;
+    };
+    let replayed = scan_and_replay(stream,start,limit,chunk_size,hash,checksum,finish,digest,
+        history,index,scheme,name,prior,acknowledged,decoded,encoded,witness);
+    if let Some(Replay::Decided(Decision::Applied(_))) = &replayed {
+        let owner = decoded.unwrap();
+        proof {
+            assert(history@.remove(owner) =~= old(history)@.remove(owner));
+        }
+    }
+    replayed
+}
+
 }
