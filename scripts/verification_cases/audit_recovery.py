@@ -636,8 +636,10 @@ def audit_durability_consumers():
         lambda text: replace_once(
             replace_once(
                 text,
-                "P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>, X:",
-                "P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>+Copy, X:",
+                "P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>, X:Fn(crate::ObjectId)->Option<frame::ArenaLocation>,\n"
+                "    requires vstd::std_specs::btree::btree_map_inv(missing),",
+                "P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>+Copy, X:Fn(crate::ObjectId)->Option<frame::ArenaLocation>,\n"
+                "    requires vstd::std_specs::btree::btree_map_inv(missing),",
             ),
             "    Some(table)\n}\n\n/// Publish the exact collected table",
             "    let stray_id = crate::ObjectId::new([0;32]);\n"
@@ -691,5 +693,14 @@ def audit_durability_consumers():
             text,
             "    let loaded = crate::batch_slots::publication_rows(table,Ghost(collected));",
             "    let loaded = Vec::new();",
+        ),
+    )
+    yield (
+        "projection read replaces the complete publication with missing slots",
+        Path("verification/hosted_indexed_collection.rs"),
+        lambda text: replace_once(
+            text,
+            "    let rows = publish_collected_table(batch,owner,ids,table,generations,retain,Ghost(hot))?;",
+            "    let rows = vec![None;ids.len()];",
         ),
     )

@@ -624,4 +624,94 @@ fn publish_collected_table<P,F>(input:crate::batch_slots::Batch<crate::ObjectRec
             hot(id,r) || (collected.contains_key(id) && *r == collected[id]))))
 }
 
+/// Combine the three permitted sources for a successful projection read.
+spec fn projection_record<P,X>(id:crate::ObjectId,r:std::sync::Arc<crate::ObjectRecord>,
+    hot:spec_fn(crate::ObjectId,std::sync::Arc<crate::ObjectRecord>)->bool,pending:P,index:X,
+    image:Seq<u8>,scheme:crate::root_wire::Scheme) -> bool
+    where P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>, X:Fn(crate::ObjectId)->Option<frame::ArenaLocation>,
+{
+    ||| hot(id,r)
+    ||| pending.ensures((id,),Some(*r))
+    ||| pending.ensures((id,),None) && exists|loc:frame::ArenaLocation|
+        #[trigger] index.ensures((id,),Some(loc))
+            && crate::hosted_journal_history::media_record(image,(id,loc),scheme,*r)
+}
+
+type SharedRecord = std::sync::Arc<crate::ObjectRecord>;
+type ProjectionRows = Vec<Option<SharedRecord>>;
+
+/// Follow the keyed cache slots, captured misses, and same-generation publication together.
+fn projection_read<M,H,I,P,X,C,F>(ids:&[crate::ObjectId],owner:&u64,
+    lookup:C,pending:P,index:X,retain:F,media:&M,target:u64,generations:(u64,u64,u64),
+    format:crate::indexed_frame::Format,hash:H,identify:I,
+    Ghost(hot):Ghost<spec_fn(crate::ObjectId,SharedRecord)->bool>)
+    -> (out:Option<ProjectionRows>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&crate::ObjectRecord)->[u8;32]+Copy,
+        P:Fn(crate::ObjectId)->Option<crate::ObjectRecord>, X:Fn(crate::ObjectId)->Option<frame::ArenaLocation>,
+        C:Fn(&u64,crate::ObjectId)->Option<SharedRecord>, F:Fn(&u64,crate::ObjectId,SharedRecord)+Copy,
+    requires vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|id:crate::ObjectId| #[trigger] lookup.requires((owner,id)),
+        forall|id:crate::ObjectId,r:SharedRecord| #[trigger] lookup.ensures((owner,id),Some(r)) ==> hot(id,r),
+        forall|id:crate::ObjectId| #[trigger] pending.requires((id,)),
+        forall|id:crate::ObjectId| #[trigger] index.requires((id,)),
+        forall|id:crate::ObjectId,r:SharedRecord| #[trigger] retain.requires((owner,id,r)),
+        forall|n:u64,p:&[u8]| #[trigger] hash.requires((format.magic,n,p)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Some(rows) ==> {
+        &&& rows.len() == ids.len()
+        &&& forall|i:int| 0 <= i < ids.len() ==> {
+            let row = #[trigger] rows@[i];
+            let id = ids@[i];
+            match row {
+                Some(r) => projection_record(id,r,hot,pending,index,media.image(),format.scheme),
+                None => lookup.ensures((owner,id),None) && pending.ensures((id,),None) && index.ensures((id,),None),
+            }
+        }
+    },
+{
+    let batch = crate::batch_slots::prepare(owner,ids,lookup);
+    let ghost prepared = batch;
+    assert forall|i:int| 0 <= i < ids.len() implies
+        (#[trigger] batch.records@[i]).is_none() == crate::batch_slots::waiting(batch.missing@,ids@[i],i) by {
+        assert(lookup.ensures((owner,ids@[i]),batch.records@[i]));
+    };
+    assert forall|i:int| 0 <= i < ids.len() && (#[trigger] batch.records@[i]).is_some()
+        implies hot(ids@[i],batch.records@[i].unwrap()) by {
+        assert(lookup.ensures((owner,ids@[i]),batch.records@[i]));
+    };
+    if batch.missing.is_empty() {
+        assert forall|i:int| 0 <= i < ids.len() implies (#[trigger] batch.records@[i]).is_some() by {
+            assert(!batch.missing@.contains_key(ids@[i]));
+            assert(!crate::batch_slots::waiting(batch.missing@,ids@[i],i));
+        };
+        return Some(batch.records);
+    }
+    let table = collect_projection_misses(&batch.missing,pending,index,media,target,format,hash,identify)?;
+    let ghost collected = table@;
+    let rows = publish_collected_table(batch,owner,ids,table,generations,retain,Ghost(hot))?;
+    assert forall|i:int| 0 <= i < ids.len() implies {
+        let row = #[trigger] rows@[i];
+        let id = ids@[i];
+        match row {
+            Some(r) => projection_record(id,r,hot,pending,index,media.image(),format.scheme),
+            None => lookup.ensures((owner,id),None) && pending.ensures((id,),None) && index.ensures((id,),None),
+        }
+    } by {
+        let id = ids@[i];
+        if rows@[i].is_none() {
+            assert(prepared.records@[i].is_none());
+            assert(!collected.contains_key(id));
+            assert(crate::batch_slots::waiting(prepared.missing@,id,i));
+            assert(prepared.missing@.contains_key(id));
+        } else {
+            let r = rows@[i].unwrap();
+            if !hot(id,r) {
+                assert(collected.contains_key(id) && *r == collected[id]);
+            }
+        }
+    };
+    Some(rows)
+}
+
 }
