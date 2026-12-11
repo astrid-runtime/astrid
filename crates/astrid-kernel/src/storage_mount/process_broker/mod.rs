@@ -5,10 +5,10 @@ use super::{
     StateOwner, StorageFilesystemTargetV1, StorageMountId, StorageMountLeaseV1,
     StorageProviderAccessV1, StorageProviderParentLifetimeV1, StorageProviderServiceLaunchV1,
     StorageProviderServiceReadyV1, StorageProviderViewV1, generate_lease_token, issue_bound_lease,
-    revoke_lease_if_present, storage_provider_service_ready_challenge,
+    storage_provider_service_ready_challenge,
 };
 #[cfg(test)]
-use super::{issue_lease, revoke_lease};
+use super::{issue_lease, revoke_lease, revoke_lease_if_present};
 
 #[cfg(any(unix, windows))]
 mod process_identity;
@@ -815,7 +815,22 @@ pub(crate) fn projection_mount(
         Box::pin(async move {
             {
                 let projections = projections.lock().await;
-                if cleanup_projection.refs.fetch_sub(1, Ordering::AcqRel) != 1 {
+                let previous_refs = match cleanup_projection.refs.fetch_update(
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                    |previous| previous.checked_sub(1),
+                ) {
+                    Ok(previous_refs) => previous_refs,
+                    Err(current_refs) => {
+                        tracing::error!(
+                            ?key,
+                            current_refs,
+                            "process projection released without a counted reference"
+                        );
+                        return;
+                    },
+                };
+                if previous_refs != 1 {
                     return;
                 }
                 if !projections

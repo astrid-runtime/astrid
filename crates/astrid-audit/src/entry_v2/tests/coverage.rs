@@ -68,6 +68,10 @@ fn sample_actions() -> Vec<AuditAction> {
             host: "h".into(),
             port: 443,
         },
+        AuditAction::NetLookup {
+            actor: None,
+            host: "example.org".into(),
+        },
         AuditAction::NetBind {
             actor: None,
             addr: "0.0.0.0:1".into(),
@@ -458,12 +462,12 @@ fn every_action_variant_has_a_distinct_kind() {
         .collect();
     assert_eq!(
         kinds.len(),
-        31,
+        32,
         "sample_actions must list every AuditAction variant"
     );
     kinds.sort_unstable();
     kinds.dedup();
-    assert_eq!(kinds.len(), 31);
+    assert_eq!(kinds.len(), 32);
     assert!(kinds.contains(&"file_write".to_owned()));
 }
 
