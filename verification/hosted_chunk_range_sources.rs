@@ -179,7 +179,7 @@ spec fn captured_audit_selection<F:Fn(&[u8])->Option<u8>>(
 }
 
 /// Decode the selected audit intent after replaying its captured durable projection.
-fn decode_captured_audit<'a,D,M,H,I,F,S,Measure,Start,K,W,A,T,Page,L,B,Decode,R>(
+fn decode_captured_audit<'a,D,M,H,I,F,S,Measure,Start,K,W,A,L,B,Decode,R>(
     namespace:&str,key:&str,owner:&'a u64,requested:crate::RootState,recovered:Option<crate::RootState>,
     generation:u64,current:u64,
     warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
@@ -192,7 +192,7 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Measure,Start,K,W,A,T,Page,L,B,Decode,R>
     reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
     hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>,
     version:ObjectFormatVersion,check:F,measure:Measure,start:Start,values:(K,W),translate:A,
-    state:T,page:Page,versions:(ObjectFormatVersion,ObjectFormatVersion,ObjectFormatVersion),
+    versions:(ObjectFormatVersion,ObjectFormatVersion,ObjectFormatVersion),
     maximum:u32,load:L,read:B,decode:Decode,errors:(u8,u8,u8),
     spill_source:Ghost<spec_fn(ObjectId)->ObjectRecord>,
 ) -> (out:Result<Option<R>,u8>)
@@ -203,7 +203,6 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Measure,Start,K,W,A,T,Page,L,B,Decode,R>
         K:Fn(S,Option<ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),u8>+Copy,
         W:Fn(S,&crate::checkpoint_value::ValueSlot)->Result<(S,Vec<u8>),u8>+Copy,
         A:Fn(ObjectId,crate::delta_totals::ApplyError<u8>)->u8,
-        Page:Fn(T,ObjectId)->Result<(T,crate::checkpoint_descent::Loaded),u8>,
         L:Fn(ObjectId)->Result<Option<ObjectRecord>,u8>+Copy,
         B:Fn(Vec<ObjectId>)->Result<Vec<Option<ObjectRecord>>,u8>+Copy,
         Decode:FnOnce(&Vec<u8>)->Result<R,u8>,
@@ -225,7 +224,6 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Measure,Start,K,W,A,T,Page,L,B,Decode,R>
         forall|s:S,t:Option<ObjectId>,key:&Vec<u8>| #[trigger] values.0.requires((s,t,key)),
         forall|s:S,v:&crate::checkpoint_value::ValueSlot| #[trigger] values.1.requires((s,v)),
         forall|id:ObjectId,e:crate::delta_totals::ApplyError<u8>| #[trigger] translate.requires((id,e)),
-        forall|s:T,k:ObjectId| #[trigger] page.requires((s,k)),
         forall|k:ObjectId| #[trigger] load.requires((k,)),
         forall|ids:Vec<ObjectId>| #[trigger] read.requires((ids,)),
         forall|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>,i:int|
@@ -252,6 +250,24 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Measure,Start,K,W,A,T,Page,L,B,Decode,R>
             _ => Err(errors.1),
         }
     };
+    let validate = |key:&[u8]| -> (out:Result<(),u8>)
+        ensures match out {Ok(()) => check.ensures((key,),None), Err(e) => check.ensures((key,),Some(e))},
+    {
+        match check(key) {Some(e) => Err(e),None => Ok(())}
+    };
+    let page = |_:(),id:ObjectId| -> (out:Result<((),crate::checkpoint_descent::Loaded),u8>)
+        ensures out matches Ok((_,handle)) ==> handle.object == id && exists|record:std::sync::Arc<ObjectRecord>|
+            #[trigger] graph.ensures((owner,id),Ok(record))
+            && (source@)(*owner,id,*record)
+            && crate::checkpoint_record::parsed(&*record,handle.node,validate),
+    {
+        let record = graph(owner,id)?;
+        assert(graph.ensures((owner,id),Ok(record)));
+        match crate::checkpoint_record::read(id,&record,version,validate) {
+            Ok(handle) => Ok(((),handle)),
+            Err(_) => Err(errors.1),
+        }
+    };
     let resolve = |p:&u64,head:ObjectId| -> (out:Result<crate::memo_projection::Projection<()>,u8>)
         requires p == owner,
         ensures out matches Ok(projection) ==> exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
@@ -269,7 +285,7 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Measure,Start,K,W,A,T,Page,L,B,Decode,R>
         }
     };
     let result = decode_audit_root_graph(namespace,key,owner,requested,recovered,version,graph,resolve,empty,
-        state,page,versions,maximum,load,read,decode,errors,spill_source);
+        (),page,versions,maximum,load,read,decode,errors,spill_source);
     proof {
         if let Ok(Some(_)) = &result {
             let (g,p) = choose|g:crate::header_graph::Graph,p:crate::memo_projection::Projection<()>|

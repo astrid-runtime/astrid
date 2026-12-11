@@ -1128,3 +1128,12 @@ def audit_durability_consumers():
             "replay_captured_projection(ObjectId::new([0;32]),owner,generation,current,warm,lifecycle,recovery,pending,index,",
         ),
     )
+    yield (
+        "audit checkpoint descent loads a different captured page",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "let record = graph(owner,id)?;",
+            "let record = graph(owner,ObjectId::new([0;32]))?;",
+        ),
+    )
