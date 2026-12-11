@@ -763,25 +763,25 @@ fn observed_leaf<'a>(chunk:&chunk_range::Chunk<'a>,base:u64,start:u64,end:u64,
 }
 
 /// The production admission and emission stages preserve the admitted record and refusals.
-fn append_leaf<'a>(record:&'a ObjectRecord,version:ObjectFormatVersion,length:u64,
-    bounds:(u32,u32),range:(u64,u64,u64),output:&mut chunk_range::RangeOutput,ends_file:bool,allowed:bool)
+fn append_leaf<'a>(record:&'a ObjectRecord,version:ObjectFormatVersion,shape:child_range::RangeShape<()>,
+    bounds:(u32,u32),range:(u64,u64,u64),output:&mut chunk_range::RangeOutput,allowed:bool)
     -> (out:Result<Result<usize,chunk_range::Error>,u8>)
     ensures
-        !(chunk_range::valid(*record,version,length,1,0) && chunk_range::min_profile_bytes(1,bounds.0,ends_file) <= length <= bounds.1)
+        !(chunk_range::valid(*record,version,shape.logical_bytes,shape.chunk_count,shape.tree_depth) && chunk_range::min_profile_bytes(shape.chunk_count,bounds.0,shape.ends_file) <= shape.logical_bytes <= chunk_range::max_profile_bytes(shape.chunk_count,bounds.1))
             ==> out == Err(3u8),
-        chunk_range::valid(*record,version,length,1,0) && chunk_range::min_profile_bytes(1,bounds.0,ends_file) <= length <= bounds.1 && !allowed
+        chunk_range::valid(*record,version,shape.logical_bytes,shape.chunk_count,shape.tree_depth) && chunk_range::min_profile_bytes(shape.chunk_count,bounds.0,shape.ends_file) <= shape.logical_bytes <= chunk_range::max_profile_bytes(shape.chunk_count,bounds.1) && !allowed
             ==> out == Err(7u8),
         !(out matches Ok(Ok(_))) ==> final(output).snapshot() == old(output).snapshot(),
         out matches Ok(Ok(n)) ==> {
             let payload = record.contents().2;
             let lo = chunk_range::begin(range.0,range.1);
             let hi = chunk_range::limit(range.0,range.2,payload.len());
-            &&& chunk_range::valid(*record,version,length,1,0) && chunk_range::min_profile_bytes(1,bounds.0,ends_file) <= length <= bounds.1 && allowed
+            &&& chunk_range::valid(*record,version,shape.logical_bytes,shape.chunk_count,shape.tree_depth) && chunk_range::min_profile_bytes(shape.chunk_count,bounds.0,shape.ends_file) <= shape.logical_bytes <= chunk_range::max_profile_bytes(shape.chunk_count,bounds.1) && allowed
             &&& 0 <= lo <= hi <= payload.len() && n == hi-lo
             &&& chunk_range::appended(old(output).snapshot(),final(output).snapshot(),payload.subrange(lo,hi))
         },
 {
-    let admitted = match chunk_range::Chunk::admit(record,version,length,1,0,bounds,ends_file) {
+    let admitted = match chunk_range::Chunk::admit_range(record,version,&shape,bounds) {
         Ok(chunk) => {
             proof { chunk.observed_payload(); }
             Ok(chunk)
@@ -814,15 +814,16 @@ fn append_terminal_child(prior:Vec<u8>,child:child_range::Child<ObjectRecord>,ve
     },
 {
     let v = child.visit;
+    let node = child.into_range_node((),v);
     let ghost original = prior@;
     let mut bytes = prior;
     let mut output = chunk_range::RangeOutput::Buffer(&mut bytes);
     let ghost prefix = output.snapshot();
     assert(prefix == chunk_range::Output::Bytes(original));
-    let out = append_leaf(&child.record,version,v.length,bounds,(v.base,range.0,range.1),
-        &mut output,child.ends_file,allowed);
+    let out = append_leaf(&node.record,version,node.shape,bounds,(node.base_offset,range.0,range.1),
+        &mut output,allowed);
     let Ok(Ok(written)) = out else { return Err(chunk_range::Error::Outside); };
-    let ghost data = child.record.contents().2;
+    let ghost data = node.record.contents().2;
     let ghost lo = chunk_range::begin(v.base,range.0);
     let ghost hi = chunk_range::limit(v.base,range.1,data.len());
     assert(chunk_range::appended(prefix,output.snapshot(),data.subrange(lo,hi)));

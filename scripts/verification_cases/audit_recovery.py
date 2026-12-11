@@ -737,8 +737,8 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_tree_range.rs"),
         lambda text: replace_once(
             text,
-            "        &mut output,child.ends_file,allowed);",
-            "        &mut output,true,allowed);",
+            "append_leaf(&node.record,version,node.shape,bounds,",
+            "append_leaf(&node.record,version,child_range::RangeShape { ends_file:true, ..node.shape },bounds,",
         ),
     )
     yield (
@@ -793,5 +793,14 @@ def audit_durability_consumers():
             text,
             "            base_offset:self.visit.base,",
             "            base_offset:0,",
+        ),
+    )
+    yield (
+        "native leaf admission ignores the checked final-child flag",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(
+            text,
+            "Self::admit(record,version,shape.logical_bytes,shape.chunk_count,shape.tree_depth,bounds,shape.ends_file)",
+            "Self::admit(record,version,shape.logical_bytes,shape.chunk_count,shape.tree_depth,bounds,true)",
         ),
     )

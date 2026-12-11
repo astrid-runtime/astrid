@@ -685,14 +685,11 @@ fn validate_chunk(
     record: &ObjectRecord,
     shape: ExpectedShape,
 ) -> Result<chunk_range::Chunk<'_>, ContentError> {
-    chunk_range::Chunk::admit(
+    chunk_range::Chunk::admit_range(
         record,
         FORMAT_VERSION,
-        shape.logical_bytes,
-        shape.chunk_count,
-        shape.tree_depth,
+        &shape,
         (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
-        shape.ends_file,
     )
     .map_err(|error| match error {
         chunk_range::AdmissionError::InvalidRecord => ContentError::InvalidObject {

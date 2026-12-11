@@ -51,6 +51,19 @@ impl<'a> Chunk<'a> {
         }
     }
 
+    /// Admit a leaf using every field of its reconstructed range shape.
+    pub(super) fn admit_range<P>(record:&'a ObjectRecord,version:ObjectFormatVersion,
+        shape:&super::child_range::RangeShape<P>,bounds:(u32,u32)) -> (out:Result<Self,AdmissionError>)
+        ensures out.is_ok() == (valid(*record,version,shape.logical_bytes,shape.chunk_count,shape.tree_depth)
+            && min_profile_bytes(shape.chunk_count,bounds.0,shape.ends_file) <= shape.logical_bytes
+                <= max_profile_bytes(shape.chunk_count,bounds.1)),
+            out matches Ok(chunk) ==> chunk.payload() == record.contents().2,
+            (out is Err && out->Err_0 is InvalidRecord) <==>
+                !valid(*record,version,shape.logical_bytes,shape.chunk_count,shape.tree_depth),
+    {
+        Self::admit(record,version,shape.logical_bytes,shape.chunk_count,shape.tree_depth,bounds,shape.ends_file)
+    }
+
     pub(super) fn bytes(&self) -> (out: &'a [u8])
         ensures out@ == self.payload(), out == self.observed_bytes(),
     { self.0 }
