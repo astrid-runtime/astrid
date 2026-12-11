@@ -244,7 +244,7 @@ def consumer_defects():
     yield (
         "audit replay starts head publication after a failed commit marker",
         Path("crates/astrid-audit/src/storage/binding.rs"),
-        lambda text: replace_once(text, "    marked?;", "    let _ = marked;"),
+        lambda text: replace_once(text, "    written?;", "    let _ = written;"),
     )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")

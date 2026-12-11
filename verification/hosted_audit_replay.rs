@@ -61,11 +61,32 @@ fn replay_publication(
             requires entry == row
             ensures work == match marked { Ok(()) => Ok(row.0), Err(error) => Err(error) },
         {
-            crate::audit_binding::after_commit_marker(entry.0, marked,
+            crate::audit_binding::after_write(entry.0, marked,
                 |head: u128| -> (next: u128) ensures next == head, { head },
             )
         },
     )
+}
+
+/// An admitted row advances metadata only after its head write succeeds.
+fn replay_metadata_publication(
+    row: (u128, u128), recorded: Option<(u128, u128)>, marked: Result<(), u8>,
+    head_written: Result<(), u8>, metadata: u128,
+) -> (out: Option<Result<(u128, u128), u8>>)
+    ensures out == if recorded == Some(row) {
+        Some(match marked {
+            Err(error) => Err(error),
+            Ok(()) => match head_written { Err(error) => Err(error), Ok(()) => Ok((row.0, metadata)) },
+        })
+    } else { None },
+{
+    let head = replay_publication(row, recorded, marked)?;
+    Some(match head {
+        Err(error) => Err(error),
+        Ok(head) => crate::audit_binding::after_write((head, metadata), head_written,
+            |pair: (u128, u128)| -> (out: (u128, u128)) ensures out == pair, { pair },
+        ),
+    })
 }
 
 }

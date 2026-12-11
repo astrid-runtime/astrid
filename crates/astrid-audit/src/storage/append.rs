@@ -147,7 +147,7 @@ impl KvAuditStorage {
             .set(NS_COMMITTED_ENTRIES, &entry_key, vec![1])
             .await
             .map_err(|error| AuditError::StorageError(error.to_string()));
-        super::binding::after_commit_marker(head, marked, |head| {
+        let published = super::binding::after_write(head, marked, |head| {
             let intent = &intent;
             async move {
                 let next_head = head.to_string().into_bytes();
@@ -160,15 +160,18 @@ impl KvAuditStorage {
                 .await
             }
         })?
-        .await?;
-        let next_metadata = serde_json::to_vec(&intent.next_metadata)
-            .map_err(|error| AuditError::SerializationError(error.to_string()))?;
-        self.recover_cas(
-            NS_CHAIN_METADATA,
-            intent.head_key.as_str(),
-            intent.expected_metadata.as_deref(),
-            &next_metadata,
-        )
+        .await;
+        super::binding::after_write(&intent, published, |intent| async move {
+            let next_metadata = serde_json::to_vec(&intent.next_metadata)
+                .map_err(|error| AuditError::SerializationError(error.to_string()))?;
+            self.recover_cas(
+                NS_CHAIN_METADATA,
+                intent.head_key.as_str(),
+                intent.expected_metadata.as_deref(),
+                &next_metadata,
+            )
+            .await
+        })?
         .await?;
         self.persist_sealed_segment(intent.segment_key.as_ref(), &intent.next_metadata)
             .await?;
