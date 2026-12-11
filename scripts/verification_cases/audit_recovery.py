@@ -385,3 +385,13 @@ def audit_durability_consumers():
             "",
         ),
     )
+    yield (
+        "authenticated chunk batch drops per-child frame provenance",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "    load_bound_visits(plan,read,Ghost(|id:ObjectId,r:ObjectRecord|\n"
+            "        authentic_child(id,r,place@,image@,scheme,identify@)))",
+            "    load_bound_visits(plan,read,Ghost(|_id:ObjectId,_r:ObjectRecord| true))",
+        ),
+    )

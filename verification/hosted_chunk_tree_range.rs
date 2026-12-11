@@ -36,26 +36,27 @@ fn selected_content_load(object: ObjectId, observed: Result<Option<u64>,u8>)
     )
 }
 
-fn load_visits<R,E,L>(plan:&[child_range::Visit], read:L,
-    expected:Ghost<spec_fn(ObjectId)->Result<Option<R>,E>>)
+fn load_bound_visits<R,E,L>(plan:&[child_range::Visit], read:L,
+    bound:Ghost<spec_fn(ObjectId,R)->bool>)
     -> (out:Result<Vec<(child_range::Visit,R)>,child_range::LoadError<E>>)
     where L:Fn(ObjectId)->Result<Option<R>,E>,
     requires forall|id:ObjectId| #[trigger] read.requires((id,)),
-        forall|id:ObjectId,result:Result<Option<R>,E>|
-            #[trigger] read.ensures((id,),result) ==> result == (expected@)(id),
+        forall|id:ObjectId,record:R|
+            #[trigger] read.ensures((id,),Ok(Some(record))) ==> (bound@)(id,record),
     ensures out matches Ok(pairs) ==> pairs.len() == plan.len() &&
         forall|i:int| 0 <= i < plan.len() ==> #[trigger] pairs@[i].0 == plan@[i] &&
-            (expected@)(plan@[i].object) == Ok(Some(pairs@[i].1)),
+            (bound@)(plan@[i].object,pairs@[i].1),
 {
     let batch = |ids:Vec<ObjectId>| -> (result:Result<Vec<Option<R>>,E>)
         ensures result matches Ok(rows) ==> rows.len() == ids.len() &&
-            forall|i:int| 0 <= i < ids.len() ==> (expected@)(#[trigger] ids@[i]) == Ok(rows@[i]),
+            forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() ==>
+                (bound@)(ids@[i],rows@[i].unwrap()),
         {
             let result = child_range::read_in_order(&ids, read);
             proof {
                 if let Ok(rows) = &result {
-                    assert forall|i:int| 0 <= i < ids.len() implies
-                        (expected@)(#[trigger] ids@[i]) == Ok(rows@[i]) by {
+                    assert forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() implies
+                        (bound@)(ids@[i],rows@[i].unwrap()) by {
                         assert(read.ensures((ids@[i],), Ok(rows@[i])));
                     }
                 }
@@ -73,12 +74,42 @@ fn load_visits<R,E,L>(plan:&[child_range::Visit], read:L,
                         rows@[i] == Some(pairs@[i].1);
                 assert forall|i:int| 0 <= i < plan.len() implies
                     #[trigger] pairs@[i].0 == plan@[i] &&
-                    (expected@)(plan@[i].object) == Ok(Some(pairs@[i].1)) by {
+                    (bound@)(plan@[i].object,pairs@[i].1) by {
+                    assert(i < pairs.len());
                     assert(ids@[i] == plan@[i].object);
-                    assert((expected@)(ids@[i]) == Ok(rows@[i]));
+                    assert(pairs@[i].0 == plan@[i]);
+                    assert(rows@[i] == Some(pairs@[i].1));
+                    assert((bound@)(ids@[i],pairs@[i].1));
                 }
             }
         }
+    }
+    out
+}
+
+fn load_visits<R,E,L>(plan:&[child_range::Visit], read:L,
+    expected:Ghost<spec_fn(ObjectId)->Result<Option<R>,E>>)
+    -> (out:Result<Vec<(child_range::Visit,R)>,child_range::LoadError<E>>)
+    where L:Fn(ObjectId)->Result<Option<R>,E>,
+    requires forall|id:ObjectId| #[trigger] read.requires((id,)),
+        forall|id:ObjectId,result:Result<Option<R>,E>|
+            #[trigger] read.ensures((id,),result) ==> result == (expected@)(id),
+    ensures match out {
+        Ok(pairs) => pairs.len() == plan.len() &&
+            (forall|i:int| 0 <= i < plan.len() ==> #[trigger] pairs@[i].0 == plan@[i] &&
+                (expected@)(plan@[i].object) == Ok(Some(pairs@[i].1))),
+        Err(_) => true,
+    },
+{
+    let out = load_bound_visits(plan,read,Ghost(|id:ObjectId,record:R|
+        (expected@)(id) == Ok::<Option<R>,E>(Some(record))));
+    if let Ok(ref pairs) = out {
+        assert(pairs.len() == plan.len());
+        assert forall|i:int| 0 <= i < plan.len() implies #[trigger] pairs@[i].0 == plan@[i] &&
+            (expected@)(plan@[i].object) == Ok(Some(pairs@[i].1)) by {
+            assert(pairs@[i].0 == plan@[i]);
+        }
+        return out;
     }
     out
 }

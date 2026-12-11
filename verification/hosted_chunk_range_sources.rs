@@ -1,6 +1,6 @@
 //! Leaf byte provenance across staged, pending, indexed, and warmed records.
 use crate::{ObjectFormatVersion, ObjectId, ObjectRecord, child_range, chunk_range};
-use super::{append_siblings, sibling_bytes};
+use super::{append_siblings, load_bound_visits, sibling_bytes};
 use vstd::prelude::*;
 
 verus! {
@@ -29,42 +29,38 @@ fn load_owner_visits<E,L>(
             r.same_contents(&staged@[id])
         } else { (expected@)(id) == Some(*r) },
     { Ok(Some(crate::record_source::load(staged,&owner,id,crate::record_source::shared,engine)?)) };
-    let batch = |ids: Vec<ObjectId>| -> (out: Result<Vec<Option<std::sync::Arc<ObjectRecord>>>,crate::record_source::Error<E>>)
-        ensures out matches Ok(rows) ==> rows.len() == ids.len() &&
-            forall|i:int| 0 <= i < rows.len() && #[trigger] rows@[i].is_some() ==>
-                (if staged@.contains_key(ids@[i]) { rows@[i].unwrap().same_contents(&staged@[ids@[i]]) }
-                    else { (expected@)(ids@[i]) == Some(*rows@[i].unwrap()) }),
-    {
-        let result = child_range::read_in_order(&ids,read);
-        proof {
-            if let Ok(rows) = &result {
-                assert forall|i:int| 0 <= i < rows.len() && #[trigger] rows@[i].is_some() implies
-                    (if staged@.contains_key(ids@[i]) { rows@[i].unwrap().same_contents(&staged@[ids@[i]]) }
-                        else { (expected@)(ids@[i]) == Some(*rows@[i].unwrap()) }) by {
-                    assert(read.ensures((ids@[i],),Ok(rows@[i])));
-                }
-            }
-        }
-        result
-    };
-    let out = child_range::load(plan,batch);
-    proof {
-        if let Ok(pairs) = &out {
-            if plan.len() > 0 {
-                let (ids,rows) = choose|ids:Vec<ObjectId>,rows:Vec<Option<std::sync::Arc<ObjectRecord>>>|
-                    ids@ == child_range::keys(plan@) && #[trigger] batch.ensures((ids,),Ok(rows)) && rows.len() == pairs.len()
-                    && forall|i:int| 0 <= i < pairs.len() ==> #[trigger] pairs@[i].0 == plan@[i] && rows@[i] == Some(pairs@[i].1);
-                assert forall|i:int| 0 <= i < pairs.len() implies #[trigger] pairs@[i].0 == plan@[i] &&
-                    if staged@.contains_key(plan@[i].object) {pairs@[i].1.same_contents(&staged@[plan@[i].object])}
-                    else {(expected@)(plan@[i].object) == Some(*pairs@[i].1)} by {
-                    assert(ids@[i] == plan@[i].object);
-                    assert(pairs@[i].0 == plan@[i]);
-                    assert(rows@[i] == Some(pairs@[i].1));
-                }
-            }
-        }
-    }
-    out
+    load_bound_visits(plan,read,Ghost(|id:ObjectId,r:std::sync::Arc<ObjectRecord>|
+        if staged@.contains_key(id) { r.same_contents(&staged@[id]) }
+        else { (expected@)(id) == Some(*r) }))
+}
+
+/// Each position carries its own captured frame and digest witness.
+spec fn authentic_child(id:ObjectId,owned:ObjectRecord,place:Map<ObjectId,crate::ArenaLocation>,
+    image:Seq<u8>,scheme:crate::root_wire::Scheme,identify:spec_fn(ObjectRecord)->Seq<u8>) -> bool
+{
+    place.contains_key(id) && (exists|body:Seq<u8>,record:ObjectRecord|
+        #[trigger] crate::verified_record::record_at(body,40,scheme,record)
+        && body == image.subrange(place[id].offset as int+52,
+            place[id].offset as int+52+place[id].payload_len)
+        && owned.same_contents(&record) && identify(record) == id.digest())
+}
+
+/// The production ordered batch preserves physical provenance independently at
+/// each visit, including repeated object IDs.
+fn authenticated_visits<E,L>(plan:&[child_range::Visit],read:L,
+    place:Ghost<Map<ObjectId,crate::ArenaLocation>>,image:Ghost<Seq<u8>>,
+    scheme:crate::root_wire::Scheme,identify:Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
+    -> (out:Result<Vec<(child_range::Visit,ObjectRecord)>,child_range::LoadError<E>>)
+    where L:Fn(ObjectId)->Result<Option<ObjectRecord>,E>,
+    requires forall|id:ObjectId| #[trigger] read.requires((id,)),
+        forall|id:ObjectId,r:ObjectRecord| #[trigger] read.ensures((id,),Ok(Some(r))) ==>
+            authentic_child(id,r,place@,image@,scheme,identify@),
+    ensures out matches Ok(rows) ==> rows.len() == plan.len() &&
+        forall|i:int| 0 <= i < plan.len() ==> #[trigger] rows@[i].0 == plan@[i] &&
+            authentic_child(plan@[i].object,rows@[i].1,place@,image@,scheme,identify@),
+{
+    load_bound_visits(plan,read,Ghost(|id:ObjectId,r:ObjectRecord|
+        authentic_child(id,r,place@,image@,scheme,identify@)))
 }
 
 /// The staged record wins at its exact key. A cache miss uses the record
