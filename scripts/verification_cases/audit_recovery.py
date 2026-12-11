@@ -263,3 +263,12 @@ def audit_durability_consumers():
             "u64::from_le_bytes(super::file_wire::fixed(bytes,at.saturating_add(8))),",
         ),
     )
+    yield (
+        "chunk tree admits a header with a different total length",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "if total != logical || total_chunks != chunks { return Err(ChildError::Totals); }",
+            "if total_chunks != chunks { return Err(ChildError::Totals); }",
+        ),
+    )

@@ -14,7 +14,6 @@
 
 extern crate alloc;
 
-#[cfg(verus_keep_ghost)]
 use crate::storage_model::ReferenceKind;
 use crate::storage_model::{ModelError, ObjectId};
 use crate::storage_model::{

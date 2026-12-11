@@ -1,6 +1,6 @@
 use alloc::{sync::Arc, vec::Vec};
 
-use crate::storage_model::{ObjectClass, ObjectId, ObjectKind, ObjectRecord, ReferenceKind};
+use crate::storage_model::{ObjectClass, ObjectId, ObjectKind, ObjectRecord};
 
 use crate::content_dag::{
     CHUNK_TREE_FANOUT, ChunkingProfile, ContentError, FORMAT_VERSION,
@@ -753,55 +753,39 @@ fn decode_tree(
             detail: "chunk-tree header is inconsistent",
         });
     }
-    let mut children = Vec::with_capacity(count);
-    let mut total = 0_u64;
-    let mut total_chunks = 0_u64;
     let child_capacity = tree_capacity(shape.tree_depth.saturating_sub(1));
-    for (index, reference) in record.references().iter().enumerate() {
-        let expected_label = u16::try_from(index)
-            .map_err(|_| ContentError::LengthOverflow)?
-            .to_be_bytes();
-        if reference.label().as_bytes() != expected_label || reference.kind() != ReferenceKind::Owns
-        {
-            return Err(ContentError::InvalidObject {
+    child_range::tree_children(
+        bytes,
+        record.references(),
+        child_capacity,
+        logical_bytes,
+        chunk_count,
+        |index, length, chunks| {
+            validate_profile_bounds(
                 object,
-                detail: "chunk-tree child reference is non-canonical",
-            });
-        }
-        let (target, child_length, child_chunk_count) =
-            child_range::tree_child(bytes, index, reference).ok_or(ContentError::LengthOverflow)?;
-        if child_length == 0
-            || child_chunk_count == 0
-            || child_chunk_count > child_capacity
-            || (index.saturating_add(1) < count && child_chunk_count != child_capacity)
-        {
-            return Err(ContentError::InvalidObject {
-                object,
-                detail: "chunk-tree child shape is non-canonical",
-            });
-        }
-        validate_profile_bounds(
+                length,
+                chunks,
+                shape.profile,
+                shape.ends_file && index.saturating_add(1) == count,
+            )
+        },
+    )
+    .map_err(|error| match error {
+        child_range::ChildError::Overflow => ContentError::LengthOverflow,
+        child_range::ChildError::Reference => ContentError::InvalidObject {
             object,
-            child_length,
-            child_chunk_count,
-            shape.profile,
-            shape.ends_file && index.saturating_add(1) == count,
-        )?;
-        total = total
-            .checked_add(child_length)
-            .ok_or(ContentError::LengthOverflow)?;
-        total_chunks = total_chunks
-            .checked_add(child_chunk_count)
-            .ok_or(ContentError::LengthOverflow)?;
-        children.push((target, child_length, child_chunk_count));
-    }
-    if total != logical_bytes || total_chunks != chunk_count {
-        return Err(ContentError::InvalidObject {
+            detail: "chunk-tree child reference is non-canonical",
+        },
+        child_range::ChildError::Shape => ContentError::InvalidObject {
+            object,
+            detail: "chunk-tree child shape is non-canonical",
+        },
+        child_range::ChildError::Profile(error) => error,
+        child_range::ChildError::Totals => ContentError::InvalidObject {
             object,
             detail: "chunk-tree child totals do not sum to header",
-        });
-    }
-    Ok(children)
+        },
+    })
 }
 
 fn validate_profile_bounds(

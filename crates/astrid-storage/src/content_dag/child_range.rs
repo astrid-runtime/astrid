@@ -42,6 +42,127 @@ pub(super) fn tree_child(bytes:&[u8],index:usize,reference:&ObjectReference)
     ))
 }
 
+pub(super) enum ChildError<E> {
+    Overflow,
+    Reference,
+    Shape,
+    Profile(E),
+    Totals,
+}
+
+pub(super) open spec fn count_chunks(rows:Seq<(ObjectId,u64,u64)>) -> nat
+    decreases rows.len(),
+{
+    if rows.len() == 0 { 0 } else { count_chunks(rows.drop_last()) + rows.last().2 as nat }
+}
+
+pub(super) open spec fn wire_child(bytes:Seq<u8>,index:int,reference:ObjectReference)
+    -> (ObjectId,u64,u64)
+{
+    let at = 18+16*index;
+    (reference.fields().1,
+        vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(at,at+8)),
+        vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(at+8,at+16)))
+}
+
+pub(super) open spec fn canonical_ref(index:int, reference:ObjectReference) -> bool {
+    reference.fields().0 == seq![(index / 256) as u8,(index % 256) as u8] &&
+        reference.fields().2 == super::ReferenceKind::Owns
+}
+
+pub(super) open spec fn admitted_child<E,F>(bytes:Seq<u8>,refs:Seq<ObjectReference>,
+    capacity:u64,profile:F,i:int,row:(ObjectId,u64,u64)) -> bool
+    where F:Fn(usize,u64,u64)->Result<(),E>,
+{
+    &&& i <= u16::MAX && canonical_ref(i,refs[i])
+    &&& 18+16*(i+1) <= bytes.len() && row == wire_child(bytes,i,refs[i])
+    &&& row.1 > 0 && 0 < row.2 <= capacity
+    &&& (i+1 < refs.len() ==> row.2 == capacity)
+    &&& profile.ensures((i as usize,row.1,row.2),Ok(()))
+}
+
+/// Decode and validate each child in reference order and check both header totals.
+pub(super) fn tree_children<E,F>(bytes:&[u8],refs:&[ObjectReference], capacity:u64,
+    logical:u64,chunks:u64,profile:F) -> (out:Result<Vec<(ObjectId,u64,u64)>,ChildError<E>>)
+    where F:Fn(usize,u64,u64)->Result<(),E>,
+    requires forall|i:usize,l:u64,c:u64| #[trigger] profile.requires((i,l,c)),
+    ensures out matches Ok(rows) ==> rows.len() == refs.len()
+        && length(rows@) == logical && count_chunks(rows@) == chunks
+        && (forall|i:int| 0 <= i < rows.len() ==>
+            admitted_child(bytes@,refs@,capacity,profile,i,#[trigger] rows@[i])),
+{
+    let mut rows = Vec::with_capacity(refs.len());
+    let mut total = 0u64;
+    let mut total_chunks = 0u64;
+    let mut i = 0usize;
+    while i < refs.len()
+        invariant i <= refs.len(), rows.len() == i,
+            total == length(rows@), total_chunks == count_chunks(rows@),
+            forall|j:usize,l:u64,c:u64| #[trigger] profile.requires((j,l,c)),
+            forall|j:int| 0 <= j < i ==>
+                admitted_child(bytes@,refs@,capacity,profile,j,#[trigger] rows@[j]),
+        decreases refs.len()-i,
+    {
+        let reference = &refs[i];
+        assert(*reference == refs@[i as int]);
+        let index = u16::try_from(i).map_err(|_| ChildError::Overflow)?;
+        let low = u8::try_from(index % 256).map_err(|_| ChildError::Overflow)?;
+        let label = [(index / 256) as u8,low];
+        assert(label@ =~= seq![(i as int / 256) as u8,(i as int % 256) as u8]);
+        let actual = reference.label_bytes();
+        if actual.len() != 2 || actual[0] != label[0] || actual[1] != label[1]
+            || !matches!(reference.kind(),super::ReferenceKind::Owns) {
+            return Err(ChildError::Reference);
+        }
+        assert(actual@ =~= label@);
+        let (target,len,count) = tree_child(bytes,i,reference).ok_or(ChildError::Overflow)?;
+        assert(canonical_ref(i as int,*reference));
+        assert(18+16*(i as int+1) <= bytes.len());
+        assert((target,len,count) == wire_child(bytes@,i as int,*reference));
+        if len == 0 || count == 0 || count > capacity || (i.saturating_add(1) < refs.len() && count != capacity) {
+            return Err(ChildError::Shape);
+        }
+        let result = profile(i,len,count);
+        match result {
+            Ok(_value) => {
+                assert(result == Ok(_value));
+                assert(_value == ());
+            },
+            Err(error) => return Err(ChildError::Profile(error)),
+        }
+        assert(profile.ensures((i,len,count),Ok(())));
+        assert(0 < len && 0 < count <= capacity);
+        assert(i <= u16::MAX);
+        assert(i as int+1 < refs.len() ==> count == capacity);
+        total = total.checked_add(len).ok_or(ChildError::Overflow)?;
+        total_chunks = total_chunks.checked_add(count).ok_or(ChildError::Overflow)?;
+        let ghost prior = rows@;
+        rows.push((target,len,count));
+        assert(rows@.drop_last() =~= prior);
+        assert(admitted_child(bytes@,refs@,capacity,profile,i as int,(target,len,count)));
+        assert forall|j:int| 0 <= j <= i implies
+            admitted_child(bytes@,refs@,capacity,profile,j,#[trigger] rows@[j]) by {
+            if j < i {
+                assert(admitted_child(bytes@,refs@,capacity,profile,j,prior[j]));
+                assert(rows@[j] == prior[j]);
+            } else {
+                assert(j == i);
+                assert(rows@[j] == (target,len,count));
+            }
+        }
+        i = i.saturating_add(1);
+    }
+    if total != logical || total_chunks != chunks { return Err(ChildError::Totals); }
+    assert(i == refs.len());
+    assert(length(rows@) == logical && count_chunks(rows@) == chunks);
+    assert forall|j:int| 0 <= j < rows.len() implies
+        admitted_child(bytes@,refs@,capacity,profile,j,#[trigger] rows@[j]) by {
+        assert(j < i);
+        assert(admitted_child(bytes@,refs@,capacity,profile,j,rows@[j]));
+    }
+    Ok(rows)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Visit {
     pub(super) index: usize,
