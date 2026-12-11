@@ -614,6 +614,139 @@ async fn append_failure_after_global_accounting_reopens_canonical() {
     assert_single_append_stage_reopens_canonical(AppendFailureStage::Global, 1).await;
 }
 
+/// Every row in every audit namespace, ordered, so a test can compare whole
+/// stores.
+async fn snapshot_namespaces(store: &dyn KvStore) -> Vec<(String, String, Vec<u8>)> {
+    let mut rows = Vec::new();
+    for namespace in [
+        NS_ENTRIES,
+        NS_SESSION_INDEX,
+        NS_SESSION_ENTRIES,
+        NS_SESSION_SEQUENCE,
+        NS_CHAIN_HEADS,
+        NS_CHAIN_METADATA,
+        NS_COMMITTED_ENTRIES,
+        NS_APPEND_INTENTS,
+        NS_MIGRATION,
+        NS_PRUNE_RECEIPTS,
+        NS_PRUNE_PLANS,
+        NS_GLOBAL_METADATA,
+        NS_SEGMENT_INDEX,
+        NS_KEY_REGISTRY,
+    ] {
+        let mut keys = store.list_keys(namespace).await.unwrap();
+        keys.sort();
+        for key in keys {
+            let value = store
+                .get(namespace, &key)
+                .await
+                .unwrap()
+                .unwrap_or_default();
+            rows.push((namespace.to_owned(), key, value));
+        }
+    }
+    rows
+}
+
+/// A durable intent whose recorded head is absent or names another entry is
+/// refused before the replay writes anything. Every namespace keeps its rows
+/// and the intent stays, so a later recovery or an operator can decide.
+#[tokio::test]
+async fn a_mismatched_intent_head_is_refused_before_any_replay_write() {
+    let backing = Arc::new(MemoryKvStore::new());
+    let keypair = Arc::new(KeyPair::generate());
+    let session_id = SessionId::new();
+    let setup = crate::AuditLog::with_test_storage(
+        Box::new(KvAuditStorage {
+            store: Arc::clone(&backing) as Arc<dyn KvStore>,
+        }),
+        Arc::clone(&keypair),
+    );
+    setup
+        .append(
+            session_id.clone(),
+            AuditAction::ConfigReloaded,
+            AuthorizationProof::System {
+                reason: "setup".into(),
+            },
+            AuditOutcome::success(),
+        )
+        .await
+        .expect("setup append must succeed");
+
+    // The sequence fault leaves the intent durable with the session counter,
+    // index, head and commit marker still unwritten, so a replay that ran its
+    // projection would change the store.
+    let fault_store: Arc<dyn KvStore> = Arc::new(FailAfterAppendStageStore {
+        inner: Arc::clone(&backing),
+        stage: AppendFailureStage::Sequence,
+        fired: AtomicBool::new(false),
+    });
+    let failing = crate::AuditLog::with_test_storage(
+        Box::new(KvAuditStorage {
+            store: Arc::clone(&fault_store),
+        }),
+        Arc::clone(&keypair),
+    );
+    assert!(
+        failing
+            .append(
+                session_id.clone(),
+                AuditAction::ConfigReloaded,
+                AuthorizationProof::System {
+                    reason: "fault".into(),
+                },
+                AuditOutcome::success(),
+            )
+            .await
+            .is_err(),
+        "the sequence fault must leave a durable intent"
+    );
+    let original = fault_store
+        .get(NS_APPEND_INTENTS, "current")
+        .await
+        .unwrap()
+        .expect("the intent is durable");
+
+    let foreign = uuid::Uuid::new_v4().to_string();
+    for head in [serde_json::Value::Null, serde_json::Value::String(foreign)] {
+        let mut intent: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        intent["next_metadata"]["head"] = head;
+        let tampered = serde_json::to_vec(&intent).unwrap();
+        fault_store
+            .set(NS_APPEND_INTENTS, "current", tampered.clone())
+            .await
+            .unwrap();
+
+        let before = snapshot_namespaces(fault_store.as_ref()).await;
+        let recovered = KvAuditStorage {
+            store: Arc::clone(&fault_store),
+        };
+        let error = recovered
+            .recover_append_intents()
+            .await
+            .expect_err("a mismatched recorded head is refused");
+        assert!(
+            matches!(
+                &error,
+                AuditError::StorageError(message)
+                    if message == "audit append intent head does not match its entry"
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            before,
+            snapshot_namespaces(fault_store.as_ref()).await,
+            "a refused replay must not write"
+        );
+        assert_eq!(
+            fault_store.get(NS_APPEND_INTENTS, "current").await.unwrap(),
+            Some(tampered),
+            "the refused intent must remain"
+        );
+    }
+}
+
 #[tokio::test]
 async fn append_only_index_has_bounded_per_entry_records() {
     let storage = KvAuditStorage::in_memory();
