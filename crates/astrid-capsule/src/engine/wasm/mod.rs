@@ -2932,6 +2932,7 @@ impl ExecutionEngine for WasmEngine {
         // Drop the pool — releases every pooled Store's WASM memory. (Run-loop
         // capsules have `pool == None`; their worker Stores are owned by the
         // aborted run handles and dropped with them.)
+        // Keep the evictor reachable if unload is cancelled during retirement.
         if let Some(pool) = &self.pool {
             pool.retire_stores().await;
         }
