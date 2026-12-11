@@ -183,4 +183,94 @@ fn finish_pair(left:Row,right:Row,claimed:NodeTotals) -> (out:Result<record::Dec
     }
     summary::finish(rows,claimed)
 }
+
+/// Expansion and completion of one scheduled address share a decoded image
+/// even after other scheduled pages have been loaded in the same context.
+fn stable_validation_page<'a,L,F>(
+    owner:&'a u64,id:crate::ObjectId,intervening:&[crate::ObjectId],
+    version:crate::ObjectFormatVersion,load:L,validate:F,
+) -> (out:Result<bool,u8>)
+    where L:Fn(&u64,crate::ObjectId)->Result<crate::ObjectRecord,u8>+Copy,
+        F:Fn(&[u8])->Result<(),u8>+Copy,
+    requires vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|id:crate::ObjectId| #[trigger] load.requires((owner,id)),
+        forall|key:&[u8]| #[trigger] validate.requires((key,)),
+    ensures out.is_ok() ==> out == Ok(true),
+{
+    use crate::checkpoint_cache::{Cache,image};
+    use crate::checkpoint_summary::{expand_validation,complete_validation};
+    use std::collections::BTreeMap;
+    let fetch = |mut cache:Cache<'a,u64>,address:crate::ObjectId|
+        -> (out:Result<(Cache<'a,u64>,crate::checkpoint_descent::Loaded),u8>)
+        requires cache.valid(), cache.owner() == owner,
+        ensures out matches Ok((after,page)) ==> after.valid() && after.owner() == owner &&
+            after.contents().contains_key(address) && image(after.contents()[address]) == image(page) &&
+            (forall|cached:crate::ObjectId| cache.contents().contains_key(cached) ==>
+                #[trigger] after.contents().contains_key(cached)
+                    && after.contents()[cached] == cache.contents()[cached]),
+    {
+        match cache.lookup(address,version,load,validate) {
+            Ok(page) => Ok((cache,page)),
+            Err(_) => Err(1),
+        }
+    };
+    let mut marks = BTreeMap::new();
+    let mut stack = Vec::new();
+    let (mut cache,expanded) = match expand_validation(&mut stack,&mut marks,Cache::new(owner),id,fetch) {
+        Ok(result) => result,
+        Err(_) => return Err(1),
+    };
+    let expected = Ghost(image(expanded));
+    assert(cache.contents().contains_key(id));
+    let mut index = 0;
+    while index < intervening.len()
+        invariant index <= intervening.len(), cache.valid(), cache.owner() == owner,
+            cache.contents().contains_key(id), image(cache.contents()[id]) == expected@,
+            forall|c:Cache<'a,u64>,k:crate::ObjectId| c.valid() && c.owner() == owner ==>
+                #[trigger] fetch.requires((c,k)),
+            forall|c:Cache<'a,u64>,after:Cache<'a,u64>,k:crate::ObjectId,h:crate::checkpoint_descent::Loaded|
+                #[trigger] fetch.ensures((c,k),Ok((after,h))) && c.contents().contains_key(id) ==>
+                    after.valid() && after.owner() == owner && after.contents().contains_key(id) && after.contents()[id] == c.contents()[id],
+            forall|k:crate::ObjectId| #[trigger] load.requires((owner,k)),
+            forall|key:&[u8]| #[trigger] validate.requires((key,)),
+        decreases intervening.len()-index,
+    {
+        let ghost prior = cache.contents()[id];
+        let ghost before = cache;
+        let key = intervening[index];
+        let (after,page) = fetch(cache,key)?;
+        assert(fetch.ensures((before,key),Ok((after,page))));
+        assert(after.contents().contains_key(id));
+        assert(after.contents()[id] == before.contents()[id]);
+        cache = after;
+        assert(cache.contents().contains_key(id));
+        assert(cache.contents()[id] == prior);
+        index = index.saturating_add(1);
+    }
+    let complete = |cache:Cache<'a,u64>,address:crate::ObjectId|
+        -> (out:Result<(Cache<'a,u64>,crate::checkpoint_descent::Loaded),u8>)
+        requires cache.valid(), cache.owner() == owner, address == id,
+            cache.contents().contains_key(id), image(cache.contents()[id]) == expected@,
+        ensures out matches Ok((_,page)) ==> image(page) == expected@,
+    {
+        let out = fetch(cache,address);
+        proof {
+            if let Ok((after,page)) = &out {
+                assert(after.contents()[id] == cache.contents()[id]);
+                assert(image(*page) == expected@);
+            }
+        }
+        out
+    };
+    let check = |_:Cache<'a,u64>,page:crate::checkpoint_descent::Loaded,
+        rows:BTreeMap<crate::ObjectId,bool>| -> (out:Result<(BTreeMap<crate::ObjectId,bool>,bool),u8>)
+        requires image(page) == expected@, vstd::std_specs::btree::btree_map_inv(&rows),
+        ensures out matches Ok((remaining,value)) && value &&
+            vstd::std_specs::btree::btree_map_inv(&remaining),
+    { Ok((rows,true)) };
+    let done = complete_validation(&mut marks,BTreeMap::new(),cache,id,complete,check)?;
+    Ok(done.get(&id).copied().unwrap_or(false))
+}
+
 }

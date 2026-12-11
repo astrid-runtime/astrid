@@ -1209,3 +1209,12 @@ def audit_durability_consumers():
             "if let Some(h) = self.pages.get(&ObjectId::new([0;32])) {return Ok(owned(h));}",
         ),
     )
+    yield (
+        "checkpoint validation completes a different page than it expanded",
+        Path("verification/hosted_checkpoint_leaf_record.rs"),
+        lambda text: replace_once(
+            text,
+            "let done = complete_validation(&mut marks,BTreeMap::new(),cache,id,complete,check)?;",
+            "let done = complete_validation(&mut marks,BTreeMap::new(),cache,crate::ObjectId::new([0;32]),complete,check)?;",
+        ),
+    )
