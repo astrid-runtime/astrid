@@ -272,6 +272,14 @@ def defects():
         ),
 
         (
+            "guest sleep may wait for a different admitted duration",
+            sleep,
+            lambda text: replace_once(text,
+                "else { wait.ensures((requested,),out) },",
+                "else { exists|other:u64| #[trigger] wait.ensures((other,),out) },"),
+            Path("verification/hosted_sleep_admission.rs"),
+        ),
+        (
             "cancelled guest sleep marks progress",
             sleep,
             lambda text: replace_once(text, "        return Err(cancelled);", "        *yielded = true;\n        return Err(cancelled);"),

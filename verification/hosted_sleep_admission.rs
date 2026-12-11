@@ -25,4 +25,15 @@ fn guest_sleep_result(
     }
 }
 
+fn bounded_wait_preserves_requested_duration(requested:u64, ready:bool) -> (out:Result<u64,u8>)
+    ensures out == if requested > SLEEP_NS_CAP { Err(1) }
+        else if ready { Ok(requested) } else { Err(2) },
+{
+    crate::sleep_admission::wait_for_guest_duration(requested,1,
+        |duration:u64| -> (observation:Result<u64,u8>)
+            ensures observation == if ready { Ok(duration) } else { Err(2) },
+        { if ready { Ok(duration) } else { Err(2) } },
+    )
+}
+
 }

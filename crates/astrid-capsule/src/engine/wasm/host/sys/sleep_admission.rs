@@ -13,6 +13,19 @@ pub(super) fn sleep_duration(requested: u64) -> (admitted: Option<u64>)
     if requested <= SLEEP_NS_CAP { Some(requested) } else { None }
 }
 
+/// Pass the exact bounded duration to the admitted timer adapter.
+pub(super) fn wait_for_guest_duration<T,E,Wait>(
+    requested:u64, too_large:E, wait:Wait,
+) -> (out:Result<T,E>)
+    where Wait:FnOnce(u64)->Result<T,E>,
+    requires requested <= SLEEP_NS_CAP ==> wait.requires((requested,)),
+    ensures if requested > SLEEP_NS_CAP { out == Err(too_large) }
+        else { wait.ensures((requested,),out) },
+{
+    let selected = sleep_duration(requested).ok_or(too_large)?;
+    wait(selected)
+}
+
 pub(super) fn complete_sleep<E>(
     timer_elapsed: bool, invocation_live: bool, device_live: bool,
     duration: u64, yielded: &mut bool, cancelled: E,

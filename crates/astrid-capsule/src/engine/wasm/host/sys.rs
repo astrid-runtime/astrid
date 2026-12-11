@@ -164,41 +164,41 @@ impl sys::Host for HostState {
     }
 
     fn sleep_ns(&mut self, duration_ns: u64) -> Result<(), ErrorCode> {
-        let duration_ns =
-            sleep_admission::sleep_duration(duration_ns).ok_or(ErrorCode::TooLarge)?;
-        let cancel = self.effective_cancel_token();
-        if cancel.is_cancelled() {
-            return Err(ErrorCode::Cancelled);
-        }
-        let _operation = self.begin_host_operation().map_err(|()| {
+        sleep_admission::wait_for_guest_duration(duration_ns, ErrorCode::TooLarge, |duration_ns| {
+            let cancel = self.effective_cancel_token();
             if cancel.is_cancelled() {
-                ErrorCode::Cancelled
-            } else {
-                ErrorCode::CapabilityDenied
+                return Err(ErrorCode::Cancelled);
             }
-        })?;
-        let device = self.begin_device_operation().map_err(|()| {
-            if cancel.is_cancelled() {
-                ErrorCode::Cancelled
-            } else {
-                ErrorCode::CapabilityDenied
-            }
-        })?;
-        let duration = std::time::Duration::from_nanos(duration_ns);
-        let completed = sleep::wait(
-            &self.runtime_handle,
-            &self.blocking_semaphore,
-            &cancel,
-            device.as_ref(),
-            duration,
-        );
-        sleep::finish(
-            completed,
-            &cancel,
-            device.as_ref(),
-            duration_ns,
-            &mut self.recv_yielded,
-        )
+            let _operation = self.begin_host_operation().map_err(|()| {
+                if cancel.is_cancelled() {
+                    ErrorCode::Cancelled
+                } else {
+                    ErrorCode::CapabilityDenied
+                }
+            })?;
+            let device = self.begin_device_operation().map_err(|()| {
+                if cancel.is_cancelled() {
+                    ErrorCode::Cancelled
+                } else {
+                    ErrorCode::CapabilityDenied
+                }
+            })?;
+            let duration = std::time::Duration::from_nanos(duration_ns);
+            let completed = sleep::wait(
+                &self.runtime_handle,
+                &self.blocking_semaphore,
+                &cancel,
+                device.as_ref(),
+                duration,
+            );
+            sleep::finish(
+                completed,
+                &cancel,
+                device.as_ref(),
+                duration_ns,
+                &mut self.recv_yielded,
+            )
+        })
     }
 
     fn random_bytes(&mut self, length: u64) -> Result<Vec<u8>, ErrorCode> {
