@@ -487,7 +487,9 @@ from the caller's namespace and link key. The first read supplies the row
 that selects the second lookup, and both use the same captured header.
 The blocking tree reader runs the lookup at the exact header produced by
 capture for the requested owner. A capture error reaches the caller
-without entering the lookup.
+without entering the lookup. For each physical key, the checked
+overlay lookup copies the exact value if present, honors a tombstone,
+and consults the checkpoint at the same key only on an overlay miss.
 The checked publication reports absence only if one of those exact reads
 returned no row. An error from the first read, key selector or second
 read reaches the caller unchanged. The native adapter maps the exact

@@ -21,6 +21,16 @@ impl OverlayMap {
         ensures out.is_empty_snapshot(),
     { Self {root:None} }
 
+    pub(crate) open spec fn value_at(&self, key: Seq<u8>) -> Option<Option<Vec<u8>>> {
+        super::traversal::lookup_spec(self.root, key)
+    }
+
+    pub(crate) fn get(&self, key: &[u8]) -> (out: Option<&Option<Vec<u8>>>)
+        ensures super::traversal::deref_option(out) == self.value_at(key@),
+    {
+        super::traversal::lookup(self.root.as_ref(), key)
+    }
+
     pub(crate) open spec fn presence(&self,key:Seq<u8>) -> Option<bool> {batch::presence(self.root,key)}
 
     pub(crate) fn recover<C,E,L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C,Option<Vec<u8>>),E>+Copy,

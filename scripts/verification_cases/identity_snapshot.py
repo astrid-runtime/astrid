@@ -7,6 +7,12 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "projected read may return bytes outside its overlay key",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda s: replace_once(s, "Some(Some(value)) => out matches Ok(Some(bytes)) && bytes@ == value@,", "Some(Some(_)) => out matches Ok(Some(_)),"),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "related read can use a header other than the captured header",
         Path("crates/astrid-storage/src/kv/tree/root_capture.rs"),
         lambda s: replace_once(

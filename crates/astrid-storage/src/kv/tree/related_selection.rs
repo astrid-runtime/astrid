@@ -1,12 +1,14 @@
 //! Thread one captured snapshot through a dependent point read.
 #[cfg(not(verus_keep_ghost))]
-use super::encoding;
+use super::{encoding, overlay::OverlayMap};
 #[cfg(verus_keep_ghost)]
 use crate::encoding;
 #[cfg(not(verus_keep_ghost))]
 use crate::kv::KvEntry;
 #[cfg(verus_keep_ghost)]
 use crate::kv_entry::KvEntry;
+#[cfg(verus_keep_ghost)]
+use crate::overlay::OverlayMap;
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
@@ -50,6 +52,28 @@ pub(super) fn projected_value<'a, V, E, Read, CopyValue>(
         },
         None => read(),
     }
+}
+
+/// Consult the captured overlay at this exact physical key before reading the checkpoint.
+pub(super) fn read_projected<Read, E>(
+    overlay: &OverlayMap, key: &[u8], read: Read,
+) -> (out: Result<Option<Vec<u8>>, E>)
+    where Read: FnOnce(&[u8]) -> Result<Option<Vec<u8>>, E>,
+    requires overlay.value_at(key@).is_none() ==> read.requires((key,)),
+    ensures match overlay.value_at(key@) {
+        None => read.ensures((key,), out),
+        Some(None) => out == Ok(None),
+        Some(Some(value)) => out matches Ok(Some(bytes)) && bytes@ == value@,
+    },
+{
+    projected_value(
+        overlay.get(key),
+        || -> (result: Result<Option<Vec<u8>>, E>)
+            requires read.requires((key,)),
+            ensures read.ensures((key,), result),
+        { read(key) },
+        |value: &Vec<u8>| -> (copy: Vec<u8>) ensures copy@ == value@, { value.clone() },
+    )
 }
 
 /// Select only a certificate for the exact captured checkpoint tree.

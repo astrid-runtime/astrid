@@ -18,10 +18,6 @@ mod update;
 use traversal::Node;
 
 impl OverlayMap {
-    pub(super) fn get(&self, key: &[u8]) -> Option<&Option<Vec<u8>>> {
-        traversal::lookup(self.root.as_ref(), key)
-    }
-
     pub(super) fn insert(&mut self, key: Vec<u8>, value: Option<Vec<u8>>) {
         update::put(&mut self.root, key, value);
     }

@@ -95,18 +95,16 @@ where
         header: &TreeHeader<P>,
         key: &[u8],
     ) -> StorageResult<Option<Vec<u8>>> {
-        super::related_selection::projected_value(
-            header.overlay.get(key),
-            || match super::related_selection::checkpoint_certificate(
+        super::related_selection::read_projected(&header.overlay, key, |key| {
+            match super::related_selection::checkpoint_certificate(
                 header.tree,
                 header.boundary,
                 |certificate| certificate.root(),
             ) {
                 Some(certificate) => self.read_certified_tree_value(header, key, certificate),
                 None => self.get(header.tree, key),
-            },
-            Clone::clone,
-        )
+            }
+        })
     }
 
     /// Live principal bound to this context.

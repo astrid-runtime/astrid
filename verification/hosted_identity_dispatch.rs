@@ -510,6 +510,27 @@ fn snapshot_overlay_precedes_the_durable_checkpoint(
         |value: &u64| -> (copy: u64) ensures copy == *value, { *value })
 }
 
+fn projected_snapshot_read_binds_overlay_and_checkpoint_key(
+    overlay: &crate::overlay::OverlayMap, key: &[u8], checkpoint_key: &[u8],
+) -> (out: Result<Option<Vec<u8>>, u8>)
+    ensures match overlay.value_at(key@) {
+        None => out == if key@ == checkpoint_key@ { Ok(None) } else { Err(1) },
+        Some(None) => out == Ok(None),
+        Some(Some(value)) => out matches Ok(Some(bytes)) && bytes@ == value@,
+    },
+{
+    crate::related_selection::read_projected(overlay, key,
+        |selected: &[u8]| -> (result: Result<Option<Vec<u8>>, u8>)
+            ensures result == if selected@ == checkpoint_key@ { Ok(None) } else { Err(1) },
+        {
+            match crate::encoding::bytewise_cmp(selected, checkpoint_key) {
+                core::cmp::Ordering::Equal => Ok(None),
+                _ => Err(1),
+            }
+        },
+    )
+}
+
 fn related_snapshot_propagates_the_first_error(
     first: Result<Option<u64>, u8>, target: Result<u64, u8>, second: Result<Option<u64>, u8>,
 ) -> (out: Result<Option<(u64, u64)>, u8>)
