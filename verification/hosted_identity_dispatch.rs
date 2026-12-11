@@ -482,6 +482,20 @@ fn snapshot_user_uuid_from_selected_row(
     )
 }
 
+/// A valid addressing and decoder failure reports exactly the decoder's error.
+fn snapshot_reports_decoder_error(
+    namespace:&[u8],key:&[u8],value:&[u8],id:[u8;16],failure:u8,
+) -> (out:Result<(),u8>)
+    requires crate::identity_snapshot_address::spells_user_key(id@,key@),
+    ensures out == Err(failure),
+{
+    crate::identity_snapshot_address::decode_user(
+        namespace,namespace,key,value, |_| 0u8,
+        |_:&[u8]| -> (out:Result<(),u8>) ensures out == Err(failure), { Err(failure) },
+        |_: [u8;16], _: ()| -> (out:Result<(),u8>) ensures out == Ok(()), { Ok(()) },
+    )
+}
+
 fn foreign_snapshot_namespace_refuses_the_user_key(
     expected: &[u8], observed: &[u8], key: &[u8],
 ) -> (out: Result<[u8; 16], crate::identity_snapshot_address::AddressError>)

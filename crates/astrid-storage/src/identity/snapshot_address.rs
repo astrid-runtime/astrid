@@ -61,14 +61,44 @@ pub(super) fn decode_user<Row, T, E, Error, Decode, Bind>(
         Ok(_) => expected@ == observed@ && exists|id: [u8; 16], row: Row|
             #[trigger] spells_user_key(id@, key@) && #[trigger] decode.ensures((value,), Ok(row))
             && #[trigger] bind.ensures((id, row), out),
-        Err(_) => true,
+        Err(error) =>
+            address_error.ensures((AddressError::Namespace,),error) && expected@ != observed@ ||
+            address_error.ensures((AddressError::UserKey,),error) && expected@ == observed@ &&
+                !(exists|id:[u8;16]| #[trigger] spells_user_key(id@,key@)) ||
+            (expected@ == observed@ &&
+                (exists|id:[u8;16]| #[trigger] spells_user_key(id@,key@)) &&
+                decode.ensures((value,),Err(error))) ||
+            (expected@ == observed@ && exists|id:[u8;16],row:Row|
+                #[trigger] spells_user_key(id@,key@) && #[trigger] decode.ensures((value,),Ok(row)) &&
+                #[trigger] bind.ensures((id,row),Err(error))),
     },
 {
-    let id = user_id(expected, observed, key).map_err(address_error)?;
+    let address = user_id(expected, observed, key);
+    let id = match address {
+        Ok(id) => id,
+        Err(e) => {
+            let error = address_error(e);
+            proof {
+                assert(address_error.ensures((e,),error));
+                if e is UserKey {
+                    assert forall|id:[u8;16]| #[trigger] spells_user_key(id@,key@)
+                        implies false by { assert(address == Ok(id)); }
+                }
+            }
+            return Err(error);
+        },
+    };
     let row = decode(value)?;
     let out = bind(id, row);
     proof {
-        if out.is_ok() {
+        if let Err(error) = &out {
+            assert(exists|owner:[u8;16],selected:Row|
+                #[trigger] spells_user_key(owner@,key@) && #[trigger] decode.ensures((value,),Ok(selected)) &&
+                #[trigger] bind.ensures((owner,selected),Err(*error))) by {
+                assert(spells_user_key(id@,key@) && decode.ensures((value,),Ok(row)) &&
+                    bind.ensures((id,row),Err(*error)));
+            }
+        } else {
             assert(exists|owner: [u8; 16], selected: Row|
                 #[trigger] spells_user_key(owner@, key@) && #[trigger] decode.ensures((value,), Ok(selected))
                 && #[trigger] bind.ensures((owner, selected), out)) by {
