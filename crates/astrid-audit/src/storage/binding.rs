@@ -116,8 +116,8 @@ pub(super) fn after_write<H, E, W, Publish>(
     Ok(publish(head))
 }
 
-/// Start the first publication only for the row returned by the completed intent write.
-pub(super) fn after_intent_write<R, E, W, Publish: FnOnce(R) -> W>(
+/// Start publication with the exact value returned by a completed write.
+pub(super) fn after_commit<R, E, W, Publish: FnOnce(R) -> W>(
     written: Result<R, E>, publish: Publish,
 ) -> (out: Result<W, E>)
     requires written matches Ok(row) ==> publish.requires((row,)),
@@ -129,6 +129,25 @@ pub(super) fn after_intent_write<R, E, W, Publish: FnOnce(R) -> W>(
 {
     let row = written?;
     Ok(publish(row))
+}
+
+/// Construct the marker only after the conditional head write succeeds.
+pub(super) fn after_head_swap<K, E, W, Conflict: FnOnce() -> E, Mark: FnOnce(K) -> W>(
+    key: K, swapped: Result<bool, E>, conflict: Conflict, mark: Mark,
+) -> (out: Result<W, E>)
+    requires swapped == Ok(false) ==> conflict.requires(()),
+        swapped == Ok(true) ==> mark.requires((key,)),
+    ensures match (swapped, out) {
+        (Err(error), Err(returned)) => error == returned,
+        (Ok(false), Err(returned)) => conflict.ensures((), returned),
+        (Ok(true), Ok(work)) => mark.ensures((key,), work),
+        _ => false,
+    },
+{
+    if !swapped? {
+        return Err(conflict());
+    }
+    Ok(mark(key))
 }
 
 /// Decode the exact bytes returned by the intent read, if any.

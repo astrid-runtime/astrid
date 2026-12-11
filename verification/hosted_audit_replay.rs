@@ -258,11 +258,33 @@ fn first_publication_after_intent_write(row: u128, write_error: Option<u8>)
     ensures out == match write_error { Some(error) => Err(error), None => Ok(row) },
 {
     let written = match write_error { Some(error) => Err(error), None => Ok(row) };
-    crate::audit_binding::after_intent_write(written,
+    crate::audit_binding::after_commit(written,
         |intent: u128| -> (out: u128)
             requires intent == row,
             ensures out == row,
         { intent },
+    )
+}
+
+/// Projection failure stops publication. Only a successful head swap can
+/// produce the marker for the original entry key.
+fn first_append_marker(projected: Result<u128, u8>, swapped: Result<bool, u8>)
+    -> (out: Result<u128, u8>)
+    ensures out == match (projected, swapped) {
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+        (Ok(_), Ok(false)) => Err(3u8),
+        (Ok(key), Ok(true)) => Ok(key),
+    },
+{
+    let (key, observed) = crate::audit_binding::after_commit(projected,
+        |key: u128| -> (out: (u128, Result<bool, u8>))
+            ensures out == (key, swapped),
+        { (key, swapped) },
+    )?;
+    crate::audit_binding::after_head_swap(key, observed,
+        || -> (error: u8) ensures error == 3u8, { 3u8 },
+        |entry: u128| -> (marked: u128) ensures marked == entry, { entry },
     )
 }
 

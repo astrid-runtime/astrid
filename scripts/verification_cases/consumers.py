@@ -267,6 +267,12 @@ def consumer_defects():
         lambda text: replace_once(text, "(Ok(row), Ok(work)) => publish.ensures((row,), work),", "(Ok(_), Ok(_)) => true,"),
         Path("verification/hosted_audit_replay.rs"),
     )
+    yield (
+        "audit marker loses its successful head swap binding",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text, "(Ok(true), Ok(work)) => mark.ensures((key,), work),", "(Ok(true), Ok(_)) => true,"),
+        Path("verification/hosted_audit_replay.rs"),
+    )
     pool = Path("crates/astrid-capsule/src/engine/wasm/pool/return_policy.rs")
     pool_trace = Path("verification/hosted_pool_return.rs")
     for name, original, changed in [

@@ -100,7 +100,7 @@ impl KvAuditStorage {
             .await;
 
         let preparation = &prepared;
-        super::binding::after_intent_write(intent_written, |intent| async move {
+        super::binding::after_commit(intent_written, |intent| async move {
             self.commit_entry_and_head(preparation, &intent).await
         })?
         .await?;
@@ -436,26 +436,34 @@ impl KvAuditStorage {
         prepared: &Preparation,
         intent: &AppendIntent,
     ) -> AuditResult<()> {
-        let entry_key = self.commit_entry_projection(intent).await?;
-        let committed = self
-            .store
-            .compare_and_swap(
-                NS_CHAIN_HEADS,
-                prepared.head_key.as_str(),
-                prepared.expected_head_bytes.as_deref(),
-                entry_key.as_bytes().to_vec(),
-            )
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        if !committed {
-            return Err(AuditError::StorageError(
-                "audit chain head CAS lost after entry commit".to_owned(),
-            ));
-        }
-        self.store
-            .set(NS_COMMITTED_ENTRIES, &entry_key, vec![1])
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))
+        let projected = self.commit_entry_projection(intent).await;
+        let (entry_key, committed) =
+            super::binding::after_commit(projected, |entry_key| async move {
+                let committed = self
+                    .store
+                    .compare_and_swap(
+                        NS_CHAIN_HEADS,
+                        prepared.head_key.as_str(),
+                        prepared.expected_head_bytes.as_deref(),
+                        entry_key.as_bytes().to_vec(),
+                    )
+                    .await
+                    .map_err(|error| AuditError::StorageError(error.to_string()));
+                (entry_key, committed)
+            })?
+            .await;
+        super::binding::after_head_swap(
+            entry_key,
+            committed,
+            || AuditError::StorageError("audit chain head CAS lost after entry commit".to_owned()),
+            |entry_key| async move {
+                self.store
+                    .set(NS_COMMITTED_ENTRIES, &entry_key, vec![1])
+                    .await
+                    .map_err(|error| AuditError::StorageError(error.to_string()))
+            },
+        )?
+        .await
     }
 
     async fn commit_entry_projection(&self, intent: &AppendIntent) -> AuditResult<String> {
