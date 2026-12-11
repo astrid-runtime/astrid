@@ -38,25 +38,24 @@ pub(super) fn after_workers_join<R, W, S, F: FnOnce() -> R>(
 }
 
 pub(super) fn shut_down_processes_then_reset<T, S, C, R, H, F>(
-    registry: &mut Option<T>,
+    registry: &Option<T>,
     channels: C,
     shutdown: S,
     reset: R,
 ) -> (out: (Option<H>, F))
-    where S: FnOnce(T) -> H, R: FnOnce(C) -> F,
+    where S: FnOnce(&T) -> H, R: FnOnce(C) -> F,
     requires
-        *old(registry) matches Some(processes) ==> shutdown.requires((processes,)),
+        registry matches Some(processes) ==> shutdown.requires((processes,)),
         reset.requires((channels,)),
     ensures
-        final(registry).is_none(),
-        match *old(registry) {
+        match registry {
             Some(processes) => out.0 matches Some(receipt)
                 && shutdown.ensures((processes,), receipt),
             None => out.0.is_none(),
         },
         reset.ensures((channels,), out.1),
 {
-    let Some(processes) = registry.take() else {
+    let Some(processes) = registry.as_ref() else {
         return (None, reset(channels));
     };
     let stopped = shutdown(processes);
@@ -94,18 +93,17 @@ fn join_one_then_finalize(
     (removed,finalized)
 }
 
-/// Capture the exact process registry removed during worker finalization
+/// Capture the exact process registry retained through worker finalization
 /// and the channel state passed to the reset operation.
 #[cfg(verus_keep_ghost)]
 fn reset_preserves_shutdown_operands(
-    registry:&mut Option<u64>, channels:(u64,u64),
+    registry:&Option<u64>, channels:(u64,u64),
 ) -> (receipt:(Option<u64>,(u64,u64)))
-    ensures final(registry).is_none(),
-        receipt == (*old(registry),channels),
+    ensures receipt == (*registry,channels),
 {
     shut_down_processes_then_reset(
         registry,channels,
-        |processes:u64| -> (out:u64) ensures out == processes, { processes },
+        |processes:&u64| -> (out:u64) ensures out == *processes, { *processes },
         |selected:(u64,u64)| -> (out:(u64,u64)) ensures out == selected, { selected },
     )
 }

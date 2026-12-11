@@ -3015,7 +3015,7 @@ impl ExecutionEngine for WasmEngine {
         join_workers(&mut self.process_service_handles).await;
         worker_join::after_workers_join(&self.run_handles, &self.process_service_handles, || {
             worker_join::shut_down_processes_then_reset(
-                &mut self.persistent_processes,
+                &self.persistent_processes,
                 (&mut self.ready_rxs, &mut self.activation_tx),
                 // Sweep any process a worker registered while the reaper was stopping.
                 |processes| processes.shutdown(),
@@ -3034,7 +3034,10 @@ impl ExecutionEngine for WasmEngine {
         if let Some(pool) = self.pool.take() {
             pool.retire_stores().await;
         }
+        // Keep the registry reachable until all persistent monitors have joined.
+        // A cancelled unload can then retry the same drain.
         self.drain_process_teardown().await;
+        self.persistent_processes = None;
         self.wasmtime_engine = None;
         self.compiled_artifact = None;
         // Tear down the OS-level CoW working tree (unmount / remove the clone).
@@ -5707,17 +5710,17 @@ mod tests {
     #[test]
     fn worker_finalization_sweeps_the_owned_registry_before_resetting_channels() {
         let trace = std::cell::RefCell::new(Vec::new());
-        let mut registry = Some(42);
+        let registry = Some(42);
         for _ in 0..2 {
             worker_join::shut_down_processes_then_reset(
-                &mut registry,
+                &registry,
                 7,
-                |owner| trace.borrow_mut().push(owner),
+                |owner| trace.borrow_mut().push(*owner),
                 |channels| trace.borrow_mut().push(channels),
             );
-            assert!(registry.is_none());
+            assert_eq!(registry, Some(42));
         }
-        assert_eq!(trace.into_inner(), [42, 7, 7]);
+        assert_eq!(trace.into_inner(), [42, 7, 42, 7]);
     }
 
     // --- wasm_exports_contain_run pre-scan tests ---

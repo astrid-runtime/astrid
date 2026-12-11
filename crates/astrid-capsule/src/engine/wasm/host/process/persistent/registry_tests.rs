@@ -678,3 +678,68 @@ async fn instance_shutdown_joins_removed_process_cleanup_across_a_cancelled_wait
         .unwrap();
     assert!(resolved.exit_rx.borrow().is_some());
 }
+
+#[tokio::test]
+async fn engine_unload_retries_the_retained_persistent_monitor_drain() {
+    use crate::engine::ExecutionEngine as _;
+    use std::future::{Future as _, poll_fn};
+    use std::task::Poll;
+
+    let registry = Arc::new(PersistentProcessRegistry::new(
+        tokio::runtime::Handle::current(),
+    ));
+    let mut engine = crate::engine::wasm::WasmEngine::new(
+        toml::from_str("[package]\nname = 'unload-drain'\nversion = '0.0.1'").unwrap(),
+        std::path::PathBuf::new(),
+        crate::FuelLedger::default(),
+        crate::FuelRateLimiter::default(),
+        crate::MemoryLedger::default(),
+        crate::engine::wasm::limits::CapsuleRuntimeLimits::default(),
+        crate::engine::wasm::limits::HttpLimits::default(),
+    );
+    engine.persistent_processes = Some(Arc::clone(&registry));
+    let principal = PrincipalId::new("unload-drain").unwrap();
+    let (child, stdout, stderr, pid) = spawn_raw("sleep 30");
+    let mut spawn_params = params(&principal, "cap", child, stdout, stderr, pid, 1);
+    let (cleanup_started, started) = tokio::sync::oneshot::channel();
+    let (release_cleanup, released) = tokio::sync::oneshot::channel::<()>();
+    spawn_params.process_storage_mount = Some(crate::context::ProcessStorageMount::new_async(
+        std::path::PathBuf::new(),
+        std::path::PathBuf::new(),
+        move || {
+            Box::pin(async move {
+                let _ = cleanup_started.send(());
+                let _ = released.await;
+            })
+        },
+    ));
+    registry.spawn(spawn_params).unwrap();
+    registry.shutdown_for(&principal);
+    tokio::time::timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap()
+        .unwrap();
+
+    {
+        let unload = engine.unload();
+        tokio::pin!(unload);
+        assert!(poll_fn(|cx| Poll::Ready(unload.as_mut().poll(cx).is_pending())).await);
+    }
+    assert!(
+        engine
+            .persistent_processes
+            .as_ref()
+            .is_some_and(|held| Arc::ptr_eq(held, &registry))
+    );
+    {
+        let retry = engine.unload();
+        tokio::pin!(retry);
+        assert!(poll_fn(|cx| Poll::Ready(retry.as_mut().poll(cx).is_pending())).await);
+        release_cleanup.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), &mut retry)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert!(engine.persistent_processes.is_none());
+}
