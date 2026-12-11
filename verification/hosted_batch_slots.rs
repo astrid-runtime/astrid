@@ -387,6 +387,19 @@ fn resident_lookup(owner:u64,requester:u64,stored:ObjectId,request:ObjectId,reco
     out
 }
 
+/// Demotion retains a sole member and leaves larger sets shared.
+fn cache_demotion_keeps_the_remaining_member(
+    shared:&std::collections::BTreeSet<Arc<u64>>, survivor:Arc<u64>,
+) -> (out:Option<[Option<Arc<u64>>;3]>)
+    requires vstd::std_specs::btree::btree_set_inv(shared),
+        vstd::laws_cmp::obeys_cmp::<Arc<u64>>(), shared@.contains(survivor),
+    ensures if shared@.len() == 1 {
+        out matches Some(slots) && slots@[0] == Some(survivor)
+    } else { out.is_none() },
+{
+    crate::resident::inline_after_removal(shared)
+}
+
 /// Retiring one cache member leaves the other principals attached.
 fn shared_membership_retirement_preserves_peers(
     shared:&mut std::collections::BTreeSet<Arc<u64>>, retired:&u64, peer:Arc<u64>,

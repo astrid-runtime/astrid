@@ -152,6 +152,39 @@ pub(super) fn remove_shared_member<P:Ord>(shared:&mut BTreeSet<Arc<P>>, principa
     };
 }
 
+/// Return the exact remaining inline representation when a shared set has at most one member.
+pub(super) fn inline_after_removal<P:Ord>(shared:&BTreeSet<Arc<P>>)
+    -> (out:Option<[Option<Arc<P>>;3]>)
+    requires btree_set_inv(shared), obeys_cmp::<Arc<P>>(),
+    ensures out.is_some() == (shared@.len() <= 1),
+        out matches Some(slots) ==> slots@[1].is_none() && slots@[2].is_none() &&
+            (forall|member:Arc<P>| #[trigger] shared@.contains(member) == (slots@[0] == Some(member))),
+{
+    if shared.len() > 1 { return None; }
+    let mut members = shared.iter();
+    let ghost before = vstd::std_specs::iter::IteratorSpec::remaining(&members);
+    let first = members.next();
+    proof {
+        if let Some(member) = first {
+            assert(before.len() == 1);
+            assert(before[0] == member);
+            let singleton = Seq::<Arc<P>>::empty().push(*member);
+            assert(before.unref() =~= singleton);
+            Seq::<Arc<P>>::empty().lemma_push_to_set_commute(*member);
+            assert(Seq::<Arc<P>>::empty().to_set() =~= Set::<Arc<P>>::empty());
+            assert(before.unref().to_set() =~= Set::empty().insert(*member));
+        } else {
+            assert(before.len() == 0);
+            assert(before.unref().to_set() == Set::<Arc<P>>::empty());
+        }
+    }
+    let slot = match first {
+        Some(member) => Some(Arc::clone(member)),
+        None => None,
+    };
+    Some([slot,None,None])
+}
+
 /// Check the post-eviction charge without accepting arithmetic overflow.
 pub(super) fn fits_charge(charged:u64, added:u64, limit:Option<u64>) -> (out:bool)
     ensures out == match limit {None => true, Some(limit) => charged as int + added as int <= limit},

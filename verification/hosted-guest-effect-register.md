@@ -531,7 +531,8 @@ into a vacancy or promoting to its shared representation. Promotion preserves ev
 principal to the shared set. Shared membership removal deletes only
 the requested principal. Inline removal uses a checked search for the
 first matching slot, skipping vacancies and unrelated principals. Returning
-from shared to inline storage remains a separate step.
+from shared to inline storage preserves its sole remaining principal,
+preserves emptiness, and leaves larger sets shared.
 The indexed-read consumer composes generation admission, frame
 authentication and decoding, and conversion of the same record to
 owned form. A stale reader retries. A successful arena read retains

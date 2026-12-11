@@ -54,8 +54,8 @@ impl<P: Ord> CachedPrincipals<P> {
             },
             Self::Shared(shared) => {
                 super::resident::remove_shared_member(shared, principal);
-                if shared.len() <= 1 {
-                    *self = Self::Inline([shared.pop_first(), None, None]);
+                if let Some(inline) = super::resident::inline_after_removal(shared) {
+                    *self = Self::Inline(inline);
                 }
             },
         }
