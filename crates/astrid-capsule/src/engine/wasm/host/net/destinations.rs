@@ -20,6 +20,19 @@ pub(super) fn disclose_answer<A,R,Check,Format>(
     if check(address) { Some(format(address)) } else { None }
 }
 
+/// Run write-ahead admission for the same name passed to the resolver.
+pub(super) fn audited_lookup<'a,R,E,Audit,Resolve>(host:&'a str,audit:Audit,resolve:Resolve)
+    -> (out:Result<R,E>)
+    where Audit:FnOnce(&'a str)->Result<(),E>, Resolve:FnOnce(&'a str)->Result<R,E>,
+    requires audit.requires((host,)),
+        audit.ensures((host,),Ok(())) ==> resolve.requires((host,)),
+    ensures (out matches Err(error) && audit.ensures((host,),Err(error))) ||
+        (audit.ensures((host,),Ok(())) && resolve.ensures((host,),out)),
+{
+    audit(host)?;
+    resolve(host)
+}
+
 /// Preserve the authorized DNS operands through write-ahead admission.
 pub(super) fn audited_endpoint<H,E>(host: H, port:u16, audit:Result<(),E>)
     -> (out:Result<(H,u16),E>)

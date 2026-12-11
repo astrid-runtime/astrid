@@ -57,17 +57,22 @@ pub(super) fn lookup_host(state: &HostState, host: &str) -> Result<Vec<String>, 
         }
     }
 
-    admit_net(state, event)?;
-    let owned_host = host.to_owned();
-    let result = stream::lookup_dns(state, &cancel, admission, |work| {
-        stream::run_dns_worker(work, move || {
-            use std::net::ToSocketAddrs as _;
-            (owned_host.as_str(), 0)
-                .to_socket_addrs()
-                .map(|addresses| addresses.collect())
-                .map_err(|_| ErrorCode::NameUnresolvable)
-        })
-    });
+    let result = super::destinations::audited_lookup(
+        host,
+        |host| admit_net(state, HostAuditEvent::NetLookup { host }),
+        |host| {
+            let owned_host = host.to_owned();
+            Ok(stream::lookup_dns(state, &cancel, admission, |work| {
+                stream::run_dns_worker(work, move || {
+                    use std::net::ToSocketAddrs as _;
+                    (owned_host.as_str(), 0)
+                        .to_socket_addrs()
+                        .map(|addresses| addresses.collect())
+                        .map_err(|_| ErrorCode::NameUnresolvable)
+                })
+            }))
+        },
+    )?;
     if let Some(sink) = &state.audit_sink {
         let detail;
         let outcome = match &result {

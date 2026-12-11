@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "DNS audit admission may pass a different hostname to the resolver",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda source: replace_once(source,
+            "(audit.ensures((host,),Ok(())) && resolve.ensures((host,),out)),",
+            "(audit.ensures((host,),Ok(())) && (exists|other:&str| #[trigger] resolve.ensures((other,),out))),"),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "address disclosure may ignore a block decision when the airlock is enabled",
         Path("crates/astrid-capsule/src/engine/wasm/host/http/hop.rs"),
         lambda source: replace_once(source,

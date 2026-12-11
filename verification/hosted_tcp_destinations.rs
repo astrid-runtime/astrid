@@ -3,6 +3,26 @@ use crate::tcp_destinations::{connect,Refusal};
 use vstd::prelude::*;
 
 verus! {
+/// The audit admission and resolver see the same requested hostname.
+fn admitted_dns_lookup_preserves_hostname<'a>(
+    host:&'a str, expected:&'a str, admission:Result<(),u8>,
+) -> (out:Result<&'a str,u8>)
+    ensures out == match admission {
+        Err(error) => Err(error),
+        Ok(()) if host@ == expected@ => Ok(host),
+        Ok(()) => Err(1u8),
+    },
+{
+    crate::tcp_destinations::audited_lookup(host,
+        |name:&'a str| -> (out:Result<(),u8>)
+            ensures out == if name@ == host@ { admission } else { Err(2u8) },
+        { if name == host { admission } else { Err(2u8) } },
+        |name:&'a str| -> (out:Result<&'a str,u8>)
+            ensures out == if name@ == expected@ { Ok(name) } else { Err(1u8) },
+        { if name == expected { Ok(name) } else { Err(1u8) } },
+    )
+}
+
 /// For native IPv4, the shared block policy controls whether disclosure occurs.
 fn native_ipv4_dns_disclosure(
     endpoint:([u8;4],u16), bypass:bool,
