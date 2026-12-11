@@ -190,12 +190,11 @@ where
                     None => {},
                 }
                 let handle = self.node(object)?;
-                stack.push((object, true));
-                if let Node::Branch(branch) = handle.node {
-                    for child in branch.children.iter().rev() {
-                        stack.push((child.object, false));
-                    }
-                }
+                let children = match &handle.node {
+                    Node::Branch(branch) => branch.children.as_slice(),
+                    Node::Leaf(_) => &[],
+                };
+                checkpoint_summary::schedule_validation(&mut stack, object, children);
                 continue;
             }
 

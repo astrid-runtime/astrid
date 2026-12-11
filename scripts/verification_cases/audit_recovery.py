@@ -1173,3 +1173,12 @@ def audit_durability_consumers():
             "take_validated(computed,ObjectId::new([0;32]))",
         ),
     )
+    yield (
+        "checkpoint validation schedules a different child address",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_summary.rs"),
+        lambda text: replace_once(
+            text,
+            "let child = children[remaining].object;",
+            "let child = parent;",
+        ),
+    )

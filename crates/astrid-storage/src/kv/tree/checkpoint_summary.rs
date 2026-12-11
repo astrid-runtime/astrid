@@ -58,6 +58,42 @@ pub(super) fn sum<I>(rows:&[Child<I,NodeTotals>]) -> (out:Option<NodeTotals>)
     Some(total)
 }
 
+pub(super) open spec fn pending_children(children:Seq<Child<ObjectId,NodeTotals>>,n:int)
+    -> Seq<(ObjectId,bool)>
+{
+    Seq::new(n as nat, |i:int| (children[children.len()-1-i].object,false))
+}
+
+/// Push the parent completion behind every child, preserving their wire order on pop.
+pub(super) fn schedule_validation(
+    stack:&mut Vec<(ObjectId,bool)>,parent:ObjectId,children:&[Child<ObjectId,NodeTotals>],
+)
+    ensures final(stack)@ == old(stack)@.push((parent,true))
+        + pending_children(children@,children.len() as int),
+{
+    let ghost prefix = stack@.push((parent,true));
+    stack.push((parent,true));
+    let mut remaining = children.len();
+    assert(pending_children(children@,0) =~= Seq::<(ObjectId,bool)>::empty());
+    while remaining > 0
+        invariant remaining <= children.len(),
+            prefix == old(stack)@.push((parent,true)),
+            stack@ == prefix + pending_children(children@,children.len()-remaining),
+        decreases remaining,
+    {
+        let ghost previous = stack@;
+        let ghost scheduled = children.len()-remaining;
+        remaining = remaining.saturating_sub(1);
+        let child = children[remaining].object;
+        stack.push((child,false));
+        assert(pending_children(children@,scheduled+1) =~=
+            pending_children(children@,scheduled).push((child,false)));
+        assert(stack@ =~= prefix + pending_children(children@,scheduled+1)) by {
+            assert(stack@ == previous.push((child,false)));
+        };
+    }
+}
+
 pub(super) enum ValidationMark { Visiting, Complete }
 
 /// Mark the scheduled page as visiting and report any prior visit.
