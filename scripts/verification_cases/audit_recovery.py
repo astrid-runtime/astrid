@@ -1272,3 +1272,12 @@ def audit_durability_consumers():
             "match take_validated(&mut computed,ObjectId::new([0;32])) {",
         ),
     )
+    yield (
+        "checkpoint traversal forgets the earlier child completions",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_summary.rs"),
+        lambda text: replace_once(
+            text,
+            "history = earlier.push(step);",
+            "history = Seq::empty().push(step);",
+        ),
+    )

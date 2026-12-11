@@ -557,6 +557,31 @@ pub(super) open spec fn completed_summary<S,V,E,L,F>(address:ObjectId,summary:V,
         #[trigger] validate.ensures((next,page,prior),Ok((after,remaining,summary)))
 }
 
+#[cfg(verus_keep_ghost)]
+type Completion<S,V> = (ObjectId,V,S,S,S,Loaded,BTreeMap<ObjectId,V>,BTreeMap<ObjectId,V>);
+
+/// Every summary available to a completed page came from an earlier completion.
+pub(super) open spec fn completion_history<S,V,E,L,F>(history:Seq<Completion<S,V>>,load:L,validate:F) -> bool
+    where L:Fn(S,ObjectId)->Result<(S,Loaded),E>,
+        F:Fn(S,Loaded,BTreeMap<ObjectId,V>)->Result<(S,BTreeMap<ObjectId,V>,V),E>,
+{
+    forall|i:int| 0 <= i < history.len() ==> {
+        let (id,summary,before,next,after,page,prior,remaining) = #[trigger] history[i];
+        &&& load.ensures((before,id),Ok((next,page)))
+        &&& validate.ensures((next,page,prior),Ok((after,remaining,summary)))
+        &&& (forall|key:ObjectId| #[trigger] prior@.contains_key(key) ==>
+            exists|j:int| 0 <= j < i && (#[trigger] history[j]).0 == key && history[j].1 == prior@[key])
+    }
+}
+
+pub(super) open spec fn completed_tree<S,V,E,L,F>(root:ObjectId,summary:V,load:L,validate:F) -> bool
+    where L:Fn(S,ObjectId)->Result<(S,Loaded),E>,
+        F:Fn(S,Loaded,BTreeMap<ObjectId,V>)->Result<(S,BTreeMap<ObjectId,V>,V),E>,
+{
+    exists|history:Seq<Completion<S,V>>,i:int| #[trigger] completion_history(history,load,validate)
+        && 0 <= i < history.len() && (#[trigger] history[i]).0 == root && history[i].1 == summary
+}
+
 /// Traverse the scheduled checkpoint and return only the root's completed summary.
 #[verifier::exec_allows_no_decreases_clause]
 pub(super) fn validate_postorder<S,V,E,L,F>(state:S,root:ObjectId,load:L,validate:F)
@@ -570,13 +595,14 @@ pub(super) fn validate_postorder<S,V,E,L,F>(state:S,root:ObjectId,load:L,validat
             #[trigger] validate.ensures((s,page,prior),Ok((after,remaining,summary))) ==>
                 btree_map_inv(&remaining) && (forall|id:ObjectId| #[trigger] remaining@.contains_key(id) ==>
                     prior@.contains_key(id) && remaining@[id] == prior@[id]),
-    ensures out matches Ok(summary) ==> completed_summary(root,summary,load,validate),
+    ensures out matches Ok(summary) ==> completed_summary(root,summary,load,validate) && completed_tree(root,summary,load,validate),
 {
     let mut marks = BTreeMap::new();
     let mut computed = BTreeMap::new();
     let mut stack = Vec::new();
     stack.push((root,false));
     let mut current = state;
+    let ghost mut history = Seq::<Completion<S,V>>::empty();
     while let Some((address,expanded)) = stack.pop()
         invariant obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
             btree_map_inv(&marks),btree_map_inv(&computed),
@@ -586,8 +612,11 @@ pub(super) fn validate_postorder<S,V,E,L,F>(state:S,root:ObjectId,load:L,validat
                 #[trigger] validate.ensures((s,page,prior),Ok((after,remaining,summary))) ==>
                     btree_map_inv(&remaining) && (forall|id:ObjectId| #[trigger] remaining@.contains_key(id) ==>
                         prior@.contains_key(id) && remaining@[id] == prior@[id]),
+            completion_history(history,load,validate),
             forall|address:ObjectId| #[trigger] computed@.contains_key(address) ==>
-                completed_summary(address,computed@[address],load,validate),
+                completed_summary(address,computed@[address],load,validate)
+                && (exists|i:int| 0 <= i < history.len() && (#[trigger] history[i]).0 == address
+                    && history[i].1 == computed@[address]),
     {
         if expanded {
             let ghost before = current;
@@ -600,12 +629,51 @@ pub(super) fn validate_postorder<S,V,E,L,F>(state:S,root:ObjectId,load:L,validat
                             #[trigger] validate.ensures((next,page,prior),Ok((after,remaining,summary))) &&
                             done@ == remaining@.insert(address,summary);
                         assert(completed_summary(address,summary,load,validate));
+                        let earlier = history;
+                        let step = (address,summary,before,next,after,page,prior,remaining);
+                        history = earlier.push(step);
+                        assert forall|i:int| 0 <= i < history.len() implies {
+                            let (id,value,b,n,a,p,old,rest) = #[trigger] history[i];
+                            &&& load.ensures((b,id),Ok((n,p)))
+                            &&& validate.ensures((n,p,old),Ok((a,rest,value)))
+                            &&& (forall|key:ObjectId| #[trigger] old@.contains_key(key) ==>
+                                exists|j:int| 0 <= j < i && (#[trigger] history[j]).0 == key && history[j].1 == old@[key])
+                        } by {
+                            if i < earlier.len() {
+                                assert(history[i] == earlier[i]);
+                                assert forall|key:ObjectId| #[trigger] history[i].6@.contains_key(key) implies
+                                    exists|j:int| 0 <= j < i && (#[trigger] history[j]).0 == key &&
+                                        history[j].1 == history[i].6@[key] by {
+                                    let j = choose|j:int| 0 <= j < i && (#[trigger] earlier[j]).0 == key &&
+                                        earlier[j].1 == earlier[i].6@[key];
+                                    assert(history[j] == earlier[j]);
+                                }
+                            } else {
+                                assert(history[i] == step);
+                                assert forall|key:ObjectId| #[trigger] prior@.contains_key(key) implies
+                                    exists|j:int| 0 <= j < i && (#[trigger] history[j]).0 == key &&
+                                        history[j].1 == prior@[key] by {
+                                    let j = choose|j:int| 0 <= j < earlier.len() && (#[trigger] earlier[j]).0 == key &&
+                                        earlier[j].1 == prior@[key];
+                                    assert(history[j] == earlier[j]);
+                                }
+                            }
+                        }
+                        assert(completion_history(history,load,validate));
                         assert forall|id:ObjectId| #[trigger] done@.contains_key(id) implies
-                            completed_summary(id,done@[id],load,validate) by {
+                            completed_summary(id,done@[id],load,validate)
+                            && (exists|i:int| 0 <= i < history.len() && (#[trigger] history[i]).0 == id
+                                && history[i].1 == done@[id]) by {
                             if id != address {
                                 assert(remaining@.contains_key(id));
                                 assert(prior@.contains_key(id));
                                 assert(done@[id] == prior@[id]);
+                                let i = choose|i:int| 0 <= i < earlier.len() && (#[trigger] earlier[i]).0 == id
+                                    && earlier[i].1 == prior@[id];
+                                assert(history[i] == earlier[i]);
+                            } else {
+                                assert(history[earlier.len() as int] == step);
+                                assert(done@[id] == summary);
                             }
                         }
                     }
@@ -623,7 +691,10 @@ pub(super) fn validate_postorder<S,V,E,L,F>(state:S,root:ObjectId,load:L,validat
         }
     }
     match take_validated(&mut computed,root) {
-        Some(summary) => Ok(summary),
+        Some(summary) => {
+            assert(completed_tree(root,summary,load,validate));
+            Ok(summary)
+        },
         None => Err(TraversalError::Root(root)),
     }
 }
