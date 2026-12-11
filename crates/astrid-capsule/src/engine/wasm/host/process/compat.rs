@@ -406,9 +406,7 @@ impl v10::HostProcessHandle for HostState {
 
     fn drop(&mut self, rep: Resource<v10::ProcessHandle>) -> wasmtime::Result<()> {
         if !rep.owned() {
-            return Err(wasmtime::Error::msg(
-                "cannot drop a borrowed process handle",
-            ));
+            return Err(wasmtime::Error::msg(super::handle::BORROWED_HANDLE_DROP));
         }
         // Both versions use the same table. Transfer only the owned slot.
         v11::HostProcessHandle::drop(self, Resource::new_own(rep.rep()))
