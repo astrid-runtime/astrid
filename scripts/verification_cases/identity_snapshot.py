@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "cache charge check may permit an over-budget attachment",
+        Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
+        lambda s: replace_once(
+            s,
+            "ensures out == match limit {None => true, Some(limit) => charged as int + added as int <= limit},",
+            "ensures (match limit {None => true, Some(limit) => charged as int + added as int <= limit}) ==> out,",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+    yield (
         "already attached cache lookup may return an unrelated resident record",
         Path("verification/hosted_batch_slots.rs"),
         lambda s: replace_once(

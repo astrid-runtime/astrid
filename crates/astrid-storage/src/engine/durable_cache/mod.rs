@@ -667,19 +667,11 @@ where
             .principals
             .get(principal)
             .map_or(0, |partition| partition.charged_bytes);
-        capacity.limit().is_none_or(|limit| {
-            charged
-                .checked_add(weight)
-                .is_some_and(|total| total <= limit)
-        })
+        resident::fits_charge(charged, weight, capacity.limit())
     }
 
     fn can_fit_global(&self, weight: u64, capacity: ObjectCacheCapacity) -> bool {
-        capacity.limit().is_none_or(|limit| {
-            self.resident_bytes()
-                .checked_add(weight)
-                .is_some_and(|total| total <= limit)
-        })
+        resident::fits_charge(self.resident_bytes(), weight, capacity.limit())
     }
 
     fn can_fit_principal_with_credit(

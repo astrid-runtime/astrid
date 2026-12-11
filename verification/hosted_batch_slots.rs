@@ -387,6 +387,18 @@ fn resident_lookup(owner:u64,requester:u64,stored:ObjectId,request:ObjectId,reco
     out
 }
 
+/// A new attachment must fit both live charges after the respective evictions.
+fn attachment_fits_both_charges(
+    resident_bytes:u64, association_bytes:u64, global_limit:u64,
+    principal_bytes:u64, record_bytes:u64, principal_limit:u64,
+) -> (out:bool)
+    ensures out == (resident_bytes as int + association_bytes as int <= global_limit &&
+        principal_bytes as int + record_bytes as int <= principal_limit),
+{
+    crate::resident::fits_charge(resident_bytes,association_bytes,Some(global_limit)) &&
+        crate::resident::fits_charge(principal_bytes,record_bytes,Some(principal_limit))
+}
+
 /// Compose the already attached resident-cache route with the durable owned reply.
 fn attached_cache_read_preserves_record(
     owner:u64,requester:u64,stored:ObjectId,request:ObjectId,record:Arc<ObjectRecord>,

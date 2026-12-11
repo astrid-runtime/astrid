@@ -517,8 +517,10 @@ A composed cache consumer checks the same owned conversion after
 lifecycle admission and owner-and-object lookup. Closed state and
 recovery errors are preserved, and a hit retains the exact selected
 record. The attached-cache consumer composes that proof with the actual
-resident partition lookup and recency update. The capacity and new
-attachment decisions are separate from this consumer.
+resident partition lookup and recency update. Both global and
+principal capacity checks for a new attachment use checked addition.
+The proof binds these checks to the respective post-eviction charges.
+Publishing the new attachment remains separate.
 The indexed-read consumer composes generation admission, frame
 authentication and decoding, and conversion of the same record to
 owned form. A stale reader retries. A successful arena read retains

@@ -12,6 +12,19 @@ use vstd::{
 };
 
 verus! {
+/// Check the post-eviction charge without accepting arithmetic overflow.
+pub(super) fn fits_charge(charged:u64, added:u64, limit:Option<u64>) -> (out:bool)
+    ensures out == match limit {None => true, Some(limit) => charged as int + added as int <= limit},
+{
+    match limit {
+        None => true,
+        Some(limit) => match charged.checked_add(added) {
+            Some(total) => total <= limit,
+            None => false,
+        },
+    }
+}
+
 pub(super) struct CachedObject<M> {
     pub(super) record:Arc<ObjectRecord>,
     pub(super) weight:u64,
