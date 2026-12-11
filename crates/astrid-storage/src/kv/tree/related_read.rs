@@ -30,13 +30,23 @@ where
         let blocking = self.blocking_store();
         run_blocking(move || {
             blocking.read(owner, |context, header| {
-                let Some(row) = context.projected_get(header, &first)? else {
-                    return Ok(KvRelatedRead::Missing);
-                };
-                let key = select(&row)?;
-                validate_key(&key)?;
-                let related = composite_key(&namespace, &key);
-                let Some(value) = context.projected_get(header, &related)? else {
+                let pair = super::related_selection::read_pair(
+                    context,
+                    header,
+                    &first,
+                    |context, header, key| {
+                        let value = context.projected_get(header, key)?;
+                        Ok((context, value))
+                    },
+                    |row| {
+                        let key = select(&row)?;
+                        validate_key(&key)?;
+                        let composite = composite_key(&namespace, &key);
+                        Ok((key, composite))
+                    },
+                    |context, header, (_, key)| context.projected_get(header, key),
+                )?;
+                let Some(((key, _), value)) = pair else {
                     return Ok(KvRelatedRead::Missing);
                 };
                 Ok(KvRelatedRead::Found(KvEntry {

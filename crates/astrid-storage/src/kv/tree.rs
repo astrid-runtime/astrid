@@ -33,6 +33,7 @@ use super::encoding;
 
 mod adapter;
 mod related_read;
+mod related_selection;
 #[cfg(verus_keep_ghost)]
 use crate::storage_model::ReferenceKind;
 mod checkpoint_branch;

@@ -1,0 +1,78 @@
+//! Thread one captured snapshot through a dependent point read.
+use vstd::prelude::*;
+
+verus! {
+
+pub(super) fn read_pair<C, H, K, Row, Key, V, E, First, Select, Read>(
+    context: C, header: &H, first: K, load: First, select: Select, read: Read,
+) -> (out: Result<Option<(Key, V)>, E>)
+    where
+        First: FnOnce(C, &H, K) -> Result<(C, Option<Row>), E>,
+        Select: FnOnce(Row) -> Result<Key, E>,
+        Read: FnOnce(C, &H, &Key) -> Result<Option<V>, E>,
+    requires
+        load.requires((context, header, first)),
+        forall|next: C, row: Row|
+            #[trigger] load.ensures((context, header, first), Ok((next, Some(row))))
+            ==> select.requires((row,)),
+        forall|next: C, row: Row, key: Key|
+            #[trigger] load.ensures((context, header, first), Ok((next, Some(row))))
+            && #[trigger] select.ensures((row,), Ok(key))
+            ==> read.requires((next, header, &key)),
+    ensures match out {
+        Ok(Some(_)) => exists|next: C, row: Row, key: Key, value: V|
+            #[trigger] load.ensures((context, header, first), Ok((next, Some(row))))
+            && #[trigger] select.ensures((row,), Ok(key))
+            && #[trigger] read.ensures((next, header, &key), Ok(Some(value)))
+            && out == Ok(Some((key, value))),
+        Ok(None) => (exists|next: C|
+            #[trigger] load.ensures((context, header, first), Ok((next, None))))
+            || (exists|next: C, row: Row, key: Key|
+                #[trigger] load.ensures((context, header, first), Ok((next, Some(row))))
+                && #[trigger] select.ensures((row,), Ok(key))
+                && #[trigger] read.ensures((next, header, &key), Ok(None))),
+        Err(_) => true,
+    },
+{
+    let (next_context, row) = load(context, header, first)?;
+    let Some(row) = row else {
+        proof {
+            assert(exists|next: C|
+                #[trigger] load.ensures((context, header, first), Ok((next, None)))) by {
+                assert(load.ensures((context, header, first), Ok((next_context, None))));
+            }
+        }
+        return Ok(None);
+    };
+    let key = select(row)?;
+    let value = read(next_context, header, &key)?;
+    if let Some(value) = value {
+        let result = Ok(Some((key, value)));
+        proof {
+            assert(exists|next: C, selected: Row, target: Key, observed: V|
+                #[trigger] load.ensures((context, header, first), Ok((next, Some(selected))))
+                && #[trigger] select.ensures((selected,), Ok(target))
+                && #[trigger] read.ensures((next, header, &target), Ok(Some(observed)))
+                && result == Ok(Some((target, observed)))) by {
+                assert(load.ensures((context, header, first), Ok((next_context, Some(row))))
+                    && select.ensures((row,), Ok(key))
+                    && read.ensures((next_context, header, &key), Ok(Some(value))));
+            }
+        }
+        result
+    } else {
+        proof {
+            assert(exists|next: C, selected: Row, target: Key|
+                #[trigger] load.ensures((context, header, first), Ok((next, Some(selected))))
+                && #[trigger] select.ensures((selected,), Ok(target))
+                && #[trigger] read.ensures((next, header, &target), Ok(None))) by {
+                assert(load.ensures((context, header, first), Ok((next_context, Some(row))))
+                    && select.ensures((row,), Ok(key))
+                    && read.ensures((next_context, header, &key), Ok(None)));
+            }
+        }
+        Ok(None)
+    }
+}
+
+}

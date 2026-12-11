@@ -128,4 +128,20 @@ fn direct_resolution_selects_linked_user(
         |id: u128| -> (target: u128) ensures target == id, { id })
 }
 
+fn related_identity_read_keeps_the_sampled_root(
+    root: &u64, key: u64,
+) -> (out: Result<Option<(u64, (u64, u64))>, u8>)
+    ensures out.is_ok() ==> out == Ok(Some((key, (*root, key)))),
+{
+    crate::related_selection::read_pair(
+        (), root, key,
+        |_: (), root: &u64, key: u64| -> (loaded: Result<((), Option<(u64, u64)>), u8>)
+            ensures loaded == Ok(((), Some((*root, key)))), { Ok(((), Some((*root, key)))) },
+        |row: (u64, u64)| -> (key: Result<u64, u8>)
+            ensures key == Ok(row.1), { Ok(row.1) },
+        |_: (), root: &u64, key: &u64| -> (value: Result<Option<(u64, u64)>, u8>)
+            ensures value == Ok(Some((*root, *key))), { Ok(Some((*root, *key))) },
+    )
+}
+
 }

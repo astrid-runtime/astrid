@@ -385,7 +385,10 @@ Direct resolution uses a checked handoff from the address-validated link
 to the exact UUID supplied to the user lookup. Native direct resolution
 reads both rows through one captured projection. A test updates the target
 row between the two reads and checks that the result still comes from the
-original root. Compatibility backends keep their separate point reads.
+original root. The production dependent-read helper also checks that any
+returned value came from the selected key at that same header, and that a
+missing result corresponds to an absent row. Compatibility backends keep
+their separate point reads.
 The machine-checked refinement from identity requests
 to physical recovery, and from retirement to backend completion, remains open.
 

@@ -199,6 +199,8 @@ mod guest_kv_model;
 #[path = "../crates/astrid-capsule/src/security/identity.rs"]
 mod manifest_identity;
 mod hosted_identity_dispatch;
+#[path = "../crates/astrid-storage/src/kv/tree/related_selection.rs"]
+mod related_selection;
 #[path = "../crates/astrid-storage/src/identity/create_commit.rs"]
 mod identity_create_commit;
 #[path = "../crates/astrid-storage/src/identity/record_binding.rs"]

@@ -197,6 +197,11 @@ def defects():
             lambda source: replace_once(source, "let selected = Ok(Some(work));", "let selected = Ok(None);"),
         ),
         (
+            "identity related read drops a present related row",
+            Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+            lambda source: replace_once(source, "        result\n    } else {", "        result.map(|_| None)\n    } else {"),
+        ),
+        (
             "identity reads may disclose a record at a different address",
             Path("crates/astrid-storage/src/identity/record_binding.rs"),
             lambda source: replace_once(source, "let bound = if same", "let bound = if true"),
