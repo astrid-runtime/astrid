@@ -975,3 +975,12 @@ def audit_durability_consumers():
             "            node,Vec::new(),version,limits,(1,length),read,source)",
         ),
     )
+    yield (
+        "audit spill loads the descriptor again in place of its owning root",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "            let record = crate::file_wire::load_member(root,fetch,|_| reject)?;",
+            "            let record = crate::file_wire::load_member(file,fetch,|_| reject)?;",
+        ),
+    )

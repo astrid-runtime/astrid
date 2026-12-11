@@ -749,3 +749,68 @@ proof fn audit_delta_suffix_keeps_value<C,E,L,V>(
 }
 
 }
+
+mod spill_root {
+    use vstd::prelude::*;
+
+    verus! {
+    /// Resolve the spill's owning file and load the root from that file's checked content edge.
+    fn load_spill_root<L,Profile,P,E>(wrapper:&crate::ObjectRecord,length:u64,maximum:u32,
+        version:crate::ObjectFormatVersion,load:L,profile:Profile,reject:E)
+        -> (out:Result<(crate::ObjectId,crate::ObjectRecord,crate::ObjectId,crate::ObjectRecord,u64,P),E>)
+        where E:Copy, L:Fn(crate::ObjectId)->Result<Option<crate::ObjectRecord>,E>+Copy,
+            Profile:FnOnce(u32,u32,u32,u64)->Result<P,E>,
+        requires length > 0,
+            forall|id:crate::ObjectId| #[trigger] load.requires((id,)),
+            forall|a:u32,b:u32,c:u32,d:u64| #[trigger] profile.requires((a,b,c,d)),
+        ensures out matches Ok((file,descriptor,root,record,chunks,setting)) ==>
+            crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
+            && load.ensures((file,),Ok(Some(descriptor)))
+            && crate::file_wire::file_record(descriptor,version)
+            && descriptor.contents().3.len() == 1
+            && descriptor.contents().3[0].fields() == (crate::file_wire::CONTENT@,root,crate::ReferenceKind::Owns)
+            && load.ensures((root,),Ok(Some(record)))
+            && chunks > 0
+            && exists|h:crate::file_wire::Header| #[trigger] h.wire() == descriptor.contents().2
+                && h.logical == length && h.chunks == chunks
+                && profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(setting)),
+    {
+        let open = |file:crate::ObjectId,declared:u64|
+            -> (result:Result<(crate::ObjectId,crate::ObjectRecord,crate::ObjectId,crate::ObjectRecord,u64,P),E>)
+            requires declared == length,
+            ensures result matches Ok((opened,descriptor,root,record,chunks,setting)) ==>
+                opened == file && load.ensures((file,),Ok(Some(descriptor)))
+                && crate::file_wire::file_record(descriptor,version)
+                && descriptor.contents().3.len() == 1
+                && descriptor.contents().3[0].fields() == (crate::file_wire::CONTENT@,root,crate::ReferenceKind::Owns)
+                && load.ensures((root,),Ok(Some(record)))
+                && chunks > 0
+                && exists|h:crate::file_wire::Header| #[trigger] h.wire() == descriptor.contents().2
+                    && h.logical == length && h.chunks == chunks
+                    && profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(setting)),
+        {
+            let fetch = |id:crate::ObjectId| -> (out:Result<Option<crate::ObjectRecord>,E>)
+                requires load.requires((id,)),
+                ensures load.ensures((id,),out),
+            { load(id) };
+            let descriptor = crate::file_wire::load_member(file,fetch,|_| reject)?;
+            let Ok((setting,observed,chunks,Some(root))) = crate::file_wire::parse(&descriptor,version,profile)
+                else { return Err(reject); };
+            if observed != declared { return Err(reject); }
+            let record = crate::file_wire::load_member(root,fetch,|_| reject)?;
+            Ok((file,descriptor,root,record,chunks,setting))
+        };
+        let out = crate::spill_record::with_file(wrapper,length,maximum,open,|_:crate::spill_record::Error| reject);
+        if let Ok((file,_,_,_,_,_)) = &out {
+            proof {
+                let selected = choose|selected:crate::ObjectId|
+                    crate::spill_record::file_target(wrapper,length,maximum) == Ok(selected)
+                    && #[trigger] open.ensures((selected,length),out);
+                assert(selected == *file);
+            }
+        }
+        out
+    }
+
+    }
+}
