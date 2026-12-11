@@ -69,8 +69,11 @@ impl sys::Host for HostState {
                 self.begin_host_operation()
                     .map_err(|()| ErrorCode::CapabilityDenied)
             },
-            || {
-                self.begin_device_operation()
+            |context| {
+                context
+                    .map(|message| self.begin_message_device_operation(message))
+                    .transpose()
+                    .map(|session| session.flatten())
                     .map_err(|()| ErrorCode::CapabilityDenied)
             },
             |context| match context {

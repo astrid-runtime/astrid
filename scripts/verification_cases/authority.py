@@ -288,9 +288,19 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "guest caller disclosure may validate the device of a different invocation",
+            Path("crates/astrid-capsule/src/engine/wasm/host/sys/caller.rs"),
+            lambda text: replace_once(text,
+                "#[trigger] device.ensures((context,), Ok(session))",
+                "#[trigger] device.ensures((other,), Ok(session))").replace(
+                    "exists|operation: O, session: D|",
+                    "exists|operation: O, session: D, other: Option<C>|", 1),
+            Path("verification/hosted_caller.rs"),
+        ),
+        (
             "guest caller disclosure can ignore device admission",
             Path("crates/astrid-capsule/src/engine/wasm/host/sys/caller.rs"),
-            lambda text: replace_once(text, "    let _device = device()?;\n", ""),
+            lambda text: replace_once(text, "    let _device = device(context)?;\n", ""),
         ),
         (
             "guest clock can wrap past its ABI width",
