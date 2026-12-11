@@ -20,6 +20,29 @@ async fn lookup_host_returns_ip_literals_without_a_port() {
     }
 }
 
+#[tokio::test]
+async fn udp_stub_pollable_and_destructor_preserve_unrelated_resources() {
+    use super::net::{HostUdpSocket, UdpSocket};
+    use crate::engine::wasm::bindings::astrid::io::poll::HostPollable;
+
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let unrelated = state.resource_table.push(String::from("keep")).unwrap();
+    HostUdpSocket::drop(&mut state, Resource::new_own(unrelated.rep())).unwrap();
+    assert_eq!(state.resource_table.get(&unrelated).unwrap(), "keep");
+
+    let chosen = state.resource_table.push(UdpSocketSlot).unwrap();
+    let peer = state.resource_table.push(UdpSocketSlot).unwrap();
+    let socket = Resource::<UdpSocket>::new_borrow(chosen.rep());
+    let child = HostUdpSocket::subscribe_readable(&mut state, socket).unwrap();
+    HostPollable::drop(&mut state, child).unwrap();
+    HostUdpSocket::drop(&mut state, Resource::new_own(chosen.rep())).unwrap();
+
+    assert!(state.resource_table.get(&chosen).is_err());
+    assert!(state.resource_table.delete(peer).is_ok());
+    assert!(state.resource_table.delete(unrelated).is_ok());
+    assert!(state.resource_table.is_empty());
+}
+
 #[test]
 fn max_active_streams_pinned() {
     assert_eq!(MAX_ACTIVE_STREAMS, 8);
