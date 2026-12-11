@@ -288,6 +288,13 @@ def defects():
             Path("verification/hosted_entropy_admission.rs"),
         ),
         (
+            "empty capability allowlist can appear held",
+            Path("crates/astrid-capsule-types/src/manifest/capability_value.rs"),
+            lambda text: replace_once(text,
+                "CapabilityValue::Allowlist(count) => count > 0,\n        CapabilityValue::Other => false,\n    }\n}",
+                "CapabilityValue::Allowlist(_) => true,\n        CapabilityValue::Other => false,\n    }\n}"),
+        ),
+        (
             "capability enumeration may ignore device admission",
             Path("crates/astrid-capsule/src/engine/wasm/host/sys/capability_lookup.rs"),
             lambda text: replace_once(text, "    let _device = device()?;\n", ""),

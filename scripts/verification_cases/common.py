@@ -71,6 +71,7 @@ INPUTS = [
     Path("verification/hosted_config.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/sys/capability_lookup.rs"),
     Path("verification/hosted_capability_lookup.rs"),
+    Path("crates/astrid-capsule-types/src/manifest/capability_value.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/caller_slot.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/ready_signal.rs"),

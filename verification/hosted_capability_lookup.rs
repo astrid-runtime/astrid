@@ -39,4 +39,19 @@ fn enumeration_preserves_only_admitted_snapshot(
     ).ok()
 }
 
+/// For each serialized field, enumeration and named lookup share the same held decision.
+fn manifest_field_introspection(
+    value: crate::capability_value::CapabilityValue, name_matches: bool,
+) -> (out: (bool, bool))
+    ensures out.1 == (name_matches && out.0),
+        out.0 == match value {
+            crate::capability_value::CapabilityValue::Flag(enabled) => enabled,
+            crate::capability_value::CapabilityValue::Allowlist(count) => count > 0,
+            crate::capability_value::CapabilityValue::Other => false,
+        },
+{
+    let held = crate::capability_value::is_held(value);
+    (held, name_matches && held)
+}
+
 }

@@ -186,6 +186,8 @@ mod hosted_config;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/sys/capability_lookup.rs"]
 mod guest_capability_lookup;
 mod hosted_capability_lookup;
+#[path = "../crates/astrid-capsule-types/src/manifest/capability_value.rs"]
+mod capability_value;
 #[path = "../crates/astrid-capsule/src/engine/wasm/caller_slot.rs"]
 mod caller_slot;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs"]
