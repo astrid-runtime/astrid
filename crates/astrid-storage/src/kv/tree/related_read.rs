@@ -5,9 +5,7 @@ use super::adapter::run_blocking;
 use crate::StorageResult;
 use crate::engine::KvProjectionEngine;
 use crate::kv::principal::KvPrincipalResolver;
-use crate::kv::{
-    KvEntry, KvRelatedKey, KvRelatedRead, composite_key, validate_key, validate_namespace,
-};
+use crate::kv::{KvRelatedKey, KvRelatedRead, composite_key, validate_key, validate_namespace};
 
 impl<P, I, R, E> TreeKvStore<P, I, R, E>
 where
@@ -30,10 +28,9 @@ where
         let blocking = self.blocking_store();
         run_blocking(move || {
             blocking.read(owner, |context, header| {
-                let pair = super::related_selection::read_pair(
-                    context,
-                    header,
-                    &first,
+                let entry = super::related_selection::read_entry(
+                    (context, header, &first),
+                    namespace.clone(),
                     |context, header, key| {
                         let value = context.projected_get(header, key)?;
                         Ok((context, value))
@@ -49,7 +46,7 @@ where
                     },
                     |context, header, (_, key)| context.projected_get(header, key),
                 )?;
-                Ok(match KvEntry::from_related(namespace, pair) {
+                Ok(match entry {
                     Some(row) => KvRelatedRead::Found(row),
                     None => KvRelatedRead::Missing,
                 })

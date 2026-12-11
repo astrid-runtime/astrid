@@ -1,4 +1,8 @@
 //! Thread one captured snapshot through a dependent point read.
+#[cfg(not(verus_keep_ghost))]
+use crate::kv::KvEntry;
+#[cfg(verus_keep_ghost)]
+use crate::kv_entry::KvEntry;
 use vstd::prelude::*;
 
 verus! {
@@ -184,6 +188,46 @@ pub(super) fn read_pair<C, H, K, Row, Key, V, E, First, Select, Read>(
         }
         Ok(None)
     }
+}
+
+/// Publish a namespaced row from the dependent read at the captured header.
+pub(super) fn read_entry<C,H,K,Row,E,First,Select,Read>(
+    request:(C,&H,K),namespace:String,load:First,select:Select,read:Read,
+) -> (out:Result<Option<KvEntry>,E>)
+    where First:FnOnce(C,&H,K)->Result<(C,Option<Row>),E>,
+        Select:FnOnce(Row)->Result<(String,Vec<u8>),E>,
+        Read:FnOnce(C,&H,&(String,Vec<u8>))->Result<Option<Vec<u8>>,E>,
+    requires load.requires((request.0,request.1,request.2)),
+        forall|next:C,row:Row|
+            #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) ==> select.requires((row,)),
+        forall|next:C,row:Row,target:(String,Vec<u8>)|
+            #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) &&
+            #[trigger] select.ensures((row,),Ok(target)) ==> read.requires((next,request.1,&target)),
+    ensures out matches Ok(Some(entry)) ==> entry.namespace == namespace &&
+        exists|next:C,row:Row,target:(String,Vec<u8>)|
+            #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) &&
+            #[trigger] select.ensures((row,),Ok(target)) && entry.key == target.0 &&
+            #[trigger] read.ensures((next,request.1,&target),Ok(Some(entry.value))),
+{
+    let pair = read_pair(request.0,request.1,request.2,load,select,read)?;
+    let entry = KvEntry::from_related(namespace,pair);
+    proof {
+        if let Some(entry) = &entry {
+            let (next,row,target,value) = choose|next:C,row:Row,target:(String,Vec<u8>),value:Vec<u8>|
+                #[trigger] load.ensures((request.0,request.1,request.2),Ok((next,Some(row)))) &&
+                #[trigger] select.ensures((row,),Ok(target)) &&
+                #[trigger] read.ensures((next,request.1,&target),Ok(Some(value))) &&
+                pair == Some((target,value));
+            assert(entry.key == target.0 && entry.value == value);
+            assert(exists|c:C,first:Row,key:(String,Vec<u8>)|
+                #[trigger] load.ensures((request.0,request.1,request.2),Ok((c,Some(first)))) &&
+                #[trigger] select.ensures((first,),Ok(key)) && entry.key == key.0 &&
+                #[trigger] read.ensures((c,request.1,&key),Ok(Some(entry.value)))) by {
+                assert(read.ensures((next,request.1,&target),Ok(Some(entry.value))));
+            }
+        }
+    }
+    Ok(entry)
 }
 
 }

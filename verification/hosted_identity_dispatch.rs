@@ -451,6 +451,22 @@ fn dependent_snapshot_address_stays_in_the_requested_namespace(
         { crate::encoding::composite(namespace, key.as_slice()) })
 }
 
+/// Compose both reads and the row publication using the same header.
+fn related_entry_keeps_second_read(
+    namespace:String,root:&u64,key:String,physical:Vec<u8>,value:Vec<u8>,
+) -> (out:Result<Option<crate::kv_entry::KvEntry>,u8>)
+    ensures out matches Ok(Some(row)) ==> row.namespace == namespace && row.key == key && row.value == value,
+{
+    crate::related_selection::read_entry(
+        (0u8,root,1u8),namespace,
+        |c:u8,_:&u64,k:u8| -> (out:Result<(u8,Option<u8>),u8>) ensures out == Ok((c,Some(k))), { Ok((c,Some(k))) },
+        |_:u8| -> (out:Result<(String,Vec<u8>),u8>) ensures out == Ok((key,physical)), { Ok((key,physical)) },
+        |_:u8,h:&u64,_:&(String,Vec<u8>)| -> (out:Result<Option<Vec<u8>>,u8>)
+            ensures out.is_ok() ==> *h == *root && out == Ok(Some(value)),
+        { if *h == *root { Ok(Some(value)) } else { Err(1u8) } },
+    )
+}
+
 fn related_snapshot_publishes_the_exact_key_and_value(
     namespace: String, key: String, physical: Vec<u8>, value: Vec<u8>,
 ) -> (out: Option<crate::kv_entry::KvEntry>)
