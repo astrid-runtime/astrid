@@ -3,6 +3,19 @@ use crate::tcp_destinations::{connect,Refusal};
 use vstd::prelude::*;
 
 verus! {
+/// Policy and display observe the same answer, including its port.
+fn dns_disclosure_preserves_the_allowed_endpoint(
+    endpoint:(u64,u16), allowed:u64,
+) -> (out:Option<(u64,u16)>)
+    ensures out == if endpoint.0 == allowed { Some(endpoint) } else { None },
+{
+    crate::tcp_destinations::disclose_answer(&endpoint,
+        |answer:&(u64,u16)| -> (allowed_answer:bool) ensures allowed_answer == (answer.0 == allowed),
+        { answer.0 == allowed },
+        |answer:&(u64,u16)| -> (display:(u64,u16)) ensures display == *answer, { *answer },
+    )
+}
+
 // The guest receives the child minted from the watcher inserted by this call.
 fn publish_tcp_readiness<W, P: Copy, C, E, B: crate::net_reservation::ReadinessTable<W,P,C,E>>(
     table: &mut B, watcher: W,

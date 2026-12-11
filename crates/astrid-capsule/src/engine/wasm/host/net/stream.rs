@@ -231,7 +231,13 @@ pub(super) async fn run_dns_worker<T: Send + 'static>(
 pub(super) fn disclose_dns_answers(answers: &[std::net::SocketAddr]) -> Vec<String> {
     super::destinations::disclose(
         answers,
-        |address| super::is_safe_ip(address.ip()).then(|| address.to_string()),
+        |address| {
+            super::destinations::disclose_answer(
+                address,
+                |address| super::is_safe_ip(address.ip()),
+                std::string::ToString::to_string,
+            )
+        },
         vstd::prelude::Ghost::assume_new(),
     )
 }

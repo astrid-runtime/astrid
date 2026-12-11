@@ -5,6 +5,21 @@ verus! {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Refusal { Empty, Denied }
 
+/// Format only the exact DNS answer that passed the disclosure policy.
+pub(super) fn disclose_answer<A,R,Check,Format>(
+    address:&A, check:Check, format:Format,
+) -> (out:Option<R>)
+    where Check:FnOnce(&A)->bool, Format:FnOnce(&A)->R,
+    requires check.requires((address,)),
+        check.ensures((address,),true) ==> format.requires((address,)),
+    ensures match out {
+        None => check.ensures((address,),false),
+        Some(display) => check.ensures((address,),true) && format.ensures((address,),display),
+    },
+{
+    if check(address) { Some(format(address)) } else { None }
+}
+
 /// Preserve the authorized DNS operands through write-ahead admission.
 pub(super) fn audited_endpoint<H,E>(host: H, port:u16, audit:Result<(),E>)
     -> (out:Result<(H,u16),E>)

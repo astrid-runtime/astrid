@@ -7,6 +7,16 @@ from .common import replace_once
 
 def audit_and_peer_defects():
     yield (
+        "DNS disclosure can format an endpoint other than the admitted answer",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
+        lambda s: replace_once(
+            s,
+            "Some(display) => check.ensures((address,),true) && format.ensures((address,),display),",
+            "Some(_) => check.ensures((address,),true),",
+        ),
+        Path("verification/hosted_tcp_destinations.rs"),
+    )
+    yield (
         "outbound TCP audit may replace the DNS endpoint",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/destinations.rs"),
         lambda source: replace_once(source,
