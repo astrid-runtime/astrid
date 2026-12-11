@@ -44,6 +44,7 @@ use crate::engine::wasm::host_state::{
 };
 
 pub(crate) mod client_lifecycle;
+mod dns;
 pub(crate) use client_lifecycle::disconnect_remaining_clients;
 mod bind_target;
 mod destinations;
@@ -905,49 +906,7 @@ impl net::Host for HostState {
     }
 
     fn lookup_host(&mut self, host: String) -> Result<Vec<String>, ErrorCode> {
-        validate_host(&host)?;
-        if !self.principal_egress_allows(&host, None) {
-            return Err(ErrorCode::CapabilityDenied);
-        }
-        let admission = self
-            .begin_host_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        let cancel = self.effective_cancel_token();
-        if let Some(ref gate) = self.security {
-            let capsule_id = self.capsule_id.as_str().to_owned();
-            let host_for_check = host.clone();
-            let gate = gate.clone();
-            let rt = self.runtime_handle.clone();
-            let semaphore = self.blocking_semaphore.clone();
-            // Port 0 here is "no specific port": the gate is being
-            // asked "may this capsule resolve this hostname?" rather
-            // than "may it connect to host:port?". Manifest entries
-            // that pin a port (`api.example.com:443`) must therefore
-            // have a permissive sibling (`api.example.com:*`) to
-            // permit resolution — strict per-port gating today
-            // requires splitting the manifest into resolve-only and
-            // connect-only entries. A dedicated `check_net_resolve`
-            // gate method is tracked as a future refinement so this
-            // overload of port 0 can be removed.
-            let check = util::bounded_block_on_cancellable(&rt, &semaphore, &cancel, async move {
-                gate.check_net_connect(&capsule_id, &host_for_check, 0)
-                    .await
-            })
-            .ok_or(ErrorCode::Closed)?;
-            if check.is_err() {
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        }
-
-        stream::lookup_dns(self, &cancel, admission, |work| {
-            stream::run_dns_worker(work, move || {
-                use std::net::ToSocketAddrs as _;
-                let addresses = (host.as_str(), 0)
-                    .to_socket_addrs()
-                    .map_err(|_| ErrorCode::NameUnresolvable)?;
-                Ok(addresses.collect())
-            })
-        })
+        dns::lookup_host(self, &host)
     }
 }
 

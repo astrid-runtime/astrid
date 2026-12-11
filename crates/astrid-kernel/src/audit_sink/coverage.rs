@@ -64,6 +64,7 @@ pub(super) fn action_actor(action: &AuditAction) -> Option<&CapsuleActor> {
         | AuditAction::FileDelete { actor, .. }
         | AuditAction::NetConnect { actor, .. }
         | AuditAction::NetBind { actor, .. }
+        | AuditAction::NetLookup { actor, .. }
         | AuditAction::NetAccept { actor, .. }
         | AuditAction::ProcessSpawn { actor, .. }
         | AuditAction::HttpRequest { actor, .. }
