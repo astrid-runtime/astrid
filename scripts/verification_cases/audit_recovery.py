@@ -194,3 +194,8 @@ def audit_durability_consumers():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(text, "Some(crate::related_selection::read_projected(overlay, key.as_slice(),", "Some(crate::related_selection::read_projected(&crate::overlay::OverlayMap::empty(), key.as_slice(),"),
     )
+    yield (
+        "audit delta readback returns unrelated bytes",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(text, "Some(Ok(value)) => Ok(value),\n        _ => { assert(false); Ok(None) },", "Some(Ok(_)) => Ok(None),\n        _ => { assert(false); Ok(None) },"),
+    )

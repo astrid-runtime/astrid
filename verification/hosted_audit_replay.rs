@@ -483,4 +483,50 @@ fn read_recovered_audit_overlay(
     )
 }
 
+/// An accepted recovered inline delta supplies its original bytes at the
+/// encoded audit key, or makes a deletion authoritative at that key.
+fn replay_audit_inline_delta(
+    namespace: &str, key: &str, root: crate::RootState, object: crate::ObjectId,
+    candidate: Option<Vec<u8>>,
+) -> (out: Result<Option<Vec<u8>>, crate::overlay_batch::Failure<u8>>)
+    ensures out matches Ok(value) ==> crate::kv_replacement::bytes(value)
+        == crate::kv_replacement::bytes(candidate),
+{
+    use crate::{checkpoint_totals::NodeTotals, checkpoint_value::ValueSlot,
+        delta_mutation::Mutation, overlay_batch as batch, replay_values::Bytes};
+    let (scope, encoded) = hosted_append_intent_address(namespace, key);
+    let address = crate::encoding::composite(scope.as_bytes(), encoded.as_str().as_bytes());
+    let ghost physical = address@;
+    let slot = match candidate { Some(bytes) => Some(ValueSlot::Inline(bytes)), None => None };
+    let rows = [Mutation { key: address, value: slot }];
+    let read = |_: (), _: Option<crate::ObjectId>, _: &Vec<u8>| -> (out: Result<((), Bytes), u8>)
+        ensures out == Ok(((), None)),
+    { Ok(((), None)) };
+    let value = |_: (), slot: &ValueSlot| -> (out: Result<((), Vec<u8>), u8>)
+        ensures out matches Ok(((), bytes)) ==> slot matches ValueSlot::Inline(source) && bytes@ == source@,
+    {
+        match slot { ValueSlot::Inline(bytes) => Ok(((), bytes.clone())), _ => Err(1u8) }
+    };
+    let initial = crate::overlay::OverlayMap::empty();
+    let totals = NodeTotals { entries: 0, logical_bytes: 0, quota_bytes: 0 };
+    assert(initial.ordered_snapshot());
+    let result = initial.recover(((), totals), None, object, &rows, read, value);
+    let ghost saved = result;
+    let (_, recovered, _) = result?;
+    proof {
+        let h = choose|h: Seq<batch::State<()>>| #[trigger] batch::history(((), initial.root, totals),
+            None, object, rows@, read, value, h) && h.len() == 2 && h.last().1 == recovered.root;
+        assert(saved is Ok);
+        assert(batch::transition(h[0], None, object, &rows@[0], read, value, Ok(h[1])));
+        let pair = choose|p: (Bytes, Bytes)| #[trigger] batch::installed(h[0], None, &rows@[0], read, value, h[1], p);
+        assert(recovered.value_at(physical) == Some(pair.1));
+        assert(crate::replay_values::finish((), None, crate::replay_values::borrowed(&rows@[0].value), value, Ok(((), pair))));
+        assert(crate::kv_replacement::bytes(pair.1) == crate::kv_replacement::bytes(candidate));
+    }
+    match read_recovered_audit_overlay(namespace, key, root, Some(root), &recovered, Ok(None)) {
+        Some(Ok(value)) => Ok(value),
+        _ => { assert(false); Ok(None) },
+    }
+}
+
 }
