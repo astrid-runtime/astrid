@@ -446,7 +446,10 @@ ID and loaded body only after both conditions hold. The production miss
 handler passes the captured WAL/index snapshot directly to checked read
 admission. A pending WAL body takes precedence over the indexed location.
 The same snapshot supplies the object ID and generation to both the read
-and the retention step.
+and the retention step. The shared-object cache probe runs only after the
+production lifecycle gate observes a usable engine or guarded recovery
+succeeds. A closed engine refuses the probe, and a recovery error is
+returned unchanged.
 Snapshot and point reads share
 the same decoded user UUID binding. The production snapshot address check
 proves that the exact returned key is a canonical `user/` address in the

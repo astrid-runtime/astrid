@@ -9,6 +9,32 @@ use vstd::{
 };
 
 verus! {
+pub(super) const LIFECYCLE_USABLE: u8 = 0;
+pub(super) const LIFECYCLE_CLOSED: u8 = 2;
+
+/// Serve a cached value only after lifecycle admission has succeeded.
+pub(super) fn with_usable_cache<T,E,R,F>(
+    observed:u8,closed:E,recover:R,probe:F,
+) -> (out:Result<T,E>)
+    where R:FnOnce()->Result<(),E>,F:FnOnce()->T,
+    requires observed != LIFECYCLE_CLOSED && observed != LIFECYCLE_USABLE ==> recover.requires(()),
+        (observed == LIFECYCLE_USABLE || observed != LIFECYCLE_CLOSED && recover.ensures((),Ok(()))) ==>
+            probe.requires(()),
+    ensures match out {
+        Ok(value) => observed != LIFECYCLE_CLOSED &&
+            (observed == LIFECYCLE_USABLE || recover.ensures((),Ok(()))) && probe.ensures((),value),
+        Err(error) => observed == LIFECYCLE_CLOSED && error == closed ||
+            observed != LIFECYCLE_CLOSED && observed != LIFECYCLE_USABLE && recover.ensures((),Err(error)),
+    },
+{
+    match observed {
+        LIFECYCLE_USABLE => {},
+        LIFECYCLE_CLOSED => return Err(closed),
+        _ => recover()?,
+    }
+    Ok(probe())
+}
+
 /// The opened file and its generation are replaced together under the reader lock.
 #[derive(Debug)]
 pub(super) struct Reader<F> {

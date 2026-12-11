@@ -4,6 +4,19 @@ use std::sync::Arc;
 use vstd::prelude::*;
 
 verus! {
+/// A cache hit preserves the supplied record and cannot bypass lifecycle recovery.
+fn cached_read<T>(observed:u8,recovery:Result<(),u8>,cached:T) -> (out:Result<T,u8>)
+    ensures out == match observed {
+        crate::read_admission::LIFECYCLE_USABLE => Ok(cached),
+        crate::read_admission::LIFECYCLE_CLOSED => Err(255u8),
+        _ => match recovery { Ok(()) => Ok(cached), Err(error) => Err(error) },
+    },
+{
+    let recover = || -> (out:Result<(),u8>) ensures out == recovery, { recovery };
+    let probe = || -> (out:T) ensures out == cached, { cached };
+    crate::read_admission::with_usable_cache(observed,255u8,recover,probe)
+}
+
 fn publish_one<P,F,I>(owner:&P,ids:&[ObjectId],id:ObjectId,loaded:ObjectRecord,probe:F,insert:I,
     cache:Ghost<spec_fn(P,ObjectId)->Option<Arc<ObjectRecord>>>)
     -> (out:Vec<Option<Arc<ObjectRecord>>>)

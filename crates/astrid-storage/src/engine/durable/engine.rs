@@ -2,13 +2,12 @@ use super::format::read_current_indexed_object;
 use super::read_admission::{self, Attempt};
 use super::{
     ARENA_FILE, ARENA_MAGIC, Arc, BTreeMap, BTreeSet, ClosureObjects, DurableEngine, DurableError,
-    DurableInner, FaultPoint, InsertOutcome, LIFECYCLE_CLOSED, LIFECYCLE_REQUIRES_RECOVERY,
-    LIFECYCLE_USABLE, ModelError, ObjectCacheStats, ObjectId, ObjectRecord,
-    PersistentObjectIdentity, Prepared, PrincipalCodec, PrincipalUsage, ProjectionCacheEntry,
-    ProjectionCacheKey, ROOT_FILE, RecoveryScope, RootSnapshot, RootState, RootTransaction,
-    append_frame, canonical_record_bytes, encode_object_frame, ensure_payload_limit, io_error,
-    live_files_mut, materialize_closure, read_indexed_object, read_indexed_objects,
-    usage_from_closure, validate_incremental_closure,
+    DurableInner, FaultPoint, InsertOutcome, LIFECYCLE_REQUIRES_RECOVERY, LIFECYCLE_USABLE,
+    ModelError, ObjectCacheStats, ObjectId, ObjectRecord, PersistentObjectIdentity, Prepared,
+    PrincipalCodec, PrincipalUsage, ProjectionCacheEntry, ProjectionCacheKey, ROOT_FILE,
+    RecoveryScope, RootSnapshot, RootState, RootTransaction, append_frame, canonical_record_bytes,
+    encode_object_frame, ensure_payload_limit, io_error, live_files_mut, materialize_closure,
+    read_indexed_object, read_indexed_objects, usage_from_closure, validate_incremental_closure,
 };
 use crate::engine::{KvIdentitySession, ProjectionObserver, ProjectionPhase};
 use crate::storage_model::ObjectIdentity;
@@ -94,8 +93,9 @@ where
     ) -> Result<Option<Arc<ObjectRecord>>, DurableError> {
         let mut recovery = RecoveryScope::default();
         loop {
-            self.ensure_cached_read_usable_with(&mut recovery)?;
-            if let Some(record) = self.object_cache.get(principal, id) {
+            if let Some(record) =
+                self.with_usable_cache(&mut recovery, || self.object_cache.get(principal, id))?
+            {
                 return Ok(Some(record));
             }
             let snapshot = {
@@ -279,11 +279,20 @@ where
         &self,
         recovery: &mut RecoveryScope,
     ) -> Result<(), DurableError> {
-        match self.lifecycle.load(std::sync::atomic::Ordering::Acquire) {
-            LIFECYCLE_USABLE => Ok(()),
-            LIFECYCLE_CLOSED => Err(DurableError::Closed),
-            _ => self.lock_usable_with(recovery).map(|_| ()),
-        }
+        self.with_usable_cache(recovery, || ())
+    }
+
+    fn with_usable_cache<T>(
+        &self,
+        recovery: &mut RecoveryScope,
+        probe: impl FnOnce() -> T,
+    ) -> Result<T, DurableError> {
+        read_admission::with_usable_cache(
+            self.lifecycle.load(std::sync::atomic::Ordering::Acquire),
+            DurableError::Closed,
+            || self.lock_usable_with(recovery).map(|_| ()),
+            probe,
+        )
     }
 
     pub(super) fn mark_requires_recovery(&self, inner: &mut DurableInner<P>) {

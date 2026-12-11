@@ -43,9 +43,8 @@ const FRAME_HEADER_LEN: u64 = arena_frame::WIDTH as u64;
 const FRAME_HEADER_LEN_USIZE: usize = arena_frame::WIDTH;
 #[cfg(test)]
 use arena_frame::CHECKSUM_START;
-const LIFECYCLE_USABLE: u8 = 0;
+use read_admission::{LIFECYCLE_CLOSED, LIFECYCLE_USABLE};
 const LIFECYCLE_REQUIRES_RECOVERY: u8 = 1;
-const LIFECYCLE_CLOSED: u8 = 2;
 
 /// Explicit durable-frame parser allocation boundary.
 ///

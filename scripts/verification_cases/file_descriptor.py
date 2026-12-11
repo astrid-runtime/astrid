@@ -60,6 +60,17 @@ def defects():
         Path("verification/hosted_batch_slots.rs"),
     )
 
+    yield (
+        "cache hit may bypass lifecycle recovery",
+        Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
+        lambda s: replace_once(
+            s,
+            "(observed == LIFECYCLE_USABLE || recover.ensures((),Ok(()))) && probe.ensures((),value)",
+            "probe.ensures((),value)",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+
     source = Path("crates/astrid-storage/src/content_dag/file_wire.rs")
     trace = Path("verification/hosted_file_descriptor.rs")
     for name, old, new in [
