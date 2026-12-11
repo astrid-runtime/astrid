@@ -1,7 +1,11 @@
 //! Validate the order and aggregate advertised by a checkpoint branch.
 use super::ObjectId;
 use super::{
-    checkpoint_page::Branch, checkpoint_range::Child, checkpoint_totals::NodeTotals, encoding,
+    checkpoint_descent::Loaded,
+    checkpoint_page::{Branch, Node},
+    checkpoint_range::Child,
+    checkpoint_totals::NodeTotals,
+    encoding,
 };
 use std::collections::BTreeMap;
 use vstd::prelude::*;
@@ -103,6 +107,55 @@ pub(super) fn enter_validation(marks:&mut BTreeMap<ObjectId,ValidationMark>,id:O
         prior == old(marks)@.get(id),
 {
     marks.insert(id,ValidationMark::Visiting)
+}
+
+pub(super) enum ExpansionError<E> { Cycle, Reused, Source(E) }
+
+pub(super) open spec fn loaded_children(handle:Loaded) -> Seq<Child<ObjectId,NodeTotals>> {
+    match handle.node {
+        Node::Leaf(_) => Seq::empty(),
+        Node::Branch(branch) => branch.children@,
+    }
+}
+
+/// Mark and load the scheduled page before making any new stack entries.
+pub(super) fn expand_validation<S,E,Load>(
+    stack:&mut Vec<(ObjectId,bool)>,marks:&mut BTreeMap<ObjectId,ValidationMark>,
+    state:S,object:ObjectId,load:Load,
+) -> (out:Result<(S,Loaded),ExpansionError<E>>)
+    where Load:FnOnce(S,ObjectId)->Result<(S,Loaded),E>,
+    requires btree_map_inv(old(marks)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        !old(marks)@.contains_key(object) ==> load.requires((state,object)),
+    ensures btree_map_inv(final(marks)),final(marks)@ == old(marks)@.insert(object,ValidationMark::Visiting),
+        match out {
+            Ok((next,page)) => !old(marks)@.contains_key(object) &&
+                load.ensures((state,object),Ok((next,page))) && final(stack)@ ==
+                    old(stack)@.push((object,true)) + pending_children(loaded_children(page),loaded_children(page).len() as int),
+            Err(error) => final(stack)@ == old(stack)@ && match error {
+                ExpansionError::Cycle => old(marks)@.get(object) == Some(ValidationMark::Visiting),
+                ExpansionError::Reused => old(marks)@.get(object) == Some(ValidationMark::Complete),
+                ExpansionError::Source(e) => !old(marks)@.contains_key(object) && load.ensures((state,object),Err(e)),
+            },
+        },
+{
+    match enter_validation(marks,object) {
+        Some(ValidationMark::Visiting) => return Err(ExpansionError::Cycle),
+        Some(ValidationMark::Complete) => return Err(ExpansionError::Reused),
+        None => {},
+    }
+    assert(!old(marks)@.contains_key(object));
+    let (next,page) = match load(state,object) {
+        Ok(result) => result,
+        Err(error) => return Err(ExpansionError::Source(error)),
+    };
+    assert(load.ensures((state,object),Ok((next,page))));
+    let children = match &page.node {
+        Node::Branch(branch) => branch.children.as_slice(),
+        Node::Leaf(_) => &[],
+    };
+    assert(children@ == loaded_children(page));
+    schedule_validation(stack,object,children);
+    Ok((next,page))
 }
 
 /// Mark the exact completed page without changing any other traversal marks.

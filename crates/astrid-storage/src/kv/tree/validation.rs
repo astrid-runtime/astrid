@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use crate::engine::KvProjectionEngine;
 use crate::storage_model::ObjectId;
 
-use super::checkpoint_summary::{self, ValidationMark};
+use super::checkpoint_summary::{self, ExpansionError, ValidationMark};
 use super::checkpoint_totals::TotalOverflow;
 use super::context::TreeContext;
 use super::node::{ChildPointer, Node, NodeHandle, NodeTotals, ValueSlot};
@@ -180,21 +180,21 @@ where
 
         while let Some((object, expanded)) = stack.pop() {
             if !expanded {
-                match checkpoint_summary::enter_validation(&mut marks, object) {
-                    Some(ValidationMark::Visiting) => {
-                        return Err(invalid(object, "persistent KV tree contains a cycle"));
+                checkpoint_summary::expand_validation(
+                    &mut stack,
+                    &mut marks,
+                    &mut *self,
+                    object,
+                    |context, address| {
+                        let page = context.node(address)?;
+                        Ok((context, page))
                     },
-                    Some(ValidationMark::Complete) => {
-                        return Err(invalid(object, "persistent KV tree reuses a page"));
-                    },
-                    None => {},
-                }
-                let handle = self.node(object)?;
-                let children = match &handle.node {
-                    Node::Branch(branch) => branch.children.as_slice(),
-                    Node::Leaf(_) => &[],
-                };
-                checkpoint_summary::schedule_validation(&mut stack, object, children);
+                )
+                .map_err(|error| match error {
+                    ExpansionError::Cycle => invalid(object, "persistent KV tree contains a cycle"),
+                    ExpansionError::Reused => invalid(object, "persistent KV tree reuses a page"),
+                    ExpansionError::Source(error) => error,
+                })?;
                 continue;
             }
 

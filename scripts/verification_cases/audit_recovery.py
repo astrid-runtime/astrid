@@ -1182,3 +1182,12 @@ def audit_durability_consumers():
             "let child = parent;",
         ),
     )
+    yield (
+        "checkpoint expansion loads a different scheduled page",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_summary.rs"),
+        lambda text: replace_once(
+            text,
+            "let (next,page) = match load(state,object) {",
+            "let (next,page) = match load(state,ObjectId::new([0;32])) {",
+        ),
+    )
