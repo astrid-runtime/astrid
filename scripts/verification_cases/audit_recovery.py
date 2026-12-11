@@ -732,3 +732,12 @@ def audit_durability_consumers():
             "    Some(Vec::new())\n}\n\n}",
         ),
     )
+    yield (
+        "terminal recursive child ignores its end-of-file status",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "        &mut output,child.ends_file,allowed);",
+            "        &mut output,true,allowed);",
+        ),
+    )

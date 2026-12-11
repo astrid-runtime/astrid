@@ -657,25 +657,25 @@ fn observed_leaf<'a>(chunk:&chunk_range::Chunk<'a>,base:u64,start:u64,end:u64,
 }
 
 /// The production admission and emission stages preserve the admitted record and refusals.
-fn append_final_leaf<'a>(record:&'a ObjectRecord,version:ObjectFormatVersion,length:u64,
-    bounds:(u32,u32),range:(u64,u64,u64),output:&mut chunk_range::RangeOutput,allowed:bool)
+fn append_leaf<'a>(record:&'a ObjectRecord,version:ObjectFormatVersion,length:u64,
+    bounds:(u32,u32),range:(u64,u64,u64),output:&mut chunk_range::RangeOutput,ends_file:bool,allowed:bool)
     -> (out:Result<Result<usize,chunk_range::Error>,u8>)
     ensures
-        !(chunk_range::valid(*record,version,length,1,0) && 1 <= length <= bounds.1)
+        !(chunk_range::valid(*record,version,length,1,0) && chunk_range::min_profile_bytes(1,bounds.0,ends_file) <= length <= bounds.1)
             ==> out == Err(3u8),
-        chunk_range::valid(*record,version,length,1,0) && 1 <= length <= bounds.1 && !allowed
+        chunk_range::valid(*record,version,length,1,0) && chunk_range::min_profile_bytes(1,bounds.0,ends_file) <= length <= bounds.1 && !allowed
             ==> out == Err(7u8),
         !(out matches Ok(Ok(_))) ==> final(output).snapshot() == old(output).snapshot(),
         out matches Ok(Ok(n)) ==> {
             let payload = record.contents().2;
             let lo = chunk_range::begin(range.0,range.1);
             let hi = chunk_range::limit(range.0,range.2,payload.len());
-            &&& chunk_range::valid(*record,version,length,1,0) && 1 <= length <= bounds.1 && allowed
+            &&& chunk_range::valid(*record,version,length,1,0) && chunk_range::min_profile_bytes(1,bounds.0,ends_file) <= length <= bounds.1 && allowed
             &&& 0 <= lo <= hi <= payload.len() && n == hi-lo
             &&& chunk_range::appended(old(output).snapshot(),final(output).snapshot(),payload.subrange(lo,hi))
         },
 {
-    let admitted = match admit_final_leaf(record,version,length,bounds.0,bounds.1) {
+    let admitted = match chunk_range::Chunk::admit(record,version,length,1,0,bounds,ends_file) {
         Ok(chunk) => {
             proof { chunk.observed_payload(); }
             Ok(chunk)
@@ -688,6 +688,47 @@ fn append_final_leaf<'a>(record:&'a ObjectRecord,version:ObjectFormatVersion,len
             ensures result == if allowed { Ok(()) } else { Err(7u8) },
         { if allowed { Ok(()) } else { Err(7u8) } },
     )
+}
+
+/// Establish the recursive append contract at depth zero using the production leaf path.
+fn append_terminal_child(prior:Vec<u8>,child:child_range::Child<ObjectRecord>,version:ObjectFormatVersion,
+    bounds:(u32,u32),range:(u64,u64),allowed:bool)
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
+    requires child.depth == 0, child.visit.chunks == 1,
+        child_range::intersects(child.visit,range.0,range.1), range.0 <= range.1,
+    ensures out matches Ok(bytes) ==> {
+        let v = child.visit;
+        let data = child.record.contents().2;
+        let lo = chunk_range::begin(v.base,range.0);
+        let hi = chunk_range::limit(v.base,range.1,data.len());
+        &&& chunk_range::valid(child.record,version,v.length,1,0)
+        &&& chunk_range::min_profile_bytes(1,bounds.0,child.ends_file) <= v.length <= bounds.1
+        &&& bytes@ == prior@ + data.subrange(lo,hi)
+        &&& bytes.len() as int == prior.len() + contribution(v,range.0,range.1)
+    },
+{
+    let v = child.visit;
+    let ghost original = prior@;
+    let mut bytes = prior;
+    let mut output = chunk_range::RangeOutput::Buffer(&mut bytes);
+    let ghost prefix = output.snapshot();
+    assert(prefix == chunk_range::Output::Bytes(original));
+    let out = append_leaf(&child.record,version,v.length,bounds,(v.base,range.0,range.1),
+        &mut output,child.ends_file,allowed);
+    let Ok(Ok(written)) = out else { return Err(chunk_range::Error::Outside); };
+    let ghost data = child.record.contents().2;
+    let ghost lo = chunk_range::begin(v.base,range.0);
+    let ghost hi = chunk_range::limit(v.base,range.1,data.len());
+    assert(chunk_range::appended(prefix,output.snapshot(),data.subrange(lo,hi)));
+    assert(data.len() == v.length);
+    proof { leaf_extent(v,child.record,range.0,range.1); }
+    assert(written == contribution(v,range.0,range.1));
+    let chunk_range::RangeOutput::Buffer(result) = output else {
+        assert(false);
+        return Err(chunk_range::Error::Outside);
+    };
+    assert(result@ == original + data.subrange(lo,hi));
+    Ok(result.clone())
 }
 
 /// Publish a node's assembled range through the checked child handoff and length gate.
