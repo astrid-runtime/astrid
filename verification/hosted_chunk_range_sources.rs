@@ -234,6 +234,57 @@ proof fn same_captured_record(id:ObjectId,left:ObjectRecord,right:ObjectRecord,s
     }
 }
 
+/// Supply the recursive worker with one logical record per captured object ID.
+fn captured_recursive_range<E,L>(node:super::ProofRangeNode,initial:Vec<u8>,version:ObjectFormatVersion,
+    limits:(usize,u64,(u32,u32)),range:(u64,u64),read:L,owner:u64,
+    Ghost(staged):Ghost<Map<ObjectId,ObjectRecord>>,
+    Ghost(warm):Ghost<Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>>,
+    Ghost(pending):Ghost<Map<ObjectId,ObjectRecord>>,Ghost(members):Ghost<Set<ObjectId>>,
+    generations:(u64,u64),Ghost(index):Ghost<Map<ObjectId,crate::ArenaLocation>>,
+    Ghost(image):Ghost<Seq<u8>>,scheme:crate::root_wire::Scheme,
+    Ghost(digest):Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where L:Fn(ObjectId)->Result<Option<ObjectRecord>,E>+Copy,
+    requires node.shape.logical_bytes == node.path.length, node.base_offset == node.path.base,
+        child_range::intersects(node.path,range.0,range.1), range.0 <= range.1,
+        forall|id:ObjectId| #[trigger] read.requires((id,)),
+        forall|id:ObjectId,r:ObjectRecord| #[trigger] read.ensures((id,),Ok(Some(r))) ==>
+            staged_or_durable(id,r,staged,&warm,owner,pending,members,generations.0,generations.1,index,image,scheme,digest),
+    ensures out matches Ok(bytes) ==> exists|source:spec_fn(ObjectId)->ObjectRecord|
+        bytes@ == initial@ + #[trigger] super::sourced_range(node.shape.tree_depth as nat,node.path,node.record,range,source)
+        && (forall|id:ObjectId,r:ObjectRecord| #[trigger] read.ensures((id,),Ok(Some(r))) ==>
+            r.same_contents(&source(id))),
+{
+    let ghost admits = |id:ObjectId,r:ObjectRecord|
+        staged_or_durable(id,r,staged,&warm,owner,pending,members,generations.0,generations.1,index,image,scheme,digest);
+    let source = Ghost(|id:ObjectId| choose|r:ObjectRecord| #[trigger] admits(id,r));
+    proof {
+        assert forall|id:ObjectId,r:ObjectRecord| #[trigger] read.ensures((id,),Ok(Some(r))) implies
+            r.same_contents(&(source@)(id)) by {
+            assert(admits(id,r));
+            assert(admits(id,(source@)(id)));
+            same_captured_record(id,r,(source@)(id),staged,&warm,owner,pending,members,generations,index,image,scheme,digest);
+        }
+    }
+    let batch = |ids:Vec<ObjectId>| -> (out:Result<Vec<Option<ObjectRecord>>,E>)
+        ensures out matches Ok(rows) ==> rows.len() == ids.len() &&
+            forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() ==>
+                rows@[i].unwrap().same_contents(&(source@)(ids@[i])),
+    {
+        let out = child_range::read_in_order(&ids,read);
+        proof {
+            if let Ok(rows) = &out {
+                assert forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() implies
+                    rows@[i].unwrap().same_contents(&(source@)(ids@[i])) by {
+                    assert(read.ensures((ids@[i],),Ok(rows@[i])));
+                }
+            }
+        }
+        out
+    };
+    super::append_sourced_range(node,initial,version,limits,range,batch,source)
+}
+
 spec fn staged_durable_batch(rows:Seq<(child_range::Visit,ObjectRecord)>,
     plan:Seq<child_range::Visit>,staged:Map<ObjectId,ObjectRecord>,
     warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,owner:u64,

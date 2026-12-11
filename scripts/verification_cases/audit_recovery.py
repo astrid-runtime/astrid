@@ -939,3 +939,12 @@ def audit_durability_consumers():
             "        crate::verified_record::same_decoded_record(Seq::empty(),40,scheme,a,b);",
         ),
     )
+    yield (
+        "captured recursion selects representatives for a different ID",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "    let source = Ghost(|id:ObjectId| choose|r:ObjectRecord| #[trigger] admits(id,r));",
+            "    let source = Ghost(|_id:ObjectId| choose|r:ObjectRecord| #[trigger] admits(node.object,r));",
+        ),
+    )
