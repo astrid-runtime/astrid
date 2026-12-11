@@ -201,6 +201,22 @@ proof fn ordered_prefix<R,F>(pairs:Seq<(child_range::Visit,R)>,
     }
 }
 
+/// Compose native child decoding with selection. The plan covers exactly the
+/// requested overlap with the header's complete logical extent.
+fn decoded_range<E,F>(bytes:&[u8],refs:&[crate::ObjectReference],capacity:u64,
+    logical:u64,chunks:u64,base:u64,start:u64,end:u64,profile:F)
+    -> (out:Option<Vec<child_range::Visit>>)
+    where F:Fn(usize,u64,u64)->Result<(),E>,
+    requires forall|i:usize,l:u64,c:u64| #[trigger] profile.requires((i,l,c)),
+    ensures out matches Some(plan) ==> start <= end ==> child_range::covered(plan@,start,end) ==
+        child_range::clip(base as int+logical,start,end)-child_range::clip(base as int,start,end),
+{
+    let Ok(rows) = child_range::tree_children(bytes,refs,capacity,logical,chunks,profile) else {
+        return None;
+    };
+    child_range::select(&rows,base,start,end)
+}
+
 /// Concatenate the contribution of each selected child in tree order.
 spec fn sibling_bytes<R>(pairs:Seq<(child_range::Visit,R)>,
     content:spec_fn(child_range::Visit,R)->Seq<u8>) -> Seq<u8>

@@ -272,3 +272,14 @@ def audit_durability_consumers():
             "if total_chunks != chunks { return Err(ChildError::Totals); }",
         ),
     )
+    yield (
+        "chunk range selection no longer guarantees the requested overlap",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "        out matches Some(plan) ==> start <= end ==> covered(plan@,start,end) ==\n"
+            "            clip(base as int+length(children@),start,end)-clip(base as int,start,end),",
+            "        true,",
+        ),
+        Path("verification/hosted_chunk_tree_range.rs"),
+    )

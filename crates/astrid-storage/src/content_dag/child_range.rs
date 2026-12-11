@@ -192,10 +192,28 @@ pub(super) open spec fn visits(children:Seq<(ObjectId,u64,u64)>, base:u64, start
     }
 }
 
+/// Clamp a file offset to the requested interval.
+pub(super) open spec fn clip(offset:int,start:u64,end:u64) -> int {
+    if offset <= start { start as int } else if offset >= end { end as int } else { offset }
+}
+
+pub(super) open spec fn covered(plan:Seq<Visit>,start:u64,end:u64) -> int
+    decreases plan.len(),
+{
+    if plan.len() == 0 { 0 } else {
+        let visit = plan.last();
+        covered(plan.drop_last(),start,end) +
+            clip(visit.base as int+visit.length,start,end) -
+            clip(visit.base as int,start,end)
+    }
+}
+
 pub(super) fn select(children:&[(ObjectId,u64,u64)],base:u64,start:u64,end:u64)
     -> (out:Option<Vec<Visit>>)
     ensures out.is_some() == (base + length(children@) <= u64::MAX),
         out matches Some(plan) ==> plan@ == visits(children@,base,start,end),
+        out matches Some(plan) ==> start <= end ==> covered(plan@,start,end) ==
+            clip(base as int+length(children@),start,end)-clip(base as int,start,end),
 {
     let mut chosen = Vec::new();
     let mut cursor = base;
@@ -203,6 +221,8 @@ pub(super) fn select(children:&[(ObjectId,u64,u64)],base:u64,start:u64,end:u64)
     while index < children.len()
         invariant index <= children.len(), cursor == base + length(children@.take(index as int)),
             chosen@ == visits(children@.take(index as int),base,start,end),
+            start <= end ==> covered(chosen@,start,end) ==
+                clip(cursor as int,start,end)-clip(base as int,start,end),
         decreases children.len()-index,
     {
         let (object,len,chunks) = children[index];
@@ -215,7 +235,12 @@ pub(super) fn select(children:&[(ObjectId,u64,u64)],base:u64,start:u64,end:u64)
             return None;
         };
         if start < next && end > cursor {
+            let ghost previous = chosen@;
             chosen.push(Visit { index,object,length:len,chunks,base:cursor });
+            assert(chosen@.drop_last() =~= previous);
+            assert(chosen@.last().base as int+chosen@.last().length == next);
+        } else {
+            assert(start <= end ==> clip(next as int,start,end) == clip(cursor as int,start,end));
         }
         cursor = next;
         index = index.saturating_add(1);
