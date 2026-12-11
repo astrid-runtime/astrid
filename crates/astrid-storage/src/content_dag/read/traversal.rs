@@ -552,47 +552,46 @@ fn append_tree_range<S: ContentSource>(
             },
         })?;
     drop(selected);
-    for child in loaded {
-        child_range::descend(child, |visit, record| {
-            let child_path = if traversal.boundaries.is_some() {
-                let mut child_path = path.clone();
-                child_path.push(TreeStep {
-                    tree: object,
-                    child_index: u16::try_from(visit.index)
-                        .map_err(|_| ContentError::LengthOverflow)?,
-                    child_count,
-                });
-                child_path
-            } else {
-                Vec::new()
-            };
-            let (tree_depth, ends_file) = child_range::child_context(
-                shape.tree_depth,
-                shape.ends_file,
-                visit.index,
-                usize::from(child_count),
-            );
-            let child_shape = ExpectedShape {
-                logical_bytes: visit.length,
-                chunk_count: visit.chunks,
-                tree_depth,
-                profile: shape.profile,
-                ends_file,
-            };
-            append_loaded_range(
-                source,
-                TraversalNode {
-                    object: visit.object,
-                    record,
-                    shape: child_shape,
-                    base_offset: visit.base,
-                    path: child_path,
-                },
-                traversal,
-            )
-        })?;
-    }
-    Ok(())
+    child_range::descend_in_order(loaded, traversal, |traversal, visit, record| {
+        let child_path = if traversal.boundaries.is_some() {
+            let mut child_path = path.clone();
+            child_path.push(TreeStep {
+                tree: object,
+                child_index: u16::try_from(visit.index)
+                    .map_err(|_| ContentError::LengthOverflow)?,
+                child_count,
+            });
+            child_path
+        } else {
+            Vec::new()
+        };
+        let (tree_depth, ends_file) = child_range::child_context(
+            shape.tree_depth,
+            shape.ends_file,
+            visit.index,
+            usize::from(child_count),
+        );
+        let child_shape = ExpectedShape {
+            logical_bytes: visit.length,
+            chunk_count: visit.chunks,
+            tree_depth,
+            profile: shape.profile,
+            ends_file,
+        };
+        append_loaded_range(
+            source,
+            TraversalNode {
+                object: visit.object,
+                record,
+                shape: child_shape,
+                base_offset: visit.base,
+                path: child_path,
+            },
+            traversal,
+        )?;
+        Ok(traversal)
+    })
+    .map(|_| ())
 }
 
 fn load_chunk_at_offset<S: ContentSource>(

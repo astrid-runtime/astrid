@@ -237,3 +237,8 @@ def audit_durability_consumers():
         Path("crates/astrid-storage/src/content_dag/child_range.rs"),
         lambda text: replace_once(text, "parent_ends && position.saturating_add(1)==children", "parent_ends"),
     )
+    yield (
+        "chunk recursion reports success with an unvisited child",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(text, "        assert(pair == pairs@[n]);", "        if pair.0.index == 0 { return Ok(state); }\n        assert(pair == pairs@[n]);"),
+    )

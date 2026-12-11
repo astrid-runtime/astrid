@@ -1,6 +1,8 @@
 //! Select chunk-tree children for a range using their decoded order and lengths.
 use super::ObjectId;
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
 #[derive(Clone, Copy)]
@@ -180,6 +182,61 @@ pub(super) fn descend<R,T,E,VisitChild>(
     ensures visit.ensures((pair.0,pair.1),out),
 {
     visit(pair.0,pair.1)
+}
+
+/// Thread traversal state through the loaded children in their original order.
+pub(super) fn descend_in_order<R,S,E,F>(pairs:Vec<(Visit,R)>,initial:S,visit:F)
+    -> (out:Result<S,E>)
+    where F:Fn(S,Visit,R)->Result<S,E>,
+    requires forall|state:S,v:Visit,r:R| #[trigger] visit.requires((state,v,r)),
+    ensures exists|states:Seq<S>| #[trigger] states.first() == initial &&
+        1 <= states.len() <= pairs.len()+1 &&
+        (forall|i:int| 0 <= i < states.len()-1 ==>
+            #[trigger] visit.ensures((states[i],pairs@[i].0,pairs@[i].1),Ok(states[i+1]))) &&
+        match out {
+            Ok(state) => states.len() == pairs.len()+1 && states.last() == state,
+            Err(error) => states.len() <= pairs.len() &&
+                visit.ensures((states.last(),pairs@[states.len()-1].0,pairs@[states.len()-1].1),Err(error)),
+        },
+{
+    let mut state = initial;
+    let mut iter = pairs.into_iter();
+    let ghost mut steps = seq![initial];
+    let ghost mut n = 0int;
+    loop
+        invariant 0 <= n <= pairs.len(), iter.remaining() == pairs@.skip(n),
+            steps.len() == n+1, steps.first() == initial, steps.last() == state,
+            forall|s:S,v:Visit,r:R| #[trigger] visit.requires((s,v,r)),
+            forall|i:int| 0 <= i < n ==>
+                #[trigger] visit.ensures((steps[i],pairs@[i].0,pairs@[i].1),Ok(steps[i+1])),
+        decreases pairs.len()-n,
+    {
+        let Some(pair) = iter.next() else {
+            assert(n == pairs.len());
+            return Ok(state);
+        };
+        assert(pair == pairs@[n]);
+        match descend(pair, |v:Visit,r:R| -> (result:Result<S,E>)
+            requires visit.requires((state,v,r)),
+            ensures visit.ensures((state,v,r),result),
+        { visit(state,v,r) }) {
+            Ok(next) => {
+                let ghost previous = steps;
+                proof {
+                    steps = steps.push(next);
+                    assert forall|i:int| 0 <= i < n+1 implies
+                        #[trigger] visit.ensures((steps[i],pairs@[i].0,pairs@[i].1),Ok(steps[i+1])) by {
+                        if i < n {
+                            assert(steps[i] == previous[i] && steps[i+1] == previous[i+1]);
+                        }
+                    };
+                    n = n+1;
+                }
+                state = next;
+            },
+            Err(error) => { return Err(error); },
+        }
+    }
 }
 
 }

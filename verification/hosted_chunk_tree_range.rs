@@ -153,6 +153,54 @@ fn recursive_child_context(depth:u32,parent_ends:bool,visit:child_range::Visit,c
     child_range::child_context(depth,parent_ends,visit.index,count)
 }
 
+/// The native sibling loop gives recursion the loaded pairs in exact input order.
+fn recursive_order<R>(pairs:Vec<(child_range::Visit,R)>)
+    -> (out:Result<Vec<(child_range::Visit,R)>,()>)
+    ensures out matches Ok(seen) ==> seen@ == pairs@,
+{
+    let visit = |mut seen:Vec<(child_range::Visit,R)>, child:child_range::Visit, record:R|
+        -> (out:Result<Vec<(child_range::Visit,R)>,()>)
+        ensures out matches Ok(next) && next@ == seen@.push((child,record)),
+    {
+        seen.push((child,record));
+        Ok(seen)
+    };
+    let out = child_range::descend_in_order(pairs,Vec::new(),visit);
+    if let Ok(ref seen) = out {
+        let ghost states = choose|states:Seq<Vec<(child_range::Visit,R)>>|
+            #[trigger] states.last() == *seen && states.len() == pairs.len()+1
+            && states.first().len() == 0 &&
+            forall|i:int| 0 <= i < pairs.len() ==>
+                #[trigger] visit.ensures((states[i],pairs@[i].0,pairs@[i].1),Ok(states[i+1]));
+        proof {
+            ordered_prefix(pairs@, states, visit, pairs.len() as nat);
+            assert(pairs@.take(pairs.len() as int) =~= pairs@);
+        }
+    }
+    out
+}
+
+proof fn ordered_prefix<R,F>(pairs:Seq<(child_range::Visit,R)>,
+    states:Seq<Vec<(child_range::Visit,R)>>,visit:F,n:nat)
+    where F:Fn(Vec<(child_range::Visit,R)>,child_range::Visit,R)->Result<Vec<(child_range::Visit,R)>,()>,
+    requires n <= pairs.len(), states.len() == pairs.len()+1, states.first().len() == 0,
+        forall|i:int| 0 <= i < pairs.len() ==>
+            #[trigger] visit.ensures((states[i],pairs[i].0,pairs[i].1),Ok(states[i+1])),
+        forall|seen:Vec<(child_range::Visit,R)>,v:child_range::Visit,r:R,next:Vec<(child_range::Visit,R)>|
+            #[trigger] visit.ensures((seen,v,r),Ok(next)) ==> next@ == seen@.push((v,r)),
+    ensures states[n as int]@ == pairs.take(n as int),
+    decreases n,
+{
+    if n == 0 {
+        assert(pairs.take(0) =~= Seq::empty());
+    } else {
+        let i = n as int-1;
+        ordered_prefix(pairs,states,visit,(n-1) as nat);
+        assert(visit.ensures((states[i],pairs[i].0,pairs[i].1),Ok(states[i+1])));
+        assert(pairs.take(i).push(pairs[i]) =~= pairs.take(i+1));
+    }
+}
+
 /// Follow ordered batch loading through validation and release of a crossing range.
 fn crossing<L>(children:&[(ObjectId,u64,u64)], version:ObjectFormatVersion, load:L,
     from:u64, to:u64, table:Ghost<spec_fn(ObjectId)->ObjectRecord>)
