@@ -7,6 +7,23 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "dependent snapshot can discard a read or selection error",
+        Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
+        lambda text: replace_once(
+            text,
+            "        Err(error) => load.ensures((context, header, first), Err(error))\n"
+            "            || (exists|next: C, row: Row|\n"
+            "                #[trigger] load.ensures((context, header, first), Ok((next, Some(row))))\n"
+            "                && #[trigger] select.ensures((row,), Err(error)))\n"
+            "            || (exists|next: C, row: Row, key: Key|\n"
+            "                #[trigger] load.ensures((context, header, first), Ok((next, Some(row))))\n"
+            "                && #[trigger] select.ensures((row,), Ok(key))\n"
+            "                && #[trigger] read.ensures((next, header, &key), Err(error))),",
+            "        Err(_) => true,",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "dependent snapshot target can leave its namespace",
         Path("crates/astrid-storage/src/kv/tree/related_selection.rs"),
         lambda text: replace_once(

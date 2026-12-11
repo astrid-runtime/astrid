@@ -42,7 +42,14 @@ pub(super) fn read_pair<C, H, K, Row, Key, V, E, First, Select, Read>(
                 #[trigger] load.ensures((context, header, first), Ok((next, Some(row))))
                 && #[trigger] select.ensures((row,), Ok(key))
                 && #[trigger] read.ensures((next, header, &key), Ok(None))),
-        Err(_) => true,
+        Err(error) => load.ensures((context, header, first), Err(error))
+            || (exists|next: C, row: Row|
+                #[trigger] load.ensures((context, header, first), Ok((next, Some(row))))
+                && #[trigger] select.ensures((row,), Err(error)))
+            || (exists|next: C, row: Row, key: Key|
+                #[trigger] load.ensures((context, header, first), Ok((next, Some(row))))
+                && #[trigger] select.ensures((row,), Ok(key))
+                && #[trigger] read.ensures((next, header, &key), Err(error))),
     },
 {
     let (next_context, row) = load(context, header, first)?;
@@ -56,7 +63,22 @@ pub(super) fn read_pair<C, H, K, Row, Key, V, E, First, Select, Read>(
         return Ok(None);
     };
     let key = select(row)?;
-    let value = read(next_context, header, &key)?;
+    let value = match read(next_context, header, &key) {
+        Ok(value) => value,
+        Err(error) => {
+            proof {
+                assert(exists|next: C, selected: Row, target: Key|
+                    #[trigger] load.ensures((context, header, first), Ok((next, Some(selected))))
+                    && #[trigger] select.ensures((selected,), Ok(target))
+                    && #[trigger] read.ensures((next, header, &target), Err(error))) by {
+                    assert(load.ensures((context, header, first), Ok((next_context, Some(row))))
+                        && select.ensures((row,), Ok(key))
+                        && read.ensures((next_context, header, &key), Err(error)));
+                }
+            }
+            return Err(error);
+        },
+    };
     if let Some(value) = value {
         let result = Ok(Some((key, value)));
         proof {

@@ -289,6 +289,33 @@ fn related_identity_read_keeps_the_sampled_root(
     )
 }
 
+fn related_snapshot_propagates_the_first_error(
+    first: Result<Option<u64>, u8>, target: Result<u64, u8>, second: Result<Option<u64>, u8>,
+) -> (out: Result<Option<(u64, u64)>, u8>)
+    ensures out == match first {
+        Err(error) => Err(error),
+        Ok(None) => Ok(None),
+        Ok(Some(_)) => match target {
+            Err(error) => Err(error),
+            Ok(key) => match second {
+                Err(error) => Err(error),
+                Ok(None) => Ok(None),
+                Ok(Some(value)) => Ok(Some((key, value))),
+            },
+        },
+    },
+{
+    crate::related_selection::read_pair(
+        (), &(), (),
+        |_: (), _: &(), _: ()| -> (loaded: Result<((), Option<u64>), u8>)
+            ensures loaded == match first { Ok(row) => Ok(((), row)), Err(error) => Err(error) },
+        { match first { Ok(row) => Ok(((), row)), Err(error) => Err(error) } },
+        |_: u64| -> (selected: Result<u64, u8>) ensures selected == target, { target },
+        |_: (), _: &(), _: &u64| -> (value: Result<Option<u64>, u8>) ensures value == second,
+        { second },
+    )
+}
+
 fn dependent_snapshot_address_stays_in_the_requested_namespace(
     namespace: &[u8], key: Vec<u8>,
 ) -> (out: (Vec<u8>, Vec<u8>))
