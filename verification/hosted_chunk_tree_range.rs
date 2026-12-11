@@ -765,7 +765,7 @@ fn append_leaf<'a>(record:&'a ObjectRecord,version:ObjectFormatVersion,shape:chi
     )
 }
 
-type ProofRangeNode = child_range::RangeNode<ObjectRecord,(),child_range::Visit>;
+pub(super) type ProofRangeNode = child_range::RangeNode<ObjectRecord,(),child_range::Visit>;
 
 spec fn terminal_node(node:ProofRangeNode, range:(u64,u64)) -> bool {
     &&& node.shape.tree_depth == 0 && node.shape.chunk_count == 1
@@ -1092,7 +1092,7 @@ spec fn sourced_tree(range:(u64,u64),source:spec_fn(ObjectId)->ObjectRecord)
     |_d:nat,v:child_range::Visit,r:ObjectRecord| sourced_children(r,v.base,range,source)
 }
 
-spec fn sourced_range(depth:nat,visit:child_range::Visit,record:ObjectRecord,
+pub(super) closed spec fn sourced_range(depth:nat,visit:child_range::Visit,record:ObjectRecord,
     range:(u64,u64),source:spec_fn(ObjectId)->ObjectRecord) -> Seq<u8>
 {
     reconstructed_bytes(depth,visit,record,
@@ -1151,7 +1151,7 @@ proof fn exact_inner_range(node:ProofRangeNode,limits:(usize,u64,(u32,u32)),rang
 }
 
 /// Reconstruct the selected records with a checked recursive call at each child.
-fn append_sourced_range<E,B>(node:ProofRangeNode,initial:Vec<u8>,version:ObjectFormatVersion,
+pub(super) fn append_sourced_range<E,B>(node:ProofRangeNode,initial:Vec<u8>,version:ObjectFormatVersion,
     limits:(usize,u64,(u32,u32)),range:(u64,u64),read:B,source:Ghost<spec_fn(ObjectId)->ObjectRecord>)
     -> (out:Result<Vec<u8>,chunk_range::Error>)
     where B:Fn(Vec<ObjectId>)->Result<Vec<Option<ObjectRecord>>,E>+Copy,

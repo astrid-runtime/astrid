@@ -272,6 +272,60 @@ fn decode_spilled_intent<Open,Read,Decode,R,E>(
     result
 }
 
+/// Reconstruct the entire selected spill from a stable source before decode.
+fn decode_recursive_spill<B,Decode,R,Error>(
+    wrapper:&crate::ObjectRecord,length:u64,maximum:u32,file:crate::ObjectId,node:crate::hosted_chunk_tree_range::ProofRangeNode,
+    version:crate::ObjectFormatVersion,limits:(usize,u64,(u32,u32)),read:B,decode:Decode,
+    read_error:Error,wrapper_error:Error,descriptor_error:Error,source:Ghost<spec_fn(crate::ObjectId)->crate::ObjectRecord>,
+) -> (out:Result<Option<R>,Error>)
+    where Error:Copy, B:Fn(Vec<crate::ObjectId>)->Result<Vec<Option<crate::ObjectRecord>>,Error>+Copy,
+        Decode:FnOnce(&Vec<u8>)->Result<R,Error>,
+    requires length > 0, node.path.base == 0, node.base_offset == 0,
+        node.path.length == length, node.shape.logical_bytes == length,
+        forall|ids:Vec<crate::ObjectId>| #[trigger] read.requires((ids,)),
+        forall|ids:Vec<crate::ObjectId>,rows:Vec<Option<crate::ObjectRecord>>,i:int|
+            #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
+            && (#[trigger] rows@[i]).is_some() ==> rows@[i].unwrap().same_contents(&(source@)(ids@[i])),
+        forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
+    ensures out matches Ok(Some(intent)) ==> crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
+        && exists|bytes:Vec<u8>| #[trigger] decode.ensures((&bytes,),Ok(intent))
+            && bytes@ == crate::hosted_chunk_tree_range::sourced_range(
+                node.shape.tree_depth as nat,node.path,node.record,(0u64,length),source@),
+{
+    let contents = Ghost(|_file:crate::ObjectId| crate::hosted_chunk_tree_range::sourced_range(
+        node.shape.tree_depth as nat,node.path,node.record,(0u64,length),source@));
+    let open = |id:crate::ObjectId| -> (result:Result<(crate::ObjectId,u64,bool),Error>)
+        ensures result matches Ok(opened) ==> id == file && opened == (file,length,true),
+    {
+        if id.same(&file) { Ok((file,length,true)) } else { Err(descriptor_error) }
+    };
+    let reconstruct = |opened:(crate::ObjectId,u64,bool)| -> (result:Result<Vec<u8>,Error>)
+        ensures result matches Ok(bytes) ==> bytes@ == (contents@)(opened.0),
+    {
+        match crate::hosted_chunk_tree_range::append_sourced_range(
+            node,Vec::new(),version,limits,(0,length),read,source)
+        {
+            Ok(bytes) => Ok(bytes),
+            Err(_) => Err(read_error),
+        }
+    };
+    let out = decode_spilled_intent(wrapper,length,maximum,open,reconstruct,decode,
+        wrapper_error,descriptor_error,contents);
+    if let Ok(Some(intent)) = &out {
+        proof {
+            let (selected,bytes) = choose|selected:crate::ObjectId,bytes:Vec<u8>|
+                crate::spill_record::file_target(wrapper,length,maximum) == Ok(selected)
+                && open.ensures((selected,),Ok((selected,length,true)))
+                && #[trigger] reconstruct.ensures(((selected,length,true),),Ok(bytes))
+                && bytes@ == (contents@)(selected) && decode.ensures((&bytes,),Ok(*intent));
+            assert(selected == file);
+            assert(exists|raw:Vec<u8>| #[trigger] decode.ensures((&raw,),Ok(*intent))
+                && raw@ == (contents@)(file));
+        }
+    }
+    out
+}
+
 /// Recovery can remove only the address selected for the append intent, and
 /// only once pending-state restoration succeeds.
 fn replay_removes_intent_at_its_address<'a>(

@@ -966,3 +966,12 @@ def audit_durability_consumers():
             "    let result = crate::audit_binding::decode_intent(Some(Vec::new()),decode);",
         ),
     )
+    yield (
+        "audit spill reconstruction changes the full-file start offset",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "            node,Vec::new(),version,limits,(0,length),read,source)",
+            "            node,Vec::new(),version,limits,(1,length),read,source)",
+        ),
+    )
