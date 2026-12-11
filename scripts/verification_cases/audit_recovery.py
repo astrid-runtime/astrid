@@ -292,3 +292,12 @@ def audit_durability_consumers():
             "    append_chunk_siblings(pairs,Vec::new(),version,start,end)?;\n    Ok(Vec::new())",
         ),
     )
+    yield (
+        "inner range skips its decoded children",
+        Path("verification/hosted_chunk_tree_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    let out = append_siblings(pairs,Vec::new(),append,child_bytes);",
+            "    let out = append_siblings(Vec::new(),Vec::new(),append,child_bytes);",
+        ),
+    )

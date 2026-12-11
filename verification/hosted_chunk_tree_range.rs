@@ -396,6 +396,73 @@ fn leaf_range<L>(children:&[(ObjectId,u64,u64)],version:ObjectFormatVersion,read
     out
 }
 
+/// Lift the child reconstruction contract through one decoded inner node.
+fn inner_range<R,E,P,L,F>(bytes:&[u8],refs:&[crate::ObjectReference],capacity:u64,
+    node:child_range::Visit,start:u64,end:u64,profile:P,read:L,append:F,
+    record_at:Ghost<spec_fn(ObjectId)->R>,
+    child_bytes:Ghost<spec_fn(child_range::Visit,R)->Seq<u8>>)
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where P:Fn(usize,u64,u64)->Result<(),E>,
+        L:Fn(ObjectId)->Result<Option<R>,u8>,
+        F:Fn(Vec<u8>,child_range::Visit,R)->Result<Vec<u8>,chunk_range::Error>,
+    requires start <= end,
+        forall|i:usize,l:u64,c:u64| #[trigger] profile.requires((i,l,c)),
+        forall|id:ObjectId| #[trigger] read.requires((id,)),
+        forall|id:ObjectId,r:Result<Option<R>,u8>|
+            #[trigger] read.ensures((id,),r) ==> r == Ok(Some((record_at@)(id))),
+        forall|prior:Vec<u8>,v:child_range::Visit,r:R| #[trigger] append.requires((prior,v,r)),
+        forall|prior:Vec<u8>,v:child_range::Visit,r:R,next:Vec<u8>|
+            #[trigger] append.ensures((prior,v,r),Ok(next)) ==> next@ == prior@ + (child_bytes@)(v,r),
+        forall|v:child_range::Visit| #[trigger] child_range::intersects(v,start,end) ==>
+            (child_bytes@)(v,(record_at@)(v.object)).len() == contribution(v,start,end),
+    ensures out matches Ok(result) ==> result.len() == contribution(node,start,end)
+        && (exists|rows:Seq<(ObjectId,u64,u64)>, loaded:Seq<(child_range::Visit,R)>|
+            #![trigger sibling_bytes(loaded,child_bytes@), child_range::length(rows)]
+            sibling_bytes(loaded,child_bytes@) == result@ &&
+            rows.len() == refs.len() && child_range::length(rows) == node.length &&
+            child_range::count_chunks(rows) == node.chunks &&
+            (forall|i:int| 0 <= i < rows.len() ==>
+                child_range::admitted_child(bytes@,refs@,capacity,profile,i,#[trigger] rows[i])) &&
+            {
+                let plan = child_range::visits(rows,node.base,start,end);
+                loaded.len() == plan.len() &&
+                forall|j:int| 0 <= j < loaded.len() ==>
+                    #[trigger] loaded[j] == (plan[j],(record_at@)(plan[j].object))
+            }),
+{
+    let Ok(rows) = child_range::tree_children(bytes,refs,capacity,node.length,node.chunks,profile) else {
+        return Err(chunk_range::Error::Outside);
+    };
+    let plan = child_range::select(&rows,node.base,start,end).ok_or(chunk_range::Error::Overflow)?;
+    let Ok(pairs) = load_visits(&plan,read,Ghost(|id:ObjectId| Ok::<Option<R>,u8>(Some((record_at@)(id))))) else {
+        return Err(chunk_range::Error::Outside);
+    };
+    proof {
+        assert forall|i:int| 0 <= i < plan.len() implies {
+            let pair = #[trigger] pairs@[i];
+            pair.0 == plan@[i] &&
+                (child_bytes@)(pair.0,pair.1).len() == contribution(plan@[i],start,end)
+        } by {
+            let v = plan@[i];
+            assert(child_range::intersects(v,start,end));
+            assert(pairs@[i].0 == v);
+            assert(Ok::<Option<R>,u8>(Some((record_at@)(v.object))) == Ok(Some(pairs@[i].1)));
+            assert(pairs@[i].1 == (record_at@)(v.object));
+        }
+        sibling_extent(pairs@,plan@,child_bytes@,start,end);
+    }
+    let out = append_siblings(pairs,Vec::new(),append,child_bytes);
+    if let Ok(ref result) = out {
+        assert(result@ =~= sibling_bytes(pairs@,child_bytes@));
+        assert forall|j:int| 0 <= j < pairs.len() implies
+            #[trigger] pairs@[j] == (plan@[j],(record_at@)(plan@[j].object)) by {
+            assert(pairs@[j].0 == plan@[j]);
+            assert(Ok::<Option<R>,u8>(Some((record_at@)(plan@[j].object))) == Ok(Some(pairs@[j].1)));
+        }
+    }
+    out
+}
+
 /// Follow ordered batch loading through validation and release of a crossing range.
 fn crossing<L>(children:&[(ObjectId,u64,u64)], version:ObjectFormatVersion, load:L,
     from:u64, to:u64, table:Ghost<spec_fn(ObjectId)->ObjectRecord>)
