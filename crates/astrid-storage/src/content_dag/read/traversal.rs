@@ -571,38 +571,39 @@ fn append_tree_range<S: ContentSource>(
         } else {
             Vec::new()
         };
-        child_range::recursive_child(
-            visit,
-            record,
-            shape.tree_depth,
-            shape.ends_file,
-            usize::from(child_count),
+        child_range::append_child(
+            (visit, record),
+            traversal,
+            (shape.tree_depth, shape.ends_file, usize::from(child_count)),
+            |traversal, child| {
+                let child_shape = ExpectedShape {
+                    logical_bytes: child.visit.length,
+                    chunk_count: child.visit.chunks,
+                    tree_depth: child.depth,
+                    profile: shape.profile,
+                    ends_file: child.ends_file,
+                };
+                append_loaded_range(
+                    source,
+                    TraversalNode {
+                        object: child.visit.object,
+                        record: child.record,
+                        shape: child_shape,
+                        base_offset: child.visit.base,
+                        path: child_path,
+                    },
+                    traversal,
+                )?;
+                Ok(traversal)
+            },
+            || {
+                ContentError::InvalidObject {
+                    object,
+                    detail: "invalid recursive chunk-tree child",
+                }
+                .into()
+            },
         )
-        .ok_or(ContentError::InvalidObject {
-            object,
-            detail: "invalid recursive chunk-tree child",
-        })?
-        .append(traversal, |traversal, child| {
-            let child_shape = ExpectedShape {
-                logical_bytes: child.visit.length,
-                chunk_count: child.visit.chunks,
-                tree_depth: child.depth,
-                profile: shape.profile,
-                ends_file: child.ends_file,
-            };
-            append_loaded_range(
-                source,
-                TraversalNode {
-                    object: child.visit.object,
-                    record: child.record,
-                    shape: child_shape,
-                    base_offset: child.visit.base,
-                    path: child_path,
-                },
-                traversal,
-            )?;
-            Ok(traversal)
-        })
     })
     .map(|_| ())
 }

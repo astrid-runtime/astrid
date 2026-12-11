@@ -560,6 +560,35 @@ impl<R> Child<R> {
     }
 }
 
+/// Hand a checked child, with its original state, to the recursive worker.
+pub(super) fn append_child<R,S,E,F,G>(pair:(Visit,R),state:S,context:(u32,bool,usize),step:F,reject:G)
+    -> (out:Result<S,E>)
+    where F:FnOnce(S,Child<R>)->Result<S,E>, G:FnOnce()->E,
+    requires
+        forall|child:Child<R>| admitted_child_context(pair,context,child) ==> #[trigger] step.requires((state,child)),
+        (context.0 == 0 || pair.0.index >= context.2) ==> reject.requires(()),
+    ensures if context.0 > 0 && pair.0.index < context.2 {
+        exists|child:Child<R>| admitted_child_context(pair,context,child) && #[trigger] step.ensures((state,child),out)
+    } else {
+        out matches Err(e) && reject.ensures((),e)
+    },
+{
+    let Some(child) = recursive_child(pair.0,pair.1,context.0,context.1,context.2) else {
+        return Err(reject());
+    };
+    assert(admitted_child_context(pair,context,child));
+    let result = child.append(state,step);
+    assert(step.ensures((state,child),result));
+    result
+}
+
+pub(super) open spec fn admitted_child_context<R>(pair:(Visit,R),context:(u32,bool,usize),child:Child<R>) -> bool {
+    &&& context.0 > 0 && pair.0.index < context.2
+    &&& child.visit == pair.0 && child.record == pair.1
+    &&& child.depth as int + 1 == context.0
+    &&& child.ends_file == (context.1 && pair.0.index as int+1 == context.2)
+}
+
 /// Pass the selected visit and its paired record together into recursion.
 pub(super) fn descend<R,T,E,VisitChild>(
     pair: (Visit,R), visit: VisitChild,

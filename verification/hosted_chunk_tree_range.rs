@@ -879,15 +879,17 @@ pub(super) fn release_child_range<R,F>(pairs:Vec<(child_range::Visit,R)>,context
     let step = |prior:Vec<u8>,visit:child_range::Visit,record:R| -> (result:Result<Vec<u8>,chunk_range::Error>)
         ensures result matches Ok(next) ==> next@ == prior@ + (content@)(visit,record),
     {
-        let child = child_range::recursive_child(visit,record,context.0,context.1,context.2)
-            .ok_or(chunk_range::Error::Outside)?;
         let forward = |buffer:Vec<u8>,selected:child_range::Child<R>| -> (out:Result<Vec<u8>,chunk_range::Error>)
             requires append.requires((buffer,selected)),
             ensures append.ensures((buffer,selected),out),
         { append(buffer,selected) };
-        let out = child.append(prior,forward);
+        let out = child_range::append_child((visit,record),prior,context,forward,|| chunk_range::Error::Outside);
         proof {
             if let Ok(next) = &out {
+                assert(visit.index < context.2);
+                let child = choose|child:child_range::Child<R>|
+                    child_range::admitted_child_context((visit,record),context,child)
+                    && #[trigger] forward.ensures((prior,child),Ok(*next));
                 assert(append.ensures((prior,child),Ok(*next)));
                 assert(child.visit == visit && child.record == record);
             }

@@ -777,3 +777,12 @@ def audit_durability_consumers():
             "        RangeKind::Inner => leaf(node,state),",
         ),
     )
+    yield (
+        "ordered recursive handoff rejects every admitted child",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    let result = child.append(state,step);",
+            "    let result = if true { return Err(reject()); } else { child.append(state,step) };",
+        ),
+    )
