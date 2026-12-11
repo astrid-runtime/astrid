@@ -810,7 +810,7 @@ def durable_read_consumers():
     for label, path, clause, weaker, consumer in [
         ("generation", admission, "Some(kept) => observed == current &&", "Some(kept) =>", "batch_slots"),
         ("membership", admission, "&& present.ensures((id,),true) &&", "&&", "batch_slots"),
-        ("cache result", admission, "insert.ensures((principal,id,record),kept)", "true", "batch_slots"),
+        ("cache result", admission, "            insert.ensures((principal,id,record),kept),\n    },", "            true,\n    },", "batch_slots"),
         ("refusal", admission, "None => observed != current || present.ensures((id,),false)", "None => true", "batch_slots"),
         ("pending record choice", admission, "Some(p) => r == p", "Some(p) => true", "batch_slots"),
         ("indexed source", admission, "read.ensures((generation,id,loc),Ok(Some(r)))", "true", "batch_slots"),

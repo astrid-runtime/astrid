@@ -50,6 +50,22 @@ fn readmission<P:Copy>(owner:P,key:ObjectId,observed:u64,current:u64,indexed:Opt
     crate::read_admission::retain(&owner,key,observed,current,loaded,present,publish)
 }
 
+/// Revalidate against the guarded maps before publishing the exact owner, key and body.
+fn indexed_readmission<P:Copy,L,W>(
+    owner:P,key:ObjectId,observed:u64,current:u64,index:&std::collections::BTreeMap<ObjectId,L>,
+    pending:&std::collections::BTreeMap<ObjectId,W>,loaded:ObjectRecord,
+) -> (out:Option<(P,ObjectId,ObjectRecord)>)
+    requires vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(index),vstd::std_specs::btree::btree_map_inv(pending),
+    ensures out == if observed == current && (index@.contains_key(key) || pending@.contains_key(key)) {
+        Some((owner,key,loaded))
+    } else { None },
+{
+    let publish = |p:&P,id:ObjectId,r:ObjectRecord| -> (row:(P,ObjectId,ObjectRecord))
+        ensures row == (*p,id,r), { (*p,id,r) };
+    crate::read_admission::retain_indexed(&owner,key,(observed,current),loaded,index,pending,publish)
+}
+
 /// A snapshot with both sources offers the WAL body even if the arena reader
 /// changed generation or would fail. A stale publication of either body retries.
 fn snapshot<P:Copy>(principal:P,id:ObjectId,generation:u64,reader_generation:u64,current:u64,

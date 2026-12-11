@@ -48,6 +48,18 @@ def defects():
         Path("verification/hosted_arena_append.rs"),
     )
 
+    yield (
+        "indexed cache retention may ignore current membership",
+        Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
+        lambda s: replace_once(
+            s,
+            "ensures out.is_some() == (generations.0 == generations.1 &&\n"
+            "        (index@.contains_key(id) || pending@.contains_key(id))),",
+            "ensures out.is_some() ==> generations.0 == generations.1,",
+        ),
+        Path("verification/hosted_batch_slots.rs"),
+    )
+
     source = Path("crates/astrid-storage/src/content_dag/file_wire.rs")
     trace = Path("verification/hosted_file_descriptor.rs")
     for name, old, new in [

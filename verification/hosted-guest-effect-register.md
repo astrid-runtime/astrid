@@ -439,6 +439,10 @@ into one proof from the indexed media interval to the returned decoded
 record, tied to the requested object ID and the index's checksum. The native
 single-object lookup checks the sampled arena generation against the opened
 reader before performing I/O. A mismatch retries without returning a record.
+Before publishing the returned body to the cache, the production single-object
+lookup rechecks the generation and exact object membership in the guarded
+arena index or pending WAL map. The cache receives the original owner, object
+ID and loaded body only after both conditions hold.
 Snapshot and point reads share
 the same decoded user UUID binding. The production snapshot address check
 proves that the exact returned key is a canonical `user/` address in the

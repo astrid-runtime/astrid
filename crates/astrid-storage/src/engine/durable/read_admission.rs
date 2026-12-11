@@ -61,6 +61,28 @@ pub(super) fn retain<P,R,C,M,F>(principal:&P,id:ObjectId,observed:u64,current:u6
     if observed != current || !present(id) { return None; }
     Some(insert(principal,id,record))
 }
+/// Publish a loaded object only while the guarded generation and membership still agree.
+pub(super) fn retain_indexed<P,L,W,R,C,F>(
+    principal:&P,id:ObjectId,generations:(u64,u64),record:R,
+    index:&BTreeMap<ObjectId,L>,pending:&BTreeMap<ObjectId,W>,insert:F,
+) -> (out:Option<C>)
+    where F:FnOnce(&P,ObjectId,R)->C,
+    requires btree_map_inv(index),btree_map_inv(pending),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        generations.0 == generations.1 && (index@.contains_key(id) || pending@.contains_key(id)) ==>
+            insert.requires((principal,id,record)),
+    ensures out.is_some() == (generations.0 == generations.1 &&
+        (index@.contains_key(id) || pending@.contains_key(id))),
+        out matches Some(kept) ==> insert.ensures((principal,id,record),kept),
+{
+    let present = |key:ObjectId| -> (out:bool)
+        ensures out == (index@.contains_key(key) || pending@.contains_key(key)),
+    {
+        index.contains_key(&key) || pending.contains_key(&key)
+    };
+    retain(principal,id,generations.0,generations.1,record,present,insert)
+}
+
 pub(super) enum Attempt<C> { Missing, Retry, Found(C) }
 
 pub(super) open spec fn offered<R,L,E,D:FnOnce(u64,ObjectId,L)->Result<Option<R>,E>>(

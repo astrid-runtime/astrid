@@ -263,13 +263,13 @@ where
         recovery: &mut RecoveryScope,
     ) -> Result<Option<Arc<ObjectRecord>>, DurableError> {
         let inner = self.lock_usable_with(recovery)?;
-        Ok(super::read_admission::retain(
+        Ok(super::read_admission::retain_indexed(
             principal,
             id,
-            generation,
-            inner.arena_generation,
+            (generation, inner.arena_generation),
             record,
-            |key| inner.index.contains_key(&key) || inner.pending_wal.get_object(&key).is_some(),
+            &inner.index,
+            inner.pending_wal.object_index(),
             |owner, key, loaded| self.object_cache.insert(owner, key, loaded),
         ))
     }
