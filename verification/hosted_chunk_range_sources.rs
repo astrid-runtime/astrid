@@ -303,8 +303,8 @@ spec fn pending_records<D>(pending:Map<ObjectId,
     Map::new(pending.dom(),|id:ObjectId| *pending[id].record)
 }
 
-/// Resolve every selected child from staging, pending WAL, or its indexed frame.
-fn indexed_visits<D,M,H,I>(plan:&[child_range::Visit],owner:&u64,generation:u64,current:u64,
+/// Resolve one record using the checked staged and captured engine read paths.
+fn captured_object<D,M,H,I>(id:ObjectId,owner:&u64,generation:u64,current:u64,
     staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
     warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
     lifecycle:u8,recovery:Result<(),u8>,
@@ -315,7 +315,7 @@ fn indexed_visits<D,M,H,I>(plan:&[child_range::Visit],owner:&u64,generation:u64,
     current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
     reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
     hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
-    -> (out:Result<Vec<(child_range::Visit,ObjectRecord)>,child_range::LoadError<crate::record_source::Error<chunk_range::Error>>>)
+    -> (out:Result<Option<ObjectRecord>,crate::record_source::Error<chunk_range::Error>>)
     where M:crate::positional_read::Media,
         H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
     requires vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
@@ -331,9 +331,8 @@ fn indexed_visits<D,M,H,I>(plan:&[child_range::Visit],owner:&u64,generation:u64,
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
         forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
         forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
-    ensures out matches Ok(rows) ==>
-        staged_durable_batch(rows@,plan@,staged@,warm,*owner,pending_records(pending@),
-            current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@),
+    ensures out matches Ok(Some(record)) ==> staged_or_durable(id,record,staged@,warm,*owner,pending_records(pending@),
+                current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@),
 {
     let engine = |captured_owner:&u64,key:ObjectId| -> (out:Result<Option<ObjectRecord>,chunk_range::Error>)
         requires captured_owner == owner,
@@ -387,21 +386,101 @@ fn indexed_visits<D,M,H,I>(plan:&[child_range::Visit],owner:&u64,generation:u64,
             core::ops::ControlFlow::Continue(()) => Err(chunk_range::Error::Outside),
         }
     };
+    let copy = |record:&ObjectRecord| -> (out:ObjectRecord)
+        ensures out.same_contents(record),
+    { record.owned_record() };
+    let result = crate::record_source::load(staged,owner,id,copy,engine)?;
+    proof {
+        if staged@.contains_key(id) { assert(copy.ensures((&staged@[id],),result)); }
+        else { assert(engine.ensures((owner,id),Ok(Some(result)))); }
+    }
+    Ok(Some(result))
+}
+
+/// Reconstruct through repeated reads of the concrete captured source.
+fn indexed_recursive_range<D,M,H,I>(node:super::ProofRangeNode,initial:Vec<u8>,version:ObjectFormatVersion,
+    limits:(usize,u64,(u32,u32)),range:(u64,u64),owner:&u64,generation:u64,current:u64,
+    staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
+    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
+    lifecycle:u8,recovery:Result<(),u8>,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
+    -> (out:Result<Vec<u8>,chunk_range::Error>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
+    requires vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(staged),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),
+        vstd::std_specs::btree::btree_map_inv(current_index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+        node.shape.logical_bytes == node.path.length, node.base_offset == node.path.base,
+        child_range::intersects(node.path,range.0,range.1), range.0 <= range.1,
+    ensures out matches Ok(bytes) ==> exists|source:spec_fn(ObjectId)->ObjectRecord|
+        bytes@ == initial@ + #[trigger] super::sourced_range(node.shape.tree_depth as nat,node.path,node.record,range,source),
+{
     let read = |id:ObjectId| -> (out:Result<Option<ObjectRecord>,crate::record_source::Error<chunk_range::Error>>)
         ensures out matches Ok(Some(record)) ==>
             staged_or_durable(id,record,staged@,warm,*owner,pending_records(pending@),
                 current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@),
     {
-        let copy = |record:&ObjectRecord| -> (out:ObjectRecord)
-            ensures out.same_contents(record),
-        { record.owned_record() };
-        let result = crate::record_source::load(staged,owner,id,copy,engine)?;
-        proof {
-            if staged@.contains_key(id) { assert(copy.ensures((&staged@[id],),result)); }
-            else { assert(engine.ensures((owner,id),Ok(Some(result)))); }
-        }
-        Ok(Some(result))
+        captured_object(id,owner,generation,current,staged,warm,lifecycle,recovery,
+            pending,index,current_pending,current_index,reader,format,hash,identify,digest)
     };
+    captured_recursive_range(node,initial,version,limits,range,read,*owner,Ghost(staged@),Ghost(*warm),
+        Ghost(pending_records(pending@)),Ghost(current_pending@.dom().union(current_index@.dom())),
+        (generation,current),Ghost(index@),Ghost(reader.file.image()),format.scheme,digest)
+}
+
+/// Resolve every selected child from staging, pending WAL, or its indexed frame.
+fn indexed_visits<D,M,H,I>(plan:&[child_range::Visit],owner:&u64,generation:u64,current:u64,
+    staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
+    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
+    lifecycle:u8,recovery:Result<(),u8>,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
+    -> (out:Result<Vec<(child_range::Visit,ObjectRecord)>,child_range::LoadError<crate::record_source::Error<chunk_range::Error>>>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
+    requires vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(staged),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),
+        vstd::std_specs::btree::btree_map_inv(current_index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+    ensures out matches Ok(rows) ==>
+        staged_durable_batch(rows@,plan@,staged@,warm,*owner,pending_records(pending@),
+            current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@),
+{
+    let read = |id:ObjectId| -> (out:Result<Option<ObjectRecord>,crate::record_source::Error<chunk_range::Error>>)
+        ensures out matches Ok(Some(record)) ==>
+            staged_or_durable(id,record,staged@,warm,*owner,pending_records(pending@),
+                current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@),
+    { captured_object(id,owner,generation,current,staged,warm,lifecycle,recovery,pending,index,current_pending,current_index,reader,format,hash,identify,digest) };
     let out = load_bound_visits(plan,read,Ghost(|id:ObjectId,r:ObjectRecord|
         staged_or_durable(id,r,staged@,warm,*owner,pending_records(pending@),
                 current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@)));

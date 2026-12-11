@@ -413,8 +413,8 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(
             text,
-            "        let result = crate::record_source::load(staged,owner,id,copy,engine)?;",
-            "        let result = crate::record_source::load(&std::collections::BTreeMap::new(),owner,id,copy,engine)?;",
+            "    let result = crate::record_source::load(staged,owner,id,copy,engine)?;",
+            "    let result = crate::record_source::load(&std::collections::BTreeMap::new(),owner,id,copy,engine)?;",
         ),
     )
     yield (
@@ -946,5 +946,14 @@ def audit_durability_consumers():
             text,
             "    let source = Ghost(|id:ObjectId| choose|r:ObjectRecord| #[trigger] admits(id,r));",
             "    let source = Ghost(|_id:ObjectId| choose|r:ObjectRecord| #[trigger] admits(node.object,r));",
+        ),
+    )
+    yield (
+        "concrete recursive reader substitutes a different requested object",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "        captured_object(id,owner,generation,current,staged,warm,lifecycle,recovery,\n",
+            "        captured_object(ObjectId::new([0;32]),owner,generation,current,staged,warm,lifecycle,recovery,\n",
         ),
     )
