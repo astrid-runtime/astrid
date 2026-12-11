@@ -370,6 +370,16 @@ fn replacement_notification_keeps_the_installed_handle(previous: u64, installed:
     )
 }
 
+fn callerless_restart_invocation_keeps_its_runtime_owner(owner: Option<&u64>, default: u64)
+    -> (principal: u64)
+    ensures principal == match owner { Some(owner) => *owner, None => default },
+{
+    match crate::invocation_owner_admission::select_principal(None, owner) {
+        Some(selected) => *selected,
+        None => default,
+    }
+}
+
 struct Observation<'a> {
     now: u64,
     principal: &'a str,

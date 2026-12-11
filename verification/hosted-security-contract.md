@@ -488,7 +488,10 @@ decoder. An elapsed observation window reports lingering. Native tests
 exercise each outcome and cancellation of a replacement caller. If the
 caller reaches the optional restart hook, the checked handoff passes the
 exact installed handle returned by route publication to the hook constructor.
-The native invocation applies its own runtime admission.
+The native invocation applies its own runtime admission. Its checked
+principal selector uses the loaded owner for this callerless hook and
+defaults only when there is no reserved owner. The same selected principal
+flows into invocation tracking and the profile checks.
 
 For explicit removal, the verified scope selector applies the full-runtime
 fence to the exact removed handle only when the registry selected teardown.

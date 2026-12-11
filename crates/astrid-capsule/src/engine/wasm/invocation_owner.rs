@@ -4,6 +4,15 @@ use astrid_core::PrincipalUid;
 
 mod admission;
 
+/// Resolve the same principal for the tracker and the hosted profile checks.
+pub(super) fn select_principal(
+    caller: Option<&astrid_core::PrincipalId>,
+    owner: Option<&astrid_core::PrincipalId>,
+) -> astrid_core::PrincipalId {
+    admission::select_principal(caller, owner)
+        .map_or_else(astrid_core::PrincipalId::default, Clone::clone)
+}
+
 /// Unstamped runtimes use invocation-scoped authority. A stamped runtime
 /// requires an actual observation of its immutable owner.
 pub(super) fn accepts(expected: Option<PrincipalUid>, observed: Option<PrincipalUid>) -> bool {

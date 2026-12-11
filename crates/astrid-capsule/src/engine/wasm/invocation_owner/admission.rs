@@ -3,6 +3,18 @@ use vstd::prelude::*;
 
 verus! {
 
+/// A callerless hook inherits its reserved owner when one was assigned.
+pub(super) fn select_principal<'a, P>(
+    caller: Option<&'a P>, owner: Option<&'a P>,
+) -> (selected: Option<&'a P>)
+    ensures selected == if caller.is_some() { caller } else { owner },
+{
+    match caller {
+        Some(caller) => Some(caller),
+        None => owner,
+    }
+}
+
 pub(super) fn accepts(expected: Option<[u8; 32]>, observed: Option<[u8; 32]>) -> (admitted: bool)
     ensures admitted == match expected {
         None => true,

@@ -3160,10 +3160,10 @@ impl ExecutionEngine for WasmEngine {
                 reason: "invalid caller principal stamp".to_owned(),
             });
         };
-        let invoking_principal = caller_principal
-            .clone()
-            .or_else(|| self.owner_principal.clone())
-            .unwrap_or_default();
+        let invoking_principal = invocation_owner::select_principal(
+            caller_principal.as_ref(),
+            self.owner_principal.as_ref(),
+        );
         if !self.system_runtime
             && self
                 .owner_principal

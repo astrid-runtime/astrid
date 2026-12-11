@@ -300,6 +300,13 @@ def defects():
                 "Some(publish(current, current))"),
         ),
         (
+            "callerless restart invocation can substitute the default principal for its owner",
+            Path("crates/astrid-capsule/src/engine/wasm/invocation_owner/admission.rs"),
+            lambda text: replace_once(text,
+                "        None => owner,",
+                "        None => None,"),
+        ),
+        (
             "restart notification can substitute another installed handle",
             Path("crates/astrid-kernel/src/capsule_restart/route_handoff.rs"),
             lambda text: replace_once(text,
