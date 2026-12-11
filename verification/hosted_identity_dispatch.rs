@@ -182,6 +182,15 @@ fn native_user_row_matches_the_canonical_key(
     )
 }
 
+fn foreign_snapshot_namespace_refuses_the_user_key(
+    expected: &[u8], observed: &[u8], key: &[u8],
+) -> (out: Result<[u8; 16], crate::identity_snapshot_address::AddressError>)
+    requires expected@ != observed@,
+    ensures out == Err(crate::identity_snapshot_address::AddressError::Namespace),
+{
+    crate::identity_snapshot_address::user_id(expected, observed, key)
+}
+
 // Model the decoded rows returned by the native projection. The storage
 // callback and JSON decoder are separate refinement boundaries.
 fn resolved_snapshot_user_is_the_linked_user(

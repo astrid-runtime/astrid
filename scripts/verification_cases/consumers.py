@@ -16,6 +16,16 @@ def consumer_defects():
     yield from device_authority.request_identity_defects()
     yield from authority.live_token_consumers()
     yield from tcp.audit_and_peer_defects()
+    yield (
+        "identity snapshot loses the namespace of the user key",
+        Path("crates/astrid-storage/src/identity/snapshot_address.rs"),
+        lambda text: replace_once(
+            text,
+            "        (out == Err(AddressError::Namespace)) == (expected@ != observed@),\n",
+            "",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
     for label, clause in [
         ("writer identity", "ensures spells(id@, text@),"),
         ("reader identity", "ensures forall|id: [u8; 16]| #[trigger] spells(id@, text@) ==> out == Some(id),"),

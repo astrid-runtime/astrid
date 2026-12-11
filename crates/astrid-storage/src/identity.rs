@@ -31,6 +31,7 @@ mod deletion;
 mod links;
 mod persistence;
 mod record_binding;
+mod snapshot_address;
 use persistence::PersistedUser;
 
 // Keep these established public items nominally in `identity` while their

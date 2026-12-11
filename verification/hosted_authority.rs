@@ -205,6 +205,8 @@ mod related_selection;
 mod identity_create_commit;
 #[path = "../crates/astrid-storage/src/identity/record_binding.rs"]
 mod identity_record_binding;
+#[path = "../crates/astrid-storage/src/identity/snapshot_address.rs"]
+mod identity_snapshot_address;
 #[path = "../crates/astrid-storage/src/principal_state/runtime_tree/file_edit/decision.rs"]
 mod mount_file_recovery;
 #[path = "../crates/astrid-storage/src/principal_state/runtime_tree/edit_receipt.rs"]
