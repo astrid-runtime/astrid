@@ -1074,3 +1074,12 @@ def audit_durability_consumers():
             "        { replay_audit_projection(owner,crate::ObjectId::new([0;32]),delta,measure,start,values,translate) };",
         ),
     )
+    yield (
+        "audit projection replay decodes a different record id",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "crate::projection_record::read_at(p,id,delta_version,crate::projection_record::ROOT_LABEL,delta_read,check)",
+            "crate::projection_record::read_at(p,crate::ObjectId::new([0;32]),delta_version,crate::projection_record::ROOT_LABEL,delta_read,check)",
+        ),
+    )

@@ -63,6 +63,15 @@ pub(super) open spec fn step_read<P,E,L:Fn(&P,ObjectId)->Result<Head,E>>(
         mutations:r.mutations,totals:r.totals}))
 }
 
+/// A walk with no delta rows can only end at its starting checkpoint.
+pub(super) proof fn empty_end<P,E,L:Fn(&P,ObjectId)->Result<Head,E>>(owner:&P,head:ObjectId,
+    steps:Seq<Step>,end:Option<ObjectId>,read:L)
+    requires follows(owner,head,steps,end,read),steps.len() == 0,
+    ensures end == Some(head),
+{
+    reveal_with_fuel(follows,2);
+}
+
 /// Every returned row is the result of reading its address under the original owner.
 pub(super) proof fn at<P,E,L:Fn(&P,ObjectId)->Result<Head,E>>(owner:&P,head:ObjectId,
     steps:Seq<Step>,end:Option<ObjectId>,read:L,i:int)
