@@ -880,8 +880,12 @@ fn remove_drained_lease(
         observation,
         format!("storage mount {id} was replaced during retirement"),
         |retired| {
-            remove_mount_resources(&retired.resource_path, &retired.callback_path)
-                .map_err(|error| format!("clean up storage mount {id}: {error}"))
+            lease_authority::retirement::remove_selected_paths(
+                retired,
+                |lease| (lease.resource_path.as_path(), lease.callback_path.as_path()),
+                remove_mount_resources,
+            )
+            .map_err(|error| format!("clean up storage mount {id}: {error}"))
         },
         |id, retired| {
             let Some(kernel) = kernel else {

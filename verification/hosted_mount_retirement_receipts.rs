@@ -269,4 +269,16 @@ pub(super) fn resolve_explicit_revocation_target<L, E>(
     )
 }
 
+fn cleanup_paths_belong_to_the_retired_lease(lease: &(u64, u64, u64)) -> (paths: (u64, u64))
+    ensures paths == (lease.1, lease.2),
+{
+    crate::mount_retirement::remove_selected_paths(
+        lease,
+        |lease: &(u64, u64, u64)| -> (out: (u64, u64))
+            ensures out == (lease.1, lease.2), { (lease.1, lease.2) },
+        |root: u64, endpoint: u64| -> (out: (u64, u64))
+            ensures out == (root, endpoint), { (root, endpoint) },
+    )
+}
+
 }

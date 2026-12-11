@@ -290,6 +290,31 @@ pub(crate) fn cleanup_and_acknowledge<I, L, Cleanup, Remove>(
     retirement_receipt(id, outcome)
 }
 
+/// Pass both cleanup paths from the retired lease to the same removal.
+pub(crate) fn remove_selected_paths<'a, L, P, R, Paths, Remove>(
+    lease: &'a L, paths: Paths, remove: Remove,
+) -> (result: R)
+    where Paths: FnOnce(&'a L) -> (P, P), Remove: FnOnce(P, P) -> R,
+    requires paths.requires((lease,)),
+        forall|root: P, endpoint: P| #[trigger] paths.ensures((lease,), (root, endpoint))
+            ==> remove.requires((root, endpoint)),
+    ensures exists|root: P, endpoint: P|
+        #[trigger] paths.ensures((lease,), (root, endpoint))
+        && #[trigger] remove.ensures((root, endpoint), result),
+{
+    let (root, endpoint) = paths(lease);
+    let result = remove(root, endpoint);
+    proof {
+        assert(exists|selected_root: P, selected_endpoint: P|
+            #[trigger] paths.ensures((lease,), (selected_root, selected_endpoint))
+            && #[trigger] remove.ensures((selected_root, selected_endpoint), result)) by {
+            assert(paths.ensures((lease,), (root, endpoint))
+                && remove.ensures((root, endpoint), result));
+        }
+    }
+    result
+}
+
 /// Retry may treat a missing resource as completed. Preserve all other errors.
 pub(crate) fn absent_is_removed<E>(removal: Result<(), E>, absent: bool)
     -> (result: Result<(), E>)
