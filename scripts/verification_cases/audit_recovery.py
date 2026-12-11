@@ -437,3 +437,12 @@ def audit_durability_consumers():
             "                *cache_owner,*captured_owner,*cache_key,*cache_key,std::sync::Arc::clone(cached),lifecycle,recovery,0,0,",
         ),
     )
+    yield (
+        "mixed leaf range replaces the released buffer",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "    let released = bytes.clone();\n    assert(released@ == admitted_leaf_bytes(rows@,start,end));",
+            "    let released = Vec::new();\n    assert(released@ == admitted_leaf_bytes(rows@,start,end));",
+        ),
+    )
