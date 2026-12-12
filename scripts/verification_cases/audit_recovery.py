@@ -1394,3 +1394,12 @@ def audit_durability_consumers():
             "                    handle.object,crate::ReferenceKind::Owns)\n            }),\n    }\n}\n\nproof fn bind_checkpoint_wire",
         ),
     )
+    yield (
+        "captured checkpoint leaf reads the key prefix as its key",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "row.key@ == bytes.subrange(path[i].0 as int+4,body)",
+            "row.key@ == bytes.subrange(path[i].0 as int,body)",
+        ),
+    )

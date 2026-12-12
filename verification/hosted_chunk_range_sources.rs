@@ -434,10 +434,77 @@ proof fn bind_captured_slot<L>(
     }
 }
 
+spec fn leaf_wire_row(
+    bytes:Seq<u8>,refs:Seq<crate::ObjectReference>,path:Seq<(usize,usize)>,i:int,
+    row:crate::checkpoint_leaf::Entry<crate::checkpoint_value::ValueSlot>,
+) -> bool {
+    let body = path[i].0 as int + 4 + crate::checkpoint_key_field::length(bytes,path[i].0 as int);
+    &&& body <= bytes.len() && row.key@ == bytes.subrange(path[i].0 as int+4,body)
+    &&& crate::checkpoint_value::decoded(bytes,body,path[i+1].0 as int,refs,path[i].1,path[i+1].1,i as usize,row.value)
+}
+
+spec fn leaf_wire_rows(
+    record:ObjectRecord,leaf:crate::checkpoint_leaf_record::DecodedLeaf,path:Seq<(usize,usize)>,start:usize,
+) -> bool {
+    let bytes = record.contents().2;
+    let refs = record.contents().3;
+    &&& path.len() == leaf.entries@.len()+1 && path[0] == (start,0usize)
+    &&& path.last() == (bytes.len() as usize,refs.len() as usize)
+    &&& forall|i:int| 0 <= i < leaf.entries@.len() ==> #[trigger] leaf_wire_row(bytes,refs,path,i,leaf.entries@[i])
+}
+
+spec fn leaf_wire_body(record:ObjectRecord,leaf:crate::checkpoint_leaf_record::DecodedLeaf) -> bool {
+    let bytes = record.contents().2;
+    &&& record.contents().0 == crate::ObjectKind::KvLeaf
+    &&& exists|h:crate::checkpoint_branch::Header,start:usize,path:Seq<(usize,usize)>|
+        #![trigger crate::checkpoint_header::present(bytes,crate::checkpoint_header::Kind::Leaf,h,start),
+            leaf_wire_rows(record,leaf,path,start)]
+        crate::checkpoint_header::present(bytes,crate::checkpoint_header::Kind::Leaf,h,start)
+        && leaf.entries@.len() == h.count && leaf.totals == h.totals
+        && leaf_wire_rows(record,leaf,path,start)
+}
+
+proof fn project_leaf_layout<V>(
+    record:&ObjectRecord,leaf:&crate::checkpoint_leaf_record::DecodedLeaf,start:usize,path:Seq<(usize,usize)>,validate:V,
+)
+    where V:Fn(&[u8])->Result<(),u8>,
+    requires crate::checkpoint_entries::layout(record.contents().2,record.contents().3,start,
+        (record.contents().2.len() as usize,record.contents().3.len() as usize),leaf.entries@,path,validate),
+    ensures leaf_wire_rows(*record,*leaf,path,start),
+{
+    let bytes = record.contents().2;
+    let refs = record.contents().3;
+    assert(path.len() == leaf.entries@.len()+1);
+    assert(path[0] == (start,0usize));
+    assert(path.last() == (bytes.len() as usize,refs.len() as usize));
+    assert forall|i:int| 0 <= i < leaf.entries@.len() implies #[trigger]
+        leaf_wire_row(bytes,refs,path,i,leaf.entries@[i]) by {
+        assert(crate::checkpoint_entries::row_at(bytes,refs,i,path[i],path[i+1],leaf.entries@[i],validate));
+    }
+    assert(leaf_wire_rows(*record,*leaf,path,start));
+}
+
+proof fn bind_leaf_wire<V>(record:&ObjectRecord,leaf:&crate::checkpoint_leaf_record::DecodedLeaf,validate:V)
+    where V:Fn(&[u8])->Result<(),u8>,
+    requires crate::checkpoint_record::parsed(record,crate::checkpoint_page::Node::Leaf(*leaf),validate),
+    ensures leaf_wire_body(*record,*leaf),
+{
+    let bytes = record.contents().2;
+    let refs = record.contents().3;
+    let (h,start) = choose|h:crate::checkpoint_branch::Header,start:usize|
+        #[trigger] crate::checkpoint_header::present(bytes,crate::checkpoint_header::Kind::Leaf,h,start)
+        && crate::checkpoint_leaf_record::body(bytes,refs,start,h,validate,Ok(*leaf));
+    let path = choose|path:Seq<(usize,usize)>|
+        #[trigger] crate::checkpoint_entries::layout(bytes,refs,start,(bytes.len() as usize,refs.len() as usize),
+            leaf.entries@,path,validate);
+    project_leaf_layout(record,leaf,start,path,validate);
+    assert(leaf_wire_body(*record,*leaf));
+}
+
 /// A branch route must use the owning reference at the selected wire position.
 spec fn checkpoint_wire_body(record:ObjectRecord,handle:crate::checkpoint_descent::Loaded) -> bool {
     match handle.node {
-        crate::checkpoint_page::Node::Leaf(_) => record.contents().0 == crate::ObjectKind::KvLeaf,
+        crate::checkpoint_page::Node::Leaf(leaf) => leaf_wire_body(record,leaf),
         crate::checkpoint_page::Node::Branch(branch) => record.contents().0 == crate::ObjectKind::KvBranch
             && (forall|i:int| 0 <= i < branch.children.len() ==> {
                 let child = #[trigger] branch.children@[i];
@@ -454,6 +521,7 @@ proof fn bind_checkpoint_wire<V>(record:&ObjectRecord,handle:&crate::checkpoint_
     requires crate::checkpoint_record::parsed(record,handle.node,validate),
     ensures checkpoint_wire_body(*record,*handle),
 {
+    hide(leaf_wire_body);
     if let crate::checkpoint_page::Node::Branch(branch) = &handle.node {
         let bytes = record.contents().2;
         let refs = record.contents().3;
@@ -471,6 +539,8 @@ proof fn bind_checkpoint_wire<V>(record:&ObjectRecord,handle:&crate::checkpoint_
         } by {
             assert(crate::checkpoint_branch::row_at(bytes,refs,i,path[i],path[i+1],branch.level,branch.children@[i],validate));
         }
+    } else if let crate::checkpoint_page::Node::Leaf(leaf) = &handle.node {
+        bind_leaf_wire(record,leaf,validate);
     }
 }
 
