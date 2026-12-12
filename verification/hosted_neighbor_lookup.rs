@@ -558,6 +558,43 @@ spec fn range_state(state:ObservedRange,prefix:Seq<u8>,range:(u64,u64),
 
 type ObservedNode<P> = crate::child_range::RangeNode<ObjectRecord,P,Vec<crate::chunk_range::TreeStep>>;
 
+spec fn overlap(base:u64,length:u64,range:(u64,u64)) -> int {
+    crate::child_range::clip(base as int + length,range.0,range.1)
+        - crate::child_range::clip(base as int,range.0,range.1)
+}
+
+proof fn ordered_range_extent<P,Step>(
+    i:int,pairs:Seq<(crate::child_range::Visit,ObjectRecord)>,states:Seq<ObservedRange>,
+    parent:ObjectId,context:(u32,bool,usize),profile:P,path:Seq<crate::chunk_range::TreeStep>,
+    step:Step,range:(u64,u64),
+)
+    where Step:Fn(ObservedRange,ObservedNode<P>)->Result<ObservedRange,crate::chunk_range::Error>,
+    requires 0 <= i <= pairs.len(), states.len() == pairs.len()+1,
+        forall|j:int| 0 <= j < pairs.len() ==> #[trigger]
+            observed_child_step(pairs[j],states[j],states[j+1],parent,context,profile,path,step),
+        forall|before:ObservedRange,child:ObservedNode<P>,after:ObservedRange|
+            #[trigger] step.ensures((before,child),Ok(after)) ==>
+                after.bytes.len() as int == before.bytes.len() + overlap(child.base_offset,child.shape.logical_bytes,range),
+    ensures states[i].bytes.len() as int == states.first().bytes.len() +
+        crate::child_range::covered(pairs.take(i).map_values(|pair:(crate::child_range::Visit,ObjectRecord)| pair.0),range.0,range.1),
+    decreases i,
+{
+    if i > 0 {
+        let j = i-1;
+        ordered_range_extent(j,pairs,states,parent,context,profile,path,step,range);
+        assert(observed_child_step(pairs[j],states[j],states[j+1],parent,context,profile,path,step));
+        let child = choose|child:ObservedNode<P>|
+            crate::child_range::admitted_range_node(pairs[j],context,profile,child.path,child)
+            && child.path@ == path.push(crate::chunk_range::TreeStep {
+                tree:parent,child_index:pairs[j].0.index as u16,child_count:context.2 as u16,
+            }) && #[trigger] step.ensures((states[j],child),Ok(states[j+1]));
+        assert(step.ensures((states[j],child),Ok(states[i])));
+        let plan = pairs.take(i).map_values(|pair:(crate::child_range::Visit,ObjectRecord)| pair.0);
+        assert(plan.last() == pairs[j].0);
+        assert(plan.drop_last() =~= pairs.take(j).map_values(|pair:(crate::child_range::Visit,ObjectRecord)| pair.0));
+    }
+}
+
 proof fn preserve_range_states<P,Step>(
     i:int,pairs:Seq<(crate::child_range::Visit,ObjectRecord)>,states:Seq<ObservedRange>,
     parent:ObjectId,context:(u32,bool,usize),profile:P,path:Seq<crate::chunk_range::TreeStep>,
@@ -597,7 +634,7 @@ fn append_observed_range<P:Copy,E,Read>(
     prefix:Ghost<Seq<u8>>,source:Ghost<spec_fn(ObjectId,ObjectRecord)->bool>,
 ) -> (out:Result<ObservedRange,crate::chunk_range::Error>)
     where Read:Fn(Vec<ObjectId>)->Result<Vec<Option<ObjectRecord>>,E>+Copy,
-    requires
+    requires range.0 <= range.1,
         forall|ids:Vec<ObjectId>| #[trigger] read.requires((ids,)),
         forall|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>,i:int|
             #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
@@ -606,6 +643,8 @@ fn append_observed_range<P:Copy,E,Read>(
         (source@)(node.object,node.record) ==> range_state(next,prefix@,range,source@)),
         out matches Ok(next) ==> (node.record.contents().0 == crate::ObjectKind::Chunk
         ==> next.leaves.len() == initial.leaves.len()+1),
+        out matches Ok(next) ==> next.bytes.len() as int == initial.bytes.len()
+            + overlap(node.base_offset,node.shape.logical_bytes,range),
     decreases node.shape.tree_depth,
 {
     use crate::child_range::{RangeKind,Visit};
@@ -614,6 +653,14 @@ fn append_observed_range<P:Copy,E,Read>(
         RangeKind::Leaf => {
             let out = append_observed_leaf(initial,node,version,limits.2,range);
             proof {
+                if out.is_ok() {
+                    let leaf = out->Ok_0.leaves@.last();
+                    let lo = crate::chunk_range::begin(node.base_offset,range.0);
+                    let hi = crate::chunk_range::limit(node.base_offset,range.1,leaf.bytes@.len());
+                    assert(leaf.bytes@.len() == node.shape.logical_bytes);
+                    assert(0 <= lo <= hi <= leaf.bytes@.len());
+                    assert(hi-lo == overlap(node.base_offset,node.shape.logical_bytes,range));
+                }
                 if out.is_ok() && range_state(initial,prefix@,range,source@) && (source@)(node.object,node.record) {
                     let next = &out->Ok_0;
                     let leaf = next.leaves@.last();
@@ -646,6 +693,9 @@ fn append_observed_range<P:Copy,E,Read>(
                 &node.record,version,&node.shape,limits,(node.base_offset,range),batch)
             else { return Err(Error::Outside); };
             let ghost pairs = loaded@;
+            let ghost plan = pairs.map_values(|pair:(Visit,ObjectRecord)| pair.0);
+            assert(crate::child_range::covered(plan,range.0,range.1) ==
+                overlap(node.base_offset,node.shape.logical_bytes,range));
             proof {
                 if pairs.len() > 0 {
                     let (ids,rows) = choose|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>|
@@ -665,6 +715,8 @@ fn append_observed_range<P:Copy,E,Read>(
                 ensures result matches Ok(next) ==> (range_state(state,prefix@,range,source@)
                     && (source@)(child.object,child.record) && child.shape.tree_depth < depth
                     ==> range_state(next,prefix@,range,source@)),
+                    result matches Ok(next) ==> next.bytes.len() as int == state.bytes.len()
+                        + overlap(child.base_offset,child.shape.logical_bytes,range),
             {
                 if child.shape.tree_depth >= depth { return Err(Error::Outside); }
                 append_observed_range(child,state,version,limits,range,read,prefix,source)
@@ -672,17 +724,22 @@ fn append_observed_range<P:Copy,E,Read>(
             let context = (depth,node.shape.ends_file,usize::from(count));
             let out = append_observed_children(loaded,initial,node.object,context,node.shape.profile,&node.path,step);
             proof {
-                if out.is_ok() && range_state(initial,prefix@,range,source@) {
+                if out.is_ok() {
                     let next = &out->Ok_0;
                     let states = choose|states:Seq<ObservedRange>| states.len() == pairs.len()+1
                         && states.first() == initial && states.last() == *next
                         && forall|i:int| 0 <= i < pairs.len() ==>
                             #[trigger] observed_child_step(pairs[i],states[i],states[i+1],
                                 node.object,context,node.shape.profile,node.path@,step);
-                    preserve_range_states(pairs.len() as int,pairs,states,node.object,context,node.shape.profile,
-                        node.path@,step,prefix@,range,source@);
+                    ordered_range_extent(pairs.len() as int,pairs,states,node.object,context,node.shape.profile,
+                        node.path@,step,range);
+                    assert(pairs.take(pairs.len() as int) =~= pairs);
                     assert(states[pairs.len() as int] == *next);
-                    assert(range_state(*next,prefix@,range,source@));
+                    if range_state(initial,prefix@,range,source@) {
+                        preserve_range_states(pairs.len() as int,pairs,states,node.object,context,node.shape.profile,
+                            node.path@,step,prefix@,range,source@);
+                        assert(range_state(*next,prefix@,range,source@));
+                    }
                 }
             }
             out

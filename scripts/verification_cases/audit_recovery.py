@@ -1608,6 +1608,12 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "recursive range traversal may skip all selected inner children",
+        Path("verification/hosted_neighbor_lookup.rs"),
+        lambda text: replace_once(text, "append_observed_children(loaded,initial,node.object",
+            "append_observed_children(Vec::new(),initial,node.object"),
+    )
+    yield (
         "recursive range traversal may skip its selected terminal record",
         Path("verification/hosted_neighbor_lookup.rs"),
         lambda text: replace_once(text, "let out = append_observed_leaf(initial,node,version,limits.2,range);",
