@@ -201,17 +201,10 @@ pub(super) enum CutPhase {
     Continue(usize,u64),
 }
 
-#[allow(
-    clippy::arithmetic_side_effects,
-    reason = "Verus proves the pair offsets and loop increment fit in usize"
-)]
-pub(super) fn scan_cut_phase<Gear>(
-    start:usize,end:usize,hash:u64,mask:u64,seed:u64,gear:Gear,
-) -> (out:CutPhase)
-    where Gear:Fn(usize)->u64,
-    requires end <= usize::MAX / 2,
-        forall|offset:usize| offset < 2 * end ==> #[trigger] gear.requires((offset,)),
-    ensures exists|states:Seq<u64>,entries:Seq<(u64,u64)>|
+pub(super) open spec fn phase_result<Gear:Fn(usize)->u64>(
+    start:usize,end:usize,hash:u64,mask:u64,seed:u64,gear:Gear,out:CutPhase,
+) -> bool {
+    exists|states:Seq<u64>,entries:Seq<(u64,u64)>|
         #![trigger states[0], entries.len()]
         states.len() == entries.len()+1 && states[0] == hash
         && (forall|i:int| 0 <= i < entries.len() ==> {
@@ -232,7 +225,20 @@ pub(super) fn scan_cut_phase<Gear>(
                     && cut_pair(states.last(),first,second,mask,seed)
                         == if offset == index * 2 {CutPair::First} else {CutPair::Second})
             },
-        },
+        }
+}
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Verus proves the pair offsets and loop increment fit in usize"
+)]
+pub(super) fn scan_cut_phase<Gear>(
+    start:usize,end:usize,hash:u64,mask:u64,seed:u64,gear:Gear,
+) -> (out:CutPhase)
+    where Gear:Fn(usize)->u64,
+    requires end <= usize::MAX / 2,
+        forall|offset:usize| offset < 2 * end ==> #[trigger] gear.requires((offset,)),
+    ensures phase_result(start,end,hash,mask,seed,gear,out),
 {
     let mut index = start;
     let mut current = hash;
@@ -282,6 +288,35 @@ pub(super) fn scan_cut_phase<Gear>(
         }
     }
     CutPhase::Continue(index,current)
+}
+
+/// Apply the two ordered masks, preserving the first phase's continuation state.
+pub(super) fn scan_cut<Gear>(
+    minimum:usize,center:usize,remaining:usize,masks:(u64,u64),seed:u64,gear:Gear,
+) -> (out:usize)
+    where Gear:Fn(usize)->u64 + Copy,
+    requires center <= remaining,
+        forall|offset:usize| offset < remaining ==> #[trigger] gear.requires((offset,)),
+    ensures if remaining <= minimum { out == remaining } else {
+        phase_result(minimum/2,center/2,0,masks.0,seed,gear,CutPhase::Found(out))
+        || (exists|index:usize,hash:u64| #[trigger]
+            phase_result(minimum/2,center/2,0,masks.0,seed,gear,CutPhase::Continue(index,hash))
+            && (phase_result(index,remaining/2,hash,masks.1,seed,gear,CutPhase::Found(out))
+                || (out == remaining && (exists|end:usize,after:u64| #[trigger]
+                    phase_result(index,remaining/2,hash,masks.1,seed,gear,CutPhase::Continue(end,after))))))
+    },
+{
+    if remaining <= minimum {
+        return remaining;
+    }
+    let (index, hash) = match scan_cut_phase(minimum/2,center/2,0,masks.0,seed,gear) {
+        CutPhase::Found(offset) => return offset,
+        CutPhase::Continue(index,hash) => (index,hash),
+    };
+    match scan_cut_phase(index,remaining/2,hash,masks.1,seed,gear) {
+        CutPhase::Found(offset) => offset,
+        CutPhase::Continue(..) => remaining,
+    }
 }
 
 /// A cut must end the left chunk. An interior cut also requires a right prefix.

@@ -1560,6 +1560,15 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "content cut scan resets the hash between the two masks",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    match scan_cut_phase(index,remaining/2,hash,masks.1,seed,gear) {",
+            "    match scan_cut_phase(index,remaining/2,0,masks.1,seed,gear) {",
+        ),
+    )
+    yield (
         "content cut phase reuses the initial hash after a nonmatching pair",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(text, "                current = next;", "                current = hash;"),
