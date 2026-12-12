@@ -161,6 +161,30 @@ impl RangeOutput<'_> {
 
 }
 
+/// The right boundary is either an interior edge or the end of the file.
+pub(super) enum RightBoundary {
+    Neighbor(u64),
+    FinalChunk,
+    None,
+}
+
+pub(super) fn right_boundary(end:u64,logical_bytes:u64,chunks:u64) -> (out:RightBoundary)
+    ensures out == if end < logical_bytes { RightBoundary::Neighbor(end) }
+        else if chunks > 1 { RightBoundary::FinalChunk } else { RightBoundary::None },
+{
+    if end < logical_bytes { RightBoundary::Neighbor(end) }
+    else if chunks > 1 { RightBoundary::FinalChunk }
+    else { RightBoundary::None }
+}
+
+/// `FastCDC`'s two-byte scan may inspect only this prefix of the next chunk.
+pub(super) fn neighbor_prefix(bytes:&[u8]) -> (prefix:&[u8])
+    ensures prefix@ == bytes@.take(if bytes.len() < 2 { bytes.len() as int } else { 2 }),
+{
+    let length = bytes.len().min(2);
+    &bytes[..length]
+}
+
 pub(super) enum Error { Overflow, Outside }
 
 pub(super) open spec fn begin(base:u64,start:u64) -> int {

@@ -272,8 +272,7 @@ impl<'a> BoundaryWindow<'a> {
                 detail: "content chunk is empty",
             });
         }
-        let prefix_length = bytes.len().min(2);
-        let prefix = &bytes[..prefix_length];
+        let prefix = chunk_range::neighbor_prefix(bytes);
         if let Some(previous) = self.last.take() {
             if previous.end()? != start {
                 return Err(ContentError::InvalidObject {
@@ -328,19 +327,29 @@ impl<'a> BoundaryWindow<'a> {
             detail: "non-empty range selected no final content chunk",
         })?;
         let last_end = last.end()?;
-        if last_end < logical_bytes {
-            let edge = edge_after(&last.path, content, shape.profile)?;
-            if !self.is_verified(edge) {
-                let next = load_chunk_at_offset(source, content, shape, 0, last_end, Vec::new())?;
-                let prefix_length = next.bytes.len().min(2);
-                self.validate_edge(&last, &next.bytes[..prefix_length], edge, shape.profile)?;
-            }
-        } else if shape.chunk_count > 1 && !is_canonical_final_chunk(&last.bytes, shape.profile) {
-            return Err(ContentError::InvalidObject {
-                object: last.object,
-                detail: "final chunk violates the declared FastCDC profile",
-            }
-            .into());
+        match chunk_range::right_boundary(last_end, logical_bytes, shape.chunk_count) {
+            chunk_range::RightBoundary::Neighbor(offset) => {
+                let edge = edge_after(&last.path, content, shape.profile)?;
+                if !self.is_verified(edge) {
+                    let next = load_chunk_at_offset(source, content, shape, 0, offset, Vec::new())?;
+                    self.validate_edge(
+                        &last,
+                        chunk_range::neighbor_prefix(&next.bytes),
+                        edge,
+                        shape.profile,
+                    )?;
+                }
+            },
+            chunk_range::RightBoundary::FinalChunk => {
+                if !is_canonical_final_chunk(&last.bytes, shape.profile) {
+                    return Err(ContentError::InvalidObject {
+                        object: last.object,
+                        detail: "final chunk violates the declared FastCDC profile",
+                    }
+                    .into());
+                }
+            },
+            chunk_range::RightBoundary::None => {},
         }
         Ok(())
     }

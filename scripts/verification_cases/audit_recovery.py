@@ -1555,6 +1555,15 @@ def audit_durability_consumers():
         ),
     )
     yield (
+        "content boundary reads past the adjacent chunk start",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(
+            text,
+            "if end < logical_bytes { RightBoundary::Neighbor(end) }\n    else if",
+            "if end < logical_bytes { RightBoundary::Neighbor(end.saturating_add(1)) }\n    else if",
+        ),
+    )
+    yield (
         "content release skips final boundary validation",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(
