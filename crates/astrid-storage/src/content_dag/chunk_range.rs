@@ -159,6 +159,43 @@ impl RangeOutput<'_> {
         Self::complete(output,expected,validated,mismatch)
     }
 
+    /// Publish only the delta of the successfully validated traversal window.
+    pub(super) fn publish_range<T,D,E,Validate,Reject,Publish>(
+        output:&Self,expected:usize,state:Option<T>,validate:Validate,mismatch:Reject,publish:Publish,empty:D,
+    ) -> (out:Result<D,E>)
+        where Validate:FnOnce(T)->Result<T,E>, Reject:FnOnce()->E, Publish:FnOnce(T)->D,
+        requires state matches Some(window) ==> validate.requires((window,)),
+            expected != output.snapshot().written() ==> mismatch.requires(()),
+            forall|before:T,after:T| state == Some(before) && #[trigger] validate.ensures((before,),Ok(after))
+                ==> publish.requires((after,)),
+        ensures out matches Ok(delta) ==> expected == output.snapshot().written(),
+            out.is_ok() && state.is_none() ==> out == Ok(empty),
+            state.is_some() && out.is_ok() ==>
+                (exists|after:T| #![trigger validate.ensures((state.unwrap(),),Ok(after)), publish.ensures((after,),out->Ok_0)]
+                    validate.ensures((state.unwrap(),),Ok(after)) && publish.ensures((after,),out->Ok_0)),
+    {
+        let validated = Self::validate_and_complete(output,expected,state,validate,mismatch)?;
+        assert(expected == output.snapshot().written());
+        if let Some(window) = validated {
+            let delta = publish(window);
+            proof {
+                assert(state.is_some());
+                let before = state.unwrap();
+                assert(validate.ensures((before,),Ok(window)));
+                assert(publish.ensures((window,),delta));
+                let published: Result<D,E> = Ok(delta);
+                assert(published->Ok_0 == delta);
+                assert(validate.ensures((state.unwrap(),),Ok(window)) && publish.ensures((window,),published->Ok_0));
+                assert(exists|after:T| #![trigger validate.ensures((state.unwrap(),),Ok(after)), publish.ensures((after,),published->Ok_0)]
+                    validate.ensures((state.unwrap(),),Ok(after)) && publish.ensures((after,),published->Ok_0));
+            }
+            Ok(delta)
+        } else {
+            assert(state.is_none());
+            Ok(empty)
+        }
+    }
+
 }
 
 /// Apply the two cut tests in byte order, stopping at the first match.

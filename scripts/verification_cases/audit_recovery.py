@@ -1560,6 +1560,12 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "content range drops the successfully validated delta",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "            Ok(delta)\n        } else {\n            assert(state.is_none());",
+            "            Ok(empty)\n        } else {\n            assert(state.is_none());"),
+    )
+    yield (
         "production content range accepts a rejected final chunk",
         Path("crates/astrid-storage/src/content_dag/boundary.rs"),
         lambda text: replace_once(text, "            else { Err(invalid) }", "            else { Ok(None) }"),

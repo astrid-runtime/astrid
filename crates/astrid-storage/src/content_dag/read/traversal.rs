@@ -174,7 +174,7 @@ fn traverse_decoded_range<S: ContentSource>(
         boundaries: &mut boundaries,
     };
     append_loaded_range(source, root, &mut traversal)?;
-    RangeOutput::validate_and_complete(
+    RangeOutput::publish_range(
         output,
         capacity,
         boundaries,
@@ -188,12 +188,9 @@ fn traverse_decoded_range<S: ContentSource>(
                 detail: "content tree reconstructed the wrong range length",
             })
         },
+        BoundaryWindow::into_delta,
+        ContentVerificationDelta::default(),
     )
-    .map(|boundaries| {
-        boundaries
-            .map(BoundaryWindow::into_delta)
-            .unwrap_or_default()
-    })
 }
 
 type ExpectedShape = child_range::RangeShape<ChunkingProfile>;
