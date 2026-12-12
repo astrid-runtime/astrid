@@ -1608,6 +1608,12 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "guarded audit recovery may substitute the captured arena generation",
+        Path("verification/hosted_indexed_audit_projection.rs"),
+        lambda text: replace_once(text, "let out = decode(owner,root,generation,records);",
+            "let out = decode(owner,root,0,records);"),
+    )
+    yield (
         "audit replay may measure a different checkpoint root",
         Path("verification/hosted_indexed_audit_projection.rs"),
         lambda text: replace_once(text, "super::projection::measure_checkpoint(tree,page,check_value,5u8)",

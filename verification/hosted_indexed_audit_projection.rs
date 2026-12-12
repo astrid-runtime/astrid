@@ -273,4 +273,44 @@ fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Translate>(
         plain,chunked,version,maximum,fanout,owner,generation,current,staged,warm,lifecycle,recovery,
         pending,index,current_pending,current_index,reader,format,hash,identify,digest)
 }
+
+/// Dispatch audit recovery only from the root and storage view selected under the same guard.
+fn decode_at_guarded_capture<G,Select,Materialize,Capture,Decode,Intent>(
+    owner:u64,requested:crate::RootState,acquired:Result<G,u8>,
+    select:Select,materialize:Materialize,decode:Decode,
+) -> (out:Result<Option<Intent>,u8>)
+    where Select:Fn(&G,&u64)->Option<(crate::RootState,u64)>,
+        Materialize:FnOnce(G,crate::RootState,u64)->Result<Capture,u8>,
+        Decode:FnOnce(u64,crate::RootState,u64,Capture)->Result<Option<Intent>,u8>,
+    requires acquired matches Ok(guard) ==> select.requires((&guard,&owner)),
+        forall|guard:G,root:crate::RootState,generation:u64| acquired == Ok(guard)
+            && #[trigger] select.ensures((&guard,&owner),Some((root,generation)))
+            ==> materialize.requires((guard,root,generation)),
+        forall|guard:G,root:crate::RootState,generation:u64,records:Capture|
+            #[trigger] materialize.ensures((guard,root,generation),Ok(records))
+            && root == requested ==> decode.requires((owner,root,generation,records)),
+    ensures out matches Ok(Some(intent)) ==> exists|guard:G,root:crate::RootState,generation:u64,records:Capture|
+        #![trigger select.ensures((&guard,&owner),Some((root,generation))),
+            materialize.ensures((guard,root,generation),Ok(records))]
+        acquired == Ok(guard) && root == requested
+        && select.ensures((&guard,&owner),Some((root,generation)))
+        && materialize.ensures((guard,root,generation),Ok(records))
+        && decode.ensures((owner,root,generation,records),Ok(Some(intent))),
+        acquired matches Err(error) ==> out == Err(error),
+{
+    let captured = super::projection::capture_recovered_root(&owner,acquired,select,materialize)?;
+    let Some((root,generation,records)) = captured else { return Err(4u8); };
+    if !crate::hot_lookup::same_root(Some(root),Some(requested)) { return Err(4u8); }
+    let out = decode(owner,root,generation,records);
+    proof {
+        if let Ok(Some(intent)) = &out {
+            assert(decode.ensures((owner,root,generation,records),Ok(Some(*intent))));
+            assert(acquired.is_ok());
+            let guard = acquired->Ok_0;
+            assert(select.ensures((&guard,&owner),Some((root,generation))));
+            assert(materialize.ensures((guard,root,generation),Ok(records)));
+        }
+    }
+    out
+}
 }

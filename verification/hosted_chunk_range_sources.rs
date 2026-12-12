@@ -956,7 +956,7 @@ proof fn bind_measured_checkpoint<Page,F,Measure>(
 
 /// Refine the native guarded snapshot handoff for a view with a published
 /// root map and arena generation sampled under the same writer guard.
-fn capture_recovered_root<G,Select,Materialize,T>(
+pub(super) fn capture_recovered_root<G,Select,Materialize,T>(
     owner:&u64,acquired:Result<G,u8>,select:Select,materialize:Materialize,
 ) -> (out:Result<Option<(crate::RootState,u64,T)>,u8>)
     where Select:Fn(&G,&u64)->Option<(crate::RootState,u64)>,
