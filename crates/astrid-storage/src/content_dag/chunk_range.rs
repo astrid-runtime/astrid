@@ -201,16 +201,17 @@ pub(super) enum CutPhase {
     Continue(usize,u64),
 }
 
-pub(super) open spec fn phase_result<Gear:Fn(usize)->u64>(
-    start:usize,end:usize,hash:u64,mask:u64,seed:u64,gear:Gear,out:CutPhase,
+#[verifier::opaque]
+pub(super) open spec fn phase_result(
+    start:usize,end:usize,hash:u64,mask:u64,seed:u64,gear:spec_fn(usize)->u64,out:CutPhase,
 ) -> bool {
     exists|states:Seq<u64>,entries:Seq<(u64,u64)>|
         #![trigger states[0], entries.len()]
         states.len() == entries.len()+1 && states[0] == hash
         && (forall|i:int| 0 <= i < entries.len() ==> {
             let pair=#[trigger] entries[i];
-            &&& gear.ensures((((start+i)*2) as usize,),pair.0)
-            &&& gear.ensures((((start+i)*2+1) as usize,),pair.1)
+            &&& gear(((start+i)*2) as usize) == pair.0
+            &&& gear(((start+i)*2+1) as usize) == pair.1
             &&& cut_pair(states[i],pair.0,pair.1,mask,seed) == CutPair::Continue(states[i+1])
         })
         && match out {
@@ -220,10 +221,8 @@ pub(super) open spec fn phase_result<Gear:Fn(usize)->u64>(
                 let index = start + entries.len();
                 &&& index < end
                 &&& (offset == index * 2 || offset == index * 2 + 1)
-                &&& (exists|first:u64,second:u64| #![trigger gear.ensures(((index*2) as usize,),first), gear.ensures(((index*2+1) as usize,),second)]
-                    gear.ensures(((index*2) as usize,),first) && gear.ensures(((index*2+1) as usize,),second)
-                    && cut_pair(states.last(),first,second,mask,seed)
-                        == if offset == index * 2 {CutPair::First} else {CutPair::Second})
+                &&& cut_pair(states.last(),gear((index*2) as usize),gear((index*2+1) as usize),mask,seed)
+                    == if offset == index * 2 {CutPair::First} else {CutPair::Second}
             },
         }
 }
@@ -233,13 +232,16 @@ pub(super) open spec fn phase_result<Gear:Fn(usize)->u64>(
     reason = "Verus proves the pair offsets and loop increment fit in usize"
 )]
 pub(super) fn scan_cut_phase<Gear>(
-    start:usize,end:usize,hash:u64,mask:u64,seed:u64,gear:Gear,
+    start:usize,end:usize,hash:u64,mask:u64,seed:u64,gear:Gear, Ghost(read):Ghost<spec_fn(usize)->u64>,
 ) -> (out:CutPhase)
     where Gear:Fn(usize)->u64,
     requires end <= usize::MAX / 2,
         forall|offset:usize| offset < 2 * end ==> #[trigger] gear.requires((offset,)),
-    ensures phase_result(start,end,hash,mask,seed,gear,out),
+        forall|offset:usize,value:u64| offset < 2 * end && #[trigger] gear.ensures((offset,),value) ==> value == read(offset),
+    ensures phase_result(start,end,hash,mask,seed,read,out),
+        out matches CutPhase::Found(offset) ==> offset < 2 * end,
 {
+    proof { reveal(phase_result); }
     let mut index = start;
     let mut current = hash;
     let ghost mut states = seq![hash];
@@ -250,10 +252,11 @@ pub(super) fn scan_cut_phase<Gear>(
             states.len() == entries.len()+1, entries.len() == index-start,
             states[0] == hash, states.last() == current,
             forall|offset:usize| offset < 2 * end ==> #[trigger] gear.requires((offset,)),
+            forall|offset:usize,value:u64| offset < 2 * end && #[trigger] gear.ensures((offset,),value) ==> value == read(offset),
             forall|i:int| 0 <= i < entries.len() ==> {
                 let pair=#[trigger] entries[i];
-                &&& gear.ensures((((start+i)*2) as usize,),pair.0)
-                &&& gear.ensures((((start+i)*2+1) as usize,),pair.1)
+                &&& read(((start+i)*2) as usize) == pair.0
+                &&& read(((start+i)*2+1) as usize) == pair.1
                 &&& cut_pair(states[i],pair.0,pair.1,mask,seed) == CutPair::Continue(states[i+1])
             },
         decreases end-index,
@@ -263,8 +266,14 @@ pub(super) fn scan_cut_phase<Gear>(
         let second = gear(offset+1);
         let step = scan_cut_pair(current,first,second,mask,seed);
         match step {
-            CutPair::First => return CutPhase::Found(offset),
-            CutPair::Second => return CutPhase::Found(offset+1),
+            CutPair::First => {
+                proof { reveal(phase_result); }
+                return CutPhase::Found(offset);
+            },
+            CutPair::Second => {
+                proof { reveal(phase_result); }
+                return CutPhase::Found(offset+1);
+            },
             CutPair::Continue(next) => {
                 proof {
                     let prior = entries;
@@ -273,8 +282,8 @@ pub(super) fn scan_cut_phase<Gear>(
                     states = previous.push(next);
                     assert forall|i:int| 0 <= i < entries.len() implies {
                         let pair=#[trigger] entries[i];
-                        &&& gear.ensures((((start+i)*2) as usize,),pair.0)
-                        &&& gear.ensures((((start+i)*2+1) as usize,),pair.1)
+                        &&& read(((start+i)*2) as usize) == pair.0
+                        &&& read(((start+i)*2+1) as usize) == pair.1
                         &&& cut_pair(states[i],pair.0,pair.1,mask,seed) == CutPair::Continue(states[i+1])
                     } by {
                         if i < prior.len() {
@@ -303,33 +312,47 @@ pub(super) fn gear_at(left:&[u8],right:&[u8],table:&[u64;256],offset:usize) -> (
     table[byte as usize]
 }
 
+pub(super) open spec fn scan_result(
+    minimum:usize,center:usize,remaining:usize,masks:(u64,u64),seed:u64,
+    read:spec_fn(usize)->u64,out:usize,
+) -> bool {
+    if remaining <= minimum { out == remaining } else {
+        phase_result(minimum/2,center/2,0,masks.0,seed,read,CutPhase::Found(out))
+        || (exists|index:usize,hash:u64| #[trigger]
+            phase_result(minimum/2,center/2,0,masks.0,seed,read,CutPhase::Continue(index,hash))
+            && (phase_result(index,remaining/2,hash,masks.1,seed,read,CutPhase::Found(out))
+                || (out == remaining && (exists|end:usize,after:u64| #[trigger]
+                    phase_result(index,remaining/2,hash,masks.1,seed,read,CutPhase::Continue(end,after))))))
+    }
+}
+
 /// Apply the two ordered masks, preserving the first phase's continuation state.
 pub(super) fn scan_cut<Gear>(
     minimum:usize,center:usize,remaining:usize,masks:(u64,u64),seed:u64,gear:Gear,
+    Ghost(read):Ghost<spec_fn(usize)->u64>,
 ) -> (out:usize)
     where Gear:Fn(usize)->u64 + Copy,
     requires center <= remaining,
         forall|offset:usize| offset < remaining ==> #[trigger] gear.requires((offset,)),
+        forall|offset:usize,value:u64| offset < remaining && #[trigger] gear.ensures((offset,),value) ==> value == read(offset),
     ensures out <= remaining,
-        if remaining <= minimum { out == remaining } else {
-        phase_result(minimum/2,center/2,0,masks.0,seed,gear,CutPhase::Found(out))
-        || (exists|index:usize,hash:u64| #[trigger]
-            phase_result(minimum/2,center/2,0,masks.0,seed,gear,CutPhase::Continue(index,hash))
-            && (phase_result(index,remaining/2,hash,masks.1,seed,gear,CutPhase::Found(out))
-                || (out == remaining && (exists|end:usize,after:u64| #[trigger]
-                    phase_result(index,remaining/2,hash,masks.1,seed,gear,CutPhase::Continue(end,after))))))
-    },
+        scan_result(minimum,center,remaining,masks,seed,read,out),
 {
     if remaining <= minimum {
         return remaining;
     }
-    let (index, hash) = match scan_cut_phase(minimum/2,center/2,0,masks.0,seed,gear) {
+    let (index, hash) = match scan_cut_phase(minimum/2,center/2,0,masks.0,seed,gear,Ghost(read)) {
         CutPhase::Found(offset) => return offset,
         CutPhase::Continue(index,hash) => (index,hash),
     };
-    match scan_cut_phase(index,remaining/2,hash,masks.1,seed,gear) {
+    match scan_cut_phase(index,remaining/2,hash,masks.1,seed,gear,Ghost(read)) {
         CutPhase::Found(offset) => offset,
-        CutPhase::Continue(..) => remaining,
+        CutPhase::Continue(_end,_after) => {
+            proof {
+                assert(phase_result(index,remaining/2,hash,masks.1,seed,read,CutPhase::Continue(_end,_after)));
+            }
+            remaining
+        },
     }
 }
 
@@ -353,12 +376,27 @@ pub(super) fn scan_masks(average:u32,table:&[u64;26]) -> (out:(u64,u64))
 }
 
 /// Bound both scan phases by the combined slices and the profile's maximum.
+pub(super) open spec fn bounded_length(length:int,limit:usize) -> usize {
+    if length < limit { length as usize } else {limit}
+}
+
 fn scan_limits(left:usize,right:usize,average:usize,maximum:usize) -> (out:(usize,usize))
-    ensures out.1 as int == if left + right < maximum {left + right} else {maximum as int},
-        out.0 == if average < out.1 {average} else {out.1},
+    ensures out.1 == bounded_length(left + right,maximum),
+        out.0 == bounded_length(out.1 as int,average),
 {
     let remaining = left.saturating_add(right).min(maximum);
     (average.min(remaining),remaining)
+}
+
+#[verifier::opaque]
+pub(super) open spec fn byte_scan_result(
+    left:Seq<u8>,right:Seq<u8>,table:Seq<u64>,sizes:(usize,usize,usize),
+    masks:(u64,u64),seed:u64,out:usize,
+) -> bool {
+    let remaining = bounded_length(left.len() as int + right.len() as int,sizes.2);
+    let center = bounded_length(remaining as int,sizes.1);
+    scan_result(sizes.0,center,remaining,masks,seed,
+        |offset:usize| table[(left + right)[offset as int] as int],out)
 }
 
 /// Scan the two slices in place using the gear value at each exact offset.
@@ -369,6 +407,7 @@ pub(super) fn scan_cut_bytes(
     ensures out <= sizes.2, out <= left.len() + right.len(),
         left.len() + right.len() <= sizes.0 && left.len() + right.len() <= sizes.2
             ==> out == left.len() + right.len(),
+        byte_scan_result(left@,right@,table@,sizes,masks,seed,out),
 {
     let (minimum,average,maximum) = sizes;
     let (center,remaining) = scan_limits(left.len(),right.len(),average,maximum);
@@ -378,7 +417,10 @@ pub(super) fn scan_cut_bytes(
     {
         gear_at(left,right,table,offset)
     };
-    scan_cut(minimum,center,remaining,masks,seed,gear)
+    let offset = scan_cut(minimum,center,remaining,masks,seed,gear,
+        Ghost(|offset:usize| table@[(left@ + right@)[offset as int] as int]));
+    proof { reveal(byte_scan_result); }
+    offset
 }
 
 /// A cut must end the left chunk. An interior cut also requires a right prefix.
@@ -392,6 +434,23 @@ pub(super) fn canonical_cut<Cut>(
             && out == (offset == left.len()) },
 {
     !left.is_empty() && (final_chunk || !right.is_empty()) && cut(left,right) == left.len()
+}
+
+/// Validate the cut by applying the production byte scan to these exact slices.
+pub(super) fn canonical_byte_cut(
+    left:&[u8],right:&[u8],final_chunk:bool,table:&[u64;256],sizes:(usize,usize,usize),
+    masks:(u64,u64),seed:u64,
+) -> (out:bool)
+    ensures if left.len() == 0 || (!final_chunk && right.len() == 0) { !out }
+        else { exists|offset:usize| #[trigger] byte_scan_result(left@,right@,table@,sizes,masks,seed,offset)
+            && out == (offset == left.len()) },
+{
+    let cut = |a:&[u8],b:&[u8]| -> (offset:usize)
+        ensures byte_scan_result(a@,b@,table@,sizes,masks,seed,offset),
+    {
+        scan_cut_bytes(a,b,table,sizes,masks,seed)
+    };
+    canonical_cut(left,right,final_chunk,cut)
 }
 
 /// The byte before the first selected chunk locates its immediate predecessor.

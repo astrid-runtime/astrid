@@ -1,6 +1,6 @@
 use crate::content_dag::ChunkingProfile;
 
-use super::chunk_range::{scan_cut_bytes, scan_masks};
+use super::chunk_range::{canonical_byte_cut, scan_masks};
 
 // Frozen from fastcdc 4.0.1's v2020 implementation. This small verifier is
 // intentionally local because content reads remain available without `std`,
@@ -104,15 +104,21 @@ const GEAR: [u64; 256] = [
     0x8e3e4221d3614413, 0xef14d0d86bf1a22c, 0xe1d830d3f16c5ddb, 0xaabd2b2a451504e1,
 ];
 
-fn cut_index(left: &[u8], right_prefix: &[u8], profile: ChunkingProfile) -> usize {
+fn check_cut(
+    left: &[u8],
+    right_prefix: &[u8],
+    final_chunk: bool,
+    profile: ChunkingProfile,
+) -> bool {
     let minimum = profile.minimum_bytes() as usize;
     let average = profile.average_bytes();
     let maximum = profile.maximum_bytes() as usize;
     let masks = scan_masks(average, &MASKS);
     let seed = profile.gear_seed();
-    scan_cut_bytes(
+    canonical_byte_cut(
         left,
         right_prefix,
+        final_chunk,
         &GEAR,
         (minimum, average as usize, maximum),
         masks,
@@ -125,13 +131,9 @@ pub(crate) fn is_canonical_boundary(
     right_prefix: &[u8],
     profile: ChunkingProfile,
 ) -> bool {
-    super::chunk_range::canonical_cut(left, right_prefix, false, |left, right| {
-        cut_index(left, right, profile)
-    })
+    check_cut(left, right_prefix, false, profile)
 }
 
 pub(crate) fn is_canonical_final_chunk(bytes: &[u8], profile: ChunkingProfile) -> bool {
-    super::chunk_range::canonical_cut(bytes, &[], true, |left, right| {
-        cut_index(left, right, profile)
-    })
+    check_cut(bytes, &[], true, profile)
 }

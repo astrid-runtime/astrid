@@ -1560,6 +1560,12 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "content boundary scans the left chunk in place of the right prefix",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "        scan_cut_bytes(a,b,table,sizes,masks,seed)",
+            "        scan_cut_bytes(a,a,table,sizes,masks,seed)"),
+    )
+    yield (
         "content cut scan caps the input at the average instead of the maximum",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(text, "left.saturating_add(right).min(maximum)", "left.saturating_add(right).min(average)"),
@@ -1579,8 +1585,8 @@ def audit_durability_consumers():
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(
             text,
-            "    match scan_cut_phase(index,remaining/2,hash,masks.1,seed,gear) {",
-            "    match scan_cut_phase(index,remaining/2,0,masks.1,seed,gear) {",
+            "    match scan_cut_phase(index,remaining/2,hash,masks.1,seed,gear,Ghost(read)) {",
+            "    match scan_cut_phase(index,remaining/2,0,masks.1,seed,gear,Ghost(read)) {",
         ),
     )
     yield (
