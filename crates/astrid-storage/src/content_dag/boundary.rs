@@ -1,5 +1,7 @@
 use crate::content_dag::ChunkingProfile;
 
+use super::chunk_range::{CutPair, scan_cut_pair};
+
 // Frozen from fastcdc 4.0.1's v2020 implementation. This small verifier is
 // intentionally local because content reads remain available without `std`,
 // while the upstream crate requires it. Builders are cross-checked against
@@ -116,10 +118,7 @@ fn cut_index(left: &[u8], right_prefix: &[u8], profile: ChunkingProfile) -> usiz
     let bits = average.trailing_zeros() as usize;
     let mask_s = MASKS[bits.saturating_add(1)];
     let mask_l = MASKS[bits.saturating_sub(1)];
-    let mask_s_ls = mask_s << 1;
-    let mask_l_ls = mask_l << 1;
     let seed = profile.gear_seed();
-    let seed_ls = seed << 1;
     let byte_at = |index: usize| {
         if index >= left.len() {
             right_prefix[index.saturating_sub(left.len())]
@@ -131,25 +130,31 @@ fn cut_index(left: &[u8], right_prefix: &[u8], profile: ChunkingProfile) -> usiz
     let mut hash = 0_u64;
     while index < center / 2 {
         let at = index.saturating_mul(2);
-        hash = (hash << 2).wrapping_add((GEAR[byte_at(at) as usize] << 1) ^ seed_ls);
-        if hash & mask_s_ls == 0 {
-            return at;
-        }
-        hash = hash.wrapping_add(GEAR[byte_at(at.saturating_add(1)) as usize] ^ seed);
-        if hash & mask_s == 0 {
-            return at.saturating_add(1);
+        match scan_cut_pair(
+            hash,
+            GEAR[byte_at(at) as usize],
+            GEAR[byte_at(at.saturating_add(1)) as usize],
+            mask_s,
+            seed,
+        ) {
+            CutPair::First => return at,
+            CutPair::Second => return at.saturating_add(1),
+            CutPair::Continue(next) => hash = next,
         }
         index = index.saturating_add(1);
     }
     while index < remaining / 2 {
         let at = index.saturating_mul(2);
-        hash = (hash << 2).wrapping_add((GEAR[byte_at(at) as usize] << 1) ^ seed_ls);
-        if hash & mask_l_ls == 0 {
-            return at;
-        }
-        hash = hash.wrapping_add(GEAR[byte_at(at.saturating_add(1)) as usize] ^ seed);
-        if hash & mask_l == 0 {
-            return at.saturating_add(1);
+        match scan_cut_pair(
+            hash,
+            GEAR[byte_at(at) as usize],
+            GEAR[byte_at(at.saturating_add(1)) as usize],
+            mask_l,
+            seed,
+        ) {
+            CutPair::First => return at,
+            CutPair::Second => return at.saturating_add(1),
+            CutPair::Continue(next) => hash = next,
         }
         index = index.saturating_add(1);
     }

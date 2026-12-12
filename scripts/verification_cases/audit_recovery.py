@@ -1555,6 +1555,11 @@ def audit_durability_consumers():
         ),
     )
     yield (
+        "content cut scan retains the hash before processing the second byte",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
+    )
+    yield (
         "content cut validation discards the following bytes",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(text, "cut(left,right) == left.len()", "cut(left,&[]) == left.len()"),

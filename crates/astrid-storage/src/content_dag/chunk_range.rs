@@ -161,6 +161,38 @@ impl RangeOutput<'_> {
 
 }
 
+/// Apply the two cut tests in byte order, stopping at the first match.
+pub(super) enum CutPair {
+    First,
+    Second,
+    Continue(u64),
+}
+
+pub(super) open spec fn wrapping_sum(left:u64,right:u64) -> u64 {
+    ((left as int + right as int) % (u64::MAX as int + 1)) as u64
+}
+
+pub(super) fn scan_cut_pair(hash:u64,first:u64,second:u64,mask:u64,seed:u64) -> (out:CutPair)
+    ensures ({
+        let first_hash = wrapping_sum(hash << 2,(first << 1) ^ (seed << 1));
+        let second_hash = wrapping_sum(first_hash,second ^ seed);
+        out == if first_hash & (mask << 1) == 0 { CutPair::First }
+            else if second_hash & mask == 0 { CutPair::Second }
+            else { CutPair::Continue(second_hash) }
+    }),
+{
+    let first_hash = (hash << 2).wrapping_add((first << 1) ^ (seed << 1));
+    if first_hash & (mask << 1) == 0 {
+        return CutPair::First;
+    }
+    let second_hash = first_hash.wrapping_add(second ^ seed);
+    if second_hash & mask == 0 {
+        CutPair::Second
+    } else {
+        CutPair::Continue(second_hash)
+    }
+}
+
 /// A cut must end the left chunk. An interior cut also requires a right prefix.
 pub(super) fn canonical_cut<Cut>(
     left:&[u8],right:&[u8],final_chunk:bool,cut:Cut,
