@@ -989,8 +989,8 @@ def audit_durability_consumers():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(
             text,
-            "            object:root,record,",
-            "            object:root,record:descriptor,",
+            "            { Ok(record) })?;",
+            "            { Ok(descriptor) })?;",
         ),
     )
     yield (
@@ -1482,6 +1482,15 @@ def audit_durability_consumers():
             text,
             "&& checkpoint_spill_bytes(slot,bytes,plain,chunked,maximum,load,source@)\n                    ))",
             "&& true\n                    ))",
+        ),
+    )
+    yield (
+        "full content traversal loads a different root record",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(
+            text,
+            "    let record = load(object)?;",
+            "    let record = load(ObjectId::new([0;32]))?;",
         ),
     )
     yield (

@@ -869,13 +869,14 @@ pub(super) mod spill_root {
             load_spill_root(wrapper,length,maximum,version,load,profile,reject)?;
         let (depth,capacity) = crate::child_range::canonical_tiers(chunks);
         let visit = crate::child_range::Visit {index:0,object:root,length,chunks,base:0};
-        let node = crate::child_range::RangeNode {
-            object:root,record,
-            shape:crate::child_range::RangeShape {
-                logical_bytes:length,chunk_count:chunks,tree_depth:depth,profile:(),ends_file:true,
-            },
-            base_offset:0,path:visit,
+        let shape = crate::child_range::RangeShape {
+            logical_bytes:length,chunk_count:chunks,tree_depth:depth,profile:(),ends_file:true,
         };
+        let node = crate::child_range::load_range_root(root,shape,visit,
+            |id:crate::ObjectId| -> (loaded:Result<crate::ObjectRecord,E>)
+                requires id == root,
+                ensures loaded == Ok(record) && load.ensures((id,),Ok(Some(record))),
+            { Ok(record) })?;
         let out = super::decode_recursive_spill(
             wrapper,length,maximum,file,node,version,(crate::child_range::FANOUT,capacity,bounds),read,decode,
             reject,reject,reject,source);

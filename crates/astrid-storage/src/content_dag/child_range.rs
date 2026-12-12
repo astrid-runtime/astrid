@@ -756,6 +756,22 @@ pub(super) struct RangeNode<R,P,Q> {
     pub(super) path:Q,
 }
 
+/// Load the chosen file root and retain its role and shape for traversal.
+pub(super) fn load_range_root<R,P,Q,E,L>(
+    object:ObjectId,shape:RangeShape<P>,path:Q,load:L,
+) -> (out:Result<RangeNode<R,P,Q>,E>)
+    where L:FnOnce(ObjectId)->Result<R,E>,
+    requires load.requires((object,)),
+    ensures match out {
+        Ok(node) => node.object == object && node.shape == shape && node.path == path
+            && node.base_offset == 0 && load.ensures((object,),Ok(node.record)),
+        Err(error) => load.ensures((object,),Err(error)),
+    },
+{
+    let record = load(object)?;
+    Ok(RangeNode {object,record,shape,base_offset:0,path})
+}
+
 impl<R> Child<R> {
     /// Construct the exact node passed to the recursive walker.
     pub(super) fn into_range_node<P,Q>(self,profile:P,path:Q) -> (out:RangeNode<R,P,Q>)

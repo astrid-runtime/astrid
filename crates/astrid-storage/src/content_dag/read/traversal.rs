@@ -166,23 +166,13 @@ fn traverse_decoded_range<S: ContentSource>(
         BoundaryMode::Validate => Some(BoundaryWindow::new(None)),
         BoundaryMode::Reuse(known) => Some(BoundaryWindow::new(Some(known))),
     };
-    let record = load(source, content)?;
+    let root = child_range::load_range_root(content, shape, Vec::new(), |id| load(source, id))?;
     let mut traversal = RangeTraversal {
         range: RequestedRange { start: offset, end },
         output,
         boundaries: &mut boundaries,
     };
-    append_loaded_range(
-        source,
-        TraversalNode {
-            object: content,
-            record,
-            shape,
-            base_offset: 0,
-            path: Vec::new(),
-        },
-        &mut traversal,
-    )?;
+    append_loaded_range(source, root, &mut traversal)?;
     if let Some(boundaries) = &mut boundaries {
         boundaries.validate_neighbors(source, content, shape, logical_bytes)?;
     }
