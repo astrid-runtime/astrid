@@ -1602,6 +1602,18 @@ def audit_durability_consumers():
             "output,expected,None,validate,mismatch,publish,empty"),
     )
     yield (
+        "captured boundary checks the wrong side of the retained path",
+        Path("verification/hosted_indexed_neighbor.rs"),
+        lambda text: replace_once(text, "chunk_range::neighbor_edge(path,successor)",
+            "chunk_range::neighbor_edge(path,!successor)"),
+    )
+    yield (
+        "captured boundary checks the cache for an unrelated edge",
+        Path("verification/hosted_indexed_neighbor.rs"),
+        lambda text: replace_once(text, "let cached = known(edge.0,edge.1);",
+            "let cached = known(edge.0,0);"),
+    )
+    yield (
         "left boundary evidence may claim a different requested offset",
         Path("verification/hosted_neighbor_lookup.rs"),
         lambda text: replace_once(text, "check_predecessor(edge,known,offset,retained,profile,load,",

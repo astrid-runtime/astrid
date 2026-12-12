@@ -76,10 +76,17 @@ fn indexed_neighbor<P:Copy,D,M,H,I>(
         source)
 }
 
+pub(super) open spec fn selected_path_edge(path:Seq<chunk_range::TreeStep>,successor:bool,edge:(ObjectId,u16)) -> bool {
+    exists|at:int| 0 <= at < path.len() && chunk_range::has_neighbor(#[trigger] path[at],successor)
+        && edge.0 == path[at].tree
+        && edge.1 == (if successor {path[at].child_index} else {(path[at].child_index-1) as u16})
+        && (forall|i:int| at < i < path.len() ==> !chunk_range::has_neighbor(#[trigger] path[i],successor))
+}
+
 /// Use the concrete captured walk to verify a fresh boundary edge.
-fn indexed_boundary<P:Copy,Edge,D,M,H,I>(
+fn indexed_boundary<P:Copy,D,M,H,I,Known>(
     root:OffsetPosition<P>,offset:u64,version:ObjectFormatVersion,profile:(u32,u32,u32,u64),
-    edge:Edge,known:bool,successor:bool,retained:&[u8],fanout:usize,owner:&u64,generation:u64,current:u64,
+    path:&[chunk_range::TreeStep],known:Known,successor:bool,retained:&[u8],fanout:usize,owner:&u64,generation:u64,current:u64,
     staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
     warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
     lifecycle:u8,recovery:Result<(),u8>,
@@ -91,10 +98,11 @@ fn indexed_boundary<P:Copy,Edge,D,M,H,I>(
     reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
     hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
 
-    -> (out:Result<Option<Edge>,crate::record_source::Error<chunk_range::Error>>)
-    where M:crate::positional_read::Media,
+    -> (out:Result<Option<(ObjectId,u16)>,crate::record_source::Error<chunk_range::Error>>)
+    where M:crate::positional_read::Media, Known:FnOnce(ObjectId,u16)->bool,
         H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
-    requires vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
+    requires forall|tree:ObjectId,slot:u16| #[trigger] known.requires((tree,slot)),
+        vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
         vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
         vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
         vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
@@ -108,8 +116,10 @@ fn indexed_boundary<P:Copy,Edge,D,M,H,I>(
         forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
         forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
         256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
-    ensures known ==> out == Ok(None),
-        out matches Ok(Some(verified)) ==> verified == edge && ({
+    ensures out == Ok(None) ==> exists|tree:ObjectId,slot:u16|
+        #[trigger] known.ensures((tree,slot),true) && selected_path_edge(path@,successor,(tree,slot)),
+        out matches Ok(Some(verified)) ==> known.ensures((verified.0,verified.1),false) &&
+            selected_path_edge(path@,successor,verified) && ({
             let source = |p:u64,k:ObjectId,r:ObjectRecord| p == *owner &&
             staged_or_durable(k,r,staged@,warm,p,pending_records(pending@),
                 current_pending@.dom().union(current_index@.dom()),generation,current,
@@ -119,6 +129,9 @@ fn indexed_boundary<P:Copy,Edge,D,M,H,I>(
                 && checked_neighbor(successor,retained@,right,profile)
         }),
 {
+    let Some(edge) = chunk_range::neighbor_edge(path,successor) else {
+        return Err(crate::record_source::Error::Source(chunk_range::Error::Outside));
+    };
     let source = Ghost(|p:u64,k:ObjectId,r:ObjectRecord| p == *owner &&
             staged_or_durable(k,r,staged@,warm,p,pending_records(pending@),
                 current_pending@.dom().union(current_index@.dom()),generation,current,
@@ -132,7 +145,14 @@ fn indexed_boundary<P:Copy,Edge,D,M,H,I>(
             staged,warm,lifecycle,recovery,pending,index,current_pending,current_index,reader,format,
             hash,identify,digest)
     };
-    captured_boundary(*owner,proof_root,version,offset,edge,known,successor,retained,profile,load,
-        crate::record_source::Error::Source(chunk_range::Error::Outside),source)
+    let cached = known(edge.0,edge.1);
+    let out = captured_boundary(*owner,proof_root,version,offset,edge,cached,successor,retained,profile,load,
+        crate::record_source::Error::Source(chunk_range::Error::Outside),source)?;
+    if cached { return Ok(None); }
+    let Some(verified) = out else {
+        return Err(crate::record_source::Error::Source(chunk_range::Error::Outside));
+    };
+    assert(selected_path_edge(path@,successor,verified));
+    Ok(Some(verified))
 }
 }
