@@ -44,6 +44,7 @@ impl<I: PersistentObjectIdentity, P: Ord> ClosureObjects<'_, I, P> {
 
 impl<I: PersistentObjectIdentity, P: Ord> Source<ObjectId> for ClosureObjects<'_, I, P> {
     type Error = DurableError;
+    type View = ();
 
     fn check_root(&mut self, root: ObjectId) -> Result<(), DurableError> {
         let root_record = self.load(root)?;
@@ -77,6 +78,7 @@ struct MaterializingClosure<'a, 'source, I, P: Ord> {
 
 impl<I: PersistentObjectIdentity, P: Ord> Source<ObjectId> for MaterializingClosure<'_, '_, I, P> {
     type Error = DurableError;
+    type View = ();
 
     fn check_root(&mut self, _root: ObjectId) -> Result<(), DurableError> {
         Ok(())

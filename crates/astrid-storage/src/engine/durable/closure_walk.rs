@@ -74,6 +74,10 @@ pub(super) trait Source<K> {
     type Error;
     spec fn valid(&self) -> bool;
     spec fn edges(&self) -> Map<K,Set<K>>;
+    spec fn tracks_expansion(&self) -> bool;
+    spec fn expanded(&self) -> Set<K>;
+    type View;
+    spec fn view_identity(&self) -> Self::View;
     spec fn failed(graph:Map<K,Set<K>>,id:K,error:Self::Error) -> bool;
 
     spec fn commit(&self,root:K) -> bool;
@@ -82,6 +86,9 @@ pub(super) trait Source<K> {
     fn check_root(&mut self,root:K) -> (r:Result<(),Self::Error>)
         requires old(self).valid(),
         ensures final(self).valid(), final(self).edges() == old(self).edges(),
+            final(self).tracks_expansion() == old(self).tracks_expansion(),
+            final(self).view_identity() == old(self).view_identity(),
+            final(self).expanded() == old(self).expanded(),
             r.is_ok() ==> old(self).commit(root),
             r matches Err(e) ==> old(self).root_failed(root,e);
 
@@ -91,6 +98,9 @@ pub(super) trait Source<K> {
         requires old(self).valid(),
         ensures final(self).valid(), r matches Err(e) ==> Self::failed(old(self).edges(),id,e),
             final(self).edges() == old(self).edges(),
+            final(self).tracks_expansion() == old(self).tracks_expansion(),
+            final(self).view_identity() == old(self).view_identity(),
+            r.is_ok() && old(self).tracks_expansion() ==> final(self).expanded() == old(self).expanded().insert(id),
             r.is_ok() ==> old(self).edges().contains_key(id) &&
                 scheduled(old(stack)@,final(stack)@,old(self).edges()[id]);
 }
@@ -236,10 +246,13 @@ pub(super) fn walk<K:Ord+Copy,S:Source<K>>(source:&mut S,cached:&BTreeSet<K>,roo
     -> (out:Result<BTreeSet<K>,Failure<K,S::Error>>)
     requires old(source).valid(), obeys_cmp::<K>(), obeys_cmp_concrete_eq::<K>(), btree_set_inv(cached),
     ensures final(source).valid(), final(source).edges() == old(source).edges(),
+        final(source).view_identity() == old(source).view_identity(),
         out matches Err(error) ==> rejected(*old(source),cached@,root,error),
         out matches Err(Failure::Cycle(_)) ==> forall|nodes:Set<K>,rank:Map<K,nat>| closed(root,cached@,old(source).edges(),nodes) ==>
             ! #[trigger] descending(old(source).edges(),cached@,nodes,rank),
         out matches Ok(seen) ==> {
+            &&& (old(source).tracks_expansion() ==>
+                final(source).expanded() == old(source).expanded().union(seen@.difference(cached@)))
             &&& old(source).commit(root)
             &&& (certified(old(source).edges(),cached@) ==> certified(old(source).edges(),cached@.union(seen@)))
             &&& btree_set_inv(&seen)
@@ -250,6 +263,8 @@ pub(super) fn walk<K:Ord+Copy,S:Source<K>>(source:&mut S,cached:&BTreeSet<K>,roo
         },
 {
     let ghost graph = source.edges();
+    let ghost tracked = source.tracks_expansion();
+    let ghost initially_expanded = source.expanded();
     if let Err(e) = source.check_root(root) {return Err(Failure::Root(e));}
     let mut seen = BTreeSet::new();
     let mut marks = BTreeMap::<K,Mark>::new();
@@ -259,6 +274,11 @@ pub(super) fn walk<K:Ord+Copy,S:Source<K>>(source:&mut S,cached:&BTreeSet<K>,roo
         invariant
             obeys_cmp::<K>(), obeys_cmp_concrete_eq::<K>(), graph == old(source).edges(),
             old(source).commit(root), source.valid(), source.edges() == graph, btree_set_inv(cached),
+            tracked == old(source).tracks_expansion(), source.tracks_expansion() == tracked,
+            initially_expanded == old(source).expanded(),
+            source.view_identity() == old(source).view_identity(),
+            tracked ==> source.expanded() == initially_expanded.union(marks@.dom()),
+            marks@.dom() == seen@.difference(cached@),
             btree_map_inv(&marks), btree_set_inv(&seen),
             marks@.dom().subset_of(graph.dom()), marks@.dom().subset_of(seen@),
             forall|i:int,j:int| 0 <= i < j < stack.len() ==> #[trigger] ancestor(graph,cached@,stack@[i],stack@[j]),
@@ -283,6 +303,7 @@ pub(super) fn walk<K:Ord+Copy,S:Source<K>>(source:&mut S,cached:&BTreeSet<K>,roo
         let ghost prev = seen@;
         let ghost previously_done = done;
         let ghost known = marks@.dom();
+        let ghost collected = source.expanded();
         proof {vstd::set_lib::lemma_len_subset(known,graph.dom());}
         #[expect(clippy::unwrap_used, reason = "the loop guard and verifier establish a nonempty stack")]
         let work = stack.pop().unwrap();
@@ -298,6 +319,7 @@ pub(super) fn walk<K:Ord+Copy,S:Source<K>>(source:&mut S,cached:&BTreeSet<K>,roo
         };
         if cached.contains(&id) {
             seen.insert(id);
+            assert(seen@.difference(cached@) =~= marks@.dom());
             proof {
                 assert forall|k:K| #[trigger] needed(root,cached@,graph,seen@,k) implies needed(root,cached@,graph,prev,k) by {
                     if k != root {
@@ -398,6 +420,11 @@ pub(super) fn walk<K:Ord+Copy,S:Source<K>>(source:&mut S,cached:&BTreeSet<K>,roo
                                 }
                             }
                             assert(marks@.dom() =~= old_marks.insert(id));
+                            assert(seen@.difference(cached@) =~= marks@.dom());
+                            if tracked {
+                                assert(source.expanded() == collected.insert(id));
+                                assert(collected.insert(id) =~= initially_expanded.union(marks@.dom()));
+                            }
                             vstd::set_lib::lemma_len_subset(old_marks,graph.dom());
                             assert(marks@.dom().len() == old_marks.len()+1);
                             assert(marks@.dom().subset_of(graph.dom()));

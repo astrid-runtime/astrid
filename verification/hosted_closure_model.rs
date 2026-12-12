@@ -263,6 +263,11 @@ struct Records { records:BTreeMap<u64,Vec<Reference>>,commits:BTreeSet<u64> }
 
 impl Source<u64> for Records {
     type Error = ();
+    type View = ();
+    open spec fn view_identity(&self) -> Self::View {()}
+
+    open spec fn tracks_expansion(&self) -> bool {false}
+    open spec fn expanded(&self) -> Set<u64> {Set::empty()}
 
     closed spec fn valid(&self) -> bool {btree_map_inv(&self.records) && btree_set_inv(&self.commits)}
     closed spec fn edges(&self) -> Map<u64,Set<u64>> {

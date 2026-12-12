@@ -77,8 +77,14 @@ pub(super) fn collect_expanded<E,Load>(
 /// Immutable object table populated by the recovery arena reader.
 pub(super) struct Preload<'a>(pub(super) &'a BTreeMap<ObjectId,ObjectRecord>);
 
-impl Source<ObjectId> for Preload<'_> {
+impl<'a> Source<ObjectId> for Preload<'a> {
     type Error = ObjectId;
+    type View = &'a BTreeMap<ObjectId,ObjectRecord>;
+    open spec fn view_identity(&self) -> Self::View {self.0}
+
+
+    open spec fn tracks_expansion(&self) -> bool {false}
+    open spec fn expanded(&self) -> Set<ObjectId> {Set::empty()}
 
     open spec fn valid(&self) -> bool {
         btree_map_inv(self.0) && obeys_cmp::<ObjectId>() && obeys_cmp_concrete_eq::<ObjectId>()
@@ -107,6 +113,118 @@ impl Source<ObjectId> for Preload<'_> {
             None => Err(id),
         }
     }
+}
+
+#[cfg(verus_keep_ghost)]
+proof fn same_owning_children(left:Seq<ObjectReference>,right:Seq<ObjectReference>)
+    requires left.len() == right.len(),
+        forall|i:int| 0 <= i < left.len() ==> (#[trigger] left[i]).fields() == (#[trigger] right[i]).fields(),
+    ensures walk::children(left) == walk::children(right),
+    decreases left.len(),
+{
+    reveal_with_fuel(walk::children,2);
+    if left.len() > 0 {
+        let l = left.skip(1);
+        let r = right.skip(1);
+        assert forall|i:int| 0 <= i < l.len() implies (#[trigger] l[i]).fields() == (#[trigger] r[i]).fields() by {
+            assert(l[i] == left[i+1] && r[i] == right[i+1]);
+        }
+        same_owning_children(l,r);
+        assert(left.first() == left[0] && right.first() == right[0]);
+        assert(<ObjectReference as Edge<ObjectId>>::target(&left[0]) == <ObjectReference as Edge<ObjectId>>::target(&right[0]));
+    }
+}
+
+/// Exercise the same load-and-retain step as the live materializer on an
+/// immutable captured table, with its exact map available to the verifier.
+#[cfg(verus_keep_ghost)]
+pub(super) struct CollectPreload<'a> {
+    pub(super) table:&'a BTreeMap<ObjectId,ObjectRecord>,
+    pub(super) records:BTreeMap<ObjectId,ObjectRecord>,
+}
+
+#[cfg(verus_keep_ghost)]
+impl<'a> Source<ObjectId> for CollectPreload<'a> {
+    type Error = ObjectId;
+    type View = &'a BTreeMap<ObjectId,ObjectRecord>;
+    open spec fn view_identity(&self) -> Self::View {self.table}
+
+
+    open spec fn tracks_expansion(&self) -> bool {true}
+    open spec fn expanded(&self) -> Set<ObjectId> {self.records@.dom()}
+    open spec fn valid(&self) -> bool {
+        Preload(self.table).valid() && btree_map_inv(&self.records)
+        && (forall|id:ObjectId| #[trigger] self.records@.contains_key(id) ==>
+            self.table@.contains_key(id) && self.records@[id].same_contents(&self.table@[id]))
+    }
+
+    open spec fn edges(&self) -> Map<ObjectId,Set<ObjectId>> {Preload(self.table).edges()}
+    open spec fn failed(graph:Map<ObjectId,Set<ObjectId>>,id:ObjectId,error:ObjectId) -> bool {
+        !graph.contains_key(id) && error == id
+    }
+    open spec fn commit(&self,_root:ObjectId) -> bool {true}
+    open spec fn root_failed(&self,_root:ObjectId,_error:ObjectId) -> bool {false}
+
+    fn check_root(&mut self,_root:ObjectId) -> Result<(),ObjectId> {Ok(())}
+
+    fn expand(&mut self,id:ObjectId,stack:&mut Vec<walk::Work<ObjectId>>) -> Result<(),ObjectId> {
+        let table = self.table;
+        let load = |requested:ObjectId| -> (out:Result<ObjectRecord,ObjectId>)
+            ensures match out {
+                Ok(record) => table@.contains_key(requested) && record.same_contents(&table@[requested]),
+                Err(error) => !table@.contains_key(requested) && error == requested,
+            },
+        {
+            let Some(record) = incoming(&requested,table) else {return Err(requested);};
+            Ok(record.owned_record())
+        };
+        let out = collect_expanded(id,&mut self.records,stack,load);
+        proof {
+            if out.is_ok() {
+                let record = choose|record:ObjectRecord| #[trigger] load.ensures((id,),Ok(record))
+                    && self.records@ == old(self).records@.insert(id,record)
+                    && walk::scheduled(old(stack)@,stack@,walk::children(record.contents().3));
+                assert(load.ensures((id,),Ok(record)));
+                assert(record.same_contents(&table@[id]));
+                same_owning_children(record.contents().3,table@[id].contents().3);
+                assert(self.edges()[id] == walk::children(record.contents().3));
+            }
+        }
+        out
+    }
+}
+
+/// A successful materialization has exactly the least owning closure's IDs.
+#[cfg(verus_keep_ghost)]
+pub(super) fn collect_preloaded(table:&BTreeMap<ObjectId,ObjectRecord>,root:ObjectId)
+    -> (out:Result<BTreeMap<ObjectId,ObjectRecord>,walk::Failure<ObjectId,ObjectId>>)
+    requires Preload(table).valid(),
+    ensures out matches Ok(records) ==> {
+        let graph = Preload(table).edges();
+        &&& walk::closed(root,Set::empty(),graph,records@.dom())
+        &&& (forall|nodes:Set<ObjectId>| #[trigger] walk::closed(root,Set::empty(),graph,nodes) ==> records@.dom().subset_of(nodes))
+        &&& (forall|id:ObjectId| #[trigger] records@.contains_key(id) ==>
+            table@.contains_key(id) && records@[id].same_contents(&table@[id]))
+    },
+{
+    let mut source = CollectPreload {table,records:BTreeMap::new()};
+    let cached = BTreeSet::new();
+    let seen = walk::walk(&mut source,&cached,root)?;
+    let ghost graph = Preload(table).edges();
+    assert(cached@ =~= Set::<ObjectId>::empty());
+    assert(seen@.difference(cached@) =~= seen@);
+    assert(source.records@.dom() =~= seen@);
+    assert(walk::closed(root,Set::empty(),graph,source.records@.dom()));
+    assert forall|nodes:Set<ObjectId>| #[trigger] walk::closed(root,Set::empty(),graph,nodes)
+        implies source.records@.dom().subset_of(nodes) by {
+        assert(seen@.subset_of(nodes));
+    }
+    assert(source.valid());
+    assert forall|id:ObjectId| #[trigger] source.records@.contains_key(id)
+        implies table@.contains_key(id) && source.records@[id].same_contents(&table@[id]) by {
+        assert(source.table == table);
+    }
+    Ok(source.records)
 }
 
 /// Recovery has no pending WAL object table or index fallback after preloading.

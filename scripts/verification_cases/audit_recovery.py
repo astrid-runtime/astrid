@@ -1511,3 +1511,13 @@ def audit_durability_consumers():
             "let record = load(ObjectId::new([0;32]))?;\n    retain_expanded(id,record,records,stack);",
         ),
     )
+    yield (
+        "captured closure walk loses the exact expanded record set",
+        Path("crates/astrid-storage/src/engine/durable/closure_walk.rs"),
+        lambda text: replace_once(
+            text,
+            "final(source).expanded() == old(source).expanded().union(seen@.difference(cached@))",
+            "final(source).expanded().subset_of(old(source).expanded().union(seen@.difference(cached@)))",
+        ),
+        Path("crates/astrid-storage/src/engine/durable/closure_load.rs"),
+    )
