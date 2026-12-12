@@ -1428,7 +1428,8 @@ pub(crate) mod recovery_row {
             forall|s:S,v:&Slot| #[trigger] values.1.requires((s,v)),
             forall|id:crate::ObjectId,e:crate::delta_totals::ApplyError<u8>| #[trigger] translate.requires((id,e)),
         ensures out matches Ok(projection) ==>
-            crate::projection_recovery::recovered(owner,head,load,measure,(projection,())),
+            crate::projection_recovery::recovered(owner,head,load,measure,(projection,()))
+            && crate::projection_recovery::recovered_batches(owner,head,load,measure,start,values.0,values.1,(projection,())),
     {
         match crate::projection_recovery::read(owner,head,load,measure,start,values,translate) {
             Ok((projection,())) => Ok(projection),

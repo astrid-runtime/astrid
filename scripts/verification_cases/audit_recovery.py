@@ -1335,3 +1335,13 @@ def audit_durability_consumers():
             "let bytes = Vec::new();",
         ),
     )
+    yield (
+        "audit projection drops the production replay batch history",
+        Path("crates/astrid-storage/src/kv/tree/projection_recovery.rs"),
+        lambda text: replace_once(
+            text,
+            "&& recovered_batches(owner,head,load,measure,start,read_values.0,read_values.1,pair),",
+            ",",
+        ),
+        Path("verification/hosted_audit_replay.rs"),
+    )

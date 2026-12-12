@@ -33,6 +33,17 @@ impl OverlayMap {
 
     pub(crate) open spec fn presence(&self,key:Seq<u8>) -> Option<bool> {batch::presence(self.root,key)}
 
+    /// A complete addressed batch joins both overlay roots and their totals.
+    pub(crate) open spec fn recovered_batch<C,E,L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C,Option<Vec<u8>>),E>,
+        V:Fn(C,&ValueSlot)->Result<(C,Vec<u8>),E>>(
+        &self,initial:(C,NodeTotals),tree:Option<ObjectId>,id:ObjectId,rows:Seq<Mutation>,lookup:L,value:V,
+        next:(C,Self,NodeTotals),
+    ) -> bool {
+        exists|history:Seq<batch::State<C>>|
+            #[trigger] batch::history((initial.0,self.root,initial.1),tree,id,rows,lookup,value,history)
+            && history.len() == rows.len()+1 && history.last() == (next.0,next.1.root,next.2)
+    }
+
     pub(crate) fn recover<C,E,L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C,Option<Vec<u8>>),E>+Copy,
         V:Fn(C,&ValueSlot)->Result<(C,Vec<u8>),E>+Copy>(self,initial:(C,NodeTotals),tree:Option<ObjectId>,id:ObjectId,
         rows:&[Mutation],lookup:L,value:V) -> (out:Result<(C,Self,NodeTotals),batch::Failure<E>>)
