@@ -247,23 +247,17 @@ fn decode_spilled_intent<Open,Read,Decode,R,E>(
         && bytes@ == (contents@)(file) && decode.ensures((&bytes,),Ok(intent)),
         out != Ok(None),
 {
-    let from_file = |file:crate::ObjectId,declared:u64| -> (result:Result<(crate::ObjectId,u64,bool),E>)
-        requires declared == length, open.requires((file,)),
-        ensures result matches Ok(opened) ==> opened == (file,length,true) && open.ensures((file,),Ok(opened)),
-    {
-        crate::related_selection::open_value(file,declared,open,
-            |opened:&(crate::ObjectId,u64,bool)| -> (metadata:(crate::ObjectId,u64,bool))
-                ensures metadata == *opened,
-            { *opened },
-            || descriptor_error)
-    };
     let admit = |record:&crate::ObjectRecord| -> (result:Result<(crate::ObjectId,u64,bool),E>)
         requires record == wrapper,
         ensures result matches Ok(opened) ==>
             crate::spill_record::file_target(record,length,maximum) == Ok(opened.0)
             && opened == (opened.0,length,true) && open.ensures((opened.0,),Ok(opened)),
     {
-        crate::spill_record::with_file(record,length,maximum,from_file,|_:crate::spill_record::Error| wrapper_error)
+        crate::spill_record::open_value_file(record,length,maximum,open,
+            |opened:&(crate::ObjectId,u64,bool)| -> (metadata:(crate::ObjectId,u64,bool))
+                ensures metadata == *opened,
+            { *opened },
+            || descriptor_error,|_:crate::spill_record::Error| wrapper_error)
     };
     let bytes = crate::related_selection::read_opened(wrapper,admit,read)?;
     let result = crate::audit_binding::decode_intent(Some(bytes),decode);

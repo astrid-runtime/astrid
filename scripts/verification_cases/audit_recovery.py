@@ -1560,6 +1560,12 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "selected spill admits the descriptor under a different declared length",
+        Path("crates/astrid-storage/src/kv/tree/spill_record.rs"),
+        lambda text: replace_once(text, "open_value(file,declared,open,describe,mismatch)",
+            "open_value(file,0,open,describe,mismatch)"),
+    )
+    yield (
         "full content read replaces the validated traversal buffer",
         Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
         lambda text: replace_once(text, "    Ok(bytes)\n}\n\n/// Return the buffer written", "    Ok(Vec::new())\n}\n\n/// Return the buffer written"),

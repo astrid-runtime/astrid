@@ -94,6 +94,37 @@ pub(super) fn with_file<T,E,Open,Refuse>(
     }
 }
 
+/// Open the wrapper's owning file and check its identity, size and profile before release.
+pub(super) fn open_value_file<T,E,Open,Describe,Mismatch,Refuse>(
+    record:&ObjectRecord,length:u64,maximum:u32,open:Open,describe:Describe,mismatch:Mismatch,refuse:Refuse,
+) -> (out:Result<T,E>)
+    where Open:FnOnce(ObjectId)->Result<T,E>, Describe:FnOnce(&T)->(ObjectId,u64,bool),
+        Mismatch:FnOnce()->E, Refuse:FnOnce(Error)->E,
+    requires forall|file:ObjectId| #[trigger] open.requires((file,)),
+        forall|file:ObjectId,value:&T| #[trigger] open.ensures((file,),Ok(*value)) ==> describe.requires((value,)),
+        mismatch.requires(()), forall|reason:Error| #[trigger] refuse.requires((reason,)),
+    ensures out matches Ok(value) ==> (exists|file:ObjectId| #[trigger] open.ensures((file,),Ok(value))
+        && file_target(record,length,maximum) == Ok(file)
+        && describe.ensures((&value,),(file,length,true))),
+{
+    let admit = |file:ObjectId,declared:u64| -> (result:Result<T,E>)
+        ensures result matches Ok(value) ==> open.ensures((file,),Ok(value))
+            && describe.ensures((&value,),(file,declared,true)),
+    {
+        super::related_selection::open_value(file,declared,open,describe,mismatch)
+    };
+    let result = with_file(record,length,maximum,admit,refuse);
+    proof {
+        if let Ok(value) = &result {
+            assert(file_target(record,length,maximum).is_ok());
+            let file = file_target(record,length,maximum)->Ok_0;
+            assert(admit.ensures((file,length),result));
+            assert(open.ensures((file,),Ok(*value)) && describe.ensures((value,),(file,length,true)));
+        }
+    }
+    result
+}
+
 pub(super) enum ResolveError<E> { Source(E), Invalid(ObjectId) }
 
 pub(super) fn resolve<E,L:FnOnce(ObjectId)->Result<ObjectRecord,E>,

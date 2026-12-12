@@ -143,33 +143,25 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
         record: &ObjectRecord,
     ) -> StorageResult<OpenedContent> {
         use super::super::spill_record::{self, Error};
-        spill_record::with_file(
+        // Validate the declared size before content reconstruction allocates.
+        spill_record::open_value_file(
             record,
             length,
             PROFILE.maximum_bytes(),
-            |file, length| {
-                // Validate the declared size before content reconstruction allocates.
-                super::super::related_selection::open_value(
-                    file,
-                    length,
-                    |file| {
-                        open_content(self, file).map_err(|error| {
-                            StorageError::Serialization(format!(
-                                "open chunked KV value {id:?}: {error}"
-                            ))
-                        })
-                    },
-                    |opened| {
-                        let descriptor = opened.descriptor();
-                        (
-                            descriptor.file(),
-                            descriptor.logical_bytes(),
-                            descriptor.profile().is_kv_profile(),
-                        )
-                    },
-                    || invalid(id, "chunked KV descriptor disagrees with wrapper"),
+            |file| {
+                open_content(self, file).map_err(|error| {
+                    StorageError::Serialization(format!("open chunked KV value {id:?}: {error}"))
+                })
+            },
+            |opened| {
+                let descriptor = opened.descriptor();
+                (
+                    descriptor.file(),
+                    descriptor.logical_bytes(),
+                    descriptor.profile().is_kv_profile(),
                 )
             },
+            || invalid(id, "chunked KV descriptor disagrees with wrapper"),
             |error| match error {
                 Error::Wrapper => invalid(id, "invalid chunked KV value wrapper"),
                 Error::Reference => invalid(id, "invalid chunked KV content reference"),
