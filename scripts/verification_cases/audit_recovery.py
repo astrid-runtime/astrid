@@ -1560,6 +1560,11 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "content cut scan uses the wrong gear table entry",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "    table[byte as usize]", "    table[0]"),
+    )
+    yield (
         "content cut scan resets the hash between the two masks",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(

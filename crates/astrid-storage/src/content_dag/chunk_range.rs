@@ -290,6 +290,19 @@ pub(super) fn scan_cut_phase<Gear>(
     CutPhase::Continue(index,current)
 }
 
+/// Read the gear-table entry for the same byte in the two concatenated slices.
+pub(super) fn gear_at(left:&[u8],right:&[u8],table:&[u64;256],offset:usize) -> (out:u64)
+    requires offset < left.len() + right.len(),
+    ensures out == table@[(left@ + right@)[offset as int] as int],
+{
+    let byte = if offset < left.len() {
+        left[offset]
+    } else {
+        right[offset.saturating_sub(left.len())]
+    };
+    table[byte as usize]
+}
+
 /// Apply the two ordered masks, preserving the first phase's continuation state.
 pub(super) fn scan_cut<Gear>(
     minimum:usize,center:usize,remaining:usize,masks:(u64,u64),seed:u64,gear:Gear,
@@ -297,7 +310,8 @@ pub(super) fn scan_cut<Gear>(
     where Gear:Fn(usize)->u64 + Copy,
     requires center <= remaining,
         forall|offset:usize| offset < remaining ==> #[trigger] gear.requires((offset,)),
-    ensures if remaining <= minimum { out == remaining } else {
+    ensures out <= remaining,
+        if remaining <= minimum { out == remaining } else {
         phase_result(minimum/2,center/2,0,masks.0,seed,gear,CutPhase::Found(out))
         || (exists|index:usize,hash:u64| #[trigger]
             phase_result(minimum/2,center/2,0,masks.0,seed,gear,CutPhase::Continue(index,hash))
@@ -317,6 +331,24 @@ pub(super) fn scan_cut<Gear>(
         CutPhase::Found(offset) => offset,
         CutPhase::Continue(..) => remaining,
     }
+}
+
+/// Scan the two slices in place using the gear value at each exact offset.
+pub(super) fn scan_cut_bytes(
+    left:&[u8],right:&[u8],table:&[u64;256],lengths:(usize,usize,usize),
+    masks:(u64,u64),seed:u64,
+) -> (out:usize)
+    requires lengths.1 <= lengths.2 <= left.len() + right.len(),
+    ensures out <= lengths.2,
+{
+    let (minimum,center,remaining) = lengths;
+    let gear = |offset:usize| -> (value:u64)
+        requires offset < remaining,
+        ensures value == table@[(left@ + right@)[offset as int] as int],
+    {
+        gear_at(left,right,table,offset)
+    };
+    scan_cut(minimum,center,remaining,masks,seed,gear)
 }
 
 /// A cut must end the left chunk. An interior cut also requires a right prefix.

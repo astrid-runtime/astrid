@@ -1,6 +1,6 @@
 use crate::content_dag::ChunkingProfile;
 
-use super::chunk_range::scan_cut;
+use super::chunk_range::scan_cut_bytes;
 
 // Frozen from fastcdc 4.0.1's v2020 implementation. This small verifier is
 // intentionally local because content reads remain available without `std`,
@@ -116,15 +116,14 @@ fn cut_index(left: &[u8], right_prefix: &[u8], profile: ChunkingProfile) -> usiz
     let mask_s = MASKS[bits.saturating_add(1)];
     let mask_l = MASKS[bits.saturating_sub(1)];
     let seed = profile.gear_seed();
-    let byte_at = |index: usize| {
-        if index >= left.len() {
-            right_prefix[index.saturating_sub(left.len())]
-        } else {
-            left[index]
-        }
-    };
-    let gear = |offset| GEAR[byte_at(offset) as usize];
-    scan_cut(minimum, center, remaining, (mask_s, mask_l), seed, gear)
+    scan_cut_bytes(
+        left,
+        right_prefix,
+        &GEAR,
+        (minimum, center, remaining),
+        (mask_s, mask_l),
+        seed,
+    )
 }
 
 pub(crate) fn is_canonical_boundary(
