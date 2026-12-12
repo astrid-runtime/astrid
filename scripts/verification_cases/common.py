@@ -475,6 +475,7 @@ INPUTS = [
     OVERLAY,
     Path("crates/astrid-storage/src/kv/tree/overlay/snapshot.rs"),
     KV_ENCODING,
+    Path("crates/astrid-storage/src/kv/page.rs"),
     GUEST_AUTHORITY,
     Path("crates/astrid-storage/src/engine/durable/group/receipt.rs"),
     Path("crates/astrid-storage/src/engine/durable/frontier.rs"),

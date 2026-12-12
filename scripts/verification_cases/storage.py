@@ -505,6 +505,16 @@ def key_projection_consumers():
             lambda text, a=before, b=after: replace_once(text, a, b), encoding,
         )
 
+    page = Path("crates/astrid-storage/src/kv/page.rs")
+    yield (
+        "KV pagination admits its exclusive cursor", page,
+        lambda text: replace_once(
+            text, "crate::byte_order::bytewise_less(cursor.as_bytes(), key_text.as_bytes())",
+            "!crate::byte_order::bytewise_less(key_text.as_bytes(), cursor.as_bytes())",
+        ),
+        page,
+    )
+
     checkpoint = Path("verification/hosted_checkpoint_walk.rs")
     clause = "(root matches Some(id) && h(Page::Root(id))) == (table.deep_view().get(k) == Some(true))"
     yield (

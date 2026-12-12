@@ -117,6 +117,7 @@ pub(super) fn validate_key(key: &str) -> StorageResult<()> {
 }
 
 mod encoding;
+mod page;
 
 /// Build the composite key `"{namespace}\0{key}"` as bytes.
 pub(super) fn composite_key(namespace: &str, key: &str) -> Vec<u8> {
@@ -314,12 +315,8 @@ pub trait KvStore: Send + Sync {
         limit: usize,
     ) -> StorageResult<Vec<String>> {
         let mut keys = self.list_keys_with_prefix(namespace, prefix).await?;
-        keys.sort_unstable();
-        Ok(keys
-            .into_iter()
-            .filter(|key| after.is_none_or(|cursor| key.as_str() > cursor))
-            .take(limit)
-            .collect())
+        keys.sort_unstable_by(|left, right| right.cmp(left));
+        Ok(page::select(keys, after, limit))
     }
 
     /// Atomically replace `key` with `new` iff its current value

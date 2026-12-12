@@ -546,6 +546,8 @@ mod hosted_wal_stream;
 mod root_wire;
 #[path = "../crates/astrid-storage/src/kv/encoding.rs"]
 mod encoding;
+#[path = "../crates/astrid-storage/src/kv/page.rs"]
+mod kv_page;
 #[path = "../crates/astrid-storage/src/kv/tree/context/replacement.rs"]
 mod kv_replacement;
 #[path = "../crates/astrid-storage/src/kv/tree/key_projection.rs"]
