@@ -172,14 +172,16 @@ pub(super) open spec fn wrapping_sum(left:u64,right:u64) -> u64 {
     ((left as int + right as int) % (u64::MAX as int + 1)) as u64
 }
 
+pub(super) open spec fn cut_pair(hash:u64,first:u64,second:u64,mask:u64,seed:u64) -> CutPair {
+    let first_hash = wrapping_sum(hash << 2,(first << 1) ^ (seed << 1));
+    let second_hash = wrapping_sum(first_hash,second ^ seed);
+    if first_hash & (mask << 1) == 0 { CutPair::First }
+    else if second_hash & mask == 0 { CutPair::Second }
+    else { CutPair::Continue(second_hash) }
+}
+
 pub(super) fn scan_cut_pair(hash:u64,first:u64,second:u64,mask:u64,seed:u64) -> (out:CutPair)
-    ensures ({
-        let first_hash = wrapping_sum(hash << 2,(first << 1) ^ (seed << 1));
-        let second_hash = wrapping_sum(first_hash,second ^ seed);
-        out == if first_hash & (mask << 1) == 0 { CutPair::First }
-            else if second_hash & mask == 0 { CutPair::Second }
-            else { CutPair::Continue(second_hash) }
-    }),
+    ensures out == cut_pair(hash,first,second,mask,seed),
 {
     let first_hash = (hash << 2).wrapping_add((first << 1) ^ (seed << 1));
     if first_hash & (mask << 1) == 0 {
@@ -191,6 +193,95 @@ pub(super) fn scan_cut_pair(hash:u64,first:u64,second:u64,mask:u64,seed:u64) -> 
     } else {
         CutPair::Continue(second_hash)
     }
+}
+
+/// Scan one mask phase and retain the state for the next phase when no cut matches.
+pub(super) enum CutPhase {
+    Found(usize),
+    Continue(usize,u64),
+}
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Verus proves the pair offsets and loop increment fit in usize"
+)]
+pub(super) fn scan_cut_phase<Gear>(
+    start:usize,end:usize,hash:u64,mask:u64,seed:u64,gear:Gear,
+) -> (out:CutPhase)
+    where Gear:Fn(usize)->u64,
+    requires end <= usize::MAX / 2,
+        forall|offset:usize| offset < 2 * end ==> #[trigger] gear.requires((offset,)),
+    ensures exists|states:Seq<u64>,entries:Seq<(u64,u64)>|
+        #![trigger states[0], entries.len()]
+        states.len() == entries.len()+1 && states[0] == hash
+        && (forall|i:int| 0 <= i < entries.len() ==> {
+            let pair=#[trigger] entries[i];
+            &&& gear.ensures((((start+i)*2) as usize,),pair.0)
+            &&& gear.ensures((((start+i)*2+1) as usize,),pair.1)
+            &&& cut_pair(states[i],pair.0,pair.1,mask,seed) == CutPair::Continue(states[i+1])
+        })
+        && match out {
+            CutPhase::Continue(index,after) => index == (if start < end {end} else {start})
+                && index == start + entries.len() && after == states.last(),
+            CutPhase::Found(offset) => {
+                let index = start + entries.len();
+                &&& index < end
+                &&& (offset == index * 2 || offset == index * 2 + 1)
+                &&& (exists|first:u64,second:u64| #![trigger gear.ensures(((index*2) as usize,),first), gear.ensures(((index*2+1) as usize,),second)]
+                    gear.ensures(((index*2) as usize,),first) && gear.ensures(((index*2+1) as usize,),second)
+                    && cut_pair(states.last(),first,second,mask,seed)
+                        == if offset == index * 2 {CutPair::First} else {CutPair::Second})
+            },
+        },
+{
+    let mut index = start;
+    let mut current = hash;
+    let ghost mut states = seq![hash];
+    let ghost mut entries = Seq::<(u64,u64)>::empty();
+    while index < end
+        invariant start <= index, index <= if start < end {end} else {start},
+            end <= usize::MAX / 2,
+            states.len() == entries.len()+1, entries.len() == index-start,
+            states[0] == hash, states.last() == current,
+            forall|offset:usize| offset < 2 * end ==> #[trigger] gear.requires((offset,)),
+            forall|i:int| 0 <= i < entries.len() ==> {
+                let pair=#[trigger] entries[i];
+                &&& gear.ensures((((start+i)*2) as usize,),pair.0)
+                &&& gear.ensures((((start+i)*2+1) as usize,),pair.1)
+                &&& cut_pair(states[i],pair.0,pair.1,mask,seed) == CutPair::Continue(states[i+1])
+            },
+        decreases end-index,
+    {
+        let offset = index * 2;
+        let first = gear(offset);
+        let second = gear(offset+1);
+        let step = scan_cut_pair(current,first,second,mask,seed);
+        match step {
+            CutPair::First => return CutPhase::Found(offset),
+            CutPair::Second => return CutPhase::Found(offset+1),
+            CutPair::Continue(next) => {
+                proof {
+                    let prior = entries;
+                    let previous = states;
+                    entries = prior.push((first,second));
+                    states = previous.push(next);
+                    assert forall|i:int| 0 <= i < entries.len() implies {
+                        let pair=#[trigger] entries[i];
+                        &&& gear.ensures((((start+i)*2) as usize,),pair.0)
+                        &&& gear.ensures((((start+i)*2+1) as usize,),pair.1)
+                        &&& cut_pair(states[i],pair.0,pair.1,mask,seed) == CutPair::Continue(states[i+1])
+                    } by {
+                        if i < prior.len() {
+                            assert(entries[i] == prior[i] && states[i] == previous[i] && states[i+1] == previous[i+1]);
+                        }
+                    }
+                }
+                current = next;
+                index += 1;
+            },
+        }
+    }
+    CutPhase::Continue(index,current)
 }
 
 /// A cut must end the left chunk. An interior cut also requires a right prefix.

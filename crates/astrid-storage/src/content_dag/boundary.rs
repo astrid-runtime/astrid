@@ -1,6 +1,6 @@
 use crate::content_dag::ChunkingProfile;
 
-use super::chunk_range::{CutPair, scan_cut_pair};
+use super::chunk_range::{CutPhase, scan_cut_phase};
 
 // Frozen from fastcdc 4.0.1's v2020 implementation. This small verifier is
 // intentionally local because content reads remain available without `std`,
@@ -126,39 +126,15 @@ fn cut_index(left: &[u8], right_prefix: &[u8], profile: ChunkingProfile) -> usiz
             left[index]
         }
     };
-    let mut index = minimum / 2;
-    let mut hash = 0_u64;
-    while index < center / 2 {
-        let at = index.saturating_mul(2);
-        match scan_cut_pair(
-            hash,
-            GEAR[byte_at(at) as usize],
-            GEAR[byte_at(at.saturating_add(1)) as usize],
-            mask_s,
-            seed,
-        ) {
-            CutPair::First => return at,
-            CutPair::Second => return at.saturating_add(1),
-            CutPair::Continue(next) => hash = next,
-        }
-        index = index.saturating_add(1);
+    let gear = |offset| GEAR[byte_at(offset) as usize];
+    let (index, hash) = match scan_cut_phase(minimum / 2, center / 2, 0, mask_s, seed, gear) {
+        CutPhase::Found(offset) => return offset,
+        CutPhase::Continue(index, hash) => (index, hash),
+    };
+    match scan_cut_phase(index, remaining / 2, hash, mask_l, seed, gear) {
+        CutPhase::Found(offset) => offset,
+        CutPhase::Continue(..) => remaining,
     }
-    while index < remaining / 2 {
-        let at = index.saturating_mul(2);
-        match scan_cut_pair(
-            hash,
-            GEAR[byte_at(at) as usize],
-            GEAR[byte_at(at.saturating_add(1)) as usize],
-            mask_l,
-            seed,
-        ) {
-            CutPair::First => return at,
-            CutPair::Second => return at.saturating_add(1),
-            CutPair::Continue(next) => hash = next,
-        }
-        index = index.saturating_add(1);
-    }
-    remaining
 }
 
 pub(crate) fn is_canonical_boundary(

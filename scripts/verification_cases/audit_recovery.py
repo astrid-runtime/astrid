@@ -1560,6 +1560,11 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "content cut phase reuses the initial hash after a nonmatching pair",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "                current = next;", "                current = hash;"),
+    )
+    yield (
         "content cut validation discards the following bytes",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(text, "cut(left,right) == left.len()", "cut(left,&[]) == left.len()"),
