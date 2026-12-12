@@ -1560,6 +1560,18 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "neighbor descent substitutes the parent extent for the selected child",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(text, "RangeShape { logical_bytes:visit.length,chunk_count:visit.chunks,tree_depth,profile:parent.profile,ends_file }",
+            "RangeShape { logical_bytes:parent.logical_bytes,chunk_count:visit.chunks,tree_depth,profile:parent.profile,ends_file }"),
+    )
+    yield (
+        "neighbor descent records a different child position",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "    next.push(TreeStep { tree,child_index,child_count });",
+            "    next.push(TreeStep { tree,child_index:0,child_count });"),
+    )
+    yield (
         "neighbor lookup accepts a byte at the previous child end",
         Path("crates/astrid-storage/src/content_dag/child_range.rs"),
         lambda text: replace_once(text, "        if cursor <= target && target < end {",

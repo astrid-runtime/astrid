@@ -627,26 +627,12 @@ fn load_chunk_at_offset<S: ContentSource>(
                     detail: "chunk lookup found no covering child",
                 })?;
             let child_count = children.len();
-            let child_index =
-                u16::try_from(visit.index).map_err(|_| ContentError::LengthOverflow)?;
-            let child_count_u16 =
-                u16::try_from(child_count).map_err(|_| ContentError::LengthOverflow)?;
-            let mut child_path = path;
-            child_path.push(TreeStep {
-                tree: object,
-                child_index,
-                child_count: child_count_u16,
-            });
+            let child_path = chunk_range::push_tree_step(path, object, visit.index, child_count)
+                .map_err(|_| ContentError::LengthOverflow)?;
             load_chunk_at_offset(
                 source,
                 visit.object,
-                ExpectedShape {
-                    logical_bytes: visit.length,
-                    chunk_count: visit.chunks,
-                    tree_depth: shape.tree_depth.saturating_sub(1),
-                    profile: shape.profile,
-                    ends_file: shape.ends_file && visit.index.saturating_add(1) == child_count,
-                },
+                child_range::offset_child(visit, shape, child_count),
                 visit.base,
                 target_offset,
                 child_path,

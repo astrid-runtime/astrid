@@ -513,6 +513,22 @@ pub(super) struct TreeStep {
     pub(super) child_count:u16,
 }
 
+/// Append the exact parent and child position carried by a point descent.
+pub(super) fn push_tree_step(path:Vec<TreeStep>,tree:ObjectId,index:usize,count:usize)
+    -> (out:Result<Vec<TreeStep>,Error>)
+    ensures match out {
+        Ok(next) => index <= u16::MAX && count <= u16::MAX
+            && next@ == path@.push(TreeStep {tree,child_index:index as u16,child_count:count as u16}),
+        Err(error) => error is Overflow && (index > u16::MAX || count > u16::MAX),
+    },
+{
+    let Ok(child_index) = u16::try_from(index) else { return Err(Error::Overflow); };
+    let Ok(child_count) = u16::try_from(count) else { return Err(Error::Overflow); };
+    let mut next = path;
+    next.push(TreeStep { tree,child_index,child_count });
+    Ok(next)
+}
+
 pub(super) struct FirstChunk {
     pub(super) start:u64,
     pub(super) prefix:Vec<u8>,

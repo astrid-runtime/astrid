@@ -786,6 +786,17 @@ pub(super) struct RangeShape<P> {
     pub(super) ends_file:bool,
 }
 
+/// Carry the selected wire row and its inherited profile into offset descent.
+pub(super) fn offset_child<P:Copy>(visit:Visit,parent:RangeShape<P>,children:usize) -> (out:RangeShape<P>)
+    ensures out.logical_bytes == visit.length, out.chunk_count == visit.chunks,
+        out.tree_depth as int == if parent.tree_depth == 0 {0int} else {parent.tree_depth as int - 1},
+        out.profile == parent.profile,
+        out.ends_file == (parent.ends_file && (if visit.index == usize::MAX {visit.index as int} else {visit.index as int + 1}) == children),
+{
+    let (tree_depth,ends_file) = child_context(parent.tree_depth,parent.ends_file,visit.index,children);
+    RangeShape { logical_bytes:visit.length,chunk_count:visit.chunks,tree_depth,profile:parent.profile,ends_file }
+}
+
 pub(super) struct RangeNode<R,P,Q> {
     pub(super) object:ObjectId,
     pub(super) record:R,
