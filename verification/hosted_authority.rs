@@ -78,6 +78,8 @@ mod hosted_audit_disclosure;
 mod file_wire;
 #[path = "../crates/astrid-storage/src/content_dag/chunk_range.rs"]
 mod chunk_range;
+#[path = "../crates/astrid-storage/src/content_dag/boundary.rs"]
+mod chunk_boundary;
 #[path = "../crates/astrid-storage/src/content_dag/child_range.rs"]
 mod child_range;
 #[path = "../crates/astrid-storage/src/engine/durable/batch_slots.rs"]

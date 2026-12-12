@@ -1,12 +1,15 @@
-use crate::content_dag::ChunkingProfile;
-
+#[cfg(verus_keep_ghost)]
+use super::chunk_range::{byte_scan_result, profile_masks};
 use super::chunk_range::{canonical_byte_cut, scan_masks};
+use vstd::prelude::*;
+
+verus! {
 
 // Frozen from fastcdc 4.0.1's v2020 implementation. This small verifier is
 // intentionally local because content reads remain available without `std`,
 // while the upstream crate requires it. Builders are cross-checked against
 // this code in tests so the identity-bearing cut-point policy cannot drift.
-const MASKS: [u64; 26] = [
+pub(super) const MASKS: [u64; 26] = [
     0,
     0,
     0,
@@ -37,7 +40,7 @@ const MASKS: [u64; 26] = [
 
 #[rustfmt::skip]
 #[allow(clippy::unreadable_literal)]
-const GEAR: [u64; 256] = [
+pub(super) const GEAR: [u64; 256] = [
     0x3b5d3c7d207e37dc, 0x784d68ba91123086, 0xcd52880f882e7298, 0xeacf8e4e19fdcca7,
     0xc31f385dfbd1632b, 0x1d5f27001e25abe6, 0x83130bde3c9ad991, 0xc4b225676e9b7649,
     0xaa329b29e08eb499, 0xb67fcbd21e577d58, 0x0027baaada2acf6b, 0xe3ef2d5ac73c2226,
@@ -104,36 +107,54 @@ const GEAR: [u64; 256] = [
     0x8e3e4221d3614413, 0xef14d0d86bf1a22c, 0xe1d830d3f16c5ddb, 0xaabd2b2a451504e1,
 ];
 
-fn check_cut(
-    left: &[u8],
-    right_prefix: &[u8],
-    final_chunk: bool,
-    profile: ChunkingProfile,
-) -> bool {
-    let minimum = profile.minimum_bytes() as usize;
-    let average = profile.average_bytes();
-    let maximum = profile.maximum_bytes() as usize;
-    let masks = scan_masks(average, &MASKS);
-    let seed = profile.gear_seed();
-    canonical_byte_cut(
-        left,
-        right_prefix,
-        final_chunk,
-        &GEAR,
-        (minimum, average as usize, maximum),
-        masks,
-        seed,
-    )
+/// Apply the production tables to the supplied stored profile and exact slices.
+pub(super) fn check_cut(
+    left:&[u8],right_prefix:&[u8],final_chunk:bool,minimum:u32,average:u32,maximum:u32,seed:u64,
+) -> (out:bool)
+    requires 256 <= average <= 4_194_304, maximum <= usize::MAX, minimum <= usize::MAX,
+    ensures if left.len() == 0 || (!final_chunk && right_prefix.len() == 0) { !out }
+        else {
+            let sizes = (minimum as usize,average as usize,maximum as usize);
+            let masks = profile_masks(average,MASKS@);
+            exists|offset:usize| #[trigger] byte_scan_result(left@,right_prefix@,GEAR@,sizes,masks,seed,offset)
+                && out == (offset == left.len())
+        },
+{
+    let masks = scan_masks(average,&MASKS);
+    canonical_byte_cut(left,right_prefix,final_chunk,&GEAR,
+        (minimum as usize,average as usize,maximum as usize),masks,seed)
+}
 }
 
+#[cfg(not(verus_keep_ghost))]
+use super::ChunkingProfile;
+
+#[cfg(not(verus_keep_ghost))]
 pub(crate) fn is_canonical_boundary(
     left: &[u8],
     right_prefix: &[u8],
     profile: ChunkingProfile,
 ) -> bool {
-    check_cut(left, right_prefix, false, profile)
+    check_cut(
+        left,
+        right_prefix,
+        false,
+        profile.minimum_bytes(),
+        profile.average_bytes(),
+        profile.maximum_bytes(),
+        profile.gear_seed(),
+    )
 }
 
+#[cfg(not(verus_keep_ghost))]
 pub(crate) fn is_canonical_final_chunk(bytes: &[u8], profile: ChunkingProfile) -> bool {
-    check_cut(bytes, &[], true, profile)
+    check_cut(
+        bytes,
+        &[],
+        true,
+        profile.minimum_bytes(),
+        profile.average_bytes(),
+        profile.maximum_bytes(),
+        profile.gear_seed(),
+    )
 }

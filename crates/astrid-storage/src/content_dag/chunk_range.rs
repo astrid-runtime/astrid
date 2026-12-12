@@ -356,13 +356,15 @@ pub(super) fn scan_cut<Gear>(
     }
 }
 
+pub(super) open spec fn profile_masks(average:u32,table:Seq<u64>) -> (u64,u64) {
+    let bits = vstd::std_specs::bits::u32_trailing_zeros(average) as int;
+    (table[bits+1],table[if bits == 0 {0} else {bits-1}])
+}
+
 /// Select the two normalization-level-one masks for the stored average.
 pub(super) fn scan_masks(average:u32,table:&[u64;26]) -> (out:(u64,u64))
     requires 256 <= average <= 4_194_304,
-    ensures ({
-        let bits = vstd::std_specs::bits::u32_trailing_zeros(average) as int;
-        out.0 == table@[bits+1] && out.1 == table@[if bits == 0 {0} else {bits-1}]
-    }),
+    ensures out == profile_masks(average,table@),
 {
     let exponent = average.trailing_zeros();
     proof {
