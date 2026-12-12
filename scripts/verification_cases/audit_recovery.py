@@ -1385,3 +1385,12 @@ def audit_durability_consumers():
             "crate::checkpoint_descent::lookup((),Some(ObjectId::new([0;32])),key.as_slice(),page)",
         ),
     )
+    yield (
+        "captured checkpoint route substitutes the parent for its child",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "                    child.object,crate::ReferenceKind::Owns)\n            }),\n    }\n}\n\nproof fn bind_checkpoint_wire",
+            "                    handle.object,crate::ReferenceKind::Owns)\n            }),\n    }\n}\n\nproof fn bind_checkpoint_wire",
+        ),
+    )

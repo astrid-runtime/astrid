@@ -434,6 +434,46 @@ proof fn bind_captured_slot<L>(
     }
 }
 
+/// A branch route must use the owning reference at the selected wire position.
+spec fn checkpoint_wire_body(record:ObjectRecord,handle:crate::checkpoint_descent::Loaded) -> bool {
+    match handle.node {
+        crate::checkpoint_page::Node::Leaf(_) => record.contents().0 == crate::ObjectKind::KvLeaf,
+        crate::checkpoint_page::Node::Branch(branch) => record.contents().0 == crate::ObjectKind::KvBranch
+            && (forall|i:int| 0 <= i < branch.children.len() ==> {
+                let child = #[trigger] branch.children@[i];
+                &&& i < record.contents().3.len()
+                &&& record.contents().3[i].fields() == (
+                    crate::checkpoint_reference::wire(crate::checkpoint_reference::Relation::Child,i as usize),
+                    child.object,crate::ReferenceKind::Owns)
+            }),
+    }
+}
+
+proof fn bind_checkpoint_wire<V>(record:&ObjectRecord,handle:&crate::checkpoint_descent::Loaded,validate:V)
+    where V:Fn(&[u8])->Result<(),u8>,
+    requires crate::checkpoint_record::parsed(record,handle.node,validate),
+    ensures checkpoint_wire_body(*record,*handle),
+{
+    if let crate::checkpoint_page::Node::Branch(branch) = &handle.node {
+        let bytes = record.contents().2;
+        let refs = record.contents().3;
+        let (h,start) = choose|h:crate::checkpoint_branch::Header,start:usize|
+            #[trigger] crate::checkpoint_header::present(bytes,crate::checkpoint_header::Kind::Branch,h,start)
+                && h.field_outcome(bytes,refs,start,validate,Ok(*branch));
+        let path = choose|path:Seq<usize>| #[trigger] crate::checkpoint_branch::layout(
+            bytes,refs,start,bytes.len() as usize,branch.level,branch.children@,path,validate);
+        assert forall|i:int| 0 <= i < branch.children.len() implies {
+            let child = #[trigger] branch.children@[i];
+            &&& i < refs.len()
+            &&& refs[i].fields() == (
+                crate::checkpoint_reference::wire(crate::checkpoint_reference::Relation::Child,i as usize),
+                child.object,crate::ReferenceKind::Owns)
+        } by {
+            assert(crate::checkpoint_branch::row_at(bytes,refs,i,path[i],path[i+1],branch.level,branch.children@[i],validate));
+        }
+    }
+}
+
 spec fn captured_page_at(
     owner:&u64,address:crate::checkpoint_descent::Address,body:crate::checkpoint_descent::Body,
     version:ObjectFormatVersion,source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
@@ -446,6 +486,7 @@ spec fn captured_page_at(
         && record.contents().5 == crate::ObjectClass::Metadata
         && crate::checkpoint_page::agrees(address,h)
         && h.node.contents() == body
+        && checkpoint_wire_body(record,h)
 }
 
 spec fn captured_checkpoint_slot(
@@ -476,9 +517,10 @@ proof fn capture_accepted_page<Page>(
             #[trigger] page.ensures(((),id),Ok(((),h))) ==>
                 exists|record:ObjectRecord| #[trigger] source(*owner,id,record)
                     && record.contents().1 == version.number() && record.contents().4 == 0
-                    && record.contents().5 == crate::ObjectClass::Metadata,
+                    && record.contents().5 == crate::ObjectClass::Metadata && checkpoint_wire_body(record,h),
     ensures captured_page_at(owner,address,body,version,source),
 {
+    hide(checkpoint_wire_body);
     let id = crate::checkpoint_descent::id(address);
     let handle = choose|handle:crate::checkpoint_descent::Loaded|
         #[trigger] page.ensures(((),id),Ok(((),handle))) && crate::checkpoint_page::agrees(address,handle)
@@ -496,9 +538,10 @@ proof fn bind_captured_checkpoint_slot<Page>(
             #[trigger] page.ensures(((),id),Ok(((),h))) ==>
                 exists|record:ObjectRecord| #[trigger] source(*owner,id,record)
                     && record.contents().1 == version.number() && record.contents().4 == 0
-                    && record.contents().5 == crate::ObjectClass::Metadata,
+                    && record.contents().5 == crate::ObjectClass::Metadata && checkpoint_wire_body(record,h),
     ensures captured_checkpoint_slot(owner,root,key,slot,version,source),
 {
+    hide(checkpoint_wire_body);
     reveal(crate::checkpoint_descent::finished);
     let (path,at) = choose|path:Seq<crate::checkpoint_descent::Hop<()>>,at:((),crate::checkpoint_descent::Address)|
         #[trigger] crate::checkpoint_descent::reached(path,(),root,at,key,page)
@@ -810,6 +853,7 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
                 captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
                     generation,current,index@,reader.file.image(),format.scheme,digest@),versions,maximum),
 {
+    hide(checkpoint_wire_body);
     hide(crate::projection_recovery::chain_batches);
     hide(crate::overlay::OverlayMap::recovered_batch);
     hide(accounted_replay);
@@ -879,12 +923,15 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
             && (source@)(*owner,id,*record)
             && record.contents().1 == version.number() && record.contents().4 == 0
             && record.contents().5 == crate::ObjectClass::Metadata
-            && crate::checkpoint_record::parsed(&*record,handle.node,validate),
+            && crate::checkpoint_record::parsed(&*record,handle.node,validate) && checkpoint_wire_body(*record,handle),
     {
         let record = graph(owner,id)?;
         assert(graph.ensures((owner,id),Ok(record)));
         match crate::checkpoint_record::read(id,&record,version,validate) {
-            Ok(handle) => Ok(((),handle)),
+            Ok(handle) => {
+                proof { bind_checkpoint_wire(&record,&handle,validate); }
+                Ok(((),handle))
+            },
             Err(_) => Err(errors.1),
         }
     };
@@ -895,7 +942,7 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
             && (exists|record:ObjectRecord| #[trigger] (source@)(*owner,id,record)
                 && record.contents().1 == version.number()
                 && record.contents().4 == 0
-                && record.contents().5 == crate::ObjectClass::Metadata) by {}
+                && record.contents().5 == crate::ObjectClass::Metadata && checkpoint_wire_body(record,h)) by {}
     }
     let captured_values = Ghost(|id:ObjectId,record:ObjectRecord| (source@)(*owner,id,record));
     let value_check = Ghost(|slot:crate::checkpoint_value::ValueSlot|
