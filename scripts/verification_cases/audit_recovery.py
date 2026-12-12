@@ -1439,3 +1439,12 @@ def audit_durability_consumers():
             "let records = materialize(guard,root,0)?;",
         ),
     )
+    yield (
+        "guarded audit closure materializes a root outside the selected owner",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "crate::closure_load::materialize(view.records,root.commit)",
+            "crate::closure_load::materialize(view.records,ObjectId::new([0;32]))",
+        ),
+    )

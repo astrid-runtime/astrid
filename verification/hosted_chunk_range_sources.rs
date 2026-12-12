@@ -941,9 +941,9 @@ fn capture_recovered_root<G,Select,Materialize,T>(
 ) -> (out:Result<Option<(crate::RootState,u64,T)>,u8>)
     where Select:Fn(&G,&u64)->Option<(crate::RootState,u64)>,
         Materialize:FnOnce(G,crate::RootState,u64)->Result<T,u8>,
-    requires forall|g:G| #[trigger] select.requires((&g,owner)),
-        forall|g:G,root:crate::RootState,generation:u64|
-            #[trigger] select.ensures((&g,owner),Some((root,generation))) ==> materialize.requires((g,root,generation)),
+    requires acquired matches Ok(g) ==> select.requires((&g,owner)),
+        forall|g:G,root:crate::RootState,generation:u64| acquired == Ok(g)
+            && #[trigger] select.ensures((&g,owner),Some((root,generation))) ==> materialize.requires((g,root,generation)),
     ensures match acquired {
         Err(error) => out == Err(error),
         Ok(g) => match out {
@@ -957,7 +957,7 @@ fn capture_recovered_root<G,Select,Materialize,T>(
     },
 {
     let read = |guard:G,at:&u64| -> (out:Result<Option<(crate::RootState,u64,T)>,u8>)
-        requires at == owner,
+        requires at == owner, acquired == Ok(guard),
         ensures match out {
             Ok(None) => select.ensures((&guard,at),None),
             Ok(Some((root,generation,records))) => select.ensures((&guard,at),Some((root,generation)))
@@ -972,6 +972,66 @@ fn capture_recovered_root<G,Select,Materialize,T>(
         Ok(Some((root,generation,records)))
     };
     crate::root_transition::snapshot_guarded(owner,acquired,read)
+}
+
+/// The preloaded records, owner roots and arena generation belong to one guarded view.
+struct RecoveredAuditView<'a> {
+    roots:&'a std::collections::BTreeMap<u64,crate::RootState>,
+    generation:u64,
+    records:&'a std::collections::BTreeMap<ObjectId,ObjectRecord>,
+}
+
+fn capture_preloaded_audit<'a>(
+    owner:&u64,acquired:Result<RecoveredAuditView<'a>,u8>,invalid:u8,
+) -> (out:Result<Option<(crate::RootState,u64,Vec<(ObjectId,&'a ObjectRecord)>)>,u8>)
+    requires acquired matches Ok(view) ==> vstd::std_specs::btree::btree_map_inv(view.roots)
+        && crate::closure_walk::Source::valid(&crate::closure_load::Preload(view.records)),
+    ensures match acquired {
+        Err(error) => out == Err(error),
+        Ok(view) => match out {
+            Ok(None) => !view.roots@.contains_key(*owner),
+            Ok(Some((root,generation,rows))) => {
+                let ids = crate::closure_load::row_ids(rows@).to_set();
+                let graph = crate::closure_walk::Source::edges(&crate::closure_load::Preload(view.records));
+                &&& view.roots@.contains_key(*owner) && root == view.roots@[*owner]
+                &&& generation == view.generation
+                &&& crate::closure_walk::closed(root.commit,Set::empty(),graph,ids)
+                &&& (forall|nodes:Set<ObjectId>| #[trigger] crate::closure_walk::closed(root.commit,Set::empty(),graph,nodes) ==> ids.subset_of(nodes))
+                &&& (forall|i:int| 0 <= i < rows.len() ==> view.records@.contains_key(rows@[i].0)
+                    && (#[trigger] rows@[i]).1.contents() == view.records@[rows@[i].0].contents())
+            },
+            Err(error) => error == invalid,
+        },
+    },
+{
+    let select = |view:&RecoveredAuditView<'a>,at:&u64| -> (out:Option<(crate::RootState,u64)>)
+        requires vstd::std_specs::btree::btree_map_inv(view.roots),
+        ensures out == if view.roots@.contains_key(*at) {Some((view.roots@[*at],view.generation))} else {None},
+    {
+        let root = crate::root_transition::published(view.roots,at)?;
+        Some((root,view.generation))
+    };
+    let materialize = |view:RecoveredAuditView<'a>,root:crate::RootState,_:u64|
+        -> (out:Result<Vec<(ObjectId,&'a ObjectRecord)>,u8>)
+        requires crate::closure_walk::Source::valid(&crate::closure_load::Preload(view.records)),
+        ensures match out {
+            Ok(rows) => {
+                let ids = crate::closure_load::row_ids(rows@).to_set();
+                let graph = crate::closure_walk::Source::edges(&crate::closure_load::Preload(view.records));
+                &&& crate::closure_walk::closed(root.commit,Set::empty(),graph,ids)
+                &&& (forall|nodes:Set<ObjectId>| #[trigger] crate::closure_walk::closed(root.commit,Set::empty(),graph,nodes) ==> ids.subset_of(nodes))
+                &&& (forall|i:int| 0 <= i < rows.len() ==> view.records@.contains_key(rows@[i].0)
+                    && (#[trigger] rows@[i]).1.contents() == view.records@[rows@[i].0].contents())
+            },
+            Err(error) => error == invalid,
+        },
+    {
+        match crate::closure_load::materialize(view.records,root.commit) {
+            Ok(rows) => Ok(rows),
+            Err(_) => Err(invalid),
+        }
+    };
+    capture_recovered_root(owner,acquired,select,materialize)
 }
 
 /// Require the same generation for the locations, reader and current engine state.
