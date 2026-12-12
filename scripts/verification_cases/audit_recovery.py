@@ -45,6 +45,11 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "HTTP restart may omit a prepared response from the batch",
+        Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
+        lambda text: replace_once(text, "Ok(response) => responses.push(response),", "Ok(_) => (),"),
+    )
+    yield (
         "pending audit enumeration may finish before consuming the page",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(

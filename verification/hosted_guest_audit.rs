@@ -115,6 +115,43 @@ fn recovered_audit_response(id:u128,run:u64,sequence:u64,actor:Option<u64>)
     crate::audit_admission_state::RecoveryRequest { id,run,sequence,actor }.linked_response()
 }
 
+/// Restart submits the ordered responses prepared from this exact receipt page.
+fn prepared_restart_page(page:Vec<u64>,bad:u64) -> (out:Result<Option<(Vec<u64>,u64)>,u8>)
+    ensures match out {
+        Ok(None) => page.len() == 0,
+        Ok(Some(parts)) => page.len() > 0 && parts.0@ == page@ && parts.1 == page@.last()
+            && forall|i:int| 0 <= i < page.len() ==> #[trigger] parts.0@[i] != bad,
+        Err(error) => error == 1u8 && page@.contains(bad),
+    },
+{
+    let select = |id:&u64| -> (cursor:u64) ensures cursor == *id, { *id };
+    let prepare = |id:u64| -> (out:Result<u64,u8>) ensures out == if id == bad {Err(1u8)} else {Ok(id)},
+        { if id == bad {Err(1u8)} else {Ok(id)} };
+    match crate::audit_admission_state::prepare_recovery_batch(page,select,prepare) {
+        Ok(None) => Ok(None),
+        Ok(Some(batch)) => {
+            let parts = batch.into_parts();
+            assert(select.ensures((&page@[page.len()-1],),parts.1));
+            assert(page@.last() == page@[page.len()-1]);
+            assert(parts.0@ =~= page@) by {
+                assert forall|i:int| 0 <= i < page.len() implies parts.0@[i] == page@[i] by {
+                    assert(prepare.ensures((page@[i],),Ok(parts.0@[i])));
+                }
+            }
+            assert forall|i:int| 0 <= i < page.len() implies #[trigger] parts.0@[i] != bad by {
+                assert(prepare.ensures((page@[i],),Ok(parts.0@[i])));
+            }
+            Ok(Some(parts))
+        },
+        Err(error) => {
+            let ghost i = choose|i:int| 0 <= i < page.len() && #[trigger] prepare.ensures((page@[i],),Err(error));
+            assert(page@[i] == bad);
+            assert(page@.contains(bad));
+            Err(error)
+        },
+    }
+}
+
 /// The selected cursor comes from the last receipt and requires all appends.
 fn recovered_audit_page(page:&[u64],results:Vec<Result<(),u8>>) -> (out:Result<Option<u64>,u8>)
     ensures if page.len() == 0 { out == Ok(None) } else {

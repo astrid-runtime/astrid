@@ -1,5 +1,7 @@
 //! The state protected by the native audit admission ticket mutex.
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
 
@@ -80,6 +82,75 @@ pub(super) fn recovery_page_cursor<R,C,Select:FnOnce(&R)->C>(
 {
     let index = page.len().checked_sub(1)?;
     Some(select(&page[index]))
+}
+
+/// Keep the page's last receipt and its prepared responses together until append.
+pub(super) struct RecoveryBatch<R,C> {
+    responses: Vec<R>,
+    cursor: C,
+}
+
+impl<R,C> RecoveryBatch<R,C> {
+    pub(super) closed spec fn responses(&self) -> Seq<R> { self.responses@ }
+
+    pub(super) closed spec fn cursor(&self) -> C { self.cursor }
+
+    pub(super) fn into_parts(self) -> (out:(Vec<R>,C))
+        ensures out.0@ == self.responses(), out.1 == self.cursor(),
+    {
+        (self.responses,self.cursor)
+    }
+}
+
+pub(super) open spec fn recovery_prepare_failed<R,O,E,F: Fn(R)->Result<O,E>>(
+    page:Seq<R>,prepare:F,error:E,
+) -> bool {
+    exists|i:int| 0 <= i < page.len() && #[trigger] prepare.ensures((page[i],),Err(error))
+}
+
+/// Prepare exactly one response per authenticated receipt in page order.
+pub(super) fn prepare_recovery_batch<R,O,C,E,Select,Prepare>(
+    page:Vec<R>,select:Select,prepare:Prepare,
+) -> (out:Result<Option<RecoveryBatch<O,C>>,E>)
+    where Select:FnOnce(&R)->C,Prepare:Fn(R)->Result<O,E>,
+    requires
+        page@.len() > 0 ==> select.requires((&page@[page@.len()-1],)),
+        forall|i:int| 0 <= i < page@.len() ==> #[trigger] prepare.requires((page@[i],)),
+    ensures
+        out matches Ok(None) ==> page@.len() == 0,
+        out matches Ok(Some(batch)) ==> page@.len() > 0 && batch.responses().len() == page@.len()
+            && select.ensures((&page@[page@.len()-1],),batch.cursor())
+            && (forall|i:int| 0 <= i < page@.len() ==> #[trigger] prepare.ensures((page@[i],),Ok(batch.responses()[i]))),
+        out matches Err(error) ==> recovery_prepare_failed(page@,prepare,error),
+{
+    let Some(cursor) = recovery_page_cursor(page.as_slice(),select) else { return Ok(None); };
+    let ghost original = page@;
+    let mut responses = Vec::with_capacity(page.len());
+    let mut receipts = page.into_iter();
+    let ghost mut index = 0int;
+    loop
+        invariant 0 <= index <= original.len(), receipts.remaining() == original.skip(index),
+            responses.len() == index, original == page@, original.len() > 0,
+            select.ensures((&page@[page@.len()-1],),cursor),
+            forall|i:int| 0 <= i < original.len() ==> #[trigger] prepare.requires((original[i],)),
+            forall|i:int| 0 <= i < index ==> #[trigger] prepare.ensures((original[i],),Ok(responses@[i])),
+        decreases original.len() - index,
+    {
+        let Some(receipt) = receipts.next() else {
+            assert(index == original.len());
+            return Ok(Some(RecoveryBatch { responses,cursor }));
+        };
+        assert(receipt == original[index]);
+        match prepare(receipt) {
+            Ok(response) => responses.push(response),
+            Err(error) => {
+                assert(prepare.ensures((page@[index],),Err(error)));
+                assert(recovery_prepare_failed(page@,prepare,error));
+                return Err(error);
+            },
+        }
+        proof { index = index + 1; };
+    }
 }
 
 /// Advance the HTTP recovery page only after every expected append succeeds.

@@ -85,18 +85,22 @@ pub(crate) async fn reconcile(log: &AuditLog) -> AuditResult<()> {
     let mut after = None;
     loop {
         let page = log.http_pending_page(after.as_ref(), READ_PAGE).await?;
-        let Some(next) =
-            super::admission_state::recovery_page_cursor(&page, |entry| entry.id.clone())
+        let Some(batch) = super::admission_state::prepare_recovery_batch(
+            page,
+            |entry| entry.id.clone(),
+            |request| {
+                let pending = Pending::from_request(request).ok_or_else(|| {
+                    AuditError::StorageError(
+                        "HTTP recovery received a different audit event".into(),
+                    )
+                })?;
+                pending.into_response(log.entry_format())
+            },
+        )?
         else {
             return Ok(());
         };
-        let mut batch = Vec::with_capacity(page.len());
-        for request in page {
-            let pending = Pending::from_request(request).ok_or_else(|| {
-                AuditError::StorageError("HTTP recovery received a different audit event".into())
-            })?;
-            batch.push(pending.into_response(log.entry_format())?);
-        }
+        let (batch, next) = batch.into_parts();
         let count = batch.len();
         let results = log.append_batch_with_attribution(batch).await;
         after = super::admission_state::reconcile_page(results, count, next, || {
