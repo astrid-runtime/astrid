@@ -608,67 +608,43 @@ fn offset_step<E>(
     target_offset: u64,
     record: &ObjectRecord,
 ) -> Result<chunk_range::OffsetStep<ChunkingProfile>, ContentReadError<E>> {
-    use chunk_range::{OffsetPosition, OffsetStep};
-    let OffsetPosition {
-        object,
-        shape,
-        base: base_offset,
-        path,
-    } = node;
-    match record.kind() {
-        ObjectKind::Chunk => chunk_range::admit_offset_leaf(
-            record,
-            FORMAT_VERSION,
-            &shape,
-            (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
-            object,
-            (base_offset, target_offset),
-            path,
-        )
-        .map_err(|error| match error {
-            chunk_range::OffsetLeafError::Admission(error) => chunk_admission_error(object, &error),
-            chunk_range::OffsetLeafError::Overflow => ContentError::LengthOverflow,
-            chunk_range::OffsetLeafError::Outside => ContentError::InvalidObject {
-                object,
-                detail: "chunk lookup offset is outside the payload",
-            },
-        })
-        .map(OffsetStep::Leaf)
-        .map_err(Into::into),
-        ObjectKind::ChunkTree => {
-            if shape.tree_depth == 0 {
-                return Err(ContentError::InvalidObject {
-                    object,
-                    detail: "chunk tree exceeds canonical depth",
-                }
-                .into());
-            }
-            let children = decode_tree(object, record, shape)?;
-            let child = chunk_range::descend_at_offset(
-                &children,
-                object,
-                shape,
-                (base_offset, target_offset),
-                path,
-            )
-            .map_err(|_| ContentError::LengthOverflow)?
-            .ok_or(ContentError::InvalidObject {
-                object,
-                detail: "chunk lookup found no covering child",
-            })?;
-            Ok(OffsetStep::Next(OffsetPosition {
-                object: child.visit.object,
-                shape: child.shape,
-                base: child.visit.base,
-                path: child.path,
-            }))
+    use chunk_range::{OffsetLeafError, OffsetStepError};
+    let object = node.object;
+    let profile = node.shape.profile;
+    chunk_range::step_at_offset(
+        node,
+        target_offset,
+        record,
+        FORMAT_VERSION,
+        (profile.minimum_bytes(), profile.maximum_bytes()),
+        CHUNK_TREE_FANOUT,
+    )
+    .map_err(|error| match error {
+        OffsetStepError::Leaf(OffsetLeafError::Admission(error)) => {
+            chunk_admission_error(object, &error)
         },
-        _ => Err(ContentError::InvalidObject {
+        OffsetStepError::Leaf(OffsetLeafError::Overflow) | OffsetStepError::Overflow => {
+            ContentError::LengthOverflow
+        },
+        OffsetStepError::Leaf(OffsetLeafError::Outside) => ContentError::InvalidObject {
+            object,
+            detail: "chunk lookup offset is outside the payload",
+        },
+        OffsetStepError::NoChild => ContentError::InvalidObject {
+            object,
+            detail: "chunk lookup found no covering child",
+        },
+        OffsetStepError::Tree(error) => tree_error(object, error),
+        OffsetStepError::TerminalTree => ContentError::InvalidObject {
+            object,
+            detail: "chunk tree exceeds canonical depth",
+        },
+        OffsetStepError::Unsupported => ContentError::InvalidObject {
             object,
             detail: "file content points to an unsupported object kind",
-        }
-        .into()),
-    }
+        },
+    })
+    .map_err(Into::into)
 }
 
 pub(super) fn decode_file(

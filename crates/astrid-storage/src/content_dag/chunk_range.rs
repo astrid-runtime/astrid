@@ -653,6 +653,60 @@ pub(super) fn descend_at_offset<P:Copy>(
     Ok(Some(OffsetChild {visit,shape,path}))
 }
 
+pub(super) enum OffsetStepError {
+    Leaf(OffsetLeafError), Tree(super::child_range::TreeError), Overflow, NoChild, TerminalTree, Unsupported,
+}
+
+/// Dispatch the loaded record using the same checked leaf and tree admission as traversal.
+pub(super) fn step_at_offset<P:Copy>(
+    node:OffsetPosition<P>,target:u64,record:&ObjectRecord,version:ObjectFormatVersion,
+    bounds:(u32,u32),fanout:usize,
+) -> (out:Result<OffsetStep<P>,OffsetStepError>)
+    ensures match out {
+        Ok(OffsetStep::Leaf(chunk)) => valid(*record,version,node.shape.logical_bytes,node.shape.chunk_count,node.shape.tree_depth)
+            && chunk.object == node.object && chunk.start == node.base && chunk.path == node.path
+            && chunk.bytes@ == record.contents().2 && chunk.start <= target < chunk.start + chunk.bytes@.len(),
+        Ok(OffsetStep::Next(next)) => {
+            let rows = super::child_range::wire_rows(*record);
+            &&& super::child_range::tree_record(*record,version)
+            &&& next.shape.tree_depth < node.shape.tree_depth && next.shape.profile == node.shape.profile
+            &&& (exists|visit:super::child_range::Visit| #[trigger] super::child_range::visit_position(rows,node.base,visit)
+                && visit.base <= target < visit.base + visit.length
+                && next.object == visit.object && next.base == visit.base
+                && next.shape.logical_bytes == visit.length && next.shape.chunk_count == visit.chunks
+                && next.path@ == node.path@.push(TreeStep {tree:node.object,child_index:visit.index as u16,child_count:rows.len() as u16}))
+        },
+        Err(_) => true,
+    },
+{
+    let object = node.object;
+    let shape = node.shape;
+    let base = node.base;
+    let path = node.path;
+    match super::child_range::range_kind(record,shape.tree_depth) {
+        super::child_range::RangeKind::Leaf => match admit_offset_leaf(record,version,&shape,bounds,object,(base,target),path) {
+            Ok(chunk) => Ok(OffsetStep::Leaf(chunk)),
+            Err(error) => Err(OffsetStepError::Leaf(error)),
+        },
+        super::child_range::RangeKind::Inner => {
+            let capacity = super::child_range::tree_capacity(shape.tree_depth.saturating_sub(1));
+            let rows = match super::child_range::admit_tree(record,version,&shape,fanout,capacity,bounds) {
+                Ok(rows) => rows,
+                Err(error) => return Err(OffsetStepError::Tree(error)),
+            };
+            let child = match descend_at_offset(&rows,object,shape,(base,target),path) {
+                Ok(Some(child)) => child,
+                Ok(None) => return Err(OffsetStepError::NoChild),
+                Err(_) => return Err(OffsetStepError::Overflow),
+            };
+            assert(rows@ =~= super::child_range::wire_rows(*record));
+            Ok(OffsetStep::Next(OffsetPosition {object:child.visit.object,shape:child.shape,base:child.visit.base,path:child.path}))
+        },
+        super::child_range::RangeKind::TerminalTree => Err(OffsetStepError::TerminalTree),
+        super::child_range::RangeKind::Unsupported => Err(OffsetStepError::Unsupported),
+    }
+}
+
 pub(super) struct FirstChunk {
     pub(super) start:u64,
     pub(super) prefix:Vec<u8>,

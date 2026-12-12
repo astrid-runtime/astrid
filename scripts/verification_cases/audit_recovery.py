@@ -1560,6 +1560,12 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "neighbor dispatch descends to the parent object instead of the selected child",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "OffsetPosition {object:child.visit.object,shape:child.shape,base:child.visit.base,path:child.path}",
+            "OffsetPosition {object,shape:child.shape,base:child.visit.base,path:child.path}"),
+    )
+    yield (
         "neighbor walk changes the target before dispatching a loaded node",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(text, "        let action = step(current,target,record)?;",
