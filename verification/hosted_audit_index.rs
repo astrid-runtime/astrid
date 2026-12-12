@@ -50,7 +50,7 @@ fn principal_lookup<'a>(
     },
 {
     let Some(row) = lookup(session, entry, decoded)? else { return Ok(None); };
-    Ok(crate::audit_binding::bind_principal(row,
+    Ok(crate::audit_binding::bind_selected_row(row,
         |candidate: &Record<'a>| -> (selected: bool)
             ensures selected == crate::audit_binding::principal_matches(candidate.owner, owner)
         { crate::audit_binding::same_principal(candidate.owner, owner) },
@@ -127,6 +127,19 @@ fn verified_pending_receipts(entries:Vec<u64>,bad:u64) -> (out:Result<Vec<u64>,u
         }
     }
     out
+}
+
+/// A pending index row must retain the exact addressed receipt and request kind.
+fn pending_index_receipt<'a>(id:u128,row:Record<'a>,pending:bool)
+    -> (out:Option<Record<'a>>)
+    ensures out == if row.entry == id && pending { Some(row) } else { None },
+{
+    let Ok(bound) = Index::Entry(id).bind(row,coordinates) else { return None; };
+    crate::audit_binding::bind_selected_row(bound,
+        |entry:&Record<'a>| -> (out:bool)
+            requires *entry == row,
+            ensures out == pending,
+        { pending })
 }
 
 }

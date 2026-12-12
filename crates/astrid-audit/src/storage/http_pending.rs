@@ -145,12 +145,14 @@ impl KvAuditStorage {
                 .ok_or_else(|| AuditError::EntryNotFound {
                     entry_id: id.to_string(),
                 })?;
-            if !entry.is_http_request_requiring_completion() {
-                return Err(AuditError::IntegrityViolation {
-                    entry_id: id.to_string(),
-                    reason: "HTTP pending index references a different audit event".into(),
-                });
-            }
+            let entry = super::binding::bind_selected_row(
+                entry,
+                AuditEntry::is_http_request_requiring_completion,
+            )
+            .ok_or_else(|| AuditError::IntegrityViolation {
+                entry_id: id.to_string(),
+                reason: "HTTP pending index references a different audit event".into(),
+            })?;
             entries.push(entry);
         }
         Ok(entries)

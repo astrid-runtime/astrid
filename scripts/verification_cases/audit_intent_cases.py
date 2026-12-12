@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_intent_cases():
     yield (
+        "pending index may retain a receipt of the wrong kind",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text,
+            "Some(retained) => retained == row && accept.ensures((&row,), true),",
+            "Some(retained) => retained == row,"),
+        Path("verification/hosted_audit_index.rs"),
+    )
+    yield (
         "pending audit page may return an unchecked receipt",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(text,

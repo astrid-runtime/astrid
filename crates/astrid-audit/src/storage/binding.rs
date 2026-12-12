@@ -76,8 +76,8 @@ pub(super) fn same_principal(actual: Option<&str>, expected: Option<&str>) -> (m
     }
 }
 
-/// Keep the original row when the principal selection accepts it.
-pub(super) fn bind_principal<R, Accept: FnOnce(&R) -> bool>(
+/// Keep the original row only when it passes the caller’s selection.
+pub(super) fn bind_selected_row<R, Accept: FnOnce(&R) -> bool>(
     row: R, accept: Accept,
 ) -> (selected: Option<R>)
     requires accept.requires((&row,)),
