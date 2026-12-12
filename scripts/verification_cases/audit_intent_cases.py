@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_intent_cases():
     yield (
+        "startup replay loses the intent decoded from the addressed bytes",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text,
+            "Ok(Some(intent)) => decode.ensures((&bytes,),Ok(intent.row())),",
+            "Ok(Some(_)) => true,"),
+        Path("verification/hosted_audit_replay.rs"),
+    )
+    yield (
         "audit replay starts head publication after a failed commit marker",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(text, "    written?;", "    let _ = written;"),

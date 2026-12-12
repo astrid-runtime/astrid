@@ -241,6 +241,66 @@ pub(super) fn decode_intent_read<R, S, E, Map, Decode>(
     }
 }
 
+/// A decoded append intent retained while the asynchronous projection is replayed.
+pub(super) struct RecoveredIntent<R>(R);
+
+impl<R> RecoveredIntent<R> {
+    pub(super) closed spec fn row(&self) -> R { self.0 }
+
+    pub(super) fn intent(&self) -> (row:&R)
+        ensures *row == self.row(),
+    { &self.0 }
+
+    pub(super) fn start<'a,Id:Copy,Work,Identify,Recorded,Same,Apply>(
+        &'a self,identify:Identify,recorded:Recorded,same:Same,apply:Apply,
+    ) -> (out:Option<Work>)
+        where Identify:FnOnce(&'a R)->Id, Recorded:FnOnce(&'a R)->Option<Id>,
+            Same:FnOnce(Id,Id)->bool, Apply:FnOnce(&'a R,Id)->Work,
+        requires forall|intent:&'a R| *intent == self.row() ==>
+            identify.requires((intent,)) && recorded.requires((intent,)),
+            forall|intent:&'a R,row:Id,head:Id| *intent == self.row()
+                && #[trigger] identify.ensures((intent,),row)
+                && #[trigger] recorded.ensures((intent,),Some(head)) ==> same.requires((row,head)),
+            forall|intent:&'a R,row:Id,head:Id| *intent == self.row()
+                && #[trigger] identify.ensures((intent,),row)
+                && #[trigger] recorded.ensures((intent,),Some(head))
+                && #[trigger] same.ensures((row,head),true) ==> apply.requires((intent,row)),
+        ensures exists|intent:&'a R,row:Id,head:Option<Id>|
+            #![trigger identify.ensures((intent,),row), recorded.ensures((intent,),head)]
+            *intent == self.row() && identify.ensures((intent,),row)
+            && recorded.ensures((intent,),head)
+            && match out {
+                None => head.is_none() || (head matches Some(id) && same.ensures((row,id),false)),
+                Some(work) => head matches Some(id) && same.ensures((row,id),true)
+                    && apply.ensures((intent,row),work),
+            },
+    {
+        replay_intent(self.intent(),identify,recorded,same,apply)
+    }
+}
+
+pub(super) fn decode_for_replay<R,S,E,Map,Decode>(
+    read:Result<Option<Vec<u8>>,S>,map:Map,decode:Decode,
+) -> (out:Result<Option<RecoveredIntent<R>>,E>)
+    where Map:FnOnce(S)->E, Decode:FnOnce(&Vec<u8>)->Result<R,E>,
+    requires read matches Err(error) ==> map.requires((error,)),
+        read matches Ok(Some(bytes)) ==> decode.requires((&bytes,)),
+    ensures match read {
+        Err(error) => out matches Err(mapped) && map.ensures((error,),mapped),
+        Ok(None) => out == Ok(None),
+        Ok(Some(bytes)) => match out {
+            Ok(Some(intent)) => decode.ensures((&bytes,),Ok(intent.row())),
+            Err(error) => decode.ensures((&bytes,),Err(error)),
+            Ok(None) => false,
+        },
+    },
+{
+    match decode_intent_read(read,map,decode)? {
+        Some(intent) => Ok(Some(RecoveredIntent(intent))),
+        None => Ok(None),
+    }
+}
+
 /// Pass the exact namespace and key to the intent storage adapter.
 pub(super) fn intent_address<'a, W, Observe: FnOnce(&'a str, &'a str) -> W>(
     namespace: &'a str, key: &'a str, observe: Observe,

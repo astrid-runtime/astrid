@@ -135,7 +135,7 @@ impl KvAuditStorage {
             |namespace, key| self.store.get(namespace, key),
         )
         .await;
-        let Some(intent) = super::binding::decode_intent_read(
+        let Some(recovered) = super::binding::decode_for_replay(
             read,
             |error| AuditError::StorageError(error.to_string()),
             |bytes| {
@@ -146,48 +146,48 @@ impl KvAuditStorage {
         else {
             return Ok(());
         };
-        let projection = super::binding::replay_intent(
-            &intent,
-            |intent| (intent.entry.id.0, intent.entry.content_hash()),
-            |intent| {
-                intent
-                    .next_metadata
-                    .head
-                    .as_ref()
-                    .map(|id| (id.0, intent.next_metadata.head_hash))
-            },
-            |row, recorded| row == recorded,
-            |intent, (head, _)| async move {
-                let entry_key = self.commit_entry_projection(intent).await?;
-                Ok::<_, AuditError>((head, entry_key))
-            },
-        )
-        .ok_or_else(|| {
-            AuditError::StorageError("audit append intent head does not match its entry".to_owned())
-        })?;
+        let projection = recovered
+            .start(
+                |intent| (intent.entry.id.0, intent.entry.content_hash()),
+                |intent| {
+                    intent
+                        .next_metadata
+                        .head
+                        .as_ref()
+                        .map(|id| (id.0, intent.next_metadata.head_hash))
+                },
+                |row, recorded| row == recorded,
+                |intent, (head, _)| async move {
+                    let entry_key = self.commit_entry_projection(intent).await?;
+                    Ok::<_, AuditError>((head, entry_key))
+                },
+            )
+            .ok_or_else(|| {
+                AuditError::StorageError(
+                    "audit append intent head does not match its entry".to_owned(),
+                )
+            })?;
         let (head, entry_key) = projection.await?;
+        let intent = recovered.intent();
 
         let marked = self
             .store
             .set(NS_COMMITTED_ENTRIES, &entry_key, vec![1])
             .await
             .map_err(|error| AuditError::StorageError(error.to_string()));
-        let published = super::binding::after_write(head, marked, |head| {
-            let intent = &intent;
-            async move {
-                let next_head = head.to_string().into_bytes();
-                self.recover_cas(
-                    NS_CHAIN_HEADS,
-                    intent.head_key.as_str(),
-                    intent.expected_head.as_deref(),
-                    &next_head,
-                )
-                .await
-            }
+        let published = super::binding::after_write(head, marked, |head| async move {
+            let next_head = head.to_string().into_bytes();
+            self.recover_cas(
+                NS_CHAIN_HEADS,
+                intent.head_key.as_str(),
+                intent.expected_head.as_deref(),
+                &next_head,
+            )
+            .await
         })?
         .await;
         let metadata_written =
-            super::binding::after_write(&intent, published, |intent| async move {
+            super::binding::after_write(intent, published, |intent| async move {
                 let next_metadata = serde_json::to_vec(&intent.next_metadata)
                     .map_err(|error| AuditError::SerializationError(error.to_string()))?;
                 self.recover_cas(
@@ -199,12 +199,12 @@ impl KvAuditStorage {
                 .await
             })?
             .await;
-        let segment_written = super::binding::after_write(&intent, metadata_written, |intent| {
+        let segment_written = super::binding::after_write(intent, metadata_written, |intent| {
             self.persist_sealed_segment(intent.segment_key.as_ref(), &intent.next_metadata)
         })?
         .await;
         let global_written =
-            super::binding::after_write(&intent, segment_written, |intent| async move {
+            super::binding::after_write(intent, segment_written, |intent| async move {
                 let next_global = serde_json::to_vec(&intent.next_global)
                     .map_err(|error| AuditError::SerializationError(error.to_string()))?;
                 self.recover_cas(

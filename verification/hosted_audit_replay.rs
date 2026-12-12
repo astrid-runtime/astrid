@@ -153,14 +153,23 @@ fn replay_decoded_intent(
         Some(_) => Ok(None),
     },
 {
-    let row = crate::audit_binding::decode_intent(bytes,
+    let row = crate::audit_binding::decode_for_replay(Ok(bytes),
+        |error:u8| -> (mapped:u8) ensures mapped == error, { error },
         |data: &Vec<u8>| -> (out: Result<(u128, u128), u8>)
             ensures out == if data@.len() == 0 { Err(7u8) }
                 else { Ok((data@[0] as u128, data@.len() as u128)) },
         { if data.is_empty() { Err(7u8) } else { Ok((data[0] as u128, data.len() as u128)) } },
     )?;
     if let Some(row) = row {
-        match replay_publication(row, recorded, marked) {
+        match row.start(
+            |intent:&(u128,u128)| -> (id:(u128,u128)) ensures id == *intent, { *intent },
+            |_:&(u128,u128)| -> (head:Option<(u128,u128)>) ensures head == recorded, { recorded },
+            |id:(u128,u128),head:(u128,u128)| -> (same:bool) ensures same == (id == head), { id == head },
+            |_:&(u128,u128),id:(u128,u128)| -> (result:Result<u128,u8>)
+                ensures result == match marked { Ok(()) => Ok(id.0), Err(error) => Err(error) },
+            { crate::audit_binding::after_write(id.0,marked,
+                |head:u128| -> (next:u128) ensures next == head, { head }) },
+        ) {
             Some(result) => Ok(Some(result?)),
             None => Ok(None),
         }
