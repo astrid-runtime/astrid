@@ -744,18 +744,28 @@ fn hot_point(owner:u64,requester:u64,recorded:Option<crate::RootState>,published
     let select = |p:&u64| -> (r:Option<crate::ready_root::ReadyKvRoot>)
         ensures r matches Some(sample) && sample.sampled() == (if *p == owner {published} else {None}),
         {Some(crate::ready_root::ReadyKvRoot::new(if *p == owner {published} else {None}))};
-    let root = crate::ready_root::ReadyKvRoot::sample_ready(&requester,
-        || -> (ready:bool) ensures ready == before {before},select,
-        || -> (ready:bool) ensures ready == after {after})?.get();
+    let sample = |p:&u64| -> (out:Option<Option<crate::RootState>>)
+        ensures out == if before && after {Some(if *p == owner {published} else {None})} else {None},
+    {
+        Some(crate::ready_root::ReadyKvRoot::sample_ready(p,
+            || -> (ready:bool) ensures ready == before {before},select,
+            || -> (ready:bool) ensures ready == after {after})?.get())
+    };
     let address = crate::encoding::composite(namespace,logical);
-    crate::hot_lookup::lookup(&owners,&requester,root,&address,
-        |sample:&Option<crate::RootState>,wanted:Option<crate::RootState>,key:&Vec<u8>| -> (r:Option<Option<Vec<u8>>>)
-            ensures cached_bytes(r) == if *sample == wanted && key@ == stored@ {Some(value.bytes_view())} else {None},
-        {
-            crate::hot_lookup::at_root(*sample,wanted,key,|k:&Vec<u8>| -> (v:Option<Option<Vec<u8>>>)
-                ensures cached_bytes(v) == if k@ == stored@ {Some(value.bytes_view())} else {None},
-                {match crate::hot_lookup::row(&rows,k) {Some(v) => Some(v.to_vec()),None => None}})
-        })
+    let read = |p:&u64,root:Option<crate::RootState>,address:&Vec<u8>| -> (out:Option<Option<Vec<u8>>>)
+        ensures cached_bytes(out) == if *p == owner && recorded == root && address@ == stored@ {
+            Some(value.bytes_view()) } else {None},
+    {
+        crate::hot_lookup::lookup(&owners,p,root,address,
+            |sample:&Option<crate::RootState>,wanted:Option<crate::RootState>,key:&Vec<u8>| -> (r:Option<Option<Vec<u8>>>)
+                ensures cached_bytes(r) == if *sample == wanted && key@ == stored@ {Some(value.bytes_view())} else {None},
+            {
+                crate::hot_lookup::at_root(*sample,wanted,key,|k:&Vec<u8>| -> (v:Option<Option<Vec<u8>>>)
+                    ensures cached_bytes(v) == if k@ == stored@ {Some(value.bytes_view())} else {None},
+                    {match crate::hot_lookup::row(&rows,k) {Some(v) => Some(v.to_vec()),None => None}})
+            })
+    };
+    crate::hot_lookup::at_ready_root(&requester,&address,sample,read)
 }
 
 /// Combine both lifecycle observations with the lookup used by the live

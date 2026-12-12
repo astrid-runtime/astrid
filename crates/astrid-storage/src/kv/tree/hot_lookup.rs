@@ -113,6 +113,26 @@ pub(super) fn lookup<P:Ord,S,V,F>(owners:&BTreeMap<P,S>,owner:&P,requested:Optio
     snapshot(selected,requested,key)
 }
 
+/// Read the cache only at the resident root sampled for this owner.
+pub(super) fn at_ready_root<P,V,Sample,Read>(owner:&P,key:&Vec<u8>,sample:Sample,read:Read)
+    -> (out:Option<V>)
+    where Sample:FnOnce(&P)->Option<Option<RootState>>,
+        Read:FnOnce(&P,Option<RootState>,&Vec<u8>)->Option<V>,
+    requires sample.requires((owner,)),
+        forall|root:Option<RootState>| #[trigger] sample.ensures((owner,),Some(root)) ==>
+            read.requires((owner,root,key)),
+    ensures match out {
+        Some(value) => exists|root:Option<RootState>| #[trigger] sample.ensures((owner,),Some(root))
+            && read.ensures((owner,root,key),Some(value)),
+        None => sample.ensures((owner,),None)
+            || exists|root:Option<RootState>| #[trigger] sample.ensures((owner,),Some(root))
+                && read.ensures((owner,root,key),None),
+    },
+{
+    let root = sample(owner)?;
+    read(owner,root,key)
+}
+
 /// One successful point read, held until its optional cache fill.
 pub(super) struct PointRead<P> {
     owner:P,

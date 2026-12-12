@@ -4,7 +4,7 @@
 //! pool. The WASM build has no blocking executor and delegates inline to its
 //! host-backed engine.
 
-use crate::engine::KvProjectionEngine;
+use crate::engine::{KvProjectionEngine, ReadyKvRoot};
 use async_trait::async_trait;
 
 use super::hot_cache::HotRead;
@@ -46,11 +46,19 @@ where
         validate_key(key)?;
         let owner = self.resolver.resolve(namespace)?;
         let composite = composite_key(namespace, key);
-        if let (Some(cache), Some(root)) = (
-            self.hot_cache.as_ref(),
-            self.engine.current_kv_root_if_ready(&owner),
-        ) && let HotRead::Hit(value) = cache.get(&owner, root.get(), &composite)
-        {
+        if let Some(value) = super::hot_lookup::at_ready_root(
+            &owner,
+            &composite,
+            |owner| {
+                self.engine
+                    .current_kv_root_if_ready(owner)
+                    .map(ReadyKvRoot::get)
+            },
+            |owner, root, key| match self.hot_cache.as_ref()?.get(owner, root, key) {
+                HotRead::Hit(value) => Some(value),
+                HotRead::Miss => None,
+            },
+        ) {
             return Ok(value);
         }
         let blocking = self.blocking_store();
