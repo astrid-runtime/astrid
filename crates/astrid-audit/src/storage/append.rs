@@ -129,17 +129,20 @@ impl KvAuditStorage {
     }
 
     pub(super) async fn recover_append_intents(&self) -> AuditResult<()> {
-        let bytes = super::binding::intent_address(
+        let read = super::binding::intent_address(
             NS_APPEND_INTENTS,
             APPEND_INTENT_KEY,
             |namespace, key| self.store.get(namespace, key),
         )
-        .await
-        .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        let Some(intent) = super::binding::decode_intent(bytes, |bytes| {
-            serde_json::from_slice::<AppendIntent>(bytes)
-                .map_err(|error| AuditError::SerializationError(error.to_string()))
-        })?
+        .await;
+        let Some(intent) = super::binding::decode_intent_read(
+            read,
+            |error| AuditError::StorageError(error.to_string()),
+            |bytes| {
+                serde_json::from_slice::<AppendIntent>(bytes)
+                    .map_err(|error| AuditError::SerializationError(error.to_string()))
+            },
+        )?
         else {
             return Ok(());
         };

@@ -961,8 +961,7 @@ pub(crate) mod recovery_row {
                 assert(checkpoint.ensures((at,),opened));
             }
         }
-        let bytes = opened?;
-        crate::audit_binding::decode_intent(bytes,decode)
+        crate::audit_binding::decode_intent_read(opened,|error:u8| -> (mapped:u8) ensures mapped == error, { error },decode)
     }
 
     pub(crate) open spec fn selected_overlay_decode<R,D:FnOnce(&Vec<u8>)->Result<R,u8>>(

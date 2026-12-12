@@ -1016,7 +1016,7 @@ def audit_durability_consumers():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(
             text,
-            "        let bytes = opened?;\n        crate::audit_binding::decode_intent(bytes,decode)",
+            "        crate::audit_binding::decode_intent_read(opened,|error:u8| -> (mapped:u8) ensures mapped == error, { error },decode)",
             "        let _ = opened?;\n        crate::audit_binding::decode_intent(None,decode)",
         ),
     )
@@ -1462,7 +1462,7 @@ def audit_durability_consumers():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(
             text,
-            "        let bytes = opened?;\n        crate::audit_binding::decode_intent(bytes,decode)",
+            "        crate::audit_binding::decode_intent_read(opened,|error:u8| -> (mapped:u8) ensures mapped == error, { error },decode)",
             "        let bytes = opened?.map(|_| Vec::new());\n        crate::audit_binding::decode_intent(bytes,decode)",
         ),
     )
@@ -1473,5 +1473,14 @@ def audit_durability_consumers():
             text,
             "&& checkpoint_spill_bytes(slot,bytes,plain,chunked,maximum,load,source@)\n                    ))",
             "&& true\n                    ))",
+        ),
+    )
+    yield (
+        "native audit intent read treats a storage failure as an absent intent",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(
+            text,
+            "Ok(bytes) => decode_intent(bytes, decode),\n        Err(error) => Err(map(error)),",
+            "Ok(bytes) => decode_intent(bytes, decode),\n        Err(_error) => Ok(None),",
         ),
     )

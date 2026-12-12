@@ -190,6 +190,30 @@ pub(super) fn decode_intent<R, E, Decode: FnOnce(&Vec<u8>) -> Result<R, E>>(
     }
 }
 
+/// Preserve the outcome of the addressed read through error translation and decoding.
+pub(super) fn decode_intent_read<R, S, E, Map, Decode>(
+    read: Result<Option<Vec<u8>>, S>, map: Map, decode: Decode,
+) -> (out: Result<Option<R>, E>)
+    where Map: FnOnce(S) -> E, Decode: FnOnce(&Vec<u8>) -> Result<R, E>,
+    requires
+        read matches Err(error) ==> map.requires((error,)),
+        read matches Ok(Some(bytes)) ==> decode.requires((&bytes,)),
+    ensures match read {
+        Err(error) => out matches Err(mapped) && map.ensures((error,), mapped),
+        Ok(None) => out == Ok(None),
+        Ok(Some(bytes)) => match out {
+            Ok(Some(row)) => decode.ensures((&bytes,), Ok(row)),
+            Err(error) => decode.ensures((&bytes,), Err(error)),
+            Ok(None) => false,
+        },
+    },
+{
+    match read {
+        Ok(bytes) => decode_intent(bytes, decode),
+        Err(error) => Err(map(error)),
+    }
+}
+
 /// Pass the exact namespace and key to the intent storage adapter.
 pub(super) fn intent_address<'a, W, Observe: FnOnce(&'a str, &'a str) -> W>(
     namespace: &'a str, key: &'a str, observe: Observe,
