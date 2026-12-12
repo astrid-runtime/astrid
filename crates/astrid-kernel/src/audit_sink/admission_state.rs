@@ -86,6 +86,29 @@ pub(super) fn reconcile_page<T,E,C,Wrong:FnOnce()->E>(
     }
 }
 
+/// Carry the selected log from native reconciliation to producer construction.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct PreparedAudit<L>(L);
+
+#[cfg(not(target_family = "wasm"))]
+impl<L> PreparedAudit<L> {
+    pub(crate) closed spec fn log(&self) -> L { self.0 }
+
+    pub(crate) fn after_reconcile<E>(log:L,reconciled:Result<(),E>) -> (out:Result<Self,E>)
+        ensures match reconciled {
+            Err(error) => out == Err(error),
+            Ok(()) => out matches Ok(ready) && ready.log() == log,
+        },
+    {
+        reconciled?;
+        Ok(Self(log))
+    }
+
+    pub(crate) fn into_log(self) -> (log:L)
+        ensures log == self.log(),
+    { self.0 }
+}
+
 /// Only a durable append can acknowledge a completion. A retry can keep the
 /// record while releasing its original waiter.
 pub(super) fn completion_ack<T, Notify: FnOnce(T)>(

@@ -45,6 +45,13 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "native audit producers may start after reconciliation failed",
+        Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
+        lambda text: replace_once(text,
+            "        reconciled?;",
+            "        let _ = reconciled;"),
+    )
+    yield (
         "HTTP audit restart may advance without completing the append batch",
         Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
         lambda text: replace_once(text,

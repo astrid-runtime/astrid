@@ -1282,13 +1282,21 @@ impl Kernel {
             .await?;
 
             #[cfg(not(target_family = "wasm"))]
-            if principal_store.is_some() {
-                crate::audit_sink::http_recovery::reconcile(&audit_log)
-                    .await
-                    .map_err(|error| {
-                        std::io::Error::other(format!("Recover HTTP audit exchanges: {error}"))
-                    })?;
-            }
+            let prepared_audit = {
+                let reconciled = if principal_store.is_some() {
+                    crate::audit_sink::http_recovery::reconcile(&audit_log)
+                        .await
+                        .map_err(|error| {
+                            std::io::Error::other(format!("Recover HTTP audit exchanges: {error}"))
+                        })
+                } else {
+                    Ok(())
+                };
+                crate::audit_sink::PreparedAudit::after_reconcile(
+                    Arc::clone(&audit_log),
+                    reconciled,
+                )?
+            };
 
             // The released profile, when present, is now represented by the
             // completed migration ledger. Apply the normal idempotent admin
@@ -1344,8 +1352,13 @@ impl Kernel {
                     .publish_runtime_projection(&home)
                     .map_err(std::io::Error::other)?;
             }
-            config
+            cfg_select! {
+                not(target_family = "wasm") => (config, prepared_audit),
+                _ => config,
+            }
         };
+        #[cfg(not(target_family = "wasm"))]
+        let (boot_config, prepared_audit) = boot_config;
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         let audit_config = &boot_config.audit;
         let (runtime_limits, http_limits) = resolve_boot_limits(cfg_select! {
@@ -1415,6 +1428,13 @@ impl Kernel {
         let native_log_root = capsule_runtime::capture_native_log_root(&home);
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         let (pending_mount_issues, storage_mounts) = storage_mount::new_mount_authority()?;
+        #[cfg(not(target_family = "wasm"))]
+        let sink_log = prepared_audit.into_log();
+        #[cfg(all(
+            target_family = "wasm",
+            not(all(target_arch = "wasm32", target_os = "unknown"))
+        ))]
+        let sink_log = Arc::clone(&audit_log);
         let kernel = Arc::new(Self {
             session_id: session_id.clone(),
             event_bus,
@@ -1452,13 +1472,13 @@ impl Kernel {
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             audit_sink: Arc::new(match host_audit_marker {
                 Some(marker) => crate::audit_sink::KernelAuditSink::with_lane_marker(
-                    Arc::clone(&audit_log),
+                    sink_log,
                     session_id.clone(),
                     host_audit_policy,
                     marker,
                 ),
                 None => crate::audit_sink::KernelAuditSink::with_policy(
-                    Arc::clone(&audit_log),
+                    sink_log,
                     session_id.clone(),
                     host_audit_policy,
                 ),

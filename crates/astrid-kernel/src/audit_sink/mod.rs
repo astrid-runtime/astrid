@@ -27,6 +27,8 @@
 
 mod admission_state;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) use admission_state::PreparedAudit;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod http_recovery;
 mod lane;
 mod marker;

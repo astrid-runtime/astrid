@@ -88,4 +88,12 @@ fn reconciled_audit_page(results:Vec<Result<(),u8>>,count:usize,last:u64)
         || -> (error:u8) ensures error == 1u8, {1u8})
 }
 
+/// Only a reconciled audit log can reach the native producer factory.
+fn native_producer_log(log:u64,reconciled:Result<(),u8>) -> (out:Result<u64,u8>)
+    ensures out == match reconciled { Ok(()) => Ok(log), Err(error) => Err(error) },
+{
+    let ready = crate::audit_admission_state::PreparedAudit::after_reconcile(log,reconciled)?;
+    Ok(ready.into_log())
+}
+
 }
