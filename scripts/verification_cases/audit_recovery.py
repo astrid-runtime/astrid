@@ -1483,6 +1483,15 @@ def audit_durability_consumers():
         ),
     )
     yield (
+        "durable retry drops its completed snapshot history",
+        Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "                    steps = next;",
+            "                    steps = Seq::empty();",
+        ),
+    )
+    yield (
         "captured durable retry reads a different object address",
         Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(

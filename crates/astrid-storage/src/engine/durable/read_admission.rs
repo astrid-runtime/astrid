@@ -168,6 +168,22 @@ pub(super) fn finish_attempt<T>(
     }
 }
 
+/// Each retry resumes with the state returned by that exact read attempt.
+pub(super) open spec fn retry_trace<P,S,T,E,Probe,Read>(
+    owner:&P,id:ObjectId,initial:S,current:S,probe:Probe,read:Read,steps:Seq<(S,S)>,
+) -> bool
+    where Probe:Fn(S,&P,ObjectId)->Result<(S,Option<T>),E>,
+        Read:Fn(S,&P,ObjectId)->Result<(S,Attempt<T>),E>,
+{
+    &&& forall|i:int| 0 <= i < steps.len() ==> {
+        let step = #[trigger] steps[i];
+        let before = if i == 0 { initial } else { steps[i-1].1 };
+        probe.ensures((before,owner,id),Ok((step.0,None)))
+            && read.ensures((step.0,owner,id),Ok((step.1,Attempt::Retry)))
+    }
+    &&& current == if steps.len() == 0 { initial } else { steps.last().1 }
+}
+
 /// Run point reads until the exact owner and object have a terminal observation.
 #[verifier::exec_allows_no_decreases_clause]
 pub(super) fn read_until_current<P,S,T,E,Probe,Read>(
@@ -178,23 +194,26 @@ pub(super) fn read_until_current<P,S,T,E,Probe,Read>(
     requires forall|s:S| #[trigger] probe.requires((s,owner,id)),
         forall|s:S| #[trigger] read.requires((s,owner,id)),
     ensures match out {
-        Ok(Some(record)) => (exists|before:S,after:S|
-            #[trigger] probe.ensures((before,owner,id),Ok((after,Some(record))))) ||
-            (exists|before:S,after_probe:S,after_read:S|
-                #[trigger] probe.ensures((before,owner,id),Ok((after_probe,None))) &&
-                #[trigger] read.ensures((after_probe,owner,id),Ok((after_read,Attempt::Found(record))))),
-        Ok(None) => exists|before:S,after_probe:S,after_read:S|
-            #[trigger] probe.ensures((before,owner,id),Ok((after_probe,None))) &&
-            #[trigger] read.ensures((after_probe,owner,id),Ok((after_read,Attempt::Missing))),
-        Err(error) => (exists|before:S| #[trigger] probe.ensures((before,owner,id),Err(error))) ||
-            (exists|before:S,after_probe:S|
-                #[trigger] probe.ensures((before,owner,id),Ok((after_probe,None))) &&
-                #[trigger] read.ensures((after_probe,owner,id),Err(error))),
+        Ok(Some(record)) => (exists|before:S,after:S,steps:Seq<(S,S)>|
+            probe.ensures((before,owner,id),Ok((after,Some(record)))) && retry_trace(owner,id,state,before,probe,read,steps)) ||
+            (exists|before:S,after_probe:S,after_read:S,steps:Seq<(S,S)>|
+            probe.ensures((before,owner,id),Ok((after_probe,None))) && retry_trace(owner,id,state,before,probe,read,steps) &&
+                read.ensures((after_probe,owner,id),Ok((after_read,Attempt::Found(record))))),
+        Ok(None) => exists|before:S,after_probe:S,after_read:S,steps:Seq<(S,S)>|
+            probe.ensures((before,owner,id),Ok((after_probe,None))) && retry_trace(owner,id,state,before,probe,read,steps) &&
+            read.ensures((after_probe,owner,id),Ok((after_read,Attempt::Missing))),
+        Err(error) => (exists|before:S,steps:Seq<(S,S)>|
+            probe.ensures((before,owner,id),Err(error)) && retry_trace(owner,id,state,before,probe,read,steps)) ||
+            (exists|before:S,after_probe:S,steps:Seq<(S,S)>|
+            probe.ensures((before,owner,id),Ok((after_probe,None))) && retry_trace(owner,id,state,before,probe,read,steps) &&
+                read.ensures((after_probe,owner,id),Err(error))),
     },
 {
     let mut current = state;
+    let ghost mut steps = Seq::<(S,S)>::empty();
     loop
-        invariant forall|s:S| #[trigger] probe.requires((s,owner,id)),
+        invariant retry_trace(owner,id,state,current,probe,read,steps),
+            forall|s:S| #[trigger] probe.requires((s,owner,id)),
             forall|s:S| #[trigger] read.requires((s,owner,id)),
     {
         let ghost before = current;
@@ -218,7 +237,26 @@ pub(super) fn read_until_current<P,S,T,E,Probe,Read>(
                 }
                 return Ok(record);
             },
-            core::ops::ControlFlow::Continue(()) => current = after_read,
+            core::ops::ControlFlow::Continue(()) => {
+                proof {
+                    let next = steps.push((probed,finished));
+                    assert forall|i:int| 0 <= i < next.len() implies {
+                        let step = #[trigger] next[i];
+                        let prior = if i == 0 { state } else { next[i-1].1 };
+                        probe.ensures((prior,owner,id),Ok((step.0,None)))
+                            && read.ensures((step.0,owner,id),Ok((step.1,Attempt::Retry)))
+                    } by {
+                        if i == steps.len() {
+                            assert(observed == Attempt::Retry);
+                            assert(read.ensures((probed,owner,id),Ok((finished,observed))));
+                        } else {
+                            assert(next[i] == steps[i]);
+                        }
+                    }
+                    steps = next;
+                }
+                current = after_read;
+            },
         }
     }
 }

@@ -4,6 +4,52 @@ use std::sync::Arc;
 use vstd::prelude::*;
 
 verus! {
+
+/// A stale placement must take a new snapshot before its record can be returned.
+fn retry_refreshes_the_captured_generation(
+    owner:&u64,id:ObjectId,stale:u64,fresh:u64,record:ObjectId,
+) -> (out:Result<Option<ObjectId>,u8>)
+    requires stale != fresh,
+    ensures out == Ok(Some(record)),
+{
+    use crate::read_admission::{Attempt,read_until_current};
+    let probe = |s:u64,p:&u64,key:ObjectId| -> (out:Result<(u64,Option<ObjectId>),u8>)
+        requires p == owner,key == id,
+        ensures out == Ok((s,None)),
+    { Ok((s,None)) };
+    let read = |s:u64,p:&u64,key:ObjectId| -> (out:Result<(u64,Attempt<ObjectId>),u8>)
+        requires p == owner,key == id,
+        ensures out == if s == fresh {Ok((fresh,Attempt::Found(record)))} else {Ok((fresh,Attempt::Retry))},
+    {
+        if s == fresh {Ok((fresh,Attempt::Found(record)))} else {Ok((fresh,Attempt::Retry))}
+    };
+    let out = read_until_current(owner,id,stale,probe,read);
+    proof {
+        if out != Ok(Some(record)) {
+            match out {
+                Ok(Some(object)) => {
+                    assert forall|before:u64,after:u64| !#[trigger]
+                        probe.ensures((before,owner,id),Ok((after,Some(object)))) by {}
+                    assert forall|before:u64,after:u64| !#[trigger]
+                        read.ensures((before,owner,id),Ok((after,Attempt::Found(object)))) by {}
+                },
+                Ok(None) => {
+                    assert forall|before:u64,after:u64| !#[trigger]
+                        read.ensures((before,owner,id),Ok((after,Attempt::Missing))) by {}
+                },
+                Err(error) => {
+                    assert forall|before:u64| !#[trigger]
+                        read.ensures((before,owner,id),Err(error)) by {}
+                    assert forall|before:u64| !#[trigger]
+                        probe.ensures((before,owner,id),Err(error)) by {}
+                },
+            }
+            assert(false);
+        }
+    }
+    out
+}
+
 /// A cache hit preserves the supplied record and cannot bypass lifecycle recovery.
 fn cached_read<T>(observed:u8,recovery:Result<(),u8>,cached:T) -> (out:Result<T,u8>)
     ensures out == match observed {
