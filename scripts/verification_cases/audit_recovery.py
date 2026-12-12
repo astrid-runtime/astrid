@@ -1421,3 +1421,12 @@ def audit_durability_consumers():
             "let recovered = crate::root_transition::published(recovered_roots,&0u64);",
         ),
     )
+    yield (
+        "captured audit decoder skips the current generation check",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "read.confirm(current).is_some()",
+            "read.confirm(captured).is_some()",
+        ),
+    )

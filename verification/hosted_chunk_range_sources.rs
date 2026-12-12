@@ -934,6 +934,18 @@ proof fn bind_measured_checkpoint<Page,F,Measure>(
     }
 }
 
+/// Require the same generation for the locations, reader and current engine state.
+fn admit_audit_generation<M:crate::positional_read::Media>(
+    captured:u64,current:u64,reader:&crate::read_admission::Reader<M>,
+) -> (out:bool)
+    ensures out == (captured == reader.generation && captured == current),
+{
+    let Some(read) = crate::batch_slots::BatchRead::begin(captured,reader.generation()) else {
+        return false;
+    };
+    read.confirm(current).is_some()
+}
+
 /// Decode the selected audit intent after replaying its captured durable projection.
 fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
     namespace:&str,key:&str,owner:&u64,requested:crate::RootState,
@@ -973,7 +985,9 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
         forall|id:ObjectId,e:crate::delta_totals::ApplyError<u8>| #[trigger] translate.requires((id,e)),
         forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
     ensures (!recovered_roots@.contains_key(*owner) || recovered_roots@[*owner] != requested) ==> out == Err(errors.0),
-        out matches Ok(Some(_)) ==> recovered_roots@.contains_key(*owner) && recovered_roots@[*owner] == requested,
+        (generation != current || generation != reader.generation) ==> out == Err(errors.0),
+        out matches Ok(Some(_)) ==> recovered_roots@.contains_key(*owner) && recovered_roots@[*owner] == requested
+            && generation == current && generation == reader.generation,
         out matches Ok(Some(_)) ==> exists|g:crate::header_graph::Graph,projection:crate::memo_projection::Projection<()>|
             #[trigger] captured_audit_selection(owner,requested,g,projection,version,check,
                 captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
@@ -985,7 +999,7 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
     hide(accounted_replay);
     hide(captured_slots);
     let recovered = crate::root_transition::published(recovered_roots,owner);
-    if !crate::hot_lookup::same_root(recovered,Some(requested)) {
+    if !crate::hot_lookup::same_root(recovered,Some(requested)) || !admit_audit_generation(generation,current,reader) {
         return Err(errors.0);
     }
     use crate::hosted_audit_replay::recovery_row::{audit_graph_selected,admitted_chain,decode_audit_root_graph};
