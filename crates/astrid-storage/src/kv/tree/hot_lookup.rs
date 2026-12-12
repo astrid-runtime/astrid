@@ -133,6 +133,35 @@ pub(super) fn at_ready_root<P,V,Sample,Read>(owner:&P,key:&Vec<u8>,sample:Sample
     read(owner,root,key)
 }
 
+pub(super) enum PointReadPlan<P> {
+    Cached(Option<Vec<u8>>),
+    Blocking(P, Vec<u8>),
+}
+
+/// Use a ready cached result, including absence, or transfer the same address to the worker.
+pub(super) fn plan_point<P,Sample,Read>(owner:P,key:Vec<u8>,sample:Sample,read:Read)
+    -> (out:PointReadPlan<P>)
+    where Sample:FnOnce(&P)->Option<Option<RootState>>,
+        Read:FnOnce(&P,Option<RootState>,&Vec<u8>)->Option<Option<Vec<u8>>>,
+    requires sample.requires((&owner,)),
+        forall|root:Option<RootState>| #[trigger] sample.ensures((&owner,),Some(root)) ==>
+            read.requires((&owner,root,&key)),
+    ensures match out {
+        PointReadPlan::Cached(value) => exists|root:Option<RootState>|
+            #[trigger] sample.ensures((&owner,),Some(root))
+            && read.ensures((&owner,root,&key),Some(value)),
+        PointReadPlan::Blocking(subject,address) => subject == owner && address == key
+            && (sample.ensures((&owner,),None)
+                || exists|root:Option<RootState>| #[trigger] sample.ensures((&owner,),Some(root))
+                    && read.ensures((&owner,root,&key),None)),
+    },
+{
+    match at_ready_root(&owner,&key,sample,read) {
+        Some(value) => PointReadPlan::Cached(value),
+        None => PointReadPlan::Blocking(owner,key),
+    }
+}
+
 /// Capture the value and its cache root from the same header.
 pub(super) fn observe_point<H,E,Root,Read>(header:&H,key:&[u8],root:Root,read:Read)
     -> (out:Result<(Option<RootState>,Option<Vec<u8>>),E>)

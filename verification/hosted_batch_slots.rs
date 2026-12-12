@@ -979,7 +979,14 @@ fn hot_point(owner:u64,requester:u64,recorded:Option<crate::RootState>,published
                     {match crate::hot_lookup::row(&rows,k) {Some(v) => Some(v.to_vec()),None => None}})
             })
     };
-    crate::hot_lookup::at_ready_root(&requester,&address,sample,read)
+    match crate::hot_lookup::plan_point(requester,address,sample,read) {
+        crate::hot_lookup::PointReadPlan::Cached(value) => Some(value),
+        crate::hot_lookup::PointReadPlan::Blocking(subject,key) => {
+            assert(subject == requester);
+            assert(key@ == namespace@ + seq![0u8] + logical@);
+            None
+        },
+    }
 }
 
 /// Combine both lifecycle observations with the lookup used by the live

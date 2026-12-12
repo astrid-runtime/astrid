@@ -8,6 +8,7 @@ use crate::engine::{KvProjectionEngine, ReadyKvRoot};
 use async_trait::async_trait;
 
 use super::hot_cache::HotRead;
+use super::hot_lookup::{PointReadPlan, plan_point};
 use super::{BlockingTreeStore, Replacement, TreeKvStore, map_engine};
 use crate::error::{StorageError, StorageResult};
 use crate::kv::principal::KvPrincipalResolver;
@@ -46,9 +47,9 @@ where
         validate_key(key)?;
         let owner = self.resolver.resolve(namespace)?;
         let composite = composite_key(namespace, key);
-        if let Some(value) = super::hot_lookup::at_ready_root(
-            &owner,
-            &composite,
+        let (owner, composite) = match plan_point(
+            owner,
+            composite,
             |owner| {
                 self.engine
                     .current_kv_root_if_ready(owner)
@@ -59,8 +60,9 @@ where
                 HotRead::Miss => None,
             },
         ) {
-            return Ok(value);
-        }
+            PointReadPlan::Cached(value) => return Ok(value),
+            PointReadPlan::Blocking(owner, composite) => (owner, composite),
+        };
         let blocking = self.blocking_store();
         let cache = self.hot_cache.clone();
         run_blocking(move || {

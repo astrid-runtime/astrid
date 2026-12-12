@@ -872,6 +872,8 @@ def hot_point_consumers():
         (cache, "cached absence", "None => self.bytes_view().is_none()", "None => true"),
         (cache, "ready sample binding", "&& read.ensures((owner,root,key),Some(value)),", "&& true,"),
         (cache, "ready miss binding", "&& read.ensures((owner,root,key),None),", "&& true,"),
+        (cache, "blocking address", "subject == owner && address == key", "subject == owner"),
+        (cache, "blocking owner", "subject == owner && address == key", "address == key"),
         (cache, "matching root", "{read.ensures((key,),out)}", "{true}"),
         (cache, "stale root", "else {out.is_none()},\n{\n    if same_root", "else {true},\n{\n    if same_root"),
     ]:
