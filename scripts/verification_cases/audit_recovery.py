@@ -45,6 +45,13 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "delta root acknowledgement may validate a different commit",
+        Path("verification/hosted_kv_root_publication.rs"),
+        lambda text: replace_once(
+            text, "validate(prior,commit.commit,receipt)", "validate(prior,receipt.commit,receipt)",
+        ),
+    )
+    yield (
         "tree delta staging may discard the selected predecessor",
         Path("crates/astrid-storage/src/kv/tree/delta_writer.rs"),
         lambda text: replace_once(

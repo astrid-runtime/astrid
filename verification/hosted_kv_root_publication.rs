@@ -142,6 +142,58 @@ pub(crate) fn prepare<P:Ord,I:Fn(&ObjectRecord)->ObjectId+Copy>(
     Ok(Graph{selected,component:id,state:state_id,records})
 }
 
+pub(crate) enum DeltaGraphError {
+    Encoding,
+    Graph(Error),
+    Receipt(crate::kv_commit_receipt::Mismatch),
+}
+
+/// A selected root retains the exact delta encoded for the attempted batch.
+fn prepare_delta<P:Ord,I:Fn(&ObjectRecord)->ObjectId+Copy>(
+    owner:P,prior:Option<RootState>,predecessor:&crate::delta_writer::DeltaPredecessor,
+    rows:&[crate::delta_mutation::Mutation],totals:crate::checkpoint_totals::NodeTotals,
+    state_refs:Vec<ObjectReference>,commit_refs:Vec<ObjectReference>,v:ObjectFormatVersion,
+    identify:I,pending:&BTreeMap<P,RootState>,published:&BTreeMap<P,RootState>,receipt:RootState,
+) -> (out:Result<Graph<P>,DeltaGraphError>)
+    requires obeys_cmp::<ObjectReference>(),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_concrete_eq::<ObjectRecord>(),obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
+        btree_map_inv(pending),btree_map_inv(published),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok(g) ==> g.selected.binding().2 == receipt
+        && g.links(owner,prior,g.records@[g.component],v)
+        && crate::delta_writer::encodes(g.records@[g.component],v,
+            predecessor.head,predecessor.depth,predecessor.bytes,rows@,totals),
+{
+    let insert = |record:ObjectRecord| -> (out:Result<Graph<P>,DeltaGraphError>)
+        requires forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        ensures out matches Ok(g) ==> g.links(owner,prior,record,v),
+    {
+        match prepare(owner,prior,record,state_refs,commit_refs,v,identify,pending,published) {
+            Ok(graph) => Ok(graph),
+            Err(error) => Err(DeltaGraphError::Graph(error)),
+        }
+    };
+    let out = crate::delta_writer::stage(v,predecessor,rows,totals,
+        |_:&crate::delta_writer::EncodeError| -> DeltaGraphError { DeltaGraphError::Encoding },insert);
+    proof {
+        if let Ok(g) = &out {
+            let record = choose|r:ObjectRecord| crate::delta_writer::encodes(r,v,
+                predecessor.head,predecessor.depth,predecessor.bytes,rows@,totals)
+                && #[trigger] insert.ensures((r,),Ok(*g));
+            assert(g.links(owner,prior,record,v));
+        }
+    }
+    let graph = out?;
+    let commit = graph.selected.replacement();
+    let acknowledged = match crate::kv_commit_receipt::validate(prior,commit.commit,receipt) {
+        Ok(root) => root,
+        Err(error) => return Err(DeltaGraphError::Receipt(error)),
+    };
+    proof { acknowledged.generation.same_value(commit.generation); }
+    assert(acknowledged == commit);
+    Ok(graph)
+}
+
 proof fn selected_member(refs:Seq<ObjectReference>,label:Seq<u8>,lo:int,hi:int,edge:ObjectReference)
     requires crate::reference_lookup::selected(refs,label,lo,hi)==Some(edge),
     ensures refs.contains(edge),

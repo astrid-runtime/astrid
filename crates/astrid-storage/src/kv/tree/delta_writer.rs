@@ -85,11 +85,11 @@ pub(super) open spec fn encoding_failed<E,Map:FnOnce(&EncodeError)->E>(map:Map,e
 }
 
 /// Stage the exact record produced from this attempt's complete delta.
-pub(super) fn stage<E,Map,Insert>(
+pub(super) fn stage<T,E,Map,Insert>(
     version:ObjectFormatVersion,previous:&DeltaPredecessor,
     rows:&[Mutation],totals:NodeTotals,map_error:Map,insert:Insert,
-) -> (out:Result<ObjectId,E>)
-    where Map:FnOnce(&EncodeError)->E, Insert:FnOnce(ObjectRecord)->Result<ObjectId,E>,
+) -> (out:Result<T,E>)
+    where Map:FnOnce(&EncodeError)->E, Insert:FnOnce(ObjectRecord)->Result<T,E>,
     requires forall|error:&EncodeError| #[trigger] map_error.requires((error,)),
         forall|r:ObjectRecord| #[trigger] encodes(r,version,previous.head,previous.depth,previous.bytes,rows@,totals)
             ==> insert.requires((r,)),
