@@ -1608,6 +1608,13 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "captured audit recovery may read its graph at a different commit",
+        Path("verification/hosted_indexed_neighbor.rs"),
+        lambda text: replace_once(text,
+            "crate::header_graph::read_kv(p,root,graph_version,load)",
+            "crate::header_graph::read_kv(p,crate::RootState { commit:ObjectId::new([0;32]),..root },graph_version,load)"),
+    )
+    yield (
         "captured audit recovery may bypass the recovered-root gate",
         Path("verification/hosted_indexed_neighbor.rs"),
         lambda text: replace_once(text,
@@ -1730,7 +1737,8 @@ def audit_durability_consumers():
     yield (
         "captured neighbor walk uses a different storage address",
         Path("verification/hosted_indexed_neighbor.rs"),
-        lambda text: replace_once(text, "captured_object(id,p,generation", "captured_object(ObjectId::new([0;32]),p,generation"),
+        lambda text: replace_once(text, "let result = captured_object(id,p,generation",
+            "let result = captured_object(ObjectId::new([0;32]),p,generation"),
     )
     yield (
         "captured neighbor walk reads a different owner",
