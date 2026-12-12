@@ -181,7 +181,7 @@ fn check_first_observation<E,Check>(
 }
 
 /// Use the retained last payload for either the successor check or the terminal cut.
-fn check_last_observation<E:Copy,Check>(
+fn check_last_observation<E,Check>(
     last:&LoadedChunk,logical_bytes:u64,chunks:u64,profile:(u32,u32,u32,u64),
     check:Check,overflow:E,invalid:E,
 ) -> (out:Result<(),E>)
@@ -210,15 +210,16 @@ fn check_last_observation<E:Copy,Check>(
 }
 
 /// Tie range publication to the exact offsets, paths, and bytes given to both checks.
-fn publish_observed_window<E:Copy,Left,Right>(
+pub(super) fn publish_observed_window<E,Left,Right,Overflow:Fn()->E+Copy,Invalid:Fn()->E+Copy>(
     output:&crate::chunk_range::RangeOutput<'_>,expected:usize,
     first:crate::chunk_range::FirstChunk,last:LoadedChunk,
     logical_bytes:u64,chunks:u64,profile:(u32,u32,u32,u64),
-    left:Left,right:Right,overflow:E,invalid:E,
+    left:Left,right:Right,overflow:Overflow,invalid:Invalid,
 ) -> (out:Result<(),E>)
     where Left:FnOnce(u64,&Vec<u8>,&Vec<crate::chunk_range::TreeStep>)->Result<(),E>+Copy,
         Right:FnOnce(u64,&Vec<u8>,&Vec<crate::chunk_range::TreeStep>)->Result<(),E>+Copy,
     requires 256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+        overflow.requires(()),invalid.requires(()),
         forall|offset:u64,bytes:&Vec<u8>,path:&Vec<crate::chunk_range::TreeStep>|
             #[trigger] left.requires((offset,bytes,path)),
         forall|offset:u64,bytes:&Vec<u8>,path:&Vec<crate::chunk_range::TreeStep>|
@@ -254,13 +255,14 @@ fn publish_observed_window<E:Copy,Left,Right>(
             } else { true })
         }),
     {
-        let result = check_last_observation(&observed,logical_bytes,chunks,profile,right,overflow,invalid);
+        let overflow_error = overflow();
+        let result = check_last_observation(&observed,logical_bytes,chunks,profile,right,overflow_error,invalid());
         let ghost end = observed.start as int + observed.bytes@.len();
-        assert(end > u64::MAX ==> result == Err(overflow));
+        assert(end > u64::MAX ==> result == Err(overflow_error));
         assert(end < logical_bytes ==> right.ensures((end as u64,&observed.bytes,&observed.path),result));
         result
     };
-    let out = publish_checked_window(output,expected,(),first,last,check_first,check_last,|| invalid,|_:()| (),());
+    let out = publish_checked_window(output,expected,(),first,last,check_first,check_last,invalid,|_:()| (),());
     proof {
         if out == Ok(()) {
             assert(check_first.ensures(((),first),Ok(())));

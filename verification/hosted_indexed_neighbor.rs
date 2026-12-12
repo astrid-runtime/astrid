@@ -1,6 +1,6 @@
 //! Execute the neighbor walk over the same captured sources used for audit range reads.
 use super::*;
-use crate::hosted_neighbor_lookup::{captured_history, captured_neighbor, captured_boundary, checked_neighbor};
+use crate::hosted_neighbor_lookup::{captured_history, captured_neighbor, captured_boundary, checked_neighbor, publish_observed_window};
 use crate::neighbor_lookup::{OffsetPosition, OffsetStepError};
 use std::sync::Arc;
 
@@ -154,5 +154,118 @@ fn indexed_boundary<P:Copy,D,M,H,I,Known>(
     };
     assert(selected_path_edge(path@,successor,verified));
     Ok(Some(verified))
+}
+
+pub(super) open spec fn observed_edge<P>(
+    owner:u64,root:OffsetPosition<P>,version:ObjectFormatVersion,offset:u64,
+    path:Seq<chunk_range::TreeStep>,successor:bool,retained:Seq<u8>,
+    profile:(u32,u32,u32,u64),source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
+) -> bool {
+    (exists|edge:(ObjectId,u16)| #[trigger] selected_path_edge(path,successor,edge))
+    && (exists|neighbor:chunk_range::LoadedChunk,nodes:Seq<OffsetPosition<P>>,records:Seq<Arc<ObjectRecord>>|
+        #[trigger] captured_history(owner,root,offset,version,source,neighbor,nodes,records)
+        && checked_neighbor(successor,retained,neighbor,profile))
+}
+
+pub(super) open spec fn root_observed_edge<P>(
+    owner:u64,object:ObjectId,shape:child_range::RangeShape<P>,version:ObjectFormatVersion,
+    offset:u64,path:Seq<chunk_range::TreeStep>,successor:bool,retained:Seq<u8>,
+    profile:(u32,u32,u32,u64),source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
+) -> bool {
+    exists|root:OffsetPosition<P>| root.object == object && root.shape == shape && root.base == 0
+        && root.path@.len() == 0
+        && #[trigger] observed_edge(owner,root,version,offset,path,successor,retained,profile,source)
+}
+
+/// Publish a validated range whose exterior edges are checked against captured storage.
+fn publish_indexed_window<P:Copy,D,M,H,I>(
+    output:&chunk_range::RangeOutput<'_>,expected:usize,first:chunk_range::FirstChunk,
+    last:chunk_range::LoadedChunk,object:ObjectId,shape:child_range::RangeShape<P>,
+    version:ObjectFormatVersion,profile:(u32,u32,u32,u64),
+    fanout:usize,owner:&u64,generation:u64,current:u64,
+    staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
+    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
+    lifecycle:u8,recovery:Result<(),u8>,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
+    -> (out:Result<(),crate::record_source::Error<chunk_range::Error>>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
+    requires
+        vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(staged),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),
+        vstd::std_specs::btree::btree_map_inv(current_index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+        256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+    ensures out == Ok(()) ==> ({
+        let source = |p:u64,k:ObjectId,r:ObjectRecord| p == *owner &&
+            staged_or_durable(k,r,staged@,warm,p,pending_records(pending@),
+                current_pending@.dom().union(current_index@.dom()),generation,current,
+                index@,reader.file.image(),format.scheme,digest@);
+        let end = last.start as int + last.bytes@.len();
+        &&& expected == output.snapshot().written()
+        &&& end <= u64::MAX
+        &&& (first.start > 0 ==> root_observed_edge(*owner,object,shape,version,(first.start - 1) as u64,
+            first.path@,false,first.prefix@,profile,source))
+        &&& (if end < shape.logical_bytes {
+            root_observed_edge(*owner,object,shape,version,end as u64,last.path@,true,last.bytes@,profile,source)
+        } else if shape.chunk_count > 1 {
+            crate::chunk_boundary::checked_boundary(last.bytes@,Seq::empty(),true,profile,true)
+        } else { true })
+    }),
+{
+    let source = Ghost(|p:u64,k:ObjectId,r:ObjectRecord| p == *owner &&
+        staged_or_durable(k,r,staged@,warm,p,pending_records(pending@),
+            current_pending@.dom().union(current_index@.dom()),generation,current,
+            index@,reader.file.image(),format.scheme,digest@));
+    let verify = |offset:u64,retained:&Vec<u8>,path:&Vec<chunk_range::TreeStep>,successor:bool|
+        -> (result:Result<(),crate::record_source::Error<chunk_range::Error>>)
+        ensures result == Ok(()) ==> root_observed_edge(*owner,object,shape,version,offset,path@,successor,retained@,profile,source@),
+    {
+        let root = OffsetPosition { object,shape,base:0,path:Vec::new() };
+        let ghost observed_root = root;
+        let known = |_:ObjectId,_:u16| -> (cached:bool) ensures !cached, { false };
+        let out = indexed_boundary(root,offset,version,profile,path,known,successor,retained,
+            fanout,owner,generation,current,staged,warm,lifecycle,recovery,pending,index,
+            current_pending,current_index,reader,format,hash,identify,digest)?;
+        proof {
+            if out.is_none() {
+                let (tree,slot) = choose|tree:ObjectId,slot:u16|
+                    #[trigger] known.ensures((tree,slot),true) && selected_path_edge(path@,successor,(tree,slot));
+                assert(known.ensures((tree,slot),true));
+            }
+        }
+        assert(out.is_some());
+        let ghost edge = out.unwrap();
+        assert(selected_path_edge(path@,successor,edge));
+        assert(observed_edge(*owner,observed_root,version,offset,path@,successor,retained@,profile,source@));
+        assert(root_observed_edge(*owner,object,shape,version,offset,path@,successor,retained@,profile,source@));
+        Ok(())
+    };
+    let left = |offset:u64,bytes:&Vec<u8>,path:&Vec<chunk_range::TreeStep>|
+        -> (result:Result<(),crate::record_source::Error<chunk_range::Error>>)
+        ensures result == Ok(()) ==> root_observed_edge(*owner,object,shape,version,offset,path@,false,bytes@,profile,source@),
+    { verify(offset,bytes,path,false) };
+    let right = |offset:u64,bytes:&Vec<u8>,path:&Vec<chunk_range::TreeStep>|
+        -> (result:Result<(),crate::record_source::Error<chunk_range::Error>>)
+        ensures result == Ok(()) ==> root_observed_edge(*owner,object,shape,version,offset,path@,true,bytes@,profile,source@),
+    { verify(offset,bytes,path,true) };
+    publish_observed_window(output,expected,first,last,shape.logical_bytes,shape.chunk_count,profile,
+        left,right,|| crate::record_source::Error::Source(chunk_range::Error::Overflow),
+        || crate::record_source::Error::Source(chunk_range::Error::Outside))
 }
 }

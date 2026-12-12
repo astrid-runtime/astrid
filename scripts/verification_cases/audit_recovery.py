@@ -1602,6 +1602,12 @@ def audit_durability_consumers():
             "output,expected,None,validate,mismatch,publish,empty"),
     )
     yield (
+        "captured range publication may check the wrong side of the first chunk",
+        Path("verification/hosted_indexed_neighbor.rs"),
+        lambda text: replace_once(text, "{ verify(offset,bytes,path,false) }",
+            "{ verify(offset,bytes,path,true) }"),
+    )
+    yield (
         "captured boundary checks the wrong side of the retained path",
         Path("verification/hosted_indexed_neighbor.rs"),
         lambda text: replace_once(text, "chunk_range::neighbor_edge(path,successor)",
