@@ -306,13 +306,13 @@ fn decode_at_guarded_capture<G,Select,Materialize,Capture,Decode,Intent>(
         forall|guard:G,root:crate::RootState,generation:u64,records:Capture|
             #[trigger] materialize.ensures((guard,root,generation),Ok(records))
             && root == requested ==> decode.requires((owner,root,generation,records)),
-    ensures out matches Ok(Some(intent)) ==> exists|guard:G,root:crate::RootState,generation:u64,records:Capture|
+    ensures out matches Ok(row) ==> exists|guard:G,root:crate::RootState,generation:u64,records:Capture|
         #![trigger select.ensures((&guard,&owner),Some((root,generation))),
             materialize.ensures((guard,root,generation),Ok(records))]
         acquired == Ok(guard) && root == requested
         && select.ensures((&guard,&owner),Some((root,generation)))
         && materialize.ensures((guard,root,generation),Ok(records))
-        && decode.ensures((owner,root,generation,records),Ok(Some(intent))),
+        && decode.ensures((owner,root,generation,records),Ok(row)),
         acquired matches Err(error) ==> out == Err(error),
 {
     let captured = super::projection::capture_recovered_root(&owner,acquired,select,materialize)?;
@@ -320,8 +320,8 @@ fn decode_at_guarded_capture<G,Select,Materialize,Capture,Decode,Intent>(
     if !crate::hot_lookup::same_root(Some(root),Some(requested)) { return Err(4u8); }
     let out = decode(owner,root,generation,records);
     proof {
-        if let Ok(Some(intent)) = &out {
-            assert(decode.ensures((owner,root,generation,records),Ok(Some(*intent))));
+        if let Ok(row) = &out {
+            assert(decode.ensures((owner,root,generation,records),Ok(*row)));
             assert(acquired.is_ok());
             let guard = acquired->Ok_0;
             assert(select.ensures((&guard,&owner),Some((root,generation))));
@@ -423,12 +423,14 @@ fn decode_guarded_audit_row<'a,G,D,M,H,I,Validate,Check,Decode,Intent,Translate,
             ==> materialize.requires((guard,root,generation)),
         forall|guard:G,root:crate::RootState,generation:u64,c:AuditStorageCapture<'a,D,M>|
             #[trigger] materialize.ensures((guard,root,generation),Ok(c)) ==> well_formed_audit_capture(c),
-    ensures out matches Ok(Some(intent)) ==> exists|guard:G,root:crate::RootState,generation:u64,c:AuditStorageCapture<'a,D,M>|
+    ensures out matches Ok(row) ==> exists|guard:G,root:crate::RootState,generation:u64,c:AuditStorageCapture<'a,D,M>|
         #![trigger select.ensures((&guard,&owner),Some((root,generation))), materialize.ensures((guard,root,generation),Ok(c))]
         acquired == Ok(guard) && root == requested
         && select.ensures((&guard,&owner),Some((root,generation)))
         && materialize.ensures((guard,root,generation),Ok(c))
-        && captured_decode_witness(&owner,root,generation,c,versions,maximum,namespace,key,digest@,check,decode,intent),
+        && (row matches Some(intent) ==>
+            captured_decode_witness(&owner,root,generation,c,versions,maximum,namespace,key,digest@,check,decode,intent)),
+        acquired matches Err(error) ==> out == Err(error),
 {
     let read = |p:u64,root:crate::RootState,generation:u64,c:AuditStorageCapture<'a,D,M>|
         -> (result:Result<Option<Intent>,u8>)

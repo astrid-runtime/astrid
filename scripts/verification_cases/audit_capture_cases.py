@@ -165,6 +165,13 @@ def audit_capture_cases():
             "maximum,fanout,&p,c.current,c,hash,identify,digest)"),
     )
     yield (
+        "guarded audit recovery may report absence without an acquired root",
+        Path("verification/hosted_indexed_audit_projection.rs"),
+        lambda text: replace_once(text,
+            "let Some((root,generation,records)) = captured else { return Err(4u8); };",
+            "let Some((root,generation,records)) = captured else { return Ok(None); };"),
+    )
+    yield (
         "guarded audit recovery may substitute the captured arena generation",
         Path("verification/hosted_indexed_audit_projection.rs"),
         lambda text: replace_once(text, "let out = decode(owner,root,generation,records);",
