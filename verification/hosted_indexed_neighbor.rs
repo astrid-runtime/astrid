@@ -1,6 +1,6 @@
 //! Execute the neighbor walk over the same captured sources used for audit range reads.
 use super::*;
-use crate::hosted_neighbor_lookup::{captured_history, captured_neighbor, captured_successor};
+use crate::hosted_neighbor_lookup::{captured_history, captured_neighbor, captured_boundary, checked_neighbor};
 use crate::neighbor_lookup::{OffsetPosition, OffsetStepError};
 use std::sync::Arc;
 
@@ -76,10 +76,10 @@ fn indexed_neighbor<P:Copy,D,M,H,I>(
         source)
 }
 
-/// Use the concrete captured walk to verify a fresh right edge.
-fn indexed_successor<P:Copy,Edge,D,M,H,I>(
+/// Use the concrete captured walk to verify a fresh boundary edge.
+fn indexed_boundary<P:Copy,Edge,D,M,H,I>(
     root:OffsetPosition<P>,offset:u64,version:ObjectFormatVersion,profile:(u32,u32,u32,u64),
-    edge:Edge,known:bool,left:&[u8],fanout:usize,owner:&u64,generation:u64,current:u64,
+    edge:Edge,known:bool,successor:bool,retained:&[u8],fanout:usize,owner:&u64,generation:u64,current:u64,
     staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
     warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
     lifecycle:u8,recovery:Result<(),u8>,
@@ -116,9 +116,7 @@ fn indexed_successor<P:Copy,Edge,D,M,H,I>(
                 index@,reader.file.image(),format.scheme,digest@);
             exists|right:chunk_range::LoadedChunk,nodes:Seq<OffsetPosition<P>>,records:Seq<Arc<ObjectRecord>>|
                 #[trigger] captured_history(*owner,root,offset,version,source,right,nodes,records)
-                && crate::chunk_boundary::checked_boundary(left@,
-                    right.bytes@.take(if right.bytes@.len() < 2 { right.bytes@.len() as int } else { 2 }),
-                    false,profile,true)
+                && checked_neighbor(successor,retained@,right,profile)
         }),
 {
     let source = Ghost(|p:u64,k:ObjectId,r:ObjectRecord| p == *owner &&
@@ -134,7 +132,7 @@ fn indexed_successor<P:Copy,Edge,D,M,H,I>(
             staged,warm,lifecycle,recovery,pending,index,current_pending,current_index,reader,format,
             hash,identify,digest)
     };
-    captured_successor(*owner,proof_root,version,offset,edge,known,left,profile,load,
+    captured_boundary(*owner,proof_root,version,offset,edge,known,successor,retained,profile,load,
         crate::record_source::Error::Source(chunk_range::Error::Outside),source)
 }
 }

@@ -1574,8 +1574,14 @@ def audit_durability_consumers():
     yield (
         "right boundary evidence may claim a different requested offset",
         Path("verification/hosted_neighbor_lookup.rs"),
-        lambda text: replace_once(text, "check_successor(edge,known,offset,left,profile,load,invalid)",
-            "check_successor(edge,known,0,left,profile,load,invalid)"),
+        lambda text: replace_once(text, "check_successor(edge,known,offset,retained,profile,load,invalid)",
+            "check_successor(edge,known,0,retained,profile,load,invalid)"),
+    )
+    yield (
+        "left boundary evidence may claim a different requested offset",
+        Path("verification/hosted_neighbor_lookup.rs"),
+        lambda text: replace_once(text, "check_predecessor(edge,known,offset,retained,profile,load,",
+            "check_predecessor(edge,known,0,retained,profile,load,"),
     )
     yield (
         "right boundary checks a prefix from the wrong chunk",

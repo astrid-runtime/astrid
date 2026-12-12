@@ -62,10 +62,22 @@ pub(super) fn captured_neighbor<P:Copy,E,Read,Missing,Reject>(
     out
 }
 
-/// A newly verified right edge witnesses the captured walk that supplied its prefix.
-pub(super) fn captured_successor<P:Copy,Edge,E,Load>(
+pub(super) open spec fn checked_neighbor(
+    successor:bool,retained:Seq<u8>,neighbor:LoadedChunk,profile:(u32,u32,u32,u64),
+) -> bool {
+    if successor {
+        let bytes = neighbor.bytes@;
+        crate::chunk_boundary::checked_boundary(retained,
+            bytes.take(if bytes.len() < 2 { bytes.len() as int } else { 2 }),false,profile,true)
+    } else {
+        crate::chunk_boundary::checked_boundary(neighbor.bytes@,retained,false,profile,true)
+    }
+}
+
+/// A newly verified edge witnesses the captured walk that supplied its neighbor.
+pub(super) fn captured_boundary<P:Copy,Edge,E,Load>(
     owner:u64,Ghost(root):Ghost<OffsetPosition<P>>,version:ObjectFormatVersion,offset:u64,
-    edge:Edge,known:bool,left:&[u8],profile:(u32,u32,u32,u64),load:Load,invalid:E,
+    edge:Edge,known:bool,successor:bool,retained:&[u8],profile:(u32,u32,u32,u64),load:Load,invalid:E,
     source:Ghost<spec_fn(u64,ObjectId,ObjectRecord)->bool>,
 ) -> (out:Result<Option<Edge>,E>)
     where Load:FnOnce(u64)->Result<LoadedChunk,E>,
@@ -78,25 +90,24 @@ pub(super) fn captured_successor<P:Copy,Edge,E,Load>(
         out matches Ok(Some(verified)) ==> verified == edge && (exists|right:LoadedChunk,
             nodes:Seq<OffsetPosition<P>>,records:Seq<Arc<ObjectRecord>>|
             #[trigger] captured_history(owner,root,offset,version,source@,right,nodes,records)
-            && crate::chunk_boundary::checked_boundary(left@,
-                right.bytes@.take(if right.bytes@.len() < 2 { right.bytes@.len() as int } else { 2 }),
-                false,profile,true)),
+            && checked_neighbor(successor,retained@,right,profile)),
 {
-    let out = crate::chunk_boundary::check_successor(edge,known,offset,left,profile,load,invalid);
+    let out = if successor {
+        crate::chunk_boundary::check_successor(edge,known,offset,retained,profile,load,invalid)
+    } else {
+        crate::chunk_boundary::check_predecessor(edge,known,offset,retained,profile,load,
+            |_:ObjectId| invalid)
+    };
     proof {
         if let Ok(Some(verified)) = &out {
             assert(!known && *verified == edge);
             let right = choose|right:LoadedChunk| #[trigger] load.ensures((offset,),Ok(right))
-                && crate::chunk_boundary::checked_boundary(left@,
-                    right.bytes@.take(if right.bytes@.len() < 2 { right.bytes@.len() as int } else { 2 }),
-                    false,profile,true);
+                && checked_neighbor(successor,retained@,right,profile);
             let (nodes,records) = choose|nodes:Seq<OffsetPosition<P>>,records:Seq<Arc<ObjectRecord>>|
                 #[trigger] captured_history(owner,root,offset,version,source@,right,nodes,records);
             assert(exists|right:LoadedChunk,nodes:Seq<OffsetPosition<P>>,records:Seq<Arc<ObjectRecord>>|
                 #[trigger] captured_history(owner,root,offset,version,source@,right,nodes,records)
-                && crate::chunk_boundary::checked_boundary(left@,
-                    right.bytes@.take(if right.bytes@.len() < 2 { right.bytes@.len() as int } else { 2 }),
-                    false,profile,true));
+                && checked_neighbor(successor,retained@,right,profile));
         }
     }
     out
