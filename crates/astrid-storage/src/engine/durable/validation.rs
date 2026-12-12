@@ -87,9 +87,9 @@ impl<I: PersistentObjectIdentity, P: Ord> Source<ObjectId> for MaterializingClos
         id: ObjectId,
         stack: &mut Vec<Work<ObjectId>>,
     ) -> Result<(), DurableError> {
-        let record = self.source.load(id)?;
-        super::closure_load::retain_expanded(id, record, &mut self.records, stack);
-        Ok(())
+        super::closure_load::collect_expanded(id, &mut self.records, stack, |selected| {
+            self.source.load(selected)
+        })
     }
 }
 

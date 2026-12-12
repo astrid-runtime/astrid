@@ -54,6 +54,26 @@ pub(super) fn retain_expanded(
     records.insert(id,record);
 }
 
+/// Read and retain one visited object as a single checked expansion.
+pub(super) fn collect_expanded<E,Load>(
+    id:ObjectId,records:&mut BTreeMap<ObjectId,ObjectRecord>,stack:&mut Vec<walk::Work<ObjectId>>,load:Load,
+) -> (out:Result<(),E>)
+    where Load:FnOnce(ObjectId)->Result<ObjectRecord,E>,
+    requires btree_map_inv(old(records)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),load.requires((id,)),
+    ensures btree_map_inv(final(records)),
+        match out {
+            Err(error) => load.ensures((id,),Err(error)) && final(records)@ == old(records)@ && final(stack)@ == old(stack)@,
+            Ok(()) => exists|record:ObjectRecord| #[trigger] load.ensures((id,),Ok(record))
+                && final(records)@ == old(records)@.insert(id,record)
+                && walk::scheduled(old(stack)@,final(stack)@,walk::children(record.contents().3))
+                && final(stack)@ == old(stack)@ + walk::reversed_visits(record.contents().3),
+        },
+{
+    let record = load(id)?;
+    retain_expanded(id,record,records,stack);
+    Ok(())
+}
+
 /// Immutable object table populated by the recovery arena reader.
 pub(super) struct Preload<'a>(pub(super) &'a BTreeMap<ObjectId,ObjectRecord>);
 

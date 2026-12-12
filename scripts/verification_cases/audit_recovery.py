@@ -1502,3 +1502,12 @@ def audit_durability_consumers():
             "walk::schedule(record.references(),stack);",
         ),
     )
+    yield (
+        "live closure expansion loads a different record address",
+        Path("crates/astrid-storage/src/engine/durable/closure_load.rs"),
+        lambda text: replace_once(
+            text,
+            "let record = load(id)?;\n    retain_expanded(id,record,records,stack);",
+            "let record = load(ObjectId::new([0;32]))?;\n    retain_expanded(id,record,records,stack);",
+        ),
+    )
