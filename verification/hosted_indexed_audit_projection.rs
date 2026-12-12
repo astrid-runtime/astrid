@@ -40,9 +40,9 @@ spec fn captured_replayed_graph<Check>(
 }
 
 /// Resolve the projection at the admitted owner/root before choosing the audit row.
-fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Measure,Lookup,Translate>(
+fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Measure,Translate>(
     namespace:&str,key:&str,requested:crate::RootState,recovered:Option<crate::RootState>,
-    graph_version:ObjectFormatVersion,replay:(Measure,Lookup,Translate),validate:Validate,check:Check,decode:Decode,
+    graph_version:ObjectFormatVersion,replay:(Measure,Translate),validate:Validate,check:Check,decode:Decode,
     plain:ObjectFormatVersion,chunked:ObjectFormatVersion,version:ObjectFormatVersion,maximum:u32,
     fanout:usize,owner:&u64,generation:u64,current:u64,
     staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
@@ -62,12 +62,10 @@ fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Measure,Look
         Check:Fn(&[u8])->Option<u8>+Copy,
         Decode:FnOnce(&Vec<u8>)->Result<Intent,u8>,
         Measure:FnOnce(&u64,Option<ObjectId>)->Result<crate::projection_recovery::Measured<(),()>,u8>,
-        Lookup:Fn((),Option<ObjectId>,&Vec<u8>)->Result<((),Option<Vec<u8>>),u8>+Copy,
         Translate:Fn(ObjectId,crate::delta_totals::ApplyError<u8>)->u8,
     requires
         forall|tree:Option<ObjectId>| #[trigger] replay.0.requires((owner,tree)),
-        forall|tree:Option<ObjectId>,key:&Vec<u8>| #[trigger] replay.1.requires(((),tree,key)),
-        forall|id:ObjectId,error:crate::delta_totals::ApplyError<u8>| #[trigger] replay.2.requires((id,error)),
+        forall|id:ObjectId,error:crate::delta_totals::ApplyError<u8>| #[trigger] replay.1.requires((id,error)),
         vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
         vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
         vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
@@ -158,13 +156,56 @@ fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Measure,Look
             hash,identify,digest)?;
         Ok(((),bytes))
     };
+    let page = |_:(),id:ObjectId| -> (out:Result<((),crate::checkpoint_descent::Loaded),u8>)
+        ensures out matches Ok(((),handle)) ==>
+            exists|record:ObjectRecord| #[trigger] (source@)(*owner,id,record)
+                && record.contents().1 == version.number() && record.contents().4 == 0
+                && record.contents().5 == crate::ObjectClass::Metadata && checkpoint_wire_body(record,handle),
+    {
+        load_captured_audit_page(id,version,validate,owner,generation,current,staged,warm,lifecycle,
+            recovery,pending,index,current_pending,current_index,reader,format,hash,identify,digest)
+    };
+    let lookup = |_:(),tree:Option<ObjectId>,key:&Vec<u8>| -> (out:Result<((),Option<Vec<u8>>),u8>)
+        ensures out matches Ok(((),bytes)) ==> match tree {
+            None => bytes.is_none(),
+            Some(root) => match bytes {
+                None => captured_checkpoint_slot(owner,root,key@,None,version,source@),
+                Some(raw) => exists|slot:crate::checkpoint_value::ValueSlot|
+                    #[trigger] captured_checkpoint_slot(owner,root,key@,Some(slot),version,source@)
+                    && captured_slot_bytes(*owner,&slot,plain,chunked,version,maximum,raw@,record@,source@),
+            },
+        },
+    {
+        let slot = match crate::checkpoint_descent::lookup((),tree,key.as_slice(),page) {
+            Ok(slot) => slot,
+            Err(_) => return Err(5u8),
+        };
+        match slot {
+            None => {
+                proof {
+                    if let Some(root) = tree {
+                        bind_captured_checkpoint_slot(owner,root,key@,None,version,source@,page);
+                    }
+                }
+                Ok(((),None))
+            },
+            Some(slot) => {
+                let ((),bytes) = read_value((),&slot)?;
+                proof {
+                    assert(tree.is_some());
+                    bind_captured_checkpoint_slot(owner,tree.unwrap(),key@,Some(slot),version,source@,page);
+                }
+                Ok(((),Some(bytes)))
+            },
+        }
+    };
     let start = |_:&u64| ();
     let project = |p:&u64,head:ObjectId| -> (out:Result<crate::memo_projection::Projection<()>,u8>)
         requires p == owner,
         ensures out matches Ok(projection) ==> replayed_component(owner,head,version,source@,projection,check),
     {
         let result = super::projection::replay_captured_projection(head,p,version,check,load,source,
-            replay.0,start,(replay.1,read_value),replay.2);
+            replay.0,start,(lookup,read_value),replay.1);
         proof {
             if let Ok(projection) = &result {
                 let (chain,end) = choose|chain:crate::delta_chain::Chain,end:Option<ObjectId>|

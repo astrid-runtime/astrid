@@ -681,6 +681,75 @@ fn resolve_captured_slot<D,M,H,I>(
 }
 
 /// Decode the exact overlay or captured checkpoint value selected at the audit address.
+/// Read and parse an addressed checkpoint page from the captured record source.
+fn load_captured_audit_page<D,M,H,I,Validate>(
+    id:ObjectId,version:ObjectFormatVersion,validate:Validate,
+    owner:&u64,generation:u64,current:u64,
+    staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
+    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
+    lifecycle:u8,recovery:Result<(),u8>,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
+    -> (out:Result<((),crate::checkpoint_descent::Loaded),u8>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
+        Validate:Fn(&[u8])->Result<(),u8>+Copy,
+    requires
+        vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(staged),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),
+        vstd::std_specs::btree::btree_map_inv(current_index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+        forall|key:&[u8]| #[trigger] validate.requires((key,)),
+    ensures out matches Ok(((),handle)) ==>
+            {
+            let source = |p:u64,k:ObjectId,r:ObjectRecord| p == *owner &&
+            staged_or_durable(k,r,staged@,warm,p,pending_records(pending@),
+                current_pending@.dom().union(current_index@.dom()),generation,current,
+                index@,reader.file.image(),format.scheme,digest@);
+            exists|record:ObjectRecord| #[trigger] source(*owner,id,record)
+                && record.contents().1 == version.number() && record.contents().4 == 0
+                && record.contents().5 == crate::ObjectClass::Metadata && checkpoint_wire_body(record,handle)
+        },
+{
+    let source = Ghost(|p:u64,k:ObjectId,r:ObjectRecord| p == *owner &&
+            staged_or_durable(k,r,staged@,warm,p,pending_records(pending@),
+                current_pending@.dom().union(current_index@.dom()),generation,current,
+                index@,reader.file.image(),format.scheme,digest@));
+    let record = match captured_object(id,owner,generation,current,staged,warm,lifecycle,recovery,
+        pending,index,current_pending,current_index,reader,format,hash,identify,digest) {
+        Ok(Some(record)) => record,
+        _ => return Err(5u8),
+    };
+    assert((source@)(*owner,id,record));
+    match crate::checkpoint_record::read(id,&record,version,validate) {
+        Ok(handle) => {
+            proof {
+                assert(record.contents().1 == version.number());
+                assert(record.contents().4 == 0);
+                assert(record.contents().5 == crate::ObjectClass::Metadata);
+                bind_checkpoint_wire(&record,&handle,validate);
+                assert(checkpoint_wire_body(record,handle));
+            }
+            Ok(((),handle))
+        },
+        Err(_) => Err(5u8),
+    }
+}
+
 fn decode_captured_audit_row<D,M,H,I,Validate,Decode,Intent>(
     namespace:&str,key:&str,requested:crate::RootState,recovered:Option<crate::RootState>,
     overlay:&crate::overlay::OverlayMap,tree:Option<ObjectId>,validate:Validate,decode:Decode,
@@ -754,25 +823,8 @@ fn decode_captured_audit_row<D,M,H,I,Validate,Decode,Intent>(
                 && record.contents().1 == version.number() && record.contents().4 == 0
                 && record.contents().5 == crate::ObjectClass::Metadata && checkpoint_wire_body(record,handle),
     {
-        let record = match captured_object(id,owner,generation,current,staged,warm,lifecycle,recovery,
-            pending,index,current_pending,current_index,reader,format,hash,identify,digest) {
-            Ok(Some(record)) => record,
-            _ => return Err(5u8),
-        };
-        assert((source@)(*owner,id,record));
-        match crate::checkpoint_record::read(id,&record,version,validate) {
-            Ok(handle) => {
-                proof {
-                    assert(record.contents().1 == version.number());
-                    assert(record.contents().4 == 0);
-                    assert(record.contents().5 == crate::ObjectClass::Metadata);
-                    bind_checkpoint_wire(&record,&handle,validate);
-                    assert(checkpoint_wire_body(record,handle));
-                }
-                Ok(((),handle))
-            },
-            Err(_) => Err(5u8),
-        }
+        load_captured_audit_page(id,version,validate,owner,generation,current,staged,warm,lifecycle,
+            recovery,pending,index,current_pending,current_index,reader,format,hash,identify,digest)
     };
     let resolve = |slot:&crate::checkpoint_value::ValueSlot| -> (out:Result<Vec<u8>,u8>)
         ensures out matches Ok(bytes) ==>

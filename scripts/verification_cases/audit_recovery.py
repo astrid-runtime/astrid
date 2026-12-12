@@ -1608,6 +1608,13 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "audit replay may look up a different prior checkpoint key",
+        Path("verification/hosted_indexed_audit_projection.rs"),
+        lambda text: replace_once(text,
+            "crate::checkpoint_descent::lookup((),tree,key.as_slice(),page)",
+            "crate::checkpoint_descent::lookup((),tree,&[],page)"),
+    )
+    yield (
         "audit replay may use bytes from a different value slot",
         Path("verification/hosted_indexed_audit_projection.rs"),
         lambda text: replace_once(text,
