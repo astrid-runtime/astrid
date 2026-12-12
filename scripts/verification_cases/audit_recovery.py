@@ -1566,6 +1566,11 @@ def audit_durability_consumers():
             "OffsetPosition {object,shape:child.shape,base:child.visit.base,path:child.path}"),
     )
     yield (
+        "captured neighbor walk uses a different storage address",
+        Path("verification/hosted_indexed_neighbor.rs"),
+        lambda text: replace_once(text, "captured_object(id,p,generation", "captured_object(ObjectId::new([0;32]),p,generation"),
+    )
+    yield (
         "captured neighbor walk reads a different owner",
         Path("verification/hosted_neighbor_lookup.rs"),
         lambda text: replace_once(text, "{ read(owner,id) }", "{ read(&0u64,id) }"),

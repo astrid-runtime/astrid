@@ -3,6 +3,9 @@ use crate::{ObjectFormatVersion, ObjectId, ObjectRecord, child_range, chunk_rang
 use super::{append_chunk_siblings, append_siblings, contribution, load_bound_visits, sibling_bytes, sibling_extent};
 use vstd::prelude::*;
 
+#[path = "hosted_indexed_neighbor.rs"]
+mod indexed_neighbor;
+
 mod projection {
     use super::*;
     verus! {

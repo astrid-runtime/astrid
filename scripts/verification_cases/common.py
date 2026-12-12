@@ -208,6 +208,7 @@ INPUTS = [
     Path("verification/hosted_chunk_tree_range.rs"),
     Path("verification/hosted_chunk_range_sources.rs"),
     Path("verification/hosted_neighbor_lookup.rs"),
+    Path("verification/hosted_indexed_neighbor.rs"),
     Path("crates/astrid-storage/src/content_dag/child_range.rs"),
     Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
     Path("crates/astrid-storage/src/content_dag/neighbor_lookup.rs"),
