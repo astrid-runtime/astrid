@@ -89,6 +89,7 @@
                 selected_overlay_decode(overlay,address,decode,intent)))
             &&& (recovered != Some(requested) ==> out == Err(root_error))
             &&& (recovered == Some(requested) && overlay.value_at(address) == Some(None) ==> out == Ok(None))
+            &&& (out == Ok(None) ==> !(overlay.value_at(address) matches Some(Some(_))))
             &&& (recovered == Some(requested) && overlay.value_at(address).is_none() && out is Ok ==> {
                 if let Some(root) = tree {
                     match out {

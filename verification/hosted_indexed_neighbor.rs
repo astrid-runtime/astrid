@@ -798,6 +798,12 @@ fn decode_captured_audit_row<D,M,H,I,Validate,Decode,Intent>(
             + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
         &&& (recovered != Some(requested) ==> out == Err(4u8))
         &&& (recovered == Some(requested) && overlay.value_at(address) == Some(None) ==> out == Ok(None))
+        &&& (out == Ok(None) ==> recovered == Some(requested)
+            && (overlay.value_at(address) == Some(None)
+                || overlay.value_at(address).is_none() && match tree {
+                    None => true,
+                    Some(root) => captured_checkpoint_slot(owner,root,address,None,version,source),
+                }))
         &&& (out matches Ok(Some(intent)) ==> recovered == Some(requested)
             && crate::hosted_audit_replay::recovery_row::selected_overlay_decode(overlay,address,decode,intent)
             && (overlay.value_at(address).is_none() ==>
@@ -839,6 +845,12 @@ fn decode_captured_audit_row<D,M,H,I,Validate,Decode,Intent>(
     proof {
         let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
             + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
+        if out == Ok(None) && overlay.value_at(address).is_none() {
+            if let Some(root) = tree {
+                assert(crate::checkpoint_descent::finished((),root,address,load_page,Ok(None)));
+                bind_captured_checkpoint_slot(owner,root,address,None,version,source@,load_page);
+            }
+        }
         if let Ok(Some(intent)) = &out {
             if recovered == Some(requested) && overlay.value_at(address).is_none() {
                 let root = tree.unwrap();

@@ -165,6 +165,14 @@ def audit_capture_cases():
             "maximum,fanout,&p,c.current,c,hash,identify,digest)"),
     )
     yield (
+        "checkpoint audit read may discard a present overlay value",
+        Path("verification/hosted_audit_recovery_row.rs"),
+        lambda text: replace_once(text,
+            "&&& (out == Ok(None) ==> !(overlay.value_at(address) matches Some(Some(_))))",
+            "&&& true"),
+        Path("verification/hosted_indexed_neighbor.rs"),
+    )
+    yield (
         "guarded audit recovery may report absence without an acquired root",
         Path("verification/hosted_indexed_audit_projection.rs"),
         lambda text: replace_once(text,
