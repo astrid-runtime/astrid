@@ -590,10 +590,34 @@ fn load_chunk_at_offset<S: ContentSource>(
     target_offset: u64,
     path: Vec<TreeStep>,
 ) -> Result<LoadedChunk, ContentReadError<S::Error>> {
-    let record = load(source, object)?;
+    chunk_range::walk_offset(
+        chunk_range::OffsetPosition {
+            object,
+            shape,
+            base: base_offset,
+            path,
+        },
+        target_offset,
+        |object| load(source, object),
+        |node, target, record| offset_step(node, target, &record),
+    )
+}
+
+fn offset_step<E>(
+    node: chunk_range::OffsetPosition<ChunkingProfile>,
+    target_offset: u64,
+    record: &ObjectRecord,
+) -> Result<chunk_range::OffsetStep<ChunkingProfile>, ContentReadError<E>> {
+    use chunk_range::{OffsetPosition, OffsetStep};
+    let OffsetPosition {
+        object,
+        shape,
+        base: base_offset,
+        path,
+    } = node;
     match record.kind() {
         ObjectKind::Chunk => chunk_range::admit_offset_leaf(
-            &record,
+            record,
             FORMAT_VERSION,
             &shape,
             (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
@@ -609,6 +633,7 @@ fn load_chunk_at_offset<S: ContentSource>(
                 detail: "chunk lookup offset is outside the payload",
             },
         })
+        .map(OffsetStep::Leaf)
         .map_err(Into::into),
         ObjectKind::ChunkTree => {
             if shape.tree_depth == 0 {
@@ -618,7 +643,7 @@ fn load_chunk_at_offset<S: ContentSource>(
                 }
                 .into());
             }
-            let children = decode_tree(object, &record, shape)?;
+            let children = decode_tree(object, record, shape)?;
             let child = chunk_range::descend_at_offset(
                 &children,
                 object,
@@ -631,14 +656,12 @@ fn load_chunk_at_offset<S: ContentSource>(
                 object,
                 detail: "chunk lookup found no covering child",
             })?;
-            load_chunk_at_offset(
-                source,
-                child.visit.object,
-                child.shape,
-                child.visit.base,
-                target_offset,
-                child.path,
-            )
+            Ok(OffsetStep::Next(OffsetPosition {
+                object: child.visit.object,
+                shape: child.shape,
+                base: child.visit.base,
+                path: child.path,
+            }))
         },
         _ => Err(ContentError::InvalidObject {
             object,

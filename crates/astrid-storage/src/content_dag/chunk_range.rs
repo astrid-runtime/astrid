@@ -529,6 +529,101 @@ pub(super) fn push_tree_step(path:Vec<TreeStep>,tree:ObjectId,index:usize,count:
     Ok(next)
 }
 
+pub(super) struct OffsetPosition<P> {
+    pub(super) object:ObjectId,
+    pub(super) shape:super::child_range::RangeShape<P>,
+    pub(super) base:u64,
+    pub(super) path:Vec<TreeStep>,
+}
+
+pub(super) enum OffsetStep<P> { Next(OffsetPosition<P>), Leaf(LoadedChunk) }
+
+pub(super) open spec fn offset_history<P,R,E,Load,Step>(
+    root:OffsetPosition<P>,target:u64,load:Load,step:Step,chunk:LoadedChunk,
+    nodes:Seq<OffsetPosition<P>>,records:Seq<R>,
+) -> bool
+    where Load:Fn(ObjectId)->Result<R,E>, Step:Fn(OffsetPosition<P>,u64,R)->Result<OffsetStep<P>,E>,
+{
+    nodes.len() > 0 && nodes[0] == root && nodes.len() == records.len()
+    && (forall|i:int| 0 <= i < nodes.len() ==> #[trigger] load.ensures((nodes[i].object,),Ok(records[i])))
+    && (forall|i:int| 0 <= i < nodes.len()-1 ==> #[trigger]
+        step.ensures((nodes[i],target,records[i]),Ok(OffsetStep::Next(nodes[i+1]))))
+    && step.ensures((nodes.last(),target,records.last()),Ok(OffsetStep::Leaf(chunk)))
+}
+
+/// Walk a point lookup from the supplied root through each exact returned child.
+pub(super) fn walk_offset<P,R,E,Load,Step>(
+    root:OffsetPosition<P>,target:u64,load:Load,step:Step,
+) -> (out:Result<LoadedChunk,E>)
+    where Load:Fn(ObjectId)->Result<R,E>, Step:Fn(OffsetPosition<P>,u64,R)->Result<OffsetStep<P>,E>,
+    requires forall|id:ObjectId| #[trigger] load.requires((id,)),
+        forall|node:OffsetPosition<P>,record:R| #[trigger] load.ensures((node.object,),Ok(record))
+            ==> step.requires((node,target,record)),
+        forall|node:OffsetPosition<P>,record:R,next:OffsetPosition<P>|
+            #[trigger] step.ensures((node,target,record),Ok(OffsetStep::Next(next)))
+            ==> next.shape.tree_depth < node.shape.tree_depth,
+    ensures out.is_ok() ==> (exists|nodes:Seq<OffsetPosition<P>>,records:Seq<R>| #[trigger]
+        offset_history(root,target,load,step,out->Ok_0,nodes,records)),
+{
+    let mut current = root;
+    let ghost mut nodes = seq![root];
+    let ghost mut records = Seq::<R>::empty();
+    loop
+        invariant nodes.len() > 0, nodes[0] == root, nodes.last() == current, nodes.len() == records.len()+1,
+            forall|i:int| 0 <= i < records.len() ==> #[trigger] load.ensures((nodes[i].object,),Ok(records[i])),
+            forall|i:int| 0 <= i < records.len() ==> #[trigger]
+                step.ensures((nodes[i],target,records[i]),Ok(OffsetStep::Next(nodes[i+1]))),
+            forall|id:ObjectId| #[trigger] load.requires((id,)),
+            forall|node:OffsetPosition<P>,record:R| #[trigger] load.ensures((node.object,),Ok(record))
+                ==> step.requires((node,target,record)),
+            forall|node:OffsetPosition<P>,record:R,next:OffsetPosition<P>|
+                #[trigger] step.ensures((node,target,record),Ok(OffsetStep::Next(next)))
+                ==> next.shape.tree_depth < node.shape.tree_depth,
+        decreases current.shape.tree_depth,
+    {
+        let record = load(current.object)?;
+        let action = step(current,target,record)?;
+        proof {
+            let prior = records;
+            records = prior.push(record);
+            assert forall|i:int| 0 <= i < records.len() implies #[trigger]
+                load.ensures((nodes[i].object,),Ok(records[i])) by {
+                if i < prior.len() { assert(records[i] == prior[i]); }
+                else { assert(nodes[i] == current && records[i] == record); }
+            }
+            assert forall|i:int| 0 <= i < nodes.len()-1 implies #[trigger]
+                step.ensures((nodes[i],target,records[i]),Ok(OffsetStep::Next(nodes[i+1]))) by {
+                assert(records[i] == prior[i]);
+            }
+        }
+        match action {
+            OffsetStep::Leaf(chunk) => {
+                proof {
+                    let result:Result<LoadedChunk,E> = Ok(chunk);
+                    assert(result->Ok_0 == chunk);
+                    assert(records.last() == record);
+                    assert(offset_history(root,target,load,step,result->Ok_0,nodes,records));
+                }
+                return Ok(chunk);
+            },
+            OffsetStep::Next(next) => {
+                proof {
+                    let prior = nodes;
+                    nodes = prior.push(next);
+                    assert forall|i:int| 0 <= i < records.len() implies #[trigger]
+                        load.ensures((nodes[i].object,),Ok(records[i])) by { assert(nodes[i] == prior[i]); }
+                    assert forall|i:int| 0 <= i < records.len() implies #[trigger]
+                        step.ensures((nodes[i],target,records[i]),Ok(OffsetStep::Next(nodes[i+1]))) by {
+                        if i+1 < prior.len() { assert(nodes[i] == prior[i] && nodes[i+1] == prior[i+1]); }
+                        else { assert(nodes[i] == current && nodes[i+1] == next && records[i] == record); }
+                    }
+                }
+                current = next;
+            },
+        }
+    }
+}
+
 pub(super) struct OffsetChild<P> {
     pub(super) visit:super::child_range::Visit,
     pub(super) shape:super::child_range::RangeShape<P>,

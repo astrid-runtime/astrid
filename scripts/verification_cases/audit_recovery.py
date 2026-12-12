@@ -1560,6 +1560,12 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "neighbor walk changes the target before dispatching a loaded node",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "        let action = step(current,target,record)?;",
+            "        let action = step(current,0,record)?;"),
+    )
+    yield (
         "neighbor descent looks up the subtree base instead of the requested byte",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(text, "at_offset(children,location.0,location.1)?",
@@ -1697,7 +1703,8 @@ def audit_durability_consumers():
     yield (
         "content cut phase reuses the initial hash after a nonmatching pair",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
-        lambda text: replace_once(text, "                current = next;", "                current = hash;"),
+        lambda text: replace_once(text, "                current = next;\n                index += 1;",
+            "                current = hash;\n                index += 1;"),
     )
     yield (
         "content cut validation discards the following bytes",
