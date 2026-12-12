@@ -15,7 +15,7 @@ use std::sync::Arc;
 mod anchor_marks;
 mod append;
 mod append_batch;
-mod binding;
+pub(crate) mod binding;
 pub(crate) mod blind_move;
 mod census;
 mod debug;

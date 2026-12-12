@@ -301,6 +301,35 @@ pub(super) fn decode_for_replay<R,S,E,Map,Decode>(
     }
 }
 
+/// Return the original page only after every entry passes validation.
+pub(crate) fn validate_pending_page<R,E,Check>(
+    entries:Vec<R>,check:Check,
+) -> (out:Result<Vec<R>,E>)
+    where Check:Fn(&R)->Result<(),E>,
+    requires forall|entry:&R| entries@.contains(*entry) ==> #[trigger] check.requires((entry,)),
+    ensures match out {
+        Ok(ready) => ready == entries && forall|i:int| 0 <= i < entries.len()
+            ==> #[trigger] check.ensures((&entries@[i],),Ok(())),
+        Err(error) => exists|i:int| 0 <= i < entries.len()
+            && #[trigger] check.ensures((&entries@[i],),Err(error)),
+    },
+{
+    let mut index = 0;
+    while index < entries.len()
+        invariant
+            index <= entries.len(),
+            forall|i:int| 0 <= i < index ==> #[trigger] check.ensures((&entries@[i],),Ok(())),
+            forall|entry:&R| entries@.contains(*entry) ==> #[trigger] check.requires((entry,)),
+        decreases entries.len() - index,
+    {
+        let entry = &entries[index];
+        assert(entries@.contains(*entry));
+        check(entry)?;
+        index = index.saturating_add(1);
+    }
+    Ok(entries)
+}
+
 /// Missing metadata requires a rebuild. A recognized version is already usable.
 pub(super) fn pending_index_ready<E,Unsupported>(
     version:Option<Vec<u8>>,supported:u8,unsupported:Unsupported,

@@ -105,4 +105,28 @@ fn rebuild_audit_row(row:(u64,u128),applied:Result<(),u8>) -> (out:Result<Option
     crate::audit_binding::pending_rebuild_cursor(cursor,result)
 }
 
+/// Startup retains every verified receipt in the page and refuses a bad receipt.
+fn verified_pending_receipts(entries:Vec<u64>,bad:u64) -> (out:Result<Vec<u64>,u8>)
+    ensures out matches Ok(page) ==> page == entries && !entries@.contains(bad),
+        out matches Err(error) ==> error == 7u8 && entries@.contains(bad),
+{
+    let check = |row:&u64| -> (out:Result<(),u8>)
+        ensures out == if *row == bad { Err(7u8) } else { Ok(()) },
+    { if *row == bad { Err(7u8) } else { Ok(()) } };
+    let out = crate::audit_binding::validate_pending_page(entries,check);
+    proof {
+        if out.is_ok() && entries@.contains(bad) {
+            let i = choose|i:int| 0 <= i < entries.len() && entries@[i] == bad;
+            assert(check.ensures((&entries@[i],),Ok(())));
+        }
+        if let Err(error) = &out {
+            let i = choose|i:int| 0 <= i < entries.len()
+                && #[trigger] check.ensures((&entries@[i],),Err(*error));
+            assert(entries@[i] == bad);
+            assert(entries@.contains(entries@[i]));
+        }
+    }
+    out
+}
+
 }

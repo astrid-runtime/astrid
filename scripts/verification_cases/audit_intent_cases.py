@@ -7,6 +7,13 @@ from .common import replace_once
 
 def audit_intent_cases():
     yield (
+        "pending audit page may return an unchecked receipt",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text,
+            "        check(entry)?;",
+            "        if index != 0 { check(entry)?; }"),
+    )
+    yield (
         "audit rebuild cursor may advance after a failed row update",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(text,

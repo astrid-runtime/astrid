@@ -36,15 +36,16 @@ impl AuditLog {
         let entries = storage.http_pending_page(after, limit).await?;
         let registry = self.verification_registry().await?;
         let verifier = ChainVerifier::new(registry.as_deref());
-        for entry in &entries {
-            if !verifier.check_entry(entry, None).is_empty() {
-                return Err(AuditError::IntegrityViolation {
+        crate::storage::binding::validate_pending_page(entries, |entry| {
+            if verifier.check_entry(entry, None).is_empty() {
+                Ok(())
+            } else {
+                Err(AuditError::IntegrityViolation {
                     entry_id: entry.id.to_string(),
                     reason: "pending HTTP request failed audit verification".into(),
-                });
+                })
             }
-        }
-        Ok(entries)
+        })
     }
 }
 
