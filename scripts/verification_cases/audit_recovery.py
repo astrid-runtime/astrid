@@ -1578,6 +1578,12 @@ def audit_durability_consumers():
             "check_successor(edge,known,0,retained,profile,load,invalid)"),
     )
     yield (
+        "validated range publication may discard the observed boundary window",
+        Path("verification/hosted_neighbor_lookup.rs"),
+        lambda text: replace_once(text, "output,expected,Some(state),validate,mismatch,publish,empty",
+            "output,expected,None,validate,mismatch,publish,empty"),
+    )
+    yield (
         "left boundary evidence may claim a different requested offset",
         Path("verification/hosted_neighbor_lookup.rs"),
         lambda text: replace_once(text, "check_predecessor(edge,known,offset,retained,profile,load,",

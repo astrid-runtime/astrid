@@ -112,4 +112,54 @@ pub(super) fn captured_boundary<P:Copy,Edge,E,Load>(
     }
     out
 }
+
+/// A published range delta retains both validation steps on its exact observations.
+fn publish_checked_window<S,D,E,First,Last,Reject,Publish>(
+    output:&crate::chunk_range::RangeOutput<'_>,expected:usize,state:S,
+    first:crate::chunk_range::FirstChunk,last:LoadedChunk,
+    check_first:First,check_last:Last,mismatch:Reject,publish:Publish,empty:D,
+) -> (out:Result<D,E>)
+    where First:FnOnce(S,crate::chunk_range::FirstChunk)->Result<S,E>+Copy,
+        Last:FnOnce(S,LoadedChunk)->Result<S,E>+Copy,
+        Reject:FnOnce()->E+Copy,Publish:FnOnce(S)->D,
+    requires check_first.requires((state,first)),
+        forall|next:S| #[trigger] check_first.ensures((state,first),Ok(next)) ==>
+            check_last.requires((next,last)),
+        mismatch.requires(()),
+        forall|after:S| #[trigger] publish.requires((after,)),
+    ensures out matches Ok(delta) ==> expected == output.snapshot().written() &&
+        (exists|next:S,after:S| #![trigger check_first.ensures((state,first),Ok(next)),
+            check_last.ensures((next,last),Ok(after)),publish.ensures((after,),delta)]
+            check_first.ensures((state,first),Ok(next))
+            && check_last.ensures((next,last),Ok(after)) && publish.ensures((after,),delta)),
+{
+    let ghost initial = state;
+    let ghost observed_first = first;
+    let ghost observed_last = last;
+    let validate = |window:S| -> (result:Result<S,E>)
+        requires window == initial,
+        ensures result.is_ok() ==> exists|next:S| #![trigger
+            check_first.ensures((initial,observed_first),Ok(next)),
+            check_last.ensures((next,observed_last),result)]
+            check_first.ensures((initial,observed_first),Ok(next))
+            && check_last.ensures((next,observed_last),result),
+    {
+        crate::chunk_range::finish_window(window,Some(first),Some(last),check_first,check_last,mismatch,mismatch)
+    };
+    let out = crate::chunk_range::RangeOutput::publish_range(
+        output,expected,Some(state),validate,mismatch,publish,empty);
+    proof {
+        if let Ok(delta) = &out {
+            let after = choose|after:S| #![trigger validate.ensures((initial,),Ok(after)),
+                    publish.ensures((after,),*delta)]
+                validate.ensures((initial,),Ok(after)) && publish.ensures((after,),*delta);
+            let next = choose|next:S| #![trigger check_first.ensures((initial,observed_first),Ok(next)),
+                    check_last.ensures((next,observed_last),Ok(after))]
+                check_first.ensures((initial,observed_first),Ok(next))
+                && check_last.ensures((next,observed_last),Ok(after));
+            assert(publish.ensures((after,),*delta));
+        }
+    }
+    out
+}
 }
