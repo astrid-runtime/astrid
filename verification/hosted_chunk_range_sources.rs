@@ -300,7 +300,7 @@ spec fn captured_measurement(
                 &&& (exists|record:ObjectRecord| #[trigger] source(*owner,id,record)
                     && record.contents().1 == version.number()
                     && record.contents().4 == 0
-                    && record.contents().5 == crate::ObjectClass::Metadata)
+                    && record.contents().5 == crate::ObjectClass::Metadata && checkpoint_wire_body(record,page))
                 &&& match &page.node {
                     crate::checkpoint_page::Node::Leaf(leaf) => after_leaf(leaf,value,prior@,remaining@,value_check),
                     crate::checkpoint_page::Node::Branch(branch) => exists|children:Seq<crate::checkpoint_summary::ValidatedNode>|
@@ -329,9 +329,10 @@ proof fn bind_captured_measurement<Page,F>(
             && (exists|record:ObjectRecord| #[trigger] source(*owner,id,record)
                 && record.contents().1 == version.number()
                 && record.contents().4 == 0
-                && record.contents().5 == crate::ObjectClass::Metadata),
+                && record.contents().5 == crate::ObjectClass::Metadata && checkpoint_wire_body(record,h)),
     ensures captured_measurement(owner,Some(root),summary.totals,value_check,version,source),
 {
+    hide(checkpoint_wire_body);
     let (history,r) = choose|history:Seq<crate::checkpoint_summary::Completion<(),crate::checkpoint_summary::ValidatedNode>>,r:int|
         0 <= r < history.len() && (#[trigger] history[r]).0 == root && history[r].1 == summary
         && (forall|i:int| 0 <= i < history.len() ==> {
@@ -349,7 +350,7 @@ proof fn bind_captured_measurement<Page,F>(
         &&& (exists|record:ObjectRecord| #[trigger] source(*owner,id,record)
             && record.contents().1 == version.number()
             && record.contents().4 == 0
-            && record.contents().5 == crate::ObjectClass::Metadata)
+            && record.contents().5 == crate::ObjectClass::Metadata && checkpoint_wire_body(record,h))
         &&& match &h.node {
             crate::checkpoint_page::Node::Leaf(leaf) => after_leaf(leaf,value,prior@,remaining@,value_check),
             crate::checkpoint_page::Node::Branch(branch) => exists|children:Seq<crate::checkpoint_summary::ValidatedNode>|
@@ -916,9 +917,10 @@ proof fn bind_measured_checkpoint<Page,F,Measure>(
             && (exists|record:ObjectRecord| #[trigger] source(*owner,id,record)
                 && record.contents().1 == version.number()
                 && record.contents().4 == 0
-                && record.contents().5 == crate::ObjectClass::Metadata),
+                && record.contents().5 == crate::ObjectClass::Metadata && checkpoint_wire_body(record,h)),
     ensures captured_measurement(owner,chain.tree,chain.totals,value_check,version,source),
 {
+    hide(checkpoint_wire_body);
     let m = choose|m:crate::projection_recovery::Measured<(),()>|
         #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals;
     let tree = chain.tree;

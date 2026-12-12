@@ -1403,3 +1403,12 @@ def audit_durability_consumers():
             "row.key@ == bytes.subrange(path[i].0 as int,body)",
         ),
     )
+    yield (
+        "captured checkpoint measurement requires a wire record for a different page",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "checkpoint_wire_body(record,page))\n                &&& match &page.node",
+            "checkpoint_wire_body(record,page) && page.object != id)\n                &&& match &page.node",
+        ),
+    )
