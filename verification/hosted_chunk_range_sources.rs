@@ -1912,6 +1912,9 @@ fn captured_object<D,M,H,I>(id:ObjectId,owner:&u64,generation:u64,current:u64,
         forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
     ensures out matches Ok(Some(record)) ==> staged_or_durable(id,record,staged@,warm,*owner,pending_records(pending@),
                 current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@),
+        out matches Ok(Some(_)) && !staged@.contains_key(id)
+            && !(warm.is_some() && warm.unwrap().0 == *owner && warm.unwrap().1 == id)
+            ==> generation == current && (current_pending@.contains_key(id) || current_index@.contains_key(id)),
 {
     let probe = |_:(),captured_owner:&u64,key:ObjectId|
         -> (out:Result<((),Option<ObjectRecord>),chunk_range::Error>)
@@ -1934,7 +1937,8 @@ fn captured_object<D,M,H,I>(id:ObjectId,owner:&u64,generation:u64,current:u64,
         ensures out matches Ok(((),Attempt::Found(record))) ==> if pending@.contains_key(key) {
             generation == current && (current_pending@.contains_key(key) || current_index@.contains_key(key))
                 && record.same_contents(&*pending@[key].record)
-        } else { reader.generation == generation &&
+        } else { reader.generation == generation && generation == current
+            && (current_pending@.contains_key(key) || current_index@.contains_key(key)) &&
             authentic_child(key,record,index@,reader.file.image(),format.scheme,digest@) },
     {
         if pending.contains_key(&key) {
@@ -1967,7 +1971,13 @@ fn captured_object<D,M,H,I>(id:ObjectId,owner:&u64,generation:u64,current:u64,
                     assert(d@ == (digest@)(record));
                     assert(crate::verified_record::record_at(body@,40,format.scheme,record));
                 }
-                Ok(((),Attempt::Found(owned)))
+                let Some(retained) = crate::read_admission::retain_indexed(
+                    captured_owner,key,(generation,current),owned,current_index,current_pending,
+                    |_:&u64,_:ObjectId,record:ObjectRecord| -> (retained:ObjectRecord)
+                        ensures retained == record,
+                    { record },
+                ) else { return Err(chunk_range::Error::Outside); };
+                Ok(((),Attempt::Found(retained)))
             },
             Attempt::Missing => Ok(((),Attempt::Missing)),
             Attempt::Retry => Err(chunk_range::Error::Outside),
@@ -1980,7 +1990,8 @@ fn captured_object<D,M,H,I>(id:ObjectId,owner:&u64,generation:u64,current:u64,
         } else if pending@.contains_key(key) {
             generation == current && (current_pending@.contains_key(key) || current_index@.contains_key(key))
                 && record.same_contents(&*pending@[key].record)
-        } else { reader.generation == generation &&
+        } else { reader.generation == generation && generation == current
+            && (current_pending@.contains_key(key) || current_index@.contains_key(key)) &&
             authentic_child(key,record,index@,reader.file.image(),format.scheme,digest@) },
     {
         crate::read_admission::read_until_current(captured_owner,key,(),probe,read)

@@ -1654,6 +1654,13 @@ def audit_durability_consumers():
             "super::projection::replay_captured_projection(ObjectId::new([0;32]),p,version,check,load,source,"),
     )
     yield (
+        "captured indexed read retains an obsolete generation",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(text,
+            "captured_owner,key,(generation,current),owned,current_index,current_pending,",
+            "captured_owner,key,(current,current),owned,current_index,current_pending,"),
+    )
+    yield (
         "audit graph read loses the selected storage address",
         Path("crates/astrid-storage/src/storage_model/header_graph.rs"),
         lambda text: replace_once(text,
