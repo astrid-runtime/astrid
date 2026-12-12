@@ -1608,6 +1608,13 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "audit replay may use bytes from a different value slot",
+        Path("verification/hosted_indexed_audit_projection.rs"),
+        lambda text: replace_once(text,
+            "resolve_captured_slot(slot,plain,chunked,version,maximum,",
+            "resolve_captured_slot(&crate::checkpoint_value::ValueSlot::Inline(Vec::new()),plain,chunked,version,maximum,"),
+    )
+    yield (
         "an absent audit component may create a nonempty projection",
         Path("verification/hosted_indexed_audit_projection.rs"),
         lambda text: replace_once(text, "overlay:crate::overlay::OverlayMap::empty(),depth:0,delta_bytes:0,",
