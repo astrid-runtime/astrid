@@ -1484,3 +1484,12 @@ def audit_durability_consumers():
             "Ok(bytes) => decode_intent(bytes, decode),\n        Err(_error) => Ok(None),",
         ),
     )
+    yield (
+        "native audit replay compares the decoded entry against itself",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(
+            text,
+            "replay_head(row,head,same,|selected:Id|",
+            "replay_head(row,Some(row),same,|selected:Id|",
+        ),
+    )

@@ -107,6 +107,33 @@ pub(super) fn replay_head<I: Copy, R>(
     if same(row, id) { Some(apply(row)) } else { None }
 }
 
+/// Derive both head observations from the decoded intent and replay that same intent.
+pub(super) fn replay_intent<'a, Intent, Id:Copy, Work, Identify, Recorded, Same, Apply>(
+    intent:&'a Intent,identify:Identify,recorded:Recorded,same:Same,apply:Apply,
+) -> (out:Option<Work>)
+    where Identify:FnOnce(&'a Intent)->Id, Recorded:FnOnce(&'a Intent)->Option<Id>,
+        Same:FnOnce(Id,Id)->bool, Apply:FnOnce(&'a Intent,Id)->Work,
+    requires identify.requires((intent,)),recorded.requires((intent,)),
+        forall|row:Id,head:Id| #[trigger] identify.ensures((intent,),row)
+            && #[trigger] recorded.ensures((intent,),Some(head)) ==> same.requires((row,head)),
+        forall|row:Id,head:Id| #[trigger] identify.ensures((intent,),row)
+            && #[trigger] recorded.ensures((intent,),Some(head))
+            && #[trigger] same.ensures((row,head),true) ==> apply.requires((intent,row)),
+    ensures exists|row:Id,head:Option<Id>| #[trigger] identify.ensures((intent,),row)
+        && #[trigger] recorded.ensures((intent,),head)
+        && match out {
+            None => head.is_none() || (head matches Some(id) && same.ensures((row,id),false)),
+            Some(work) => head matches Some(id) && same.ensures((row,id),true) && apply.ensures((intent,row),work),
+        },
+{
+    let row = identify(intent);
+    let head = recorded(intent);
+    replay_head(row,head,same,|selected:Id| -> (work:Work)
+        requires selected == row, apply.requires((intent,selected)),
+        ensures apply.ensures((intent,selected),work),
+    { apply(intent,selected) })
+}
+
 /// Derive the stored key and encoded value from the same signed row.
 pub(super) fn encode_row<R, K, V, E, Key, Encode>(
     row: &R, key: Key, encode: Encode,

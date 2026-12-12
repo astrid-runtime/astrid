@@ -146,20 +146,20 @@ impl KvAuditStorage {
         else {
             return Ok(());
         };
-        let projection = super::binding::replay_head(
-            (intent.entry.id.0, intent.entry.content_hash()),
-            intent
-                .next_metadata
-                .head
-                .as_ref()
-                .map(|id| (id.0, intent.next_metadata.head_hash)),
+        let projection = super::binding::replay_intent(
+            &intent,
+            |intent| (intent.entry.id.0, intent.entry.content_hash()),
+            |intent| {
+                intent
+                    .next_metadata
+                    .head
+                    .as_ref()
+                    .map(|id| (id.0, intent.next_metadata.head_hash))
+            },
             |row, recorded| row == recorded,
-            |(head, _)| {
-                let intent = &intent;
-                async move {
-                    let entry_key = self.commit_entry_projection(intent).await?;
-                    Ok::<_, AuditError>((head, entry_key))
-                }
+            |intent, (head, _)| async move {
+                let entry_key = self.commit_entry_projection(intent).await?;
+                Ok::<_, AuditError>((head, entry_key))
             },
         )
         .ok_or_else(|| {
