@@ -1308,6 +1308,16 @@ fn finish_range<T>(output:&chunk_range::RangeOutput,expected:usize,result:T)
         || -> (error:u8) ensures error == 7u8, { 7u8 })
 }
 
+/// An edge may be added to the verification delta only after a new successful check.
+fn admit_boundary_evidence(edge:u64,known:bool,checked:Result<(),u8>) -> (out:Result<Option<u64>,u8>)
+    ensures out == if known {Ok(None)} else {
+        match checked {Ok(()) => Ok(Some(edge)), Err(error) => Err(error)}
+    },
+{
+    chunk_range::verify_new_edge(edge,known,
+        || -> (out:Result<(),u8>) ensures out == checked, { checked })
+}
+
 /// Both output modes must preserve the validation result before length-based release.
 fn finish_validated_range<T>(output:&chunk_range::RangeOutput,expected:usize,window:Option<T>,
     validated:Result<T,u8>) -> (out:Result<Option<T>,u8>)

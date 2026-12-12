@@ -307,17 +307,10 @@ impl<'a> BoundaryWindow<'a> {
             object: content,
             detail: "non-empty range selected no content chunk",
         })?;
-        if first_start > 0 {
+        if let Some(offset) = chunk_range::left_boundary(first_start) {
             let edge = edge_before(&self.first_path, content, shape.profile)?;
             if !self.is_verified(edge) {
-                let previous = load_chunk_at_offset(
-                    source,
-                    content,
-                    shape,
-                    0,
-                    first_start.saturating_sub(1),
-                    Vec::new(),
-                )?;
+                let previous = load_chunk_at_offset(source, content, shape, 0, offset, Vec::new())?;
                 let prefix = self.first_prefix.clone();
                 self.validate_edge(&previous, &prefix, edge, shape.profile)?;
             }
@@ -370,11 +363,11 @@ impl<'a> BoundaryWindow<'a> {
         edge: VerifiedEdge,
         profile: ChunkingProfile,
     ) -> Result<(), ContentError> {
-        if self.is_verified(edge) {
-            return Ok(());
+        if let Some(verified) = chunk_range::verify_new_edge(edge, self.is_verified(edge), || {
+            validate_boundary(left, right_prefix, profile)
+        })? {
+            self.delta.insert(verified);
         }
-        validate_boundary(left, right_prefix, profile)?;
-        self.delta.insert(edge);
         Ok(())
     }
 }

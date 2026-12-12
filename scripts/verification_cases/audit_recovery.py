@@ -1555,6 +1555,16 @@ def audit_durability_consumers():
         ),
     )
     yield (
+        "left content boundary selects the first chunk instead of its predecessor",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "    start.checked_sub(1)", "    Some(start)"),
+    )
+    yield (
+        "content boundary records an edge without checking it",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "    validate()?;\n    Ok(Some(edge))", "    Ok(Some(edge))"),
+    )
+    yield (
         "content boundary reads past the adjacent chunk start",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(

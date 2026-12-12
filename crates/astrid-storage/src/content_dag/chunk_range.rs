@@ -161,6 +161,32 @@ impl RangeOutput<'_> {
 
 }
 
+/// The byte before the first selected chunk locates its immediate predecessor.
+pub(super) fn left_boundary(start:u64) -> (out:Option<u64>)
+    ensures out == if start == 0 { None } else { Some((start - 1) as u64) },
+{
+    start.checked_sub(1)
+}
+
+/// Return the exact edge as newly verified only after its validation succeeds.
+pub(super) fn verify_new_edge<Edge,E,Validate>(
+    edge:Edge,known:bool,validate:Validate,
+) -> (out:Result<Option<Edge>,E>)
+    where Validate:FnOnce()->Result<(),E>,
+    requires !known ==> validate.requires(()),
+    ensures if known { out == Ok(None) } else {
+        match out {
+            Ok(Some(verified)) => verified == edge && validate.ensures((),Ok(())),
+            Ok(None) => false,
+            Err(error) => validate.ensures((),Err(error)),
+        }
+    },
+{
+    if known { return Ok(None); }
+    validate()?;
+    Ok(Some(edge))
+}
+
 /// The right boundary is either an interior edge or the end of the file.
 pub(super) enum RightBoundary {
     Neighbor(u64),
