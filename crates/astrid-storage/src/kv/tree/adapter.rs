@@ -67,14 +67,17 @@ where
         let cache = self.hot_cache.clone();
         run_blocking(move || {
             let read = super::hot_lookup::PointRead::load(owner, composite, |owner, key| {
-                blocking.read(owner, |context, header| {
-                    super::hot_lookup::observe_point(
-                        header,
-                        key,
-                        |header| header.root,
-                        |header, key| context.projected_get(header, key),
-                    )
-                })
+                super::hot_lookup::read_captured_point(
+                    owner,
+                    key,
+                    |owner| blocking.header(owner),
+                    |header| header.root,
+                    |header, key| {
+                        blocking.read_at_header(header, |context, header| {
+                            context.projected_get(header, key)
+                        })
+                    },
+                )
             })?;
             Ok(read.retain(|owner, key, root, value| {
                 if let Some(cache) = cache {

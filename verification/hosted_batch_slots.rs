@@ -1137,29 +1137,21 @@ fn fill_point<C>(owner:u64,namespace:&[u8],logical:&[u8],
                 (Ok(root),Ok(value)) => Ok((root,value)),
             },
         {
-            crate::root_capture::with_header(
-                p,
+            crate::hot_lookup::read_captured_point(
+                p,k.as_slice(),
                 |subject:u64| -> (out:Result<(u64,Option<crate::RootState>),u64>)
                     ensures out == match sample {
                         Ok(root) => Ok((subject,root)),
                         Err(error) => Err(error),
                     },
                 { match sample { Ok(root) => Ok((subject,root)), Err(error) => Err(error) } },
-                |header:&(u64,Option<crate::RootState>)| -> (out:Result<(Option<crate::RootState>,Option<Vec<u8>>),u64>)
-                    requires sample matches Ok(root) && *header == (owner,root),
-                    ensures out == match value { Ok(value) => Ok((header.1,value)), Err(error) => Err(error) },
-                {
-                    crate::hot_lookup::observe_point(
-                        header,k.as_slice(),
-                        |captured:&(u64,Option<crate::RootState>)| -> (root:Option<crate::RootState>)
-                            ensures root == captured.1, { captured.1 },
-                        |captured:&(u64,Option<crate::RootState>),key:&[u8]|
-                            -> (out:Result<Option<Vec<u8>>,u64>)
-                            requires *captured == *header && key@ == namespace@ + seq![0u8] + logical@,
-                            ensures out == value,
-                        { value },
-                    )
-                },
+                |captured:&(u64,Option<crate::RootState>)| -> (root:Option<crate::RootState>)
+                    ensures root == captured.1, { captured.1 },
+                |captured:&(u64,Option<crate::RootState>),key:&[u8]|
+                    -> (out:Result<Option<Vec<u8>>,u64>)
+                    requires captured.0 == owner && key@ == namespace@ + seq![0u8] + logical@,
+                    ensures out == value,
+                { value },
             )
         })?;
     let value = read.retain(cache);

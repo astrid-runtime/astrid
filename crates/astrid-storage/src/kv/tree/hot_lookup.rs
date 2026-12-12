@@ -178,6 +178,34 @@ pub(super) fn observe_point<H,E,Root,Read>(header:&H,key:&[u8],root:Root,read:Re
     Ok((root(header),value))
 }
 
+/// Read the exact key at the header captured for this owner.
+pub(super) fn read_captured_point<P,H,E,Capture,Root,Read>(
+    owner:P,key:&[u8],capture:Capture,root:Root,read:Read,
+) -> (out:Result<(Option<RootState>,Option<Vec<u8>>),E>)
+    where Capture:FnOnce(P)->Result<H,E>,
+        Root:FnOnce(&H)->Option<RootState>,
+        Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,E>,
+    requires capture.requires((owner,)),
+        forall|header:&H| #[trigger] capture.ensures((owner,),Ok(*header))
+            ==> root.requires((header,)) && read.requires((header,key)),
+    ensures (out matches Err(error) && capture.ensures((owner,),Err(error)))
+        || exists|header:&H| #[trigger] capture.ensures((owner,),Ok(*header)) && match out {
+            Ok((selected,value)) => root.ensures((header,),selected)
+                && read.ensures((header,key),Ok(value)),
+            Err(error) => read.ensures((header,key),Err(error)),
+        },
+{
+    super::root_capture::with_header(owner,capture,
+        |header:&H| -> (out:Result<(Option<RootState>,Option<Vec<u8>>),E>)
+            requires capture.ensures((owner,),Ok(*header)),
+            ensures match out {
+                Ok((selected,value)) => root.ensures((header,),selected)
+                    && read.ensures((header,key),Ok(value)),
+                Err(error) => read.ensures((header,key),Err(error)),
+            },
+        { observe_point(header,key,root,read) })
+}
+
 /// One successful point read, held until its optional cache fill.
 pub(super) struct PointRead<P> {
     owner:P,

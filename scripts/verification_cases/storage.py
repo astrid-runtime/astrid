@@ -887,9 +887,11 @@ def hot_point_consumers():
 def point_fill_consumers():
     path = Path("crates/astrid-storage/src/kv/tree/hot_lookup.rs")
     for label, clause, weaker in [
-        ("captured header root", "root.ensures((header,),selected)", "true"),
-        ("captured header value", "&& read.ensures((header,key),Ok(value))", "&& true"),
-        ("captured header error", "Err(error) => read.ensures((header,key),Err(error))", "Err(error) => true"),
+        ("captured header root", "Ok((selected,value)) => root.ensures((header,),selected)\n            &&", "Ok((_,value)) => true\n            &&"),
+        ("captured header value", "&& read.ensures((header,key),Ok(value)),\n        Err(error)", "&& true,\n        Err(error)"),
+        ("captured header error", "Err(error) => read.ensures((header,key),Err(error)),\n    },\n{\n    let value", "Err(error) => true,\n    },\n{\n    let value"),
+        ("blocking capture root", "Ok((selected,value)) => root.ensures((header,),selected)\n                && read.ensures((header,key),Ok(value)),", "Ok((selected,value)) => read.ensures((header,key),Ok(value)),"),
+        ("blocking capture bytes", "&& read.ensures((header,key),Ok(value)),\n            Err(error)", ",\n            Err(error)"),
         ("read owner", "row.binding().0 == owner &&", ""),
         ("read key", "row.binding().1 == key &&", ""),
         ("observed root and value", "read.ensures((owner,&key),Ok((row.binding().2,row.binding().3)))", "true"),

@@ -376,13 +376,19 @@ where
         root_capture::with_header(
             owner,
             |owner| self.header(owner),
-            |header| {
-                root_capture::with_context(
-                    header,
-                    |header| TreeContext::new(self.engine.as_ref(), &header.owner),
-                    |mut context, header| read(&mut context, header),
-                )
-            },
+            |header| self.read_at_header(header, read),
+        )
+    }
+
+    fn read_at_header<T>(
+        &self,
+        header: &TreeHeader<P>,
+        read: impl FnOnce(&mut TreeContext<'_, P, E>, &TreeHeader<P>) -> StorageResult<T>,
+    ) -> StorageResult<T> {
+        root_capture::with_context(
+            header,
+            |header| TreeContext::new(self.engine.as_ref(), &header.owner),
+            |mut context, header| read(&mut context, header),
         )
     }
 
