@@ -417,4 +417,120 @@ fn descend_observed_child<P:Copy,S,Step>(
         { step(before,node) },
         || crate::chunk_range::Error::Outside)
 }
+
+pub(super) struct ObservedRange {
+    pub(super) bytes:Vec<u8>,
+    pub(super) leaves:Vec<LoadedChunk>,
+}
+
+/// Extend both accumulators with the same admitted terminal record.
+pub(super) fn append_observed_leaf<P>(
+    state:ObservedRange,
+    node:crate::child_range::RangeNode<ObjectRecord,P,Vec<crate::chunk_range::TreeStep>>,
+    version:ObjectFormatVersion,bounds:(u32,u32),range:(u64,u64),
+) -> (out:Result<ObservedRange,crate::chunk_range::Error>)
+    ensures out matches Ok(next) ==> ({
+        let data = node.record.contents().2;
+        let lo = crate::chunk_range::begin(node.base_offset,range.0);
+        let hi = crate::chunk_range::limit(node.base_offset,range.1,data.len());
+        let leaf = next.leaves@.last();
+        &&& 0 <= lo <= hi <= data.len()
+        &&& next.bytes@ == state.bytes@ + data.subrange(lo,hi)
+        &&& next.leaves@ == state.leaves@.push(leaf)
+        &&& leaf.object == node.object && leaf.start == node.base_offset
+        &&& leaf.path@ == node.path@ && leaf.bytes@ == data
+        &&& crate::chunk_range::valid(node.record,version,node.shape.logical_bytes,
+            node.shape.chunk_count,node.shape.tree_depth)
+    }),
+{
+    let ObservedRange { mut bytes,mut leaves } = state;
+    let ghost before = bytes@;
+    let mut output = crate::chunk_range::RangeOutput::Buffer(&mut bytes);
+    assert(output.snapshot() == crate::chunk_range::Output::Bytes(before));
+    let leaf = emit_leaf_observation(&node.record,version,node.shape,bounds,
+        (node.object,node.base_offset),range,node.path,&mut output)?;
+    let crate::chunk_range::RangeOutput::Buffer(result) = output else {
+        assert(false);
+        return Err(crate::chunk_range::Error::Outside);
+    };
+    assert(result@ == before + node.record.contents().2.subrange(
+        crate::chunk_range::begin(node.base_offset,range.0),
+        crate::chunk_range::limit(node.base_offset,range.1,node.record.contents().2.len())));
+    leaves.push(leaf);
+    Ok(ObservedRange { bytes:result.clone(),leaves })
+}
+
+spec fn observed_child_step<P,Step>(
+    pair:(crate::child_range::Visit,ObjectRecord),before:ObservedRange,after:ObservedRange,
+    parent:ObjectId,context:(u32,bool,usize),profile:P,path:Seq<crate::chunk_range::TreeStep>,step:Step,
+) -> bool
+    where Step:Fn(ObservedRange,crate::child_range::RangeNode<ObjectRecord,P,Vec<crate::chunk_range::TreeStep>>)
+        -> Result<ObservedRange,crate::chunk_range::Error>,
+{
+    pair.0.index <= u16::MAX && context.2 <= u16::MAX
+    && (exists|node:crate::child_range::RangeNode<ObjectRecord,P,Vec<crate::chunk_range::TreeStep>>|
+        crate::child_range::admitted_range_node(pair,context,profile,node.path,node)
+        && node.path@ == path.push(crate::chunk_range::TreeStep {
+            tree:parent,child_index:pair.0.index as u16,child_count:context.2 as u16,
+        })
+        && #[trigger] step.ensures((before,node),Ok(after)))
+}
+
+/// Each decoded child extends the exact state left by its predecessor.
+fn append_observed_children<P:Copy,Step>(
+    pairs:Vec<(crate::child_range::Visit,ObjectRecord)>,initial:ObservedRange,parent:ObjectId,
+    context:(u32,bool,usize),profile:P,path:&Vec<crate::chunk_range::TreeStep>,step:Step,
+) -> (out:Result<ObservedRange,crate::chunk_range::Error>)
+    where Step:Fn(ObservedRange,crate::child_range::RangeNode<ObjectRecord,P,Vec<crate::chunk_range::TreeStep>>)
+        -> Result<ObservedRange,crate::chunk_range::Error>+Copy,
+    requires forall|state:ObservedRange,node:crate::child_range::RangeNode<ObjectRecord,P,Vec<crate::chunk_range::TreeStep>>|
+        #[trigger] step.requires((state,node)),
+    ensures out matches Ok(final_state) ==> exists|states:Seq<ObservedRange>|
+        states.len() == pairs.len()+1 && states.first() == initial && states.last() == final_state
+        && forall|i:int| 0 <= i < pairs.len() ==>
+            #[trigger] observed_child_step(pairs@[i],states[i],states[i+1],parent,context,profile,path@,step),
+{
+    use crate::child_range::{RangeNode,Visit};
+    use crate::chunk_range::{Error,TreeStep};
+    let visit = |state:ObservedRange,v:Visit,record:ObjectRecord|
+        -> (result:Result<ObservedRange,Error>)
+        ensures result matches Ok(after) ==>
+            observed_child_step((v,record),state,after,parent,context,profile,path@,step),
+    {
+        let mut parent_path = Vec::with_capacity(path.len());
+        parent_path.extend_from_slice(path.as_slice());
+        assert(parent_path@ =~= path@);
+        let ghost original = parent_path;
+        let result = descend_observed_child((v,record),state,parent,context,profile,parent_path,step);
+        proof {
+            if let Ok(after) = &result {
+                let node = choose|node:RangeNode<ObjectRecord,P,Vec<TreeStep>>|
+                    crate::child_range::admitted_range_node((v,record),context,profile,node.path,node)
+                    && node.path@ == original@.push(TreeStep {
+                        tree:parent,child_index:v.index as u16,child_count:context.2 as u16,
+                    }) && #[trigger] step.ensures((state,node),result);
+                assert(node.path@ == path@.push(TreeStep {
+                    tree:parent,child_index:v.index as u16,child_count:context.2 as u16,
+                }));
+                assert(step.ensures((state,node),Ok(*after)));
+                assert(observed_child_step((v,record),state,*after,parent,context,profile,path@,step));
+            }
+        }
+        result
+    };
+    let out = crate::child_range::descend_in_order(pairs,initial,visit);
+    proof {
+        if let Ok(final_state) = &out {
+            let states = choose|states:Seq<ObservedRange>| states.len() == pairs.len()+1 &&
+                states.first() == initial && states.last() == *final_state &&
+                forall|i:int| 0 <= i < pairs.len() ==>
+                    #[trigger] visit.ensures((states[i],pairs@[i].0,pairs@[i].1),Ok(states[i+1]));
+            assert forall|i:int| 0 <= i < pairs.len() implies
+                #[trigger] observed_child_step(pairs@[i],states[i],states[i+1],parent,context,profile,path@,step) by {
+                assert(visit.ensures((states[i],pairs@[i].0,pairs@[i].1),Ok(states[i+1])));
+            }
+        }
+    }
+    out
+}
 }

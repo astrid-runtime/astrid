@@ -1608,6 +1608,12 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "range recursion may drop a successfully observed leaf",
+        Path("verification/hosted_neighbor_lookup.rs"),
+        lambda text: replace_once(text, "    leaves.push(leaf);",
+            "    let _ = leaf;"),
+    )
+    yield (
         "range recursion may record another child position",
         Path("verification/hosted_neighbor_lookup.rs"),
         lambda text: replace_once(text, "push_tree_step(path,parent,pair.0.index,context.2)",
