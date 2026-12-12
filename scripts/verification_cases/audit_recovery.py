@@ -45,6 +45,14 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "scoped audit page may ignore its requested prefix",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(
+            text, "!in_namespace || !in_prefix || !key.is_char_boundary(namespace.len())",
+            "!in_namespace || !key.is_char_boundary(namespace.len())",
+        ),
+    )
+    yield (
         "HTTP recovery may advance from the first receipt instead of the last",
         Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
         lambda text: replace_once(text, "Some(select(&page[index]))", "Some(select(&page[0]))"),

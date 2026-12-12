@@ -1,6 +1,8 @@
 //! Host-only namespace adapter for the authoritative system audit projection.
 
-use super::binding::{AUDIT_SYSTEM_NAMESPACE, system_key, system_page_bounds, system_write};
+use super::binding::{
+    AUDIT_SYSTEM_NAMESPACE, project_system_page, system_key, system_page_bounds, system_write,
+};
 use astrid_storage::{
     KvBatchCondition, KvBatchMutation, KvBatchOutcome, KvEntryKey, KvMutationBatch, KvStore,
     ScopedKvStore, StorageResult,
@@ -92,7 +94,7 @@ impl KvStore for AuditSystemNamespace {
         limit: usize,
     ) -> StorageResult<Vec<String>> {
         let (full_prefix, full_after) = system_page_bounds(namespace, prefix, after);
-        Ok(self
+        let keys = self
             .scoped
             .backend()
             .list_keys_with_prefix_page(
@@ -101,11 +103,12 @@ impl KvStore for AuditSystemNamespace {
                 full_after.as_deref(),
                 limit,
             )
-            .await?
-            .into_iter()
-            .filter_map(|key| Self::strip_namespace(namespace, &key))
-            .filter(|key| key.starts_with(prefix))
-            .collect())
+            .await?;
+        Ok(project_system_page(
+            keys,
+            &system_key(namespace, ""),
+            &full_prefix,
+        ))
     }
 
     async fn compare_and_swap(
@@ -171,5 +174,42 @@ impl AuditSystemNamespace {
             system_key(key.namespace(), key.key()),
         )
         .expect("validated audit namespace key")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use astrid_storage::MemoryKvStore;
+
+    #[tokio::test]
+    async fn page_preserves_scoped_unicode_keys_and_exclusive_cursor() {
+        let store = AuditSystemNamespace::new(Arc::new(MemoryKvStore::new())).unwrap();
+        for (namespace, key) in [
+            ("événements", "é/z"),
+            ("événements", "é/a"),
+            ("événements", "x"),
+            ("événements-extra", "é/b"),
+        ] {
+            store.set(namespace, key, vec![1]).await.unwrap();
+        }
+
+        let first = store
+            .list_keys_with_prefix_page("événements", "é/", None, 1)
+            .await
+            .unwrap();
+        assert_eq!(first, ["é/a"]);
+        let second = store
+            .list_keys_with_prefix_page("événements", "é/", Some(&first[0]), 1)
+            .await
+            .unwrap();
+        assert_eq!(second, ["é/z"]);
+        assert!(
+            store
+                .list_keys_with_prefix_page("événements", "é/", Some(&second[0]), 1)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }

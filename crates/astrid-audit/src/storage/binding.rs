@@ -1,5 +1,7 @@
 //! Return the original decoded row only when it belongs to the requested index.
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::{std_specs::iter::IteratorSpec, string::StringSliceAdditionalSpecFns};
 
 verus! {
 /// Host-only storage namespace shared by point operations and atomic batches.
@@ -30,6 +32,101 @@ pub(super) fn system_page_bounds(namespace:&str,prefix:&str,after:Option<&str>)
         ensures encoded@ == namespace@ + seq![':'] + cursor@,
     { system_key(namespace,cursor) });
     (full_prefix,full_after)
+}
+
+/// The logical suffix of a key returned by the scoped storage adapter.
+pub(super) open spec fn projected_key(
+    key: Seq<u8>, namespace: Seq<u8>, full_prefix: Seq<u8>,
+) -> Option<Seq<u8>> {
+    if namespace.len() <= key.len() && full_prefix.len() <= key.len()
+        && key.take(namespace.len() as int) == namespace
+        && key.take(full_prefix.len() as int) == full_prefix
+        && vstd::utf8::is_char_boundary(key, namespace.len() as int)
+    {
+        Some(key.skip(namespace.len() as int))
+    } else {
+        None
+    }
+}
+
+fn project_key(key: &str, namespace: &str, full_prefix: &str) -> (logical: Option<String>)
+    ensures match logical {
+        None => projected_key(key.spec_bytes(), namespace.spec_bytes(), full_prefix.spec_bytes()).is_none(),
+        Some(name) => projected_key(key.spec_bytes(), namespace.spec_bytes(), full_prefix.spec_bytes())
+            == Some(vstd::utf8::encode_utf8(name@)),
+    },
+{
+    let raw = key.as_bytes();
+    let namespace_bytes = namespace.as_bytes();
+    let prefix_bytes = full_prefix.as_bytes();
+    let in_namespace = raw.starts_with(namespace_bytes);
+    let in_prefix = raw.starts_with(prefix_bytes);
+    assert(in_namespace == (namespace_bytes.len() <= raw.len() && raw@.take(namespace_bytes.len() as int) == namespace_bytes@)) by {
+        if in_namespace { assert(raw@.take(namespace_bytes.len() as int) =~= namespace_bytes@); }
+    }
+    assert(in_prefix == (prefix_bytes.len() <= raw.len() && raw@.take(prefix_bytes.len() as int) == prefix_bytes@)) by {
+        if in_prefix { assert(raw@.take(prefix_bytes.len() as int) =~= prefix_bytes@); }
+    }
+    if !in_namespace || !in_prefix || !key.is_char_boundary(namespace.len()) {
+        return None;
+    }
+    let (_, suffix) = key.split_at(namespace.len());
+    Some(suffix.to_owned())
+}
+
+pub(super) open spec fn system_page_render(namespace: &str, prefix: &str) -> spec_fn(String) -> Option<Seq<u8>> {
+    |key: String| projected_key(vstd::utf8::encode_utf8(key@), namespace.spec_bytes(), prefix.spec_bytes())
+}
+
+/// Project the ordered backend page without substituting or reordering keys.
+pub(super) fn project_system_page(
+    keys: Vec<String>, namespace_prefix: &str, full_prefix: &str,
+) -> (page: Vec<String>)
+    ensures
+        page.len() <= keys.len(),
+        page@.map_values(|key: String| vstd::utf8::encode_utf8(key@))
+            == keys@.filter_map(system_page_render(namespace_prefix, full_prefix)),
+{
+    let ghost original = keys@;
+    let ghost render = system_page_render(namespace_prefix, full_prefix);
+    let mut remaining = keys.into_iter();
+    let mut page = Vec::new();
+    let ghost mut n = 0int;
+    loop
+        invariant
+            0 <= n <= original.len(), remaining.remaining() == original.skip(n),
+            original == keys@, render == system_page_render(namespace_prefix, full_prefix),
+            page.len() <= n,
+            page@.map_values(|key: String| vstd::utf8::encode_utf8(key@)) == original.take(n).filter_map(render),
+        decreases original.len() - n,
+    {
+        let Some(key) = remaining.next() else {
+            assert(n == original.len());
+            assert(original.take(n) =~= original);
+            return page;
+        };
+        assert(key == original[n]);
+        let key_text: &str = &key;
+        let ghost before = page@;
+        let logical = project_key(key_text, namespace_prefix, full_prefix);
+        assert(key_text@ == original[n]@);
+        assert(render(original[n]) == projected_key(
+            key_text.spec_bytes(), namespace_prefix.spec_bytes(), full_prefix.spec_bytes()));
+        proof { original.lemma_filter_map_take_succ(render, n); }
+        if let Some(logical) = logical {
+            let ghost bytes = vstd::utf8::encode_utf8(logical@);
+            assert(render(original[n]) == Some(bytes));
+            page.push(logical);
+            assert(page@.map_values(|key: String| vstd::utf8::encode_utf8(key@))
+                =~= before.map_values(|key: String| vstd::utf8::encode_utf8(key@)).push(bytes));
+            assert(before.map_values(|key: String| vstd::utf8::encode_utf8(key@)).push(bytes)
+                =~= original.take(n).filter_map(render) + seq![bytes]);
+        } else {
+            assert(render(original[n]).is_none());
+            assert(original.take(n + 1).filter_map(render) =~= original.take(n).filter_map(render));
+        }
+        proof { n = n + 1; };
+    }
 }
 
 /// Bind all arguments carried to a write in the fixed audit scope.
