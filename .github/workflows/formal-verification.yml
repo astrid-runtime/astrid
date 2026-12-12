@@ -83,8 +83,12 @@ jobs:
 
       - name: Install distribution Bubblewrap
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends bubblewrap
+          # Bubblewrap comes from Ubuntu. Keep unrelated runner repositories out of this step.
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -r "$ubuntu_sources"
+          apt_options=(-o "Dir::Etc::sourcelist=$ubuntu_sources" -o "Dir::Etc::sourceparts=-")
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends bubblewrap
           /usr/bin/bwrap --version
 
       - name: Check launch publication and daemon restart
