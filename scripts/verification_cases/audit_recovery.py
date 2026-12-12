@@ -1299,3 +1299,12 @@ def audit_durability_consumers():
             "validate_checkpoint((),ObjectId::new([0;32]),page,check,translate)",
         ),
     )
+    yield (
+        "audit checkpoint page loader decodes under a different address",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "crate::checkpoint_record::read(id,&record,version,validate)",
+            "crate::checkpoint_record::read(ObjectId::new([0;32]),&record,version,validate)",
+        ),
+    )

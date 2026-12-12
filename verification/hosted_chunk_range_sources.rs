@@ -165,8 +165,11 @@ fn replay_captured_projection<'a,D,M,H,I,F,S,Measure,Start,K,W,A>(id:ObjectId,ow
     result
 }
 
-spec fn captured_measurement<F:Fn(&crate::checkpoint_value::ValueSlot)->Result<(),u8>>(
+spec fn captured_measurement<
+    F:Fn(&crate::checkpoint_value::ValueSlot)->Result<(),u8>,
+>(
     owner:&u64,tree:Option<ObjectId>,totals:crate::checkpoint_totals::NodeTotals,check:F,
+    version:ObjectFormatVersion,
     source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
 ) -> bool {
     match tree {
@@ -175,12 +178,63 @@ spec fn captured_measurement<F:Fn(&crate::checkpoint_value::ValueSlot)->Result<(
             0 <= r < history.len() && (#[trigger] history[r]).0 == root && history[r].1.totals == totals
             && (forall|i:int| 0 <= i < history.len() ==> {
                 let (id,value,_,_,_,page,prior,remaining) = #[trigger] history[i];
-                &&& (exists|record:ObjectRecord| #[trigger] source(*owner,id,record))
+                &&& page.object == id
+                &&& crate::checkpoint_record::ordered(page.node)
+                &&& crate::checkpoint_record::descending(page.node)
+                &&& (exists|record:ObjectRecord| #[trigger] source(*owner,id,record)
+                    && record.contents().1 == version.number()
+                    && record.contents().4 == 0
+                    && record.contents().5 == crate::ObjectClass::Metadata)
                 &&& crate::checkpoint_summary::validated_page(&page,prior@,remaining@,value,check)
                 &&& (forall|key:ObjectId| #[trigger] prior@.contains_key(key) ==>
                     exists|j:int| 0 <= j < i && (#[trigger] history[j]).0 == key && history[j].1 == prior@[key])
             }),
     }
+}
+
+/// Lift the production checkpoint validator's history into the captured-source relation.
+proof fn bind_captured_measurement<Page,F>(
+    owner:&u64,root:ObjectId,summary:crate::checkpoint_summary::ValidatedNode,page:Page,check:F,
+    version:ObjectFormatVersion,source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
+)
+    where Page:Fn((),ObjectId)->Result<((),crate::checkpoint_descent::Loaded),u8>,
+        F:Fn(&crate::checkpoint_value::ValueSlot)->Result<(),u8>,
+    requires crate::checkpoint_summary::validated_checkpoint(root,summary,page,check),
+        forall|before:(),next:(),id:ObjectId,h:crate::checkpoint_descent::Loaded|
+            #[trigger] page.ensures((before,id),Ok((next,h))) ==> h.object == id
+            && crate::checkpoint_record::ordered(h.node) && crate::checkpoint_record::descending(h.node)
+            && (exists|record:ObjectRecord| #[trigger] source(*owner,id,record)
+                && record.contents().1 == version.number()
+                && record.contents().4 == 0
+                && record.contents().5 == crate::ObjectClass::Metadata),
+    ensures captured_measurement(owner,Some(root),summary.totals,check,version,source),
+{
+    let (history,r) = choose|history:Seq<crate::checkpoint_summary::Completion<(),crate::checkpoint_summary::ValidatedNode>>,r:int|
+        0 <= r < history.len() && (#[trigger] history[r]).0 == root && history[r].1 == summary
+        && (forall|i:int| 0 <= i < history.len() ==> {
+            let (id,value,before,next,_,h,prior,remaining) = #[trigger] history[i];
+            &&& page.ensures((before,id),Ok((next,h)))
+            &&& crate::checkpoint_summary::validated_page(&h,prior@,remaining@,value,check)
+            &&& (forall|key:ObjectId| #[trigger] prior@.contains_key(key) ==>
+                exists|j:int| 0 <= j < i && (#[trigger] history[j]).0 == key && history[j].1 == prior@[key])
+        });
+    assert forall|i:int| 0 <= i < history.len() implies {
+        let (id,value,_,_,_,h,prior,remaining) = #[trigger] history[i];
+        &&& h.object == id
+        &&& crate::checkpoint_record::ordered(h.node)
+        &&& crate::checkpoint_record::descending(h.node)
+        &&& (exists|record:ObjectRecord| #[trigger] source(*owner,id,record)
+            && record.contents().1 == version.number()
+            && record.contents().4 == 0
+            && record.contents().5 == crate::ObjectClass::Metadata)
+        &&& crate::checkpoint_summary::validated_page(&h,prior@,remaining@,value,check)
+        &&& (forall|key:ObjectId| #[trigger] prior@.contains_key(key) ==>
+            exists|j:int| 0 <= j < i && (#[trigger] history[j]).0 == key && history[j].1 == prior@[key])
+    } by {
+        let (id,_,before,next,_,h,_,_) = history[i];
+        assert(page.ensures((before,id),Ok((next,h))));
+    }
+    assert(captured_measurement(owner,Some(root),summary.totals,check,version,source));
 }
 
 spec fn captured_audit_selection<F:Fn(&[u8])->Option<u8>,Value:Fn(&crate::checkpoint_value::ValueSlot)->Result<(),u8>>(
@@ -195,7 +249,7 @@ spec fn captured_audit_selection<F:Fn(&[u8])->Option<u8>,Value:Fn(&crate::checkp
         Some(edge) => exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
             #[trigger] crate::hosted_audit_replay::recovery_row::admitted_chain(
                 owner,edge.fields().1,version,check,chain,end,projection,source)
-            && captured_measurement(owner,chain.tree,chain.totals,check_value,source),
+            && captured_measurement(owner,chain.tree,chain.totals,check_value,version,source),
         None => projection.overlay.is_empty_snapshot() && projection.tree.is_none(),
     }
 }
@@ -346,9 +400,13 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Value,Start,K,W,A,Decode,R>(
         match check(key) {Some(e) => Err(e),None => Ok(())}
     };
     let page = |_:(),id:ObjectId| -> (out:Result<((),crate::checkpoint_descent::Loaded),u8>)
-        ensures out matches Ok((_,handle)) ==> handle.object == id && exists|record:std::sync::Arc<ObjectRecord>|
+        ensures out matches Ok((_,handle)) ==> handle.object == id
+            && crate::checkpoint_record::ordered(handle.node) && crate::checkpoint_record::descending(handle.node)
+            && exists|record:std::sync::Arc<ObjectRecord>|
             #[trigger] graph.ensures((owner,id),Ok(record))
             && (source@)(*owner,id,*record)
+            && record.contents().1 == version.number() && record.contents().4 == 0
+            && record.contents().5 == crate::ObjectClass::Metadata
             && crate::checkpoint_record::parsed(&*record,handle.node,validate),
     {
         let record = graph(owner,id)?;
@@ -358,6 +416,15 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Value,Start,K,W,A,Decode,R>(
             Err(_) => Err(errors.1),
         }
     };
+    proof {
+        assert forall|before:(),next:(),id:ObjectId,h:crate::checkpoint_descent::Loaded|
+            #[trigger] page.ensures((before,id),Ok((next,h))) implies h.object == id
+            && crate::checkpoint_record::ordered(h.node) && crate::checkpoint_record::descending(h.node)
+            && (exists|record:ObjectRecord| #[trigger] (source@)(*owner,id,record)
+                && record.contents().1 == version.number()
+                && record.contents().4 == 0
+                && record.contents().5 == crate::ObjectClass::Metadata) by {}
+    }
     let measure = |_:&u64,tree:Option<ObjectId>| -> (out:Result<crate::projection_recovery::Measured<(),()>,u8>)
         ensures out matches Ok(m) ==> m.root == tree && (match tree {
             None => crate::delta_chain::zero(m.totals),
@@ -372,7 +439,7 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Value,Start,K,W,A,Decode,R>(
         requires p == owner,
         ensures out matches Ok(projection) ==> exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
             #[trigger] admitted_chain(owner,head,version,check,chain,end,projection,source@)
-            && captured_measurement(owner,chain.tree,chain.totals,check_value,source@),
+            && captured_measurement(owner,chain.tree,chain.totals,check_value,version,source@),
     {
         let result = replay_captured_projection(head,owner,generation,current,warm,lifecycle,recovery,pending,index,
             current_pending,current_index,reader,format,hash,identify,digest,version,check,measure,start,values,translate);
@@ -388,27 +455,10 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Value,Start,K,W,A,Decode,R>(
                 if let Some(root) = tree {
                     let summary = choose|s:crate::checkpoint_summary::ValidatedNode|
                         #[trigger] crate::checkpoint_summary::validated_checkpoint(root,s,page,check_value) && m.totals == s.totals;
-                    let (history,r) = choose|history:Seq<crate::checkpoint_summary::Completion<(),crate::checkpoint_summary::ValidatedNode>>,r:int|
-                        0 <= r < history.len() && (#[trigger] history[r]).0 == root && history[r].1 == summary
-                        && (forall|i:int| 0 <= i < history.len() ==> {
-                            let (id,value,before,next,_,h,prior,remaining) = #[trigger] history[i];
-                            &&& page.ensures((before,id),Ok((next,h)))
-                            &&& crate::checkpoint_summary::validated_page(&h,prior@,remaining@,value,check_value)
-                            &&& (forall|key:ObjectId| #[trigger] prior@.contains_key(key) ==>
-                                exists|j:int| 0 <= j < i && (#[trigger] history[j]).0 == key && history[j].1 == prior@[key])
-                        });
-                    assert forall|i:int| 0 <= i < history.len() implies
-                        exists|record:ObjectRecord| #[trigger] (source@)(*owner,(#[trigger] history[i]).0,record) by {
-                        let (id,_,before,next,_,h,_,_) = history[i];
-                        assert(page.ensures((before,id),Ok((next,h))));
-                        let record = choose|record:std::sync::Arc<ObjectRecord>|
-                            #[trigger] graph.ensures((owner,id),Ok(record)) && (source@)(*owner,id,*record)
-                            && crate::checkpoint_record::parsed(&*record,h.node,validate);
-                        assert((source@)(*owner,id,*record));
-                    }
-                    assert(captured_measurement(owner,tree,m.totals,check_value,source@));
+                    bind_captured_measurement(owner,root,summary,page,check_value,version,source@);
+                    assert(captured_measurement(owner,tree,m.totals,check_value,version,source@));
                 } else {
-                    assert(captured_measurement(owner,tree,m.totals,check_value,source@));
+                    assert(captured_measurement(owner,tree,m.totals,check_value,version,source@));
                 }
                 assert(admitted_chain(owner,head,version,check,chain,end,*projection,source@));
             }
@@ -446,7 +496,7 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Value,Start,K,W,A,Decode,R>(
                 assert(crate::header_graph::kv_edge(*g.state).unwrap().fields().1 == head);
                 assert(exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
                     #[trigger] admitted_chain(owner,head,version,check,chain,end,p,source@)
-                    && captured_measurement(owner,chain.tree,chain.totals,check_value,source@));
+                    && captured_measurement(owner,chain.tree,chain.totals,check_value,version,source@));
             }
             assert(captured_audit_selection(owner,requested,g,p,version,check,check_value,source@));
         }
