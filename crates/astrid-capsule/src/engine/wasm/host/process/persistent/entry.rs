@@ -1,5 +1,7 @@
 //! Per-process state, the monitor / reader tasks, and reaping primitives.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,17 +34,24 @@ impl From<ExitRecord> for ExitInfo {
 /// Lifecycle phase. Maps to the WIT `process-phase`, which deliberately has
 /// no `reaped` — a reaped id resolves to `no-such-process` instead. The host
 /// spawns synchronously, so it never reports the WIT's transient `starting`.
+///
+/// `Unobserved` is terminal and is not an exit. The monitor's wait failed, so
+/// there is no exit record, and the stored pid must not be signalled once
+/// this phase is stored: the kernel may already have recycled it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
     Running,
     Exited,
+    Unobserved,
 }
 
 impl From<Phase> for ProcessPhase {
     fn from(p: Phase) -> Self {
         match p {
             Phase::Running => ProcessPhase::Running,
-            Phase::Exited => ProcessPhase::Exited,
+            // WIT has no unobserved phase. Project it as exited so status does
+            // not advertise a live pid. `exit` stays empty; wait and stop error.
+            Phase::Exited | Phase::Unobserved => ProcessPhase::Exited,
         }
     }
 }
@@ -90,7 +99,7 @@ impl PersistentEntry {
     pub(super) fn is_live(&self) -> bool {
         self.core
             .lock()
-            .map(|c| c.phase != Phase::Exited)
+            .map(|c| c.phase == Phase::Running)
             .unwrap_or(false)
     }
 
@@ -99,7 +108,7 @@ impl PersistentEntry {
     pub(super) fn info(&self) -> ProcessInfo {
         let c = self.core.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        let running = c.phase != Phase::Exited;
+        let running = c.phase == Phase::Running;
         ProcessInfo {
             id: self.id.clone(),
             label: self.label.clone(),
@@ -130,6 +139,205 @@ pub(super) struct Resolved {
 /// Read the current exit (if any) without holding a lock across `await`.
 pub(super) fn current_exit(core: &Arc<Mutex<ProcessCore>>) -> Option<ExitRecord> {
     core.lock().ok().and_then(|c| c.exit)
+}
+
+/// `true` once the monitor has lost the child. Terminal, with no exit record.
+pub(super) fn is_unobserved(core: &Arc<Mutex<ProcessCore>>) -> bool {
+    // Poison still carries the phase. Treating it as observed would let stop
+    // signal a pid the monitor has already given up.
+    core.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .phase
+        == Phase::Unobserved
+}
+
+/// Signal a stored pid's process group only while the row is `Running`.
+///
+/// The core lock is held across the phase check and the signal, and the
+/// monitor takes the same lock to publish an exit or a lost child and to
+/// release its handle. A caller that sees the exit or the loss therefore
+/// never signals. A caller that saw `Running` has signalled before that was
+/// published, but not necessarily before the kernel reaped the child: the
+/// wait runs outside this lock, so a signal that takes the lock between the
+/// reap and the publication still names the stored pid's group, and the
+/// kernel may have recycled that pid. Closing that window needs the monitor
+/// to learn of the exit before the child is reaped, for example through a
+/// pidfd taken at spawn or a `waitid` that leaves the child unreaped.
+/// `Ok(false)` means nothing was sent because the row is no longer running.
+pub(super) fn signal_running(
+    core: &Arc<Mutex<ProcessCore>>,
+    os_pid: u32,
+    sig: HostSignal,
+) -> Result<bool, ErrorCode> {
+    signal_running_with(core, os_pid, sig, send_signal)
+}
+
+/// [`signal_running`] with the signal function named, so a test can observe
+/// the lock it runs under.
+pub(super) fn signal_running_with(
+    core: &Arc<Mutex<ProcessCore>>,
+    os_pid: u32,
+    sig: HostSignal,
+    signal: impl FnOnce(u32, HostSignal) -> Result<(), ErrorCode>,
+) -> Result<bool, ErrorCode> {
+    let state = core
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state.phase != Phase::Running {
+        return Ok(false);
+    }
+    signal(os_pid, sig).map(|()| true)
+}
+
+/// Whether a failed exit observation means the child is no longer this
+/// process's.
+///
+/// Only the kernel's "no such child" does: another `waitpid` reaped the child,
+/// so its pid is free and may have been recycled, and nothing may signal it.
+/// Every other error leaves the child owned. The pinned standard library does
+/// not retry an interrupted `waitpid`, so an interruption reaches this arm and
+/// says nothing about the child.
+#[cfg(unix)]
+pub(super) fn observation_lost(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(nix::errno::Errno::ECHILD as i32)
+}
+
+/// A live `Child` owns its process handle on Windows, so a wait error cannot
+/// mean another waiter reaped the child. The handle is dropped normally, which
+/// runs `kill_on_drop` on a process this daemon still owns.
+#[cfg(not(unix))]
+pub(super) fn observation_lost(_error: &std::io::Error) -> bool {
+    false
+}
+
+/// The exit observation the monitor awaits, named so a test can supply one.
+type ExitWait<'a> =
+    Pin<Box<dyn Future<Output = std::io::Result<std::process::ExitStatus>> + Send + 'a>>;
+
+/// Await the child's exit, or retire it when the monitor is cancelled.
+///
+/// A lost child returns its error. An interrupted observation is asked again:
+/// it is not a loss, and retiring on it would kill a child that is still
+/// running. Any other error leaves the child owned but unobserved, so the
+/// monitor retires it: it asks once more, kills the child if it still runs,
+/// and waits for that exit.
+pub(super) async fn observe_exit(
+    child: &mut tokio::process::Child,
+    terminate: &CancellationToken,
+    mut wait: impl FnMut(&mut tokio::process::Child) -> ExitWait<'_>,
+) -> std::io::Result<std::process::ExitStatus> {
+    'observe: loop {
+        tokio::select! {
+            biased;
+            status = wait(child) => match status {
+                Ok(status) => return Ok(status),
+                Err(error) if observation_lost(&error) => return Err(error),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue 'observe,
+                Err(_) => return retire_child(child).await,
+            },
+            () = terminate.cancelled() => return retire_child(child).await,
+        }
+    }
+}
+
+/// Retire a child the monitor still holds.
+///
+/// `try_wait` asks the kernel immediately before any signal: an exit that is
+/// already observable is reaped, `ECHILD` means this process no longer owns
+/// the child and its pid is never signalled, an interrupted question is asked
+/// again, and only `Ok(None)` leaves a running child to kill.
+///
+/// The question and the signal do not run under the core lock, so another
+/// waiter can reap the child between them. A leader that has already exited
+/// is reaped and reported; its group is not signalled, because that reap
+/// frees the pid. A child that is reaped after `Ok(None)` and before the
+/// signal leaves the same window that [`signal_running`] documents: the
+/// kernel may have recycled that pid, and the signal then names whatever
+/// owns it.
+pub(super) async fn retire_child(
+    child: &mut tokio::process::Child,
+) -> std::io::Result<std::process::ExitStatus> {
+    retire_child_with(child, tokio::process::Child::try_wait).await
+}
+
+/// [`retire_child`] with the observation named, so a test can interrupt it.
+pub(super) async fn retire_child_with(
+    child: &mut tokio::process::Child,
+    mut try_wait: impl FnMut(
+        &mut tokio::process::Child,
+    ) -> std::io::Result<Option<std::process::ExitStatus>>,
+) -> std::io::Result<std::process::ExitStatus> {
+    loop {
+        match try_wait(child) {
+            Ok(Some(status)) => return Ok(status),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+            Ok(None) => {
+                if let Some(pid) = child.id() {
+                    let signalled = send_signal(pid, HostSignal::Kill).is_ok();
+                    let killed = child.start_kill().is_ok();
+                    if !signalled && !killed {
+                        // The child is still owned. The wait below keeps this
+                        // monitor until the exit is confirmed or the kernel
+                        // says the child is lost.
+                        tracing::warn!(pid, "retirement could not signal a running child");
+                    }
+                }
+                return wait_after_kill(child, |child| Box::pin(child.wait())).await;
+            },
+        }
+    }
+}
+
+/// Await the exit that follows the kill, with the wait named so a test can
+/// fail it.
+///
+/// An interrupted wait is asked again. A lost child stays lost. Any other
+/// failure is answered with one more `try_wait`: the kill has usually made
+/// the exit observable, and a recorded exit is worth more than the error.
+/// When that question says the child was reaped elsewhere, that is returned,
+/// so a pid that may have been recycled is never released as still owned.
+///
+/// A child that is still running keeps its monitor. The kill has been sent,
+/// but `start_kill` disarms `kill_on_drop`, so releasing the handle would
+/// publish a loss and free the row's interlock and capacity while the child
+/// could still run. This loop therefore asks again until the exit is
+/// confirmed or the kernel says the child is no longer this process's.
+pub(super) async fn wait_after_kill(
+    child: &mut tokio::process::Child,
+    mut wait: impl FnMut(&mut tokio::process::Child) -> ExitWait<'_>,
+) -> std::io::Result<std::process::ExitStatus> {
+    loop {
+        match wait(child).await {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if observation_lost(&error) => return Err(error),
+            Err(_) => match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Err(reaped) if observation_lost(&reaped) => return Err(reaped),
+                // Interrupted, unobservable, or still running: the child is
+                // still owned, so no loss is published and the monitor keeps
+                // waiting for a confirmed exit.
+                Err(_) | Ok(None) => continue,
+            },
+            status => return status,
+        }
+    }
+}
+
+/// Release the monitor's handle once a failed observation is published. The
+/// caller holds the core lock.
+///
+/// A lost child is forgotten: another waiter reaped its pid, so the kernel may
+/// have recycled it, and `kill_on_drop` must not signal whatever owns it now.
+/// The pinned Tokio release cannot disarm that on a live `Child`, so the
+/// handle and its descriptor stay open for the life of the daemon. Any other
+/// child is still this process's, so the handle is dropped here. That runs
+/// `kill_on_drop` under the lock and ends a child whose exit could not be
+/// observed before the loss is published.
+pub(super) fn release_unobserved(child: tokio::process::Child, lost: bool) {
+    if lost {
+        std::mem::forget(child);
+    }
 }
 
 /// Await the next non-`None` exit value on a watch receiver.
@@ -166,24 +374,46 @@ pub(super) fn spawn_monitor(
 ) {
     tasks.spawn_on(
         async move {
-            let status = tokio::select! {
-                status = child.wait() => status,
-                () = terminate.cancelled() => {
-                    if let Some(pid) = child.id() {
-                        let _ = send_signal(pid, HostSignal::Kill);
-                        let _ = child.start_kill();
-                    }
-                    child.wait().await
-                },
-            };
+            let os_pid = child.id();
+            // A finished wait wins a tie with retirement: an exit that is
+            // already observable is reported, never replaced by a kill. Only
+            // `ECHILD` is a lost child; any other wait error is retired while
+            // this process still owns it.
+            let status = observe_exit(&mut child, &terminate, |child| Box::pin(child.wait())).await;
             let record = match status {
-                Ok(st) => ExitRecord {
-                    exit_code: st.code(),
-                    signal: exit_signal(&st),
+                Ok(status) => ExitRecord {
+                    exit_code: status.code(),
+                    signal: exit_signal(&status),
                 },
-                Err(_) => ExitRecord {
-                    exit_code: Some(-1),
-                    signal: None,
+                Err(error) => {
+                    {
+                        // Hold the lock from the store through the release of
+                        // the child. A host call signals a stored pid only under
+                        // this lock and only while the phase is `Running`, so no
+                        // signal can land after the loss is published.
+                        let mut state = core
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        state.phase = Phase::Unobserved;
+                        state.exit = None;
+                        state.exited_at = Some(Instant::now());
+                        state.stdin = None;
+                        state.stdin_open = false;
+                        release_unobserved(child, observation_lost(&error));
+                    }
+                    // Wake existing waiters after publishing the loss. The monitor
+                    // still owns cleanup until the retained row is released.
+                    drop(exit_tx);
+                    tracing::warn!(?os_pid, %error, "Failed to observe persistent child exit");
+                    // Nothing is signalled from here. The row keeps its resources
+                    // until it is released or swept: that cancels `terminate`, and
+                    // this task then finishes the cleanup it owns.
+                    terminate.cancelled().await;
+                    if let Some(mount) = cleanup.storage_mount {
+                        mount.close_async().await;
+                    }
+                    drop(cleanup.injection);
+                    return;
                 },
             };
             if let Ok(mut c) = core.lock() {
@@ -259,6 +489,10 @@ pub(super) fn spawn_ring_reader<R>(
 }
 
 /// Request termination while the monitor retains the child through exit.
+///
+/// A row whose monitor lost the child is not signalled once the loss is
+/// published: that monitor has left its wait, so the token only tells it to
+/// finish the cleanup it owns.
 pub(super) fn reap_entry(entry: PersistentEntry) {
     entry.terminate.cancel();
 }
