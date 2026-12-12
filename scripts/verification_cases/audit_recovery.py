@@ -1448,3 +1448,12 @@ def audit_durability_consumers():
             "crate::closure_load::materialize(view.records,ObjectId::new([0;32]))",
         ),
     )
+    yield (
+        "captured replay discards the checkpoint slot before resolving it",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "crate::related_selection::resolve_lookup(slot,resolve_slot)?;",
+            "crate::related_selection::resolve_lookup(Ok(None),resolve_slot)?;",
+        ),
+    )

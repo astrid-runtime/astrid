@@ -1234,15 +1234,25 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
         },
     {
         let slot = match crate::checkpoint_descent::lookup((),tree,key.as_slice(),page) {
-            Ok(slot) => slot,
-            Err(_) => return Err(errors.1),
+            Ok(slot) => Ok(slot),
+            Err(_) => Err(errors.1),
         };
-        if let Some(value) = slot {
-            let bytes = resolve_replay_value(&value,versions,maximum,load,read,errors.2,spill_source)?;
-            Ok(((),Some(bytes)))
-        } else {
-            Ok(((),None))
+        let resolve_slot = |value:&crate::checkpoint_value::ValueSlot| -> (out:Result<Vec<u8>,u8>)
+            ensures out matches Ok(bytes) ==> replay_value_bytes(value,bytes,versions,maximum,load,spill_source@),
+        {
+            resolve_replay_value(value,versions,maximum,load,read,errors.2,spill_source)
+        };
+        let ghost selected_slot = slot;
+        let bytes = crate::related_selection::resolve_lookup(slot,resolve_slot)?;
+        proof {
+            if let Some(raw) = &bytes {
+                let selected = selected_slot.unwrap().unwrap();
+                let value = choose|value:&crate::checkpoint_value::ValueSlot|
+                    *value == selected && #[trigger] resolve_slot.ensures((value,),Ok(*raw));
+                assert(replay_value_bytes(value,*raw,versions,maximum,load,spill_source@));
+            }
         }
+        Ok(((),bytes))
     };
     let prior_bytes = Ghost(|tree:Option<ObjectId>,key:Seq<u8>,bytes:Option<Vec<u8>>|
         captured_checkpoint_bytes(owner,tree,key,bytes,version,versions,maximum,source@));
