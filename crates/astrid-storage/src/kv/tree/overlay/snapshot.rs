@@ -44,6 +44,44 @@ impl OverlayMap {
             && history.len() == rows.len()+1 && history.last() == (next.0,next.1.root,next.2)
     }
 
+    /// A complete batch whose accounting is stated directly over its byte sources.
+    pub(crate) open spec fn accounted_batch<C>(
+        &self,initial:(C,NodeTotals),tree:Option<ObjectId>,rows:Seq<Mutation>,next:(C,Self,NodeTotals),
+        checkpoint:spec_fn(Option<ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
+        replacement:spec_fn(ValueSlot,Vec<u8>)->bool,
+    ) -> bool {
+        exists|history:Seq<batch::State<C>>|
+            history.len() == rows.len()+1
+            && history[0] == (initial.0,self.root,initial.1)
+            && history.last() == (next.0,next.1.root,next.2)
+            && (forall|i:int| 0 <= i < rows.len() ==>
+                batch::accounted(#[trigger] history[i],tree,&rows[i],history[i+1],checkpoint,replacement))
+    }
+
+    pub(crate) proof fn account_recovered_batch<C,E,L,V>(
+        &self,initial:(C,NodeTotals),tree:Option<ObjectId>,id:ObjectId,rows:Seq<Mutation>,lookup:L,value:V,
+        next:(C,Self,NodeTotals),
+        checkpoint:spec_fn(Option<ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
+        replacement:spec_fn(ValueSlot,Vec<u8>)->bool,
+    )
+        where L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C,Option<Vec<u8>>),E>,
+            V:Fn(C,&ValueSlot)->Result<(C,Vec<u8>),E>,
+        requires self.recovered_batch(initial,tree,id,rows,lookup,value,next),
+            forall|c:C,t:Option<ObjectId>,key:&Vec<u8>,state:C,bytes:Option<Vec<u8>>|
+                #[trigger] lookup.ensures((c,t,key),Ok((state,bytes))) ==> checkpoint(t,key@,bytes),
+            forall|c:C,slot:&ValueSlot,state:C,bytes:Vec<u8>|
+                #[trigger] value.ensures((c,slot),Ok((state,bytes))) ==> replacement(*slot,bytes),
+        ensures self.accounted_batch(initial,tree,rows,next,checkpoint,replacement),
+    {
+        let history = choose|history:Seq<batch::State<C>>|
+            #[trigger] batch::history((initial.0,self.root,initial.1),tree,id,rows,lookup,value,history)
+            && history.len() == rows.len()+1 && history.last() == (next.0,next.1.root,next.2);
+        assert forall|i:int| 0 <= i < rows.len() implies
+            batch::accounted(#[trigger] history[i],tree,&rows[i],history[i+1],checkpoint,replacement) by {
+            batch::account_transition(history[i],tree,id,&rows[i],lookup,value,history[i+1],checkpoint,replacement);
+        }
+    }
+
     pub(crate) fn recover<C,E,L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C,Option<Vec<u8>>),E>+Copy,
         V:Fn(C,&ValueSlot)->Result<(C,Vec<u8>),E>+Copy>(self,initial:(C,NodeTotals),tree:Option<ObjectId>,id:ObjectId,
         rows:&[Mutation],lookup:L,value:V) -> (out:Result<(C,Self,NodeTotals),batch::Failure<E>>)

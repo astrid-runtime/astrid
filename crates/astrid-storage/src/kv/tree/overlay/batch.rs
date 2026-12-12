@@ -58,6 +58,66 @@ pub(super) open spec fn history<C,E,L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C
     &&& forall|i:int| 0 <= i < states.len()-1 ==> transition(#[trigger] states[i],tree,id,&rows[i],lookup,value,Ok(states[i+1]))
 }
 
+/// The exact bytes charged by a successful mutation. A prior overlay entry,
+/// including a tombstone, takes precedence over a checkpoint lookup.
+pub(super) open spec fn accounted<C>(
+    before:State<C>,tree:Option<ObjectId>,row:&Mutation,next:State<C>,
+    checkpoint:spec_fn(Option<ObjectId>,Seq<u8>,Bytes)->bool,
+    replacement:spec_fn(ValueSlot,Vec<u8>)->bool,
+) -> bool {
+    exists|pair:(Bytes,Bytes)|
+        #![trigger update::changed(before.1,next.1,row,before.2,next.2,pair,Ok(()))]
+        ({
+            let overlay = traversal::lookup_spec(before.1,row.key@);
+            &&& (if overlay.is_none() { checkpoint(tree,row.key@,pair.0) } else { pair.0.is_none() })
+            &&& (match &row.value {
+                None => pair.1.is_none(),
+                Some(slot) => pair.1 matches Some(bytes) && replacement(*slot,bytes),
+            })
+            &&& update::changed(before.1,next.1,row,before.2,next.2,pair,
+                Ok(()))
+        })
+}
+
+/// Eliminate the reader callbacks from the row proof using their byte contracts.
+pub(super) proof fn account_transition<C,E,L,V>(
+    before:State<C>,tree:Option<ObjectId>,id:ObjectId,row:&Mutation,lookup:L,value:V,next:State<C>,
+    checkpoint:spec_fn(Option<ObjectId>,Seq<u8>,Bytes)->bool,
+    replacement:spec_fn(ValueSlot,Vec<u8>)->bool,
+)
+    where L:Fn(C,Option<ObjectId>,&Vec<u8>)->Result<(C,Bytes),E>,
+        V:Fn(C,&ValueSlot)->Result<(C,Vec<u8>),E>,
+    requires transition(before,tree,id,row,lookup,value,Ok(next)),
+        forall|c:C,t:Option<ObjectId>,key:&Vec<u8>,state:C,bytes:Bytes|
+            #[trigger] lookup.ensures((c,t,key),Ok((state,bytes))) ==> checkpoint(t,key@,bytes),
+        forall|c:C,slot:&ValueSlot,state:C,bytes:Vec<u8>|
+            #[trigger] value.ensures((c,slot),Ok((state,bytes))) ==> replacement(*slot,bytes),
+    ensures accounted(before,tree,row,next,checkpoint,replacement),
+{
+    let pair = choose|pair:(Bytes,Bytes)| #[trigger] installed(before,tree,row,lookup,value,next,pair);
+    let slot = replay_values::borrowed(&row.value);
+    let need = traversal::lookup_spec(before.1,row.key@).is_none();
+    let out = Ok((next.0,pair));
+    assert(replay_values::resolved(before.0,tree,&row.key,slot,need,lookup,value,out));
+    if need {
+        let (state,prior) = choose|state:C,prior:Bytes|
+            #[trigger] lookup.ensures((before.0,tree,&row.key),Ok((state,prior)))
+            && replay_values::finish(state,prior,slot,value,out);
+        assert(pair.0 == prior);
+        assert(checkpoint(tree,row.key@,pair.0));
+        if let Some(v) = slot {
+            assert(value.ensures((state,v),Ok((next.0,pair.1.unwrap()))));
+        }
+    } else {
+        assert(pair.0.is_none());
+        if let Some(v) = slot {
+            assert(value.ensures((before.0,v),Ok((next.0,pair.1.unwrap()))));
+        }
+    }
+    assert(update::changed(before.1,next.1,row,before.2,next.2,pair,Ok(())));
+    assert(accounted(before,tree,row,next,checkpoint,replacement));
+}
+
 /// Absent, deleted and present are distinct observations of an immutable overlay.
 pub(super) open spec fn presence(root:Option<Arc<traversal::Node>>,key:Seq<u8>) -> Option<bool> {
     match traversal::lookup_spec(root,key) {None => None,Some(v) => Some(v.is_some())}

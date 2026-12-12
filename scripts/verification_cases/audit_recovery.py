@@ -1357,3 +1357,13 @@ def audit_durability_consumers():
             #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals),""",
         ),
     )
+    yield (
+        "audit replay row proof substitutes an empty byte pair",
+        Path("crates/astrid-storage/src/kv/tree/overlay/batch.rs"),
+        lambda text: replace_once(
+            text,
+            "    let pair = choose|pair:(Bytes,Bytes)| #[trigger] installed(before,tree,row,lookup,value,next,pair);",
+            "    let pair: (Bytes,Bytes) = (None,None);",
+        ),
+        Path("crates/astrid-storage/src/kv/tree/overlay/batch.rs"),
+    )

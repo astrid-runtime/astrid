@@ -491,6 +491,59 @@ fn resolve_replay_value<L,B>(
     }
 }
 
+spec fn accounted_replay(
+    chain:crate::delta_chain::Chain,projection:crate::memo_projection::Projection<()>,
+    checkpoint:spec_fn(Option<ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
+    replacement:spec_fn(crate::checkpoint_value::ValueSlot,Vec<u8>)->bool,
+) -> bool {
+    exists|history:Seq<crate::delta_replay::Cursor<((),crate::overlay::OverlayMap)>>|
+        #![trigger history.last()]
+        history.len() == chain.newest_first.len()+1
+        && history[0].state.1.is_empty_snapshot() && history[0].totals == chain.totals
+        && history.last().state.1 == projection.overlay && history.last().totals == projection.totals
+        && (forall|i:int| 0 <= i < history.len()-1 ==> {
+            let before = #[trigger] history[i];
+            let after = history[i+1];
+            let row = chain.newest_first@[chain.newest_first.len()-1-i];
+            before.state.1.accounted_batch(((),before.totals),chain.tree,row.mutations@,
+                ((),after.state.1,after.totals),checkpoint,replacement)
+        })
+}
+
+proof fn account_captured_replay<Start,Lookup,Value>(
+    owner:&u64,head:ObjectId,chain:crate::delta_chain::Chain,m:crate::projection_recovery::Measured<(),()>,
+    start:Start,lookup:Lookup,value:Value,history:Seq<crate::delta_replay::Cursor<((),crate::overlay::OverlayMap)>>,
+    projection:crate::memo_projection::Projection<()>,
+    checkpoint:spec_fn(Option<ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool,
+    replacement:spec_fn(crate::checkpoint_value::ValueSlot,Vec<u8>)->bool,
+)
+    where Start:FnOnce(&u64)->(),Lookup:Fn((),Option<ObjectId>,&Vec<u8>)->Result<((),Option<Vec<u8>>),u8>,
+        Value:Fn((),&crate::checkpoint_value::ValueSlot)->Result<((),Vec<u8>),u8>,
+    requires crate::projection_recovery::chain_batches(owner,head,chain,m,start,lookup,value,history,(projection,())),
+        forall|tree:Option<ObjectId>,key:&Vec<u8>,bytes:Option<Vec<u8>>|
+            #[trigger] lookup.ensures(((),tree,key),Ok(((),bytes))) ==> checkpoint(tree,key@,bytes),
+        forall|slot:&crate::checkpoint_value::ValueSlot,bytes:Vec<u8>|
+            #[trigger] value.ensures(((),slot),Ok(((),bytes))) ==> replacement(*slot,bytes),
+    ensures accounted_replay(chain,projection,checkpoint,replacement),
+{
+    hide(crate::overlay::OverlayMap::recovered_batch);
+    hide(crate::overlay::OverlayMap::accounted_batch);
+    assert forall|i:int| 0 <= i < history.len()-1 implies {
+        let before = #[trigger] history[i];
+        let after = history[i+1];
+        let row = chain.newest_first@[chain.newest_first.len()-1-i];
+        before.state.1.accounted_batch(((),before.totals),chain.tree,row.mutations@,
+            ((),after.state.1,after.totals),checkpoint,replacement)
+    } by {
+        let before = history[i];
+        let after = history[i+1];
+        let row = chain.newest_first@[chain.newest_first.len()-1-i];
+        before.state.1.account_recovered_batch(((),before.totals),m.root,row.object,row.mutations@,lookup,value,
+            ((),after.state.1,after.totals),checkpoint,replacement);
+    }
+    assert(accounted_replay(chain,projection,checkpoint,replacement));
+}
+
 proof fn bind_measured_checkpoint<Page,F,Measure>(
     owner:&u64,chain:crate::delta_chain::Chain,measure:Measure,page:Page,check_value:F,
     version:ObjectFormatVersion,source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
@@ -576,6 +629,7 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
 {
     hide(crate::projection_recovery::chain_batches);
     hide(crate::overlay::OverlayMap::recovered_batch);
+    hide(accounted_replay);
     use crate::hosted_audit_replay::recovery_row::{audit_graph_selected,admitted_chain,decode_audit_root_graph};
     let source = Ghost(captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
         generation,current,index@,reader.file.image(),format.scheme,digest@));
@@ -715,14 +769,29 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
             Ok(((),None))
         }
     };
+    let prior_bytes = Ghost(|tree:Option<ObjectId>,key:Seq<u8>,bytes:Option<Vec<u8>>| match tree {
+        None => bytes.is_none(),
+        Some(root) => match bytes {
+            None => crate::checkpoint_descent::finished((),root,key,page,Ok(None)),
+            Some(raw) => exists|slot:crate::checkpoint_value::ValueSlot|
+                #[trigger] crate::checkpoint_descent::finished((),root,key,page,Ok(Some(slot)))
+                && replay_value_bytes(&slot,raw,versions,maximum,load,spill_source@),
+        },
+    });
+    let new_bytes = Ghost(|slot:crate::checkpoint_value::ValueSlot,bytes:Vec<u8>|
+        replay_value_bytes(&slot,bytes,versions,maximum,load,spill_source@));
+    proof {
+        assert forall|tree:Option<ObjectId>,key:&Vec<u8>,bytes:Option<Vec<u8>>|
+            #[trigger] lookup_value.ensures(((),tree,key),Ok(((),bytes))) implies (prior_bytes@)(tree,key@,bytes) by {}
+        assert forall|slot:&crate::checkpoint_value::ValueSlot,bytes:Vec<u8>|
+            #[trigger] read_value.ensures(((),slot),Ok(((),bytes))) implies (new_bytes@)(*slot,bytes) by {}
+    }
     let resolve = |p:&u64,head:ObjectId| -> (out:Result<crate::memo_projection::Projection<()>,u8>)
         requires p == owner,
         ensures out matches Ok(projection) ==> exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
             #[trigger] admitted_chain(owner,head,version,check,chain,end,projection,source@)
             && captured_measurement(owner,chain.tree,chain.totals,value_check@,version,source@)
-            && (exists|m:crate::projection_recovery::Measured<(),()>,history:Seq<crate::delta_replay::Cursor<((),crate::overlay::OverlayMap)>>|
-                #[trigger] crate::projection_recovery::chain_batches(owner,head,chain,m,start,
-                    lookup_value,read_value,history,(projection,()))),
+            && accounted_replay(chain,projection,prior_bytes@,new_bytes@),
     {
         let result = replay_captured_projection(head,owner,generation,current,warm,lifecycle,recovery,pending,index,
             current_pending,current_index,reader,format,hash,identify,digest,version,check,measure,start,(lookup_value,read_value),translate);
@@ -735,6 +804,12 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
                         && #[trigger] crate::projection_recovery::chain_batches(owner,head,chain,m,start,
                             lookup_value,read_value,history,(*projection,())));
                 bind_measured_checkpoint(owner,chain,measure,page,check_value,version,source@,value_check@);
+                let (m,history) = choose|m:crate::projection_recovery::Measured<(),()>,history:Seq<crate::delta_replay::Cursor<((),crate::overlay::OverlayMap)>>|
+                    #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals
+                    && #[trigger] crate::projection_recovery::chain_batches(owner,head,chain,m,start,
+                        lookup_value,read_value,history,(*projection,()));
+                account_captured_replay(owner,head,chain,m,start,lookup_value,read_value,history,
+                    *projection,prior_bytes@,new_bytes@);
                 assert(admitted_chain(owner,head,version,check,chain,end,*projection,source@));
             }
         }
