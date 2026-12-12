@@ -1251,11 +1251,30 @@ pub(super) fn append_sourced_range<E,B>(node:ProofRangeNode,initial:Vec<u8>,vers
                 if range.0 >= end || visit.base >= range.1 {
                     return Err(chunk_range::Error::Outside);
                 }
-                let Some(next) = child_range::admit_range_node(
-                    (visit,record),(depth,node.shape.ends_file,usize::from(count)),(),visit)
-                    else { return Err(chunk_range::Error::Outside); };
-                assert(next.shape.tree_depth as nat == below && next.path == visit && next.record == record);
-                append_sourced_range(next,bytes,version,limits,range,read,source)
+                let context = (depth,node.shape.ends_file,usize::from(count));
+                let step = |state:Vec<u8>,next:ProofRangeNode|
+                    -> (out:Result<Vec<u8>,chunk_range::Error>)
+                    requires next.shape.logical_bytes == visit.length, next.base_offset == visit.base,
+                        next.path == visit, next.record == record, next.shape.tree_depth as nat == below,
+                    ensures out matches Ok(result) ==> result@ == state@
+                        + sourced_range(below,visit,record,range,source@),
+                {
+                    append_sourced_range(next,state,version,limits,range,read,source)
+                };
+                let out = child_range::append_child(
+                    (visit,record),bytes,context,(),visit,
+                    step,|| chunk_range::Error::Outside,
+                );
+                proof {
+                    if let Ok(result) = &out {
+                        let next = choose|next:ProofRangeNode|
+                            child_range::admitted_range_node((visit,record),
+                                context,(),visit,next)
+                            && #[trigger] step.ensures((bytes,next),Ok(*result));
+                        assert(step.ensures((bytes,next),Ok(*result)));
+                    }
+                }
+                out
             };
             let out = child_range::descend_in_order(loaded,initial,visit_child);
             proof {

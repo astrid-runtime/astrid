@@ -888,8 +888,8 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_tree_range.rs"),
         lambda text: replace_once(
             text,
-            "                append_sourced_range(next,bytes,version,limits,range,read,source)",
-            "                Ok(bytes)",
+            "                    append_sourced_range(next,state,version,limits,range,read,source)",
+            "                    Ok(state)",
         ),
     )
     yield (
