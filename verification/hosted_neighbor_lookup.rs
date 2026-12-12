@@ -354,4 +354,37 @@ pub(super) fn observe_range(
     }
     Ok((first.ok_or(Error::Outside)?,previous.ok_or(Error::Outside)?))
 }
+
+/// Emit the admitted leaf slice and retain its full observation from the same payload.
+pub(super) fn emit_leaf_observation<P>(
+    record:&ObjectRecord,version:ObjectFormatVersion,shape:crate::child_range::RangeShape<P>,
+    bounds:(u32,u32),location:(ObjectId,u64),range:(u64,u64),path:Vec<crate::chunk_range::TreeStep>,
+    output:&mut crate::chunk_range::RangeOutput<'_>,
+) -> (out:Result<LoadedChunk,crate::chunk_range::Error>)
+    ensures out matches Ok(chunk) ==> ({
+        let data = record.contents().2;
+        let lo = crate::chunk_range::begin(location.1,range.0);
+        let hi = crate::chunk_range::limit(location.1,range.1,data.len());
+        &&& crate::chunk_range::valid(*record,version,shape.logical_bytes,shape.chunk_count,shape.tree_depth)
+        &&& 0 <= lo <= hi <= data.len()
+        &&& chunk.object == location.0 && chunk.start == location.1 && chunk.path@ == path@
+        &&& chunk.bytes@ == data
+        &&& crate::chunk_range::appended(old(output).snapshot(),final(output).snapshot(),data.subrange(lo,hi))
+    }),
+    out.is_err() ==> final(output).snapshot() == old(output).snapshot(),
+{
+    use crate::chunk_range::{Chunk,Error,emit_admitted};
+    let Ok(admitted) = Chunk::admit_range(record,version,&shape,bounds) else {
+        return Err(Error::Outside);
+    };
+    proof { admitted.observed_payload(); }
+    let payload = admitted.bytes();
+    let remember = |bytes:&[u8]| -> (result:Result<(),Error>)
+        requires bytes@ == payload@,
+        ensures result == Ok(()),
+    { Ok(()) };
+    let written = emit_admitted(Ok(admitted),location.1,range.0,range.1,output,remember)?;
+    written?;
+    Ok(LoadedChunk::retain(location.0,location.1,payload,path))
+}
 }

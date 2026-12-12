@@ -1608,6 +1608,12 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "range leaf observation may retain a different payload from the one emitted",
+        Path("verification/hosted_neighbor_lookup.rs"),
+        lambda text: replace_once(text, "LoadedChunk::retain(location.0,location.1,payload,path)",
+            "LoadedChunk::retain(location.0,location.1,&[],path)"),
+    )
+    yield (
         "range observation may retain a different chunk start",
         Path("verification/hosted_neighbor_lookup.rs"),
         lambda text: replace_once(text, "advance_window(first,before,current.object,current.start,bytes,path,check)",
