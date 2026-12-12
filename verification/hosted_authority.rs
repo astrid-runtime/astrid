@@ -80,6 +80,7 @@ mod file_wire;
 mod chunk_range;
 #[path = "../crates/astrid-storage/src/content_dag/neighbor_lookup.rs"]
 mod neighbor_lookup;
+mod hosted_neighbor_lookup;
 #[path = "../crates/astrid-storage/src/content_dag/boundary.rs"]
 mod chunk_boundary;
 #[path = "../crates/astrid-storage/src/content_dag/child_range.rs"]

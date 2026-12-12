@@ -1,0 +1,64 @@
+//! Bind the production neighbor walk to one owner and captured record source.
+use crate::{ObjectFormatVersion, ObjectId, ObjectRecord, chunk_range::LoadedChunk, file_wire};
+use crate::neighbor_lookup::{OffsetPosition, OffsetStep, OffsetStepError, admitted_step, native_history, read_neighbor};
+use std::sync::Arc;
+use vstd::prelude::*;
+
+verus! {
+pub(super) open spec fn captured_history<P>(
+    owner:u64,root:OffsetPosition<P>,target:u64,version:ObjectFormatVersion,
+    source:spec_fn(u64,ObjectId,ObjectRecord)->bool,chunk:LoadedChunk,
+    nodes:Seq<OffsetPosition<P>>,records:Seq<Arc<ObjectRecord>>,
+) -> bool {
+    nodes.len() > 0 && nodes[0] == root && nodes.len() == records.len()
+    && (forall|i:int| 0 <= i < nodes.len() ==> #[trigger] source(owner,nodes[i].object,*records[i]))
+    && (forall|i:int| 0 <= i < nodes.len()-1 ==> #[trigger]
+        admitted_step(nodes[i],target,*records[i],version,Ok(OffsetStep::Next(nodes[i+1]))))
+    && admitted_step(nodes.last(),target,*records.last(),version,Ok(OffsetStep::Leaf(chunk)))
+}
+
+/// Use the native member loader and dispatcher with the same addressed source at each step.
+pub(super) fn captured_neighbor<P:Copy,E,Read,Missing,Reject>(
+    owner:&u64,root:OffsetPosition<P>,target:u64,version:ObjectFormatVersion,
+    bounds:(u32,u32),fanout:usize,read:Read,missing:Missing,reject:Reject,
+    source:Ghost<spec_fn(u64,ObjectId,ObjectRecord)->bool>,
+) -> (out:Result<LoadedChunk,E>)
+    where Read:Fn(&u64,ObjectId)->Result<Option<Arc<ObjectRecord>>,E>+Copy,
+        Missing:Fn(ObjectId)->E+Copy, Reject:Fn(ObjectId,OffsetStepError)->E,
+    requires forall|id:ObjectId| #[trigger] read.requires((owner,id)),
+        forall|id:ObjectId| #[trigger] missing.requires((id,)),
+        forall|id:ObjectId,e:OffsetStepError| #[trigger] reject.requires((id,e)),
+        forall|id:ObjectId,r:Arc<ObjectRecord>| #[trigger] read.ensures((owner,id),Ok(Some(r))) ==>
+            (source@)(*owner,id,*r),
+    ensures out.is_ok() ==> exists|nodes:Seq<OffsetPosition<P>>,records:Seq<Arc<ObjectRecord>>| #[trigger]
+        captured_history(*owner,root,target,version,source@,out->Ok_0,nodes,records),
+{
+    let load = |object:ObjectId| -> (out:Result<Arc<ObjectRecord>,E>)
+        ensures out matches Ok(record) ==> (source@)(*owner,object,*record),
+    {
+        file_wire::load_member(object,
+            |id:ObjectId| -> (result:Result<Option<Arc<ObjectRecord>>,E>)
+                requires read.requires((owner,id)),
+                ensures read.ensures((owner,id),result),
+            { read(owner,id) },
+            |id:ObjectId| -> (error:E)
+                requires missing.requires((id,)),
+                ensures missing.ensures((id,),error),
+            { missing(id) },
+        )
+    };
+    let out = read_neighbor(root,target,version,bounds,fanout,load,reject);
+    proof {
+        if let Ok(chunk) = &out {
+            let (nodes,records) = choose|nodes:Seq<OffsetPosition<P>>,records:Seq<Arc<ObjectRecord>>|
+                #[trigger] native_history(root,target,version,load,*chunk,nodes,records);
+            assert forall|i:int| 0 <= i < nodes.len() implies
+                #[trigger] (source@)(*owner,nodes[i].object,*records[i]) by {
+                assert(load.ensures((nodes[i].object,),Ok(records[i])));
+            }
+            assert(captured_history(*owner,root,target,version,source@,*chunk,nodes,records));
+        }
+    }
+    out
+}
+}

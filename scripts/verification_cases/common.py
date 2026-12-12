@@ -207,6 +207,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/engine/durable/batch_slots.rs"),
     Path("verification/hosted_chunk_tree_range.rs"),
     Path("verification/hosted_chunk_range_sources.rs"),
+    Path("verification/hosted_neighbor_lookup.rs"),
     Path("crates/astrid-storage/src/content_dag/child_range.rs"),
     Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
     Path("crates/astrid-storage/src/content_dag/neighbor_lookup.rs"),

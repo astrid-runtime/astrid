@@ -1566,6 +1566,11 @@ def audit_durability_consumers():
             "OffsetPosition {object,shape:child.shape,base:child.visit.base,path:child.path}"),
     )
     yield (
+        "captured neighbor walk reads a different owner",
+        Path("verification/hosted_neighbor_lookup.rs"),
+        lambda text: replace_once(text, "{ read(owner,id) }", "{ read(&0u64,id) }"),
+    )
+    yield (
         "neighbor walk changes the target before dispatching a loaded node",
         Path("crates/astrid-storage/src/content_dag/neighbor_lookup.rs"),
         lambda text: replace_once(text, "        let action = step(current,target,record)?;",
