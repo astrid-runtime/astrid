@@ -344,14 +344,18 @@ where
                 })
             })?;
         };
-        let record = delta_record(
-            header.head,
-            header.delta_depth,
-            header.delta_bytes,
+        let head = super::delta_writer::stage(
+            FORMAT_VERSION,
+            &super::delta_writer::DeltaPredecessor {
+                head: header.head,
+                depth: header.delta_depth,
+                bytes: header.delta_bytes,
+            },
             &mutations,
             totals,
+            super::delta::delta_encode_error,
+            |record| self.insert(record),
         )?;
-        let head = self.insert(record)?;
         let delta_bytes = header
             .delta_bytes
             .checked_add(mutation_payload_bytes(&mutations)?)

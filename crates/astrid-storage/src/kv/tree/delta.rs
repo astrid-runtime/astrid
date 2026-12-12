@@ -51,7 +51,6 @@ pub(super) fn delta_record(
     mutations: &[Mutation],
     totals: NodeTotals,
 ) -> StorageResult<ObjectRecord> {
-    use super::delta_writer::EncodeError;
     super::delta_writer::record(
         FORMAT_VERSION,
         previous,
@@ -60,7 +59,12 @@ pub(super) fn delta_record(
         mutations,
         totals,
     )
-    .map_err(|error| match error {
+    .map_err(|error| delta_encode_error(&error))
+}
+
+pub(super) fn delta_encode_error(error: &super::delta_writer::EncodeError) -> StorageError {
+    use super::delta_writer::EncodeError;
+    match error {
         EncodeError::Keys => serialization("KV delta keys are not strictly ordered"),
         EncodeError::Overflow | EncodeError::Row(WriteError::Overflow) => arithmetic_overflow(),
         EncodeError::Row(WriteError::Oversized) => serialization("oversized inline KV delta value"),
@@ -70,7 +74,7 @@ pub(super) fn delta_record(
         EncodeError::References => {
             model_error(&crate::storage_model::ModelError::NonCanonicalReferences)
         },
-    })
+    }
 }
 
 pub(super) fn decode_head(id: ObjectId, record: &ObjectRecord) -> StorageResult<Head> {

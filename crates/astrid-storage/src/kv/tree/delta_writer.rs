@@ -58,6 +58,73 @@ proof fn ordinal_before(a:u32,b:u32)
     assert(x.take(i) =~= y.take(i));
 }
 
+pub(super) open spec fn encodes(
+    r:ObjectRecord,version:ObjectFormatVersion,previous:Option<ObjectId>,
+    depth:u64,bytes:u64,rows:Seq<Mutation>,totals:NodeTotals,
+) -> bool {
+    let f=r.contents();
+    let charge=delta_batch::usage(rows,rows.len() as nat).0;
+    let header=delta_header::Header{depth:(depth+1) as u64,delta_bytes:(bytes+charge) as u64,entries:totals.entries,
+        quota_bytes:totals.quota_bytes,count:rows.len() as u32};
+    &&& 0<rows.len()<=u32::MAX && delta_batch::ordered(rows) && depth<u64::MAX && bytes+charge<=u64::MAX
+    &&& f.0 == ObjectKind::NamespaceMap && f.1 == version.number()
+        && f.4 == totals.logical_bytes && f.5 == ObjectClass::Metadata
+    &&& f.2 == seq![DELTA] + header.wire() + body_prefix(rows, rows.len() as nat)
+    &&& ObjectRecord::labels_ordered(f.3)
+    &&& f.3.map_values(ref_fields())==edge_prefix(previous,rows,rows.len() as nat)
+}
+
+pub(super) struct DeltaPredecessor {
+    pub(super) head: Option<ObjectId>,
+    pub(super) depth: u64,
+    pub(super) bytes: u64,
+}
+
+pub(super) open spec fn encoding_failed<E,Map:FnOnce(&EncodeError)->E>(map:Map,error:E) -> bool {
+    exists|cause:&EncodeError| #[trigger] map.ensures((cause,),error)
+}
+
+/// Stage the exact record produced from this attempt's complete delta.
+pub(super) fn stage<E,Map,Insert>(
+    version:ObjectFormatVersion,previous:&DeltaPredecessor,
+    rows:&[Mutation],totals:NodeTotals,map_error:Map,insert:Insert,
+) -> (out:Result<ObjectId,E>)
+    where Map:FnOnce(&EncodeError)->E, Insert:FnOnce(ObjectRecord)->Result<ObjectId,E>,
+    requires forall|error:&EncodeError| #[trigger] map_error.requires((error,)),
+        forall|r:ObjectRecord| #[trigger] encodes(r,version,previous.head,previous.depth,previous.bytes,rows@,totals)
+            ==> insert.requires((r,)),
+    ensures match out {
+        Ok(head) => exists|r:ObjectRecord| encodes(r,version,previous.head,previous.depth,previous.bytes,rows@,totals)
+            && #[trigger] insert.ensures((r,),Ok(head)),
+        Err(error) => (exists|r:ObjectRecord| encodes(r,version,previous.head,previous.depth,previous.bytes,rows@,totals)
+            && #[trigger] insert.ensures((r,),Err(error)))
+            || encoding_failed(map_error,error),
+    },
+{
+    let r = match record(version,previous.head,previous.depth,previous.bytes,rows,totals) {
+        Ok(r) => r,
+        Err(cause) => {
+            let error = map_error(&cause);
+            assert(encoding_failed(map_error,error));
+            return Err(error);
+        },
+    };
+    assert(encodes(r,version,previous.head,previous.depth,previous.bytes,rows@,totals));
+    let decision = insert(r);
+    match decision {
+        Ok(head) => {
+            assert(exists|record:ObjectRecord| encodes(record,version,previous.head,previous.depth,previous.bytes,rows@,totals)
+                && #[trigger] insert.ensures((record,),Ok(head)));
+            Ok(head)
+        },
+        Err(error) => {
+            assert(exists|record:ObjectRecord| encodes(record,version,previous.head,previous.depth,previous.bytes,rows@,totals)
+                && #[trigger] insert.ensures((record,),Err(error)));
+            Err(error)
+        },
+    }
+}
+
 pub(super) fn record(version:ObjectFormatVersion,previous:Option<ObjectId>,depth:u64,bytes:u64,rows:&[Mutation],totals:NodeTotals)
     -> (out:Result<ObjectRecord,EncodeError>)
     ensures out matches Ok(r) ==> {

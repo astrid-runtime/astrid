@@ -45,6 +45,14 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "tree delta staging may discard the selected predecessor",
+        Path("crates/astrid-storage/src/kv/tree/delta_writer.rs"),
+        lambda text: replace_once(
+            text, "let r = match record(version,previous.head,previous.depth,previous.bytes,rows,totals) {",
+            "let r = match record(version,None,previous.depth,previous.bytes,rows,totals) {",
+        ),
+    )
+    yield (
         "tree delta staging may finish with an unconsumed replacement",
         Path("crates/astrid-storage/src/kv/tree/context/replacement.rs"),
         lambda text: replace_once(
