@@ -1602,6 +1602,12 @@ def audit_durability_consumers():
             "output,expected,None,validate,mismatch,publish,empty"),
     )
     yield (
+        "range publication may validate only the final chunk observation",
+        Path("verification/hosted_indexed_neighbor.rs"),
+        lambda text: replace_once(text, "match observe_range(chunks,profile)",
+            "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
+    )
+    yield (
         "range observation may retain a different chunk start",
         Path("verification/hosted_neighbor_lookup.rs"),
         lambda text: replace_once(text, "advance_window(first,before,current.object,current.start,bytes,path,check)",

@@ -1,6 +1,6 @@
 //! Execute the neighbor walk over the same captured sources used for audit range reads.
 use super::*;
-use crate::hosted_neighbor_lookup::{captured_history, captured_neighbor, captured_boundary, checked_neighbor, publish_observed_window};
+use crate::hosted_neighbor_lookup::{captured_history, captured_neighbor, captured_boundary, checked_neighbor, interior_edge, observe_range, publish_observed_window};
 use crate::neighbor_lookup::{OffsetPosition, OffsetStepError};
 use std::sync::Arc;
 
@@ -179,8 +179,8 @@ pub(super) open spec fn root_observed_edge<P>(
 
 /// Publish a validated range whose exterior edges are checked against captured storage.
 fn publish_indexed_window<P:Copy,D,M,H,I>(
-    output:&chunk_range::RangeOutput<'_>,expected:usize,first:chunk_range::FirstChunk,
-    last:chunk_range::LoadedChunk,object:ObjectId,shape:child_range::RangeShape<P>,
+    output:&chunk_range::RangeOutput<'_>,expected:usize,chunks:&[chunk_range::LoadedChunk],
+    object:ObjectId,shape:child_range::RangeShape<P>,
     version:ObjectFormatVersion,profile:(u32,u32,u32,u64),
     fanout:usize,owner:&u64,generation:u64,current:u64,
     staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
@@ -216,11 +216,16 @@ fn publish_indexed_window<P:Copy,D,M,H,I>(
             staged_or_durable(k,r,staged@,warm,p,pending_records(pending@),
                 current_pending@.dom().union(current_index@.dom()),generation,current,
                 index@,reader.file.image(),format.scheme,digest@);
+        let first = chunks@[0];
+        let last = chunks@.last();
+        let prefix = first.bytes@.take(if first.bytes@.len() < 2 { first.bytes@.len() as int } else { 2 });
         let end = last.start as int + last.bytes@.len();
+        &&& chunks.len() > 0
+        &&& (forall|i:int| 0 < i < chunks.len() ==> #[trigger] interior_edge(chunks@[i-1],chunks@[i],profile))
         &&& expected == output.snapshot().written()
         &&& end <= u64::MAX
         &&& (first.start > 0 ==> root_observed_edge(*owner,object,shape,version,(first.start - 1) as u64,
-            first.path@,false,first.prefix@,profile,source))
+            first.path@,false,prefix,profile,source))
         &&& (if end < shape.logical_bytes {
             root_observed_edge(*owner,object,shape,version,end as u64,last.path@,true,last.bytes@,profile,source)
         } else if shape.chunk_count > 1 {
@@ -264,8 +269,26 @@ fn publish_indexed_window<P:Copy,D,M,H,I>(
         -> (result:Result<(),crate::record_source::Error<chunk_range::Error>>)
         ensures result == Ok(()) ==> root_observed_edge(*owner,object,shape,version,offset,path@,true,bytes@,profile,source@),
     { verify(offset,bytes,path,true) };
-    publish_observed_window(output,expected,first,last,shape.logical_bytes,shape.chunk_count,profile,
+    let (first,last) = match observe_range(chunks,profile) {
+        Ok(observed) => observed,
+        Err(error) => return Err(crate::record_source::Error::Source(error)),
+    };
+    let ghost observed_first = first;
+    let ghost observed_last = last;
+    let out = publish_observed_window(output,expected,first,last,shape.logical_bytes,shape.chunk_count,profile,
         left,right,|| crate::record_source::Error::Source(chunk_range::Error::Overflow),
-        || crate::record_source::Error::Source(chunk_range::Error::Outside))
+        || crate::record_source::Error::Source(chunk_range::Error::Outside));
+    proof {
+        if out == Ok(()) {
+            if observed_first.start > 0 {
+                assert(left.ensures(((observed_first.start - 1) as u64,&observed_first.prefix,&observed_first.path),Ok(())));
+            }
+            let end = observed_last.start as int + observed_last.bytes@.len();
+            if end < shape.logical_bytes {
+                assert(right.ensures((end as u64,&observed_last.bytes,&observed_last.path),Ok(())));
+            }
+        }
+    }
+    out
 }
 }

@@ -282,7 +282,7 @@ pub(super) open spec fn interior_edge(
 }
 
 /// Accumulate the first and last observations using the production window transition.
-fn observe_range(
+pub(super) fn observe_range(
     chunks:&[LoadedChunk],profile:(u32,u32,u32,u64),
 ) -> (out:Result<(crate::chunk_range::FirstChunk,LoadedChunk),crate::chunk_range::Error>)
     requires 256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
