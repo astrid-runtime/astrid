@@ -45,6 +45,14 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "pending audit deletion may dispatch to a different namespace",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(
+            text, "PendingMutation::Delete(key) => delete(NS_HTTP_PENDING,key),",
+            'PendingMutation::Delete(key) => delete("audit:entries",key),',
+        ),
+    )
+    yield (
         "pending audit retirement ignores a mismatched request identity",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(

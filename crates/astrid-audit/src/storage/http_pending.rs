@@ -1,11 +1,10 @@
 //! Maintain pending HTTP request IDs alongside the signed append.
 use astrid_capabilities::AuditEntryId;
 
-use super::binding::{PendingPage, PendingPageStep};
+pub(super) use super::binding::NS_HTTP_PENDING;
+use super::binding::{PendingMutation, PendingPage, PendingPageStep, pending_mutation};
 use super::{AuditError, AuditResult, AuditStorage, KvAuditStorage};
 use crate::entry::{AuditAction, AuditEntry};
-
-pub(super) const NS_HTTP_PENDING: &str = "audit:http_pending";
 
 /// A request enters the index. Only a response linked to its signed record
 /// may clear it. Repeating either transition during append-intent replay is safe.
@@ -47,19 +46,23 @@ impl KvAuditStorage {
     }
 
     pub(super) async fn apply_http_pending_change(&self, entry: &AuditEntry) -> AuditResult<()> {
-        match self.http_pending_change(entry, None).await? {
-            Some(PendingChange::Insert(id)) => self
+        let mutation = match self.http_pending_change(entry, None).await? {
+            Some(PendingChange::Insert(id)) => pending_mutation(id.0.as_bytes(), true),
+            Some(PendingChange::Remove(id)) => pending_mutation(id.0.as_bytes(), false),
+            None => return Ok(()),
+        };
+        match mutation {
+            PendingMutation::Set(key) => self
                 .store
-                .set(NS_HTTP_PENDING, &id.0.to_string(), vec![1])
+                .set(NS_HTTP_PENDING, pending_key_text(&key)?, vec![1])
                 .await
-                .map_err(|error| AuditError::StorageError(error.to_string())),
-            Some(PendingChange::Remove(id)) => self
+                .map_err(storage_error),
+            PendingMutation::Delete(key) => self
                 .store
-                .delete(NS_HTTP_PENDING, &id.0.to_string())
+                .delete(NS_HTTP_PENDING, pending_key_text(&key)?)
                 .await
                 .map(|_| ())
-                .map_err(|error| AuditError::StorageError(error.to_string())),
-            None => Ok(()),
+                .map_err(storage_error),
         }
     }
 }
@@ -169,6 +172,10 @@ impl KvAuditStorage {
                 })?;
         }
     }
+}
+
+pub(super) fn pending_key_text(key: &[u8; 36]) -> AuditResult<&str> {
+    std::str::from_utf8(key).map_err(storage_error)
 }
 
 fn storage_error(error: impl std::fmt::Display) -> AuditError {

@@ -203,6 +203,44 @@ pub(super) fn bind_selected_row<R, Accept: FnOnce(&R) -> bool>(
     if accept(&row) { Some(row) } else { None }
 }
 
+pub(crate) const NS_HTTP_PENDING: &str = "audit:http_pending";
+
+/// A pending-index write carries the canonical key and its selected operation.
+pub(super) enum PendingMutation {
+    Set([u8;36]),
+    Delete([u8;36]),
+}
+
+pub(super) fn pending_mutation(id:&[u8;16], pending:bool) -> (out:PendingMutation)
+    ensures match out {
+        PendingMutation::Set(key) => pending && astrid_core::uuid_text::spells(id@,key@),
+        PendingMutation::Delete(key) => !pending && astrid_core::uuid_text::spells(id@,key@),
+    },
+{
+    let key = astrid_core::uuid_text::encode(id);
+    if pending { PendingMutation::Set(key) } else { PendingMutation::Delete(key) }
+}
+
+/// Dispatch a logical audit key to exactly the selected storage mutation.
+pub(super) fn dispatch_pending_mutation<T,Set,Delete>(
+    id:&[u8;16], pending:bool, set:Set, delete:Delete,
+) -> (out:T)
+    where Set:FnOnce(&str,[u8;36])->T, Delete:FnOnce(&str,[u8;36])->T,
+    requires
+        forall|key:[u8;36]| pending && astrid_core::uuid_text::spells(id@,key@)
+            ==> set.requires((NS_HTTP_PENDING,key)),
+        forall|key:[u8;36]| !pending && astrid_core::uuid_text::spells(id@,key@)
+            ==> delete.requires((NS_HTTP_PENDING,key)),
+    ensures exists|key:[u8;36]| #[trigger] astrid_core::uuid_text::spells(id@,key@)
+        && if pending { set.ensures((NS_HTTP_PENDING,key),out) }
+            else { delete.ensures((NS_HTTP_PENDING,key),out) },
+{
+    match pending_mutation(id,pending) {
+        PendingMutation::Set(key) => set(NS_HTTP_PENDING,key),
+        PendingMutation::Delete(key) => delete(NS_HTTP_PENDING,key),
+    }
+}
+
 /// A completion can retire only its referenced pending request.
 pub(super) fn pending_retirement<K,Id,Linked>(
     target:u128, request:Option<&K>, identity:Id, linked:Linked,

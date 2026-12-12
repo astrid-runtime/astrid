@@ -1,4 +1,5 @@
-use super::http_pending::{NS_HTTP_PENDING, PendingChange};
+use super::binding::dispatch_pending_mutation;
+use super::http_pending::{PendingChange, pending_key_text};
 use super::key_types::SessionSequence;
 use super::{
     AuditStorage, ChainMetadata, DEFAULT_SEGMENT_MAX_BYTES, DEFAULT_SEGMENT_MAX_ENTRIES,
@@ -75,15 +76,21 @@ impl PreparedBatch {
         append_stored_values(&mut mutations, NS_SESSION_ENTRIES, session_indexes)?;
         append_stored_values(&mut mutations, NS_COMMITTED_ENTRIES, committed_entries)?;
         for (id, pending) in http_pending {
-            let key = kv_key(NS_HTTP_PENDING, &id.0.to_string())?;
-            mutations.push(if pending {
-                KvBatchMutation::Set {
-                    key,
-                    value: vec![1],
-                }
-            } else {
-                KvBatchMutation::Delete { key }
-            });
+            mutations.push(dispatch_pending_mutation(
+                id.0.as_bytes(),
+                pending,
+                |namespace, bytes| -> AuditResult<KvBatchMutation> {
+                    let key = kv_key(namespace, pending_key_text(&bytes)?)?;
+                    Ok(KvBatchMutation::Set {
+                        key,
+                        value: vec![1],
+                    })
+                },
+                |namespace, bytes| -> AuditResult<KvBatchMutation> {
+                    let key = kv_key(namespace, pending_key_text(&bytes)?)?;
+                    Ok(KvBatchMutation::Delete { key })
+                },
+            )?);
         }
         append_global_change(&mut conditions, &mut mutations, global_expected, &global)?;
         KvMutationBatch::new(conditions, mutations)
