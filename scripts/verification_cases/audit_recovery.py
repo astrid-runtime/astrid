@@ -1376,3 +1376,12 @@ def audit_durability_consumers():
             "crate::spill_record::valid_payload(&record,versions.0,length) && bytes@ == Seq::<u8>::empty()\n            },\n    }\n}\n\nproof fn bind_captured_slot",
         ),
     )
+    yield (
+        "captured audit lookup starts at a substituted checkpoint root",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "crate::checkpoint_descent::lookup((),tree,key.as_slice(),page)",
+            "crate::checkpoint_descent::lookup((),Some(ObjectId::new([0;32])),key.as_slice(),page)",
+        ),
+    )

@@ -434,17 +434,122 @@ proof fn bind_captured_slot<L>(
     }
 }
 
-/// Hide the concrete lookup closure while retaining the recorded replacement
-/// sources and the byte accounting relation for the same replay history.
-spec fn captured_replacements(
-    owner:&u64,chain:crate::delta_chain::Chain,projection:crate::memo_projection::Projection<()>,
+spec fn captured_page_at(
+    owner:&u64,address:crate::checkpoint_descent::Address,body:crate::checkpoint_descent::Body,
+    version:ObjectFormatVersion,source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
+) -> bool {
+    let id = crate::checkpoint_descent::id(address);
+    exists|record:ObjectRecord,h:crate::checkpoint_descent::Loaded|
+        #![trigger source(*owner,id,record), crate::checkpoint_page::agrees(address,h)]
+        source(*owner,id,record)
+        && record.contents().1 == version.number() && record.contents().4 == 0
+        && record.contents().5 == crate::ObjectClass::Metadata
+        && crate::checkpoint_page::agrees(address,h)
+        && h.node.contents() == body
+}
+
+spec fn captured_checkpoint_slot(
+    owner:&u64,root:ObjectId,key:Seq<u8>,slot:Option<crate::checkpoint_value::ValueSlot>,
+    version:ObjectFormatVersion,source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
+) -> bool {
+    exists|path:Seq<crate::checkpoint_descent::Hop<()>>,at:crate::checkpoint_descent::Address,
+        rows:Vec<crate::checkpoint_leaf::Entry<crate::checkpoint_value::ValueSlot>>|
+        #![trigger captured_page_at(owner,at,crate::checkpoint_walk::Contents::Leaf(rows),version,source),path.len()]
+        (if path.len() == 0 {at} else {path[0].0.1}) == crate::checkpoint_range::Page::Root(root)
+        && (forall|i:int| 0 <= i < path.len() ==> {
+            let hop = #[trigger] path[i];
+            let next = if i+1 < path.len() {path[i+1].0.1} else {at};
+            &&& crate::checkpoint_descent::edge(hop.0.1,next,key,hop.1,hop.2,hop.3)
+            &&& captured_page_at(owner,hop.0.1,crate::checkpoint_walk::Contents::Branch(hop.1,hop.2),version,source)
+        })
+        && captured_page_at(owner,at,crate::checkpoint_walk::Contents::Leaf(rows),version,source)
+        && crate::checkpoint_descent::slot(rows@,key,slot)
+}
+
+proof fn capture_accepted_page<Page>(
+    owner:&u64,address:crate::checkpoint_descent::Address,body:crate::checkpoint_descent::Body,
+    version:ObjectFormatVersion,source:spec_fn(u64,ObjectId,ObjectRecord)->bool,page:Page,
+)
+    where Page:Fn((),ObjectId)->Result<((),crate::checkpoint_descent::Loaded),u8>,
+    requires crate::checkpoint_descent::accepted(((),address),(),body,page),
+        forall|id:ObjectId,h:crate::checkpoint_descent::Loaded|
+            #[trigger] page.ensures(((),id),Ok(((),h))) ==>
+                exists|record:ObjectRecord| #[trigger] source(*owner,id,record)
+                    && record.contents().1 == version.number() && record.contents().4 == 0
+                    && record.contents().5 == crate::ObjectClass::Metadata,
+    ensures captured_page_at(owner,address,body,version,source),
+{
+    let id = crate::checkpoint_descent::id(address);
+    let handle = choose|handle:crate::checkpoint_descent::Loaded|
+        #[trigger] page.ensures(((),id),Ok(((),handle))) && crate::checkpoint_page::agrees(address,handle)
+        && handle.node.contents() == body;
+    assert(page.ensures(((),id),Ok(((),handle))));
+}
+
+proof fn bind_captured_checkpoint_slot<Page>(
+    owner:&u64,root:ObjectId,key:Seq<u8>,slot:Option<crate::checkpoint_value::ValueSlot>,
+    version:ObjectFormatVersion,source:spec_fn(u64,ObjectId,ObjectRecord)->bool,page:Page,
+)
+    where Page:Fn((),ObjectId)->Result<((),crate::checkpoint_descent::Loaded),u8>,
+    requires crate::checkpoint_descent::finished((),root,key,page,Ok(slot)),
+        forall|id:ObjectId,h:crate::checkpoint_descent::Loaded|
+            #[trigger] page.ensures(((),id),Ok(((),h))) ==>
+                exists|record:ObjectRecord| #[trigger] source(*owner,id,record)
+                    && record.contents().1 == version.number() && record.contents().4 == 0
+                    && record.contents().5 == crate::ObjectClass::Metadata,
+    ensures captured_checkpoint_slot(owner,root,key,slot,version,source),
+{
+    reveal(crate::checkpoint_descent::finished);
+    let (path,at) = choose|path:Seq<crate::checkpoint_descent::Hop<()>>,at:((),crate::checkpoint_descent::Address)|
+        #[trigger] crate::checkpoint_descent::reached(path,(),root,at,key,page)
+        && crate::checkpoint_descent::terminal(at,key,page,Ok(slot));
+    let rows = choose|rows:Vec<crate::checkpoint_leaf::Entry<crate::checkpoint_value::ValueSlot>>|
+        #[trigger] crate::checkpoint_descent::accepted(at,(),crate::checkpoint_walk::Contents::Leaf(rows),page)
+        && crate::checkpoint_descent::slot(rows@,key,slot);
+    capture_accepted_page(owner,at.1,crate::checkpoint_walk::Contents::Leaf(rows),version,source,page);
+    reveal(crate::checkpoint_descent::reached);
+    assert forall|i:int| 0 <= i < path.len() implies {
+        let hop = #[trigger] path[i];
+        let next = if i+1 < path.len() {path[i+1].0.1} else {at.1};
+        &&& crate::checkpoint_descent::edge(hop.0.1,next,key,hop.1,hop.2,hop.3)
+        &&& captured_page_at(owner,hop.0.1,crate::checkpoint_walk::Contents::Branch(hop.1,hop.2),version,source)
+    } by {
+        let hop = path[i];
+        let next = if i+1 < path.len() {path[i+1].0} else {at};
+        assert(crate::checkpoint_descent::step(hop,next,key,page));
+        capture_accepted_page(owner,hop.0.1,crate::checkpoint_walk::Contents::Branch(hop.1,hop.2),version,source,page);
+    }
+    assert(captured_checkpoint_slot(owner,root,key,slot,version,source));
+}
+
+spec fn captured_checkpoint_bytes(
+    owner:&u64,tree:Option<ObjectId>,key:Seq<u8>,bytes:Option<Vec<u8>>,version:ObjectFormatVersion,
     versions:(ObjectFormatVersion,ObjectFormatVersion,ObjectFormatVersion),maximum:u32,
     source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
 ) -> bool {
+    match tree {
+        None => bytes.is_none(),
+        Some(root) => match bytes {
+            None => captured_checkpoint_slot(owner,root,key,None,version,source),
+            Some(raw) => exists|slot:crate::checkpoint_value::ValueSlot|
+                #[trigger] captured_checkpoint_slot(owner,root,key,Some(slot),version,source)
+                && captured_slots(owner,slot,raw,versions,maximum,source),
+        },
+    }
+}
+
+/// Retain both captured value sources in the same replay history.
+spec fn captured_replay_bytes(
+    owner:&u64,chain:crate::delta_chain::Chain,projection:crate::memo_projection::Projection<()>,
+    versions:(ObjectFormatVersion,ObjectFormatVersion,ObjectFormatVersion),maximum:u32,
+    source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
+    version:ObjectFormatVersion,
+) -> bool {
     let replacement:spec_fn(crate::checkpoint_value::ValueSlot,Vec<u8>)->bool =
         |slot,bytes| captured_slots(owner,slot,bytes,versions,maximum,source);
-    exists|checkpoint:spec_fn(Option<ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool|
-        #[trigger] accounted_replay(chain,projection,checkpoint,replacement)
+    let checkpoint:spec_fn(Option<ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool =
+        |tree,key,bytes| captured_checkpoint_bytes(owner,tree,key,bytes,version,versions,maximum,source);
+    accounted_replay(chain,projection,checkpoint,replacement)
 }
 
 spec fn captured_audit_selection<F:Fn(&[u8])->Option<u8>>(
@@ -463,7 +568,7 @@ spec fn captured_audit_selection<F:Fn(&[u8])->Option<u8>>(
             && captured_measurement(owner,chain.tree,chain.totals,
                 |slot| valid_captured_value(slot,versions,maximum,|id,record| source(*owner,id,record),
                     |id| choose|record:ObjectRecord| #[trigger] source(*owner,id,record)),version,source)
-            && captured_replacements(owner,chain,projection,versions,maximum,source),
+            && captured_replay_bytes(owner,chain,projection,versions,maximum,source,version),
         None => projection.overlay.is_empty_snapshot() && projection.tree.is_none(),
     }
 }
@@ -848,20 +953,25 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
             Ok(((),None))
         }
     };
-    let prior_bytes = Ghost(|tree:Option<ObjectId>,key:Seq<u8>,bytes:Option<Vec<u8>>| match tree {
-        None => bytes.is_none(),
-        Some(root) => match bytes {
-            None => crate::checkpoint_descent::finished((),root,key,page,Ok(None)),
-            Some(raw) => exists|slot:crate::checkpoint_value::ValueSlot|
-                #[trigger] crate::checkpoint_descent::finished((),root,key,page,Ok(Some(slot)))
-                && replay_value_bytes(&slot,raw,versions,maximum,load,spill_source@),
-        },
-    });
+    let prior_bytes = Ghost(|tree:Option<ObjectId>,key:Seq<u8>,bytes:Option<Vec<u8>>|
+        captured_checkpoint_bytes(owner,tree,key,bytes,version,versions,maximum,source@));
     let new_bytes = Ghost(|slot:crate::checkpoint_value::ValueSlot,bytes:Vec<u8>|
         captured_slots(owner,slot,bytes,versions,maximum,source@));
     proof {
         assert forall|tree:Option<ObjectId>,key:&Vec<u8>,bytes:Option<Vec<u8>>|
-            #[trigger] lookup_value.ensures(((),tree,key),Ok(((),bytes))) implies (prior_bytes@)(tree,key@,bytes) by {}
+            #[trigger] lookup_value.ensures(((),tree,key),Ok(((),bytes))) implies (prior_bytes@)(tree,key@,bytes) by {
+            if let Some(root) = tree {
+                if let Some(raw) = bytes {
+                    let slot = choose|slot:crate::checkpoint_value::ValueSlot|
+                        #[trigger] crate::checkpoint_descent::finished((),root,key@,page,Ok(Some(slot)))
+                        && replay_value_bytes(&slot,raw,versions,maximum,load,spill_source@);
+                    bind_captured_checkpoint_slot(owner,root,key@,Some(slot),version,source@,page);
+                    bind_captured_slot(owner,&slot,raw,versions,maximum,load,source@);
+                } else {
+                    bind_captured_checkpoint_slot(owner,root,key@,None,version,source@,page);
+                }
+            }
+        }
         assert forall|slot:&crate::checkpoint_value::ValueSlot,bytes:Vec<u8>|
             #[trigger] read_value.ensures(((),slot),Ok(((),bytes))) implies (new_bytes@)(*slot,bytes) by {
             bind_captured_slot(owner,slot,bytes,versions,maximum,load,source@);
@@ -872,7 +982,7 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
         ensures out matches Ok(projection) ==> exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
             #[trigger] admitted_chain(owner,head,version,check,chain,end,projection,source@)
             && captured_measurement(owner,chain.tree,chain.totals,value_check@,version,source@)
-            && captured_replacements(owner,chain,projection,versions,maximum,source@),
+            && captured_replay_bytes(owner,chain,projection,versions,maximum,source@,version),
     {
         let result = replay_captured_projection(head,owner,generation,current,warm,lifecycle,recovery,pending,index,
             current_pending,current_index,reader,format,hash,identify,digest,version,check,measure,start,(lookup_value,read_value),translate);
@@ -891,7 +1001,7 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
                         lookup_value,read_value,history,(*projection,()));
                 account_captured_replay(owner,head,chain,m,start,lookup_value,read_value,history,
                     *projection,prior_bytes@,new_bytes@);
-                assert(captured_replacements(owner,chain,*projection,versions,maximum,source@));
+                assert(captured_replay_bytes(owner,chain,*projection,versions,maximum,source@,version));
                 assert(admitted_chain(owner,head,version,check,chain,end,*projection,source@));
             }
         }
@@ -929,7 +1039,7 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
                 assert(exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
                     #[trigger] admitted_chain(owner,head,version,check,chain,end,p,source@)
                     && captured_measurement(owner,chain.tree,chain.totals,value_check@,version,source@)
-                    && captured_replacements(owner,chain,p,versions,maximum,source@));
+                    && captured_replay_bytes(owner,chain,p,versions,maximum,source@,version));
             }
             assert(captured_audit_selection(owner,requested,g,p,version,check,source@,versions,maximum));
         }
