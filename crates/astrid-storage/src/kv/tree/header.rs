@@ -517,10 +517,13 @@ pub(super) fn read_kv_graph<P, E: KvProjectionEngine<P>>(
 ) -> StorageResult<(crate::storage_model::header_graph::Graph, Option<ObjectId>)> {
     use crate::storage_model::header_graph::{self, Error, Invalid, KvError};
     header_graph::read_kv(owner, root, FORMAT_VERSION, |principal, id| {
-        engine
-            .load_shared_kv_object_for(principal, id)
-            .map_err(|e| map_engine(&e))?
-            .ok_or_else(|| map_engine(&ModelError::MissingObject(id).into()))
+        header_graph::require_address(
+            principal,
+            id,
+            |principal, id| engine.load_shared_kv_object_for(principal, id),
+            |error| map_engine(&error),
+            |id| map_engine(&ModelError::MissingObject(id).into()),
+        )
     })
     .map_err(|e| match e {
         KvError::Graph(Error::Read(e)) => e,

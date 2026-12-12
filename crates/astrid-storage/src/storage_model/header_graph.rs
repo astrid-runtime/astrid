@@ -112,6 +112,28 @@ pub(crate) open spec fn kv_edge(state:ObjectRecord) -> Option<ObjectReference> {
     super::reference_lookup::selected(refs,KV@,0,refs.len() as int)
 }
 
+/// Require the object at the exact owner and address selected by the graph.
+pub(crate) fn require_address<P,E,F,L,Map,Missing>(
+    owner:&P,id:ObjectId,load:L,map:Map,missing:Missing,
+) -> (out:Result<Arc<ObjectRecord>,E>)
+    where L:FnOnce(&P,ObjectId)->Result<Option<Arc<ObjectRecord>>,F>,
+        Map:FnOnce(F)->E,Missing:FnOnce(ObjectId)->E,
+    requires load.requires((owner,id)),
+        load.ensures((owner,id),Ok(None)) ==> missing.requires((id,)),
+        forall|e:F| #[trigger] load.ensures((owner,id),Err(e)) ==> map.requires((e,)),
+    ensures match out {
+        Ok(record) => load.ensures((owner,id),Ok(Some(record))),
+        Err(error) => (load.ensures((owner,id),Ok(None)) && missing.ensures((id,),error))
+            || exists|e:F| #[trigger] load.ensures((owner,id),Err(e)) && map.ensures((e,),error),
+    },
+{
+    match load(owner,id) {
+        Ok(Some(record)) => Ok(record),
+        Ok(None) => Err(missing(id)),
+        Err(error) => Err(map(error)),
+    }
+}
+
 /// Resolve the optional KV component from the state owned by this root's commit.
 pub(crate) fn read_kv<P,E,L>(owner:&P,root:RootState,v:ObjectFormatVersion,load:L)
     -> (out:Result<(Graph,Option<ObjectId>),KvError<E>>)

@@ -112,20 +112,28 @@ fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Translate>(
     let load = |p:&u64,id:ObjectId| -> (out:Result<Arc<ObjectRecord>,u8>)
         ensures out matches Ok(record) ==> (source@)(*p,id,*record),
     {
-        if *p != *owner { return Err(6u8); }
-        let value = match captured_object(id,p,generation,current,staged,warm,lifecycle,recovery,pending,index,
-            current_pending,current_index,reader,format,hash,identify,digest) {
-            Ok(Some(record)) => record,
-            _ => return Err(6u8),
-        };
-        let record = crate::record_source::shared(&value);
-        proof {
-            let ghost shared = *record;
-            copy_captured_record(id,shared,value,staged@,warm,*p,pending_records(pending@),
-                current_pending@.dom().union(current_index@.dom()),(generation,current),
-                index@,reader.file.image(),format.scheme,digest@);
-        }
-        Ok(record)
+        crate::header_graph::require_address(p,id,
+            |subject:&u64,address:ObjectId| -> (out:Result<Option<Arc<ObjectRecord>>,u8>)
+                ensures out matches Ok(Some(record)) ==> (source@)(*subject,address,*record),
+            {
+                if *subject != *owner { return Err(6u8); }
+                let value = match captured_object(address,subject,generation,current,staged,warm,lifecycle,recovery,pending,index,
+                    current_pending,current_index,reader,format,hash,identify,digest) {
+                    Ok(Some(record)) => record,
+                    Ok(None) => return Ok(None),
+                    Err(_) => return Err(6u8),
+                };
+                let record = crate::record_source::shared(&value);
+                proof {
+                    let ghost shared = *record;
+                    copy_captured_record(address,shared,value,staged@,warm,*subject,pending_records(pending@),
+                        current_pending@.dom().union(current_index@.dom()),(generation,current),
+                        index@,reader.file.image(),format.scheme,digest@);
+                }
+                Ok(Some(record))
+            },
+            |_:u8| -> (e:u8) ensures e == 6u8, {6u8},
+            |_:ObjectId| -> (e:u8) ensures e == 6u8, {6u8})
     };
     let graph = |p:&u64,root:crate::RootState|
         -> (out:Result<(crate::header_graph::Graph,Option<ObjectId>),u8>)

@@ -1654,6 +1654,14 @@ def audit_durability_consumers():
             "super::projection::replay_captured_projection(ObjectId::new([0;32]),p,version,check,load,source,"),
     )
     yield (
+        "audit graph read loses the selected storage address",
+        Path("crates/astrid-storage/src/storage_model/header_graph.rs"),
+        lambda text: replace_once(text,
+            "Ok(record) => load.ensures((owner,id),Ok(Some(record))),",
+            "Ok(record) => exists|other:ObjectId| #[trigger] load.ensures((owner,other),Ok(Some(record))),"),
+        Path("verification/hosted_indexed_audit_projection.rs"),
+    )
+    yield (
         "captured audit recovery may read its graph at a different commit",
         Path("verification/hosted_indexed_audit_projection.rs"),
         lambda text: replace_once(text,
