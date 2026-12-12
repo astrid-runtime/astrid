@@ -1566,6 +1566,12 @@ def audit_durability_consumers():
             "OffsetPosition {object,shape:child.shape,base:child.visit.base,path:child.path}"),
     )
     yield (
+        "right boundary checks a prefix from the wrong chunk",
+        Path("crates/astrid-storage/src/content_dag/boundary.rs"),
+        lambda text: replace_once(text, "let prefix = neighbor_prefix(&right.bytes);",
+            "let prefix = neighbor_prefix(left);"),
+    )
+    yield (
         "captured neighbor walk uses a different storage address",
         Path("verification/hosted_indexed_neighbor.rs"),
         lambda text: replace_once(text, "captured_object(id,p,generation", "captured_object(ObjectId::new([0;32]),p,generation"),

@@ -1,5 +1,6 @@
 use super::chunk_range::{
-    RightBoundary, canonical_byte_cut, right_boundary, scan_masks, verify_new_edge,
+    LoadedChunk, RightBoundary, canonical_byte_cut, neighbor_prefix, right_boundary, scan_masks,
+    verify_new_edge,
 };
 #[cfg(verus_keep_ghost)]
 use super::chunk_range::{byte_cut_result, profile_masks};
@@ -149,6 +150,33 @@ pub(super) fn check_new_edge<Edge,E>(
         else { Err(invalid) }
     };
     verify_new_edge(edge,known,validate)
+}
+
+/// Validate a fresh edge using the exact prefix of the chunk loaded at the right offset.
+pub(super) fn check_successor<Edge,E,Load>(
+    edge:Edge,known:bool,offset:u64,left:&[u8],profile:(u32,u32,u32,u64),load:Load,invalid:E,
+) -> (out:Result<Option<Edge>,E>)
+    where Load:FnOnce(u64)->Result<LoadedChunk,E>,
+    requires 256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+        !known ==> load.requires((offset,)),
+    ensures if known { out == Ok(None) } else {
+        match out {
+            Ok(Some(verified)) => verified == edge && (exists|right:LoadedChunk| #[trigger]
+                load.ensures((offset,),Ok(right)) && checked_boundary(left@,
+                    right.bytes@.take(if right.bytes@.len() < 2 { right.bytes@.len() as int } else { 2 }),
+                    false,profile,true)),
+            Ok(None) => false,
+            Err(error) => load.ensures((offset,),Err(error)) || (error == invalid &&
+                (exists|right:LoadedChunk| #[trigger] load.ensures((offset,),Ok(right)) &&
+                    checked_boundary(left@,right.bytes@.take(if right.bytes@.len() < 2 {
+                        right.bytes@.len() as int } else { 2 }),false,profile,false))),
+        }
+    },
+{
+    if known { return Ok(None); }
+    let right = load(offset)?;
+    let prefix = neighbor_prefix(&right.bytes);
+    check_new_edge(edge,false,left,prefix,profile,invalid)
 }
 
 /// Validate the terminal chunk or return the exact byte to load for a neighbor check.

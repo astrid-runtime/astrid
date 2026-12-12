@@ -4,7 +4,7 @@ use crate::storage_model::{ObjectId, ObjectKind, ObjectRecord};
 
 use crate::content_dag::{
     CHUNK_TREE_FANOUT, ChunkingProfile, ContentError, FORMAT_VERSION,
-    boundary::{check_new_edge, check_right_boundary},
+    boundary::{check_new_edge, check_right_boundary, check_successor},
     file_wire,
 };
 
@@ -345,31 +345,38 @@ impl<'a> BoundaryWindow<'a> {
         last: &LoadedChunk,
     ) -> Result<(), ContentReadError<S::Error>> {
         let last_end = last.end().ok_or(ContentError::LengthOverflow)?;
+        let profile = (
+            shape.profile.minimum_bytes(),
+            shape.profile.average_bytes(),
+            shape.profile.maximum_bytes(),
+            shape.profile.gear_seed(),
+        );
         if let Some(offset) = check_right_boundary(
             last_end,
             logical_bytes,
             shape.chunk_count,
             &last.bytes,
-            (
-                shape.profile.minimum_bytes(),
-                shape.profile.average_bytes(),
-                shape.profile.maximum_bytes(),
-                shape.profile.gear_seed(),
-            ),
+            profile,
             ContentError::InvalidObject {
                 object: last.object,
                 detail: "final chunk violates the declared FastCDC profile",
             },
         )? {
             let edge = edge_after(&last.path, content, shape.profile)?;
-            if !self.is_verified(edge) {
-                let next = load_chunk_at_offset(source, content, shape, 0, offset, Vec::new())?;
-                self.validate_edge(
-                    last,
-                    chunk_range::neighbor_prefix(&next.bytes),
-                    edge,
-                    shape.profile,
-                )?;
+            if let Some(verified) = check_successor(
+                edge,
+                self.is_verified(edge),
+                offset,
+                &last.bytes,
+                profile,
+                |offset| load_chunk_at_offset(source, content, shape, 0, offset, Vec::new()),
+                ContentError::InvalidObject {
+                    object: last.object,
+                    detail: "chunk boundary violates the declared FastCDC profile",
+                }
+                .into(),
+            )? {
+                self.delta.insert(verified);
             }
         }
         Ok(())
