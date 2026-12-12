@@ -1,6 +1,8 @@
+use super::chunk_range::{
+    RightBoundary, canonical_byte_cut, right_boundary, scan_masks, verify_new_edge,
+};
 #[cfg(verus_keep_ghost)]
 use super::chunk_range::{byte_cut_result, profile_masks};
-use super::chunk_range::{canonical_byte_cut, scan_masks, verify_new_edge};
 use vstd::prelude::*;
 
 verus! {
@@ -148,9 +150,39 @@ pub(super) fn check_new_edge<Edge,E>(
     };
     verify_new_edge(edge,known,validate)
 }
+
+/// Validate the terminal chunk or return the exact byte to load for a neighbor check.
+pub(super) fn check_right_boundary<E>(
+    end:u64,logical_bytes:u64,chunks:u64,last:&[u8],profile:(u32,u32,u32,u64),invalid:E,
+) -> (out:Result<Option<u64>,E>)
+    requires 256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+    ensures if end < logical_bytes { out == Ok(Some(end)) }
+        else if chunks <= 1 { out == Ok(None) }
+        else {
+            match out {
+                Ok(None) => checked_boundary(last@,Seq::empty(),true,profile,true),
+                Err(error) => error == invalid && checked_boundary(last@,Seq::empty(),true,profile,false),
+                Ok(Some(_)) => false,
+            }
+        },
+{
+    match right_boundary(end,logical_bytes,chunks) {
+        RightBoundary::Neighbor(offset) => Ok(Some(offset)),
+        RightBoundary::FinalChunk => {
+            let empty: &[u8] = &[];
+            let accepted = check_cut(last,empty,true,profile.0,profile.1,profile.2,profile.3);
+            assert(empty@ =~= Seq::<u8>::empty());
+            assert(checked_boundary(last@,Seq::empty(),true,profile,accepted));
+            if accepted { Ok(None) }
+            else { Err(invalid) }
+        },
+        RightBoundary::None => Ok(None),
+    }
 }
 
-#[cfg(not(verus_keep_ghost))]
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
 use super::ChunkingProfile;
 
 #[cfg(all(test, not(verus_keep_ghost)))]
@@ -163,19 +195,6 @@ pub(crate) fn is_canonical_boundary(
         left,
         right_prefix,
         false,
-        profile.minimum_bytes(),
-        profile.average_bytes(),
-        profile.maximum_bytes(),
-        profile.gear_seed(),
-    )
-}
-
-#[cfg(not(verus_keep_ghost))]
-pub(crate) fn is_canonical_final_chunk(bytes: &[u8], profile: ChunkingProfile) -> bool {
-    check_cut(
-        bytes,
-        &[],
-        true,
         profile.minimum_bytes(),
         profile.average_bytes(),
         profile.maximum_bytes(),

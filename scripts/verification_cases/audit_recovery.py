@@ -1560,6 +1560,11 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "production content range accepts a rejected final chunk",
+        Path("crates/astrid-storage/src/content_dag/boundary.rs"),
+        lambda text: replace_once(text, "            else { Err(invalid) }", "            else { Ok(None) }"),
+    )
+    yield (
         "production content boundary discards the stored gear seed",
         Path("crates/astrid-storage/src/content_dag/boundary.rs"),
         lambda text: replace_once(text, "maximum as usize),masks,seed)", "maximum as usize),masks,0)"),

@@ -4,7 +4,7 @@ use crate::storage_model::{ObjectId, ObjectKind, ObjectRecord};
 
 use crate::content_dag::{
     CHUNK_TREE_FANOUT, ChunkingProfile, ContentError, FORMAT_VERSION,
-    boundary::{check_new_edge, is_canonical_final_chunk},
+    boundary::{check_new_edge, check_right_boundary},
     file_wire,
 };
 
@@ -320,29 +320,32 @@ impl<'a> BoundaryWindow<'a> {
             detail: "non-empty range selected no final content chunk",
         })?;
         let last_end = last.end()?;
-        match chunk_range::right_boundary(last_end, logical_bytes, shape.chunk_count) {
-            chunk_range::RightBoundary::Neighbor(offset) => {
-                let edge = edge_after(&last.path, content, shape.profile)?;
-                if !self.is_verified(edge) {
-                    let next = load_chunk_at_offset(source, content, shape, 0, offset, Vec::new())?;
-                    self.validate_edge(
-                        &last,
-                        chunk_range::neighbor_prefix(&next.bytes),
-                        edge,
-                        shape.profile,
-                    )?;
-                }
+        if let Some(offset) = check_right_boundary(
+            last_end,
+            logical_bytes,
+            shape.chunk_count,
+            &last.bytes,
+            (
+                shape.profile.minimum_bytes(),
+                shape.profile.average_bytes(),
+                shape.profile.maximum_bytes(),
+                shape.profile.gear_seed(),
+            ),
+            ContentError::InvalidObject {
+                object: last.object,
+                detail: "final chunk violates the declared FastCDC profile",
             },
-            chunk_range::RightBoundary::FinalChunk => {
-                if !is_canonical_final_chunk(&last.bytes, shape.profile) {
-                    return Err(ContentError::InvalidObject {
-                        object: last.object,
-                        detail: "final chunk violates the declared FastCDC profile",
-                    }
-                    .into());
-                }
-            },
-            chunk_range::RightBoundary::None => {},
+        )? {
+            let edge = edge_after(&last.path, content, shape.profile)?;
+            if !self.is_verified(edge) {
+                let next = load_chunk_at_offset(source, content, shape, 0, offset, Vec::new())?;
+                self.validate_edge(
+                    &last,
+                    chunk_range::neighbor_prefix(&next.bytes),
+                    edge,
+                    shape.profile,
+                )?;
+            }
         }
         Ok(())
     }
