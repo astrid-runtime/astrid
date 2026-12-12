@@ -96,4 +96,15 @@ fn native_producer_log(log:u64,reconciled:Result<(),u8>) -> (out:Result<u64,u8>)
     Ok(ready.into_log())
 }
 
+/// Restart preserves a recorded UID and rejects an incompatible audit format.
+fn recovered_audit_identity(principal:Option<u64>,uid:Option<u128>,supports_uid:bool)
+    -> (out:Result<(u64,Option<u128>),u8>)
+    ensures out == if !supports_uid && uid.is_some() { Err(1u8) }
+        else { match principal { Some(owner) => Ok((owner,uid)), None => Err(2u8) } },
+{
+    crate::audit_admission_state::admit_recovery_principal(principal,uid,supports_uid,
+        || -> (error:u8) ensures error == 1u8, {1u8},
+        || -> (error:u8) ensures error == 2u8, {2u8})
+}
+
 }

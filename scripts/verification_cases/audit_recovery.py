@@ -45,6 +45,13 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "HTTP audit recovery may discard a recorded UID for an older format",
+        Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
+        lambda text: replace_once(text,
+            "if !format_preserves_uid && uid.is_some() { return Err(format_error()); }",
+            "if false { return Err(format_error()); }"),
+    )
+    yield (
         "native audit producers may start after reconciliation failed",
         Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
         lambda text: replace_once(text,

@@ -40,12 +40,25 @@ impl Pending {
         self,
         request: AuditEntryId,
         session: &SessionId,
-        principal: &PrincipalId,
-    ) -> PrincipalAuditEntry {
-        PrincipalAuditEntry {
+        principal: Option<&PrincipalId>,
+        format: AuditEntryFormat,
+    ) -> AuditResult<PrincipalAuditEntry> {
+        let (principal, uid) = super::admission_state::admit_recovery_principal(
+            principal,
+            self.uid,
+            format != AuditEntryFormat::V1,
+            || {
+                AuditError::StorageError(
+                    "HTTP recovery requires format v2 to preserve the original principal UID"
+                        .into(),
+                )
+            },
+            || AuditError::StorageError("HTTP request pending recovery has no principal".into()),
+        )?;
+        Ok(PrincipalAuditEntry {
             session: session.clone(),
             principal: principal.clone(),
-            attribution: PrincipalAttribution::Pinned(self.uid),
+            attribution: PrincipalAttribution::Pinned(uid),
             action: AuditAction::HttpResponse {
                 sequence: self.sequence,
                 run_id: self.run_id,
@@ -61,7 +74,7 @@ impl Pending {
                 reason: "runtime restart reconciliation".to_owned(),
             },
             outcome: AuditOutcome::failure(UNKNOWN_OUTCOME),
-        }
+        })
     }
 }
 
@@ -81,16 +94,12 @@ pub(crate) async fn reconcile(log: &AuditLog) -> AuditResult<()> {
             let pending = Pending::from_request(&request).ok_or_else(|| {
                 AuditError::StorageError("HTTP recovery received a different audit event".into())
             })?;
-            if log.entry_format() == AuditEntryFormat::V1 && pending.uid.is_some() {
-                return Err(AuditError::StorageError(
-                    "HTTP recovery requires format v2 to preserve the original principal UID"
-                        .into(),
-                ));
-            }
-            let principal = request.principal.as_ref().ok_or_else(|| {
-                AuditError::StorageError("HTTP request pending recovery has no principal".into())
-            })?;
-            batch.push(pending.into_response(request.id, &request.session_id, principal));
+            batch.push(pending.into_response(
+                request.id,
+                &request.session_id,
+                request.principal.as_ref(),
+                log.entry_format(),
+            )?);
         }
         let count = batch.len();
         let results = log.append_batch_with_attribution(batch).await;

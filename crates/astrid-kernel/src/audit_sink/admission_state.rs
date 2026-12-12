@@ -86,6 +86,28 @@ pub(super) fn reconcile_page<T,E,C,Wrong:FnOnce()->E>(
     }
 }
 
+/// Require the original principal and a format that preserves its recorded UID.
+pub(super) fn admit_recovery_principal<P,U,E,FormatError,Missing>(
+    principal:Option<P>,uid:Option<U>,format_preserves_uid:bool,
+    format_error:FormatError,missing:Missing,
+) -> (out:Result<(P,Option<U>),E>)
+    where FormatError:FnOnce()->E,Missing:FnOnce()->E,
+    requires !format_preserves_uid && uid.is_some() ==> format_error.requires(()),
+        (format_preserves_uid || uid.is_none()) && principal.is_none() ==> missing.requires(()),
+    ensures if !format_preserves_uid && uid.is_some() {
+        out matches Err(error) && format_error.ensures((),error)
+    } else { match principal {
+        Some(value) => out == Ok((value,uid)),
+        None => out matches Err(error) && missing.ensures((),error),
+    } },
+{
+    if !format_preserves_uid && uid.is_some() { return Err(format_error()); }
+    match principal {
+        Some(value) => Ok((value,uid)),
+        None => Err(missing()),
+    }
+}
+
 /// Carry the selected log from native reconciliation to producer construction.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) struct PreparedAudit<L>(L);
