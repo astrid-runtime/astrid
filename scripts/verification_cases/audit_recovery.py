@@ -1457,3 +1457,12 @@ def audit_durability_consumers():
             "crate::related_selection::resolve_lookup(Ok(None),resolve_slot)?;",
         ),
     )
+    yield (
+        "audit decoder substitutes bytes for a selected overlay value",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "        let bytes = opened?;\n        crate::audit_binding::decode_intent(bytes,decode)",
+            "        let bytes = opened?.map(|_| Vec::new());\n        crate::audit_binding::decode_intent(bytes,decode)",
+        ),
+    )

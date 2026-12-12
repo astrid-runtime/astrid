@@ -1088,10 +1088,13 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
         (generation != current || generation != reader.generation) ==> out == Err(errors.0),
         out matches Ok(Some(_)) ==> recovered_roots@.contains_key(*owner) && recovered_roots@[*owner] == requested
             && generation == current && generation == reader.generation,
-        out matches Ok(Some(_)) ==> exists|g:crate::header_graph::Graph,projection:crate::memo_projection::Projection<()>|
+        out matches Ok(Some(intent)) ==> exists|g:crate::header_graph::Graph,projection:crate::memo_projection::Projection<()>|
             #[trigger] captured_audit_selection(owner,requested,g,projection,version,check,
                 captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
-                    generation,current,index@,reader.file.image(),format.scheme,digest@),versions,maximum),
+                    generation,current,index@,reader.file.image(),format.scheme,digest@),versions,maximum)
+            && crate::hosted_audit_replay::recovery_row::selected_overlay_decode(&projection.overlay,
+                vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+                    + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@),decode,intent),
 {
     hide(checkpoint_wire_body);
     hide(crate::projection_recovery::chain_batches);
@@ -1319,9 +1322,12 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
     let result = decode_audit_root_graph(namespace,key,owner,requested,recovered,version,graph,resolve,empty,
         (),page,versions,maximum,load,read,decode,errors,spill_source);
     proof {
-        if let Ok(Some(_)) = &result {
+        if let Ok(Some(intent)) = &result {
             let (g,p) = choose|g:crate::header_graph::Graph,p:crate::memo_projection::Projection<()>|
-                #[trigger] audit_graph_selected(owner,requested,graph,resolve,empty,g,p);
+                #[trigger] audit_graph_selected(owner,requested,graph,resolve,empty,g,p)
+                && crate::hosted_audit_replay::recovery_row::selected_overlay_decode(&p.overlay,
+                    vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+                        + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@),decode,*intent);
             assert(graph.ensures((owner,requested.commit),Ok(g.commit)));
             assert(graph.ensures((owner,g.state_id),Ok(g.state)));
             assert((source@)(*owner,requested.commit,*g.commit));
