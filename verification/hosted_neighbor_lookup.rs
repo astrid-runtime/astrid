@@ -533,4 +533,161 @@ fn append_observed_children<P:Copy,Step>(
     }
     out
 }
+
+spec fn leaf_slice(leaf:LoadedChunk,range:(u64,u64)) -> Seq<u8> {
+    leaf.bytes@.subrange(crate::chunk_range::begin(leaf.start,range.0),
+        crate::chunk_range::limit(leaf.start,range.1,leaf.bytes@.len()))
+}
+
+spec fn emitted_slices(leaves:Seq<LoadedChunk>,range:(u64,u64)) -> Seq<u8>
+    decreases leaves.len(),
+{
+    if leaves.len() == 0 { Seq::empty() }
+    else { emitted_slices(leaves.drop_last(),range) + leaf_slice(leaves.last(),range) }
+}
+
+spec fn sourced_leaf(leaf:LoadedChunk,source:spec_fn(ObjectId,ObjectRecord)->bool) -> bool {
+    exists|record:ObjectRecord| #[trigger] source(leaf.object,record) && leaf.bytes@ == record.contents().2
+}
+
+spec fn range_state(state:ObservedRange,prefix:Seq<u8>,range:(u64,u64),
+    source:spec_fn(ObjectId,ObjectRecord)->bool) -> bool {
+    state.bytes@ == prefix + emitted_slices(state.leaves@,range)
+    && forall|i:int| 0 <= i < state.leaves.len() ==> #[trigger] sourced_leaf(state.leaves@[i],source)
+}
+
+type ObservedNode<P> = crate::child_range::RangeNode<ObjectRecord,P,Vec<crate::chunk_range::TreeStep>>;
+
+proof fn preserve_range_states<P,Step>(
+    i:int,pairs:Seq<(crate::child_range::Visit,ObjectRecord)>,states:Seq<ObservedRange>,
+    parent:ObjectId,context:(u32,bool,usize),profile:P,path:Seq<crate::chunk_range::TreeStep>,
+    step:Step,prefix:Seq<u8>,range:(u64,u64),source:spec_fn(ObjectId,ObjectRecord)->bool,
+)
+    where Step:Fn(ObservedRange,ObservedNode<P>)->Result<ObservedRange,crate::chunk_range::Error>,
+    requires 0 <= i <= pairs.len(), states.len() == pairs.len()+1,
+        range_state(states.first(),prefix,range,source),
+        forall|j:int| 0 <= j < pairs.len() ==> #[trigger]
+            observed_child_step(pairs[j],states[j],states[j+1],parent,context,profile,path,step),
+        forall|j:int| 0 <= j < pairs.len() ==> source((#[trigger] pairs[j]).0.object,pairs[j].1),
+        forall|state:ObservedRange,child:ObservedNode<P>,next:ObservedRange|
+            #[trigger] step.ensures((state,child),Ok(next)) && range_state(state,prefix,range,source)
+            && source(child.object,child.record) && child.shape.tree_depth < context.0
+            ==> range_state(next,prefix,range,source),
+    ensures range_state(states[i],prefix,range,source),
+    decreases i,
+{
+    if i > 0 {
+        let j = i-1;
+        preserve_range_states(j,pairs,states,parent,context,profile,path,step,prefix,range,source);
+        assert(observed_child_step(pairs[j],states[j],states[j+1],parent,context,profile,path,step));
+        assert(states[j+1] == states[i]);
+        let child = choose|child:ObservedNode<P>|
+            crate::child_range::admitted_range_node(pairs[j],context,profile,child.path,child)
+            && child.path@ == path.push(crate::chunk_range::TreeStep {
+                tree:parent,child_index:pairs[j].0.index as u16,child_count:context.2 as u16,
+            }) && #[trigger] step.ensures((states[j],child),Ok(states[i]));
+        assert(source(child.object,child.record));
+    }
+}
+
+/// Recurse through production-selected children while preserving paired byte and source evidence.
+fn append_observed_range<P:Copy,E,Read>(
+    node:ObservedNode<P>,initial:ObservedRange,version:ObjectFormatVersion,
+    limits:(usize,u64,(u32,u32)),range:(u64,u64),read:Read,
+    prefix:Ghost<Seq<u8>>,source:Ghost<spec_fn(ObjectId,ObjectRecord)->bool>,
+) -> (out:Result<ObservedRange,crate::chunk_range::Error>)
+    where Read:Fn(Vec<ObjectId>)->Result<Vec<Option<ObjectRecord>>,E>+Copy,
+    requires
+        forall|ids:Vec<ObjectId>| #[trigger] read.requires((ids,)),
+        forall|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>,i:int|
+            #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
+            && (#[trigger] rows@[i]).is_some() ==> (source@)(ids@[i],rows@[i].unwrap()),
+    ensures out matches Ok(next) ==> (range_state(initial,prefix@,range,source@) &&
+        (source@)(node.object,node.record) ==> range_state(next,prefix@,range,source@)),
+        out matches Ok(next) ==> (node.record.contents().0 == crate::ObjectKind::Chunk
+        ==> next.leaves.len() == initial.leaves.len()+1),
+    decreases node.shape.tree_depth,
+{
+    use crate::child_range::{RangeKind,Visit};
+    use crate::chunk_range::Error;
+    match crate::child_range::range_kind(&node.record,node.shape.tree_depth) {
+        RangeKind::Leaf => {
+            let out = append_observed_leaf(initial,node,version,limits.2,range);
+            proof {
+                if out.is_ok() && range_state(initial,prefix@,range,source@) && (source@)(node.object,node.record) {
+                    let next = &out->Ok_0;
+                    let leaf = next.leaves@.last();
+                    assert(next.leaves@.drop_last() =~= initial.leaves@);
+                    assert(next.bytes@ =~= prefix@ + emitted_slices(next.leaves@,range));
+                    assert forall|i:int| 0 <= i < next.leaves.len() implies
+                        #[trigger] sourced_leaf(next.leaves@[i],source@) by {
+                        if i == initial.leaves.len() {
+                            assert(next.leaves@[i] == leaf);
+                            assert((source@)(leaf.object,node.record));
+                            assert(sourced_leaf(leaf,source@));
+                        } else {
+                            assert(next.leaves@[i] == initial.leaves@[i]);
+                            assert(sourced_leaf(initial.leaves@[i],source@));
+                        }
+                    }
+                    reveal(range_state);
+                    assert(next.bytes@ == prefix@ + emitted_slices(next.leaves@,range));
+                    assert(range_state(*next,prefix@,range,source@));
+                }
+            }
+            out
+        },
+        RangeKind::Inner => {
+            let batch = |ids:Vec<ObjectId>| -> (rows:Result<Vec<Option<ObjectRecord>>,E>)
+                requires read.requires((ids,)),
+                ensures read.ensures((ids,),rows),
+            { read(ids) };
+            let Ok((count,loaded)) = crate::child_range::load_tree(
+                &node.record,version,&node.shape,limits,(node.base_offset,range),batch)
+            else { return Err(Error::Outside); };
+            let ghost pairs = loaded@;
+            proof {
+                if pairs.len() > 0 {
+                    let (ids,rows) = choose|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>|
+                        ids@ == crate::child_range::keys(pairs.map_values(|pair:(Visit,ObjectRecord)| pair.0))
+                        && #[trigger] batch.ensures((ids,),Ok(rows)) && rows.len() == pairs.len()
+                        && forall|i:int| 0 <= i < pairs.len() ==> #[trigger] rows@[i] == Some(pairs[i].1);
+                    assert(read.ensures((ids,),Ok(rows)));
+                    assert forall|i:int| 0 <= i < pairs.len() implies
+                        (source@)((#[trigger] pairs[i]).0.object,pairs[i].1) by {
+                        assert(ids@[i] == pairs[i].0.object);
+                        assert(rows@[i] == Some(pairs[i].1));
+                    }
+                }
+            }
+            let depth = node.shape.tree_depth;
+            let step = |state:ObservedRange,child:ObservedNode<P>| -> (result:Result<ObservedRange,Error>)
+                ensures result matches Ok(next) ==> (range_state(state,prefix@,range,source@)
+                    && (source@)(child.object,child.record) && child.shape.tree_depth < depth
+                    ==> range_state(next,prefix@,range,source@)),
+            {
+                if child.shape.tree_depth >= depth { return Err(Error::Outside); }
+                append_observed_range(child,state,version,limits,range,read,prefix,source)
+            };
+            let context = (depth,node.shape.ends_file,usize::from(count));
+            let out = append_observed_children(loaded,initial,node.object,context,node.shape.profile,&node.path,step);
+            proof {
+                if out.is_ok() && range_state(initial,prefix@,range,source@) {
+                    let next = &out->Ok_0;
+                    let states = choose|states:Seq<ObservedRange>| states.len() == pairs.len()+1
+                        && states.first() == initial && states.last() == *next
+                        && forall|i:int| 0 <= i < pairs.len() ==>
+                            #[trigger] observed_child_step(pairs[i],states[i],states[i+1],
+                                node.object,context,node.shape.profile,node.path@,step);
+                    preserve_range_states(pairs.len() as int,pairs,states,node.object,context,node.shape.profile,
+                        node.path@,step,prefix@,range,source@);
+                    assert(states[pairs.len() as int] == *next);
+                    assert(range_state(*next,prefix@,range,source@));
+                }
+            }
+            out
+        },
+        _ => Err(Error::Outside),
+    }
+}
 }

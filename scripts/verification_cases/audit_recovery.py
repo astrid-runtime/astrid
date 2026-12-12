@@ -1608,6 +1608,12 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "recursive range traversal may skip its selected terminal record",
+        Path("verification/hosted_neighbor_lookup.rs"),
+        lambda text: replace_once(text, "let out = append_observed_leaf(initial,node,version,limits.2,range);",
+            "let out: Result<ObservedRange,Error> = Ok(initial);"),
+    )
+    yield (
         "range recursion may drop a successfully observed leaf",
         Path("verification/hosted_neighbor_lookup.rs"),
         lambda text: replace_once(text, "    leaves.push(leaf);",
