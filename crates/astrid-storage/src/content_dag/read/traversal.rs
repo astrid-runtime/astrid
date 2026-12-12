@@ -592,25 +592,24 @@ fn load_chunk_at_offset<S: ContentSource>(
 ) -> Result<LoadedChunk, ContentReadError<S::Error>> {
     let record = load(source, object)?;
     match record.kind() {
-        ObjectKind::Chunk => {
-            let chunk = validate_chunk(object, &record, shape)?;
-            let end = base_offset
-                .checked_add(shape.logical_bytes)
-                .ok_or(ContentError::LengthOverflow)?;
-            if target_offset < base_offset || target_offset >= end {
-                return Err(ContentError::InvalidObject {
-                    object,
-                    detail: "chunk lookup offset is outside the payload",
-                }
-                .into());
-            }
-            Ok(LoadedChunk::retain(
+        ObjectKind::Chunk => chunk_range::admit_offset_leaf(
+            &record,
+            FORMAT_VERSION,
+            &shape,
+            (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
+            object,
+            (base_offset, target_offset),
+            path,
+        )
+        .map_err(|error| match error {
+            chunk_range::OffsetLeafError::Admission(error) => chunk_admission_error(object, &error),
+            chunk_range::OffsetLeafError::Overflow => ContentError::LengthOverflow,
+            chunk_range::OffsetLeafError::Outside => ContentError::InvalidObject {
                 object,
-                base_offset,
-                chunk.bytes(),
-                path,
-            ))
-        },
+                detail: "chunk lookup offset is outside the payload",
+            },
+        })
+        .map_err(Into::into),
         ObjectKind::ChunkTree => {
             if shape.tree_depth == 0 {
                 return Err(ContentError::InvalidObject {
@@ -665,13 +664,17 @@ fn validate_chunk(
         &shape,
         (shape.profile.minimum_bytes(), shape.profile.maximum_bytes()),
     )
-    .map_err(|error| match error {
+    .map_err(|error| chunk_admission_error(object, &error))
+}
+
+fn chunk_admission_error(object: ObjectId, error: &chunk_range::AdmissionError) -> ContentError {
+    match error {
         chunk_range::AdmissionError::InvalidRecord => ContentError::InvalidObject {
             object,
             detail: "invalid chunk object",
         },
-        chunk_range::AdmissionError::Profile(error) => profile_error(object, error),
-    })
+        chunk_range::AdmissionError::Profile(error) => profile_error(object, *error),
+    }
 }
 
 fn decode_tree(

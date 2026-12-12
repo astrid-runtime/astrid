@@ -1560,6 +1560,12 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "neighbor leaf admits the byte immediately after its payload",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "    if target < base || target >= end { return Err(OffsetLeafError::Outside); }",
+            "    if target < base || target > end { return Err(OffsetLeafError::Outside); }"),
+    )
+    yield (
         "neighbor descent substitutes the parent extent for the selected child",
         Path("crates/astrid-storage/src/content_dag/child_range.rs"),
         lambda text: replace_once(text, "RangeShape { logical_bytes:visit.length,chunk_count:visit.chunks,tree_depth,profile:parent.profile,ends_file }",

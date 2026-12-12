@@ -574,6 +574,30 @@ impl LoadedChunk {
     }
 }
 
+pub(super) enum OffsetLeafError { Admission(AdmissionError), Overflow, Outside }
+
+/// Load a retained leaf only when its admitted payload covers the exact target byte.
+pub(super) fn admit_offset_leaf<P>(
+    record:&ObjectRecord,version:ObjectFormatVersion,shape:&super::child_range::RangeShape<P>,bounds:(u32,u32),
+    object:ObjectId,location:(u64,u64),path:Vec<TreeStep>,
+) -> (out:Result<LoadedChunk,OffsetLeafError>)
+    ensures out matches Ok(chunk) ==> valid(*record,version,shape.logical_bytes,shape.chunk_count,shape.tree_depth)
+        && min_profile_bytes(shape.chunk_count,bounds.0,shape.ends_file) <= shape.logical_bytes
+            <= max_profile_bytes(shape.chunk_count,bounds.1)
+        && chunk.object == object && chunk.start == location.0 && chunk.path == path
+        && chunk.bytes@ == record.contents().2
+        && location.0 <= location.1 < location.0 + chunk.bytes@.len() <= u64::MAX,
+{
+    let chunk = match Chunk::admit_range(record,version,shape,bounds) {
+        Ok(chunk) => chunk,
+        Err(error) => return Err(OffsetLeafError::Admission(error)),
+    };
+    let (base,target) = location;
+    let Some(end) = base.checked_add(shape.logical_bytes) else { return Err(OffsetLeafError::Overflow); };
+    if target < base || target >= end { return Err(OffsetLeafError::Outside); }
+    Ok(LoadedChunk::retain(object,base,chunk.bytes(),path))
+}
+
 pub(super) enum AdjacentEdge {
     Found(ObjectId,u16,Ghost<int>),
     Inconsistent,
