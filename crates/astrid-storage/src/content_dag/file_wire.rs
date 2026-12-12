@@ -246,6 +246,15 @@ pub(super) fn read_full<Opened,Value,E,Extent,Read>(
     read(opened,0,length)
 }
 
+/// Return the buffer written by traversal, with no prior bytes in its input.
+pub(super) fn read_buffer<T,E,Read>(read:Read) -> (out:Result<(Vec<u8>,T),E>)
+    where Read:FnOnce(Vec<u8>)->Result<(Vec<u8>,T),E>,
+    requires forall|bytes:Vec<u8>| bytes@.len() == 0 ==> #[trigger] read.requires((bytes,)),
+    ensures exists|initial:Vec<u8>| initial@.len() == 0 && #[trigger] read.ensures((initial,),out),
+{
+    read(Vec::new())
+}
+
 /// Release a traversal result only when the output matches the requested extent.
 pub(super) fn complete_range<T, E>(
     expected: usize, written: usize, result: T, mismatch: impl FnOnce() -> E,

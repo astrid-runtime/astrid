@@ -313,12 +313,29 @@ fn decode_recursive_spill<B,Decode,R,Error>(
     let reconstruct = |opened:(crate::ObjectId,u64,bool)| -> (result:Result<Vec<u8>,Error>)
         ensures result matches Ok(bytes) ==> bytes@ == (contents@)(opened.0) && bytes@.len() == length,
     {
-        match crate::hosted_chunk_tree_range::append_sourced_range(
-            node,Vec::new(),version,limits,(0,length),read,source)
+        let traverse = |initial:Vec<u8>| -> (out:Result<(Vec<u8>,()),Error>)
+            requires initial@.len() == 0,
+            ensures out matches Ok((bytes,())) ==> bytes@ == (contents@)(opened.0) && bytes@.len() == length,
         {
-            Ok(bytes) if u64::try_from(bytes.len()).ok() == Some(length) => Ok(bytes),
-            _ => Err(read_error),
+            match crate::hosted_chunk_tree_range::append_sourced_range(
+                node,initial,version,limits,(0,length),read,source)
+            {
+                Ok(bytes) if u64::try_from(bytes.len()).ok() == Some(length) => Ok((bytes,())),
+                _ => Err(read_error),
+            }
+        };
+        let result = crate::file_wire::read_buffer(traverse);
+        proof {
+            if let Ok((bytes,delta)) = &result {
+                let initial = choose|initial:Vec<u8>| initial@.len() == 0
+                    && #[trigger] traverse.ensures((initial,),result);
+                assert(traverse.ensures((initial,),result));
+                assert(*delta == ());
+                assert(bytes@ == (contents@)(opened.0) && bytes@.len() == length);
+            }
         }
+        let (bytes,()) = result?;
+        Ok(bytes)
     };
     let out = decode_spilled_intent(wrapper,length,maximum,open,reconstruct,decode,
         wrapper_error,descriptor_error,contents);

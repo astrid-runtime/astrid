@@ -90,17 +90,18 @@ pub(super) fn read_decoded_range<S: ContentSource>(
     length: u64,
     boundary_mode: BoundaryMode<'_>,
 ) -> Result<(Vec<u8>, ContentVerificationDelta), ContentReadError<S::Error>> {
-    let mut bytes = Vec::new();
-    let delta = traverse_decoded_range(
-        source,
-        file,
-        decoded,
-        offset,
-        length,
-        boundary_mode,
-        &mut RangeOutput::Buffer(&mut bytes),
-    )?;
-    Ok((bytes, delta))
+    super::super::file_wire::read_buffer(|mut bytes| {
+        let delta = traverse_decoded_range(
+            source,
+            file,
+            decoded,
+            offset,
+            length,
+            boundary_mode,
+            &mut RangeOutput::Buffer(&mut bytes),
+        )?;
+        Ok((bytes, delta))
+    })
 }
 
 pub(super) fn validate_decoded_content<S: ContentSource>(

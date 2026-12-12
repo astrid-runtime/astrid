@@ -969,8 +969,8 @@ def audit_durability_consumers():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(
             text,
-            "            node,Vec::new(),version,limits,(0,length),read,source)",
-            "            node,Vec::new(),version,limits,(1,length),read,source)",
+            "            node,initial,version,limits,(0,length),read,source)",
+            "            node,initial,version,limits,(1,length),read,source)",
         ),
     )
     yield (
@@ -1329,8 +1329,8 @@ def audit_durability_consumers():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(
             text,
-            "Ok(bytes) if u64::try_from(bytes.len()).ok() == Some(length) => Ok(bytes),",
-            "Ok(bytes) => Ok(bytes),",
+            "Ok(bytes) if u64::try_from(bytes.len()).ok() == Some(length) => Ok((bytes,())),",
+            "Ok(bytes) => Ok((bytes,())),",
         ),
     )
     yield (
@@ -1552,6 +1552,15 @@ def audit_durability_consumers():
             text,
             "    let record = load(object)?;",
             "    let record = load(ObjectId::new([0;32]))?;",
+        ),
+    )
+    yield (
+        "content traversal starts with unrelated bytes",
+        Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
+        lambda text: replace_once(
+            text,
+            "    read(Vec::new())",
+            "    read(vec![0u8])",
         ),
     )
     yield (
