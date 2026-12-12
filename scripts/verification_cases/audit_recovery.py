@@ -1555,6 +1555,15 @@ def audit_durability_consumers():
         ),
     )
     yield (
+        "content release skips final boundary validation",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(
+            text,
+            "Some(window) => Some(validate(window)?),",
+            "Some(window) => Some(window),",
+        ),
+    )
+    yield (
         "content traversal starts with unrelated bytes",
         Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
         lambda text: replace_once(

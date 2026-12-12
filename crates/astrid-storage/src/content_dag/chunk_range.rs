@@ -135,6 +135,30 @@ impl RangeOutput<'_> {
         super::file_wire::complete_range(expected,written,result,mismatch)
     }
 
+    /// Release boundary state only after any selected final validation succeeds.
+    pub(super) fn validate_and_complete<T,E,Validate,Reject>(
+        output:&Self,expected:usize,state:Option<T>,validate:Validate,mismatch:Reject,
+    ) -> (out:Result<Option<T>,E>)
+        where Validate:FnOnce(T)->Result<T,E>, Reject:FnOnce()->E,
+        requires state matches Some(window) ==> validate.requires((window,)),
+            expected != output.snapshot().written() ==> mismatch.requires(()),
+        ensures match out {
+            Ok(None) => state.is_none() && expected == output.snapshot().written(),
+            Ok(Some(window)) => state matches Some(before) && validate.ensures((before,),Ok(window))
+                && expected == output.snapshot().written(),
+            Err(error) => (state matches Some(before) && validate.ensures((before,),Err(error)))
+                || (expected != output.snapshot().written() && mismatch.ensures((),error)
+                    && (state.is_none() || exists|after:T| #[trigger]
+                        validate.ensures((state.unwrap(),),Ok(after)))),
+        },
+    {
+        let validated = match state {
+            Some(window) => Some(validate(window)?),
+            None => None,
+        };
+        Self::complete(output,expected,validated,mismatch)
+    }
+
 }
 
 pub(super) enum Error { Overflow, Outside }

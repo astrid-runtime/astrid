@@ -174,21 +174,26 @@ fn traverse_decoded_range<S: ContentSource>(
         boundaries: &mut boundaries,
     };
     append_loaded_range(source, root, &mut traversal)?;
-    if let Some(boundaries) = &mut boundaries {
-        boundaries.validate_neighbors(source, content, shape, logical_bytes)?;
-    }
-    RangeOutput::complete(output, capacity, boundaries, || {
-        ContentError::InvalidObject {
-            object: file,
-            detail: "content tree reconstructed the wrong range length",
-        }
-    })
+    RangeOutput::validate_and_complete(
+        output,
+        capacity,
+        boundaries,
+        |mut boundaries| {
+            boundaries.validate_neighbors(source, content, shape, logical_bytes)?;
+            Ok(boundaries)
+        },
+        || {
+            ContentReadError::from(ContentError::InvalidObject {
+                object: file,
+                detail: "content tree reconstructed the wrong range length",
+            })
+        },
+    )
     .map(|boundaries| {
         boundaries
             .map(BoundaryWindow::into_delta)
             .unwrap_or_default()
     })
-    .map_err(Into::into)
 }
 
 type ExpectedShape = child_range::RangeShape<ChunkingProfile>;

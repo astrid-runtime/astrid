@@ -1308,6 +1308,20 @@ fn finish_range<T>(output:&chunk_range::RangeOutput,expected:usize,result:T)
         || -> (error:u8) ensures error == 7u8, { 7u8 })
 }
 
+/// Both output modes must preserve the validation result before length-based release.
+fn finish_validated_range<T>(output:&chunk_range::RangeOutput,expected:usize,window:Option<T>,
+    validated:Result<T,u8>) -> (out:Result<Option<T>,u8>)
+    ensures out == match (window,validated) {
+        (Some(_),Err(error)) => Err(error),
+        (Some(_),Ok(after)) => if expected == output.snapshot().written() {Ok(Some(after))} else {Err(7u8)},
+        (None,_) => if expected == output.snapshot().written() {Ok(None)} else {Err(7u8)},
+    },
+{
+    chunk_range::RangeOutput::validate_and_complete(output,expected,window,
+        |_:T| -> (out:Result<T,u8>) ensures out == validated, { validated },
+        || -> (error:u8) ensures error == 7u8, { 7u8 })
+}
+
 /// Follow ordered batch loading through validation and release of a crossing range.
 fn crossing<L>(children:&[(ObjectId,u64,u64)], version:ObjectFormatVersion, load:L,
     from:u64, to:u64, table:Ghost<spec_fn(ObjectId)->ObjectRecord>)
