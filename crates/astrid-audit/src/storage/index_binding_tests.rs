@@ -119,6 +119,54 @@ async fn legacy_page_resumes_at_the_next_matching_record() {
 }
 
 #[tokio::test]
+async fn per_sequence_cursor_ends_before_the_legacy_index() {
+    let storage = KvAuditStorage::in_memory();
+    let session = SessionId::new();
+    let legacy = test_entry(&session);
+    let committed = test_entry(&session);
+    for entry in [&legacy, &committed] {
+        storage
+            .store
+            .set(
+                NS_ENTRIES,
+                &entry.id.0.to_string(),
+                serde_json::to_vec(entry).unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    storage
+        .store
+        .set(
+            NS_SESSION_INDEX,
+            &session.0.to_string(),
+            serde_json::to_vec(&[&legacy.id]).unwrap(),
+        )
+        .await
+        .unwrap();
+    let index_key = format!("{}:{:020}:{}", session.0, 0, committed.id.0);
+    storage
+        .store
+        .set(NS_SESSION_ENTRIES, &index_key, vec![1])
+        .await
+        .unwrap();
+
+    let page = storage
+        .get_session_entries_page(&session, None, 256)
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].1.id, committed.id);
+    assert!(
+        storage
+            .get_session_entries_page(&session, Some(page[0].0.as_str()), 256)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn chain_heads_require_matching_session_and_principal() {
     let storage = KvAuditStorage::in_memory();
     let session = SessionId::new();
