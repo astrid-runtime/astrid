@@ -246,8 +246,8 @@ where
         key: &[u8],
         certificate: ValidatedCheckpoint,
     ) -> StorageResult<Option<Vec<u8>>> {
-        super::related_selection::resolve_lookup(self.get_slot(header.tree, key), |value| {
-            self.read_certified_tree_slot(header, value, certificate)
+        self.resolve_checkpoint_value(header.tree, key, |context, slot| {
+            context.read_certified_tree_slot(header, slot, certificate)
         })
     }
 

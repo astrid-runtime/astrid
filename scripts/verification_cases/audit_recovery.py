@@ -1025,8 +1025,17 @@ def audit_durability_consumers():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(
             text,
-            "            let slot = match crate::checkpoint_descent::lookup(state,tree,address,load) {",
-            "            let slot = match crate::checkpoint_descent::lookup(state,tree,&[],load) {",
+            "            match crate::checkpoint_descent::lookup_with_state(current,requested,key,load) {",
+            "            match crate::checkpoint_descent::lookup_with_state(current,requested,&[],load) {",
+        ),
+    )
+    yield (
+        "checkpoint descent drops the returned context guarantee",
+        Path("crates/astrid-storage/src/kv/tree/checkpoint_descent.rs"),
+        lambda text: replace_once(
+            text,
+            "&& finished_at(initial,r,key@,read,last,slot),",
+            "&& finished_at(initial,r,key@,read,last,None),",
         ),
     )
     yield (

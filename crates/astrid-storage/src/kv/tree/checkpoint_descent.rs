@@ -84,6 +84,15 @@ pub(super) open spec fn finished<S,E,R:Fn(S,ObjectId)->Result<(S,Loaded),E>>(
     exists|path:Seq<Hop<S>>,at:(S,Address)| #[trigger] reached(path,initial,root,at,key,read) && terminal(at,key,read,out)
 }
 
+/// The successful lookup retains the state returned by its terminal leaf read.
+pub(super) open spec fn finished_at<S,E,R:Fn(S,ObjectId)->Result<(S,Loaded),E>>(
+    initial:S,root:ObjectId,key:Seq<u8>,read:R,final_state:S,value:Option<ValueSlot>) -> bool {
+    exists|path:Seq<Hop<S>>,at:(S,Address),rows:Vec<Row>|
+        #![trigger reached(path,initial,root,at,key,read), accepted(at,final_state,Contents::Leaf(rows),read)]
+        reached(path,initial,root,at,key,read)
+        && accepted(at,final_state,Contents::Leaf(rows),read) && slot(rows@,key,value)
+}
+
 proof fn append<S,E,R:Fn(S,ObjectId)->Result<(S,Loaded),E>>(path:Seq<Hop<S>>,initial:S,root:ObjectId,hop:Hop<S>,
     to:(S,Address),key:Seq<u8>,read:R)
     requires reached(path,initial,root,hop.0,key,read),step(hop,to,key,read),
@@ -102,12 +111,31 @@ proof fn finish<S,E,R:Fn(S,ObjectId)->Result<(S,Loaded),E>>(path:Seq<Hop<S>>,ini
     ensures finished(initial,root,key,read,out),
 {reveal(finished);}
 
+#[cfg(verus_keep_ghost)]
 pub(super) fn lookup<S,E,R:Fn(S,ObjectId)->Result<(S,Loaded),E>>(initial:S,root:Option<ObjectId>,key:&[u8],read:R)
     -> (out:Result<Option<ValueSlot>,Error<E>>)
     requires forall|s:S,k:ObjectId| #[trigger] read.requires((s,k)),
     ensures match root {None => out == Ok(None),Some(r) => finished(initial,r,key@,read,out)},
 {
-    let Some(first) = root else {return Ok(None);};
+    match lookup_with_state(initial,root,key,read) {
+        Ok((_,slot)) => Ok(slot),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn lookup_with_state<S,E,R:Fn(S,ObjectId)->Result<(S,Loaded),E>>(initial:S,root:Option<ObjectId>,key:&[u8],read:R)
+    -> (out:Result<(S,Option<ValueSlot>),Error<E>>)
+    requires forall|s:S,k:ObjectId| #[trigger] read.requires((s,k)),
+    ensures match root {
+        None => out == Ok((initial,None)),
+        Some(r) => match out {
+            Ok((last,slot)) => finished(initial,r,key@,read,Ok(slot))
+                && finished_at(initial,r,key@,read,last,slot),
+            Err(error) => finished(initial,r,key@,read,Err(error)),
+        },
+    },
+{
+    let Some(first) = root else {return Ok((initial,None));};
     let mut page = Page::Root(first);
     let mut state = initial;
     let ghost mut path = Seq::<Hop<S>>::empty();
@@ -123,9 +151,10 @@ pub(super) fn lookup<S,E,R:Fn(S,ObjectId)->Result<(S,Loaded),E>>(initial:S,root:
         let (next,loaded) = match read(state,address) {
             Ok(pair) => pair,
             Err(e) => {
-                let result = Err(Error::Source(e));
+                let error = Error::Source(e);
+                let ghost result = Err(error);
                 proof {finish(path,initial,first,at,key@,read,result);}
-                return result;
+                return Err(error);
             }
         };
         let ghost handle = loaded;
@@ -133,9 +162,10 @@ pub(super) fn lookup<S,E,R:Fn(S,ObjectId)->Result<(S,Loaded),E>>(initial:S,root:
             |a:&NodeTotals,b:&NodeTotals| -> (same:bool) ensures same == (*a == *b) {
                 a.entries == b.entries && a.logical_bytes == b.logical_bytes && a.quota_bytes == b.quota_bytes
             }) else {
-            let result = Err(Error::Mismatch(address));
+            let error = Error::Mismatch(address);
+            let ghost result = Err(error);
             proof {finish(path,initial,first,at,key@,read,result);}
-            return result;
+            return Err(error);
         };
         assert(read.ensures((at.0,id(at.1)),Ok((next,handle))));
         assert(accepted(at,next,body,read));
@@ -144,26 +174,34 @@ pub(super) fn lookup<S,E,R:Fn(S,ObjectId)->Result<(S,Loaded),E>>(initial:S,root:
                 let ghost leaf = rows;
                 assert(accepted(at,next,Contents::Leaf(leaf),read));
                 let v = point::leaf(rows,key);
-                let result = Ok(v);
+                let ghost result = Ok(v);
                 assert(slot(leaf@,key@,v));
-                proof {finish(path,initial,first,at,key@,read,result);}
-                return result;
+                proof {
+                    finish(path,initial,first,at,key@,read,result);
+                    assert(finished_at(initial,first,key@,read,next,v)) by {
+                        assert(reached(path,initial,first,at,key@,read));
+                        assert(accepted(at,next,Contents::Leaf(leaf),read));
+                    };
+                }
+                return Ok((next,v));
             },
             Contents::Branch(h,mut children) => {
                 let ghost original = children;
                 assert(accepted(at,next,Contents::Branch(h,original),read));
                 let i = point::child(&children,key);
                 if children.is_empty() {
-                    let result = Err(Error::Branch(page.object()));
+                    let error = Error::Branch(page.object());
+                    let ghost result = Err(error);
                     proof {finish(path,initial,first,at,key@,read,result);}
-                    return result;
+                    return Err(error);
                 }
                 let child = children.swap_remove(i);
                 assert(routes(original@,key@,i as int));
                 if u32::from(child.level).saturating_add(1) != u32::from(h) || matches!(&page, Page::Child(c) if c.level != h) {
-                    let result = Err(Error::Branch(page.object()));
+                    let error = Error::Branch(page.object());
+                    let ghost result = Err(error);
                     proof {finish(path,initial,first,at,key@,read,result);}
-                    return result;
+                    return Err(error);
                 }
                 assert(level_ok(at.1,h,original@[i as int]) && child == original@[i as int]);
                 state = next;

@@ -188,6 +188,30 @@ pub(super) fn resolve_lookup<S, V, E, Resolve>(
     }
 }
 
+/// Resolve a checkpoint value from the exact tree and key supplied to lookup.
+pub(super) fn lookup_and_resolve<'a, State, S, V, E, Lookup, Resolve>(
+    state: State, tree: Option<super::ObjectId>, key: &'a [u8], lookup: Lookup, resolve: Resolve,
+) -> (out: Result<Option<V>, E>)
+    where Lookup: FnOnce(State, Option<super::ObjectId>, &'a [u8]) -> Result<(State, Option<S>), E>,
+        Resolve: FnOnce(State, &S) -> Result<V, E>,
+    requires lookup.requires((state, tree, key)),
+        forall|next: State, slot: &S| #[trigger] lookup.ensures((state, tree, key), Ok((next, Some(*slot))))
+            ==> resolve.requires((next, slot)),
+    ensures (out matches Err(error) && lookup.ensures((state, tree, key), Err(error)))
+        || (out == Ok(None) && exists|next: State|
+            #[trigger] lookup.ensures((state, tree, key), Ok((next, None))))
+        || (exists|next: State, slot: &S, value: Result<V, E>|
+            #[trigger] lookup.ensures((state, tree, key), Ok((next, Some(*slot))))
+            && #[trigger] resolve.ensures((next, slot), value)
+            && out == match value { Ok(value) => Ok(Some(value)), Err(error) => Err(error) }),
+{
+    let (next, slot) = lookup(state, tree, key)?;
+    resolve_lookup(Ok(slot), |selected: &S| -> (out: Result<V,E>)
+        requires slot == Some(*selected), resolve.requires((next, selected)),
+        ensures resolve.ensures((next, selected), out),
+    { resolve(next, selected) })
+}
+
 /// Read only the content admitted from the exact opened descriptor.
 pub(super) fn read_opened<Opened, Admitted, Value, E, Admit, Read>(
     opened: Opened, admit: Admit, read: Read,

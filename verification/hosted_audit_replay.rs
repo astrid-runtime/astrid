@@ -1029,23 +1029,32 @@ pub(crate) mod recovery_row {
                 }
             } else { result == Ok(None) },
         {
-            let slot = match crate::checkpoint_descent::lookup(state,tree,address,load) {
-                Ok(selected) => selected,
-                Err(_) => return Err(lookup_error),
+            let lookup = |current:S,requested:Option<crate::ObjectId>,key:&[u8]|
+                -> (out:Result<(S,Option<Slot>),u8>)
+                ensures out matches Ok((_,slot)) ==> if let Some(root) = requested {
+                    crate::checkpoint_descent::finished(current,root,key@,load,Ok(slot))
+                } else { slot.is_none() },
+            {
+                match crate::checkpoint_descent::lookup_with_state(current,requested,key,load) {
+                    Ok(found) => Ok(found),
+                    Err(_) => Err(lookup_error),
+                }
             };
-            let result = crate::related_selection::resolve_lookup(Ok(slot),resolve);
+            let resolve_slot = |_:S,slot:&Slot| -> (out:Result<Vec<u8>,u8>)
+                ensures resolve.ensures((slot,),out),
+            { resolve(slot) };
+            let result = crate::related_selection::lookup_and_resolve(state,tree,address,lookup,resolve_slot);
             proof {
                 if let Some(root) = tree {
                     if let Ok(Some(bytes)) = &result {
-                        let selected = choose|s:&crate::checkpoint_value::ValueSlot|
-                            slot == Some(*s) && #[trigger] resolve.ensures((s,),Ok(*bytes));
-                        assert(exists|s:&crate::checkpoint_value::ValueSlot|
-                            crate::checkpoint_descent::finished(state,root,address@,load,Ok(Some(*s)))
-                            && #[trigger] resolve.ensures((s,),Ok(*bytes))) by {
-                            assert(crate::checkpoint_descent::finished(state,root,address@,load,Ok(Some(*selected))));
-                        };
+                        let (next,slot) = choose|next:S,slot:&Slot|
+                            #[trigger] lookup.ensures((state,tree,address),Ok((next,Some(*slot))))
+                            && #[trigger] resolve_slot.ensures((next,slot),Ok(*bytes));
+                        assert(crate::checkpoint_descent::finished(state,root,address@,load,Ok(Some(*slot))));
+                        assert(resolve.ensures((slot,),Ok(*bytes)));
                     } else if result == Ok(None) {
-                        assert(slot.is_none());
+                        let next = choose|next:S| #[trigger] lookup.ensures((state,tree,address),Ok((next,None)));
+                        assert(lookup.ensures((state,tree,address),Ok((next,None))));
                     }
                 }
             }

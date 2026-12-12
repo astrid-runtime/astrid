@@ -63,19 +63,41 @@ where
         root: Option<ObjectId>,
         key: &[u8],
     ) -> StorageResult<Option<Vec<u8>>> {
-        super::related_selection::resolve_lookup(self.get_slot(root, key), |value| {
-            self.value_bytes(value)
-        })
+        self.resolve_checkpoint_value(root, key, Self::value_bytes)
     }
 
-    /// Authoritative leaf lookup used by ordinary and certified point-reads.
+    pub(super) fn resolve_checkpoint_value(
+        &mut self,
+        tree: Option<ObjectId>,
+        key: &[u8],
+        resolve: impl FnOnce(&Self, &ValueSlot) -> StorageResult<Vec<u8>>,
+    ) -> StorageResult<Option<Vec<u8>>> {
+        super::related_selection::lookup_and_resolve(
+            self,
+            tree,
+            key,
+            Self::lookup_slot,
+            |context, slot| resolve(context, slot),
+        )
+    }
+
+    #[cfg(test)]
     pub(super) fn get_slot(
         &mut self,
         root: Option<ObjectId>,
         key: &[u8],
     ) -> StorageResult<Option<ValueSlot>> {
+        Self::lookup_slot(self, root, key).map(|(_, slot)| slot)
+    }
+
+    /// Authoritative leaf lookup used by ordinary and certified point reads.
+    fn lookup_slot<'context>(
+        context: &'context mut Self,
+        root: Option<ObjectId>,
+        key: &[u8],
+    ) -> StorageResult<(&'context mut Self, Option<ValueSlot>)> {
         use super::checkpoint_descent;
-        checkpoint_descent::lookup(self, root, key, |context, object| {
+        checkpoint_descent::lookup_with_state(context, root, key, |context, object| {
             let handle = context.node(object)?;
             Ok((context, handle))
         })
