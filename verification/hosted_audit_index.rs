@@ -142,6 +142,26 @@ fn pending_index_receipt<'a>(id:u128,row:Record<'a>,pending:bool)
         { pending })
 }
 
+/// Retirement consumes the exact response link and the matching request row.
+fn retire_completed_request(
+    target:u128,request:Option<u128>,sequence:u64,reply_sequence:u64,
+    same_chain:bool,same_run:bool,same_uid:bool,same_actor:bool,
+) -> (out:Option<u128>)
+    ensures out == if request == Some(target) && sequence == reply_sequence
+        && same_chain && same_run && same_uid && same_actor { Some(target) } else { None },
+{
+    let request_ref = request.as_ref();
+    crate::audit_binding::pending_retirement(target,request_ref,
+        |id:&u128| -> (out:u128) ensures out == *id, { *id },
+        |id:&u128| -> (out:bool)
+            ensures out == (*id == target && sequence == reply_sequence
+                && same_chain && same_run && same_uid && same_actor),
+        {
+            same_chain && crate::http_recovery_binding::linked(
+                *id,Some(target),sequence,reply_sequence,same_run,same_uid,same_actor)
+        })
+}
+
 /// A canonical index key selects one identity across the lookup and receipt check.
 fn decoded_pending_receipt(key:&[u8], requested:[u8;16], row:[u8;16], pending:bool)
     -> (out:Option<[u8;16]>)

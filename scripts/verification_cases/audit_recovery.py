@@ -45,6 +45,14 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "pending audit retirement ignores a mismatched request identity",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(
+            text, "if id == target && linked(row) { Some(target) } else { None }",
+            "if linked(row) { Some(target) } else { None }",
+        ),
+    )
+    yield (
         "HTTP restart may omit a prepared response from the batch",
         Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
         lambda text: replace_once(text, "Ok(response) => responses.push(response),", "Ok(_) => (),"),

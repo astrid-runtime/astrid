@@ -32,17 +32,18 @@ impl KvAuditStorage {
         };
         let stored;
         let request = if let Some(request) = earlier_in_batch {
-            request
+            Some(request)
         } else {
             stored = self.get(id).await?;
-            let Some(request) = stored.as_ref() else {
-                return Ok(None);
-            };
-            request
+            stored.as_ref()
         };
-        Ok(request
-            .is_completed_by_http_response(entry)
-            .then(|| PendingChange::Remove(id.clone())))
+        Ok(super::binding::pending_retirement(
+            id.0.as_u128(),
+            request,
+            |request| request.id.0.as_u128(),
+            |request| request.is_completed_by_http_response(entry),
+        )
+        .map(|target| PendingChange::Remove(AuditEntryId(uuid::Uuid::from_u128(target)))))
     }
 
     pub(super) async fn apply_http_pending_change(&self, entry: &AuditEntry) -> AuditResult<()> {

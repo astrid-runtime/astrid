@@ -203,6 +203,29 @@ pub(super) fn bind_selected_row<R, Accept: FnOnce(&R) -> bool>(
     if accept(&row) { Some(row) } else { None }
 }
 
+/// A completion can retire only its referenced pending request.
+pub(super) fn pending_retirement<K,Id,Linked>(
+    target:u128, request:Option<&K>, identity:Id, linked:Linked,
+) -> (out:Option<u128>)
+    where Id:FnOnce(&K)->u128, Linked:FnOnce(&K)->bool,
+    requires
+        request matches Some(row) ==> identity.requires((row,)),
+        request matches Some(row) ==> linked.requires((row,)),
+    ensures match request {
+        None => out.is_none(),
+        Some(row) => {
+            &&& out.is_some() ==> out == Some(target) && identity.ensures((row,),target)
+                && linked.ensures((row,),true)
+            &&& out.is_none() ==> (exists|id:u128| #[trigger] identity.ensures((row,),id) && id != target)
+                || linked.ensures((row,),false)
+        },
+    },
+{
+    let row = request?;
+    let id = identity(row);
+    if id == target && linked(row) { Some(target) } else { None }
+}
+
 /// Preserve a pending index key through the asynchronous receipt lookup.
 pub(super) struct PendingKey([u8; 16]);
 
