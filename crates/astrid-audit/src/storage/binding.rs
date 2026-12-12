@@ -15,6 +15,23 @@ pub(super) fn system_key(namespace: &str, key: &str) -> (encoded: String)
     encoded
 }
 
+/// Encode the prefix and exclusive cursor in the same logical audit namespace.
+pub(super) fn system_page_bounds(namespace:&str,prefix:&str,after:Option<&str>)
+    -> (bounds:(String,Option<String>))
+    ensures bounds.0@ == namespace@ + seq![':'] + prefix@,
+        match after {
+            None => bounds.1.is_none(),
+            Some(cursor) => bounds.1 matches Some(encoded)
+                && encoded@ == namespace@ + seq![':'] + cursor@,
+        },
+{
+    let full_prefix = system_key(namespace,prefix);
+    let full_after = after.map(|cursor:&str| -> (encoded:String)
+        ensures encoded@ == namespace@ + seq![':'] + cursor@,
+    { system_key(namespace,cursor) });
+    (full_prefix,full_after)
+}
+
 /// Bind all arguments carried to a write in the fixed audit scope.
 pub(super) fn system_write<T>(namespace: &str, key: &str, value: T)
     -> (write: (String, T))

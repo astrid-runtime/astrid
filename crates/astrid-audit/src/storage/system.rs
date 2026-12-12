@@ -1,6 +1,6 @@
 //! Host-only namespace adapter for the authoritative system audit projection.
 
-use super::binding::{AUDIT_SYSTEM_NAMESPACE, system_key, system_write};
+use super::binding::{AUDIT_SYSTEM_NAMESPACE, system_key, system_page_bounds, system_write};
 use astrid_storage::{
     KvBatchCondition, KvBatchMutation, KvBatchOutcome, KvEntryKey, KvMutationBatch, KvStore,
     ScopedKvStore, StorageResult,
@@ -91,8 +91,7 @@ impl KvStore for AuditSystemNamespace {
         after: Option<&str>,
         limit: usize,
     ) -> StorageResult<Vec<String>> {
-        let full_prefix = system_key(namespace, prefix);
-        let full_after = after.map(|cursor| system_key(namespace, cursor));
+        let (full_prefix, full_after) = system_page_bounds(namespace, prefix, after);
         Ok(self
             .scoped
             .backend()

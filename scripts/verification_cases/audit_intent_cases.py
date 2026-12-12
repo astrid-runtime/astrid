@@ -7,6 +7,13 @@ from .common import replace_once
 
 def audit_intent_cases():
     yield (
+        "audit page continuation may omit its namespace",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text,
+            "{ system_key(namespace,cursor) });",
+            "{ system_key(cursor,namespace) });"),
+    )
+    yield (
         "pending index may retain a receipt of the wrong kind",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(text,

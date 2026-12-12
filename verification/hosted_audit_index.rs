@@ -142,4 +142,15 @@ fn pending_index_receipt<'a>(id:u128,row:Record<'a>,pending:bool)
         { pending })
 }
 
+/// A pending audit continuation stays in the same keyspace as its first page.
+fn pending_page_bounds(after:Option<&str>) -> (out:(String,Option<String>))
+    ensures out.0@ == "audit:http_pending"@ + seq![':'] + ""@,
+        match after {
+            None => out.1.is_none(),
+            Some(cursor) => out.1 matches Some(encoded) && encoded@ == ("audit:http_pending"@ + seq![':']) + cursor@,
+        },
+{
+    crate::audit_binding::system_page_bounds("audit:http_pending","",after)
+}
+
 }
