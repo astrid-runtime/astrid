@@ -1560,6 +1560,16 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "content traversal loses the first observed chunk offset",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "        Self { start,prefix,path }", "        Self { start:0,prefix,path }"),
+    )
+    yield (
+        "content boundary credits the successor slot as the predecessor edge",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "            Some(step.child_index.saturating_sub(1))", "            Some(step.child_index)"),
+    )
+    yield (
         "content traversal keeps only a prefix of the admitted chunk",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(text, "        retained.extend_from_slice(bytes);",

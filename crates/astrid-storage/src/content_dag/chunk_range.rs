@@ -513,6 +513,25 @@ pub(super) struct TreeStep {
     pub(super) child_count:u16,
 }
 
+pub(super) struct FirstChunk {
+    pub(super) start:u64,
+    pub(super) prefix:Vec<u8>,
+    pub(super) path:Vec<TreeStep>,
+}
+
+impl FirstChunk {
+    /// Retain the exact first offset, path and bytes needed to validate a predecessor.
+    pub(super) fn retain(start:u64,bytes:&[u8],path:Vec<TreeStep>) -> (out:Self)
+        ensures out.start == start, out.path == path,
+            out.prefix@ == bytes@.take(if bytes.len() < 2 {bytes.len() as int} else {2}),
+    {
+        let selected = neighbor_prefix(bytes);
+        let mut prefix = Vec::with_capacity(selected.len());
+        prefix.extend_from_slice(selected);
+        Self { start,prefix,path }
+    }
+}
+
 pub(super) struct LoadedChunk {
     pub(super) object:ObjectId,
     pub(super) start:u64,
@@ -623,6 +642,46 @@ pub(super) fn observe_adjacent<'a,T,E,Accept,Reject>(
 }
 
 pub(super) enum AdjacencyError { Overflow, Gap, Inconsistent, SharedPath }
+
+pub(super) open spec fn has_neighbor(step:TreeStep,after:bool) -> bool {
+    if after { step.child_index + 1 < step.child_count } else { step.child_index > 0 }
+}
+
+/// Find the deepest path segment with a sibling on the selected side.
+pub(super) fn neighbor_edge(path:&[TreeStep],after:bool) -> (out:Option<(ObjectId,u16)>)
+    ensures match out {
+        Some((tree,index)) => exists|at:int| 0 <= at < path.len() && has_neighbor(#[trigger] path@[at],after)
+            && tree == path@[at].tree
+            && index == (if after {path@[at].child_index} else {(path@[at].child_index-1) as u16})
+            && (forall|i:int| at < i < path.len() ==> !has_neighbor(#[trigger] path@[i],after)),
+        None => forall|i:int| 0 <= i < path.len() ==> !has_neighbor(#[trigger] path@[i],after),
+    },
+{
+    let mut remaining = path.len();
+    while remaining > 0
+        invariant remaining <= path.len(),
+            forall|i:int| remaining <= i < path.len() ==> !has_neighbor(#[trigger] path@[i],after),
+        decreases remaining,
+    {
+        let at = remaining.saturating_sub(1);
+        let step = &path[at];
+        let index = if after {
+            if step.child_index.saturating_add(1) < step.child_count { Some(step.child_index) }
+            else { None }
+        } else if step.child_index > 0 {
+            Some(step.child_index.saturating_sub(1))
+        } else {
+            None
+        };
+        if let Some(index) = index {
+            assert(has_neighbor(path@[at as int],after));
+            return Some((step.tree,index));
+        }
+        assert(!has_neighbor(path@[at as int],after));
+        remaining = at;
+    }
+    None
+}
 
 /// Return the exact edge as newly verified only after its validation succeeds.
 pub(super) fn verify_new_edge<Edge,E,Validate>(

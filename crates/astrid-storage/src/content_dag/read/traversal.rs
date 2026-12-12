@@ -10,7 +10,7 @@ use crate::content_dag::{
 
 use crate::content_dag::{
     child_range,
-    chunk_range::{self, AdjacencyError, LoadedChunk, TreeStep},
+    chunk_range::{self, AdjacencyError, FirstChunk, LoadedChunk, TreeStep},
 };
 
 use super::{
@@ -206,9 +206,7 @@ struct RangeTraversal<'output, 'verification, 'buffer> {
 struct BoundaryWindow<'a> {
     known: Option<&'a ContentVerificationState>,
     delta: ContentVerificationDelta,
-    first_start: Option<u64>,
-    first_prefix: Vec<u8>,
-    first_path: Vec<TreeStep>,
+    first: Option<FirstChunk>,
     last: Option<LoadedChunk>,
 }
 
@@ -217,9 +215,7 @@ impl<'a> BoundaryWindow<'a> {
         Self {
             known,
             delta: ContentVerificationDelta::default(),
-            first_start: None,
-            first_prefix: Vec::new(),
-            first_path: Vec::new(),
+            first: None,
             last: None,
         }
     }
@@ -271,10 +267,7 @@ impl<'a> BoundaryWindow<'a> {
                 },
             )?;
         } else {
-            self.first_start = Some(start);
-            self.first_prefix
-                .extend_from_slice(chunk_range::neighbor_prefix(bytes));
-            self.first_path.extend_from_slice(path);
+            self.first = Some(FirstChunk::retain(start, bytes, path.to_vec()));
         }
         self.last = Some(LoadedChunk::retain(object, start, bytes, path.to_vec()));
         Ok(())
@@ -287,16 +280,15 @@ impl<'a> BoundaryWindow<'a> {
         shape: ExpectedShape,
         logical_bytes: u64,
     ) -> Result<(), ContentReadError<S::Error>> {
-        let first_start = self.first_start.ok_or(ContentError::InvalidObject {
+        let first = self.first.take().ok_or(ContentError::InvalidObject {
             object: content,
             detail: "non-empty range selected no content chunk",
         })?;
-        if let Some(offset) = chunk_range::left_boundary(first_start) {
-            let edge = edge_before(&self.first_path, content, shape.profile)?;
+        if let Some(offset) = chunk_range::left_boundary(first.start) {
+            let edge = edge_before(&first.path, content, shape.profile)?;
             if !self.is_verified(edge) {
                 let previous = load_chunk_at_offset(source, content, shape, 0, offset, Vec::new())?;
-                let prefix = self.first_prefix.clone();
-                self.validate_edge(&previous, &prefix, edge, shape.profile)?;
+                self.validate_edge(&previous, &first.prefix, edge, shape.profile)?;
             }
         }
         let last = self.last.take().ok_or(ContentError::InvalidObject {
@@ -377,10 +369,8 @@ fn edge_before(
     object: ObjectId,
     profile: ChunkingProfile,
 ) -> Result<VerifiedEdge, ContentError> {
-    path.iter()
-        .rev()
-        .find(|step| step.child_index > 0)
-        .map(|step| VerifiedEdge::new(step.tree, step.child_index.saturating_sub(1), profile))
+    chunk_range::neighbor_edge(path, false)
+        .map(|(tree, index)| VerifiedEdge::new(tree, index, profile))
         .ok_or(ContentError::InvalidObject {
             object,
             detail: "non-initial chunk has no preceding tree edge",
@@ -392,10 +382,8 @@ fn edge_after(
     object: ObjectId,
     profile: ChunkingProfile,
 ) -> Result<VerifiedEdge, ContentError> {
-    path.iter()
-        .rev()
-        .find(|step| step.child_index.saturating_add(1) < step.child_count)
-        .map(|step| VerifiedEdge::new(step.tree, step.child_index, profile))
+    chunk_range::neighbor_edge(path, true)
+        .map(|(tree, index)| VerifiedEdge::new(tree, index, profile))
         .ok_or(ContentError::InvalidObject {
             object,
             detail: "non-final chunk has no following tree edge",
