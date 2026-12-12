@@ -1329,8 +1329,8 @@ def audit_durability_consumers():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(
             text,
-            "Ok(bytes) if u64::try_from(bytes.len()).ok() == Some(length) => Ok((bytes,())),",
-            "Ok(bytes) => Ok((bytes,())),",
+            "crate::file_wire::complete_range(expected,bytes.len(),(bytes,()),",
+            "crate::file_wire::complete_range(expected,expected,(bytes,()),",
         ),
     )
     yield (

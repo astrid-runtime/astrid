@@ -317,12 +317,13 @@ fn decode_recursive_spill<B,Decode,R,Error>(
             requires initial@.len() == 0,
             ensures out matches Ok((bytes,())) ==> bytes@ == (contents@)(opened.0) && bytes@.len() == length,
         {
-            match crate::hosted_chunk_tree_range::append_sourced_range(
+            let bytes = crate::hosted_chunk_tree_range::append_sourced_range(
                 node,initial,version,limits,(0,length),read,source)
-            {
-                Ok(bytes) if u64::try_from(bytes.len()).ok() == Some(length) => Ok((bytes,())),
-                _ => Err(read_error),
-            }
+                .map_err(|_| read_error)?;
+            let Ok(expected) = usize::try_from(length) else { return Err(read_error); };
+            assert(expected as int == length);
+            crate::file_wire::complete_range(expected,bytes.len(),(bytes,()),
+                || -> (error:Error) ensures error == read_error, { read_error })
         };
         let result = crate::file_wire::read_buffer(traverse);
         proof {
