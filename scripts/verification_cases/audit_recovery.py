@@ -1608,6 +1608,12 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "guarded audit decoding may substitute the capture generation at projection replay",
+        Path("verification/hosted_indexed_audit_projection.rs"),
+        lambda text: replace_once(text, "maximum,fanout,&p,generation,c,hash,identify,digest)",
+            "maximum,fanout,&p,c.current,c,hash,identify,digest)"),
+    )
+    yield (
         "guarded audit recovery may substitute the captured arena generation",
         Path("verification/hosted_indexed_audit_projection.rs"),
         lambda text: replace_once(text, "let out = decode(owner,root,generation,records);",
