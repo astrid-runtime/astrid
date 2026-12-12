@@ -333,15 +333,45 @@ pub(super) fn scan_cut<Gear>(
     }
 }
 
+/// Select the two normalization-level-one masks for the stored average.
+pub(super) fn scan_masks(average:u32,table:&[u64;26]) -> (out:(u64,u64))
+    requires 256 <= average <= 4_194_304,
+    ensures ({
+        let bits = vstd::std_specs::bits::u32_trailing_zeros(average) as int;
+        out.0 == table@[bits+1] && out.1 == table@[if bits == 0 {0} else {bits-1}]
+    }),
+{
+    let exponent = average.trailing_zeros();
+    proof {
+        vstd::std_specs::bits::axiom_u32_trailing_zeros(average);
+        assert(exponent < 32 && (average >> exponent) & 1 == 1);
+        assert(average <= 4_194_304 && 22 < exponent < 32 ==> (average >> exponent) & 1 == 0)
+            by (bit_vector);
+    }
+    let bits = exponent as usize;
+    (table[bits.saturating_add(1)],table[bits.saturating_sub(1)])
+}
+
+/// Bound both scan phases by the combined slices and the profile's maximum.
+fn scan_limits(left:usize,right:usize,average:usize,maximum:usize) -> (out:(usize,usize))
+    ensures out.1 as int == if left + right < maximum {left + right} else {maximum as int},
+        out.0 == if average < out.1 {average} else {out.1},
+{
+    let remaining = left.saturating_add(right).min(maximum);
+    (average.min(remaining),remaining)
+}
+
 /// Scan the two slices in place using the gear value at each exact offset.
 pub(super) fn scan_cut_bytes(
-    left:&[u8],right:&[u8],table:&[u64;256],lengths:(usize,usize,usize),
+    left:&[u8],right:&[u8],table:&[u64;256],sizes:(usize,usize,usize),
     masks:(u64,u64),seed:u64,
 ) -> (out:usize)
-    requires lengths.1 <= lengths.2 <= left.len() + right.len(),
-    ensures out <= lengths.2,
+    ensures out <= sizes.2, out <= left.len() + right.len(),
+        left.len() + right.len() <= sizes.0 && left.len() + right.len() <= sizes.2
+            ==> out == left.len() + right.len(),
 {
-    let (minimum,center,remaining) = lengths;
+    let (minimum,average,maximum) = sizes;
+    let (center,remaining) = scan_limits(left.len(),right.len(),average,maximum);
     let gear = |offset:usize| -> (value:u64)
         requires offset < remaining,
         ensures value == table@[(left@ + right@)[offset as int] as int],

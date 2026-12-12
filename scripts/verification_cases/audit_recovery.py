@@ -1560,6 +1560,16 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "content cut scan caps the input at the average instead of the maximum",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "left.saturating_add(right).min(maximum)", "left.saturating_add(right).min(average)"),
+    )
+    yield (
+        "content cut scan uses the strict mask for both phases",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "table[bits.saturating_sub(1)]", "table[bits.saturating_add(1)]"),
+    )
+    yield (
         "content cut scan uses the wrong gear table entry",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(text, "    table[byte as usize]", "    table[0]"),

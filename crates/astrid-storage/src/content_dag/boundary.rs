@@ -1,6 +1,6 @@
 use crate::content_dag::ChunkingProfile;
 
-use super::chunk_range::scan_cut_bytes;
+use super::chunk_range::{scan_cut_bytes, scan_masks};
 
 // Frozen from fastcdc 4.0.1's v2020 implementation. This small verifier is
 // intentionally local because content reads remain available without `std`,
@@ -104,24 +104,18 @@ const GEAR: [u64; 256] = [
     0x8e3e4221d3614413, 0xef14d0d86bf1a22c, 0xe1d830d3f16c5ddb, 0xaabd2b2a451504e1,
 ];
 
-#[allow(clippy::similar_names)]
 fn cut_index(left: &[u8], right_prefix: &[u8], profile: ChunkingProfile) -> usize {
     let minimum = profile.minimum_bytes() as usize;
-    let average = profile.average_bytes() as usize;
+    let average = profile.average_bytes();
     let maximum = profile.maximum_bytes() as usize;
-    let source_length = left.len().saturating_add(right_prefix.len());
-    let remaining = source_length.min(maximum);
-    let center = average.min(remaining);
-    let bits = average.trailing_zeros() as usize;
-    let mask_s = MASKS[bits.saturating_add(1)];
-    let mask_l = MASKS[bits.saturating_sub(1)];
+    let masks = scan_masks(average, &MASKS);
     let seed = profile.gear_seed();
     scan_cut_bytes(
         left,
         right_prefix,
         &GEAR,
-        (minimum, center, remaining),
-        (mask_s, mask_l),
+        (minimum, average as usize, maximum),
+        masks,
         seed,
     )
 }
