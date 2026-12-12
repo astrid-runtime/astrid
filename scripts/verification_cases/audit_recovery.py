@@ -1555,6 +1555,11 @@ def audit_durability_consumers():
         ),
     )
     yield (
+        "content cut validation discards the following bytes",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "cut(left,right) == left.len()", "cut(left,&[]) == left.len()"),
+    )
+    yield (
         "left content boundary selects the first chunk instead of its predecessor",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(text, "    start.checked_sub(1)", "    Some(start)"),

@@ -161,11 +161,13 @@ pub(crate) fn is_canonical_boundary(
     right_prefix: &[u8],
     profile: ChunkingProfile,
 ) -> bool {
-    !left.is_empty()
-        && !right_prefix.is_empty()
-        && cut_index(left, right_prefix, profile) == left.len()
+    super::chunk_range::canonical_cut(left, right_prefix, false, |left, right| {
+        cut_index(left, right, profile)
+    })
 }
 
 pub(crate) fn is_canonical_final_chunk(bytes: &[u8], profile: ChunkingProfile) -> bool {
-    !bytes.is_empty() && cut_index(bytes, &[], profile) == bytes.len()
+    super::chunk_range::canonical_cut(bytes, &[], true, |left, right| {
+        cut_index(left, right, profile)
+    })
 }

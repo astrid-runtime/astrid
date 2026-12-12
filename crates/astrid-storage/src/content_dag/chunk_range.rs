@@ -161,6 +161,19 @@ impl RangeOutput<'_> {
 
 }
 
+/// A cut must end the left chunk. An interior cut also requires a right prefix.
+pub(super) fn canonical_cut<Cut>(
+    left:&[u8],right:&[u8],final_chunk:bool,cut:Cut,
+) -> (out:bool)
+    where Cut:FnOnce(&[u8],&[u8])->usize,
+    requires left.len() > 0 && (final_chunk || right.len() > 0) ==> cut.requires((left,right)),
+    ensures if left.len() == 0 || (!final_chunk && right.len() == 0) { !out }
+        else { exists|offset:usize| #[trigger] cut.ensures((left,right),offset)
+            && out == (offset == left.len()) },
+{
+    !left.is_empty() && (final_chunk || !right.is_empty()) && cut(left,right) == left.len()
+}
+
 /// The byte before the first selected chunk locates its immediate predecessor.
 pub(super) fn left_boundary(start:u64) -> (out:Option<u64>)
     ensures out == if start == 0 { None } else { Some((start - 1) as u64) },
