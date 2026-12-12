@@ -448,6 +448,15 @@ def consumer_defects():
         Path("verification/hosted_identity_dispatch.rs"),
     )
     yield (
+        "certified full-file read requests a shifted range",
+        Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
+        lambda text: replace_once(
+            text,
+            "    read(opened,0,length)",
+            "    read(opened,1,length)",
+        ),
+    )
+    yield (
         "certified file read loses the admitted reconstruction result",
         Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
         lambda text: replace_once(

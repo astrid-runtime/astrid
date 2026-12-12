@@ -200,7 +200,8 @@ pub(super) fn read_member<T:Copy,V,E,Identify,Read,Reject>(
     opened:T,member:ObjectId,identify:Identify,read:Read,reject:Reject,
 ) -> (out:Result<V,E>)
     where Identify:FnOnce(&T)->ObjectId,Read:FnOnce(T)->Result<V,E>,Reject:FnOnce()->E,
-    requires identify.requires((&opened,)),read.requires((opened,)),reject.requires(()),
+    requires identify.requires((&opened,)),reject.requires(()),
+        identify.ensures((&opened,),member) ==> read.requires((opened,)),
     ensures exists|file:ObjectId| #[trigger] identify.ensures((&opened,),file)
         && if file == member { read.ensures((opened,),out) }
             else { out matches Err(error) && reject.ensures((),error) },
@@ -228,6 +229,21 @@ pub(super) fn load_member<Record, E, Load, Missing>(
         Some(record) => Ok(record),
         None => Err(missing(object)),
     }
+}
+
+/// Request the full extent of the exact opened descriptor.
+pub(super) fn read_full<Opened,Value,E,Extent,Read>(
+    opened:Opened,extent:Extent,read:Read,
+) -> (out:Result<Value,E>)
+    where Extent:FnOnce(&Opened)->u64,Read:FnOnce(Opened,u64,u64)->Result<Value,E>,
+    requires extent.requires((&opened,)),
+        forall|length:u64| #[trigger] extent.ensures((&opened,),length)
+            ==> read.requires((opened,0u64,length)),
+    ensures exists|length:u64| #[trigger] extent.ensures((&opened,),length)
+        && #[trigger] read.ensures((opened,0u64,length),out),
+{
+    let length = extent(&opened);
+    read(opened,0,length)
 }
 
 /// Release a traversal result only when the output matches the requested extent.
