@@ -285,7 +285,16 @@ pub(super) fn pending_attempt_preserves_owned_record<D>(
             p == *owner && k == id && record.same_contents(&*pending@[id].record),
 {
     use crate::read_admission;
-    let snapshot = crate::overlay_object::read_snapshot(pending,index,generation,id);
+    let snapshot = read_admission::capture_guarded(Ok::<_,u8>((pending,index,generation)),id,
+        |view:(&std::collections::BTreeMap<ObjectId,crate::overlay_object::Object<Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+            &std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,u64),requested:ObjectId|
+            -> (s:crate::overlay_object::ReadSnapshot<ObjectId,crate::ArenaLocation>)
+            requires view == (pending,index,generation), requested == id,
+            ensures s.id == id && s.generation == generation
+                && s.location == (if index@.contains_key(id) {Some(index@[id])} else {None})
+                && (s.pending matches Some(r) && r.same_contents(&*pending@[id].record)),
+        { crate::overlay_object::read_snapshot(view.0,view.1,view.2,requested) },
+    )?;
     let no_disk = |_:u64,_:ObjectId,_:crate::ArenaLocation| -> (out:Result<Option<ObjectRecord>,u8>)
         ensures out == Err(1u8), { Err(1u8) };
     let retain = |owner:&u64,key:ObjectId,sampled:u64,record:ObjectRecord|

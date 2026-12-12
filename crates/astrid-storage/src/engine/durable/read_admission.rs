@@ -308,6 +308,20 @@ pub(super) fn attempt_snapshot<P,C,E,D,F>(
     match retain(principal,id,generation,r)? {Some(c)=>Ok(Attempt::Found(c)),None=>Ok(Attempt::Retry)}
 }
 
+/// Select the requested snapshot while holding the acquired engine guard.
+pub(super) fn capture_guarded<G,S,E,Select>(
+    acquired:Result<G,E>,id:ObjectId,select:Select,
+) -> (out:Result<S,E>)
+    where Select:FnOnce(G,ObjectId)->S,
+    requires acquired matches Ok(guard) ==> select.requires((guard,id)),
+    ensures match acquired {
+        Err(error) => out == Err(error),
+        Ok(guard) => out matches Ok(snapshot) && select.ensures((guard,id),snapshot),
+    },
+{
+    Ok(select(acquired?,id))
+}
+
 /// Capture the requested index entry and release only that entry to its reader.
 pub(super) fn with_object_snapshot<State, S, T, E, Capture, Read>(
     id: ObjectId, state: State, capture: Capture, read: Read,

@@ -1483,6 +1483,15 @@ def audit_durability_consumers():
         ),
     )
     yield (
+        "durable guard captures a different object",
+        Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "Ok(select(acquired?,id))",
+            "Ok(select(acquired?,ObjectId::new([0;32])))",
+        ),
+    )
+    yield (
         "durable retry drops its completed snapshot history",
         Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
         lambda text: replace_once(

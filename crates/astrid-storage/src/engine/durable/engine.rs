@@ -110,15 +110,18 @@ where
                     id,
                     (&mut recovery, self),
                     |(recovery, store), requested| {
-                        let snapshot = {
-                            let inner = store.lock_usable_with(recovery)?;
-                            super::wal::read_snapshot(
-                                inner.pending_wal.object_index(),
-                                &inner.index,
-                                inner.arena_generation,
-                                requested,
-                            )
-                        };
+                        let snapshot = read_admission::capture_guarded(
+                            store.lock_usable_with(recovery),
+                            requested,
+                            |inner, requested| {
+                                super::wal::read_snapshot(
+                                    inner.pending_wal.object_index(),
+                                    &inner.index,
+                                    inner.arena_generation,
+                                    requested,
+                                )
+                            },
+                        )?;
                         Ok(((recovery, store), snapshot))
                     },
                     |(recovery, store), snapshot| {
