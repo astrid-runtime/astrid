@@ -302,42 +302,48 @@ where
             quota_bytes: header.quota_bytes,
         };
         let mut current = header.overlay.clone();
-        let mut mutations = Vec::with_capacity(replacements.len());
-        for row in replacements {
-            let (key, previous, replacement) = row.into_parts();
-            let (previous_len, unchanged) = if let Some(value) = current.get(&key) {
-                (value.as_ref().map(Vec::len), value == &replacement)
-            } else {
-                match previous {
-                    PreviousValue::Loaded {
-                        previous_len,
-                        unchanged,
-                    } => (previous_len, unchanged),
-                    PreviousValue::Unread => {
-                        let value = self.projected_get(header, &key)?;
-                        (value.as_ref().map(Vec::len), value == replacement)
-                    },
-                }
+        let mut rows = replacement::DeltaRows::new(replacements);
+        let mutations = loop {
+            let stage = match rows.advance() {
+                replacement::DeltaStep::Complete(mutations) => break mutations,
+                replacement::DeltaStep::Stage(stage) => stage,
             };
-            totals = super::delta_totals::admit(
-                totals,
-                key.len(),
-                previous_len,
-                replacement.as_ref().map(Vec::len),
-                unchanged,
-            )
-            .map_err(|error| match error {
-                super::delta_totals::ReplayError::Unchanged => {
-                    StorageError::Serialization("KV mutation batch contains a no-op".to_owned())
-                },
-                super::delta_totals::ReplayError::Accounting(_) => arithmetic_overflow(),
-            })?;
-            mutations.push(current.stage(key, replacement, |data| {
-                super::delta_mutation::encode(data, |bytes, length| {
-                    self.spill_value(bytes.into(), length)
+            rows = stage.stage(|row| {
+                let (key, previous, replacement) = row.into_parts();
+                let (previous_len, unchanged) = if let Some(value) = current.get(&key) {
+                    (value.as_ref().map(Vec::len), value == &replacement)
+                } else {
+                    match previous {
+                        PreviousValue::Loaded {
+                            previous_len,
+                            unchanged,
+                        } => (previous_len, unchanged),
+                        PreviousValue::Unread => {
+                            let value = self.projected_get(header, &key)?;
+                            (value.as_ref().map(Vec::len), value == replacement)
+                        },
+                    }
+                };
+                totals = super::delta_totals::admit(
+                    totals,
+                    key.len(),
+                    previous_len,
+                    replacement.as_ref().map(Vec::len),
+                    unchanged,
+                )
+                .map_err(|error| match error {
+                    super::delta_totals::ReplayError::Unchanged => {
+                        StorageError::Serialization("KV mutation batch contains a no-op".to_owned())
+                    },
+                    super::delta_totals::ReplayError::Accounting(_) => arithmetic_overflow(),
+                })?;
+                current.stage(key, replacement, |data| {
+                    super::delta_mutation::encode(data, |bytes, length| {
+                        self.spill_value(bytes.into(), length)
+                    })
                 })
-            })?);
-        }
+            })?;
+        };
         let record = delta_record(
             header.head,
             header.delta_depth,

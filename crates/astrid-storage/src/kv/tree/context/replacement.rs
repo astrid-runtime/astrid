@@ -1,5 +1,7 @@
 //! Bind each point-write result to the key and bytes observed for this attempt.
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
 pub(crate) struct Replacement {
@@ -28,6 +30,96 @@ fn same(previous:Option<&Vec<u8>>,expected:Option<&[u8]>) -> (equal:bool)
         },
         (None,None) => true,
         _ => false,
+    }
+}
+
+/// Carry the sorted input across staging. Only accepting the current row advances it.
+pub(super) struct DeltaRows<T> {
+    pending: std::vec::IntoIter<Replacement>,
+    rows: Vec<T>,
+    _original: Ghost<Seq<Replacement>>,
+}
+
+pub(super) struct DeltaRow<T> {
+    batch: DeltaRows<T>,
+    replacement: Replacement,
+}
+
+pub(super) enum DeltaStep<T> {
+    Complete(Vec<T>),
+    Stage(DeltaRow<T>),
+}
+
+impl<T> DeltaRows<T> {
+    pub(super) closed spec fn original(&self) -> Seq<Replacement> { self._original@ }
+
+    pub(super) closed spec fn rows(&self) -> Seq<T> { self.rows@ }
+
+    #[verifier::prophetic]
+    pub(super) closed spec fn ready(&self) -> bool {
+        self.rows().len() <= self.original().len()
+        && self.pending.remaining() == self.original().skip(self.rows().len() as int)
+    }
+
+    pub(super) fn new(replacements:Vec<Replacement>) -> (out:Self)
+        ensures out.original() == replacements@, out.rows().len() == 0, out.ready(),
+    {
+        let original = Ghost(replacements@);
+        let rows = Vec::with_capacity(replacements.len());
+        let pending = replacements.into_iter();
+        assert(replacements@.skip(0) =~= replacements@);
+        Self { pending,rows,_original:original }
+    }
+
+    pub(super) fn advance(mut self) -> (out:DeltaStep<T>)
+        requires self.ready(),
+        ensures match out {
+            DeltaStep::Complete(rows) => rows@ == self.rows() && rows.len() == self.original().len(),
+            DeltaStep::Stage(stage) => self.rows().len() < self.original().len() && stage.waiting()
+                && stage.original() == self.original() && stage.rows() == self.rows(),
+        },
+    {
+        let ghost original = self.original();
+        let ghost index = self.rows().len() as int;
+        assert(self.pending.remaining() == original.skip(index));
+        if let Some(replacement) = self.pending.next() {
+            assert(replacement == original[index]);
+            assert(self.pending.remaining() =~= original.skip(index + 1));
+            DeltaStep::Stage(DeltaRow { batch:self,replacement })
+        } else {
+            assert(index == original.len());
+            DeltaStep::Complete(self.rows)
+        }
+    }
+}
+
+impl<T> DeltaRow<T> {
+    pub(super) closed spec fn original(&self) -> Seq<Replacement> { self.batch.original() }
+
+    pub(super) closed spec fn rows(&self) -> Seq<T> { self.batch.rows() }
+
+    #[verifier::prophetic]
+    pub(super) closed spec fn waiting(&self) -> bool {
+        let index = self.rows().len() as int;
+        index < self.original().len() && self.replacement == self.original()[index]
+        && self.batch.pending.remaining() == self.original().skip(index + 1)
+    }
+
+    pub(super) fn stage<E,F:FnOnce(Replacement)->Result<T,E>>(
+        self, stage:F,
+    ) -> (out:Result<DeltaRows<T>,E>)
+        requires self.waiting(), stage.requires((self.original()[self.rows().len() as int],)),
+        ensures match out {
+            Err(error) => stage.ensures((self.original()[self.rows().len() as int],),Err(error)),
+            Ok(next) => next.ready() && next.original() == self.original()
+                && (exists|row:T| next.rows() == self.rows().push(row)
+                    && #[trigger] stage.ensures((self.original()[self.rows().len() as int],),Ok(row))),
+        },
+    {
+        let row = stage(self.replacement)?;
+        let mut batch = self.batch;
+        batch.rows.push(row);
+        Ok(batch)
     }
 }
 

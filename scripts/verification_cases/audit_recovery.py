@@ -45,6 +45,14 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "tree delta staging may finish with an unconsumed replacement",
+        Path("crates/astrid-storage/src/kv/tree/context/replacement.rs"),
+        lambda text: replace_once(
+            text, "            DeltaStep::Stage(DeltaRow { batch:self,replacement })",
+            "            DeltaStep::Complete(self.rows)",
+        ),
+    )
+    yield (
         "tree batch may acknowledge a nonempty replacement vector without publication",
         Path("crates/astrid-storage/src/kv/tree/mutation_ack.rs"),
         lambda text: replace_once(text, "let changed = !mutations.is_empty();", "let changed = false;"),

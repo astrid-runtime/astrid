@@ -125,6 +125,30 @@ fn label_layout(index:u32) {
     }
 }
 
+/// Successful conversion of a single pending deletion retains its exact delta row.
+fn stage_one_pending_deletion(key:Vec<u8>,previous:Vec<u8>)
+    -> (out:Vec<Mutation>)
+    ensures out.len() == 1 && out@[0].key@ == key@ && out@[0].value.is_none(),
+{
+    use crate::kv_replacement::{DeltaRows,DeltaStep,Replacement};
+    let replacement = Replacement::observed(key,Some(previous),None);
+    let batch = DeltaRows::new(vec![replacement]);
+    let DeltaStep::Stage(step) = batch.advance() else { assert(false); return Vec::new(); };
+    let converted = step.stage(|row:Replacement| -> (out:Result<Mutation,()>)
+        requires row == replacement,
+        ensures out matches Ok(mutation) && mutation.key@ == row.fields().0 && mutation.value.is_none(),
+    {
+        let (key,_,value) = row.into_parts();
+        assert(value.is_none());
+        let mut root = None;
+        crate::overlay_update::stage(&mut root,key,value,
+            |_:&Vec<u8>| -> (out:Result<ValueSlot,()>) { Err(()) })
+    });
+    let Ok(next) = converted else { assert(false); return Vec::new(); };
+    let DeltaStep::Complete(rows) = next.advance() else { assert(false); return Vec::new(); };
+    rows
+}
+
 #[verifier::rlimit(35)]
 fn mixed_batch(object:ObjectId,trailing:bool,deny_second:bool) -> (out:Result<Vec<Mutation>,crate::delta_batch::Error<u8>>)
     ensures if deny_second {out == Err(crate::delta_batch::Error::Row(delta::DecodeError::InvalidKey(7u8)))}
