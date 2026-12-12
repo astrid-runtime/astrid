@@ -442,6 +442,27 @@ fn read_validated_capture<P:Copy,D,M,H,I>(
     Ok(result)
 }
 
+spec fn validated_spill_bytes(
+    owner:u64,wrapper:&ObjectRecord,length:u64,maximum:u32,version:ObjectFormatVersion,bytes:Seq<u8>,
+    record:spec_fn(ObjectId,ObjectRecord)->bool,source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
+) -> bool {
+        exists|file:ObjectId,descriptor:ObjectRecord,root:ObjectId,data:ObservedRange,h:crate::file_wire::Header,
+            shape:child_range::RangeShape<()>|
+            #![trigger record(file,descriptor),
+                captured_window(owner,root,shape,version,(h.minimum,h.average,h.maximum,h.seed),data.leaves@,source)]
+            crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
+            && record(file,descriptor)
+            && crate::file_wire::file_record(descriptor,version)
+            && h.wire() == descriptor.contents().2 && h.logical == length
+            && crate::file_wire::kv_profile_fields(h.minimum,h.average,h.maximum,h.seed)
+            && descriptor.contents().3.len() == 1
+            && descriptor.contents().3[0].fields() == (crate::file_wire::CONTENT@,root,crate::ReferenceKind::Owns)
+            && shape.logical_bytes == length && shape.chunk_count == h.chunks && shape.ends_file
+            && data.bytes.len() == length && range_state(data,Seq::empty(),(0u64,length),record)
+            && captured_window(owner,root,shape,version,(h.minimum,h.average,h.maximum,h.seed),data.leaves@,source)
+            && data.bytes@ == bytes
+}
+
 /// Decode exactly the validated full read of the audit spill's owned content.
 fn decode_validated_capture<D,M,H,I,Decode,Intent>(
     wrapper:&ObjectRecord,length:u64,maximum:u32,version:ObjectFormatVersion,decode:Decode,
@@ -484,21 +505,8 @@ fn decode_validated_capture<D,M,H,I,Decode,Intent>(
             staged_or_durable(k,r,staged@,warm,p,pending_records(pending@),
                 current_pending@.dom().union(current_index@.dom()),generation,current,
                 index@,reader.file.image(),format.scheme,digest@);
-        exists|file:ObjectId,descriptor:ObjectRecord,root:ObjectId,data:ObservedRange,h:crate::file_wire::Header,
-            shape:child_range::RangeShape<()>|
-            #![trigger record(file,descriptor), decode.ensures((&data.bytes,),Ok(intent)),
-                captured_window(*owner,root,shape,version,(h.minimum,h.average,h.maximum,h.seed),data.leaves@,source)]
-            crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
-            && record(file,descriptor)
-            && crate::file_wire::file_record(descriptor,version)
-            && h.wire() == descriptor.contents().2 && h.logical == length
-            && crate::file_wire::kv_profile_fields(h.minimum,h.average,h.maximum,h.seed)
-            && descriptor.contents().3.len() == 1
-            && descriptor.contents().3[0].fields() == (crate::file_wire::CONTENT@,root,crate::ReferenceKind::Owns)
-            && shape.logical_bytes == length && shape.chunk_count == h.chunks && shape.ends_file
-            && data.bytes.len() == length && range_state(data,Seq::empty(),(0u64,length),record)
-            && captured_window(*owner,root,shape,version,(h.minimum,h.average,h.maximum,h.seed),data.leaves@,source)
-            && decode.ensures((&data.bytes,),Ok(intent))
+        exists|raw:Vec<u8>| #[trigger] decode.ensures((&raw,),Ok(intent))
+            && validated_spill_bytes(*owner,wrapper,length,maximum,version,raw@,record,source)
     }),
 {
     let record = Ghost(|k:ObjectId,r:ObjectRecord| staged_or_durable(k,r,staged@,warm,*owner,
@@ -550,8 +558,114 @@ fn decode_validated_capture<D,M,H,I,Decode,Intent>(
                 index@,reader.file.image(),format.scheme,digest@);
             assert(range_state(data,Seq::empty(),(0u64,length),record@));
             assert(captured_window(*owner,root,shape,version,profile,data.leaves@,source));
+            assert(validated_spill_bytes(*owner,wrapper,length,maximum,version,data.bytes@,record@,source));
         }
     }
     out
+}
+
+/// Resolve inline, plain and chunked values at the exact selected checkpoint slot.
+fn resolve_captured_slot<D,M,H,I>(
+    slot:&crate::checkpoint_value::ValueSlot,plain:ObjectFormatVersion,chunked:ObjectFormatVersion,
+    version:ObjectFormatVersion,maximum:u32,
+    fanout:usize,owner:&u64,generation:u64,current:u64,
+    staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
+    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
+    lifecycle:u8,recovery:Result<(),u8>,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
+    -> (out:Result<Vec<u8>,u8>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
+    requires
+        vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(staged),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),
+        vstd::std_specs::btree::btree_map_inv(current_index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+    ensures out matches Ok(bytes) ==> ({
+        let record = |k:ObjectId,r:ObjectRecord| staged_or_durable(k,r,staged@,warm,*owner,
+            pending_records(pending@),current_pending@.dom().union(current_index@.dom()),
+            generation,current,index@,reader.file.image(),format.scheme,digest@);
+        let source = |p:u64,k:ObjectId,r:ObjectRecord| p == *owner &&
+            staged_or_durable(k,r,staged@,warm,p,pending_records(pending@),
+                current_pending@.dom().union(current_index@.dom()),generation,current,
+                index@,reader.file.image(),format.scheme,digest@);
+        match *slot {
+            crate::checkpoint_value::ValueSlot::Inline(data) => bytes@ == data@,
+            crate::checkpoint_value::ValueSlot::Spilled{object,length} => exists|wrapper:ObjectRecord|
+                #[trigger] record(object,wrapper) &&
+                if wrapper.contents().1 == chunked.number() {
+                    validated_spill_bytes(*owner,&wrapper,length,maximum,version,bytes@,record,source)
+                } else {
+                    crate::spill_record::valid_payload(&wrapper,plain,length) && bytes@ == wrapper.contents().2
+                },
+        }
+    }),
+{
+        let record = Ghost(|k:ObjectId,r:ObjectRecord| staged_or_durable(k,r,staged@,warm,*owner,
+            pending_records(pending@),current_pending@.dom().union(current_index@.dom()),
+            generation,current,index@,reader.file.image(),format.scheme,digest@));
+        let source = Ghost(|p:u64,k:ObjectId,r:ObjectRecord| p == *owner &&
+            staged_or_durable(k,r,staged@,warm,p,pending_records(pending@),
+                current_pending@.dom().union(current_index@.dom()),generation,current,
+                index@,reader.file.image(),format.scheme,digest@));
+    let load = |id:ObjectId| -> (out:Result<ObjectRecord,u8>)
+        ensures out matches Ok(wrapper) ==> (record@)(id,wrapper),
+    {
+        match captured_object(id,owner,generation,current,staged,warm,lifecycle,recovery,pending,index,
+            current_pending,current_index,reader,format,hash,identify,digest) {
+            Ok(Some(wrapper)) => Ok(wrapper),
+            _ => Err(1u8),
+        }
+    };
+    let chunk = |_:ObjectId,length:u64,wrapper:&ObjectRecord| -> (out:Result<Vec<u8>,u8>)
+        ensures out matches Ok(bytes) ==> validated_spill_bytes(*owner,wrapper,length,maximum,version,bytes@,record@,source@),
+    {
+        if length == 0 { return Err(2u8); }
+        let keep = |raw:&Vec<u8>| -> (out:Result<Vec<u8>,u8>)
+            ensures out matches Ok(copy) && copy@ == raw@,
+        { Ok(raw.clone()) };
+        let bytes = decode_validated_capture(wrapper,length,maximum,version,keep,fanout,owner,
+            generation,current,staged,warm,lifecycle,recovery,pending,index,current_pending,current_index,
+            reader,format,hash,identify,digest)?;
+        proof {
+            let raw = choose|raw:Vec<u8>| #[trigger] keep.ensures((&raw,),Ok(bytes))
+                && validated_spill_bytes(*owner,wrapper,length,maximum,version,raw@,record@,source@);
+            assert(raw@ == bytes@);
+        }
+        Ok(bytes)
+    };
+    match crate::spill_record::resolve(slot,plain,chunked,load,chunk) {
+        Ok(bytes) => {
+            proof {
+                if let crate::checkpoint_value::ValueSlot::Spilled{object,length} = *slot {
+                    let wrapper = choose|wrapper:ObjectRecord| #[trigger] load.ensures((object,),Ok(wrapper)) &&
+                        if wrapper.contents().1 == chunked.number() {
+                            chunk.ensures((object,length,&wrapper),Ok(bytes))
+                        } else {
+                            crate::spill_record::valid_payload(&wrapper,plain,length) && bytes@ == wrapper.contents().2
+                        };
+                    assert((record@)(object,wrapper));
+                }
+            }
+            Ok(bytes)
+        },
+        Err(crate::spill_record::ResolveError::Source(error)) => Err(error),
+        Err(crate::spill_record::ResolveError::Invalid(_)) => Err(2u8),
+    }
 }
 }

@@ -1608,6 +1608,19 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "checkpoint slot resolution may load a different spill address",
+        Path("verification/hosted_indexed_neighbor.rs"),
+        lambda text: replace_once(text,
+            "let load = |id:ObjectId| -> (out:Result<ObjectRecord,u8>)\n"
+            "        ensures out matches Ok(wrapper) ==> (record@)(id,wrapper),\n"
+            "    {\n"
+            "        match captured_object(id,owner",
+            "let load = |id:ObjectId| -> (out:Result<ObjectRecord,u8>)\n"
+            "        ensures out matches Ok(wrapper) ==> (record@)(id,wrapper),\n"
+            "    {\n"
+            "        match captured_object(ObjectId::new([0;32]),owner"),
+    )
+    yield (
         "audit spill recovery may decode bytes outside the validated read",
         Path("verification/hosted_indexed_neighbor.rs"),
         lambda text: replace_once(text, "    let out = decode(&data.bytes);",
