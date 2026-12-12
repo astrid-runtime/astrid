@@ -1,5 +1,6 @@
 //! Storage-private identity envelope and atomic user-record helpers.
 
+use crate::{KvBatchMutation, KvEntryKey, KvMutationBatch};
 use astrid_core::identity::PrincipalIdentity;
 use astrid_core::identity::types::AstridUserId;
 use serde::{Deserialize, Serialize};
@@ -16,8 +17,55 @@ pub(super) struct PersistedUser {
 }
 
 impl KvIdentityStore {
-    pub(super) async fn persist_user(&self, user: &AstridUserId) -> Result<(), IdentityError> {
-        self.persist_user_record(user, None).await
+    pub(super) async fn persist_frontend_user(
+        &self,
+        user: &AstridUserId,
+    ) -> Result<(), IdentityError> {
+        let Some(name) = indexed_name(user) else {
+            return self.persist_user_record(user, None).await;
+        };
+        let backend = self.kv.backend();
+        if !backend.supports_atomic_batch() {
+            self.persist_user_record(user, None).await?;
+            return self.index_display_name(user).await;
+        }
+
+        // The index is last-writer-wins. Both rows commit in one transaction,
+        // so cancellation cannot leave a newly created user without its index.
+        let namespace = self.kv.namespace();
+        // The user row is built first, so a failure in it skips the index row.
+        let row = {
+            let key = KvEntryKey::new(namespace, Self::user_key(user.id)).map_err(storage_error)?;
+            let value = PersistedUser {
+                user: user.clone(),
+                principal_identity: None,
+            };
+            KvBatchMutation::Set {
+                key,
+                value: serde_json::to_vec(&value).map_err(storage_error)?,
+            }
+        };
+        let index = {
+            let key = KvEntryKey::new(namespace, Self::name_key(name)).map_err(storage_error)?;
+            KvBatchMutation::Set {
+                key,
+                value: user.id.to_string().into_bytes(),
+            }
+        };
+        let batch = KvMutationBatch::new(Vec::new(), vec![row, index]).map_err(storage_error)?;
+        if backend
+            .apply_batch(&batch)
+            .await
+            .map_err(storage_error)?
+            .applied
+        {
+            Ok(())
+        } else {
+            Err(IdentityError::Storage(format!(
+                "identity user batch was not committed for user {} in namespace {namespace}",
+                user.id
+            )))
+        }
     }
 
     pub(super) async fn persist_user_record(
@@ -51,12 +99,7 @@ impl KvIdentityStore {
         &self,
         user: &AstridUserId,
     ) -> Result<(), IdentityError> {
-        if let Some(name) = user
-            .display_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-        {
+        if let Some(name) = indexed_name(user) {
             self.kv
                 .set(&Self::name_key(name), user.id.to_string().into_bytes())
                 .await
@@ -64,4 +107,15 @@ impl KvIdentityStore {
         }
         Ok(())
     }
+}
+
+fn indexed_name(user: &AstridUserId) -> Option<&str> {
+    user.display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
+fn storage_error(error: impl std::fmt::Display) -> IdentityError {
+    IdentityError::Storage(error.to_string())
 }

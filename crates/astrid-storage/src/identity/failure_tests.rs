@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use async_trait::async_trait;
 
 use super::*;
-use crate::{KvStore, MemoryKvStore, StorageError, StorageResult};
+use crate::{
+    KvBatchMutation, KvBatchOutcome, KvMutationBatch, KvStore, MemoryKvStore, StorageError,
+    StorageResult,
+};
 
 #[derive(Debug, Default)]
 struct FailingSetKv {
@@ -486,5 +489,104 @@ async fn failed_conditional_cleanup_preserves_the_user_name_and_link() {
     assert_eq!(
         store.resolve("service", "target").await.unwrap(),
         Some(target)
+    );
+}
+
+/// A store that records every atomic batch and every single-row write, so a
+/// test can tell one batch from a split sequence.
+#[derive(Debug, Default)]
+struct RecordingBatchKv {
+    inner: MemoryKvStore,
+    batches: std::sync::Mutex<Vec<Vec<String>>>,
+    sets: AtomicUsize,
+}
+
+#[async_trait]
+impl KvStore for RecordingBatchKv {
+    fn supports_atomic_batch(&self) -> bool {
+        true
+    }
+
+    async fn get(&self, namespace: &str, key: &str) -> StorageResult<Option<Vec<u8>>> {
+        self.inner.get(namespace, key).await
+    }
+
+    async fn set(&self, namespace: &str, key: &str, value: Vec<u8>) -> StorageResult<()> {
+        self.sets.fetch_add(1, Ordering::SeqCst);
+        self.inner.set(namespace, key, value).await
+    }
+
+    async fn delete(&self, namespace: &str, key: &str) -> StorageResult<bool> {
+        self.inner.delete(namespace, key).await
+    }
+
+    async fn exists(&self, namespace: &str, key: &str) -> StorageResult<bool> {
+        self.inner.exists(namespace, key).await
+    }
+
+    async fn list_keys(&self, namespace: &str) -> StorageResult<Vec<String>> {
+        self.inner.list_keys(namespace).await
+    }
+
+    async fn compare_and_swap(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&[u8]>,
+        new: Vec<u8>,
+    ) -> StorageResult<bool> {
+        self.inner
+            .compare_and_swap(namespace, key, expected, new)
+            .await
+    }
+
+    async fn clear_namespace(&self, namespace: &str) -> StorageResult<u64> {
+        self.inner.clear_namespace(namespace).await
+    }
+
+    async fn apply_batch(&self, batch: &KvMutationBatch) -> StorageResult<KvBatchOutcome> {
+        let keys = batch
+            .mutations()
+            .iter()
+            .map(|mutation| match mutation {
+                KvBatchMutation::Set { key, .. } | KvBatchMutation::Delete { key } => {
+                    key.key().to_owned()
+                },
+            })
+            .collect();
+        self.batches.lock().unwrap().push(keys);
+        self.inner.apply_batch(batch).await
+    }
+}
+
+/// A named user's row and index reach storage as one atomic batch, never as
+/// two writes that a crash between them could split.
+#[tokio::test]
+async fn a_named_user_commits_its_row_and_index_in_one_batch() {
+    let recorder = Arc::new(RecordingBatchKv::default());
+    let backend: Arc<dyn KvStore> = recorder.clone();
+    let store = KvIdentityStore::new(ScopedKvStore::new(backend, "system:identity").unwrap());
+
+    store
+        .create_user(Some("named fixture"))
+        .await
+        .expect("the named user is created");
+
+    assert_eq!(
+        recorder.sets.load(Ordering::SeqCst),
+        0,
+        "a split write would leave the index behind a crash"
+    );
+    let batches = recorder.batches.lock().unwrap();
+    assert_eq!(batches.len(), 1, "the row and index are one batch");
+    assert!(
+        batches[0].iter().any(|key| key.starts_with("user/")),
+        "the batch carries the user row: {:?}",
+        batches[0]
+    );
+    assert!(
+        batches[0].iter().any(|key| key.starts_with("name/")),
+        "the batch carries the name index: {:?}",
+        batches[0]
     );
 }
