@@ -438,14 +438,21 @@ pub(super) fn canonical_cut<Cut>(
     !left.is_empty() && (final_chunk || !right.is_empty()) && cut(left,right) == left.len()
 }
 
+pub(super) open spec fn byte_cut_result(
+    left:Seq<u8>,right:Seq<u8>,final_chunk:bool,table:Seq<u64>,sizes:(usize,usize,usize),
+    masks:(u64,u64),seed:u64,accepted:bool,
+) -> bool {
+    if left.len() == 0 || (!final_chunk && right.len() == 0) { !accepted }
+    else { exists|offset:usize| #[trigger] byte_scan_result(left,right,table,sizes,masks,seed,offset)
+        && accepted == (offset as int == left.len() as int) }
+}
+
 /// Validate the cut by applying the production byte scan to these exact slices.
 pub(super) fn canonical_byte_cut(
     left:&[u8],right:&[u8],final_chunk:bool,table:&[u64;256],sizes:(usize,usize,usize),
     masks:(u64,u64),seed:u64,
 ) -> (out:bool)
-    ensures if left.len() == 0 || (!final_chunk && right.len() == 0) { !out }
-        else { exists|offset:usize| #[trigger] byte_scan_result(left@,right@,table@,sizes,masks,seed,offset)
-            && out == (offset == left.len()) },
+    ensures byte_cut_result(left@,right@,final_chunk,table@,sizes,masks,seed,out),
 {
     let cut = |a:&[u8],b:&[u8]| -> (offset:usize)
         ensures byte_scan_result(a@,b@,table@,sizes,masks,seed,offset),

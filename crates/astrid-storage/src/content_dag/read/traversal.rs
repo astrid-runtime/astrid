@@ -4,7 +4,7 @@ use crate::storage_model::{ObjectId, ObjectKind, ObjectRecord};
 
 use crate::content_dag::{
     CHUNK_TREE_FANOUT, ChunkingProfile, ContentError, FORMAT_VERSION,
-    boundary::{is_canonical_boundary, is_canonical_final_chunk},
+    boundary::{check_new_edge, is_canonical_final_chunk},
     file_wire,
 };
 
@@ -363,9 +363,22 @@ impl<'a> BoundaryWindow<'a> {
         edge: VerifiedEdge,
         profile: ChunkingProfile,
     ) -> Result<(), ContentError> {
-        if let Some(verified) = chunk_range::verify_new_edge(edge, self.is_verified(edge), || {
-            validate_boundary(left, right_prefix, profile)
-        })? {
+        if let Some(verified) = check_new_edge(
+            edge,
+            self.is_verified(edge),
+            &left.bytes,
+            right_prefix,
+            (
+                profile.minimum_bytes(),
+                profile.average_bytes(),
+                profile.maximum_bytes(),
+                profile.gear_seed(),
+            ),
+            ContentError::InvalidObject {
+                object: left.object,
+                detail: "chunk boundary violates the declared FastCDC profile",
+            },
+        )? {
             self.delta.insert(verified);
         }
         Ok(())
@@ -424,21 +437,6 @@ fn edge_after(
             object,
             detail: "non-final chunk has no following tree edge",
         })
-}
-
-fn validate_boundary(
-    left: &LoadedChunk,
-    right_prefix: &[u8],
-    profile: ChunkingProfile,
-) -> Result<(), ContentError> {
-    if is_canonical_boundary(&left.bytes, right_prefix, profile) {
-        Ok(())
-    } else {
-        Err(ContentError::InvalidObject {
-            object: left.object,
-            detail: "chunk boundary violates the declared FastCDC profile",
-        })
-    }
 }
 
 fn append_loaded_range<S: ContentSource>(

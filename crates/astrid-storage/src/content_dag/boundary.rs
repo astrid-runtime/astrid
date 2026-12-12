@@ -1,6 +1,6 @@
 #[cfg(verus_keep_ghost)]
-use super::chunk_range::{byte_scan_result, profile_masks};
-use super::chunk_range::{canonical_byte_cut, scan_masks};
+use super::chunk_range::{byte_cut_result, profile_masks};
+use super::chunk_range::{canonical_byte_cut, scan_masks, verify_new_edge};
 use vstd::prelude::*;
 
 verus! {
@@ -107,29 +107,53 @@ pub(super) const GEAR: [u64; 256] = [
     0x8e3e4221d3614413, 0xef14d0d86bf1a22c, 0xe1d830d3f16c5ddb, 0xaabd2b2a451504e1,
 ];
 
+pub(super) open spec fn checked_boundary(
+    left:Seq<u8>,right:Seq<u8>,final_chunk:bool,profile:(u32,u32,u32,u64),accepted:bool,
+) -> bool {
+    byte_cut_result(left,right,final_chunk,GEAR@,(profile.0 as usize,profile.1 as usize,profile.2 as usize),
+        profile_masks(profile.1,MASKS@),profile.3,accepted)
+}
+
 /// Apply the production tables to the supplied stored profile and exact slices.
 pub(super) fn check_cut(
     left:&[u8],right_prefix:&[u8],final_chunk:bool,minimum:u32,average:u32,maximum:u32,seed:u64,
 ) -> (out:bool)
     requires 256 <= average <= 4_194_304, maximum <= usize::MAX, minimum <= usize::MAX,
-    ensures if left.len() == 0 || (!final_chunk && right_prefix.len() == 0) { !out }
-        else {
-            let sizes = (minimum as usize,average as usize,maximum as usize);
-            let masks = profile_masks(average,MASKS@);
-            exists|offset:usize| #[trigger] byte_scan_result(left@,right_prefix@,GEAR@,sizes,masks,seed,offset)
-                && out == (offset == left.len())
-        },
+    ensures checked_boundary(left@,right_prefix@,final_chunk,(minimum,average,maximum,seed),out),
 {
     let masks = scan_masks(average,&MASKS);
     canonical_byte_cut(left,right_prefix,final_chunk,&GEAR,
         (minimum as usize,average as usize,maximum as usize),masks,seed)
+}
+
+/// Record fresh traversal evidence only after the production cut accepts these bytes.
+pub(super) fn check_new_edge<Edge,E>(
+    edge:Edge,known:bool,left:&[u8],right:&[u8],profile:(u32,u32,u32,u64),invalid:E,
+) -> (out:Result<Option<Edge>,E>)
+    requires 256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+    ensures if known { out == Ok(None) } else {
+        match out {
+            Ok(Some(verified)) => verified == edge && checked_boundary(left@,right@,false,profile,true),
+            Ok(None) => false,
+            Err(error) => error == invalid && checked_boundary(left@,right@,false,profile,false),
+        }
+    },
+{
+    let validate = move || -> (result:Result<(),E>)
+        ensures checked_boundary(left@,right@,false,profile,result.is_ok()),
+            result matches Err(error) ==> error == invalid,
+    {
+        if check_cut(left,right,false,profile.0,profile.1,profile.2,profile.3) { Ok(()) }
+        else { Err(invalid) }
+    };
+    verify_new_edge(edge,known,validate)
 }
 }
 
 #[cfg(not(verus_keep_ghost))]
 use super::ChunkingProfile;
 
-#[cfg(not(verus_keep_ghost))]
+#[cfg(all(test, not(verus_keep_ghost)))]
 pub(crate) fn is_canonical_boundary(
     left: &[u8],
     right_prefix: &[u8],
