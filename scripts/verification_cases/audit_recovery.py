@@ -1492,6 +1492,15 @@ def audit_durability_consumers():
         ),
     )
     yield (
+        "fresh retry reuses the stale pending table",
+        Path("verification/hosted_batch_slots.rs"),
+        lambda text: replace_once(
+            text,
+            "if generation == fresh {newer} else {older},index,members,index)",
+            "older,index,members,index)",
+        ),
+    )
+    yield (
         "guarded retention substitutes the sampled generation",
         Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
         lambda text: replace_once(

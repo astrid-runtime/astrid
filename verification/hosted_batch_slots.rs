@@ -70,6 +70,57 @@ fn retry_refreshes_the_captured_generation(
     out
 }
 
+type PendingRow = (u64,ObjectId,ObjectRecord);
+
+/// Reject a stale pending copy and return only the record from the fresh guarded view.
+fn recapture_pending_after_generation_change<D>(
+    owner:&u64,id:ObjectId,stale:u64,fresh:u64,
+    older:&std::collections::BTreeMap<ObjectId,crate::overlay_object::Object<Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    newer:&std::collections::BTreeMap<ObjectId,crate::overlay_object::Object<Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    members:&std::collections::BTreeMap<ObjectId,u64>,
+) -> (out:Result<Option<(u64,ObjectId,ObjectRecord)>,u8>)
+    requires stale != fresh,
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(older),vstd::std_specs::btree::btree_map_inv(newer),
+        vstd::std_specs::btree::btree_map_inv(index),vstd::std_specs::btree::btree_map_inv(members),
+        older@.contains_key(id),newer@.contains_key(id),
+    ensures out matches Ok(Some((p,k,record))) ==>
+        p == *owner && k == id && record.same_contents(&*newer@[id].record),
+{
+    use crate::read_admission::{Attempt,read_until_current};
+    let probe = |generation:u64,p:&u64,key:ObjectId| -> (out:Result<(u64,Option<PendingRow>),u8>)
+        requires p == owner,key == id,
+        ensures out == Ok((generation,None)),
+    { Ok((generation,None)) };
+    let read = |generation:u64,p:&u64,key:ObjectId| -> (out:Result<(u64,Attempt<PendingRow>),u8>)
+        requires p == owner,key == id,
+        ensures out matches Ok((_,Attempt::Found((who,k,record)))) ==>
+            generation == fresh && who == *owner && k == id && record.same_contents(&*newer@[id].record),
+            generation != fresh ==> out == Ok((fresh,Attempt::Retry)),
+    {
+        let attempt = pending_attempt_preserves_owned_record(p,key,generation,fresh,
+            if generation == fresh {newer} else {older},index,members,index)?;
+        Ok((fresh,attempt))
+    };
+    let out = read_until_current(owner,id,stale,probe,read);
+    proof {
+        if let Ok(Some(row)) = &out {
+            assert forall|before:u64,after:u64| !#[trigger]
+                probe.ensures((before,owner,id),Ok((after,Some(*row)))) by {}
+            let (before,after_probe,after_read,steps) = choose|before:u64,after_probe:u64,after_read:u64,steps:Seq<(u64,u64)>|
+                probe.ensures((before,owner,id),Ok((after_probe,None)))
+                && crate::read_admission::retry_trace(owner,id,stale,before,probe,read,steps)
+                && read.ensures((after_probe,owner,id),Ok((after_read,Attempt::Found(*row))));
+            assert(read.ensures((after_probe,owner,id),Ok((after_read,Attempt::Found(*row)))));
+            assert(after_probe == fresh);
+            assert(before == fresh);
+            assert(steps.len() > 0);
+        }
+    }
+    out
+}
+
 /// A cache hit preserves the supplied record and cannot bypass lifecycle recovery.
 fn cached_read<T>(observed:u8,recovery:Result<(),u8>,cached:T) -> (out:Result<T,u8>)
     ensures out == match observed {
