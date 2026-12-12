@@ -514,19 +514,22 @@ pub(super) struct TreeStep {
 }
 
 pub(super) enum AdjacentEdge {
-    Found(ObjectId,u16),
+    Found(ObjectId,u16,Ghost<int>),
     Inconsistent,
     SharedPath,
+}
+
+pub(super) open spec fn edge_at(left:Seq<TreeStep>,right:Seq<TreeStep>,at:int,tree:ObjectId,index:u16) -> bool {
+    0 <= at < left.len() && at < right.len() && left[at] != right[at]
+    && left[at].tree == tree && right[at].tree == tree && left[at].child_index == index
+    && right[at].child_index == (if index == u16::MAX { index } else { (index+1) as u16 })
+    && (forall|i:int| 0 <= i < at ==> #[trigger] left[i] == right[i])
 }
 
 /// Identify the first divergent pair of adjacent child slots in two chunk paths.
 pub(super) fn adjacent_edge(left:&[TreeStep],right:&[TreeStep]) -> (out:AdjacentEdge)
     ensures match out {
-        AdjacentEdge::Found(tree,index) => exists|at:int| 0 <= at < left.len() && at < right.len()
-            && #[trigger] left@[at] != right@[at]
-            && left@[at].tree == tree && right@[at].tree == tree && left@[at].child_index == index
-            && right@[at].child_index == (if index == u16::MAX { index } else { (index+1) as u16 })
-            && (forall|i:int| 0 <= i < at ==> #[trigger] left@[i] == right@[i]),
+        AdjacentEdge::Found(tree,index,at) => edge_at(left@,right@,at@,tree,index),
         AdjacentEdge::Inconsistent => exists|at:int| 0 <= at < left.len() && at < right.len()
             && #[trigger] left@[at] != right@[at]
             && (left@[at].tree != right@[at].tree || right@[at].child_index !=
@@ -548,7 +551,8 @@ pub(super) fn adjacent_edge(left:&[TreeStep],right:&[TreeStep]) -> (out:Adjacent
         let same_tree = prior.tree.same(&next.tree);
         if !same_tree || prior.child_index != next.child_index || prior.child_count != next.child_count {
             if same_tree && next.child_index == prior.child_index.saturating_add(1) {
-                return AdjacentEdge::Found(prior.tree,prior.child_index);
+                assert(edge_at(left@,right@,at as int,prior.tree,prior.child_index));
+                return AdjacentEdge::Found(prior.tree,prior.child_index,Ghost(at as int));
             }
             return AdjacentEdge::Inconsistent;
         }
@@ -557,6 +561,42 @@ pub(super) fn adjacent_edge(left:&[TreeStep],right:&[TreeStep]) -> (out:Adjacent
     }
     AdjacentEdge::SharedPath
 }
+
+/// Bind the observed prefix and selected edge to two contiguous chunk observations.
+pub(super) fn observe_adjacent<'a,T,E,Accept,Reject>(
+    left:(u64,&'a [u8],&[TreeStep]),right:(u64,&'a [u8],&[TreeStep]),accept:Accept,reject:Reject,
+) -> (out:Result<T,E>)
+    where Accept:FnOnce(ObjectId,u16,&'a [u8])->Result<T,E>, Reject:FnOnce(AdjacencyError)->E,
+    requires forall|tree:ObjectId,index:u16,prefix:&'a [u8]| #[trigger] accept.requires((tree,index,prefix)),
+        forall|error:AdjacencyError| #[trigger] reject.requires((error,)),
+    ensures out.is_ok() ==> left.0 + left.1.len() == right.0,
+        out.is_ok() ==> (exists|at:int,tree:ObjectId,index:u16,prefix:&'a [u8]| #![trigger
+            edge_at(left.2@,right.2@,at,tree,index), accept.ensures((tree,index,prefix),out)]
+            edge_at(left.2@,right.2@,at,tree,index)
+            && prefix@ == right.1@.take(if right.1.len() < 2 {right.1.len() as int} else {2})
+            && accept.ensures((tree,index,prefix),out)),
+{
+    let Ok(length) = u64::try_from(left.1.len()) else {
+        return Err(reject(AdjacencyError::Overflow));
+    };
+    let Some(end) = left.0.checked_add(length) else { return Err(reject(AdjacencyError::Overflow)); };
+    if end != right.0 { return Err(reject(AdjacencyError::Gap)); }
+    match adjacent_edge(left.2,right.2) {
+        AdjacentEdge::Found(tree,index,_at) => {
+            let prefix = neighbor_prefix(right.1);
+            let result = accept(tree,index,prefix);
+            proof {
+                assert(edge_at(left.2@,right.2@,_at@,tree,index));
+                assert(accept.ensures((tree,index,prefix),result));
+            }
+            result
+        },
+        AdjacentEdge::Inconsistent => Err(reject(AdjacencyError::Inconsistent)),
+        AdjacentEdge::SharedPath => Err(reject(AdjacencyError::SharedPath)),
+    }
+}
+
+pub(super) enum AdjacencyError { Overflow, Gap, Inconsistent, SharedPath }
 
 /// Return the exact edge as newly verified only after its validation succeeds.
 pub(super) fn verify_new_edge<Edge,E,Validate>(

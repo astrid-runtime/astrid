@@ -1560,10 +1560,15 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "content traversal validates a contiguous edge using the wrong chunk prefix",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "let prefix = neighbor_prefix(right.1);", "let prefix = neighbor_prefix(left.1);"),
+    )
+    yield (
         "content traversal credits the right child as the left edge",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
-        lambda text: replace_once(text, "return AdjacentEdge::Found(prior.tree,prior.child_index);",
-            "return AdjacentEdge::Found(prior.tree,next.child_index);"),
+        lambda text: replace_once(text, "return AdjacentEdge::Found(prior.tree,prior.child_index,Ghost(at as int));",
+            "return AdjacentEdge::Found(prior.tree,next.child_index,Ghost(at as int));"),
     )
     yield (
         "audit spill reconstruction substitutes a different opened extent",

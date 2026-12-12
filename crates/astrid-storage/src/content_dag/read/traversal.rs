@@ -10,7 +10,7 @@ use crate::content_dag::{
 
 use crate::content_dag::{
     child_range,
-    chunk_range::{self, AdjacentEdge, TreeStep},
+    chunk_range::{self, AdjacencyError, TreeStep},
 };
 
 use super::{
@@ -257,19 +257,38 @@ impl<'a> BoundaryWindow<'a> {
                 detail: "content chunk is empty",
             });
         }
-        let prefix = chunk_range::neighbor_prefix(bytes);
         if let Some(previous) = self.last.take() {
-            if previous.end()? != start {
-                return Err(ContentError::InvalidObject {
-                    object,
-                    detail: "content traversal skipped an overlapping chunk",
-                });
-            }
-            let edge = edge_between(&previous.path, path, object, profile)?;
-            self.validate_edge(&previous, prefix, edge, profile)?;
+            chunk_range::observe_adjacent(
+                (previous.start, &previous.bytes, &previous.path),
+                (start, bytes, path),
+                |tree, index, prefix| {
+                    self.validate_edge(
+                        &previous,
+                        prefix,
+                        VerifiedEdge::new(tree, index, profile),
+                        profile,
+                    )
+                },
+                |error| match error {
+                    AdjacencyError::Overflow => ContentError::LengthOverflow,
+                    AdjacencyError::Gap => ContentError::InvalidObject {
+                        object,
+                        detail: "content traversal skipped an overlapping chunk",
+                    },
+                    AdjacencyError::Inconsistent => ContentError::InvalidObject {
+                        object,
+                        detail: "adjacent chunks have inconsistent tree paths",
+                    },
+                    AdjacencyError::SharedPath => ContentError::InvalidObject {
+                        object,
+                        detail: "adjacent chunks do not diverge at a tree edge",
+                    },
+                },
+            )?;
         } else {
             self.first_start = Some(start);
-            self.first_prefix.extend_from_slice(prefix);
+            self.first_prefix
+                .extend_from_slice(chunk_range::neighbor_prefix(bytes));
             self.first_path.extend_from_slice(path);
         }
         self.last = Some(LoadedChunk {
@@ -370,25 +389,6 @@ impl<'a> BoundaryWindow<'a> {
             self.delta.insert(verified);
         }
         Ok(())
-    }
-}
-
-fn edge_between(
-    left: &[TreeStep],
-    right: &[TreeStep],
-    object: ObjectId,
-    profile: ChunkingProfile,
-) -> Result<VerifiedEdge, ContentError> {
-    match chunk_range::adjacent_edge(left, right) {
-        AdjacentEdge::Found(tree, index) => Ok(VerifiedEdge::new(tree, index, profile)),
-        AdjacentEdge::Inconsistent => Err(ContentError::InvalidObject {
-            object,
-            detail: "adjacent chunks have inconsistent tree paths",
-        }),
-        AdjacentEdge::SharedPath => Err(ContentError::InvalidObject {
-            object,
-            detail: "adjacent chunks do not diverge at a tree edge",
-        }),
     }
 }
 
