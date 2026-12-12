@@ -7,6 +7,14 @@ from .common import replace_once
 
 def audit_intent_cases():
     yield (
+        "audit startup may accept an unrecognized pending index version",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text,
+            "Some(bytes) => if bytes@ == seq![supported] { out == Ok(true) }\n            else { out matches Err(error) && unsupported.ensures((),error) },",
+            "Some(bytes) => bytes@ == seq![supported] ==> out == Ok(true),"),
+        Path("verification/hosted_audit_replay.rs"),
+    )
+    yield (
         "startup replay loses the intent decoded from the addressed bytes",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(text,

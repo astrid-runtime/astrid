@@ -804,6 +804,25 @@ proof fn audit_delta_suffix_keeps_value<C,E,L,V>(
     }
 }
 
+/// Boot checks the pending index version only after append-intent recovery.
+fn pending_index_after_replay(
+    replay:Result<(),u8>,read:Result<Option<Vec<u8>>,u8>,supported:u8,
+) -> (out:Result<bool,u8>)
+    ensures out == match replay {
+        Err(error) => Err(error),
+        Ok(()) => match read {
+            Err(error) => Err(error),
+            Ok(None) => Ok(false),
+            Ok(Some(version)) => if version@ == seq![supported] { Ok(true) } else { Err(8u8) },
+        },
+    },
+{
+    let version = crate::audit_binding::after_write((),replay,
+        |_:()| -> (out:Result<Option<Vec<u8>>,u8>) ensures out == read, { read })??;
+    crate::audit_binding::pending_index_ready(version,supported,
+        || -> (error:u8) ensures error == 8u8, { 8u8 })
+}
+
 }
 
 pub(super) mod spill_root {

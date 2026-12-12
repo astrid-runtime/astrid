@@ -301,6 +301,32 @@ pub(super) fn decode_for_replay<R,S,E,Map,Decode>(
     }
 }
 
+/// Missing metadata requires a rebuild. A recognized version is already usable.
+pub(super) fn pending_index_ready<E,Unsupported>(
+    version:Option<Vec<u8>>,supported:u8,unsupported:Unsupported,
+) -> (out:Result<bool,E>)
+    where Unsupported:FnOnce()->E,
+    requires version matches Some(bytes) && bytes@ != seq![supported] ==> unsupported.requires(()),
+    ensures match version {
+        None => out == Ok(false),
+        Some(bytes) => if bytes@ == seq![supported] { out == Ok(true) }
+            else { out matches Err(error) && unsupported.ensures((),error) },
+    },
+{
+    match version {
+        None => Ok(false),
+        Some(bytes) => {
+            let matches_version = bytes.len() == 1 && bytes[0] == supported;
+            proof {
+                if matches_version {
+                    assert(bytes@ =~= seq![supported]);
+                }
+            }
+            if matches_version { Ok(true) } else { Err(unsupported()) }
+        },
+    }
+}
+
 /// Pass the exact namespace and key to the intent storage adapter.
 pub(super) fn intent_address<'a, W, Observe: FnOnce(&'a str, &'a str) -> W>(
     namespace: &'a str, key: &'a str, observe: Observe,

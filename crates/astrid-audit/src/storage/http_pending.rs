@@ -64,7 +64,7 @@ impl KvAuditStorage {
 
 pub(super) const NS_HTTP_PENDING_META: &str = "audit:http_pending_meta";
 const VERSION_KEY: &str = "version";
-const VERSION: &[u8] = b"1";
+const VERSION: u8 = b'1';
 
 impl KvAuditStorage {
     /// Initialize the index for a pre-index audit store. Native boot holds the
@@ -79,14 +79,10 @@ impl KvAuditStorage {
         )?
         .await
         .map_err(storage_error)?;
-        match version {
-            Some(version) if version == VERSION => return Ok(()),
-            Some(_) => {
-                return Err(AuditError::StorageError(
-                    "unsupported HTTP audit index version".into(),
-                ));
-            },
-            None => {},
+        if super::binding::pending_index_ready(version, VERSION, || {
+            AuditError::StorageError("unsupported HTTP audit index version".into())
+        })? {
+            return Ok(());
         }
 
         // Replaying the retained signed sequence from the beginning also
@@ -111,7 +107,7 @@ impl KvAuditStorage {
             }
         }
         self.store
-            .set(NS_HTTP_PENDING_META, VERSION_KEY, VERSION.to_vec())
+            .set(NS_HTTP_PENDING_META, VERSION_KEY, vec![VERSION])
             .await
             .map_err(storage_error)
     }
