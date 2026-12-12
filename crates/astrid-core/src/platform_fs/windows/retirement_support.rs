@@ -200,6 +200,36 @@ pub(crate) fn list_child_entries(directory: &File) -> io::Result<Vec<ListedEntry
     Ok(names)
 }
 
+/// Compare a bounded expected inventory without accumulating unexpected entries.
+pub(super) fn directory_names_match(directory: &File, names: &[&str]) -> io::Result<bool> {
+    let parent_volume = volume_serial_number(directory)?;
+    let mut restart = true;
+    let mut missing = names.to_vec();
+    let mut buffer = ListingBuffer::new();
+    loop {
+        match query_directory(
+            directory.as_raw_handle().cast(),
+            buffer.bytes_mut(),
+            restart,
+        )? {
+            Query::Done => return Ok(missing.is_empty()),
+            Query::Grow => buffer.grow()?,
+            Query::Entries(used) => {
+                for entry in parse_directory_buffer(&buffer.bytes()[..used], parent_volume)? {
+                    let Some(index) = missing
+                        .iter()
+                        .position(|name| entry.name == OsStr::new(name))
+                    else {
+                        return Ok(false);
+                    };
+                    missing.swap_remove(index);
+                }
+                restart = false;
+            },
+        }
+    }
+}
+
 fn query_directory(parent: HANDLE, buffer: &mut [u8], restart: bool) -> io::Result<Query> {
     let mut status = IO_STATUS_BLOCK::default();
     let length =

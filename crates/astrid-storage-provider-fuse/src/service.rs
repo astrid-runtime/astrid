@@ -62,7 +62,7 @@ async fn run_launch(launch: StorageProviderServiceLaunchV1) -> Result<()> {
     }
     probe_callback(&launch).await?;
     let listener = bind_control_listener(&launch.control_path)?;
-    let mut session = match filesystem::start_session(launch.lease.clone(), &launch.mountpoint) {
+    let mut session = match filesystem::start_process_projection(launch.lease.clone(), &launch.mountpoint) {
         Ok(session) => Some(session),
         Err(error) => {
             let _ = std::fs::remove_file(&launch.control_path);
