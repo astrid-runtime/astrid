@@ -1608,22 +1608,28 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "an absent audit component may create a nonempty projection",
+        Path("verification/hosted_indexed_audit_projection.rs"),
+        lambda text: replace_once(text, "overlay:crate::overlay::OverlayMap::empty(),depth:0,delta_bytes:0,",
+            "overlay:crate::overlay::OverlayMap::empty(),depth:1,delta_bytes:0,"),
+    )
+    yield (
         "captured audit projection may replay a different component",
-        Path("verification/hosted_indexed_neighbor.rs"),
+        Path("verification/hosted_indexed_audit_projection.rs"),
         lambda text: replace_once(text,
             "super::projection::replay_captured_projection(head,p,version,check,load,source,",
             "super::projection::replay_captured_projection(ObjectId::new([0;32]),p,version,check,load,source,"),
     )
     yield (
         "captured audit recovery may read its graph at a different commit",
-        Path("verification/hosted_indexed_neighbor.rs"),
+        Path("verification/hosted_indexed_audit_projection.rs"),
         lambda text: replace_once(text,
             "crate::header_graph::read_kv(p,root,graph_version,load)",
             "crate::header_graph::read_kv(p,crate::RootState { commit:ObjectId::new([0;32]),..root },graph_version,load)"),
     )
     yield (
         "captured audit recovery may bypass the recovered-root gate",
-        Path("verification/hosted_indexed_neighbor.rs"),
+        Path("verification/hosted_indexed_audit_projection.rs"),
         lambda text: replace_once(text,
             "if !crate::hot_lookup::same_root(recovered,Some(requested)) { return Err(4u8); }",
             "let _ = crate::hot_lookup::same_root(recovered,Some(requested));"),
