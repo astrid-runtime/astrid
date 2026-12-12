@@ -1560,6 +1560,12 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "content traversal keeps only a prefix of the admitted chunk",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "        retained.extend_from_slice(bytes);",
+            "        retained.extend_from_slice(neighbor_prefix(bytes));"),
+    )
+    yield (
         "content traversal validates a contiguous edge using the wrong chunk prefix",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(text, "let prefix = neighbor_prefix(right.1);", "let prefix = neighbor_prefix(left.1);"),

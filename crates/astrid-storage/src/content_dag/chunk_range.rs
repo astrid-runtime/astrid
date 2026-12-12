@@ -513,6 +513,32 @@ pub(super) struct TreeStep {
     pub(super) child_count:u16,
 }
 
+pub(super) struct LoadedChunk {
+    pub(super) object:ObjectId,
+    pub(super) start:u64,
+    pub(super) bytes:Vec<u8>,
+    pub(super) path:Vec<TreeStep>,
+}
+
+impl LoadedChunk {
+    /// Carry exactly the observed payload into the next boundary check.
+    pub(super) fn retain(object:ObjectId,start:u64,bytes:&[u8],path:Vec<TreeStep>) -> (out:Self)
+        ensures out.object == object, out.start == start, out.bytes@ == bytes@, out.path == path,
+    {
+        let mut retained = Vec::with_capacity(bytes.len());
+        retained.extend_from_slice(bytes);
+        Self { object,start,bytes:retained,path }
+    }
+
+    pub(super) fn end(&self) -> (out:Option<u64>)
+        ensures out == if self.start as int + self.bytes@.len() as int <= u64::MAX {
+            Some((self.start as int + self.bytes@.len() as int) as u64)
+        } else {None},
+    {
+        self.start.checked_add(u64::try_from(self.bytes.len()).ok()?)
+    }
+}
+
 pub(super) enum AdjacentEdge {
     Found(ObjectId,u16,Ghost<int>),
     Inconsistent,

@@ -10,7 +10,7 @@ use crate::content_dag::{
 
 use crate::content_dag::{
     child_range,
-    chunk_range::{self, AdjacencyError, TreeStep},
+    chunk_range::{self, AdjacencyError, LoadedChunk, TreeStep},
 };
 
 use super::{
@@ -197,25 +197,10 @@ struct RequestedRange {
     end: u64,
 }
 
-struct LoadedChunk {
-    object: ObjectId,
-    start: u64,
-    bytes: Vec<u8>,
-    path: Vec<TreeStep>,
-}
-
 struct RangeTraversal<'output, 'verification, 'buffer> {
     range: RequestedRange,
     output: &'output mut RangeOutput<'buffer>,
     boundaries: &'output mut Option<BoundaryWindow<'verification>>,
-}
-
-impl LoadedChunk {
-    fn end(&self) -> Result<u64, ContentError> {
-        self.start
-            .checked_add(u64::try_from(self.bytes.len()).map_err(|_| ContentError::LengthOverflow)?)
-            .ok_or(ContentError::LengthOverflow)
-    }
 }
 
 struct BoundaryWindow<'a> {
@@ -291,12 +276,7 @@ impl<'a> BoundaryWindow<'a> {
                 .extend_from_slice(chunk_range::neighbor_prefix(bytes));
             self.first_path.extend_from_slice(path);
         }
-        self.last = Some(LoadedChunk {
-            object,
-            start,
-            bytes: bytes.to_vec(),
-            path: path.to_vec(),
-        });
+        self.last = Some(LoadedChunk::retain(object, start, bytes, path.to_vec()));
         Ok(())
     }
 
@@ -323,7 +303,7 @@ impl<'a> BoundaryWindow<'a> {
             object: content,
             detail: "non-empty range selected no final content chunk",
         })?;
-        let last_end = last.end()?;
+        let last_end = last.end().ok_or(ContentError::LengthOverflow)?;
         if let Some(offset) = check_right_boundary(
             last_end,
             logical_bytes,
@@ -588,12 +568,12 @@ fn load_chunk_at_offset<S: ContentSource>(
                 }
                 .into());
             }
-            Ok(LoadedChunk {
+            Ok(LoadedChunk::retain(
                 object,
-                start: base_offset,
-                bytes: chunk.bytes().to_vec(),
+                base_offset,
+                chunk.bytes(),
                 path,
-            })
+            ))
         },
         ObjectKind::ChunkTree => {
             if shape.tree_depth == 0 {
