@@ -68,33 +68,42 @@ impl<I: PersistentObjectIdentity, P: Ord> Source<ObjectId> for ClosureObjects<'_
     }
 }
 
+// Materialization accepts any owning root, including compaction retention
+// objects. The commit-kind check belongs to the root validation adapter.
+struct MaterializingClosure<'a, 'source, I, P: Ord> {
+    source: &'a mut ClosureObjects<'source, I, P>,
+    records: BTreeMap<ObjectId, ObjectRecord>,
+}
+
+impl<I: PersistentObjectIdentity, P: Ord> Source<ObjectId> for MaterializingClosure<'_, '_, I, P> {
+    type Error = DurableError;
+
+    fn check_root(&mut self, _root: ObjectId) -> Result<(), DurableError> {
+        Ok(())
+    }
+
+    fn expand(
+        &mut self,
+        id: ObjectId,
+        stack: &mut Vec<Work<ObjectId>>,
+    ) -> Result<(), DurableError> {
+        let record = self.source.load(id)?;
+        closure_walk::schedule(record.references(), stack);
+        self.records.insert(id, record);
+        Ok(())
+    }
+}
+
 pub(super) fn materialize_closure<I: PersistentObjectIdentity, P: Ord>(
     source: &mut ClosureObjects<'_, I, P>,
     root: ObjectId,
 ) -> Result<Vec<(ObjectId, ObjectRecord)>, DurableError> {
-    let mut records = BTreeMap::new();
-    let mut marks = BTreeMap::<ObjectId, u8>::new();
-    let mut stack = vec![(root, false)];
-
-    while let Some((id, expanded)) = stack.pop() {
-        if expanded {
-            marks.insert(id, 2);
-            continue;
-        }
-        match marks.get(&id).copied() {
-            Some(2) => continue,
-            Some(1) => return Err(ModelError::ObjectCycle(id).into()),
-            Some(_) | None => {},
-        }
-        let record = source.load(id)?;
-        marks.insert(id, 1);
-        stack.push((id, true));
-        for child in record.owning_references().rev() {
-            stack.push((child, false));
-        }
-        records.insert(id, record);
-    }
-    Ok(records.into_iter().collect())
+    let mut materializer = MaterializingClosure {
+        source,
+        records: BTreeMap::new(),
+    };
+    closure_walk::walk(&mut materializer, &BTreeSet::new(), root).map_err(closure_error)?;
+    Ok(materializer.records.into_iter().collect())
 }
 
 /// Load the indexed objects reachable from a set of roots in coalesced spans.
