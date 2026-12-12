@@ -52,17 +52,24 @@ impl KvAuditStorage {
             }
             return Ok(page);
         }
-        if after.is_some() {
+        if limit == 0 || after.is_some_and(|cursor| !cursor.starts_with("legacy:")) {
             return Ok(Vec::new());
         }
 
-        // Released pre-page stores kept one JSON index array. This fallback is
-        // intentionally isolated; new stores always use per-sequence records.
+        // Released pre-page stores kept one JSON index array. Resume by its
+        // original index position, and count only rows returned to the caller.
         let ids = self.get_legacy_session_entry_ids(session_id).await?;
         let mut page = Vec::with_capacity(ids.len().min(limit));
-        for (index, id) in ids.into_iter().enumerate().take(limit) {
+        for (index, id) in ids.into_iter().enumerate() {
+            let cursor = format!("legacy:{index:020}");
+            if after.is_some_and(|previous| cursor.as_str() <= previous) {
+                continue;
+            }
             if let Some(entry) = self.session_entry(session_id, &id).await? {
-                page.push((format!("legacy:{index:020}"), entry));
+                page.push((cursor, entry));
+                if page.len() == limit {
+                    break;
+                }
             }
         }
         Ok(page)
