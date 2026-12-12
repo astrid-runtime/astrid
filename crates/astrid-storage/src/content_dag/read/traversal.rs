@@ -131,21 +131,13 @@ fn traverse_decoded_range<S: ContentSource>(
     output: &mut RangeOutput<'_>,
 ) -> Result<ContentVerificationDelta, ContentReadError<S::Error>> {
     let (profile, logical_bytes, chunk_count, content) = decoded;
-    let end = offset
-        .checked_add(length)
-        .ok_or(ContentError::RangeOutOfBounds {
+    let end = file_wire::range_end(offset, length, logical_bytes).ok_or(
+        ContentError::RangeOutOfBounds {
             offset,
             length,
             file_length: logical_bytes,
-        })?;
-    if offset > logical_bytes || end > logical_bytes {
-        return Err(ContentError::RangeOutOfBounds {
-            offset,
-            length,
-            file_length: logical_bytes,
-        }
-        .into());
-    }
+        },
+    )?;
     if length == 0 {
         return Ok(ContentVerificationDelta::default());
     }

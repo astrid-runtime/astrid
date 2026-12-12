@@ -255,6 +255,14 @@ pub(super) fn read_buffer<T,E,Read>(read:Read) -> (out:Result<(Vec<u8>,T),E>)
     read(Vec::new())
 }
 
+/// Admit the exact requested interval against the opened file's logical extent.
+pub(super) fn range_end(offset:u64,length:u64,logical_bytes:u64) -> (out:Option<u64>)
+    ensures out == if offset + length <= logical_bytes { Some((offset + length) as u64) } else { None },
+{
+    let end = offset.checked_add(length)?;
+    if end <= logical_bytes { Some(end) } else { None }
+}
+
 /// Release a traversal result only when the output matches the requested extent.
 pub(super) fn complete_range<T, E>(
     expected: usize, written: usize, result: T, mismatch: impl FnOnce() -> E,
