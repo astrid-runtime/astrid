@@ -1089,6 +1089,116 @@ fn capture_preloaded_audit<'a>(
     capture_recovered_root(owner,acquired,select,materialize)
 }
 
+/// Drive closure collection directly through the addressed record reader.
+fn collect_captured_objects<L>(
+    root:ObjectId,owner:&u64,load:L,source:Ghost<spec_fn(u64,ObjectId,ObjectRecord)->bool>,
+    candidates:Ghost<Set<ObjectId>>,reject:u8,
+) -> (out:Result<std::collections::BTreeMap<ObjectId,ObjectRecord>,crate::closure_walk::Failure<ObjectId,u8>>)
+    where L:Fn(ObjectId)->Result<Option<ObjectRecord>,u8>+Copy,
+    requires vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|id:ObjectId| #[trigger] load.requires((id,)),
+        forall|id:ObjectId,record:ObjectRecord| #[trigger] load.ensures((id,),Ok(Some(record))) ==>
+            (source@)(*owner,id,record) && candidates@.contains(id),
+        forall|id:ObjectId,l:ObjectRecord,r:ObjectRecord|
+            #![trigger (source@)(*owner,id,l), (source@)(*owner,id,r)]
+            (source@)(*owner,id,l) && (source@)(*owner,id,r) ==> l.same_contents(&r),
+    ensures out matches Ok(records) ==> forall|id:ObjectId| #[trigger] records@.contains_key(id) ==>
+        exists|record:ObjectRecord| #[trigger] (source@)(*owner,id,record) && records@[id].same_contents(&record),
+{
+    let ghost domain = candidates@.filter(|id:ObjectId| exists|r:ObjectRecord| #[trigger] (source@)(*owner,id,r));
+    let expected = Ghost(Map::new(domain,|id:ObjectId| choose|r:ObjectRecord| #[trigger] (source@)(*owner,id,r)));
+    let addressed = |id:ObjectId| -> (out:Result<ObjectRecord,u8>)
+        ensures out matches Ok(record) ==> load.ensures((id,),Ok(Some(record))),
+    { load(id)?.ok_or(reject) };
+    proof {
+        assert forall|id:ObjectId,record:ObjectRecord| #[trigger] addressed.ensures((id,),Ok(record)) implies
+            expected@.contains_key(id) && record.same_contents(&expected@[id]) by {
+            assert(load.ensures((id,),Ok(Some(record))));
+            assert((source@)(*owner,id,record));
+            assert(domain.contains(id));
+            assert((source@)(*owner,id,expected@[id]));
+        }
+    }
+    let out = crate::closure_load::collect_captured(root,addressed,expected);
+    proof {
+        if let Ok(records) = &out {
+            assert forall|id:ObjectId| #[trigger] records@.contains_key(id) implies
+                exists|r:ObjectRecord| #[trigger] (source@)(*owner,id,r) && records@[id].same_contents(&r) by {
+                assert(expected@.contains_key(id));
+                assert((source@)(*owner,id,expected@[id]));
+            }
+        }
+    }
+    out
+}
+
+/// Close the owning graph using authenticated reads from one captured durable view.
+fn collect_durable_audit_records<D,M,H,I>(root:ObjectId,owner:&u64,generation:u64,current:u64,
+    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
+    lifecycle:u8,recovery:Result<(),u8>,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>,
+    reject:u8)
+    -> (out:Result<std::collections::BTreeMap<ObjectId,ObjectRecord>,crate::closure_walk::Failure<ObjectId,u8>>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
+    requires vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),
+        vstd::std_specs::btree::btree_map_inv(current_index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+    ensures out matches Ok(records) ==> forall|id:ObjectId| #[trigger] records@.contains_key(id) ==>
+        exists|record:ObjectRecord| #[trigger] staged_or_durable(id,record,Map::empty(),warm,*owner,
+            pending_records(pending@),current_pending@.dom().union(current_index@.dom()),generation,current,
+            index@,reader.file.image(),format.scheme,digest@) && records@[id].same_contents(&record),
+{
+    let members = Ghost(current_pending@.dom().union(current_index@.dom()));
+    let source = Ghost(captured_source(warm,pending@,members@,generation,current,index@,
+        reader.file.image(),format.scheme,digest@));
+    let extra = Ghost(match warm { Some((_,id,_)) => Set::empty().insert(*id), None => Set::empty() });
+    let candidates = Ghost(pending@.dom().union(index@.dom()).union(extra@));
+    let load = |id:ObjectId| -> (out:Result<Option<ObjectRecord>,u8>)
+        ensures out matches Ok(Some(record)) ==> (source@)(*owner,id,record) && candidates@.contains(id),
+    {
+        let staged = std::collections::BTreeMap::<ObjectId,ObjectRecord>::new();
+        assert(staged@ =~= Map::empty());
+        match captured_object(id,owner,generation,current,&staged,warm,lifecycle,recovery,pending,index,
+            current_pending,current_index,reader,format,hash,identify,digest) {
+            Ok(record) => {
+                proof {
+                    if let Some(r) = &record {
+                        assert((source@)(*owner,id,*r));
+                        assert(candidates@.contains(id));
+                    }
+                }
+                Ok(record)
+            },
+            Err(_) => Err(reject),
+        }
+    };
+    proof {
+        assert forall|id:ObjectId,l:ObjectRecord,r:ObjectRecord|
+            #![trigger (source@)(*owner,id,l), (source@)(*owner,id,r)]
+            (source@)(*owner,id,l) && (source@)(*owner,id,r) implies l.same_contents(&r) by {
+            same_captured_record(id,l,r,Map::empty(),warm,*owner,pending_records(pending@),members@,
+                (generation,current),index@,reader.file.image(),format.scheme,digest@);
+        }
+    }
+    collect_captured_objects(root,owner,load,source,candidates,reject)
+}
+
 /// Require the same generation for the locations, reader and current engine state.
 fn admit_audit_generation<M:crate::positional_read::Media>(
     captured:u64,current:u64,reader:&crate::read_admission::Reader<M>,

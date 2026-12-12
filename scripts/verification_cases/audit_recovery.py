@@ -1142,8 +1142,8 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(
             text,
-            "match captured_object(id,owner,generation,current,&staged,warm,lifecycle,recovery,pending,index,",
-            "match captured_object(ObjectId::new([0;32]),owner,generation,current,&staged,warm,lifecycle,recovery,pending,index,",
+            "match captured_object(id,owner,generation,current,&staged,warm,lifecycle,recovery,pending,index,\n            current_pending,current_index,reader,format,hash,identify,digest) {\n            Ok(record) => Ok(record),",
+            "match captured_object(ObjectId::new([0;32]),owner,generation,current,&staged,warm,lifecycle,recovery,pending,index,\n            current_pending,current_index,reader,format,hash,identify,digest) {\n            Ok(record) => Ok(record),",
         ),
     )
     yield (
@@ -1520,4 +1520,13 @@ def audit_durability_consumers():
             "final(source).expanded().subset_of(old(source).expanded().union(seen@.difference(cached@)))",
         ),
         Path("crates/astrid-storage/src/engine/durable/closure_load.rs"),
+    )
+    yield (
+        "captured closure loader reads a different object address",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "    { load(id)?.ok_or(reject) };\n    proof {",
+            "    { load(ObjectId::new([0;32]))?.ok_or(reject) };\n    proof {",
+        ),
     )

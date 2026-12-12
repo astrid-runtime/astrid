@@ -135,49 +135,42 @@ proof fn same_owning_children(left:Seq<ObjectReference>,right:Seq<ObjectReferenc
     }
 }
 
-/// Exercise the same load-and-retain step as the live materializer on an
-/// immutable captured table, with its exact map available to the verifier.
+/// A collector whose loader is refined to one immutable captured record map.
 #[cfg(verus_keep_ghost)]
-pub(super) struct CollectPreload<'a> {
-    pub(super) table:&'a BTreeMap<ObjectId,ObjectRecord>,
+pub(super) struct CaptureCollector<Load> {
+    pub(super) expected:Ghost<Map<ObjectId,ObjectRecord>>,
+    pub(super) load:Load,
     pub(super) records:BTreeMap<ObjectId,ObjectRecord>,
 }
 
 #[cfg(verus_keep_ghost)]
-impl<'a> Source<ObjectId> for CollectPreload<'a> {
-    type Error = ObjectId;
-    type View = &'a BTreeMap<ObjectId,ObjectRecord>;
-    open spec fn view_identity(&self) -> Self::View {self.table}
+impl<E,Load:Fn(ObjectId)->Result<ObjectRecord,E>+Copy> Source<ObjectId> for CaptureCollector<Load> {
+    type Error = E;
+    type View = (Map<ObjectId,ObjectRecord>,Load);
+    open spec fn view_identity(&self) -> Self::View {(self.expected@,self.load)}
 
 
     open spec fn tracks_expansion(&self) -> bool {true}
     open spec fn expanded(&self) -> Set<ObjectId> {self.records@.dom()}
     open spec fn valid(&self) -> bool {
-        Preload(self.table).valid() && btree_map_inv(&self.records)
+        btree_map_inv(&self.records) && obeys_cmp::<ObjectId>() && obeys_cmp_concrete_eq::<ObjectId>()
+        && (forall|id:ObjectId| #[trigger] self.load.requires((id,)))
+        && (forall|id:ObjectId,record:ObjectRecord| #[trigger] self.load.ensures((id,),Ok(record)) ==>
+            self.expected@.contains_key(id) && record.same_contents(&self.expected@[id]))
         && (forall|id:ObjectId| #[trigger] self.records@.contains_key(id) ==>
-            self.table@.contains_key(id) && self.records@[id].same_contents(&self.table@[id]))
+            self.expected@.contains_key(id) && self.records@[id].same_contents(&self.expected@[id]))
     }
 
-    open spec fn edges(&self) -> Map<ObjectId,Set<ObjectId>> {Preload(self.table).edges()}
-    open spec fn failed(graph:Map<ObjectId,Set<ObjectId>>,id:ObjectId,error:ObjectId) -> bool {
-        !graph.contains_key(id) && error == id
-    }
+    open spec fn edges(&self) -> Map<ObjectId,Set<ObjectId>> {self.expected@.map_values(|r:ObjectRecord| walk::children(r.contents().3))}
+    open spec fn failed(_graph:Map<ObjectId,Set<ObjectId>>,_id:ObjectId,_error:E) -> bool {true}
     open spec fn commit(&self,_root:ObjectId) -> bool {true}
-    open spec fn root_failed(&self,_root:ObjectId,_error:ObjectId) -> bool {false}
+    open spec fn root_failed(&self,_root:ObjectId,_error:E) -> bool {false}
 
-    fn check_root(&mut self,_root:ObjectId) -> Result<(),ObjectId> {Ok(())}
+    fn check_root(&mut self,_root:ObjectId) -> Result<(),E> {Ok(())}
 
-    fn expand(&mut self,id:ObjectId,stack:&mut Vec<walk::Work<ObjectId>>) -> Result<(),ObjectId> {
-        let table = self.table;
-        let load = |requested:ObjectId| -> (out:Result<ObjectRecord,ObjectId>)
-            ensures match out {
-                Ok(record) => table@.contains_key(requested) && record.same_contents(&table@[requested]),
-                Err(error) => !table@.contains_key(requested) && error == requested,
-            },
-        {
-            let Some(record) = incoming(&requested,table) else {return Err(requested);};
-            Ok(record.owned_record())
-        };
+    fn expand(&mut self,id:ObjectId,stack:&mut Vec<walk::Work<ObjectId>>) -> Result<(),E> {
+        let load = self.load;
+        let expected = self.expected;
         let out = collect_expanded(id,&mut self.records,stack,load);
         proof {
             if out.is_ok() {
@@ -185,13 +178,50 @@ impl<'a> Source<ObjectId> for CollectPreload<'a> {
                     && self.records@ == old(self).records@.insert(id,record)
                     && walk::scheduled(old(stack)@,stack@,walk::children(record.contents().3));
                 assert(load.ensures((id,),Ok(record)));
-                assert(record.same_contents(&table@[id]));
-                same_owning_children(record.contents().3,table@[id].contents().3);
+                assert(record.same_contents(&expected@[id]));
+                same_owning_children(record.contents().3,expected@[id].contents().3);
                 assert(self.edges()[id] == walk::children(record.contents().3));
             }
         }
         out
     }
+}
+
+/// Collect exactly the least owning closure supplied by the captured loader.
+#[cfg(verus_keep_ghost)]
+pub(super) fn collect_captured<E,Load:Fn(ObjectId)->Result<ObjectRecord,E>+Copy>(
+    root:ObjectId,load:Load,expected:Ghost<Map<ObjectId,ObjectRecord>>,
+) -> (out:Result<BTreeMap<ObjectId,ObjectRecord>,walk::Failure<ObjectId,E>>)
+    requires obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|id:ObjectId| #[trigger] load.requires((id,)),
+        forall|id:ObjectId,record:ObjectRecord| #[trigger] load.ensures((id,),Ok(record)) ==>
+            expected@.contains_key(id) && record.same_contents(&expected@[id]),
+    ensures out matches Ok(records) ==> {
+        let graph = expected@.map_values(|record:ObjectRecord| walk::children(record.contents().3));
+        &&& walk::closed(root,Set::empty(),graph,records@.dom())
+        &&& (forall|nodes:Set<ObjectId>| #[trigger] walk::closed(root,Set::empty(),graph,nodes) ==> records@.dom().subset_of(nodes))
+        &&& (forall|id:ObjectId| #[trigger] records@.contains_key(id) ==>
+            expected@.contains_key(id) && records@[id].same_contents(&expected@[id]))
+    },
+{
+    let mut source = CaptureCollector {expected,load,records:BTreeMap::new()};
+    let cached = BTreeSet::new();
+    let seen = walk::walk(&mut source,&cached,root)?;
+    let ghost graph = expected@.map_values(|record:ObjectRecord| walk::children(record.contents().3));
+    assert(cached@ =~= Set::<ObjectId>::empty());
+    assert(seen@.difference(cached@) =~= seen@);
+    assert(source.records@.dom() =~= seen@);
+    assert(walk::closed(root,Set::empty(),graph,source.records@.dom()));
+    assert forall|nodes:Set<ObjectId>| #[trigger] walk::closed(root,Set::empty(),graph,nodes)
+        implies source.records@.dom().subset_of(nodes) by {
+        assert(seen@.subset_of(nodes));
+    }
+    assert(source.valid());
+    assert forall|id:ObjectId| #[trigger] source.records@.contains_key(id)
+        implies expected@.contains_key(id) && source.records@[id].same_contents(&expected@[id]) by {
+        assert(source.expected@ == expected@);
+    }
+    Ok(source.records)
 }
 
 /// A successful materialization has exactly the least owning closure's IDs.
@@ -207,24 +237,13 @@ pub(super) fn collect_preloaded(table:&BTreeMap<ObjectId,ObjectRecord>,root:Obje
             table@.contains_key(id) && records@[id].same_contents(&table@[id]))
     },
 {
-    let mut source = CollectPreload {table,records:BTreeMap::new()};
-    let cached = BTreeSet::new();
-    let seen = walk::walk(&mut source,&cached,root)?;
-    let ghost graph = Preload(table).edges();
-    assert(cached@ =~= Set::<ObjectId>::empty());
-    assert(seen@.difference(cached@) =~= seen@);
-    assert(source.records@.dom() =~= seen@);
-    assert(walk::closed(root,Set::empty(),graph,source.records@.dom()));
-    assert forall|nodes:Set<ObjectId>| #[trigger] walk::closed(root,Set::empty(),graph,nodes)
-        implies source.records@.dom().subset_of(nodes) by {
-        assert(seen@.subset_of(nodes));
-    }
-    assert(source.valid());
-    assert forall|id:ObjectId| #[trigger] source.records@.contains_key(id)
-        implies table@.contains_key(id) && source.records@[id].same_contents(&table@[id]) by {
-        assert(source.table == table);
-    }
-    Ok(source.records)
+    let load = |requested:ObjectId| -> (out:Result<ObjectRecord,ObjectId>)
+        ensures out matches Ok(record) ==> table@.contains_key(requested) && record.same_contents(&table@[requested]),
+    {
+        let Some(record) = incoming(&requested,table) else {return Err(requested);};
+        Ok(record.owned_record())
+    };
+    collect_captured(root,load,Ghost(table@))
 }
 
 /// Recovery has no pending WAL object table or index fallback after preloading.
