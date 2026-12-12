@@ -7,6 +7,21 @@ from .common import replace_once
 
 def audit_intent_cases():
     yield (
+        "audit rebuild cursor may advance after a failed row update",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text,
+            "    applied?;\n    Ok(Some(cursor))",
+            "    let _ = applied;\n    Ok(Some(cursor))"),
+    )
+    yield (
+        "audit rebuild cursor may come from a different row",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text,
+            "ensures out.0 == row.0 && apply.ensures((row.1,),out.1),",
+            "ensures apply.ensures((row.1,),out.1),"),
+        Path("verification/hosted_audit_index.rs"),
+    )
+    yield (
         "audit index readiness may publish after a failed rebuild",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(text, "    rebuilt?;","    let _ = rebuilt;"),

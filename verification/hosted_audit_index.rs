@@ -93,4 +93,16 @@ fn publish_rebuilt_pending_index(rebuilt:Result<(),u8>) -> (out:Result<u8,u8>)
         { version })
 }
 
+/// A rebuild cursor belongs to the same row whose update succeeded.
+fn rebuild_audit_row(row:(u64,u128),applied:Result<(),u8>) -> (out:Result<Option<u64>,u8>)
+    ensures out == match applied { Ok(()) => Ok(Some(row.0)), Err(error) => Err(error) },
+{
+    let (cursor,result) = crate::audit_binding::pending_rebuild_row(row,
+        |entry:u128| -> (result:Result<(),u8>)
+            requires entry == row.1,
+            ensures result == applied,
+        { applied });
+    crate::audit_binding::pending_rebuild_cursor(cursor,result)
+}
+
 }

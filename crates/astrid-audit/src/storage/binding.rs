@@ -327,6 +327,26 @@ pub(super) fn pending_index_ready<E,Unsupported>(
     }
 }
 
+/// Bind an index update to the row whose cursor may advance after that update.
+pub(super) fn pending_rebuild_row<C,R,W,Apply:FnOnce(R)->W>(
+    row:(C,R),apply:Apply,
+) -> (out:(C,W))
+    requires apply.requires((row.1,)),
+    ensures out.0 == row.0 && apply.ensures((row.1,),out.1),
+{
+    (row.0,apply(row.1))
+}
+
+/// Advance to the row's cursor only when its index update succeeds.
+pub(super) fn pending_rebuild_cursor<C,E>(
+    cursor:C,applied:Result<(),E>,
+) -> (out:Result<Option<C>,E>)
+    ensures out == match applied { Ok(()) => Ok(Some(cursor)), Err(error) => Err(error) },
+{
+    applied?;
+    Ok(Some(cursor))
+}
+
 /// Publish the index version only after the rebuild completes.
 pub(super) fn publish_pending_version<'a,E,W,Write>(
     rebuilt:Result<(),E>,namespace:&'a str,key:&'a str,version:u8,write:Write,

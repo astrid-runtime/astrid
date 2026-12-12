@@ -113,9 +113,12 @@ impl KvAuditStorage {
                 if page.is_empty() {
                     break;
                 }
-                for (cursor, entry) in page {
-                    self.apply_http_pending_change(&entry).await?;
-                    after = Some(cursor);
+                for row in page {
+                    let (cursor, apply) =
+                        super::binding::pending_rebuild_row(row, |entry| async move {
+                            self.apply_http_pending_change(&entry).await
+                        });
+                    after = super::binding::pending_rebuild_cursor(cursor, apply.await)?;
                 }
             }
         }
