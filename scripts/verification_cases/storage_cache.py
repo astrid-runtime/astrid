@@ -23,5 +23,5 @@ def resident_cache_consumers():
         yield (
             f"resident cache loses {label}", path,
             lambda text, clause=clause, weaker=weaker: replace_once(text, clause, weaker),
-            Path("verification/hosted_batch_slots.rs"),
+            Path("verification/hosted_cache_reads.rs"),
         )

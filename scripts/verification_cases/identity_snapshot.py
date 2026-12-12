@@ -14,7 +14,7 @@ def consumer_defects():
             "out@ == slots@.update(i,None))),",
             "true)),",
         ),
-        Path("verification/hosted_batch_slots.rs"),
+        Path("verification/hosted_cache_reads.rs"),
     )
     yield (
         "cache membership demotion can lose its only survivor",
@@ -24,7 +24,7 @@ def consumer_defects():
             "forall|member:Arc<P>| #[trigger] shared@.contains(member) == (slots@[0] == Some(member))",
             "forall|member:Arc<P>| #[trigger] shared@.contains(member) || slots@[0] != Some(member)",
         ),
-        Path("verification/hosted_batch_slots.rs"),
+        Path("verification/hosted_cache_reads.rs"),
     )
     yield (
         "inline cache retirement can select an unrelated slot",
@@ -36,7 +36,7 @@ def consumer_defects():
             "                #[trigger] equal.ensures((s,principal),true)),",
             "out matches Some(i) ==> i < 3,",
         ),
-        Path("verification/hosted_batch_slots.rs"),
+        Path("verification/hosted_cache_reads.rs"),
     )
     yield (
         "shared cache retirement can drop an unrelated principal",
@@ -46,7 +46,7 @@ def consumer_defects():
             "forall|member:Arc<P>| #[trigger] final(shared)@.contains(member) ==",
             "forall|member:Arc<P>| #[trigger] final(shared)@.contains(member) ==>",
         ),
-        Path("verification/hosted_batch_slots.rs"),
+        Path("verification/hosted_cache_reads.rs"),
     )
     yield (
         "promoting cache membership can lose an existing principal",
@@ -56,7 +56,7 @@ def consumer_defects():
             "forall|member:Arc<P>| #[trigger] out@.contains(member) ==",
             "forall|member:Arc<P>| #[trigger] out@.contains(member) ==>",
         ),
-        Path("verification/hosted_batch_slots.rs"),
+        Path("verification/hosted_cache_reads.rs"),
     )
     yield (
         "inline cache membership may fill a hole before detecting a duplicate",
@@ -67,7 +67,7 @@ def consumer_defects():
             "                exists|s:&Arc<P>| slots@[j] == Some(*s) && #[trigger] equal.ensures((s,principal),false)),",
             "true,",
         ),
-        Path("verification/hosted_batch_slots.rs"),
+        Path("verification/hosted_cache_reads.rs"),
     )
     yield (
         "accepted cache attachment may omit the global count update",
@@ -77,7 +77,7 @@ def consumer_defects():
             "out.1 == if count == u64::MAX {u64::MAX} else {(count + 1) as u64},",
             "true,",
         ),
-        Path("verification/hosted_batch_slots.rs"),
+        Path("verification/hosted_cache_reads.rs"),
     )
     yield (
         "cache attachment may publish a different reverse principal",
@@ -87,7 +87,7 @@ def consumer_defects():
             "insert.ensures((principal,),out.1),",
             "exists|other:Arc<P>| #[trigger] insert.ensures((other,),out.1),",
         ),
-        Path("verification/hosted_batch_slots.rs"),
+        Path("verification/hosted_cache_reads.rs"),
     )
     yield (
         "admitted cache attachment may publish the wrong object or charge",
@@ -97,7 +97,7 @@ def consumer_defects():
             "final(partition).entries@ == old(partition).entries@.insert(id,PrincipalEntry {last_access:tick,projections}),",
             "true,",
         ),
-        Path("verification/hosted_batch_slots.rs"),
+        Path("verification/hosted_cache_reads.rs"),
     )
     yield (
         "cache charge check may permit an over-budget attachment",
@@ -107,17 +107,17 @@ def consumer_defects():
             "ensures out == match limit {None => true, Some(limit) => charged as int + added as int <= limit},",
             "ensures (match limit {None => true, Some(limit) => charged as int + added as int <= limit}) ==> out,",
         ),
-        Path("verification/hosted_batch_slots.rs"),
+        Path("verification/hosted_cache_reads.rs"),
     )
     yield (
         "already attached cache lookup may return an unrelated resident record",
-        Path("verification/hosted_batch_slots.rs"),
+        Path("verification/hosted_cache_reads.rs"),
         lambda s: replace_once(
             s,
             "ensures out == if requester == owner && request == stored {Some(record)} else {None},",
             "ensures out.is_some() == (requester == owner && request == stored),",
         ),
-        Path("verification/hosted_batch_slots.rs"),
+        Path("verification/hosted_cache_reads.rs"),
     )
     yield (
         "durable cache handoff can substitute a hit after admission",

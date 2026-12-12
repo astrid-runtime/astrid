@@ -123,7 +123,7 @@ def defects():
             lambda s, a=clause, b=weaker: replace_once(s, a, b), trace,
         )
 
-    journal = Path("verification/hosted_journal_history.rs")
+    journal = Path("verification/hosted_journal_preload.rs")
     for label, path, clause, weaker in [
         ("root generation and commit", journal, "roots@[p] == history@[p].0", "true"),
         ("owning closure", journal, "crate::journal_preload::closed_on(table@,table@.dom()) &&", "true &&"),

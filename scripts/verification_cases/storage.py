@@ -851,7 +851,7 @@ def publication_cache_consumers():
         yield (
             f"published cache loses {label}", path,
             lambda text, clause=clause, weaker=weaker: replace_once(text, clause, weaker),
-            Path("verification/hosted_batch_slots.rs"),
+            Path("verification/hosted_cache_reads.rs"),
         )
 
 
@@ -881,7 +881,7 @@ def hot_point_consumers():
         yield (
             f"hot point loses {label}", path,
             lambda text, clause=clause, weaker=weaker: replace_once(text, clause, weaker),
-            Path("verification/hosted_batch_slots.rs"),
+            Path("verification/hosted_cache_reads.rs"),
         )
 
 
@@ -903,7 +903,7 @@ def point_fill_consumers():
         yield (
             f"point fill loses {label}", path,
             lambda text, clause=clause, weaker=weaker: replace_once(text, clause, weaker),
-            Path("verification/hosted_batch_slots.rs"),
+            Path("verification/hosted_cache_reads.rs"),
         )
 
 
@@ -926,7 +926,7 @@ def hot_snapshot_consumers():
         yield (
             f"hot snapshot loses {label}", path,
             lambda text, clause=clause, weaker=weaker: replace_once(text, clause, weaker),
-            Path("verification/hosted_batch_slots.rs"),
+            Path("verification/hosted_cache_reads.rs"),
         )
 
 

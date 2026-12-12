@@ -527,7 +527,7 @@ def consumer_defects():
         yield (
             f"restart root selection loses {label}", Path("crates/astrid-storage/src/engine/durable/journal_closure.rs"),
             lambda s, a=clause: replace_once(s, a, "true," + ("\n{" if a.endswith("{") else "")),
-            Path("verification/hosted_journal_history.rs"),
+            Path("verification/hosted_journal_preload.rs"),
         )
     projection = "map@ == history@.map_values(|entry:(RootState,u64)| entry.0)"
     for label, weaker in [
@@ -551,7 +551,7 @@ def consumer_defects():
         yield (
             f"published root sample loses {label}", Path("crates/astrid-storage/src/engine/durable/root_transition.rs"),
             lambda s, a=clause, b=weaker: replace_once(s, a, b),
-            Path("verification/hosted_batch_slots.rs"),
+            Path("verification/hosted_cache_reads.rs"),
         )
     for label, clause, weaker in [
         ("installed map", "write.ensures((candidate,),value) &&", "true &&"),
@@ -561,7 +561,7 @@ def consumer_defects():
         yield (
             f"restart slot installation loses {label}", Path("crates/astrid-storage/src/engine/durable/journal_closure.rs"),
             lambda s, a=clause, b=weaker: replace_once(s, a, b),
-            Path("verification/hosted_batch_slots.rs"),
+            Path("verification/hosted_cache_reads.rs"),
         )
     for label, clause, weaker in [
         ("refusal", "out.is_none() ==> key != *owner", "out.is_none() ==> true || key != *owner"),
@@ -572,7 +572,7 @@ def consumer_defects():
         yield (
             f"slot extension loses {label}", Path("crates/astrid-storage/src/engine/durable/journal_closure.rs"),
             lambda s, a=clause, b=weaker: replace_once(s, a, b),
-            Path("verification/hosted_batch_slots.rs"),
+            Path("verification/hosted_cache_reads.rs"),
         )
     for label, clause, weaker in [
         ("existing owner slot", "update.ensures((&slots@[*owner],root),out)", "exists|s:&S| #[trigger] update.ensures((s,root),out)"),
@@ -616,7 +616,7 @@ def consumer_defects():
         yield (
             f"multiwave preload loses {label}", preload,
             lambda s, a=clause, b=weaker: replace_once(s, a, b),
-            Path("verification/hosted_journal_history.rs"),
+            Path("verification/hosted_journal_preload.rs"),
         )
     for label, clause, weaker in [
         ("frontier coverage", "frontier@.difference(loaded@.dom()) &&", "rows@.map(|_, row:(ObjectId,ArenaLocation)| row.0).to_set() &&"),
@@ -665,7 +665,7 @@ def consumer_defects():
         yield (
             f"journal closure validation loses {label}", closures,
             lambda s, a=clause, b=weaker: replace_once(s, a, b),
-            Path("verification/hosted_journal_history.rs"),
+            Path("verification/hosted_journal_preload.rs"),
         )
     transition = Path("crates/astrid-storage/src/engine/durable/journal_transition.rs")
     for label, clause, weaker in [
