@@ -208,4 +208,65 @@ fn check_last_observation<E:Copy,Check>(
         None => Ok(()),
     }
 }
+
+/// Tie range publication to the exact offsets, paths, and bytes given to both checks.
+fn publish_observed_window<E:Copy,Left,Right>(
+    output:&crate::chunk_range::RangeOutput<'_>,expected:usize,
+    first:crate::chunk_range::FirstChunk,last:LoadedChunk,
+    logical_bytes:u64,chunks:u64,profile:(u32,u32,u32,u64),
+    left:Left,right:Right,overflow:E,invalid:E,
+) -> (out:Result<(),E>)
+    where Left:FnOnce(u64,&Vec<u8>,&Vec<crate::chunk_range::TreeStep>)->Result<(),E>+Copy,
+        Right:FnOnce(u64,&Vec<u8>,&Vec<crate::chunk_range::TreeStep>)->Result<(),E>+Copy,
+    requires 256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+        forall|offset:u64,bytes:&Vec<u8>,path:&Vec<crate::chunk_range::TreeStep>|
+            #[trigger] left.requires((offset,bytes,path)),
+        forall|offset:u64,bytes:&Vec<u8>,path:&Vec<crate::chunk_range::TreeStep>|
+            #[trigger] right.requires((offset,bytes,path)),
+    ensures out == Ok(()) ==> expected == output.snapshot().written()
+        && (first.start > 0 ==> left.ensures(((first.start - 1) as u64,&first.prefix,&first.path),Ok(())))
+        && ({
+            let end = last.start as int + last.bytes@.len();
+            end <= u64::MAX
+            && (if end < logical_bytes {
+                right.ensures((end as u64,&last.bytes,&last.path),Ok(()))
+            } else if chunks > 1 {
+                crate::chunk_boundary::checked_boundary(last.bytes@,Seq::empty(),true,profile,true)
+            } else { true })
+        }),
+{
+    let check_first = |_:(),observed:crate::chunk_range::FirstChunk| -> (result:Result<(),E>)
+        ensures result == Ok(()) && observed.start > 0 ==>
+            left.ensures(((observed.start - 1) as u64,&observed.prefix,&observed.path),Ok(())),
+    {
+        let result = check_first_observation(&observed,left);
+        assert(observed.start > 0 ==> left.ensures(((observed.start - 1) as u64,&observed.prefix,&observed.path),result));
+        result
+    };
+    let check_last = |_:(),observed:LoadedChunk| -> (result:Result<(),E>)
+        ensures result == Ok(()) ==> ({
+            let end = observed.start as int + observed.bytes@.len();
+            end <= u64::MAX
+            && (if end < logical_bytes {
+                right.ensures((end as u64,&observed.bytes,&observed.path),Ok(()))
+            } else if chunks > 1 {
+                crate::chunk_boundary::checked_boundary(observed.bytes@,Seq::empty(),true,profile,true)
+            } else { true })
+        }),
+    {
+        let result = check_last_observation(&observed,logical_bytes,chunks,profile,right,overflow,invalid);
+        let ghost end = observed.start as int + observed.bytes@.len();
+        assert(end > u64::MAX ==> result == Err(overflow));
+        assert(end < logical_bytes ==> right.ensures((end as u64,&observed.bytes,&observed.path),result));
+        result
+    };
+    let out = publish_checked_window(output,expected,(),first,last,check_first,check_last,|| invalid,|_:()| (),());
+    proof {
+        if out == Ok(()) {
+            assert(check_first.ensures(((),first),Ok(())));
+            assert(check_last.ensures(((),last),Ok(())));
+        }
+    }
+    out
+}
 }

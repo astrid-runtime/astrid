@@ -1590,6 +1590,12 @@ def audit_durability_consumers():
             "let end = last.start;"),
     )
     yield (
+        "publication may discard the retained first chunk before checking its boundary",
+        Path("verification/hosted_neighbor_lookup.rs"),
+        lambda text: replace_once(text, "output,expected,(),first,last,check_first,check_last,",
+            "output,expected,(),crate::chunk_range::FirstChunk::retain(0,&[],Vec::new()),last,check_first,check_last,"),
+    )
+    yield (
         "validated range publication may discard the observed boundary window",
         Path("verification/hosted_neighbor_lookup.rs"),
         lambda text: replace_once(text, "output,expected,Some(state),validate,mismatch,publish,empty",
