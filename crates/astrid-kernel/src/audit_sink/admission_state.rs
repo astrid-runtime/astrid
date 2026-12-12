@@ -49,7 +49,7 @@ pub(super) fn batch_outcome<T, E>(results: Vec<Result<T, E>>, expected: usize)
     -> (outcome: BatchOutcome<E>)
     ensures
         (outcome is WrongCount) == (results@.len() != expected),
-        (outcome is Complete) ==> (results@.len() == expected
+        (outcome is Complete) == (results@.len() == expected
             && forall|i: int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()),
 {
     if results.len() != expected {
@@ -61,10 +61,29 @@ pub(super) fn batch_outcome<T, E>(results: Vec<Result<T, E>>, expected: usize)
             forall|i: int| 0 <= i < iter.index() ==> (#[trigger] original[i]).is_ok(),
     {
         if let Err(error) = result {
+            assert(original[iter.index()].is_err());
             return BatchOutcome::Failed(error);
         }
     }
     BatchOutcome::Complete
+}
+
+/// Advance the HTTP recovery page only after every expected append succeeds.
+pub(super) fn reconcile_page<T,E,C,Wrong:FnOnce()->E>(
+    results:Vec<Result<T,E>>,expected:usize,cursor:C,wrong:Wrong,
+) -> (out:Result<Option<C>,E>)
+    requires results@.len() != expected ==> wrong.requires(()),
+    ensures
+        out.is_ok() == (results@.len() == expected
+            && forall|i:int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()),
+        out matches Ok(next) ==> next == Some(cursor),
+        results@.len() != expected ==> (out matches Err(error) && wrong.ensures((),error)),
+{
+    match batch_outcome(results,expected) {
+        BatchOutcome::Complete => Ok(Some(cursor)),
+        BatchOutcome::WrongCount => Err(wrong()),
+        BatchOutcome::Failed(error) => Err(error),
+    }
 }
 
 /// Only a durable append can acknowledge a completion. A retry can keep the

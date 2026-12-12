@@ -45,6 +45,13 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "HTTP audit restart may advance without completing the append batch",
+        Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
+        lambda text: replace_once(text,
+            "BatchOutcome::Failed(error) => Err(error),",
+            "BatchOutcome::Failed(_) => Ok(Some(cursor)),"),
+    )
+    yield (
         "audit admission can be settled after abandonment",
         Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
         lambda text: replace_once(
@@ -57,7 +64,7 @@ def audit_admission_consumers():
         Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
         lambda text: replace_once(
             text,
-            "(outcome is Complete) ==> (results@.len() == expected\n"
+            "(outcome is Complete) == (results@.len() == expected\n"
             "            && forall|i: int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()),",
             "(outcome is Complete) ==> results@.len() == expected,",
         ),

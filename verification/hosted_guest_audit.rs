@@ -75,4 +75,17 @@ fn audit_log_receipts_keep_each_signed_id(
         |entry: (u64,u64)| -> (id: u64) ensures id == entry.1 { entry.1 })
 }
 
+/// Restart advances to the selected page cursor only after a complete append.
+fn reconciled_audit_page(results:Vec<Result<(),u8>>,count:usize,last:u64)
+    -> (out:Result<Option<u64>,u8>)
+    ensures
+        out.is_ok() == (results@.len() == count
+            && forall|i:int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()),
+        out matches Ok(next) ==> next == Some(last),
+        results@.len() != count ==> out == Err(1u8),
+{
+    crate::audit_admission_state::reconcile_page(results,count,last,
+        || -> (error:u8) ensures error == 1u8, {1u8})
+}
+
 }

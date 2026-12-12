@@ -75,7 +75,7 @@ pub(crate) async fn reconcile(log: &AuditLog) -> AuditResult<()> {
         let Some(last) = page.last() else {
             return Ok(());
         };
-        after = Some(last.id.clone());
+        let next = last.id.clone();
         let mut batch = Vec::with_capacity(page.len());
         for request in page {
             let pending = Pending::from_request(&request).ok_or_else(|| {
@@ -94,13 +94,10 @@ pub(crate) async fn reconcile(log: &AuditLog) -> AuditResult<()> {
         }
         let count = batch.len();
         let results = log.append_batch_with_attribution(batch).await;
-        if results.len() != count {
-            return Err(AuditError::StorageError(
+        after = super::admission_state::reconcile_page(results, count, next, || {
+            AuditError::StorageError(
                 "HTTP recovery received the wrong number of append results".into(),
-            ));
-        }
-        for result in results {
-            result?;
-        }
+            )
+        })?;
     }
 }
