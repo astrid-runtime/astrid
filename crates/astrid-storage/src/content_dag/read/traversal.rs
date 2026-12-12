@@ -619,22 +619,25 @@ fn load_chunk_at_offset<S: ContentSource>(
                 .into());
             }
             let children = decode_tree(object, &record, shape)?;
-            let visit = child_range::at_offset(&children, base_offset, target_offset)
-                .map_err(|_| ContentError::LengthOverflow)?
-                .ok_or(ContentError::InvalidObject {
-                    object,
-                    detail: "chunk lookup found no covering child",
-                })?;
-            let child_count = children.len();
-            let child_path = chunk_range::push_tree_step(path, object, visit.index, child_count)
-                .map_err(|_| ContentError::LengthOverflow)?;
+            let child = chunk_range::descend_at_offset(
+                &children,
+                object,
+                shape,
+                (base_offset, target_offset),
+                path,
+            )
+            .map_err(|_| ContentError::LengthOverflow)?
+            .ok_or(ContentError::InvalidObject {
+                object,
+                detail: "chunk lookup found no covering child",
+            })?;
             load_chunk_at_offset(
                 source,
-                visit.object,
-                child_range::offset_child(visit, shape, child_count),
-                visit.base,
+                child.visit.object,
+                child.shape,
+                child.visit.base,
                 target_offset,
-                child_path,
+                child.path,
             )
         },
         _ => Err(ContentError::InvalidObject {

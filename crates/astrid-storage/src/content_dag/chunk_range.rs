@@ -529,6 +529,35 @@ pub(super) fn push_tree_step(path:Vec<TreeStep>,tree:ObjectId,index:usize,count:
     Ok(next)
 }
 
+pub(super) struct OffsetChild<P> {
+    pub(super) visit:super::child_range::Visit,
+    pub(super) shape:super::child_range::RangeShape<P>,
+    pub(super) path:Vec<TreeStep>,
+}
+
+/// Bind one neighbor descent to the exact covering row and extend its path.
+pub(super) fn descend_at_offset<P:Copy>(
+    children:&[(ObjectId,u64,u64)],tree:ObjectId,parent:super::child_range::RangeShape<P>,
+    location:(u64,u64),path:Vec<TreeStep>,
+) -> (out:Result<Option<OffsetChild<P>>,Error>)
+    ensures out matches Ok(Some(child)) ==> {
+        let visit = child.visit;
+        &&& super::child_range::visit_position(children@,location.0,visit)
+        &&& visit.base <= location.1 < visit.base + visit.length <= u64::MAX
+        &&& child.shape.logical_bytes == visit.length && child.shape.chunk_count == visit.chunks
+        &&& child.shape.tree_depth as int == if parent.tree_depth == 0 {0int} else {parent.tree_depth as int - 1}
+        &&& child.shape.profile == parent.profile
+        &&& child.shape.ends_file == (parent.ends_file && visit.index + 1 == children.len())
+        &&& visit.index <= u16::MAX && children.len() <= u16::MAX
+        &&& child.path@ == path@.push(TreeStep {tree,child_index:visit.index as u16,child_count:children.len() as u16})
+    },
+{
+    let Some(visit) = super::child_range::at_offset(children,location.0,location.1)? else { return Ok(None); };
+    let shape = super::child_range::offset_child(visit,parent,children.len());
+    let path = push_tree_step(path,tree,visit.index,children.len())?;
+    Ok(Some(OffsetChild {visit,shape,path}))
+}
+
 pub(super) struct FirstChunk {
     pub(super) start:u64,
     pub(super) prefix:Vec<u8>,
