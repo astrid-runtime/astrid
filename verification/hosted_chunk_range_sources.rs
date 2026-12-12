@@ -529,14 +529,14 @@ proof fn bind_branch_wire<V>(
     assert(branch_wire_body(*record,*branch));
 }
 
-spec fn checkpoint_wire_body(record:ObjectRecord,handle:crate::checkpoint_descent::Loaded) -> bool {
+pub(super) closed spec fn checkpoint_wire_body(record:ObjectRecord,handle:crate::checkpoint_descent::Loaded) -> bool {
     match handle.node {
         crate::checkpoint_page::Node::Leaf(leaf) => leaf_wire_body(record,leaf),
         crate::checkpoint_page::Node::Branch(branch) => branch_wire_body(record,branch),
     }
 }
 
-proof fn bind_checkpoint_wire<V>(record:&ObjectRecord,handle:&crate::checkpoint_descent::Loaded,validate:V)
+pub(super) proof fn bind_checkpoint_wire<V>(record:&ObjectRecord,handle:&crate::checkpoint_descent::Loaded,validate:V)
     where V:Fn(&[u8])->Result<(),u8>,
     requires crate::checkpoint_record::parsed(record,handle.node,validate),
     ensures checkpoint_wire_body(*record,*handle),
@@ -564,7 +564,7 @@ spec fn captured_page_at(
         && checkpoint_wire_body(record,h)
 }
 
-spec fn captured_checkpoint_slot(
+pub(super) closed spec fn captured_checkpoint_slot(
     owner:&u64,root:ObjectId,key:Seq<u8>,slot:Option<crate::checkpoint_value::ValueSlot>,
     version:ObjectFormatVersion,source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
 ) -> bool {
@@ -603,7 +603,7 @@ proof fn capture_accepted_page<Page>(
     assert(page.ensures(((),id),Ok(((),handle))));
 }
 
-proof fn bind_captured_checkpoint_slot<Page>(
+pub(super) proof fn bind_captured_checkpoint_slot<Page>(
     owner:&u64,root:ObjectId,key:Seq<u8>,slot:Option<crate::checkpoint_value::ValueSlot>,
     version:ObjectFormatVersion,source:spec_fn(u64,ObjectId,ObjectRecord)->bool,page:Page,
 )

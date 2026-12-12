@@ -1,5 +1,6 @@
 //! Execute the neighbor walk over the same captured sources used for audit range reads.
 use super::*;
+use super::projection::{bind_captured_checkpoint_slot,bind_checkpoint_wire,captured_checkpoint_slot,checkpoint_wire_body};
 use crate::hosted_neighbor_lookup::{captured_history, captured_neighbor, append_observed_range, range_state, overlap, ObservedRange, captured_boundary, checked_neighbor, interior_edge, observe_range, publish_observed_window};
 use crate::neighbor_lookup::{OffsetPosition, OffsetStepError};
 use std::sync::Arc;
@@ -678,9 +679,9 @@ fn resolve_captured_slot<D,M,H,I>(
 }
 
 /// Decode the exact overlay or captured checkpoint value selected at the audit address.
-fn decode_captured_audit_row<S,D,M,H,I,Read,Decode,Intent>(
+fn decode_captured_audit_row<D,M,H,I,Validate,Decode,Intent>(
     namespace:&str,key:&str,requested:crate::RootState,recovered:Option<crate::RootState>,
-    overlay:&crate::overlay::OverlayMap,state:S,tree:Option<ObjectId>,load_page:Read,decode:Decode,
+    overlay:&crate::overlay::OverlayMap,tree:Option<ObjectId>,validate:Validate,decode:Decode,
     plain:ObjectFormatVersion,chunked:ObjectFormatVersion,version:ObjectFormatVersion,maximum:u32,
     fanout:usize,owner:&u64,generation:u64,current:u64,
     staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
@@ -696,7 +697,7 @@ fn decode_captured_audit_row<S,D,M,H,I,Read,Decode,Intent>(
     -> (out:Result<Option<Intent>,u8>)
     where M:crate::positional_read::Media,
         H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
-        Read:Fn(S,ObjectId)->Result<(S,crate::checkpoint_descent::Loaded),u8>,
+        Validate:Fn(&[u8])->Result<(),u8>+Copy,
         Decode:FnOnce(&Vec<u8>)->Result<Intent,u8>,
     requires
         vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
@@ -712,7 +713,7 @@ fn decode_captured_audit_row<S,D,M,H,I,Read,Decode,Intent>(
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
         forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
         forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
-        forall|state:S,id:ObjectId| #[trigger] load_page.requires((state,id)),
+        forall|key:&[u8]| #[trigger] validate.requires((key,)),
         forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
     ensures ({
         let record = |k:ObjectId,r:ObjectRecord| staged_or_durable(k,r,staged@,warm,*owner,
@@ -730,10 +731,10 @@ fn decode_captured_audit_row<S,D,M,H,I,Read,Decode,Intent>(
             && crate::hosted_audit_replay::recovery_row::selected_overlay_decode(overlay,address,decode,intent)
             && (overlay.value_at(address).is_none() ==>
                 exists|root:ObjectId,slot:&crate::checkpoint_value::ValueSlot,bytes:Vec<u8>|
-                    #![trigger crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot))),
+                    #![trigger captured_checkpoint_slot(owner,root,address,Some(*slot),version,source),
                         decode.ensures((&bytes,),Ok(intent))]
                     tree == Some(root)
-                    && crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot)))
+                    && captured_checkpoint_slot(owner,root,address,Some(*slot),version,source)
                     && captured_slot_bytes(*owner,slot,plain,chunked,version,maximum,bytes@,record,source)
                     && decode.ensures((&bytes,),Ok(intent))))
     }),
@@ -745,6 +746,32 @@ fn decode_captured_audit_row<S,D,M,H,I,Read,Decode,Intent>(
             staged_or_durable(k,r,staged@,warm,p,pending_records(pending@),
                 current_pending@.dom().union(current_index@.dom()),generation,current,
                 index@,reader.file.image(),format.scheme,digest@));
+    let load_page = |_:(),id:ObjectId| -> (out:Result<((),crate::checkpoint_descent::Loaded),u8>)
+        ensures out matches Ok(((),handle)) ==>
+            exists|record:ObjectRecord| #[trigger] (source@)(*owner,id,record)
+                && record.contents().1 == version.number() && record.contents().4 == 0
+                && record.contents().5 == crate::ObjectClass::Metadata && checkpoint_wire_body(record,handle),
+    {
+        let record = match captured_object(id,owner,generation,current,staged,warm,lifecycle,recovery,
+            pending,index,current_pending,current_index,reader,format,hash,identify,digest) {
+            Ok(Some(record)) => record,
+            _ => return Err(5u8),
+        };
+        assert((source@)(*owner,id,record));
+        match crate::checkpoint_record::read(id,&record,version,validate) {
+            Ok(handle) => {
+                proof {
+                    assert(record.contents().1 == version.number());
+                    assert(record.contents().4 == 0);
+                    assert(record.contents().5 == crate::ObjectClass::Metadata);
+                    bind_checkpoint_wire(&record,&handle,validate);
+                    assert(checkpoint_wire_body(record,handle));
+                }
+                Ok(((),handle))
+            },
+            Err(_) => Err(5u8),
+        }
+    };
     let resolve = |slot:&crate::checkpoint_value::ValueSlot| -> (out:Result<Vec<u8>,u8>)
         ensures out matches Ok(bytes) ==>
             captured_slot_bytes(*owner,slot,plain,chunked,version,maximum,bytes@,record@,source@),
@@ -754,7 +781,7 @@ fn decode_captured_audit_row<S,D,M,H,I,Read,Decode,Intent>(
             reader,format,hash,identify,digest)
     };
     let out = crate::hosted_audit_replay::recovery_row::decode_checkpoint_intent(
-        namespace,key,requested,recovered,overlay,state,tree,load_page,resolve,decode,4u8,5u8);
+        namespace,key,requested,recovered,overlay,(),tree,load_page,resolve,decode,4u8,5u8);
     proof {
         let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
             + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
@@ -762,9 +789,10 @@ fn decode_captured_audit_row<S,D,M,H,I,Read,Decode,Intent>(
             if recovered == Some(requested) && overlay.value_at(address).is_none() {
                 let root = tree.unwrap();
                 let (slot,bytes) = choose|slot:&crate::checkpoint_value::ValueSlot,bytes:Vec<u8>|
-                    #[trigger] crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot)))
+                    #[trigger] crate::checkpoint_descent::finished((),root,address,load_page,Ok(Some(*slot)))
                     && #[trigger] resolve.ensures((slot,),Ok(bytes))
                     && decode.ensures((&bytes,),Ok(*intent));
+                bind_captured_checkpoint_slot(owner,root,address,Some(*slot),version,source@,load_page);
                 assert(captured_slot_bytes(*owner,slot,plain,chunked,version,maximum,bytes@,record@,source@));
             }
         }
