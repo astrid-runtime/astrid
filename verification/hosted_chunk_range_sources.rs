@@ -120,8 +120,9 @@ fn replay_captured_projection<'a,D,M,H,I,F,S,Measure,Start,K,W,A>(id:ObjectId,ow
         #[trigger] crate::hosted_audit_replay::recovery_row::admitted_chain(owner,id,version,check,chain,end,projection,
             captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
                 generation,current,index@,reader.file.image(),format.scheme,digest@))
-        && (exists|m:crate::projection_recovery::Measured<(),()>|
-            #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals),
+        && (exists|m:crate::projection_recovery::Measured<(),()>,history:Seq<crate::delta_replay::Cursor<(S,crate::overlay::OverlayMap)>>|
+            #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals
+            && #[trigger] crate::projection_recovery::chain_batches(owner,id,chain,m,start,values.0,values.1,history,(projection,()))),
 
 {
     use crate::hosted_audit_replay::recovery_row::{admitted_chain,admitted_projection_record,replay_audit_projection,step_head};
@@ -136,15 +137,16 @@ fn replay_captured_projection<'a,D,M,H,I,F,S,Measure,Start,K,W,A>(id:ObjectId,ow
     let result = replay_audit_projection(owner,id,fetch,measure,start,values,translate);
     proof {
         if let Ok(projection) = &result {
-            reveal(crate::projection_recovery::recovered);
-            let (chain,end,measurement) = choose|chain:crate::delta_chain::Chain,end:Option<ObjectId>,
-                measurement:crate::projection_recovery::Measured<(),()>|
+            let (chain,end,measurement,history) = choose|chain:crate::delta_chain::Chain,end:Option<ObjectId>,
+                measurement:crate::projection_recovery::Measured<(),()>,history:Seq<crate::delta_replay::Cursor<(S,crate::overlay::OverlayMap)>>|
                 #[trigger] crate::delta_chain::complete(owner,id,chain,end,fetch)
                 && #[trigger] measure.ensures((owner,chain.tree),Ok(measurement))
-                && measurement.root == chain.tree && measurement.totals == chain.totals
-                && projection.head == Some(id) && projection.tree == chain.tree && projection.overlay.ordered_snapshot()
+                && #[trigger] crate::projection_recovery::chain_batches(owner,id,chain,measurement,start,
+                    values.0,values.1,history,(*projection,()))
+                && projection.overlay.ordered_snapshot()
                 && (forall|key:Seq<u8>| #[trigger] projection.overlay.presence(key) ==
                     crate::projection_recovery::after_chain(chain.newest_first@,chain.newest_first.len() as nat,key));
+            assert(crate::projection_recovery::assembled(id,chain,measurement,history.last(),(*projection,())));
             let steps = chain.newest_first@;
             if steps.len() == 0 {
                 crate::delta_chain::empty_end(owner,id,steps,end,fetch);
@@ -489,6 +491,47 @@ fn resolve_replay_value<L,B>(
     }
 }
 
+proof fn bind_measured_checkpoint<Page,F,Measure>(
+    owner:&u64,chain:crate::delta_chain::Chain,measure:Measure,page:Page,check_value:F,
+    version:ObjectFormatVersion,source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
+    value_check:spec_fn(crate::checkpoint_value::ValueSlot)->bool,
+)
+    where Page:Fn((),ObjectId)->Result<((),crate::checkpoint_descent::Loaded),u8>,
+        F:Fn(&crate::checkpoint_value::ValueSlot)->Result<(),u8>,
+        Measure:FnOnce(&u64,Option<ObjectId>)->Result<crate::projection_recovery::Measured<(),()>,u8>,
+    requires
+        exists|m:crate::projection_recovery::Measured<(),()>|
+            #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals,
+        forall|t:Option<ObjectId>,m:crate::projection_recovery::Measured<(),()>|
+            #[trigger] measure.ensures((owner,t),Ok(m)) ==> match t {
+                None => crate::delta_chain::zero(m.totals),
+                Some(root) => exists|summary:crate::checkpoint_summary::ValidatedNode|
+                    #[trigger] crate::checkpoint_summary::validated_checkpoint(root,summary,page,check_value)
+                        && m.totals == summary.totals,
+            },
+        forall|slot:&crate::checkpoint_value::ValueSlot| #[trigger] check_value.ensures((slot,),Ok(())) ==> value_check(*slot),
+        forall|before:(),next:(),id:ObjectId,h:crate::checkpoint_descent::Loaded|
+            #[trigger] page.ensures((before,id),Ok((next,h))) ==> h.object == id
+            && crate::checkpoint_record::ordered(h.node) && crate::checkpoint_record::descending(h.node)
+            && (exists|record:ObjectRecord| #[trigger] source(*owner,id,record)
+                && record.contents().1 == version.number()
+                && record.contents().4 == 0
+                && record.contents().5 == crate::ObjectClass::Metadata),
+    ensures captured_measurement(owner,chain.tree,chain.totals,value_check,version,source),
+{
+    let m = choose|m:crate::projection_recovery::Measured<(),()>|
+        #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals;
+    let tree = chain.tree;
+    if let Some(root) = tree {
+        let summary = choose|s:crate::checkpoint_summary::ValidatedNode|
+            #[trigger] crate::checkpoint_summary::validated_checkpoint(root,s,page,check_value) && m.totals == s.totals;
+        bind_captured_measurement(owner,root,summary,page,check_value,version,source,value_check);
+        assert(captured_measurement(owner,tree,m.totals,value_check,version,source));
+    } else {
+        assert(captured_measurement(owner,tree,m.totals,value_check,version,source));
+    }
+}
+
 /// Decode the selected audit intent after replaying its captured durable projection.
 fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
     namespace:&str,key:&str,owner:&u64,requested:crate::RootState,recovered:Option<crate::RootState>,
@@ -531,6 +574,8 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
                 captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
                     generation,current,index@,reader.file.image(),format.scheme,digest@),versions,maximum),
 {
+    hide(crate::projection_recovery::chain_batches);
+    hide(crate::overlay::OverlayMap::recovered_batch);
     use crate::hosted_audit_replay::recovery_row::{audit_graph_selected,admitted_chain,decode_audit_root_graph};
     let source = Ghost(captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
         generation,current,index@,reader.file.image(),format.scheme,digest@));
@@ -632,6 +677,15 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
     {
         measure_checkpoint(tree,page,check_value,errors.1)
     };
+    proof {
+        assert forall|t:Option<ObjectId>,m:crate::projection_recovery::Measured<(),()>|
+            #[trigger] measure.ensures((owner,t),Ok(m)) implies match t {
+                None => crate::delta_chain::zero(m.totals),
+                Some(root) => exists|summary:crate::checkpoint_summary::ValidatedNode|
+                    #[trigger] crate::checkpoint_summary::validated_checkpoint(root,summary,page,check_value)
+                        && m.totals == summary.totals,
+            } by {}
+    }
     let start = |_:&u64| ();
     let read_value = |_:(),slot:&crate::checkpoint_value::ValueSlot| -> (out:Result<((),Vec<u8>),u8>)
         ensures out matches Ok(((),bytes)) ==> replay_value_bytes(slot,bytes,versions,maximum,load,spill_source@),
@@ -665,7 +719,10 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
         requires p == owner,
         ensures out matches Ok(projection) ==> exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
             #[trigger] admitted_chain(owner,head,version,check,chain,end,projection,source@)
-            && captured_measurement(owner,chain.tree,chain.totals,value_check@,version,source@),
+            && captured_measurement(owner,chain.tree,chain.totals,value_check@,version,source@)
+            && (exists|m:crate::projection_recovery::Measured<(),()>,history:Seq<crate::delta_replay::Cursor<((),crate::overlay::OverlayMap)>>|
+                #[trigger] crate::projection_recovery::chain_batches(owner,head,chain,m,start,
+                    lookup_value,read_value,history,(projection,()))),
     {
         let result = replay_captured_projection(head,owner,generation,current,warm,lifecycle,recovery,pending,index,
             current_pending,current_index,reader,format,hash,identify,digest,version,check,measure,start,(lookup_value,read_value),translate);
@@ -673,19 +730,11 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
             if let Ok(projection) = &result {
                 let (chain,end) = choose|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
                     #[trigger] admitted_chain(owner,head,version,check,chain,end,*projection,source@)
-                    && (exists|m:crate::projection_recovery::Measured<(),()>|
-                        #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals);
-                let m = choose|m:crate::projection_recovery::Measured<(),()>|
-                    #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals;
-                let tree = chain.tree;
-                if let Some(root) = tree {
-                    let summary = choose|s:crate::checkpoint_summary::ValidatedNode|
-                        #[trigger] crate::checkpoint_summary::validated_checkpoint(root,s,page,check_value) && m.totals == s.totals;
-                    bind_captured_measurement(owner,root,summary,page,check_value,version,source@,value_check@);
-                    assert(captured_measurement(owner,tree,m.totals,value_check@,version,source@));
-                } else {
-                    assert(captured_measurement(owner,tree,m.totals,value_check@,version,source@));
-                }
+                    && (exists|m:crate::projection_recovery::Measured<(),()>,history:Seq<crate::delta_replay::Cursor<((),crate::overlay::OverlayMap)>>|
+                        #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals
+                        && #[trigger] crate::projection_recovery::chain_batches(owner,head,chain,m,start,
+                            lookup_value,read_value,history,(*projection,())));
+                bind_measured_checkpoint(owner,chain,measure,page,check_value,version,source@,value_check@);
                 assert(admitted_chain(owner,head,version,check,chain,end,*projection,source@));
             }
         }

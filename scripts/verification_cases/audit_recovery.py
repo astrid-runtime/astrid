@@ -1345,3 +1345,15 @@ def audit_durability_consumers():
         ),
         Path("verification/hosted_audit_replay.rs"),
     )
+    yield (
+        "captured replay drops the history tied to its selected chain",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            """&& (exists|m:crate::projection_recovery::Measured<(),()>,history:Seq<crate::delta_replay::Cursor<(S,crate::overlay::OverlayMap)>>|
+            #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals
+            && #[trigger] crate::projection_recovery::chain_batches(owner,id,chain,m,start,values.0,values.1,history,(projection,()))),""",
+            """&& (exists|m:crate::projection_recovery::Measured<(),()>|
+            #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals),""",
+        ),
+    )

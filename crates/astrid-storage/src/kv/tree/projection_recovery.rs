@@ -227,19 +227,32 @@ pub(super) open spec fn recovered_batches<'a,P,S,B,V,E,L,M,I,K,W>(
     exists|chain:Chain,end:Option<ObjectId>,m:Measured<B,V>,h:Seq<Cursor<(S,OverlayMap)>>|
         #[trigger] delta_chain::complete(owner,head,chain,end,load)
         && #[trigger] measure.ensures((owner,chain.tree),Ok(m))
-        && h.len() == chain.newest_first.len()+1
-        && start.ensures((owner,),h[0].state.0) && h[0].state.1.is_empty_snapshot()
-        && h[0].totals == m.totals && h[0].depth == 0 && h[0].bytes == 0
-        && #[trigger] assembled(head,chain,m,h.last(),pair)
-        && (forall|i:int| 0 <= i < h.len()-1 ==> {
-            let prior = #[trigger] h[i];
-            let next = h[i+1];
-            let row = chain.newest_first@[chain.newest_first.len()-1-i];
-            &&& next.depth == row.depth && next.bytes == row.delta_bytes && next.totals == row.totals
-            &&& delta_replay::counter(prior,row).is_none()
-            &&& prior.state.1.recovered_batch((prior.state.0,prior.totals),m.root,row.object,row.mutations@,
-                lookup,value,(next.state.0,next.state.1,next.totals))
-        })
+        && #[trigger] chain_batches(owner,head,chain,m,start,lookup,value,h,pair)
+        && pair.0.overlay.ordered_snapshot()
+        && (forall|key:Seq<u8>| #[trigger] pair.0.overlay.presence(key) ==
+            after_chain(chain.newest_first@,chain.newest_first.len() as nat,key))
+}
+
+pub(super) open spec fn chain_batches<'a,P,S,B,V,E,I,K,W>(
+    owner:&'a P,head:ObjectId,chain:Chain,m:Measured<B,V>,start:I,lookup:K,value:W,
+    h:Seq<Cursor<(S,OverlayMap)>>,pair:(Projection<B>,V),
+) -> bool
+    where I:FnOnce(&'a P)->S,K:Fn(S,Option<ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),E>,
+        W:Fn(S,&ValueSlot)->Result<(S,Vec<u8>),E>,
+{
+    &&& h.len() == chain.newest_first.len()+1
+    && start.ensures((owner,),h[0].state.0) && h[0].state.1.is_empty_snapshot()
+    && h[0].totals == m.totals && h[0].depth == 0 && h[0].bytes == 0
+    && #[trigger] assembled(head,chain,m,h.last(),pair)
+    && (forall|i:int| 0 <= i < h.len()-1 ==> {
+        let prior = #[trigger] h[i];
+        let next = h[i+1];
+        let row = chain.newest_first@[chain.newest_first.len()-1-i];
+        &&& next.depth == row.depth && next.bytes == row.delta_bytes && next.totals == row.totals
+        &&& delta_replay::counter(prior,row).is_none()
+        &&& prior.state.1.recovered_batch((prior.state.0,prior.totals),m.root,row.object,row.mutations@,
+            lookup,value,(next.state.0,next.state.1,next.totals))
+    })
 }
 
 proof fn retain_replay_batches<'a,P,S,B,V,E,L,M,I,K,W,F>(
@@ -287,6 +300,7 @@ proof fn retain_replay_batches<'a,P,S,B,V,E,L,M,I,K,W,F>(
         assert(delta_replay::applied(m.root,h[i],row,apply,h[i+1]));
         assert(apply.ensures((h[i].state,m.root,row.object,&row.mutations,h[i].totals),Ok((h[i+1].state,h[i+1].totals))));
     }
+    assert(chain_batches(owner,head,c,m,start,lookup,value,h,pair));
     assert(recovered_batches(owner,head,load,measure,start,lookup,value,pair));
     let last = h.last();
     if c.newest_first.len() == 0 {
