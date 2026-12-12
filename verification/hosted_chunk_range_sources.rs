@@ -168,14 +168,16 @@ fn replay_captured_projection<'a,D,M,H,I,F,S,Measure,Start,K,W,A>(id:ObjectId,ow
 spec fn valid_captured_value(
     slot:crate::checkpoint_value::ValueSlot,versions:(ObjectFormatVersion,ObjectFormatVersion,ObjectFormatVersion),
     maximum:u32,source:spec_fn(ObjectId,ObjectRecord)->bool,
+    stable:spec_fn(ObjectId)->ObjectRecord,
 ) -> bool {
     match slot {
         crate::checkpoint_value::ValueSlot::Inline(_) => true,
         crate::checkpoint_value::ValueSlot::Spilled {object,length} => exists|record:ObjectRecord|
             #[trigger] source(object,record)
             && if record.contents().1 == versions.1.number() {
-                exists|file:ObjectId,descriptor:ObjectRecord,root:ObjectRecord,visit:child_range::Visit|
-                    #![trigger source(file,descriptor), source(visit.object,root)]
+                exists|file:ObjectId,descriptor:ObjectRecord,root:ObjectRecord,visit:child_range::Visit,depth:u32|
+                    #![trigger source(file,descriptor), source(visit.object,root),
+                        crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),stable)]
                     crate::spill_record::file_target(&record,length,maximum) == Ok(file)
                     && source(file,descriptor)
                     && (exists|h:crate::file_wire::Header| #[trigger] h.wire() == descriptor.contents().2
@@ -185,6 +187,7 @@ spec fn valid_captured_value(
                     && descriptor.contents().3[0].fields() == (crate::file_wire::CONTENT@,visit.object,crate::ReferenceKind::Owns)
                     && source(visit.object,root)
                     && visit.base == 0 && visit.length == length && visit.chunks > 0
+                    && crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),stable).len() == length
             } else {
                 crate::spill_record::valid_payload(&record,versions.0,length)
             },
@@ -206,7 +209,7 @@ fn check_captured_value<L,B>(
             #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
             && (#[trigger] rows@[i]).is_some() ==> rows@[i].unwrap().same_contents(&(source@)(ids@[i])),
         forall|id:ObjectId,r:ObjectRecord| #[trigger] load.ensures((id,),Ok(Some(r))) ==> (captured@)(id,r),
-    ensures out.is_ok() ==> valid_captured_value(*slot,versions,maximum,captured@),
+    ensures out.is_ok() ==> valid_captured_value(*slot,versions,maximum,captured@,source@),
 {
     let crate::checkpoint_value::ValueSlot::Spilled {object,length} = *slot else {
         return Ok(());
@@ -225,8 +228,9 @@ fn check_captured_value<L,B>(
         proof {
             assert(load.ensures((object,),Ok(Some(record))));
             if out.is_ok() {
-                let (file,descriptor,root,visit) = choose|file:ObjectId,descriptor:ObjectRecord,root:ObjectRecord,visit:child_range::Visit|
-                    #![trigger load.ensures((file,),Ok(Some(descriptor))), load.ensures((visit.object,),Ok(Some(root)))]
+                let (file,descriptor,root,visit,depth) = choose|file:ObjectId,descriptor:ObjectRecord,root:ObjectRecord,visit:child_range::Visit,depth:u32|
+                    #![trigger load.ensures((file,),Ok(Some(descriptor))), load.ensures((visit.object,),Ok(Some(root))),
+                        crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source@)]
                     crate::spill_record::file_target(&record,length,maximum) == Ok(file)
                     && load.ensures((file,),Ok(Some(descriptor)))
                     && (exists|h:crate::file_wire::Header| #[trigger] h.wire() == descriptor.contents().2
@@ -235,8 +239,22 @@ fn check_captured_value<L,B>(
                     && descriptor.contents().3.len() == 1
                     && descriptor.contents().3[0].fields() == (crate::file_wire::CONTENT@,visit.object,crate::ReferenceKind::Owns)
                     && load.ensures((visit.object,),Ok(Some(root)))
-                    && visit.base == 0 && visit.length == length && visit.chunks > 0;
+                    && visit.base == 0 && visit.length == length && visit.chunks > 0
+                    && crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source@).len() == length;
                 assert((captured@)(file,descriptor) && (captured@)(visit.object,root));
+                assert(exists|f:ObjectId,d:ObjectRecord,r:ObjectRecord,v:child_range::Visit,tier:u32|
+                    #![trigger (captured@)(f,d), (captured@)(v.object,r),
+                        crate::hosted_chunk_tree_range::sourced_range(tier as nat,v,r,(0u64,length),source@)]
+                    crate::spill_record::file_target(&record,length,maximum) == Ok(f)
+                    && (captured@)(f,d)
+                    && (exists|h:crate::file_wire::Header| #[trigger] h.wire() == d.contents().2
+                        && crate::file_wire::kv_profile_fields(h.minimum,h.average,h.maximum,h.seed)
+                        && h.logical == length && h.chunks == v.chunks)
+                    && d.contents().3.len() == 1
+                    && d.contents().3[0].fields() == (crate::file_wire::CONTENT@,v.object,crate::ReferenceKind::Owns)
+                    && (captured@)(v.object,r)
+                    && v.base == 0 && v.length == length && v.chunks > 0
+                    && crate::hosted_chunk_tree_range::sourced_range(tier as nat,v,r,(0u64,length),source@).len() == length);
             }
         }
         out
@@ -364,7 +382,8 @@ spec fn captured_audit_selection<F:Fn(&[u8])->Option<u8>>(
             #[trigger] crate::hosted_audit_replay::recovery_row::admitted_chain(
                 owner,edge.fields().1,version,check,chain,end,projection,source)
             && captured_measurement(owner,chain.tree,chain.totals,
-                |slot| valid_captured_value(slot,versions,maximum,|id,record| source(*owner,id,record)),version,source),
+                |slot| valid_captured_value(slot,versions,maximum,|id,record| source(*owner,id,record),
+                    |id| choose|record:ObjectRecord| #[trigger] source(*owner,id,record)),version,source),
         None => projection.overlay.is_empty_snapshot() && projection.tree.is_none(),
     }
 }
@@ -540,7 +559,7 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Start,K,W,A,Decode,R>(
     }
     let captured_values = Ghost(|id:ObjectId,record:ObjectRecord| (source@)(*owner,id,record));
     let value_check = Ghost(|slot:crate::checkpoint_value::ValueSlot|
-        valid_captured_value(slot,versions,maximum,captured_values@));
+        valid_captured_value(slot,versions,maximum,captured_values@,spill_source@));
     let check_value = |slot:&crate::checkpoint_value::ValueSlot| -> (out:Result<(),u8>)
         ensures out.is_ok() ==> (value_check@)(*slot),
     {

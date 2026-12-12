@@ -1317,3 +1317,12 @@ def audit_durability_consumers():
             "Ok(())",
         ),
     )
+    yield (
+        "audit recursive spill returns bytes without checking declared length",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "Ok(bytes) if u64::try_from(bytes.len()).ok() == Some(length) => Ok(bytes),",
+            "Ok(bytes) => Ok(bytes),",
+        ),
+    )

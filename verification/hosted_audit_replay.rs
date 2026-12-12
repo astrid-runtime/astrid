@@ -289,6 +289,7 @@ fn decode_recursive_spill<B,Decode,R,Error>(
         forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
     ensures out matches Ok(Some(intent)) ==> crate::spill_record::file_target(wrapper,length,maximum) == Ok(file)
         && exists|bytes:Vec<u8>| #[trigger] decode.ensures((&bytes,),Ok(intent))
+            && bytes@.len() == length
             && bytes@ == crate::hosted_chunk_tree_range::sourced_range(
                 node.shape.tree_depth as nat,node.path,node.record,(0u64,length),source@),
 {
@@ -300,13 +301,13 @@ fn decode_recursive_spill<B,Decode,R,Error>(
         if id.same(&file) { Ok((file,length,true)) } else { Err(descriptor_error) }
     };
     let reconstruct = |opened:(crate::ObjectId,u64,bool)| -> (result:Result<Vec<u8>,Error>)
-        ensures result matches Ok(bytes) ==> bytes@ == (contents@)(opened.0),
+        ensures result matches Ok(bytes) ==> bytes@ == (contents@)(opened.0) && bytes@.len() == length,
     {
         match crate::hosted_chunk_tree_range::append_sourced_range(
             node,Vec::new(),version,limits,(0,length),read,source)
         {
-            Ok(bytes) => Ok(bytes),
-            Err(_) => Err(read_error),
+            Ok(bytes) if u64::try_from(bytes.len()).ok() == Some(length) => Ok(bytes),
+            _ => Err(read_error),
         }
     };
     let out = decode_spilled_intent(wrapper,length,maximum,open,reconstruct,decode,
@@ -319,8 +320,10 @@ fn decode_recursive_spill<B,Decode,R,Error>(
                 && #[trigger] reconstruct.ensures(((selected,length,true),),Ok(bytes))
                 && bytes@ == (contents@)(selected) && decode.ensures((&bytes,),Ok(*intent));
             assert(selected == file);
+            assert(reconstruct.ensures(((selected,length,true),),Ok(bytes)));
+            assert(bytes@.len() == length);
             assert(exists|raw:Vec<u8>| #[trigger] decode.ensures((&raw,),Ok(*intent))
-                && raw@ == (contents@)(file));
+                && raw@.len() == length && raw@ == (contents@)(file));
         }
     }
     out
@@ -843,7 +846,7 @@ pub(super) mod spill_root {
             && visit.base == 0 && visit.length == length && visit.chunks > 0
             && visit.chunks <= crate::child_range::tier_capacity(depth as nat)
             && (depth > 0 ==> crate::child_range::tier_capacity((depth-1) as nat) < visit.chunks)
-            && decode.ensures((&raw,),Ok(intent))
+            && raw@.len() == length && decode.ensures((&raw,),Ok(intent))
             && raw@ == crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),source@),
     {
         let profile = |min:u32,avg:u32,max:u32,seed:u64| -> (out:Result<(u32,u32),E>)
@@ -869,6 +872,7 @@ pub(super) mod spill_root {
         proof {
             if let Ok(Some(intent)) = &out {
                 let raw = choose|raw:Vec<u8>| #[trigger] decode.ensures((&raw,),Ok(*intent))
+                    && raw@.len() == length
                     && raw@ == crate::hosted_chunk_tree_range::sourced_range(
                         depth as nat,visit,record,(0u64,length),source@);
                 assert(load.ensures((file,),Ok(Some(descriptor))));
@@ -889,7 +893,7 @@ pub(super) mod spill_root {
                     && v.base == 0 && v.length == length && v.chunks > 0
                     && v.chunks <= crate::child_range::tier_capacity(d as nat)
                     && (d > 0 ==> crate::child_range::tier_capacity((d-1) as nat) < v.chunks)
-                    && decode.ensures((&bytes,),Ok(*intent))
+                    && bytes@.len() == length && decode.ensures((&bytes,),Ok(*intent))
                     && bytes@ == crate::hosted_chunk_tree_range::sourced_range(d as nat,v,r,(0u64,length),source@));
             }
         }
