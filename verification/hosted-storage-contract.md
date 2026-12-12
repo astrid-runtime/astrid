@@ -250,3 +250,5 @@ The default KV prefix page sorts the keys returned by the backend and invokes th
 The hosted system audit adapter passes the backend page through the checked namespace projection. The projection removes exactly the encoded logical namespace from each matching key, preserves the requested prefix and order, and cannot add keys. It starts with the page returned by the backend.
 
 Pending audit recovery decodes canonical index key text through the checked UUID codec. A legacy spelling is parsed from the same bytes. The runtime carries the decoded identity across the primary receipt lookup and passes it to the checked retention gate. The gate retains the original row only when the receipt ID matches and the request still requires a completion.
+
+The pending audit page driver reads the next key in backend order and carries it through decoding and one primary lookup. Only accepting that key’s original pending receipt makes the remaining page available. A successful page has one row per supplied key in order. Decode, lookup or retention errors propagate before completion.

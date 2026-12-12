@@ -45,6 +45,14 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "pending audit enumeration may finish before consuming the page",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(
+            text, "            PendingPageStep::Lookup(PendingPageLookup { page: self, key })",
+            "            PendingPageStep::Complete(self.rows)",
+        ),
+    )
+    yield (
         "pending audit lookup may retain a different receipt ID",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(

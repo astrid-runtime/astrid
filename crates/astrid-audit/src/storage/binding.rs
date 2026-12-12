@@ -251,6 +251,129 @@ impl PendingKey {
     }
 }
 
+/// An ordered pending page that can advance only after accepting the current receipt.
+pub(super) struct PendingPage<R> {
+    remaining: std::vec::IntoIter<String>,
+    rows: Vec<R>,
+    _original: Ghost<Seq<String>>,
+}
+
+pub(super) enum PendingPageStep<R> {
+    Complete(Vec<R>),
+    Lookup(PendingPageLookup<R>),
+}
+
+pub(super) struct PendingPageLookup<R> {
+    page: PendingPage<R>,
+    key: String,
+}
+
+pub(super) struct PendingPageReceipt<R> {
+    lookup: PendingPageLookup<R>,
+    address: PendingKey,
+}
+
+impl<R> PendingPage<R> {
+    pub(super) closed spec fn keys(&self) -> Seq<String> { self._original@ }
+
+    pub(super) closed spec fn rows(&self) -> Seq<R> { self.rows@ }
+
+    #[verifier::prophetic]
+    pub(super) closed spec fn linked(&self) -> bool {
+        self.rows().len() <= self.keys().len()
+        && self.remaining.remaining() == self.keys().skip(self.rows().len() as int)
+    }
+
+    pub(super) fn start(keys: Vec<String>) -> (page: Self)
+        ensures page.keys() == keys@, page.rows().len() == 0, page.linked(),
+    {
+        let original = Ghost(keys@);
+        let rows = Vec::with_capacity(keys.len());
+        let remaining = keys.into_iter();
+        assert(keys@.skip(0) =~= keys@);
+        Self { remaining, rows, _original: original }
+    }
+
+    pub(super) fn next(mut self) -> (step: PendingPageStep<R>)
+        requires self.linked(),
+        ensures match step {
+            PendingPageStep::Complete(rows) => rows@ == self.rows() && rows.len() == self.keys().len(),
+            PendingPageStep::Lookup(lookup) => lookup.waiting()
+                && lookup.keys() == self.keys() && lookup.rows() == self.rows(),
+        },
+    {
+        let ghost keys = self.keys();
+        let ghost rows = self.rows();
+        let ghost index = rows.len() as int;
+        let ghost before = self.remaining.remaining();
+        assert(before == keys.skip(index));
+        if let Some(key) = self.remaining.next() {
+            assert(index < keys.len());
+            assert(key == keys[index]);
+            assert(self.remaining.remaining() =~= keys.skip(index + 1));
+            PendingPageStep::Lookup(PendingPageLookup { page: self, key })
+        } else {
+            assert(index == keys.len());
+            PendingPageStep::Complete(self.rows)
+        }
+    }
+}
+
+impl<R> PendingPageLookup<R> {
+    pub(super) closed spec fn keys(&self) -> Seq<String> { self.page.keys() }
+
+    pub(super) closed spec fn rows(&self) -> Seq<R> { self.page.rows() }
+
+    pub(super) closed spec fn key(&self) -> String { self.key }
+
+    #[verifier::prophetic]
+    pub(super) closed spec fn waiting(&self) -> bool {
+        let index = self.rows().len() as int;
+        index < self.keys().len() && self.key() == self.keys()[index]
+        && self.page.remaining.remaining() == self.keys().skip(index + 1)
+    }
+
+    pub(super) fn decode<E, Legacy: FnOnce(&[u8]) -> Result<[u8; 16], E>>(
+        self, legacy: Legacy,
+    ) -> (out: Result<PendingPageReceipt<R>, E>)
+        requires self.waiting(), forall|bytes: &[u8]| legacy.requires((bytes,)),
+        ensures out matches Ok(receipt) ==> receipt.lookup() == self
+            && forall|id: [u8; 16]|
+                #[trigger] astrid_core::uuid_text::spells(id@, vstd::utf8::encode_utf8(self.key()@))
+                ==> receipt.expected() == id,
+    {
+        let text: &str = &self.key;
+        let address = PendingKey::decode(text.as_bytes(), legacy)?;
+        Ok(PendingPageReceipt { lookup: self, address })
+    }
+}
+
+impl<R> PendingPageReceipt<R> {
+    pub(super) closed spec fn lookup(&self) -> PendingPageLookup<R> { self.lookup }
+
+    pub(super) closed spec fn expected(&self) -> [u8; 16] { self.address.decoded() }
+
+    pub(super) fn lookup_id(&self) -> (id: [u8; 16])
+        ensures id == self.expected(),
+    {
+        self.address.lookup_id()
+    }
+
+    pub(super) fn accept<Id: FnOnce(&R) -> [u8; 16], Pending: FnOnce(&R) -> bool>(
+        self, row: R, row_id: Id, is_pending: Pending,
+    ) -> (out: Option<PendingPage<R>>)
+        requires self.lookup().waiting(), row_id.requires((&row,)), is_pending.requires((&row,)),
+        ensures out matches Some(page) ==> page.linked() && page.keys() == self.lookup().keys()
+            && page.rows() == self.lookup().rows().push(row)
+            && row_id.ensures((&row,), self.expected()) && is_pending.ensures((&row,), true),
+    {
+        let row = self.address.retain(row, row_id, is_pending)?;
+        let mut page = self.lookup.page;
+        page.rows.push(row);
+        Some(page)
+    }
+}
+
 /// Replay can advance only to the original signed row recorded by the intent.
 pub(super) fn replay_head<I: Copy, R>(
     row: I, recorded: Option<I>, same: impl FnOnce(I, I) -> bool,
