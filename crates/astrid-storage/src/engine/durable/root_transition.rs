@@ -1,5 +1,6 @@
 //! Compare durable roots by their generation and the full commit identity.
 use super::RootState;
+use crate::engine::CommitOutcome;
 use std::collections::{BTreeMap, BTreeSet};
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -481,6 +482,28 @@ impl<P,R: Copy> PreparedRoot<P,R> {
         let retired = memo(writer,&self.owner,self.replacement);
         visible(&self.owner,self.replacement,&retired);
         (self.replacement,retired)
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl<P:Ord+Clone> PreparedRoot<P,RootState> {
+    /// Acknowledge the same root installed in the writer and made visible.
+    pub(super) fn publish_outcome<T,F,V>(&self,writer:&mut BTreeMap<P,RootState>,
+        objects_inserted:u64,memo:F,visible:V) -> (out:(CommitOutcome,T))
+        where F:FnOnce(&BTreeMap<P,RootState>,&P,RootState)->T,V:FnOnce(&P,RootState,&T),
+        requires obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(), obeys_clone_eq::<P>(), btree_map_inv(old(writer)),
+            forall|w:&BTreeMap<P,RootState>| w@ == old(writer)@.insert(self.binding().0,self.binding().2)
+                ==> #[trigger] memo.requires((w,&self.binding().0,self.binding().2)),
+            forall|w:&BTreeMap<P,RootState>,t:&T| w@ == old(writer)@.insert(self.binding().0,self.binding().2) &&
+                #[trigger] memo.ensures((w,&self.binding().0,self.binding().2),*t)
+                ==> visible.requires((&self.binding().0,self.binding().2,t)),
+        ensures out.0.binding() == (self.binding().2,objects_inserted), btree_map_inv(final(writer)),
+            final(writer)@ == old(writer)@.insert(self.binding().0, self.binding().2),
+            memo.ensures((&*final(writer),&self.binding().0,self.binding().2),out.1),
+            visible.ensures((&self.binding().0,self.binding().2,&out.1),()),
+    {
+        let (root,retired) = self.publish(writer,memo,visible);
+        (CommitOutcome::published(root,objects_inserted),retired)
     }
 }
 

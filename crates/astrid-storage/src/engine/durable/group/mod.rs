@@ -538,7 +538,7 @@ where
                     completions,
                     (inner, retired_projections, published_commits),
                     |(inner, retired_projections, published_commits), mut prepared| {
-                        let (published, retired) = self.publish_durable_root(inner, &mut prepared);
+                        let (outcome, retired) = self.publish_durable_root(inner, &mut prepared);
                         retired_projections.extend(retired);
                         if let Some((id, payload)) = prepared.commit.take()
                             && let Some(location) = inner.index.get(&id).copied()
@@ -547,17 +547,13 @@ where
                             published_commits.insert(
                                 prepared.root.owner().clone(),
                                 PublishedCommitPayload {
-                                    root: published,
+                                    root: outcome.root(),
                                     arena_generation: inner.arena_generation,
                                     location,
                                     payload,
                                 },
                             );
                         }
-                        let outcome = CommitOutcome {
-                            root: published,
-                            objects_inserted: prepared.objects_inserted,
-                        };
                         ((inner, retired_projections, published_commits), outcome)
                     },
                 );
@@ -577,13 +573,11 @@ where
         &self,
         inner: &mut DurableInner<P>,
         prepared: &mut Prepared<P>,
-    ) -> (
-        crate::storage_model::RootState,
-        Option<crate::kv::RetiredKvProjection>,
-    ) {
+    ) -> (CommitOutcome, Option<crate::kv::RetiredKvProjection>) {
         inner.validated.extend(prepared.validated.iter().copied());
-        prepared.root.publish(
+        prepared.root.publish_outcome(
             &mut inner.roots_by_principal,
+            prepared.objects_inserted,
             |_, _, replacement| {
                 prepared
                     .kv_checkpoint_publication

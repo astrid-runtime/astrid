@@ -405,6 +405,9 @@ mod hosted_recovered_roots;
 mod hosted_arena_scan;
 #[path = "../crates/astrid-storage/src/engine/durable/root_transition.rs"]
 mod root_transition;
+#[path = "../crates/astrid-storage/src/engine/commit_outcome.rs"]
+mod commit_outcome;
+mod engine { pub(super) use crate::commit_outcome::CommitOutcome; }
 #[path = "../crates/astrid-storage/src/engine/durable/wal/root_history.rs"]
 mod wal_root_history;
 use wal_root_history as root_history;

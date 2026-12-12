@@ -399,7 +399,8 @@ fn legacy_replay_published<J:crate::group_frontier::JournalSink,M:crate::positio
     let completion=match crate::group_frontier::finish_journal(receipt,advance) {
         Ok(c)=>c, Err(e)=>return Err(Failure::Frontier(e)),
     };
-    let (ack,_)=prepared.publish(writer,|_,_,_|(),|_,_,_|());
+    let (outcome,_)=prepared.publish_outcome(writer,0,|_,_,_|(),|_,_,_|());
+    let ack=outcome.root();
     let media=match completion {None=>reopen(sink),Some(c)=>reopen_volume(&c)};
     assert(media.image()==prior+prefix@);
     assert(media.image().subrange(base as int,base as int+prefix.len()) =~= prefix@);

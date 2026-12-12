@@ -24,8 +24,10 @@ use crate::storage_model::{
 };
 use parking_lot::RwLock;
 
+mod commit_outcome;
 #[cfg(any(test, feature = "crash-replay"))]
 pub mod crash_replay;
+pub use commit_outcome::CommitOutcome;
 #[cfg(not(target_family = "wasm"))]
 mod durable;
 #[cfg(not(target_family = "wasm"))]
@@ -169,39 +171,6 @@ impl<P: PartialEq> PartialEq for RootTransaction<P> {
 }
 
 impl<P: Eq> Eq for RootTransaction<P> {}
-
-/// Result of publishing one principal-root transaction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CommitOutcome {
-    root: RootState,
-    objects_inserted: u64,
-}
-
-impl CommitOutcome {
-    #[cfg(test)]
-    pub(crate) const fn for_test(root: RootState) -> Self {
-        Self {
-            root,
-            objects_inserted: 0,
-        }
-    }
-
-    /// Return the newly visible principal root.
-    #[must_use]
-    pub const fn root(self) -> RootState {
-        self.root
-    }
-
-    /// Return the number of newly admitted immutable objects.
-    ///
-    /// This is a privileged engine diagnostic, not principal-visible
-    /// accounting. Guest APIs must not expose it or vary admission behavior
-    /// from it because doing so would reveal cross-principal deduplication.
-    #[must_use]
-    pub const fn objects_inserted(self) -> u64 {
-        self.objects_inserted
-    }
-}
 
 /// Consistent exported view of one principal's current root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -432,10 +401,7 @@ impl<P: Ord, I: ObjectIdentity> InMemoryEngine<P, I> {
             admitted_checkpoint.and_then(|publication| publication.try_publish(root));
         drop(world);
         drop(retired_projection);
-        Ok(CommitOutcome {
-            root,
-            objects_inserted,
-        })
+        Ok(CommitOutcome::published(root, objects_inserted))
     }
 
     /// Point a principal at a previously admitted complete commit closure.

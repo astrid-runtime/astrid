@@ -501,6 +501,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/engine/durable/journal_payload.rs"),
     Path("crates/astrid-storage/src/engine/durable/journal_snapshot.rs"),
     Path("crates/astrid-storage/src/engine/durable/root_transition.rs"),
+    Path("crates/astrid-storage/src/engine/commit_outcome.rs"),
     Path("crates/astrid-storage/src/engine/durable/closure_walk.rs"),
     Path("crates/astrid-storage/src/engine/durable/closure_load.rs"),
     Path("crates/astrid-storage/src/engine/durable/wal/group_publication.rs"),

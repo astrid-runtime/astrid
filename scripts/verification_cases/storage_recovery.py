@@ -780,6 +780,21 @@ def consumer_defects():
             f"root publication loses {label}", transition,
             lambda s, a=clause, b=weaker: replace_once(s, a, b), Path("verification/hosted_kv_model.rs"),
         )
+    yield (
+        "durable root outcome can acknowledge the predecessor", transition,
+        lambda s: replace_once(
+            s, "CommitOutcome::published(root,objects_inserted)",
+            "CommitOutcome::published(self.expected.unwrap_or(root),objects_inserted)",
+        ),
+    )
+    yield (
+        "durable root outcome loses the acknowledged root", transition,
+        lambda s: replace_once(
+            s, "out.0.binding() == (self.binding().2,objects_inserted)",
+            "out.0.binding().1 == objects_inserted",
+        ),
+        Path("verification/hosted_acknowledged_root.rs"),
+    )
     live = Path("verification/hosted_live_checkpoint.rs")
     for label, source, clause in [
         ("checkpoint prefix", live, "final(file).image().take(old(file).image().len() as int)==old(file).image()"),
