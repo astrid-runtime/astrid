@@ -40,9 +40,9 @@ spec fn captured_replayed_graph<Check>(
 }
 
 /// Resolve the projection at the admitted owner/root before choosing the audit row.
-fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Measure,Translate>(
+fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Translate>(
     namespace:&str,key:&str,requested:crate::RootState,recovered:Option<crate::RootState>,
-    graph_version:ObjectFormatVersion,replay:(Measure,Translate),validate:Validate,check:Check,decode:Decode,
+    graph_version:ObjectFormatVersion,translate:Translate,validate:Validate,check:Check,decode:Decode,
     plain:ObjectFormatVersion,chunked:ObjectFormatVersion,version:ObjectFormatVersion,maximum:u32,
     fanout:usize,owner:&u64,generation:u64,current:u64,
     staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
@@ -61,11 +61,9 @@ fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Measure,Tran
         Validate:Fn(&[u8])->Result<(),u8>+Copy,
         Check:Fn(&[u8])->Option<u8>+Copy,
         Decode:FnOnce(&Vec<u8>)->Result<Intent,u8>,
-        Measure:FnOnce(&u64,Option<ObjectId>)->Result<crate::projection_recovery::Measured<(),()>,u8>,
         Translate:Fn(ObjectId,crate::delta_totals::ApplyError<u8>)->u8,
     requires
-        forall|tree:Option<ObjectId>| #[trigger] replay.0.requires((owner,tree)),
-        forall|id:ObjectId,error:crate::delta_totals::ApplyError<u8>| #[trigger] replay.1.requires((id,error)),
+        forall|id:ObjectId,error:crate::delta_totals::ApplyError<u8>| #[trigger] translate.requires((id,error)),
         vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
         vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
         vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
@@ -199,13 +197,34 @@ fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Measure,Tran
             },
         }
     };
+    let check_value = |slot:&crate::checkpoint_value::ValueSlot| -> (out:Result<(),u8>)
+        ensures out == Ok(()) ==> exists|bytes:Seq<u8>|
+            #[trigger] captured_slot_bytes(*owner,slot,plain,chunked,version,maximum,bytes,record@,source@),
+    {
+        let bytes = resolve_captured_slot(slot,plain,chunked,version,maximum,fanout,owner,generation,current,
+            staged,warm,lifecycle,recovery,pending,index,current_pending,current_index,reader,format,
+            hash,identify,digest)?;
+        assert(captured_slot_bytes(*owner,slot,plain,chunked,version,maximum,bytes@,record@,source@));
+        Ok(())
+    };
+    let measure = |_:&u64,tree:Option<ObjectId>|
+        -> (out:Result<crate::projection_recovery::Measured<(),()>,u8>)
+        ensures out matches Ok(m) ==> m.root == tree && (match tree {
+            None => crate::delta_chain::zero(m.totals),
+            Some(root) => exists|summary:crate::checkpoint_summary::ValidatedNode|
+                #[trigger] crate::checkpoint_summary::validated_checkpoint(root,summary,page,check_value)
+                && m.totals == summary.totals,
+        }),
+    {
+        super::projection::measure_checkpoint(tree,page,check_value,5u8)
+    };
     let start = |_:&u64| ();
     let project = |p:&u64,head:ObjectId| -> (out:Result<crate::memo_projection::Projection<()>,u8>)
         requires p == owner,
         ensures out matches Ok(projection) ==> replayed_component(owner,head,version,source@,projection,check),
     {
         let result = super::projection::replay_captured_projection(head,p,version,check,load,source,
-            replay.0,start,(lookup,read_value),replay.1);
+            measure,start,(lookup,read_value),translate);
         proof {
             if let Ok(projection) = &result {
                 let (chain,end) = choose|chain:crate::delta_chain::Chain,end:Option<ObjectId>|

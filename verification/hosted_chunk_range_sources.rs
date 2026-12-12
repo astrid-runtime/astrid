@@ -753,7 +753,7 @@ spec fn captured_audit_selection<F:Fn(&[u8])->Option<u8>>(
 }
 
 /// Measure the selected checkpoint using the same captured page loader as point reads.
-fn measure_checkpoint<Page,F>(
+pub(super) fn measure_checkpoint<Page,F>(
     tree:Option<ObjectId>,page:Page,check:F,error:u8,
 ) -> (out:Result<crate::projection_recovery::Measured<(),()>,u8>)
     where Page:Fn((),ObjectId)->Result<((),crate::checkpoint_descent::Loaded),u8>+Copy,
