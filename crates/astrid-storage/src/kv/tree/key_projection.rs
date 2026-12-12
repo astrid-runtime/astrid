@@ -4,6 +4,8 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::std_specs::cmp::OrdSpec;
 #[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
+#[cfg(verus_keep_ghost)]
 use vstd::{
     laws_cmp::{obeys_cmp, obeys_cmp_deep_eq},
     std_specs::{
@@ -35,6 +37,71 @@ pub(super) fn suffix(key: &[u8], strip: usize) -> (out: Option<&[u8]>)
         out matches Some(bytes) ==> bytes@ == key@.skip(strip as int),
 {
     if strip > key.len() { None } else { Some(key.split_at(strip).1) }
+}
+
+/// Decode the logical suffix without allowing a decoder to substitute a key.
+pub(super) fn text_suffix<E, D: Fn(&[u8]) -> Result<String, E>>(
+    key: &[u8], strip: usize, decode: D, invalid_suffix: impl Fn() -> E,
+) -> (result: Result<String, E>)
+    requires
+        forall|tail: &[u8]| #[trigger] tail@ == key@.skip(strip as int) ==> decode.requires((tail,)),
+        invalid_suffix.requires(()),
+    ensures
+        result matches Ok(name) ==>
+            strip <= key.len() && vstd::utf8::encode_utf8(name@) == key@.skip(strip as int),
+{
+    let Some(tail) = suffix(key, strip) else { return Err(invalid_suffix()); };
+    let name = decode(tail)?;
+    let text: &str = &name;
+    if !matches!(crate::byte_order::bytewise_cmp(text.as_bytes(), tail), std::cmp::Ordering::Equal) {
+        return Err(invalid_suffix());
+    }
+    Ok(name)
+}
+
+/// Materialize the visible logical keys from a single captured presence map.
+pub(super) fn collect_text<E, D: Copy + Fn(&[u8]) -> Result<String, E>, F: Copy + Fn() -> E>(
+    keys: &BTreeMap<Vec<u8>, bool>, strip: usize, decode: D, invalid_suffix: F,
+) -> (result: Result<Vec<String>, E>)
+    requires
+        btree_map_wf(keys), key_obeys_cmp_spec::<Vec<u8>>(),
+        forall|tail: &[u8]| decode.requires((tail,)),
+        invalid_suffix.requires(()),
+    ensures
+        result matches Ok(out) ==> exists|seen: Seq<Vec<u8>>|
+            seen.no_duplicates() && increasing_seq(seen) && seen.len() == out.len()
+            && (forall|key: Vec<u8>| #[trigger] seen.contains(key) == (keys@.get(key) == Some(true)))
+            && (forall|i: int| 0 <= i < seen.len() ==> {
+                let key = #[trigger] seen[i];
+                strip <= key.len() && vstd::utf8::encode_utf8(out@[i]@) == key@.skip(strip as int)
+            }),
+{
+    let project = |key: &Vec<u8>| -> (result: Result<String, E>)
+        requires
+            forall|tail: &[u8]| decode.requires((tail,)),
+            invalid_suffix.requires(()),
+        ensures
+            result matches Ok(name) ==>
+                strip <= key.len() && vstd::utf8::encode_utf8(name@) == key@.skip(strip as int),
+    {
+        text_suffix(key.as_slice(), strip, decode, invalid_suffix)
+    };
+    let result = collect(keys, project);
+    proof {
+        if let Ok(out) = &result {
+            let seen = choose|seen: Seq<Vec<u8>>|
+                seen.no_duplicates() && increasing_seq(seen) && seen.len() == out.len()
+                && (forall|key: Vec<u8>| #[trigger] seen.contains(key) == (keys@.get(key) == Some(true)))
+                && (forall|i: int| 0 <= i < seen.len() ==> #[trigger] project.ensures((&seen[i],), Ok(out@[i])));
+            assert forall|i: int| 0 <= i < seen.len() implies {
+                let key = #[trigger] seen[i];
+                strip <= key.len() && vstd::utf8::encode_utf8(out@[i]@) == key@.skip(strip as int)
+            } by {
+                assert(project.ensures((&seen[i],), Ok(out@[i])));
+            }
+        }
+    }
+    result
 }
 
 /// Every visible key is projected once; a tombstone never reaches the decoder.

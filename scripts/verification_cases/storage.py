@@ -505,6 +505,15 @@ def key_projection_consumers():
             lambda text, a=before, b=after: replace_once(text, a, b), encoding,
         )
 
+    projection = Path("crates/astrid-storage/src/kv/tree/key_projection.rs")
+    yield (
+        "KV key projection accepts a substituted decoded key", projection,
+        lambda text: replace_once(
+            text, "bytewise_cmp(text.as_bytes(), tail)", "bytewise_cmp(text.as_bytes(), text.as_bytes())",
+        ),
+        projection,
+    )
+
     page = Path("crates/astrid-storage/src/kv/page.rs")
     yield (
         "KV pagination admits its exclusive cursor", page,

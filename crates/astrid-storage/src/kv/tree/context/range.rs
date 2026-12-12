@@ -123,7 +123,16 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
             checkpoint_leaf::mark,
         )?;
         header.overlay.project_presence(&mut keys, start, end);
-        key_projection::collect(&keys, |key| suffix(key, strip).map(str::to_owned))
+        key_projection::collect_text(
+            &keys,
+            strip,
+            |bytes| {
+                std::str::from_utf8(bytes)
+                    .map(str::to_owned)
+                    .map_err(|error| StorageError::Serialization(error.to_string()))
+            },
+            || invalid(ObjectId::new([0; 32]), "invalid KV key suffix"),
+        )
     }
 
     pub(in crate::kv::tree) fn projected_entries_in_range(
