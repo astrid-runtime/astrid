@@ -4,7 +4,7 @@ use crate::storage_model::{ObjectId, ObjectKind, ObjectRecord};
 
 use crate::content_dag::{
     CHUNK_TREE_FANOUT, ChunkingProfile, ContentError, FORMAT_VERSION,
-    boundary::{check_new_edge, check_right_boundary, check_successor},
+    boundary::{check_new_edge, check_predecessor, check_right_boundary, check_successor},
     file_wire,
 };
 
@@ -328,9 +328,27 @@ impl<'a> BoundaryWindow<'a> {
     ) -> Result<(), ContentReadError<S::Error>> {
         if let Some(offset) = chunk_range::left_boundary(first.start) {
             let edge = edge_before(&first.path, content, shape.profile)?;
-            if !self.is_verified(edge) {
-                let previous = load_chunk_at_offset(source, content, shape, 0, offset, Vec::new())?;
-                self.validate_edge(&previous, &first.prefix, edge, shape.profile)?;
+            if let Some(verified) = check_predecessor(
+                edge,
+                self.is_verified(edge),
+                offset,
+                &first.prefix,
+                (
+                    shape.profile.minimum_bytes(),
+                    shape.profile.average_bytes(),
+                    shape.profile.maximum_bytes(),
+                    shape.profile.gear_seed(),
+                ),
+                |offset| load_chunk_at_offset(source, content, shape, 0, offset, Vec::new()),
+                |object| {
+                    ContentError::InvalidObject {
+                        object,
+                        detail: "chunk boundary violates the declared FastCDC profile",
+                    }
+                    .into()
+                },
+            )? {
+                self.delta.insert(verified);
             }
         }
         Ok(())

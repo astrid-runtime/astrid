@@ -152,6 +152,32 @@ pub(super) fn check_new_edge<Edge,E>(
     verify_new_edge(edge,known,validate)
 }
 
+/// Validate a fresh edge using the full chunk loaded at the predecessor offset.
+pub(super) fn check_predecessor<Edge,E,Load,Invalid>(
+    edge:Edge,known:bool,offset:u64,right:&[u8],profile:(u32,u32,u32,u64),load:Load,invalid:Invalid,
+) -> (out:Result<Option<Edge>,E>)
+    where Load:FnOnce(u64)->Result<LoadedChunk,E>, Invalid:FnOnce(super::ObjectId)->E,
+    requires 256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+        !known ==> load.requires((offset,)),
+        forall|object:super::ObjectId| #[trigger] invalid.requires((object,)),
+    ensures if known { out == Ok(None) } else {
+        match out {
+            Ok(Some(verified)) => verified == edge && (exists|left:LoadedChunk| #[trigger]
+                load.ensures((offset,),Ok(left)) && checked_boundary(left.bytes@,right@,false,profile,true)),
+            Ok(None) => false,
+            Err(error) => load.ensures((offset,),Err(error)) ||
+                (exists|left:LoadedChunk| #[trigger] load.ensures((offset,),Ok(left)) &&
+                    invalid.ensures((left.object,),error) &&
+                    checked_boundary(left.bytes@,right@,false,profile,false)),
+        }
+    },
+{
+    if known { return Ok(None); }
+    let left = load(offset)?;
+    let error = invalid(left.object);
+    check_new_edge(edge,false,&left.bytes,right,profile,error)
+}
+
 /// Validate a fresh edge using the exact prefix of the chunk loaded at the right offset.
 pub(super) fn check_successor<Edge,E,Load>(
     edge:Edge,known:bool,offset:u64,left:&[u8],profile:(u32,u32,u32,u64),load:Load,invalid:E,
