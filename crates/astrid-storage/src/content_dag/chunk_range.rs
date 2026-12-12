@@ -643,6 +643,33 @@ pub(super) fn observe_adjacent<'a,T,E,Accept,Reject>(
 
 pub(super) enum AdjacencyError { Overflow, Gap, Inconsistent, SharedPath }
 
+/// Advance the traversal window after any required adjacent-edge check succeeds.
+pub(super) fn advance_window<E,Check>(
+    first:Option<FirstChunk>,previous:Option<&LoadedChunk>,object:ObjectId,start:u64,
+    bytes:&[u8],path:Vec<TreeStep>,check:Check,
+) -> (out:Result<(Option<FirstChunk>,LoadedChunk),E>)
+    where Check:FnOnce(&LoadedChunk,u64,&[u8],&Vec<TreeStep>)->Result<(),E>,
+    requires previous matches Some(prior) ==> check.requires((prior,start,bytes,&path)),
+    ensures out matches Ok((next_first,next_last)) ==>
+        next_last.object == object && next_last.start == start && next_last.bytes@ == bytes@ && next_last.path == path,
+        out matches Ok((next_first,_)) ==> match previous {
+            Some(prior) => next_first == first && check.ensures((prior,start,bytes,&path),Ok(())),
+            None => next_first matches Some(observed) && observed.start == start && observed.path@ == path@
+                && observed.prefix@ == bytes@.take(if bytes.len() < 2 {bytes.len() as int} else {2}),
+        },
+        out matches Err(error) ==> previous matches Some(prior) && check.ensures((prior,start,bytes,&path),Err(error)),
+{
+    let first = if let Some(prior) = previous {
+        check(prior,start,bytes,&path)?;
+        first
+    } else {
+        let mut first_path = Vec::with_capacity(path.len());
+        first_path.extend_from_slice(path.as_slice());
+        Some(FirstChunk::retain(start,bytes,first_path))
+    };
+    Ok((first,LoadedChunk::retain(object,start,bytes,path)))
+}
+
 pub(super) open spec fn has_neighbor(step:TreeStep,after:bool) -> bool {
     if after { step.child_index + 1 < step.child_count } else { step.child_index > 0 }
 }

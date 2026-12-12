@@ -238,38 +238,46 @@ impl<'a> BoundaryWindow<'a> {
                 detail: "content chunk is empty",
             });
         }
-        if let Some(previous) = self.last.take() {
-            chunk_range::observe_adjacent(
-                (previous.start, &previous.bytes, &previous.path),
-                (start, bytes, path),
-                |tree, index, prefix| {
-                    self.validate_edge(
-                        &previous,
-                        prefix,
-                        VerifiedEdge::new(tree, index, profile),
-                        profile,
-                    )
-                },
-                |error| match error {
-                    AdjacencyError::Overflow => ContentError::LengthOverflow,
-                    AdjacencyError::Gap => ContentError::InvalidObject {
-                        object,
-                        detail: "content traversal skipped an overlapping chunk",
+        let previous = self.last.take();
+        let (first, last) = chunk_range::advance_window(
+            self.first.take(),
+            previous.as_ref(),
+            object,
+            start,
+            bytes,
+            path.to_vec(),
+            |previous, start, bytes, path| {
+                chunk_range::observe_adjacent(
+                    (previous.start, &previous.bytes, &previous.path),
+                    (start, bytes, path),
+                    |tree, index, prefix| {
+                        self.validate_edge(
+                            previous,
+                            prefix,
+                            VerifiedEdge::new(tree, index, profile),
+                            profile,
+                        )
                     },
-                    AdjacencyError::Inconsistent => ContentError::InvalidObject {
-                        object,
-                        detail: "adjacent chunks have inconsistent tree paths",
+                    |error| match error {
+                        AdjacencyError::Overflow => ContentError::LengthOverflow,
+                        AdjacencyError::Gap => ContentError::InvalidObject {
+                            object,
+                            detail: "content traversal skipped an overlapping chunk",
+                        },
+                        AdjacencyError::Inconsistent => ContentError::InvalidObject {
+                            object,
+                            detail: "adjacent chunks have inconsistent tree paths",
+                        },
+                        AdjacencyError::SharedPath => ContentError::InvalidObject {
+                            object,
+                            detail: "adjacent chunks do not diverge at a tree edge",
+                        },
                     },
-                    AdjacencyError::SharedPath => ContentError::InvalidObject {
-                        object,
-                        detail: "adjacent chunks do not diverge at a tree edge",
-                    },
-                },
-            )?;
-        } else {
-            self.first = Some(FirstChunk::retain(start, bytes, path.to_vec()));
-        }
-        self.last = Some(LoadedChunk::retain(object, start, bytes, path.to_vec()));
+                )
+            },
+        )?;
+        self.first = first;
+        self.last = Some(last);
         Ok(())
     }
 

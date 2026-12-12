@@ -1560,6 +1560,11 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "content window advances after a rejected adjacent observation",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "        check(prior,start,bytes,&path)?;", "        let _ = check(prior,start,bytes,&path);"),
+    )
+    yield (
         "content traversal loses the first observed chunk offset",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(text, "        Self { start,prefix,path }", "        Self { start:0,prefix,path }"),
