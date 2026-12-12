@@ -670,6 +670,32 @@ pub(super) fn advance_window<E,Check>(
     Ok((first,LoadedChunk::retain(object,start,bytes,path)))
 }
 
+/// Finish the window in traversal order, using both retained observations.
+pub(super) fn finish_window<S,E,First,Last,MissingFirst,MissingLast>(
+    state:S,first:Option<FirstChunk>,last:Option<LoadedChunk>,
+    check_first:First,check_last:Last,missing_first:MissingFirst,missing_last:MissingLast,
+) -> (out:Result<S,E>)
+    where First:FnOnce(S,FirstChunk)->Result<S,E>, Last:FnOnce(S,LoadedChunk)->Result<S,E>,
+        MissingFirst:FnOnce()->E, MissingLast:FnOnce()->E,
+    requires first.is_none() ==> missing_first.requires(()),
+        first matches Some(observed) ==> check_first.requires((state,observed)),
+        forall|next:S| first.is_some() && #[trigger] check_first.ensures((state,first.unwrap()),Ok(next))
+            ==> match last { Some(observed) => check_last.requires((next,observed)),
+                None => missing_last.requires(()) },
+    ensures out.is_ok() ==> first.is_some() && last.is_some(),
+        out.is_ok() ==> (exists|next:S| #![trigger check_first.ensures((state,first.unwrap()),Ok(next)),
+            check_last.ensures((next,last.unwrap()),out)]
+            check_first.ensures((state,first.unwrap()),Ok(next)) && check_last.ensures((next,last.unwrap()),out)),
+{
+    let first = first.ok_or_else(missing_first)?;
+    let checked = check_first(state,first)?;
+    let last = last.ok_or_else(missing_last)?;
+    let result = check_last(checked,last);
+    assert(check_first.ensures((state,first),Ok(checked)));
+    assert(check_last.ensures((checked,last),result));
+    result
+}
+
 pub(super) open spec fn has_neighbor(step:TreeStep,after:bool) -> bool {
     if after { step.child_index + 1 < step.child_count } else { step.child_index > 0 }
 }

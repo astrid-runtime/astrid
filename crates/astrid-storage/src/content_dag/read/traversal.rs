@@ -288,10 +288,43 @@ impl<'a> BoundaryWindow<'a> {
         shape: ExpectedShape,
         logical_bytes: u64,
     ) -> Result<(), ContentReadError<S::Error>> {
-        let first = self.first.take().ok_or(ContentError::InvalidObject {
-            object: content,
-            detail: "non-empty range selected no content chunk",
-        })?;
+        let first = self.first.take();
+        let last = self.last.take();
+        chunk_range::finish_window(
+            self,
+            first,
+            last,
+            |window, first| {
+                window.validate_first(source, content, shape, &first)?;
+                Ok(window)
+            },
+            |window, last| {
+                window.validate_last(source, content, shape, logical_bytes, &last)?;
+                Ok(window)
+            },
+            || {
+                ContentReadError::from(ContentError::InvalidObject {
+                    object: content,
+                    detail: "non-empty range selected no content chunk",
+                })
+            },
+            || {
+                ContentReadError::from(ContentError::InvalidObject {
+                    object: content,
+                    detail: "non-empty range selected no final content chunk",
+                })
+            },
+        )
+        .map(|_| ())
+    }
+
+    fn validate_first<S: ContentSource>(
+        &mut self,
+        source: &S,
+        content: ObjectId,
+        shape: ExpectedShape,
+        first: &FirstChunk,
+    ) -> Result<(), ContentReadError<S::Error>> {
         if let Some(offset) = chunk_range::left_boundary(first.start) {
             let edge = edge_before(&first.path, content, shape.profile)?;
             if !self.is_verified(edge) {
@@ -299,10 +332,17 @@ impl<'a> BoundaryWindow<'a> {
                 self.validate_edge(&previous, &first.prefix, edge, shape.profile)?;
             }
         }
-        let last = self.last.take().ok_or(ContentError::InvalidObject {
-            object: content,
-            detail: "non-empty range selected no final content chunk",
-        })?;
+        Ok(())
+    }
+
+    fn validate_last<S: ContentSource>(
+        &mut self,
+        source: &S,
+        content: ObjectId,
+        shape: ExpectedShape,
+        logical_bytes: u64,
+        last: &LoadedChunk,
+    ) -> Result<(), ContentReadError<S::Error>> {
         let last_end = last.end().ok_or(ContentError::LengthOverflow)?;
         if let Some(offset) = check_right_boundary(
             last_end,
@@ -324,7 +364,7 @@ impl<'a> BoundaryWindow<'a> {
             if !self.is_verified(edge) {
                 let next = load_chunk_at_offset(source, content, shape, 0, offset, Vec::new())?;
                 self.validate_edge(
-                    &last,
+                    last,
                     chunk_range::neighbor_prefix(&next.bytes),
                     edge,
                     shape.profile,
