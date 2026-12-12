@@ -11,6 +11,7 @@ use crate::content_dag::{
 use crate::content_dag::{
     child_range,
     chunk_range::{self, AdjacencyError, FirstChunk, LoadedChunk, TreeStep},
+    neighbor_lookup,
 };
 
 use super::{
@@ -590,36 +591,26 @@ fn load_chunk_at_offset<S: ContentSource>(
     target_offset: u64,
     path: Vec<TreeStep>,
 ) -> Result<LoadedChunk, ContentReadError<S::Error>> {
-    chunk_range::walk_offset(
-        chunk_range::OffsetPosition {
+    let profile = shape.profile;
+    neighbor_lookup::read_neighbor(
+        neighbor_lookup::OffsetPosition {
             object,
             shape,
             base: base_offset,
             path,
         },
         target_offset,
-        |object| load(source, object),
-        |node, target, record| offset_step(node, target, &record),
-    )
-}
-
-fn offset_step<E>(
-    node: chunk_range::OffsetPosition<ChunkingProfile>,
-    target_offset: u64,
-    record: &ObjectRecord,
-) -> Result<chunk_range::OffsetStep<ChunkingProfile>, ContentReadError<E>> {
-    use chunk_range::{OffsetLeafError, OffsetStepError};
-    let object = node.object;
-    let profile = node.shape.profile;
-    chunk_range::step_at_offset(
-        node,
-        target_offset,
-        record,
         FORMAT_VERSION,
         (profile.minimum_bytes(), profile.maximum_bytes()),
         CHUNK_TREE_FANOUT,
+        |object| load(source, object),
+        |object, error| offset_step_error(object, error).into(),
     )
-    .map_err(|error| match error {
+}
+
+fn offset_step_error(object: ObjectId, error: neighbor_lookup::OffsetStepError) -> ContentError {
+    use neighbor_lookup::{OffsetLeafError, OffsetStepError};
+    match error {
         OffsetStepError::Leaf(OffsetLeafError::Admission(error)) => {
             chunk_admission_error(object, &error)
         },
@@ -643,8 +634,7 @@ fn offset_step<E>(
             object,
             detail: "file content points to an unsupported object kind",
         },
-    })
-    .map_err(Into::into)
+    }
 }
 
 pub(super) fn decode_file(

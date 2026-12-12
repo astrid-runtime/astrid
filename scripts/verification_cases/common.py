@@ -209,6 +209,7 @@ INPUTS = [
     Path("verification/hosted_chunk_range_sources.rs"),
     Path("crates/astrid-storage/src/content_dag/child_range.rs"),
     Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+    Path("crates/astrid-storage/src/content_dag/neighbor_lookup.rs"),
     Path("crates/astrid-storage/src/content_dag/boundary.rs"),
     Path("crates/astrid-storage/src/byte_order.rs"),
     Path("crates/astrid-storage/src/storage_words.rs"),

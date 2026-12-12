@@ -30,6 +30,7 @@ mod build;
 pub(crate) mod child_range;
 mod chunk_range;
 pub(crate) mod file_wire;
+mod neighbor_lookup;
 mod read;
 mod stream;
 #[cfg(test)]

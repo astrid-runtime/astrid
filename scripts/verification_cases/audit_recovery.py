@@ -1561,25 +1561,25 @@ def audit_durability_consumers():
     )
     yield (
         "neighbor dispatch descends to the parent object instead of the selected child",
-        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        Path("crates/astrid-storage/src/content_dag/neighbor_lookup.rs"),
         lambda text: replace_once(text, "OffsetPosition {object:child.visit.object,shape:child.shape,base:child.visit.base,path:child.path}",
             "OffsetPosition {object,shape:child.shape,base:child.visit.base,path:child.path}"),
     )
     yield (
         "neighbor walk changes the target before dispatching a loaded node",
-        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        Path("crates/astrid-storage/src/content_dag/neighbor_lookup.rs"),
         lambda text: replace_once(text, "        let action = step(current,target,record)?;",
             "        let action = step(current,0,record)?;"),
     )
     yield (
         "neighbor descent looks up the subtree base instead of the requested byte",
-        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        Path("crates/astrid-storage/src/content_dag/neighbor_lookup.rs"),
         lambda text: replace_once(text, "at_offset(children,location.0,location.1)?",
             "at_offset(children,location.0,location.0)?"),
     )
     yield (
         "neighbor leaf admits the byte immediately after its payload",
-        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        Path("crates/astrid-storage/src/content_dag/neighbor_lookup.rs"),
         lambda text: replace_once(text, "    if target < base || target >= end { return Err(OffsetLeafError::Outside); }",
             "    if target < base || target > end { return Err(OffsetLeafError::Outside); }"),
     )
@@ -1591,7 +1591,7 @@ def audit_durability_consumers():
     )
     yield (
         "neighbor descent records a different child position",
-        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        Path("crates/astrid-storage/src/content_dag/neighbor_lookup.rs"),
         lambda text: replace_once(text, "    next.push(TreeStep { tree,child_index,child_count });",
             "    next.push(TreeStep { tree,child_index:0,child_count });"),
     )
