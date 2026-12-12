@@ -1386,12 +1386,12 @@ def audit_durability_consumers():
         ),
     )
     yield (
-        "captured checkpoint route substitutes the parent for its child",
+        "captured checkpoint branch substitutes a value-reference label",
         Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(
             text,
-            "                    child.object,crate::ReferenceKind::Owns)\n            }),\n    }\n}\n\nproof fn bind_checkpoint_wire",
-            "                    handle.object,crate::ReferenceKind::Owns)\n            }),\n    }\n}\n\nproof fn bind_checkpoint_wire",
+            "crate::checkpoint_reference::wire(crate::checkpoint_reference::Relation::Child,i as usize),",
+            "crate::checkpoint_reference::wire(crate::checkpoint_reference::Relation::Value,i as usize),",
         ),
     )
     yield (
