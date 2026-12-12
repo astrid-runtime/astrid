@@ -346,7 +346,7 @@ fn read_full_opened<S: ContentSource>(
     opened: OpenedContent,
     boundary_mode: BoundaryMode<'_>,
 ) -> Result<Vec<u8>, ContentReadError<S::Error>> {
-    super::file_wire::read_full(
+    super::file_wire::read_full_bytes(
         opened,
         |opened| opened.descriptor().logical_bytes(),
         |opened, offset, length| {
@@ -364,7 +364,6 @@ fn read_full_opened<S: ContentSource>(
                 length,
                 boundary_mode,
             )
-            .map(|(bytes, _)| bytes)
         },
     )
 }

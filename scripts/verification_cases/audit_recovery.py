@@ -1560,6 +1560,11 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "full content read replaces the validated traversal buffer",
+        Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
+        lambda text: replace_once(text, "    Ok(bytes)\n}\n\n/// Return the buffer written", "    Ok(Vec::new())\n}\n\n/// Return the buffer written"),
+    )
+    yield (
         "content range admits a request past the opened file extent",
         Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
         lambda text: replace_once(text, "    if end <= logical_bytes { Some(end) } else { None }", "    Some(end)"),

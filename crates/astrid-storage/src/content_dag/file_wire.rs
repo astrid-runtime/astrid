@@ -246,6 +246,35 @@ pub(super) fn read_full<Opened,Value,E,Extent,Read>(
     read(opened,0,length)
 }
 
+/// Return the exact bytes from the complete traversal, preserving any error.
+pub(super) fn read_full_bytes<Opened,Delta,E,Extent,Read>(
+    opened:Opened,extent:Extent,read:Read,
+) -> (out:Result<Vec<u8>,E>)
+    where Extent:FnOnce(&Opened)->u64,Read:FnOnce(Opened,u64,u64)->Result<(Vec<u8>,Delta),E>,
+    requires extent.requires((&opened,)),
+        forall|length:u64| #[trigger] extent.ensures((&opened,),length)
+            ==> read.requires((opened,0u64,length)),
+    ensures out.is_ok() ==> (exists|length:u64,delta:Delta| #![trigger
+            extent.ensures((&opened,),length), read.ensures((opened,0u64,length),Ok((out->Ok_0,delta)))]
+            extent.ensures((&opened,),length) && read.ensures((opened,0u64,length),Ok((out->Ok_0,delta)))),
+        out matches Err(error) ==> (exists|length:u64| #[trigger] extent.ensures((&opened,),length)
+            && read.ensures((opened,0u64,length),Err(error))),
+{
+    let (bytes,_delta) = read_full(opened,extent,read)?;
+    proof {
+        let length = choose|length:u64| #[trigger] extent.ensures((&opened,),length)
+            && #[trigger] read.ensures((opened,0u64,length),Ok((bytes,_delta)));
+        assert(extent.ensures((&opened,),length));
+        let result: Result<Vec<u8>,E> = Ok(bytes);
+        assert(result->Ok_0 == bytes);
+        assert(read.ensures((opened,0u64,length),Ok((result->Ok_0,_delta))));
+        assert(exists|n:u64,delta:Delta| #![trigger
+            extent.ensures((&opened,),n), read.ensures((opened,0u64,n),Ok((result->Ok_0,delta)))]
+            extent.ensures((&opened,),n) && read.ensures((opened,0u64,n),Ok((result->Ok_0,delta))));
+    }
+    Ok(bytes)
+}
+
 /// Return the buffer written by traversal, with no prior bytes in its input.
 pub(super) fn read_buffer<T,E,Read>(read:Read) -> (out:Result<(Vec<u8>,T),E>)
     where Read:FnOnce(Vec<u8>)->Result<(Vec<u8>,T),E>,
