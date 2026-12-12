@@ -1,5 +1,5 @@
 //! Validate one immutable chunk and emit its requested file-offset interval.
-use super::{ObjectClass, ObjectFormatVersion, ObjectKind, ObjectRecord};
+use super::{ObjectClass, ObjectFormatVersion, ObjectId, ObjectKind, ObjectRecord};
 use vstd::prelude::*;
 
 verus! {
@@ -504,6 +504,58 @@ pub(super) fn left_boundary(start:u64) -> (out:Option<u64>)
     ensures out == if start == 0 { None } else { Some((start - 1) as u64) },
 {
     start.checked_sub(1)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TreeStep {
+    pub(super) tree:ObjectId,
+    pub(super) child_index:u16,
+    pub(super) child_count:u16,
+}
+
+pub(super) enum AdjacentEdge {
+    Found(ObjectId,u16),
+    Inconsistent,
+    SharedPath,
+}
+
+/// Identify the first divergent pair of adjacent child slots in two chunk paths.
+pub(super) fn adjacent_edge(left:&[TreeStep],right:&[TreeStep]) -> (out:AdjacentEdge)
+    ensures match out {
+        AdjacentEdge::Found(tree,index) => exists|at:int| 0 <= at < left.len() && at < right.len()
+            && #[trigger] left@[at] != right@[at]
+            && left@[at].tree == tree && right@[at].tree == tree && left@[at].child_index == index
+            && right@[at].child_index == (if index == u16::MAX { index } else { (index+1) as u16 })
+            && (forall|i:int| 0 <= i < at ==> #[trigger] left@[i] == right@[i]),
+        AdjacentEdge::Inconsistent => exists|at:int| 0 <= at < left.len() && at < right.len()
+            && #[trigger] left@[at] != right@[at]
+            && (left@[at].tree != right@[at].tree || right@[at].child_index !=
+                if left@[at].child_index == u16::MAX { u16::MAX } else { (left@[at].child_index+1) as u16 })
+            && (forall|i:int| 0 <= i < at ==> #[trigger] left@[i] == right@[i]),
+        AdjacentEdge::SharedPath => forall|i:int| 0 <= i < left.len() && i < right.len()
+            ==> #[trigger] left@[i] == right@[i],
+    },
+{
+    let end = left.len().min(right.len());
+    let mut at = 0;
+    while at < end
+        invariant end == if left.len() < right.len() {left.len()} else {right.len()}, at <= end,
+            forall|i:int| 0 <= i < at ==> #[trigger] left@[i] == right@[i],
+        decreases end-at,
+    {
+        let prior = &left[at];
+        let next = &right[at];
+        let same_tree = prior.tree.same(&next.tree);
+        if !same_tree || prior.child_index != next.child_index || prior.child_count != next.child_count {
+            if same_tree && next.child_index == prior.child_index.saturating_add(1) {
+                return AdjacentEdge::Found(prior.tree,prior.child_index);
+            }
+            return AdjacentEdge::Inconsistent;
+        }
+        assert(*prior == *next);
+        at = at.saturating_add(1);
+    }
+    AdjacentEdge::SharedPath
 }
 
 /// Return the exact edge as newly verified only after its validation succeeds.

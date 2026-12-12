@@ -1560,6 +1560,12 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "content traversal credits the right child as the left edge",
+        Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
+        lambda text: replace_once(text, "return AdjacentEdge::Found(prior.tree,prior.child_index);",
+            "return AdjacentEdge::Found(prior.tree,next.child_index);"),
+    )
+    yield (
         "audit spill reconstruction substitutes a different opened extent",
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(text, "        { descriptor.1 }", "        { 0 }"),

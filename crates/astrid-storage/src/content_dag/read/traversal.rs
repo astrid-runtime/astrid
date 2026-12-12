@@ -8,7 +8,10 @@ use crate::content_dag::{
     file_wire,
 };
 
-use crate::content_dag::{child_range, chunk_range};
+use crate::content_dag::{
+    child_range,
+    chunk_range::{self, AdjacentEdge, TreeStep},
+};
 
 use super::{
     ContentReadError, ContentSource, ContentVerificationDelta, ContentVerificationState,
@@ -215,13 +218,6 @@ impl LoadedChunk {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TreeStep {
-    tree: ObjectId,
-    child_index: u16,
-    child_count: u16,
-}
-
 struct BoundaryWindow<'a> {
     known: Option<&'a ContentVerificationState>,
     delta: ContentVerificationDelta,
@@ -383,22 +379,17 @@ fn edge_between(
     object: ObjectId,
     profile: ChunkingProfile,
 ) -> Result<VerifiedEdge, ContentError> {
-    for (left, right) in left.iter().zip(right) {
-        if left == right {
-            continue;
-        }
-        if left.tree == right.tree && right.child_index == left.child_index.saturating_add(1) {
-            return Ok(VerifiedEdge::new(left.tree, left.child_index, profile));
-        }
-        return Err(ContentError::InvalidObject {
+    match chunk_range::adjacent_edge(left, right) {
+        AdjacentEdge::Found(tree, index) => Ok(VerifiedEdge::new(tree, index, profile)),
+        AdjacentEdge::Inconsistent => Err(ContentError::InvalidObject {
             object,
             detail: "adjacent chunks have inconsistent tree paths",
-        });
+        }),
+        AdjacentEdge::SharedPath => Err(ContentError::InvalidObject {
+            object,
+            detail: "adjacent chunks do not diverge at a tree edge",
+        }),
     }
-    Err(ContentError::InvalidObject {
-        object,
-        detail: "adjacent chunks do not diverge at a tree edge",
-    })
 }
 
 fn edge_before(
