@@ -522,22 +522,24 @@ fn opened_content_must_match_wrapper_before_it_can_be_read(
     )
 }
 
-fn certified_read_uses_only_the_admitted_descriptor(
-    opened: (crate::ObjectId, u64), member: crate::ObjectId,
-) -> (out: Result<(crate::ObjectId, u64), u8>)
-    ensures out == if opened.0 == member { Ok(opened) } else { Err(1) },
+fn certified_read_uses_only_the_admitted_descriptor<R>(
+    opened:(crate::ObjectId,u64),member:crate::ObjectId,reconstruct:R,
+    contents:Ghost<spec_fn(crate::ObjectId)->Seq<u8>>,
+) -> (out:Result<Vec<u8>,u8>)
+    where R:FnOnce((crate::ObjectId,u64))->Result<Vec<u8>,u8>,
+    requires reconstruct.requires((opened,)),
+        forall|bytes:Vec<u8>| #[trigger] reconstruct.ensures((opened,),Ok(bytes))
+            ==> bytes@ == (contents@)(opened.0) && bytes.len() == opened.1,
+    ensures opened.0 != member ==> out == Err(1),
+        out matches Ok(bytes) ==> opened.0 == member
+            && reconstruct.ensures((opened,),Ok(bytes))
+            && bytes@ == (contents@)(member) && bytes.len() == opened.1,
 {
-    crate::related_selection::read_opened(opened,
-        |descriptor: (crate::ObjectId, u64)| -> (out: Result<(crate::ObjectId, u64), u8>)
-            ensures out == if descriptor.0 == member { Ok(descriptor) } else { Err(1) },
-        {
-            match checkpoint_membership_releases_only_the_opened_descriptor(descriptor, member) {
-                Some(descriptor) => Ok(descriptor),
-                None => Err(1),
-            }
-        },
-        |admitted: (crate::ObjectId, u64)| -> (out: Result<(crate::ObjectId, u64), u8>)
-            ensures out == Ok(admitted), { Ok(admitted) },
+    crate::file_wire::read_member(opened,member,
+        |descriptor:&(crate::ObjectId,u64)| -> (file:crate::ObjectId)
+            ensures file == descriptor.0, { descriptor.0 },
+        reconstruct,
+        || -> (error:u8) ensures error == 1, { 1 },
     )
 }
 

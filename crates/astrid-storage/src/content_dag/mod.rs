@@ -260,7 +260,7 @@ impl OpenedContent {
 /// Proof that one immutable file DAG has canonical content boundaries.
 ///
 /// A token is produced by Astrid's canonical builders, by a completed
-/// validating read, or by [`verified_content_from_certified_membership`] after
+/// validating read, or by [`read_certified_member`] after
 /// KV whole-tree induction has already required those sources for the exact
 /// checkpoint tree. Because object identities bind the complete immutable
 /// closure, the proof remains valid for that exact file identity.
@@ -272,7 +272,7 @@ pub struct VerifiedContent {
 impl VerifiedContent {
     // Private to this module tree: child builders/readers may mint tokens after a
     // canonical build or completed validating read. The only sibling-module mint
-    // path is [`verified_content_from_certified_membership`].
+    // path is [`read_certified_member`].
     const fn new(opened: OpenedContent) -> Self {
         Self { opened }
     }
@@ -290,22 +290,24 @@ impl VerifiedContent {
     }
 }
 
-/// Construct [`VerifiedContent`] for a KV certified point-read.
+/// Read a certified file only when membership names the opened descriptor.
 ///
-/// Accepts only a [`crate::kv::CertifiedValueMembership`] minted inside the KV
-/// validation module after a certificate-bound leaf traversal retrieved this
-/// exact content file. Returns `None` unless `opened` names that same file.
-/// An empty checkpoint certificate cannot mint membership, so it cannot reach
-/// this bridge. Tiny `content_dag` → KV type coupling keeps constructors sealed
-/// in KV rather than reopening a free mint API here.
-pub(crate) fn verified_content_from_certified_membership(
+/// KV can mint membership only after a certificate-bound leaf lookup. The
+/// reader still checks object identities, shape and exact output length.
+pub(crate) fn read_certified_member<S: ContentSource, E>(
+    source: &S,
     opened: OpenedContent,
     membership: crate::kv::CertifiedValueMembership,
-) -> Option<VerifiedContent> {
-    file_wire::admit_membership(opened, membership.file(), |opened| {
-        opened.descriptor().file()
-    })
-    .map(VerifiedContent::new)
+    map_read: impl FnOnce(ContentReadError<S::Error>) -> E,
+    reject: impl FnOnce() -> E,
+) -> Result<Vec<u8>, E> {
+    file_wire::read_member(
+        opened,
+        membership.file(),
+        |opened| opened.descriptor().file(),
+        |admitted| read_verified_content(source, VerifiedContent::new(admitted)).map_err(map_read),
+        reject,
+    )
 }
 
 /// Failure to construct or decode a canonical content DAG.

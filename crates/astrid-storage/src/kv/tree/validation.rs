@@ -276,34 +276,27 @@ where
         value: &ValueSlot,
         certificate: ValidatedCheckpoint,
     ) -> StorageResult<Vec<u8>> {
-        use crate::content_dag::{
-            read_verified_content, verified_content_from_certified_membership,
-        };
         self.resolve_slot(value, |object, length, record| {
             let opened = self.open_chunked_value(object, length, record)?;
-            super::related_selection::read_opened(
+            let membership = certificate
+                .membership_for_retrieved_file(opened.descriptor().file())
+                .ok_or_else(|| {
+                    invalid(object, "chunked KV value lacks a matching tree certificate")
+                })?;
+            crate::content_dag::read_certified_member(
+                self,
                 opened,
-                |opened| {
-                    let membership = certificate
-                        .membership_for_retrieved_file(opened.descriptor().file())
-                        .ok_or_else(|| {
-                            invalid(object, "chunked KV value lacks a matching tree certificate")
-                        })?;
-                    verified_content_from_certified_membership(opened, membership).ok_or_else(
-                        || {
-                            invalid(
-                                object,
-                                "chunked KV value membership disagrees with opened content",
-                            )
-                        },
-                    )
+                membership,
+                |error| {
+                    StorageError::Serialization(format!(
+                        "read chunked KV value {object:?}: {error}"
+                    ))
                 },
-                |verified| {
-                    read_verified_content(self, verified).map_err(|error| {
-                        StorageError::Serialization(format!(
-                            "read chunked KV value {object:?}: {error}"
-                        ))
-                    })
+                || {
+                    invalid(
+                        object,
+                        "chunked KV value membership disagrees with opened content",
+                    )
                 },
             )
         })

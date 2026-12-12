@@ -448,6 +448,16 @@ def consumer_defects():
         Path("verification/hosted_identity_dispatch.rs"),
     )
     yield (
+        "certified file read loses the admitted reconstruction result",
+        Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
+        lambda text: replace_once(
+            text,
+            "if file == member { read.ensures((opened,),out) }",
+            "if file == member { true }",
+        ),
+        Path("verification/hosted_identity_dispatch.rs"),
+    )
+    yield (
         "checkpoint membership can release another opened descriptor",
         Path("crates/astrid-storage/src/content_dag/file_wire.rs"),
         lambda text: replace_once(

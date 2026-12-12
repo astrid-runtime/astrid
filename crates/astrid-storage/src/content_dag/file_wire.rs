@@ -195,6 +195,22 @@ pub(super) fn admit_membership<T, Identify: FnOnce(&T) -> ObjectId>(
     out
 }
 
+/// Reconstruct only the opened descriptor admitted by the supplied membership.
+pub(super) fn read_member<T:Copy,V,E,Identify,Read,Reject>(
+    opened:T,member:ObjectId,identify:Identify,read:Read,reject:Reject,
+) -> (out:Result<V,E>)
+    where Identify:FnOnce(&T)->ObjectId,Read:FnOnce(T)->Result<V,E>,Reject:FnOnce()->E,
+    requires identify.requires((&opened,)),read.requires((opened,)),reject.requires(()),
+    ensures exists|file:ObjectId| #[trigger] identify.ensures((&opened,),file)
+        && if file == member { read.ensures((opened,),out) }
+            else { out matches Err(error) && reject.ensures((),error) },
+{
+    match admit_membership(opened,member,identify) {
+        Some(admitted) => read(admitted),
+        None => Err(reject()),
+    }
+}
+
 /// Load the exact object named by the file or its selected tree edge.
 pub(super) fn load_member<Record, E, Load, Missing>(
     object: ObjectId, load: Load, missing: Missing,
