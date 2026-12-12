@@ -1572,6 +1572,12 @@ def audit_durability_consumers():
             "check_new_edge(edge,false,right,right,profile,error)"),
     )
     yield (
+        "right boundary evidence may claim a different requested offset",
+        Path("verification/hosted_neighbor_lookup.rs"),
+        lambda text: replace_once(text, "check_successor(edge,known,offset,left,profile,load,invalid)",
+            "check_successor(edge,known,0,left,profile,load,invalid)"),
+    )
+    yield (
         "right boundary checks a prefix from the wrong chunk",
         Path("crates/astrid-storage/src/content_dag/boundary.rs"),
         lambda text: replace_once(text, "let prefix = neighbor_prefix(&right.bytes);",
