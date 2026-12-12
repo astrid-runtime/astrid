@@ -40,6 +40,20 @@ fn incoming<'a,K:Ord,I>(id:&K,table:&'a BTreeMap<K,I>) -> (out:Option<&'a I>)
     table.get(id)
 }
 
+/// Retain the exact record whose owning references supplied this expansion.
+pub(super) fn retain_expanded(
+    id:ObjectId,record:ObjectRecord,records:&mut BTreeMap<ObjectId,ObjectRecord>,stack:&mut Vec<walk::Work<ObjectId>>,
+)
+    requires btree_map_inv(old(records)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures btree_map_inv(final(records)),
+        final(records)@ == old(records)@.insert(id,record),
+        walk::scheduled(old(stack)@,final(stack)@,walk::children(record.contents().3)),
+        final(stack)@ == old(stack)@ + walk::reversed_visits(record.contents().3),
+{
+    walk::schedule(record.references(),stack);
+    records.insert(id,record);
+}
+
 /// Immutable object table populated by the recovery arena reader.
 pub(super) struct Preload<'a>(pub(super) &'a BTreeMap<ObjectId,ObjectRecord>);
 

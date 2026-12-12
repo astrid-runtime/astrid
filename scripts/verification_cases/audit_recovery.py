@@ -1493,3 +1493,12 @@ def audit_durability_consumers():
             "replay_head(row,Some(row),same,|selected:Id|",
         ),
     )
+    yield (
+        "live closure expansion skips the retained record",
+        Path("crates/astrid-storage/src/engine/durable/closure_load.rs"),
+        lambda text: replace_once(
+            text,
+            "walk::schedule(record.references(),stack);\n    records.insert(id,record);",
+            "walk::schedule(record.references(),stack);",
+        ),
+    )
