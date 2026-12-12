@@ -799,4 +799,81 @@ fn decode_captured_audit_row<D,M,H,I,Validate,Decode,Intent>(
     }
     out
 }
+
+/// Resolve the projection at the admitted owner/root before choosing the audit row.
+fn decode_projection_audit_row<D,M,H,I,Validate,Decode,Intent,Graph,Project,Empty>(
+    namespace:&str,key:&str,requested:crate::RootState,recovered:Option<crate::RootState>,
+    graph:Graph,project:Project,empty:Empty,validate:Validate,decode:Decode,
+    plain:ObjectFormatVersion,chunked:ObjectFormatVersion,version:ObjectFormatVersion,maximum:u32,
+    fanout:usize,owner:&u64,generation:u64,current:u64,
+    staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
+    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
+    lifecycle:u8,recovery:Result<(),u8>,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
+    -> (out:Result<Option<Intent>,u8>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
+        Validate:Fn(&[u8])->Result<(),u8>+Copy,
+        Decode:FnOnce(&Vec<u8>)->Result<Intent,u8>,
+        Graph:FnOnce(&u64,crate::RootState)->Result<(crate::header_graph::Graph,Option<ObjectId>),u8>,
+        Project:FnOnce(&u64,ObjectId)->Result<crate::memo_projection::Projection<()>,u8>,
+        Empty:FnOnce()->crate::memo_projection::Projection<()>,
+    requires graph.requires((owner,requested)),empty.requires(()),
+        forall|id:ObjectId| #[trigger] project.requires((owner,id)),
+        vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(staged),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),
+        vstd::std_specs::btree::btree_map_inv(current_index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+        forall|key:&[u8]| #[trigger] validate.requires((key,)),
+        forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
+    ensures ({
+        let record = |k:ObjectId,r:ObjectRecord| staged_or_durable(k,r,staged@,warm,*owner,
+            pending_records(pending@),current_pending@.dom().union(current_index@.dom()),
+            generation,current,index@,reader.file.image(),format.scheme,digest@);
+        let source = |p:u64,k:ObjectId,r:ObjectRecord| p == *owner &&
+            staged_or_durable(k,r,staged@,warm,p,pending_records(pending@),
+                current_pending@.dom().union(current_index@.dom()),generation,current,
+                index@,reader.file.image(),format.scheme,digest@);
+        let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+            + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
+        &&& (recovered != Some(requested) ==> out == Err(4u8))
+        &&& (out matches Ok(Some(intent)) ==> exists|g:crate::header_graph::Graph,
+            projection:crate::memo_projection::Projection<()>|
+            #[trigger] crate::memo_projection::at_component(owner,requested,graph,empty,project,g,projection)
+            && crate::hosted_audit_replay::recovery_row::selected_overlay_decode(&projection.overlay,address,decode,intent)
+            && (projection.overlay.value_at(address).is_none() ==>
+                exists|root:ObjectId,slot:&crate::checkpoint_value::ValueSlot,bytes:Vec<u8>|
+                    #![trigger captured_checkpoint_slot(owner,root,address,Some(*slot),version,source),
+                        decode.ensures((&bytes,),Ok(intent))]
+                    projection.tree == Some(root)
+                    && captured_checkpoint_slot(owner,root,address,Some(*slot),version,source)
+                    && captured_slot_bytes(*owner,slot,plain,chunked,version,maximum,bytes@,record,source)
+                    && decode.ensures((&bytes,),Ok(intent))))
+    }),
+{
+    if !crate::hot_lookup::same_root(recovered,Some(requested)) { return Err(4u8); }
+    let (g,projection) = match crate::memo_projection::read_root(owner,requested,graph,empty,project) {
+        Ok(selected) => selected,
+        Err(error) => return Err(error),
+    };
+    assert(crate::memo_projection::at_component(owner,requested,graph,empty,project,g,projection));
+    decode_captured_audit_row(namespace,key,requested,recovered,&projection.overlay,projection.tree,validate,decode,
+        plain,chunked,version,maximum,fanout,owner,generation,current,staged,warm,lifecycle,recovery,
+        pending,index,current_pending,current_index,reader,format,hash,identify,digest)
+}
 }

@@ -1608,6 +1608,13 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "captured audit recovery may bypass the recovered-root gate",
+        Path("verification/hosted_indexed_neighbor.rs"),
+        lambda text: replace_once(text,
+            "if !crate::hot_lookup::same_root(recovered,Some(requested)) { return Err(4u8); }",
+            "let _ = crate::hot_lookup::same_root(recovered,Some(requested));"),
+    )
+    yield (
         "captured audit recovery may load a different checkpoint page",
         Path("verification/hosted_indexed_neighbor.rs"),
         lambda text: replace_once(text, "let record = match captured_object(id,owner,generation,current,",
