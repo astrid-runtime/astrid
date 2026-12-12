@@ -1608,6 +1608,13 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "captured audit projection may replay a different component",
+        Path("verification/hosted_indexed_neighbor.rs"),
+        lambda text: replace_once(text,
+            "super::projection::replay_captured_projection(head,p,version,check,load,source,",
+            "super::projection::replay_captured_projection(ObjectId::new([0;32]),p,version,check,load,source,"),
+    )
+    yield (
         "captured audit recovery may read its graph at a different commit",
         Path("verification/hosted_indexed_neighbor.rs"),
         lambda text: replace_once(text,

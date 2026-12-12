@@ -46,7 +46,7 @@ spec fn captured_source<D>(warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecor
 }
 
 /// Replay every predecessor from the same addressed graph as the selected root.
-fn replay_captured_projection<'a,F,L,S,Measure,Start,K,W,A>(id:ObjectId,owner:&'a u64,
+pub(super) fn replay_captured_projection<'a,F,L,S,Measure,Start,K,W,A>(id:ObjectId,owner:&'a u64,
     version:ObjectFormatVersion,check:F,load:L,source:Ghost<spec_fn(u64,ObjectId,ObjectRecord)->bool>,
     measure:Measure,start:Start,values:(K,W),translate:A)
     -> (out:Result<crate::memo_projection::Projection<()>,u8>)
