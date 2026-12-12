@@ -162,4 +162,50 @@ fn publish_checked_window<S,D,E,First,Last,Reject,Publish>(
     }
     out
 }
+
+/// Start-of-file needs no predecessor; otherwise use the retained prefix at its exact offset.
+fn check_first_observation<E,Check>(
+    first:&crate::chunk_range::FirstChunk,check:Check,
+) -> (out:Result<(),E>)
+    where Check:FnOnce(u64,&Vec<u8>,&Vec<crate::chunk_range::TreeStep>)->Result<(),E>,
+    requires first.start > 0 ==> check.requires(((first.start - 1) as u64,
+        &first.prefix,&first.path)),
+    ensures if first.start == 0 { out == Ok(()) } else {
+        check.ensures(((first.start - 1) as u64,&first.prefix,&first.path),out)
+    },
+{
+    match crate::chunk_range::left_boundary(first.start) {
+        Some(offset) => check(offset,&first.prefix,&first.path),
+        None => Ok(()),
+    }
+}
+
+/// Use the retained last payload for either the successor check or the terminal cut.
+fn check_last_observation<E:Copy,Check>(
+    last:&LoadedChunk,logical_bytes:u64,chunks:u64,profile:(u32,u32,u32,u64),
+    check:Check,overflow:E,invalid:E,
+) -> (out:Result<(),E>)
+    where Check:FnOnce(u64,&Vec<u8>,&Vec<crate::chunk_range::TreeStep>)->Result<(),E>,
+    requires 256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+        last.start as int + last.bytes@.len() < logical_bytes ==>
+            check.requires(((last.start as int + last.bytes@.len()) as u64,
+                &last.bytes,&last.path)),
+    ensures ({
+        let end = last.start as int + last.bytes@.len();
+        if end > u64::MAX { out == Err(overflow) }
+        else if end < logical_bytes {
+            check.ensures((end as u64,&last.bytes,&last.path),out)
+        } else if chunks <= 1 { out == Ok(()) }
+        else {
+            crate::chunk_boundary::checked_boundary(last.bytes@,Seq::empty(),true,profile,out.is_ok())
+                && (out.is_err() ==> out == Err(invalid))
+        }
+    }),
+{
+    let end = last.end().ok_or(overflow)?;
+    match crate::chunk_boundary::check_right_boundary(end,logical_bytes,chunks,&last.bytes,profile,invalid)? {
+        Some(offset) => check(offset,&last.bytes,&last.path),
+        None => Ok(()),
+    }
+}
 }

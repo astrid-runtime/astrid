@@ -1578,6 +1578,18 @@ def audit_durability_consumers():
             "check_successor(edge,known,0,retained,profile,load,invalid)"),
     )
     yield (
+        "left boundary may check an offset other than the byte before the first chunk",
+        Path("verification/hosted_neighbor_lookup.rs"),
+        lambda text: replace_once(text, "Some(offset) => check(offset,&first.prefix,&first.path)",
+            "Some(_offset) => check(first.start,&first.prefix,&first.path)"),
+    )
+    yield (
+        "last boundary may compute the next offset from a different chunk",
+        Path("verification/hosted_neighbor_lookup.rs"),
+        lambda text: replace_once(text, "let end = last.end().ok_or(overflow)?;",
+            "let end = last.start;"),
+    )
+    yield (
         "validated range publication may discard the observed boundary window",
         Path("verification/hosted_neighbor_lookup.rs"),
         lambda text: replace_once(text, "output,expected,Some(state),validate,mismatch,publish,empty",
