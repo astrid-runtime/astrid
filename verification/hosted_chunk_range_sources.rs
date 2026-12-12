@@ -1608,15 +1608,14 @@ fn staged_inner_visits<E,L>(tree:&ObjectRecord,version:ObjectFormatVersion,node:
             forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() ==>
                 owner_record(ids@[i],rows@[i].unwrap(),staged@,expected@),
     {
-        let read = |id:ObjectId| -> (out:Result<Option<std::sync::Arc<ObjectRecord>>,crate::record_source::Error<E>>)
-            ensures out matches Ok(Some(r)) ==> owner_record(id,r,staged@,expected@),
-        { Ok(Some(crate::record_source::load(staged,&captured_owner,id,crate::record_source::shared,engine)?)) };
-        let out = child_range::read_in_order(&ids,read);
+        let out = crate::record_source::load_shared_in_order(staged,&captured_owner,&ids,engine);
         proof {
             if let Ok(rows) = &out {
                 assert forall|i:int| 0 <= i < ids.len() && (#[trigger] rows@[i]).is_some() implies
                     owner_record(ids@[i],rows@[i].unwrap(),staged@,expected@) by {
-                    assert(read.ensures((ids@[i],),Ok(rows@[i])));
+                    if !staged@.contains_key(ids@[i]) {
+                        assert(engine.ensures((&captured_owner,ids@[i]),Ok(rows@[i])));
+                    }
                 }
             }
         }

@@ -528,13 +528,11 @@ def audit_durability_consumers():
     )
     yield (
         "native KV tree batch bypasses the staged record",
-        Path("verification/hosted_chunk_range_sources.rs"),
+        Path("crates/astrid-storage/src/kv/tree/record_source.rs"),
         lambda text: replace_once(
             text,
-            "{ Ok(Some(crate::record_source::load(staged,&captured_owner,id,crate::record_source::shared,engine)?)) };\n"
-            "        let out = child_range::read_in_order(&ids,read);",
-            "{ engine(&captured_owner,id).map_err(|error| crate::record_source::Error::Source(error)) };\n"
-            "        let out = child_range::read_in_order(&ids,read);",
+            "load(staged,owner,id,shared,",
+            "load(&BTreeMap::new(),owner,id,shared,",
         ),
     )
     yield (

@@ -557,11 +557,19 @@ where
         copy: impl FnOnce(&ObjectRecord) -> T,
         engine: impl FnOnce(&P, ObjectId) -> Result<Option<T>, crate::engine::KvProjectionError>,
     ) -> StorageResult<T> {
-        use super::record_source::{self, Error};
-        record_source::load(records, principal, object, copy, engine).map_err(|error| match error {
-            Error::Source(error) => map_engine(&error),
-            Error::Missing(id) => map_engine(&ModelError::MissingObject(id).into()),
-        })
+        super::record_source::load(records, principal, object, copy, engine)
+            .map_err(Self::map_record_source_error)
+    }
+
+    fn map_record_source_error(
+        error: super::record_source::Error<crate::engine::KvProjectionError>,
+    ) -> StorageError {
+        match error {
+            super::record_source::Error::Source(error) => map_engine(&error),
+            super::record_source::Error::Missing(id) => {
+                map_engine(&ModelError::MissingObject(id).into())
+            },
+        }
     }
 
     fn insert_node(&mut self, record: &ObjectRecord) -> StorageResult<NodeHandle> {
