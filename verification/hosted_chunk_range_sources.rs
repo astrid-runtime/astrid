@@ -370,6 +370,83 @@ proof fn bind_captured_measurement<Page,F>(
     assert(captured_measurement(owner,Some(root),summary.totals,value_check,version,source));
 }
 
+spec fn captured_slots(
+    owner:&u64,slot:crate::checkpoint_value::ValueSlot,bytes:Vec<u8>,
+    versions:(ObjectFormatVersion,ObjectFormatVersion,ObjectFormatVersion),maximum:u32,
+    source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
+) -> bool {
+    let stable:spec_fn(ObjectId)->ObjectRecord = |id:ObjectId| choose|r:ObjectRecord| #[trigger] source(*owner,id,r);
+    match slot {
+        crate::checkpoint_value::ValueSlot::Inline(data) => bytes@ == data@,
+        crate::checkpoint_value::ValueSlot::Spilled {object,length} => exists|record:ObjectRecord|
+            #[trigger] source(*owner,object,record)
+            && if record.contents().1 == versions.1.number() {
+                exists|file:ObjectId,descriptor:ObjectRecord,root:ObjectRecord,visit:child_range::Visit,depth:u32|
+                    #![trigger source(*owner,file,descriptor), source(*owner,visit.object,root),
+                        crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),stable)]
+                    crate::spill_record::file_target(&record,length,maximum) == Ok(file)
+                    && source(*owner,file,descriptor)
+                    && descriptor.contents().3.len() == 1
+                    && descriptor.contents().3[0].fields() == (crate::file_wire::CONTENT@,visit.object,crate::ReferenceKind::Owns)
+                    && source(*owner,visit.object,root)
+                    && visit.base == 0 && visit.length == length
+                    && bytes@ == crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),stable)
+            } else {
+                crate::spill_record::valid_payload(&record,versions.0,length) && bytes@ == record.contents().2
+            },
+    }
+}
+
+proof fn bind_captured_slot<L>(
+    owner:&u64,slot:&crate::checkpoint_value::ValueSlot,bytes:Vec<u8>,
+    versions:(ObjectFormatVersion,ObjectFormatVersion,ObjectFormatVersion),maximum:u32,
+    load:L,source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
+)
+    where L:Fn(ObjectId)->Result<Option<ObjectRecord>,u8>,
+    requires replay_value_bytes(slot,bytes,versions,maximum,load,
+        |id| choose|r:ObjectRecord| #[trigger] source(*owner,id,r)),
+        forall|id:ObjectId,r:ObjectRecord| #[trigger] load.ensures((id,),Ok(Some(r))) ==> source(*owner,id,r),
+    ensures captured_slots(owner,*slot,bytes,versions,maximum,source),
+{
+    if let crate::checkpoint_value::ValueSlot::Spilled {object,length} = *slot {
+        let stable = |id| choose|r:ObjectRecord| #[trigger] source(*owner,id,r);
+        let record = choose|record:ObjectRecord| #[trigger] load.ensures((object,),Ok(Some(record)))
+            && if record.contents().1 == versions.1.number() {
+                crate::hosted_audit_replay::recovery_row::chunked_intent_bytes(&record,length,maximum,bytes,load,stable)
+            } else {
+                crate::spill_record::valid_payload(&record,versions.0,length) && bytes@ == record.contents().2
+            };
+        assert(source(*owner,object,record));
+        if record.contents().1 == versions.1.number() {
+            let (file,descriptor,visit,root,depth) =
+                choose|file:ObjectId,descriptor:ObjectRecord,visit:child_range::Visit,root:ObjectRecord,depth:u32|
+                #![trigger load.ensures((file,),Ok(Some(descriptor))),
+                    crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),stable)]
+                crate::spill_record::file_target(&record,length,maximum) == Ok(file)
+                && load.ensures((file,),Ok(Some(descriptor)))
+                && descriptor.contents().3.len() == 1
+                && descriptor.contents().3[0].fields() == (crate::file_wire::CONTENT@,visit.object,crate::ReferenceKind::Owns)
+                && load.ensures((visit.object,),Ok(Some(root)))
+                && visit.base == 0 && visit.length == length
+                && bytes@ == crate::hosted_chunk_tree_range::sourced_range(depth as nat,visit,root,(0u64,length),stable);
+            assert(source(*owner,file,descriptor) && source(*owner,visit.object,root));
+        }
+    }
+}
+
+/// Hide the concrete lookup closure while retaining the recorded replacement
+/// sources and the byte accounting relation for the same replay history.
+spec fn captured_replacements(
+    owner:&u64,chain:crate::delta_chain::Chain,projection:crate::memo_projection::Projection<()>,
+    versions:(ObjectFormatVersion,ObjectFormatVersion,ObjectFormatVersion),maximum:u32,
+    source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
+) -> bool {
+    let replacement:spec_fn(crate::checkpoint_value::ValueSlot,Vec<u8>)->bool =
+        |slot,bytes| captured_slots(owner,slot,bytes,versions,maximum,source);
+    exists|checkpoint:spec_fn(Option<ObjectId>,Seq<u8>,Option<Vec<u8>>)->bool|
+        #[trigger] accounted_replay(chain,projection,checkpoint,replacement)
+}
+
 spec fn captured_audit_selection<F:Fn(&[u8])->Option<u8>>(
     owner:&u64,root:crate::RootState,g:crate::header_graph::Graph,projection:crate::memo_projection::Projection<()>,
     version:ObjectFormatVersion,check:F,source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
@@ -385,7 +462,8 @@ spec fn captured_audit_selection<F:Fn(&[u8])->Option<u8>>(
                 owner,edge.fields().1,version,check,chain,end,projection,source)
             && captured_measurement(owner,chain.tree,chain.totals,
                 |slot| valid_captured_value(slot,versions,maximum,|id,record| source(*owner,id,record),
-                    |id| choose|record:ObjectRecord| #[trigger] source(*owner,id,record)),version,source),
+                    |id| choose|record:ObjectRecord| #[trigger] source(*owner,id,record)),version,source)
+            && captured_replacements(owner,chain,projection,versions,maximum,source),
         None => projection.overlay.is_empty_snapshot() && projection.tree.is_none(),
     }
 }
@@ -630,6 +708,7 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
     hide(crate::projection_recovery::chain_batches);
     hide(crate::overlay::OverlayMap::recovered_batch);
     hide(accounted_replay);
+    hide(captured_slots);
     use crate::hosted_audit_replay::recovery_row::{audit_graph_selected,admitted_chain,decode_audit_root_graph};
     let source = Ghost(captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
         generation,current,index@,reader.file.image(),format.scheme,digest@));
@@ -779,19 +858,21 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
         },
     });
     let new_bytes = Ghost(|slot:crate::checkpoint_value::ValueSlot,bytes:Vec<u8>|
-        replay_value_bytes(&slot,bytes,versions,maximum,load,spill_source@));
+        captured_slots(owner,slot,bytes,versions,maximum,source@));
     proof {
         assert forall|tree:Option<ObjectId>,key:&Vec<u8>,bytes:Option<Vec<u8>>|
             #[trigger] lookup_value.ensures(((),tree,key),Ok(((),bytes))) implies (prior_bytes@)(tree,key@,bytes) by {}
         assert forall|slot:&crate::checkpoint_value::ValueSlot,bytes:Vec<u8>|
-            #[trigger] read_value.ensures(((),slot),Ok(((),bytes))) implies (new_bytes@)(*slot,bytes) by {}
+            #[trigger] read_value.ensures(((),slot),Ok(((),bytes))) implies (new_bytes@)(*slot,bytes) by {
+            bind_captured_slot(owner,slot,bytes,versions,maximum,load,source@);
+        }
     }
     let resolve = |p:&u64,head:ObjectId| -> (out:Result<crate::memo_projection::Projection<()>,u8>)
         requires p == owner,
         ensures out matches Ok(projection) ==> exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
             #[trigger] admitted_chain(owner,head,version,check,chain,end,projection,source@)
             && captured_measurement(owner,chain.tree,chain.totals,value_check@,version,source@)
-            && accounted_replay(chain,projection,prior_bytes@,new_bytes@),
+            && captured_replacements(owner,chain,projection,versions,maximum,source@),
     {
         let result = replay_captured_projection(head,owner,generation,current,warm,lifecycle,recovery,pending,index,
             current_pending,current_index,reader,format,hash,identify,digest,version,check,measure,start,(lookup_value,read_value),translate);
@@ -810,6 +891,7 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
                         lookup_value,read_value,history,(*projection,()));
                 account_captured_replay(owner,head,chain,m,start,lookup_value,read_value,history,
                     *projection,prior_bytes@,new_bytes@);
+                assert(captured_replacements(owner,chain,*projection,versions,maximum,source@));
                 assert(admitted_chain(owner,head,version,check,chain,end,*projection,source@));
             }
         }
@@ -846,7 +928,8 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
                 assert(crate::header_graph::kv_edge(*g.state).unwrap().fields().1 == head);
                 assert(exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
                     #[trigger] admitted_chain(owner,head,version,check,chain,end,p,source@)
-                    && captured_measurement(owner,chain.tree,chain.totals,value_check@,version,source@));
+                    && captured_measurement(owner,chain.tree,chain.totals,value_check@,version,source@)
+                    && captured_replacements(owner,chain,p,versions,maximum,source@));
             }
             assert(captured_audit_selection(owner,requested,g,p,version,check,source@,versions,maximum));
         }

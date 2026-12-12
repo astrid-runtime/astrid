@@ -1367,3 +1367,12 @@ def audit_durability_consumers():
         ),
         Path("crates/astrid-storage/src/kv/tree/overlay/batch.rs"),
     )
+    yield (
+        "captured audit replay uses plain spill bytes from the wrong field",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "crate::spill_record::valid_payload(&record,versions.0,length) && bytes@ == record.contents().2\n            },\n    }\n}\n\nproof fn bind_captured_slot",
+            "crate::spill_record::valid_payload(&record,versions.0,length) && bytes@ == Seq::<u8>::empty()\n            },\n    }\n}\n\nproof fn bind_captured_slot",
+        ),
+    )
