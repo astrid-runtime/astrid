@@ -1412,3 +1412,12 @@ def audit_durability_consumers():
             "checkpoint_wire_body(record,page) && page.object != id)\n                &&& match &page.node",
         ),
     )
+    yield (
+        "captured audit decoder samples the recovered root for a different owner",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "let recovered = crate::root_transition::published(recovered_roots,owner);",
+            "let recovered = crate::root_transition::published(recovered_roots,&0u64);",
+        ),
+    )

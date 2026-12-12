@@ -936,7 +936,8 @@ proof fn bind_measured_checkpoint<Page,F,Measure>(
 
 /// Decode the selected audit intent after replaying its captured durable projection.
 fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
-    namespace:&str,key:&str,owner:&u64,requested:crate::RootState,recovered:Option<crate::RootState>,
+    namespace:&str,key:&str,owner:&u64,requested:crate::RootState,
+    recovered_roots:&std::collections::BTreeMap<u64,crate::RootState>,
     generation:u64,current:u64,
     warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
     lifecycle:u8,recovery:Result<(),u8>,
@@ -961,6 +962,7 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
         vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
         vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
         vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(recovered_roots),
         vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
         vstd::std_specs::btree::btree_map_inv(current_pending),
         vstd::std_specs::btree::btree_map_inv(current_index),
@@ -970,7 +972,8 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
         forall|key:&[u8]| #[trigger] check.requires((key,)),
         forall|id:ObjectId,e:crate::delta_totals::ApplyError<u8>| #[trigger] translate.requires((id,e)),
         forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
-    ensures recovered != Some(requested) ==> out == Err(errors.0),
+    ensures (!recovered_roots@.contains_key(*owner) || recovered_roots@[*owner] != requested) ==> out == Err(errors.0),
+        out matches Ok(Some(_)) ==> recovered_roots@.contains_key(*owner) && recovered_roots@[*owner] == requested,
         out matches Ok(Some(_)) ==> exists|g:crate::header_graph::Graph,projection:crate::memo_projection::Projection<()>|
             #[trigger] captured_audit_selection(owner,requested,g,projection,version,check,
                 captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
@@ -981,6 +984,10 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
     hide(crate::overlay::OverlayMap::recovered_batch);
     hide(accounted_replay);
     hide(captured_slots);
+    let recovered = crate::root_transition::published(recovered_roots,owner);
+    if !crate::hot_lookup::same_root(recovered,Some(requested)) {
+        return Err(errors.0);
+    }
     use crate::hosted_audit_replay::recovery_row::{audit_graph_selected,admitted_chain,decode_audit_root_graph};
     let source = Ghost(captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
         generation,current,index@,reader.file.image(),format.scheme,digest@));
