@@ -751,7 +751,7 @@ proof fn audit_delta_suffix_keeps_value<C,E,L,V>(
 
 }
 
-mod spill_root {
+pub(super) mod spill_root {
     use vstd::prelude::*;
 
     verus! {
@@ -814,7 +814,7 @@ mod spill_root {
     }
 
     /// The admitted descriptor and its owning root supply the recursive decoder's node.
-    pub(super) fn decode_loaded_spill<L,B,Decode,R,E>(
+    pub(in crate) fn decode_loaded_spill<L,B,Decode,R,E>(
         wrapper:&crate::ObjectRecord,length:u64,maximum:u32,version:crate::ObjectFormatVersion,
         load:L,read:B,decode:Decode,reject:E,
         source:Ghost<spec_fn(crate::ObjectId)->crate::ObjectRecord>,

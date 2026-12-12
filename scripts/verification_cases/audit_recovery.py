@@ -1308,3 +1308,12 @@ def audit_durability_consumers():
             "crate::checkpoint_record::read(ObjectId::new([0;32]),&record,version,validate)",
         ),
     )
+    yield (
+        "audit checkpoint measurement skips all spilled-value checks",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "check_captured_value(slot,versions,maximum,load,read,errors.2,spill_source,captured_values)",
+            "Ok(())",
+        ),
+    )
