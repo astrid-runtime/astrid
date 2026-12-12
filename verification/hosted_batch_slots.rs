@@ -896,14 +896,14 @@ fn replace_then_pop(snapshot:&mut crate::hot_snapshot::OwnerSnapshot,
 }
 
 fn fill_point<C>(owner:u64,namespace:&[u8],logical:&[u8],
-    observation:Result<(Option<crate::RootState>,Option<Vec<u8>>),u64>,cache:C)
+    sample:Result<Option<crate::RootState>,u64>,value:Result<Option<Vec<u8>>,u64>,cache:C)
     -> (out:Result<Option<Vec<u8>>,u64>)
     where C:FnOnce(&u64,Vec<u8>,Option<crate::RootState>,&Option<Vec<u8>>),
     requires forall|k:Vec<u8>| #[trigger] k@ == namespace@ + seq![0u8] + logical@ ==>
-        (observation matches Ok((root,v)) ==> cache.requires((&owner,k,root,&v))),
-    ensures match observation {
-        Err(e) => out == Err(e),
-        Ok((root,value)) => out == Ok(value) && exists|k:Vec<u8>| k@ == namespace@ + seq![0u8] + logical@ &&
+        (sample matches Ok(root) && value matches Ok(v) ==> cache.requires((&owner,k,root,&v))),
+    ensures match (sample,value) {
+        (Err(e),_) | (Ok(_),Err(e)) => out == Err(e),
+        (Ok(root),Ok(value)) => out == Ok(value) && exists|k:Vec<u8>| k@ == namespace@ + seq![0u8] + logical@ &&
             #[trigger] cache.ensures((&owner,k,root,&value),()),
     },
 {
@@ -911,10 +911,38 @@ fn fill_point<C>(owner:u64,namespace:&[u8],logical:&[u8],
     let read = crate::hot_lookup::PointRead::load(owner,address,
         |p:u64,k:&Vec<u8>| -> (r:Result<(Option<crate::RootState>,Option<Vec<u8>>),u64>)
             requires p == owner && k@ == namespace@ + seq![0u8] + logical@,
-            ensures r == observation,
-            {observation})?;
+            ensures r == match (sample,value) {
+                (Err(e),_) | (Ok(_),Err(e)) => Err(e),
+                (Ok(root),Ok(value)) => Ok((root,value)),
+            },
+        {
+            crate::root_capture::with_header(
+                p,
+                |subject:u64| -> (out:Result<(u64,Option<crate::RootState>),u64>)
+                    ensures out == match sample {
+                        Ok(root) => Ok((subject,root)),
+                        Err(error) => Err(error),
+                    },
+                { match sample { Ok(root) => Ok((subject,root)), Err(error) => Err(error) } },
+                |header:&(u64,Option<crate::RootState>)| -> (out:Result<(Option<crate::RootState>,Option<Vec<u8>>),u64>)
+                    requires sample matches Ok(root) && *header == (owner,root),
+                    ensures out == match value { Ok(value) => Ok((header.1,value)), Err(error) => Err(error) },
+                {
+                    crate::hot_lookup::observe_point(
+                        header,k.as_slice(),
+                        |captured:&(u64,Option<crate::RootState>)| -> (root:Option<crate::RootState>)
+                            ensures root == captured.1, { captured.1 },
+                        |captured:&(u64,Option<crate::RootState>),key:&[u8]|
+                            -> (out:Result<Option<Vec<u8>>,u64>)
+                            requires *captured == *header && key@ == namespace@ + seq![0u8] + logical@,
+                            ensures out == value,
+                        { value },
+                    )
+                },
+            )
+        })?;
     let value = read.retain(cache);
-    assert(cache.ensures((&owner,address,observation.unwrap().0,&value),()));
+    assert(cache.ensures((&owner,address,sample.unwrap(),&value),()));
     Ok(value)
 }
 

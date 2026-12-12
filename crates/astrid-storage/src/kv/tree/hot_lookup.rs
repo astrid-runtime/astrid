@@ -133,6 +133,22 @@ pub(super) fn at_ready_root<P,V,Sample,Read>(owner:&P,key:&Vec<u8>,sample:Sample
     read(owner,root,key)
 }
 
+/// Capture the value and its cache root from the same header.
+pub(super) fn observe_point<H,E,Root,Read>(header:&H,key:&[u8],root:Root,read:Read)
+    -> (out:Result<(Option<RootState>,Option<Vec<u8>>),E>)
+    where Root:FnOnce(&H)->Option<RootState>,
+        Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,E>,
+    requires root.requires((header,)),read.requires((header,key)),
+    ensures match out {
+        Ok((selected,value)) => root.ensures((header,),selected)
+            && read.ensures((header,key),Ok(value)),
+        Err(error) => read.ensures((header,key),Err(error)),
+    },
+{
+    let value = read(header,key)?;
+    Ok((root(header),value))
+}
+
 /// One successful point read, held until its optional cache fill.
 pub(super) struct PointRead<P> {
     owner:P,

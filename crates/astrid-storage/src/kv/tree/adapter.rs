@@ -66,9 +66,12 @@ where
         run_blocking(move || {
             let read = super::hot_lookup::PointRead::load(owner, composite, |owner, key| {
                 blocking.read(owner, |context, header| {
-                    context
-                        .projected_get(header, key)
-                        .map(|value| (header.root, value))
+                    super::hot_lookup::observe_point(
+                        header,
+                        key,
+                        |header| header.root,
+                        |header, key| context.projected_get(header, key),
+                    )
                 })
             })?;
             Ok(read.retain(|owner, key, root, value| {
