@@ -54,15 +54,25 @@ fn replay_publication(
         Some(match marked { Ok(()) => Ok(row.0), Err(error) => Err(error) })
     } else { None },
 {
-    crate::audit_binding::replay_head(row, recorded,
-        |entry: (u128, u128), head: (u128, u128)| -> (same: bool)
-            ensures same == (entry == head), { entry == head },
-        |entry: (u128, u128)| -> (work: Result<u128, u8>)
-            requires entry == row
-            ensures work == match marked { Ok(()) => Ok(row.0), Err(error) => Err(error) },
+    let intent = (row,recorded);
+    crate::audit_binding::replay_intent(&intent,
+        |selected:&((u128,u128),Option<(u128,u128)>)| -> (out:(u128,u128))
+            requires *selected == intent,
+            ensures out == selected.0,
+        { selected.0 },
+        |selected:&((u128,u128),Option<(u128,u128)>)| -> (out:Option<(u128,u128)>)
+            requires *selected == intent,
+            ensures out == selected.1,
+        { selected.1 },
+        |entry:(u128,u128),head:(u128,u128)| -> (same:bool)
+            ensures same == (entry == head),
+        { entry == head },
+        |selected:&((u128,u128),Option<(u128,u128)>),entry:(u128,u128)| -> (work:Result<u128,u8>)
+            requires *selected == intent, entry == row,
+            ensures work == match marked { Ok(()) => Ok(selected.0.0), Err(error) => Err(error) },
         {
-            crate::audit_binding::after_write(entry.0, marked,
-                |head: u128| -> (next: u128) ensures next == head, { head },
+            crate::audit_binding::after_write(entry.0,marked,
+                |head:u128| -> (next:u128) ensures next == head, { head },
             )
         },
     )
