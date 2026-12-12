@@ -45,6 +45,11 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "tree batch may acknowledge a nonempty replacement vector without publication",
+        Path("crates/astrid-storage/src/kv/tree/mutation_ack.rs"),
+        lambda text: replace_once(text, "let changed = !mutations.is_empty();", "let changed = false;"),
+    )
+    yield (
         "tree batch may ignore a failed condition",
         Path("crates/astrid-storage/src/kv/tree/context/replacement.rs"),
         lambda text: replace_once(text, "        matched &= equal;", "        matched |= equal;"),

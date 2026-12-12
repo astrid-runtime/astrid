@@ -403,6 +403,20 @@ where
         self.mutate_with_quota(owner, MutationQuota::CurrentPolicy, mutation)
     }
 
+    fn mutate_batch<T>(
+        &self,
+        owner: &P,
+        mut mutation: impl FnMut(
+            &mut TreeContext<'_, P, E>,
+            &TreeHeader<P>,
+        ) -> StorageResult<(T, Vec<Replacement>)>,
+    ) -> StorageResult<T> {
+        self.mutate_attempt(owner, MutationQuota::CurrentPolicy, |context, header| {
+            let (result, mutations) = mutation(context, header)?;
+            Ok((result, mutations, None))
+        })
+    }
+
     fn mutate_with_quota<T>(
         &self,
         owner: &P,
@@ -412,12 +426,27 @@ where
             &TreeHeader<P>,
         ) -> StorageResult<(T, Vec<Replacement>, bool)>,
     ) -> StorageResult<T> {
+        self.mutate_attempt(owner, quota, |context, header| {
+            let (result, mutations, changed) = mutation(context, header)?;
+            Ok((result, mutations, Some(changed)))
+        })
+    }
+
+    fn mutate_attempt<T>(
+        &self,
+        owner: &P,
+        quota: MutationQuota,
+        mut mutation: impl FnMut(
+            &mut TreeContext<'_, P, E>,
+            &TreeHeader<P>,
+        ) -> StorageResult<(T, Vec<Replacement>, Option<bool>)>,
+    ) -> StorageResult<T> {
         loop {
             let epoch = self.validation.memo_epoch();
             let header = self.header_at_epoch(owner.clone(), epoch)?;
             let mut context = TreeContext::new(self.engine.as_ref(), owner);
             let (result, mutations, changed) = mutation(&mut context, &header)?;
-            let attempt = mutation_ack::finish(result, mutations, changed, |mutations| {
+            let publish = |mutations| {
                 let projection = context.apply_mutations(&header, mutations)?;
                 let logical_bytes = projection.totals.logical_bytes;
                 let projection_used = projection.totals.quota_bytes;
@@ -475,7 +504,11 @@ where
                     Ok(commit_result::CommitResult::Retry) => Ok(false),
                     Err(error) => Err(map_engine(&error)),
                 }
-            })?;
+            };
+            let attempt = match changed {
+                Some(changed) => mutation_ack::finish(result, mutations, changed, publish),
+                None => mutation_ack::finish_batch(result, mutations, publish),
+            }?;
             if let Some(result) = attempt {
                 return Ok(result);
             }

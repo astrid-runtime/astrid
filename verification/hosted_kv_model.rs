@@ -360,6 +360,28 @@ fn stage_pending_index_delete(key:Vec<u8>,header:&Option<Vec<u8>>)
         })
 }
 
+/// A nonempty batch acknowledges only the submitted replacements and validated root.
+fn acknowledge_tree_batch(
+    rows:Vec<crate::kv_replacement::Replacement>,
+    expected:Option<crate::RootState>, commit:crate::ObjectId, root:crate::RootState,
+) -> (out:Result<Option<bool>,crate::kv_commit_receipt::Mismatch>)
+    ensures (out == Ok(Some(true))) == (rows.len() == 0 || (root.commit == commit
+        && root.generation.value() as int == match expected {
+            Some(prior) => prior.generation.value() as int + 1, None => 0int })),
+{
+    let ghost submitted = rows@;
+    crate::mutation_ack::finish_batch(true,rows,
+        |replacements:Vec<crate::kv_replacement::Replacement>| -> (out:Result<bool,crate::kv_commit_receipt::Mismatch>)
+            requires replacements@ == submitted,
+            ensures (out == Ok(true)) == (root.commit == commit
+                && root.generation.value() as int == match expected {
+                    Some(prior) => prior.generation.value() as int + 1, None => 0int }),
+        {
+            crate::kv_commit_receipt::validate(expected,commit,root)?;
+            Ok(true)
+        })
+}
+
 /// A completed batch is acknowledged only on sync success. A failed sync
 /// leaves the entire pending count available to recovery and poisons the writer.
 fn publish_completed_batch(count: u64, success: bool, current: u64, observed: u64,

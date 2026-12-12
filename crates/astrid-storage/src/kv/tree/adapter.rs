@@ -434,7 +434,7 @@ where
     P: Clone + Ord + Send + Sync + 'static,
     E: KvProjectionEngine<P> + 'static,
 {
-    blocking.mutate(owner, |context, header| {
+    blocking.mutate_batch(owner, |context, header| {
         let mut observed = Vec::with_capacity(batch.conditions().len());
         for condition in batch.conditions() {
             let KvBatchCondition::ValueEquals { key, expected } = condition;
@@ -458,7 +458,7 @@ where
             conditions,
         };
         if !all_match {
-            return Ok((outcome, Vec::new(), false));
+            return Ok((outcome, Vec::new()));
         }
 
         // The mutation projection rejects no-op replacements. Filter those
@@ -477,8 +477,7 @@ where
                 mutations.push(change);
             }
         }
-        let changed = !mutations.is_empty();
-        Ok((outcome, mutations, changed))
+        Ok((outcome, mutations))
     })
 }
 
