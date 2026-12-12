@@ -45,6 +45,14 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "scoped audit batch translation may discard the logical namespace",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(
+            text, "build(AUDIT_SYSTEM_NAMESPACE,system_key(namespace,key),payload)",
+            'build(AUDIT_SYSTEM_NAMESPACE,system_key("",key),payload)',
+        ),
+    )
+    yield (
         "pending audit deletion may dispatch to a different namespace",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(

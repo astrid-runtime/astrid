@@ -185,6 +185,18 @@ fn decoded_pending_receipt(key:&[u8], requested:[u8;16], row:[u8;16], pending:bo
         { pending })
 }
 
+/// Pending deletion preserves its operation and key through system scoping.
+fn scoped_pending_delete(key:&str) -> (out:(&'static str,String,bool))
+    ensures out.0 == "system:control:audit",
+        out.1@ == "audit:http_pending"@ + seq![':'] + key@, !out.2,
+{
+    crate::audit_binding::system_batch_item("audit:http_pending",key,false,
+        |scope:&str,encoded:String,set:bool| -> (out:(&'static str,String,bool))
+            requires scope == "system:control:audit",
+            ensures out.0 == scope, out.1 == encoded, out.2 == set,
+        { ("system:control:audit",encoded,set) })
+}
+
 /// A pending audit continuation stays in the same keyspace as its first page.
 fn pending_page_bounds(after:Option<&str>) -> (out:(String,Option<String>))
     ensures out.0@ == "audit:http_pending"@ + seq![':'] + ""@,

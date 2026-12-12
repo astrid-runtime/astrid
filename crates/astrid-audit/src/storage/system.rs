@@ -1,7 +1,8 @@
 //! Host-only namespace adapter for the authoritative system audit projection.
 
 use super::binding::{
-    AUDIT_SYSTEM_NAMESPACE, project_system_page, system_key, system_page_bounds, system_write,
+    AUDIT_SYSTEM_NAMESPACE, project_system_page, system_batch_item, system_key, system_page_bounds,
+    system_write,
 };
 use astrid_storage::{
     KvBatchCondition, KvBatchMutation, KvBatchOutcome, KvEntryKey, KvMutationBatch, KvStore,
@@ -128,18 +129,32 @@ impl KvStore for AuditSystemNamespace {
         // operator-only system-control scope before forwarding it to the
         // backend's atomic transaction primitive.
         let conditions = batch.conditions().iter().map(|condition| match condition {
-            KvBatchCondition::ValueEquals { key, expected } => KvBatchCondition::ValueEquals {
-                key: self.physical_key(key),
-                expected: expected.clone(),
-            },
+            KvBatchCondition::ValueEquals { key, expected } => system_batch_item(
+                key.namespace(),
+                key.key(),
+                expected,
+                |scope, encoded, value| KvBatchCondition::ValueEquals {
+                    key: physical_key(scope, encoded),
+                    expected: value.clone(),
+                },
+            ),
         });
         let mutations = batch.mutations().iter().map(|mutation| match mutation {
-            KvBatchMutation::Set { key, value } => KvBatchMutation::Set {
-                key: self.physical_key(key),
-                value: value.clone(),
-            },
-            KvBatchMutation::Delete { key } => KvBatchMutation::Delete {
-                key: self.physical_key(key),
+            KvBatchMutation::Set { key, value } => system_batch_item(
+                key.namespace(),
+                key.key(),
+                value,
+                |scope, encoded, value| KvBatchMutation::Set {
+                    key: physical_key(scope, encoded),
+                    value: value.clone(),
+                },
+            ),
+            KvBatchMutation::Delete { key } => {
+                system_batch_item(key.namespace(), key.key(), (), |scope, encoded, ()| {
+                    KvBatchMutation::Delete {
+                        key: physical_key(scope, encoded),
+                    }
+                })
             },
         });
         let physical = KvMutationBatch::new(conditions, mutations)?;
@@ -164,17 +179,8 @@ impl KvStore for AuditSystemNamespace {
     }
 }
 
-impl AuditSystemNamespace {
-    fn physical_key(&self, key: &KvEntryKey) -> KvEntryKey {
-        // `ScopedKvStore` has already validated the fixed namespace.  The
-        // logical namespace is encoded into the key so the backend receives
-        // one owner and cannot commit a cross-owner batch.
-        KvEntryKey::new(
-            self.scoped.namespace(),
-            system_key(key.namespace(), key.key()),
-        )
-        .expect("validated audit namespace key")
-    }
+fn physical_key(scope: &str, key: String) -> KvEntryKey {
+    KvEntryKey::new(scope, key).expect("validated audit namespace key")
 }
 
 #[cfg(test)]

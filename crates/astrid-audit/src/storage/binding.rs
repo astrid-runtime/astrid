@@ -138,6 +138,19 @@ pub(super) fn system_write<T>(namespace: &str, key: &str, value: T)
     (system_key(namespace, key), value)
 }
 
+/// Translate an audit batch item while retaining the original operation payload.
+pub(super) fn system_batch_item<T,U,Build>(
+    namespace:&str, key:&str, payload:T, build:Build,
+) -> (out:U)
+    where Build:FnOnce(&str,String,T)->U,
+    requires forall|encoded:String| encoded@ == namespace@ + seq![':'] + key@
+        ==> #[trigger] build.requires((AUDIT_SYSTEM_NAMESPACE,encoded,payload)),
+    ensures exists|encoded:String| encoded@ == namespace@ + seq![':'] + key@
+        && #[trigger] build.ensures((AUDIT_SYSTEM_NAMESPACE,encoded,payload),out),
+{
+    build(AUDIT_SYSTEM_NAMESPACE,system_key(namespace,key),payload)
+}
+
 pub(super) enum Index {
     Entry(u128),
     Session(u128),
