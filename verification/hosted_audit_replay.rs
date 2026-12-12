@@ -1197,6 +1197,22 @@ pub(crate) mod recovery_row {
         Ok(bytes)
     }
 
+    pub(crate) open spec fn checkpoint_spill_bytes<L>(
+        slot:&Slot,bytes:Vec<u8>,plain:crate::ObjectFormatVersion,chunked:crate::ObjectFormatVersion,
+        maximum:u32,load:L,source:spec_fn(crate::ObjectId)->crate::ObjectRecord,
+    ) -> bool where L:Fn(crate::ObjectId)->Result<Option<crate::ObjectRecord>,u8> {
+        match *slot {
+            Slot::Inline(data) => bytes@ == data@,
+            Slot::Spilled{object,length} => exists|wrapper:crate::ObjectRecord|
+                #[trigger] load.ensures((object,),Ok(Some(wrapper)))
+                && if wrapper.contents().1 == chunked.number() {
+                    chunked_intent_bytes(&wrapper,length,maximum,bytes,load,source)
+                } else {
+                    crate::spill_record::valid_payload(&wrapper,plain,length) && bytes@ == wrapper.contents().2
+                },
+        }
+    }
+
     /// Resolve the selected checkpoint slot all the way to the exact reconstructed decoder input.
     fn decode_checkpoint_with_spill<S,Read,L,B,Decode,R>(
         namespace:&str,key:&str,requested:crate::RootState,recovered:Option<crate::RootState>,
@@ -1227,16 +1243,8 @@ pub(crate) mod recovery_row {
                     tree == Some(root)
                     && crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot)))
                     && decode.ensures((&bytes,),Ok(intent))
-                    && match *slot {
-                        Slot::Inline(data) => bytes@ == data@,
-                        Slot::Spilled{object,length} => exists|wrapper:crate::ObjectRecord|
-                            #[trigger] load.ensures((object,),Ok(Some(wrapper)))
-                            && if wrapper.contents().1 == chunked.number() {
-                                chunked_intent_bytes(&wrapper,length,maximum,bytes,load,source@)
-                            } else {
-                                crate::spill_record::valid_payload(&wrapper,plain,length) && bytes@ == wrapper.contents().2
-                            },
-                    }))
+                    && checkpoint_spill_bytes(slot,bytes,plain,chunked,maximum,load,source@)
+                    ))
         }),
     {
         let load_value = |id:crate::ObjectId| -> (result:Result<crate::ObjectRecord,u8>)
@@ -1276,6 +1284,25 @@ pub(crate) mod recovery_row {
         out
     }
 
+    pub(crate) open spec fn selected_checkpoint_decode<S,L,Read,D,R>(
+        projection:&CapturedProjection,address:Seq<u8>,state:S,load_page:Read,
+        versions:(crate::ObjectFormatVersion,crate::ObjectFormatVersion,crate::ObjectFormatVersion),
+        maximum:u32,load:L,source:spec_fn(crate::ObjectId)->crate::ObjectRecord,decode:D,intent:R,
+    ) -> bool
+        where L:Fn(crate::ObjectId)->Result<Option<crate::ObjectRecord>,u8>,
+            Read:Fn(S,crate::ObjectId)->Result<(S,crate::checkpoint_descent::Loaded),u8>,
+            D:FnOnce(&Vec<u8>)->Result<R,u8>,
+    {
+        projection.overlay.value_at(address).is_none() ==>
+            exists|root:crate::ObjectId,slot:&Slot,bytes:Vec<u8>|
+                #![trigger crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot))),
+                    decode.ensures((&bytes,),Ok(intent))]
+                projection.tree == Some(root)
+                && crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot)))
+                && checkpoint_spill_bytes(slot,bytes,versions.0,versions.1,maximum,load,source)
+                && decode.ensures((&bytes,),Ok(intent))
+    }
+
     pub(crate) type CapturedProjection = crate::memo_projection::Projection<()>;
 
     /// Read only the tree and overlay selected by the requesting owner's captured root.
@@ -1309,12 +1336,7 @@ pub(crate) mod recovery_row {
             &&& (out matches Ok(Some(intent)) ==> exists|captured:crate::header_graph::Graph,projection:CapturedProjection|
                 #[trigger] crate::memo_projection::at_component(owner,requested,graph,empty,resolve,captured,projection)
                 && selected_overlay_decode(&projection.overlay,address,decode,intent)
-                && (projection.overlay.value_at(address).is_none() ==>
-                    exists|root:crate::ObjectId,slot:&Slot,bytes:Vec<u8>|
-                        #![trigger crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot))), decode.ensures((&bytes,),Ok(intent))]
-                        projection.tree == Some(root)
-                        && crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot)))
-                        && decode.ensures((&bytes,),Ok(intent))))
+                && selected_checkpoint_decode(&projection,address,state,load_page,versions,maximum,load,source@,decode,intent))
         }),
     {
         let run = |_:&Vec<u8>| -> (result:Option<Result<Option<R>,u8>>)
@@ -1324,12 +1346,7 @@ pub(crate) mod recovery_row {
                     let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
                         + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
                     &&& selected_overlay_decode(&projection.overlay,address,decode,intent)
-                    &&& (projection.overlay.value_at(address).is_none() ==>
-                        exists|root:crate::ObjectId,slot:&Slot,bytes:Vec<u8>|
-                            #![trigger crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot))), decode.ensures((&bytes,),Ok(intent))]
-                            projection.tree == Some(root)
-                            && crate::checkpoint_descent::finished(state,root,address,load_page,Ok(Some(*slot)))
-                            && decode.ensures((&bytes,),Ok(intent)))
+                    &&& selected_checkpoint_decode(&projection,address,state,load_page,versions,maximum,load,source@,decode,intent)
                 }),
         {
             let projection = match crate::memo_projection::read_root(owner,requested,graph,empty,resolve) {
@@ -1388,7 +1405,9 @@ pub(crate) mod recovery_row {
                 #[trigger] audit_graph_selected(owner,requested,graph_read,resolve,empty,g,projection)
                 && selected_overlay_decode(&projection.overlay,
                     vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
-                        + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@),decode,intent),
+                        + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@),decode,intent)
+                && selected_checkpoint_decode(&projection,vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+                    + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@),state,load_page,versions,maximum,load,source@,decode,intent),
 
     {
         let graph = |principal:&u64,root:crate::RootState|
@@ -1417,7 +1436,9 @@ pub(crate) mod recovery_row {
                 let (g,p) = choose|g:crate::header_graph::Graph,p:CapturedProjection|
                     #[trigger] crate::memo_projection::at_component(owner,requested,graph,empty,resolve,g,p)
                     && selected_overlay_decode(&p.overlay,vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
-                        + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@),decode,*intent);
+                        + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@),decode,*intent)
+                && selected_checkpoint_decode(&p,vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
+                    + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@),state,load_page,versions,maximum,load,source@,decode,*intent);
                 if graph.ensures((owner,requested),Ok((g,None))) {
                     assert(empty.ensures((),p));
                 } else {

@@ -1466,3 +1466,12 @@ def audit_durability_consumers():
             "        let bytes = opened?.map(|_| Vec::new());\n        crate::audit_binding::decode_intent(bytes,decode)",
         ),
     )
+    yield (
+        "audit checkpoint handoff discards the reconstructed byte witness",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(
+            text,
+            "&& checkpoint_spill_bytes(slot,bytes,plain,chunked,maximum,load,source@)\n                    ))",
+            "&& true\n                    ))",
+        ),
+    )
