@@ -203,6 +203,54 @@ pub(super) fn bind_selected_row<R, Accept: FnOnce(&R) -> bool>(
     if accept(&row) { Some(row) } else { None }
 }
 
+/// Preserve a pending index key through the asynchronous receipt lookup.
+pub(super) struct PendingKey([u8; 16]);
+
+impl PendingKey {
+    pub(super) closed spec fn decoded(&self) -> [u8; 16] { self.0 }
+
+    pub(super) fn decode<E, Legacy: FnOnce(&[u8]) -> Result<[u8; 16], E>>(
+        key: &[u8], legacy: Legacy,
+    ) -> (out: Result<Self, E>)
+        requires legacy.requires((key,)),
+        ensures
+            forall|id: [u8; 16]| #[trigger] astrid_core::uuid_text::spells(id@, key@)
+                ==> (out matches Ok(address) && address.decoded() == id),
+            !(exists|id: [u8; 16]| #[trigger] astrid_core::uuid_text::spells(id@, key@))
+                ==> legacy.ensures((key,), match out { Ok(address) => Ok(address.decoded()), Err(error) => Err(error) }),
+    {
+        let id = astrid_core::uuid_text::decode_compatible(key, legacy)?;
+        Ok(Self(id))
+    }
+
+    pub(super) fn lookup_id(&self) -> (id: [u8; 16])
+        ensures id == self.decoded(),
+    {
+        self.0
+    }
+
+    pub(super) fn retain<R, Id: FnOnce(&R) -> [u8; 16], Pending: FnOnce(&R) -> bool>(
+        self, row: R, row_id: Id, is_pending: Pending,
+    ) -> (out: Option<R>)
+        requires row_id.requires((&row,)), is_pending.requires((&row,)),
+        ensures
+            out matches Some(entry) ==> entry == row
+                && row_id.ensures((&row,), self.decoded()) && is_pending.ensures((&row,), true),
+            out.is_none() ==> (exists|id: [u8; 16]| #[trigger] row_id.ensures((&row,), id) && id != self.decoded())
+                || is_pending.ensures((&row,), false),
+    {
+        let actual = row_id(&row);
+        let expected = self.0;
+        if actual.as_slice() != expected.as_slice() {
+            assert(actual@ != expected@);
+            return None;
+        }
+        assert(actual@ =~= expected@);
+        assert(actual == expected);
+        bind_selected_row(row, is_pending)
+    }
+}
+
 /// Replay can advance only to the original signed row recorded by the intent.
 pub(super) fn replay_head<I: Copy, R>(
     row: I, recorded: Option<I>, same: impl FnOnce(I, I) -> bool,

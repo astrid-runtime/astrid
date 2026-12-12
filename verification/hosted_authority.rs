@@ -353,6 +353,7 @@ mod matcher;
 
 #[path = "../crates/astrid-core/src/uuid_text.rs"]
 mod marker_key;
+use marker_key as uuid_text;
 
 #[path = "../crates/astrid-capabilities/src/store/authority.rs"]
 mod token_authority;

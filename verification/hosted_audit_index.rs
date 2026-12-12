@@ -142,6 +142,29 @@ fn pending_index_receipt<'a>(id:u128,row:Record<'a>,pending:bool)
         { pending })
 }
 
+/// A canonical index key selects one identity across the lookup and receipt check.
+fn decoded_pending_receipt(key:&[u8], requested:[u8;16], row:[u8;16], pending:bool)
+    -> (out:Option<[u8;16]>)
+    requires astrid_core::uuid_text::spells(requested@,key@),
+    ensures out == if requested == row && pending { Some(row) } else { None },
+{
+    let decoded = crate::audit_binding::PendingKey::decode(key,
+        |text:&[u8]| -> (legacy:Result<[u8;16],()>)
+            ensures legacy == Err(()),
+        { Err(()) });
+    assert(decoded.is_ok());
+    let address = decoded.unwrap();
+    let lookup = address.lookup_id();
+    assert(lookup == requested);
+    address.retain(row,
+        |entry:&[u8;16]| -> (id:[u8;16])
+            ensures id == *entry,
+        { *entry },
+        |entry:&[u8;16]| -> (accepted:bool)
+            ensures accepted == pending,
+        { pending })
+}
+
 /// A pending audit continuation stays in the same keyspace as its first page.
 fn pending_page_bounds(after:Option<&str>) -> (out:(String,Option<String>))
     ensures out.0@ == "audit:http_pending"@ + seq![':'] + ""@,

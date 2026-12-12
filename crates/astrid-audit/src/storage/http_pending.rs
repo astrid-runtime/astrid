@@ -138,21 +138,29 @@ impl KvAuditStorage {
             .map_err(storage_error)?;
         let mut entries = Vec::with_capacity(keys.len());
         for key in keys {
-            let id = AuditEntryId(uuid::Uuid::parse_str(&key).map_err(storage_error)?);
+            let address = super::binding::PendingKey::decode(key.as_bytes(), |bytes| {
+                let text = std::str::from_utf8(bytes).map_err(storage_error)?;
+                uuid::Uuid::parse_str(text)
+                    .map(|id| *id.as_bytes())
+                    .map_err(storage_error)
+            })?;
+            let id = AuditEntryId(uuid::Uuid::from_bytes(address.lookup_id()));
             let entry = self
                 .get(&id)
                 .await?
                 .ok_or_else(|| AuditError::EntryNotFound {
                     entry_id: id.to_string(),
                 })?;
-            let entry = super::binding::bind_selected_row(
-                entry,
-                AuditEntry::is_http_request_requiring_completion,
-            )
-            .ok_or_else(|| AuditError::IntegrityViolation {
-                entry_id: id.to_string(),
-                reason: "HTTP pending index references a different audit event".into(),
-            })?;
+            let entry = address
+                .retain(
+                    entry,
+                    |row| *row.id.0.as_bytes(),
+                    AuditEntry::is_http_request_requiring_completion,
+                )
+                .ok_or_else(|| AuditError::IntegrityViolation {
+                    entry_id: id.to_string(),
+                    reason: "HTTP pending index references a different audit event".into(),
+                })?;
             entries.push(entry);
         }
         Ok(entries)

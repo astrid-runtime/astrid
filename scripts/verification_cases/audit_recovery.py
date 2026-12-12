@@ -45,6 +45,14 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "pending audit lookup may retain a different receipt ID",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(
+            text, "if actual.as_slice() != expected.as_slice() {",
+            "if actual.as_slice() != actual.as_slice() {",
+        ),
+    )
+    yield (
         "scoped audit page may ignore its requested prefix",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(
