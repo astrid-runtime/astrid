@@ -45,6 +45,11 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "HTTP restart response may omit its original request receipt",
+        Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
+        lambda text: replace_once(text, "id:Some(self.id),", "id:None,"),
+    )
+    yield (
         "HTTP audit recovery may discard a recorded UID for an older format",
         Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
         lambda text: replace_once(text,

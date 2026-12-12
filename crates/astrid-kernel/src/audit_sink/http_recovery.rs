@@ -11,40 +11,39 @@ const READ_PAGE: usize = 128;
 const UNKNOWN_OUTCOME: &str = "HTTP outcome unknown after runtime restart";
 
 struct Pending {
-    run_id: String,
-    sequence: u64,
+    request: super::admission_state::RecoveryRequest<AuditEntryId, String, CapsuleActor>,
+    session: SessionId,
+    principal: Option<PrincipalId>,
     uid: Option<PrincipalUid>,
-    actor: Option<CapsuleActor>,
 }
 
 impl Pending {
-    fn from_request(entry: &AuditEntry) -> Option<Self> {
+    fn from_request(entry: AuditEntry) -> Option<Self> {
         let AuditAction::HttpRequest {
             run_id,
             sequence,
             actor,
             ..
-        } = &entry.action
+        } = entry.action
         else {
             return None;
         };
         Some(Self {
-            run_id: run_id.clone(),
-            sequence: *sequence,
-            uid: entry.v2.as_ref().and_then(|seal| seal.principal_uid),
-            actor: actor.clone(),
+            request: super::admission_state::RecoveryRequest {
+                id: entry.id,
+                run: run_id,
+                sequence,
+                actor,
+            },
+            session: entry.session_id,
+            principal: entry.principal,
+            uid: entry.v2.and_then(|seal| seal.principal_uid),
         })
     }
 
-    fn into_response(
-        self,
-        request: AuditEntryId,
-        session: &SessionId,
-        principal: Option<&PrincipalId>,
-        format: AuditEntryFormat,
-    ) -> AuditResult<PrincipalAuditEntry> {
+    fn into_response(self, format: AuditEntryFormat) -> AuditResult<PrincipalAuditEntry> {
         let (principal, uid) = super::admission_state::admit_recovery_principal(
-            principal,
+            self.principal,
             self.uid,
             format != AuditEntryFormat::V1,
             || {
@@ -55,20 +54,21 @@ impl Pending {
             },
             || AuditError::StorageError("HTTP request pending recovery has no principal".into()),
         )?;
+        let response = self.request.linked_response();
         Ok(PrincipalAuditEntry {
-            session: session.clone(),
-            principal: principal.clone(),
+            session: self.session,
+            principal,
             attribution: PrincipalAttribution::Pinned(uid),
             action: AuditAction::HttpResponse {
-                sequence: self.sequence,
-                run_id: self.run_id,
-                request_entry_id: Some(request),
+                sequence: response.sequence,
+                run_id: response.run,
+                request_entry_id: response.id,
                 status: None,
                 body_hash: None,
                 body_len: 0,
                 complete: false,
                 provider_request_ids: Vec::new(),
-                actor: self.actor,
+                actor: response.actor,
             },
             authorization: AuthorizationProof::System {
                 reason: "runtime restart reconciliation".to_owned(),
@@ -91,15 +91,10 @@ pub(crate) async fn reconcile(log: &AuditLog) -> AuditResult<()> {
         let next = last.id.clone();
         let mut batch = Vec::with_capacity(page.len());
         for request in page {
-            let pending = Pending::from_request(&request).ok_or_else(|| {
+            let pending = Pending::from_request(request).ok_or_else(|| {
                 AuditError::StorageError("HTTP recovery received a different audit event".into())
             })?;
-            batch.push(pending.into_response(
-                request.id,
-                &request.session_id,
-                request.principal.as_ref(),
-                log.entry_format(),
-            )?);
+            batch.push(pending.into_response(log.entry_format())?);
         }
         let count = batch.len();
         let results = log.append_batch_with_attribution(batch).await;

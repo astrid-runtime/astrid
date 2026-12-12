@@ -86,6 +86,28 @@ pub(super) fn reconcile_page<T,E,C,Wrong:FnOnce()->E>(
     }
 }
 
+/// Keep the link to the receipt together with the original request metadata.
+pub(super) struct RecoveryRequest<Id,Run,Actor> {
+    pub(super) id:Id,
+    pub(super) run:Run,
+    pub(super) sequence:u64,
+    pub(super) actor:Option<Actor>,
+}
+
+impl<Id,Run,Actor> RecoveryRequest<Id,Run,Actor> {
+    pub(super) fn linked_response(self) -> (out:RecoveryRequest<Option<Id>,Run,Actor>)
+        ensures out.id == Some(self.id), out.run == self.run,
+            out.sequence == self.sequence, out.actor == self.actor,
+    {
+        RecoveryRequest {
+            id:Some(self.id),
+            run:self.run,
+            sequence:self.sequence,
+            actor:self.actor,
+        }
+    }
+}
+
 /// Require the original principal and a format that preserves its recorded UID.
 pub(super) fn admit_recovery_principal<P,U,E,FormatError,Missing>(
     principal:Option<P>,uid:Option<U>,format_preserves_uid:bool,

@@ -107,4 +107,12 @@ fn recovered_audit_identity(principal:Option<u64>,uid:Option<u128>,supports_uid:
         || -> (error:u8) ensures error == 2u8, {2u8})
 }
 
+/// Recovery copies the receipt linkage and request observations into the response.
+fn recovered_audit_response(id:u128,run:u64,sequence:u64,actor:Option<u64>)
+    -> (out:crate::audit_admission_state::RecoveryRequest<Option<u128>,u64,u64>)
+    ensures out.id == Some(id), out.run == run, out.sequence == sequence, out.actor == actor,
+{
+    crate::audit_admission_state::RecoveryRequest { id,run,sequence,actor }.linked_response()
+}
+
 }
