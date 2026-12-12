@@ -1904,39 +1904,47 @@ fn captured_object<D,M,H,I>(id:ObjectId,owner:&u64,generation:u64,current:u64,
     ensures out matches Ok(Some(record)) ==> staged_or_durable(id,record,staged@,warm,*owner,pending_records(pending@),
                 current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@),
 {
-    let engine = |captured_owner:&u64,key:ObjectId| -> (out:Result<Option<ObjectRecord>,chunk_range::Error>)
-        requires captured_owner == owner,
-        ensures out matches Ok(Some(record)) ==> if warm.is_some() && warm.unwrap().0 == *owner && warm.unwrap().1 == key {
-            record.same_contents(&*warm.unwrap().2)
-        } else if pending@.contains_key(key) {
-            generation == current && (current_pending@.contains_key(key) || current_index@.contains_key(key))
-                && record.same_contents(&*pending@[key].record)
-        } else { reader.generation == generation &&
-            authentic_child(key,record,index@,reader.file.image(),format.scheme,digest@) },
+    let probe = |_:(),captured_owner:&u64,key:ObjectId|
+        -> (out:Result<((),Option<ObjectRecord>),chunk_range::Error>)
+        ensures out matches Ok(((),Some(record))) ==> warm.is_some()
+            && warm.unwrap().0 == *captured_owner && warm.unwrap().1 == key
+            && record.same_contents(&*warm.unwrap().2),
+            out == Ok(((),None)) ==> !(warm.is_some() && warm.unwrap().0 == *captured_owner && warm.unwrap().1 == key),
     {
         if let Some((cache_owner,cache_key,cached)) = warm {
             let resident = crate::hosted_batch_slots::attached_cache_read_preserves_record(
                 *cache_owner,*captured_owner,*cache_key,key,std::sync::Arc::clone(cached),lifecycle,recovery,0,0,
             ).map_err(|_| chunk_range::Error::Outside)?;
-            if let Some(record) = resident { return Ok(Some(record)); }
-            assert(*cache_owner != *owner || *cache_key != key);
+            return Ok(((),resident));
         }
+        Ok(((),None))
+    };
+    use crate::read_admission::Attempt;
+    let read = |_:(),captured_owner:&u64,key:ObjectId|
+        -> (out:Result<((),Attempt<ObjectRecord>),chunk_range::Error>)
+        ensures out matches Ok(((),Attempt::Found(record))) ==> if pending@.contains_key(key) {
+            generation == current && (current_pending@.contains_key(key) || current_index@.contains_key(key))
+                && record.same_contents(&*pending@[key].record)
+        } else { reader.generation == generation &&
+            authentic_child(key,record,index@,reader.file.image(),format.scheme,digest@) },
+    {
         if pending.contains_key(&key) {
             let Ok(attempt) = crate::hosted_batch_slots::pending_attempt_preserves_owned_record(
                 captured_owner,key,generation,current,pending,index,
                 current_pending,current_index,
             ) else { return Err(chunk_range::Error::Outside); };
-            return match crate::read_admission::finish_attempt(attempt) {
-                core::ops::ControlFlow::Break(Some((_owner,_key,record))) => Ok(Some(record)),
-                _ => Err(chunk_range::Error::Outside),
+            return match attempt {
+                Attempt::Found((_owner,_key,record)) => Ok(((),Attempt::Found(record))),
+                Attempt::Missing => Ok(((),Attempt::Missing)),
+                Attempt::Retry => Err(chunk_range::Error::Outside),
             };
         }
         assert(!pending@.contains_key(key));
         let Ok(attempt) = crate::hosted_batch_slots::captured_index_selects_the_authenticated_record(
             captured_owner,key,generation,pending,index,reader,format,hash,identify,
         ) else { return Err(chunk_range::Error::Outside); };
-        match crate::read_admission::finish_attempt(attempt) {
-            core::ops::ControlFlow::Break(Some(owned)) => {
+        match attempt {
+            Attempt::Found(owned) => {
                 proof {
                     assert(attempt == crate::read_admission::Attempt::Found(owned));
                     assert(index@.contains_key(key));
@@ -1950,11 +1958,23 @@ fn captured_object<D,M,H,I>(id:ObjectId,owner:&u64,generation:u64,current:u64,
                     assert(d@ == (digest@)(record));
                     assert(crate::verified_record::record_at(body@,40,format.scheme,record));
                 }
-                Ok(Some(owned))
+                Ok(((),Attempt::Found(owned)))
             },
-            core::ops::ControlFlow::Break(None) => Ok(None),
-            core::ops::ControlFlow::Continue(()) => Err(chunk_range::Error::Outside),
+            Attempt::Missing => Ok(((),Attempt::Missing)),
+            Attempt::Retry => Err(chunk_range::Error::Outside),
         }
+    };
+    let engine = |captured_owner:&u64,key:ObjectId| -> (out:Result<Option<ObjectRecord>,chunk_range::Error>)
+        requires captured_owner == owner,
+        ensures out matches Ok(Some(record)) ==> if warm.is_some() && warm.unwrap().0 == *owner && warm.unwrap().1 == key {
+            record.same_contents(&*warm.unwrap().2)
+        } else if pending@.contains_key(key) {
+            generation == current && (current_pending@.contains_key(key) || current_index@.contains_key(key))
+                && record.same_contents(&*pending@[key].record)
+        } else { reader.generation == generation &&
+            authentic_child(key,record,index@,reader.file.image(),format.scheme,digest@) },
+    {
+        crate::read_admission::read_until_current(captured_owner,key,(),probe,read)
     };
     let copy = |record:&ObjectRecord| -> (out:ObjectRecord)
         ensures out.same_contents(record),

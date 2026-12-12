@@ -1483,6 +1483,15 @@ def audit_durability_consumers():
         ),
     )
     yield (
+        "captured durable retry reads a different object address",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "read_until_current(captured_owner,key,(),probe,read)",
+            "read_until_current(captured_owner,ObjectId::new([0;32]),(),probe,read)",
+        ),
+    )
+    yield (
         "full content traversal loads a different root record",
         Path("crates/astrid-storage/src/content_dag/child_range.rs"),
         lambda text: replace_once(
