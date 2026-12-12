@@ -534,31 +534,31 @@ fn append_observed_children<P:Copy,Step>(
     out
 }
 
-spec fn leaf_slice(leaf:LoadedChunk,range:(u64,u64)) -> Seq<u8> {
+pub(super) open spec fn leaf_slice(leaf:LoadedChunk,range:(u64,u64)) -> Seq<u8> {
     leaf.bytes@.subrange(crate::chunk_range::begin(leaf.start,range.0),
         crate::chunk_range::limit(leaf.start,range.1,leaf.bytes@.len()))
 }
 
-spec fn emitted_slices(leaves:Seq<LoadedChunk>,range:(u64,u64)) -> Seq<u8>
+pub(super) open spec fn emitted_slices(leaves:Seq<LoadedChunk>,range:(u64,u64)) -> Seq<u8>
     decreases leaves.len(),
 {
     if leaves.len() == 0 { Seq::empty() }
     else { emitted_slices(leaves.drop_last(),range) + leaf_slice(leaves.last(),range) }
 }
 
-spec fn sourced_leaf(leaf:LoadedChunk,source:spec_fn(ObjectId,ObjectRecord)->bool) -> bool {
+pub(super) open spec fn sourced_leaf(leaf:LoadedChunk,source:spec_fn(ObjectId,ObjectRecord)->bool) -> bool {
     exists|record:ObjectRecord| #[trigger] source(leaf.object,record) && leaf.bytes@ == record.contents().2
 }
 
-spec fn range_state(state:ObservedRange,prefix:Seq<u8>,range:(u64,u64),
+pub(super) open spec fn range_state(state:ObservedRange,prefix:Seq<u8>,range:(u64,u64),
     source:spec_fn(ObjectId,ObjectRecord)->bool) -> bool {
     state.bytes@ == prefix + emitted_slices(state.leaves@,range)
     && forall|i:int| 0 <= i < state.leaves.len() ==> #[trigger] sourced_leaf(state.leaves@[i],source)
 }
 
-type ObservedNode<P> = crate::child_range::RangeNode<ObjectRecord,P,Vec<crate::chunk_range::TreeStep>>;
+pub(super) type ObservedNode<P> = crate::child_range::RangeNode<ObjectRecord,P,Vec<crate::chunk_range::TreeStep>>;
 
-spec fn overlap(base:u64,length:u64,range:(u64,u64)) -> int {
+pub(super) open spec fn overlap(base:u64,length:u64,range:(u64,u64)) -> int {
     crate::child_range::clip(base as int + length,range.0,range.1)
         - crate::child_range::clip(base as int,range.0,range.1)
 }
@@ -628,7 +628,7 @@ proof fn preserve_range_states<P,Step>(
 }
 
 /// Recurse through production-selected children while preserving paired byte and source evidence.
-fn append_observed_range<P:Copy,E,Read>(
+pub(super) fn append_observed_range<P:Copy,E,Read>(
     node:ObservedNode<P>,initial:ObservedRange,version:ObjectFormatVersion,
     limits:(usize,u64,(u32,u32)),range:(u64,u64),read:Read,
     prefix:Ghost<Seq<u8>>,source:Ghost<spec_fn(ObjectId,ObjectRecord)->bool>,

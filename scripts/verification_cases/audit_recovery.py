@@ -1608,6 +1608,12 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "captured range reconstruction may open a different root address",
+        Path("verification/hosted_indexed_neighbor.rs"),
+        lambda text: replace_once(text, "crate::file_wire::load_member(id,read,|id:ObjectId|",
+            "crate::file_wire::load_member(ObjectId::new([0;32]),read,|id:ObjectId|"),
+    )
+    yield (
         "recursive range traversal may skip all selected inner children",
         Path("verification/hosted_neighbor_lookup.rs"),
         lambda text: replace_once(text, "append_observed_children(loaded,initial,node.object",

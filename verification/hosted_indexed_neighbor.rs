@@ -1,6 +1,6 @@
 //! Execute the neighbor walk over the same captured sources used for audit range reads.
 use super::*;
-use crate::hosted_neighbor_lookup::{captured_history, captured_neighbor, captured_boundary, checked_neighbor, interior_edge, observe_range, publish_observed_window};
+use crate::hosted_neighbor_lookup::{captured_history, captured_neighbor, append_observed_range, range_state, overlap, ObservedRange, captured_boundary, checked_neighbor, interior_edge, observe_range, publish_observed_window};
 use crate::neighbor_lookup::{OffsetPosition, OffsetStepError};
 use std::sync::Arc;
 
@@ -290,5 +290,86 @@ fn publish_indexed_window<P:Copy,D,M,H,I>(
         }
     }
     out
+}
+
+/// Reconstruct bytes and observations through the captured source for the root and every child.
+fn reconstruct_captured_range<P:Copy,D,M,H,I>(
+    object:ObjectId,shape:child_range::RangeShape<P>,version:ObjectFormatVersion,
+    bounds:(u32,u32),capacity:u64,range:(u64,u64),
+    fanout:usize,owner:&u64,generation:u64,current:u64,
+    staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
+    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
+    lifecycle:u8,recovery:Result<(),u8>,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
+    -> (out:Result<ObservedRange,crate::record_source::Error<chunk_range::Error>>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
+    requires
+        vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(staged),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),
+        vstd::std_specs::btree::btree_map_inv(current_index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+        range.0 <= range.1,
+    ensures out matches Ok(result) ==> result.bytes.len() == overlap(0,shape.logical_bytes,range)
+        && ({
+            let source = |id:ObjectId,r:ObjectRecord| staged_or_durable(id,r,staged@,warm,*owner,
+            pending_records(pending@),current_pending@.dom().union(current_index@.dom()),
+            generation,current,index@,reader.file.image(),format.scheme,digest@);
+            range_state(result,Seq::empty(),range,source)
+        }),
+{
+    let source = Ghost(|id:ObjectId,r:ObjectRecord| staged_or_durable(id,r,staged@,warm,*owner,
+            pending_records(pending@),current_pending@.dom().union(current_index@.dom()),
+            generation,current,index@,reader.file.image(),format.scheme,digest@));
+    let read = |id:ObjectId| -> (out:Result<Option<ObjectRecord>,crate::record_source::Error<chunk_range::Error>>)
+        ensures out matches Ok(Some(record)) ==> (source@)(id,record),
+    {
+        captured_object(id,owner,generation,current,staged,warm,lifecycle,recovery,pending,index,
+            current_pending,current_index,reader,format,hash,identify,digest)
+    };
+    let batch = |ids:Vec<ObjectId>| -> (out:Result<Vec<Option<ObjectRecord>>,crate::record_source::Error<chunk_range::Error>>)
+        ensures out matches Ok(rows) ==> rows.len() == ids.len()
+            && forall|i:int| 0 <= i < rows.len() && (#[trigger] rows@[i]).is_some() ==>
+                (source@)(ids@[i],rows@[i].unwrap()),
+    {
+        let out = child_range::read_in_order(&ids,read);
+        proof {
+            if let Ok(rows) = &out {
+                assert forall|i:int| 0 <= i < rows.len() && (#[trigger] rows@[i]).is_some() implies
+                    (source@)(ids@[i],rows@[i].unwrap()) by {
+                    assert(read.ensures((ids@[i],),Ok(rows@[i])));
+                }
+            }
+        }
+        out
+    };
+    let root = child_range::load_range_root(object,shape,Vec::new(),|id:ObjectId|
+        -> (out:Result<ObjectRecord,crate::record_source::Error<chunk_range::Error>>)
+        ensures out matches Ok(record) ==> (source@)(id,record),
+    {
+        crate::file_wire::load_member(id,read,|id:ObjectId| crate::record_source::Error::Missing(id))
+    })?;
+    let initial = ObservedRange {bytes:Vec::new(),leaves:Vec::new()};
+    assert(range_state(initial,Seq::empty(),range,source@));
+    match append_observed_range(root,initial,version,(fanout,capacity,bounds),range,batch,
+        Ghost(Seq::empty()),source) {
+        Ok(result) => Ok(result),
+        Err(error) => Err(crate::record_source::Error::Source(error)),
+    }
 }
 }
