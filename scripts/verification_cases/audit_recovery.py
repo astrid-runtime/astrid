@@ -1608,6 +1608,15 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "captured range may return bytes without validating its reconstructed window",
+        Path("verification/hosted_indexed_neighbor.rs"),
+        lambda text: replace_once(text,
+            "    publish_indexed_window(&output,expected,&result.leaves,object,shape,version,profile,\n"
+            "        fanout,owner,generation,current,staged,warm,lifecycle,recovery,pending,index,current_pending,\n"
+            "        current_index,reader,format,hash,identify,digest)?;",
+            "    let _ = (output,expected);"),
+    )
+    yield (
         "captured range reconstruction may open a different root address",
         Path("verification/hosted_indexed_neighbor.rs"),
         lambda text: replace_once(text, "crate::file_wire::load_member(id,read,|id:ObjectId|",

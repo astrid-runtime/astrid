@@ -177,6 +177,28 @@ pub(super) open spec fn root_observed_edge<P>(
         && #[trigger] observed_edge(owner,root,version,offset,path,successor,retained,profile,source)
 }
 
+
+pub(super) open spec fn captured_window<P>(
+    owner:u64,object:ObjectId,shape:child_range::RangeShape<P>,version:ObjectFormatVersion,
+    profile:(u32,u32,u32,u64),chunks:Seq<chunk_range::LoadedChunk>,
+    source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
+) -> bool {
+        let first = chunks[0];
+        let last = chunks.last();
+        let prefix = first.bytes@.take(if first.bytes@.len() < 2 { first.bytes@.len() as int } else { 2 });
+        let end = last.start as int + last.bytes@.len();
+        &&& chunks.len() > 0
+        &&& (forall|i:int| 0 < i < chunks.len() ==> #[trigger] interior_edge(chunks[i-1],chunks[i],profile))
+        &&& end <= u64::MAX
+        &&& (first.start > 0 ==> root_observed_edge(owner,object,shape,version,(first.start - 1) as u64,
+            first.path@,false,prefix,profile,source))
+        &&& (if end < shape.logical_bytes {
+            root_observed_edge(owner,object,shape,version,end as u64,last.path@,true,last.bytes@,profile,source)
+        } else if shape.chunk_count > 1 {
+            crate::chunk_boundary::checked_boundary(last.bytes@,Seq::empty(),true,profile,true)
+        } else { true })
+}
+
 /// Publish a validated range whose exterior edges are checked against captured storage.
 fn publish_indexed_window<P:Copy,D,M,H,I>(
     output:&chunk_range::RangeOutput<'_>,expected:usize,chunks:&[chunk_range::LoadedChunk],
@@ -216,21 +238,8 @@ fn publish_indexed_window<P:Copy,D,M,H,I>(
             staged_or_durable(k,r,staged@,warm,p,pending_records(pending@),
                 current_pending@.dom().union(current_index@.dom()),generation,current,
                 index@,reader.file.image(),format.scheme,digest@);
-        let first = chunks@[0];
-        let last = chunks@.last();
-        let prefix = first.bytes@.take(if first.bytes@.len() < 2 { first.bytes@.len() as int } else { 2 });
-        let end = last.start as int + last.bytes@.len();
-        &&& chunks.len() > 0
-        &&& (forall|i:int| 0 < i < chunks.len() ==> #[trigger] interior_edge(chunks@[i-1],chunks@[i],profile))
-        &&& expected == output.snapshot().written()
-        &&& end <= u64::MAX
-        &&& (first.start > 0 ==> root_observed_edge(*owner,object,shape,version,(first.start - 1) as u64,
-            first.path@,false,prefix,profile,source))
-        &&& (if end < shape.logical_bytes {
-            root_observed_edge(*owner,object,shape,version,end as u64,last.path@,true,last.bytes@,profile,source)
-        } else if shape.chunk_count > 1 {
-            crate::chunk_boundary::checked_boundary(last.bytes@,Seq::empty(),true,profile,true)
-        } else { true })
+        expected == output.snapshot().written() &&
+            captured_window(*owner,object,shape,version,profile,chunks@,source)
     }),
 {
     let source = Ghost(|p:u64,k:ObjectId,r:ObjectRecord| p == *owner &&
@@ -371,5 +380,65 @@ fn reconstruct_captured_range<P:Copy,D,M,H,I>(
         Ok(result) => Ok(result),
         Err(error) => Err(crate::record_source::Error::Source(error)),
     }
+}
+
+/// Publish only the buffer reconstructed alongside the validated chunk observations.
+fn read_validated_capture<P:Copy,D,M,H,I>(
+    object:ObjectId,shape:child_range::RangeShape<P>,version:ObjectFormatVersion,
+    profile:(u32,u32,u32,u64),capacity:u64,range:(u64,u64),
+    fanout:usize,owner:&u64,generation:u64,current:u64,
+    staged:&std::collections::BTreeMap<ObjectId,ObjectRecord>,
+    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
+    lifecycle:u8,recovery:Result<(),u8>,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
+    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
+    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>)
+    -> (out:Result<ObservedRange,crate::record_source::Error<chunk_range::Error>>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
+    requires
+        vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
+        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(staged),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
+        vstd::std_specs::btree::btree_map_inv(current_pending),
+        vstd::std_specs::btree::btree_map_inv(current_index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+        256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+        0 <= range.0 < range.1 <= shape.logical_bytes,
+    ensures out matches Ok(result) ==> ({
+        let source = |p:u64,k:ObjectId,r:ObjectRecord| p == *owner &&
+            staged_or_durable(k,r,staged@,warm,p,pending_records(pending@),
+                current_pending@.dom().union(current_index@.dom()),generation,current,
+                index@,reader.file.image(),format.scheme,digest@);
+        let record = |k:ObjectId,r:ObjectRecord| staged_or_durable(k,r,staged@,warm,*owner,
+            pending_records(pending@),current_pending@.dom().union(current_index@.dom()),
+            generation,current,index@,reader.file.image(),format.scheme,digest@);
+        &&& result.bytes.len() == range.1 - range.0
+        &&& range_state(result,Seq::empty(),range,record)
+        &&& captured_window(*owner,object,shape,version,profile,result.leaves@,source)
+    }),
+{
+    let mut result = reconstruct_captured_range(object,shape,version,(profile.0,profile.2),capacity,range,
+        fanout,owner,generation,current,staged,warm,lifecycle,recovery,pending,index,current_pending,
+        current_index,reader,format,hash,identify,digest)?;
+    let Ok(expected) = usize::try_from(range.1 - range.0) else {
+        return Err(crate::record_source::Error::Source(chunk_range::Error::Overflow));
+    };
+    let output = chunk_range::RangeOutput::Buffer(&mut result.bytes);
+    publish_indexed_window(&output,expected,&result.leaves,object,shape,version,profile,
+        fanout,owner,generation,current,staged,warm,lifecycle,recovery,pending,index,current_pending,
+        current_index,reader,format,hash,identify,digest)?;
+    Ok(result)
 }
 }
