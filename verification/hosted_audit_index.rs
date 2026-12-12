@@ -197,6 +197,31 @@ fn scoped_pending_delete(key:&str) -> (out:(&'static str,String,bool))
         { ("system:control:audit",encoded,set) })
 }
 
+/// Both vectors reach validation in full before the translated batch can be submitted.
+fn translated_audit_batch(conditions:&[u64],mutations:&[u64],valid:bool)
+    -> (out:Result<(Vec<u64>,Vec<u64>),u8>)
+    ensures if valid {
+        out matches Ok(batch) && batch.0@ == conditions@ && batch.1@ == mutations@
+    } else { out == Err(1u8) },
+{
+    let preserve = |item:&u64| -> (value:u64) ensures value == *item, { *item };
+    let physical_conditions = crate::audit_binding::translate_batch_items(conditions,preserve);
+    let physical_mutations = crate::audit_binding::translate_batch_items(mutations,preserve);
+    assert(physical_conditions@ =~= conditions@) by {
+        assert forall|i:int| 0 <= i < conditions.len() implies physical_conditions@[i] == conditions@[i] by {
+            assert(preserve.ensures((&conditions@[i],),physical_conditions@[i]));
+        }
+    }
+    assert(physical_mutations@ =~= mutations@) by {
+        assert forall|i:int| 0 <= i < mutations.len() implies physical_mutations@[i] == mutations@[i] by {
+            assert(preserve.ensures((&mutations@[i],),physical_mutations@[i]));
+        }
+    }
+    let validated = if valid { Ok((physical_conditions,physical_mutations)) } else { Err(1u8) };
+    crate::audit_binding::after_commit(validated,
+        |batch:(Vec<u64>,Vec<u64>)| -> (submitted:(Vec<u64>,Vec<u64>)) ensures submitted == batch, { batch })
+}
+
 /// A pending audit continuation stays in the same keyspace as its first page.
 fn pending_page_bounds(after:Option<&str>) -> (out:(String,Option<String>))
     ensures out.0@ == "audit:http_pending"@ + seq![':'] + ""@,

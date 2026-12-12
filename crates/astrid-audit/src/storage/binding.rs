@@ -151,6 +151,29 @@ pub(super) fn system_batch_item<T,U,Build>(
     build(AUDIT_SYSTEM_NAMESPACE,system_key(namespace,key),payload)
 }
 
+/// Translate every item of a batch before passing the vectors to validation.
+pub(super) fn translate_batch_items<'a,T,U,Convert:Fn(&'a T)->U>(
+    items:&'a [T], convert:Convert,
+) -> (out:Vec<U>)
+    requires forall|i:int| 0 <= i < items@.len() ==> #[trigger] convert.requires((&items@[i],)),
+    ensures out.len() == items.len(),
+        forall|i:int| 0 <= i < items@.len() ==> #[trigger] convert.ensures((&items@[i],),out@[i]),
+{
+    let mut out = Vec::with_capacity(items.len());
+    let mut index = 0;
+    while index < items.len()
+        invariant
+            index <= items.len(), out.len() == index,
+            forall|i:int| 0 <= i < items@.len() ==> #[trigger] convert.requires((&items@[i],)),
+            forall|i:int| 0 <= i < index ==> #[trigger] convert.ensures((&items@[i],),out@[i]),
+        decreases items.len() - index,
+    {
+        out.push(convert(&items[index]));
+        index = index.saturating_add(1);
+    }
+    out
+}
+
 pub(super) enum Index {
     Entry(u128),
     Session(u128),

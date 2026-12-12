@@ -45,6 +45,13 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "scoped audit translation may omit the final batch item",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(
+            text, "    while index < items.len()", "    while index < items.len().saturating_sub(1)",
+        ),
+    )
+    yield (
         "scoped audit batch translation may discard the logical namespace",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(

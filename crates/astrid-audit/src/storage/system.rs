@@ -1,8 +1,8 @@
 //! Host-only namespace adapter for the authoritative system audit projection.
 
 use super::binding::{
-    AUDIT_SYSTEM_NAMESPACE, project_system_page, system_batch_item, system_key, system_page_bounds,
-    system_write,
+    AUDIT_SYSTEM_NAMESPACE, after_commit, project_system_page, system_batch_item, system_key,
+    system_page_bounds, system_write, translate_batch_items,
 };
 use astrid_storage::{
     KvBatchCondition, KvBatchMutation, KvBatchOutcome, KvEntryKey, KvMutationBatch, KvStore,
@@ -128,7 +128,7 @@ impl KvStore for AuditSystemNamespace {
         // the legacy adapter.  Collapse each pair into a key in the one
         // operator-only system-control scope before forwarding it to the
         // backend's atomic transaction primitive.
-        let conditions = batch.conditions().iter().map(|condition| match condition {
+        let conditions = translate_batch_items(batch.conditions(), |condition| match condition {
             KvBatchCondition::ValueEquals { key, expected } => system_batch_item(
                 key.namespace(),
                 key.key(),
@@ -139,7 +139,7 @@ impl KvStore for AuditSystemNamespace {
                 },
             ),
         });
-        let mutations = batch.mutations().iter().map(|mutation| match mutation {
+        let mutations = translate_batch_items(batch.mutations(), |mutation| match mutation {
             KvBatchMutation::Set { key, value } => system_batch_item(
                 key.namespace(),
                 key.key(),
@@ -157,8 +157,11 @@ impl KvStore for AuditSystemNamespace {
                 })
             },
         });
-        let physical = KvMutationBatch::new(conditions, mutations)?;
-        self.scoped.backend().apply_batch(&physical).await
+        after_commit(
+            KvMutationBatch::new(conditions, mutations),
+            |physical| async move { self.scoped.backend().apply_batch(&physical).await },
+        )?
+        .await
     }
 
     async fn clear_namespace(&self, namespace: &str) -> StorageResult<u64> {
