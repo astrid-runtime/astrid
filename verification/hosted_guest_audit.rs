@@ -115,4 +115,19 @@ fn recovered_audit_response(id:u128,run:u64,sequence:u64,actor:Option<u64>)
     crate::audit_admission_state::RecoveryRequest { id,run,sequence,actor }.linked_response()
 }
 
+/// The selected cursor comes from the last receipt and requires all appends.
+fn recovered_audit_page(page:&[u64],results:Vec<Result<(),u8>>) -> (out:Result<Option<u64>,u8>)
+    ensures if page.len() == 0 { out == Ok(None) } else {
+        (out.is_ok() == (results@.len() == page.len()
+            && forall|i:int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()))
+        && (out matches Ok(next) ==> next == Some(page@[page.len() - 1]))
+    },
+{
+    let Some(last) = crate::audit_admission_state::recovery_page_cursor(page,
+        |id:&u64| -> (cursor:u64) ensures cursor == *id, { *id })
+        else { return Ok(None); };
+    crate::audit_admission_state::reconcile_page(results,page.len(),last,
+        || -> (error:u8) ensures error == 1u8, {1u8})
+}
+
 }

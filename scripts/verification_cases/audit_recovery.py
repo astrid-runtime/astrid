@@ -45,6 +45,11 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "HTTP recovery may advance from the first receipt instead of the last",
+        Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
+        lambda text: replace_once(text, "Some(select(&page[index]))", "Some(select(&page[0]))"),
+    )
+    yield (
         "HTTP restart response may omit its original request receipt",
         Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
         lambda text: replace_once(text, "id:Some(self.id),", "id:None,"),

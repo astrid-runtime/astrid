@@ -68,6 +68,20 @@ pub(super) fn batch_outcome<T, E>(results: Vec<Result<T, E>>, expected: usize)
     BatchOutcome::Complete
 }
 
+/// Select the last authenticated receipt as the candidate cursor.
+pub(super) fn recovery_page_cursor<R,C,Select:FnOnce(&R)->C>(
+    page:&[R],select:Select,
+) -> (out:Option<C>)
+    requires page.len() > 0 ==> select.requires((&page@[page.len() - 1],)),
+    ensures match out {
+        None => page.len() == 0,
+        Some(cursor) => page.len() > 0 && select.ensures((&page@[page.len() - 1],),cursor),
+    },
+{
+    let index = page.len().checked_sub(1)?;
+    Some(select(&page[index]))
+}
+
 /// Advance the HTTP recovery page only after every expected append succeeds.
 pub(super) fn reconcile_page<T,E,C,Wrong:FnOnce()->E>(
     results:Vec<Result<T,E>>,expected:usize,cursor:C,wrong:Wrong,

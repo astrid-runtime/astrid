@@ -85,10 +85,11 @@ pub(crate) async fn reconcile(log: &AuditLog) -> AuditResult<()> {
     let mut after = None;
     loop {
         let page = log.http_pending_page(after.as_ref(), READ_PAGE).await?;
-        let Some(last) = page.last() else {
+        let Some(next) =
+            super::admission_state::recovery_page_cursor(&page, |entry| entry.id.clone())
+        else {
             return Ok(());
         };
-        let next = last.id.clone();
         let mut batch = Vec::with_capacity(page.len());
         for request in page {
             let pending = Pending::from_request(request).ok_or_else(|| {
