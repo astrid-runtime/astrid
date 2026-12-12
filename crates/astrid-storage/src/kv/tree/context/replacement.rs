@@ -63,6 +63,32 @@ impl Replacement {
         Self {key,previous:PreviousValue::Loaded {previous_len,unchanged},value}
     }
 
+    /// Stage exactly the requested change after reading the same address at this header.
+    pub(crate) fn stage_if_changed<H,E,F:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,E>>(
+        header:&H,key:Vec<u8>,value:Option<Vec<u8>>,read:F,
+    ) -> (out:Result<Option<Self>,E>)
+        requires forall|address:&[u8]| #[trigger] address@ == key@ ==> read.requires((header,address)),
+        ensures match out {
+            Err(error) => exists|address:&[u8]| address@ == key@ && #[trigger] read.ensures((header,address),Err(error)),
+            Ok(row) => exists|address:&[u8],previous:Option<Vec<u8>>|
+                address@ == key@ && #[trigger] read.ensures((header,address),Ok(previous))
+                && match row {
+                    None => bytes(previous) == bytes(value),
+                    Some(change) => bytes(previous) != bytes(value)
+                        && change.fields() == (key@,bytes(value),
+                            Some((match previous {Some(v)=>Some(v.len()),None=>None},false))),
+                },
+        },
+    {
+        let address = key.as_slice();
+        let previous = read(header,address)?;
+        if same(previous.as_ref(),match &value { Some(bytes)=>Some(bytes.as_slice()),None=>None }) {
+            Ok(None)
+        } else {
+            Ok(Some(Self::observed(key,previous,value)))
+        }
+    }
+
     pub(crate) open spec fn decision(out:(bool,Vec<Self>,bool),key:Seq<u8>,prior:Option<Seq<u8>>,
         expected:Option<Seq<u8>>,new:Seq<u8>) -> bool {
         &&& out.0 == (prior == expected)

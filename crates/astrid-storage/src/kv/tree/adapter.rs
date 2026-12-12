@@ -464,9 +464,12 @@ where
         for mutation in batch.mutations() {
             let key = mutation.key().composite();
             let replacement = mutation.replacement().map(<[u8]>::to_vec);
-            let previous = context.projected_get(header, &key)?;
-            if previous != replacement {
-                mutations.push(Replacement::observed(key, previous, replacement));
+            if let Some(change) =
+                Replacement::stage_if_changed(header, key, replacement, |header, address| {
+                    context.projected_get(header, address)
+                })?
+            {
+                mutations.push(change);
             }
         }
         let changed = !mutations.is_empty();

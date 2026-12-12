@@ -45,6 +45,13 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "tree batch may omit a changed pending deletion",
+        Path("crates/astrid-storage/src/kv/tree/context/replacement.rs"),
+        lambda text: replace_once(
+            text, "Ok(Some(Self::observed(key,previous,value)))", "Ok(None)",
+        ),
+    )
+    yield (
         "scoped audit translation may omit the final batch item",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(

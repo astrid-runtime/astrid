@@ -324,6 +324,33 @@ fn reject_other_binding(live: Vec<u8>, saved: &[u8], expected: Option<root_wire:
     }
 }
 
+/// A pending index deletion stages the exact stored key, or no write if absent.
+fn stage_pending_index_delete(key:Vec<u8>,header:&Option<Vec<u8>>)
+    -> (out:Result<Option<crate::kv_replacement::Replacement>,u8>)
+    ensures match out {
+        Ok(None) => header.is_none(),
+        Ok(Some(row)) => header matches Some(previous)
+            && row.fields() == (key@,None,Some((Some(previous.len()),false))),
+        Err(_) => false,
+    },
+{
+    crate::kv_replacement::Replacement::stage_if_changed(header,key,None,
+        |snapshot:&Option<Vec<u8>>,address:&[u8]| -> (observed:Result<Option<Vec<u8>>,u8>)
+            ensures observed matches Ok(value)
+                && crate::kv_replacement::bytes(value) == crate::kv_replacement::bytes(*snapshot),
+        {
+            Ok(match snapshot {
+                Some(previous) => {
+                    let mut bytes = Vec::new();
+                    bytes.extend_from_slice(previous.as_slice());
+                    assert(bytes@ =~= previous@);
+                    Some(bytes)
+                },
+                None => None,
+            })
+        })
+}
+
 /// A completed batch is acknowledged only on sync success. A failed sync
 /// leaves the entire pending count available to recovery and poisons the writer.
 fn publish_completed_batch(count: u64, success: bool, current: u64, observed: u64,
