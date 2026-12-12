@@ -173,6 +173,14 @@ def audit_capture_cases():
         Path("verification/hosted_indexed_neighbor.rs"),
     )
     yield (
+        "guarded audit absence may discard the checkpoint evidence",
+        Path("verification/hosted_indexed_neighbor.rs"),
+        lambda text: replace_once(text,
+            "Some(root) => captured_checkpoint_slot(owner,root,address,None,version,source),",
+            "Some(_) => true,"),
+        Path("verification/hosted_indexed_audit_projection.rs"),
+    )
+    yield (
         "guarded audit recovery may report absence without an acquired root",
         Path("verification/hosted_indexed_audit_projection.rs"),
         lambda text: replace_once(text,

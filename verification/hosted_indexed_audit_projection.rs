@@ -47,22 +47,30 @@ spec fn decoded_from_capture<Check,Decode,Intent>(
     owner:&u64,requested:crate::RootState,graph_version:ObjectFormatVersion,version:ObjectFormatVersion,
     plain:ObjectFormatVersion,chunked:ObjectFormatVersion,maximum:u32,namespace:&str,key:&str,
     source:spec_fn(u64,ObjectId,ObjectRecord)->bool,record:spec_fn(ObjectId,ObjectRecord)->bool,
-    check:Check,decode:Decode,intent:Intent,
+    check:Check,decode:Decode,row:Option<Intent>,
 ) -> bool where Check:Fn(&[u8])->Option<u8>, Decode:FnOnce(&Vec<u8>)->Result<Intent,u8> {
     let address = vstd::utf8::encode_utf8("system:control:audit"@) + seq![0u8]
         + vstd::utf8::encode_utf8(namespace@ + seq![':'] + key@);
     exists|g:crate::header_graph::Graph,
             projection:crate::memo_projection::Projection<()>|
             #[trigger] captured_replayed_graph(owner,requested,graph_version,version,source,g,projection,check)
-            && crate::hosted_audit_replay::recovery_row::selected_overlay_decode(&projection.overlay,address,decode,intent)
-            && (projection.overlay.value_at(address).is_none() ==>
-                exists|root:ObjectId,slot:&crate::checkpoint_value::ValueSlot,bytes:Vec<u8>|
-                    #![trigger captured_checkpoint_slot(owner,root,address,Some(*slot),version,source),
-                        decode.ensures((&bytes,),Ok(intent))]
-                    projection.tree == Some(root)
-                    && captured_checkpoint_slot(owner,root,address,Some(*slot),version,source)
-                    && captured_slot_bytes(*owner,slot,plain,chunked,version,maximum,bytes@,record,source)
-                    && decode.ensures((&bytes,),Ok(intent)))
+            && match row {
+                None => projection.overlay.value_at(address) == Some(None)
+                    || projection.overlay.value_at(address).is_none() && match projection.tree {
+                        None => true,
+                        Some(root) => captured_checkpoint_slot(owner,root,address,None,version,source),
+                    },
+                Some(intent) => crate::hosted_audit_replay::recovery_row::selected_overlay_decode(
+                    &projection.overlay,address,decode,intent)
+                    && (projection.overlay.value_at(address).is_none() ==>
+                        exists|root:ObjectId,slot:&crate::checkpoint_value::ValueSlot,bytes:Vec<u8>|
+                            #![trigger captured_checkpoint_slot(owner,root,address,Some(*slot),version,source),
+                                decode.ensures((&bytes,),Ok(intent))]
+                            projection.tree == Some(root)
+                            && captured_checkpoint_slot(owner,root,address,Some(*slot),version,source)
+                            && captured_slot_bytes(*owner,slot,plain,chunked,version,maximum,bytes@,record,source)
+                            && decode.ensures((&bytes,),Ok(intent)))
+            }
 }
 
 /// Resolve the projection at the admitted owner/root before choosing the audit row.
@@ -99,8 +107,8 @@ fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Translate>(
         forall|key:&[u8]| #[trigger] validate.requires((key,)),
         forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
     ensures recovered != Some(requested) ==> out == Err(4u8),
-        out matches Ok(Some(intent)) ==> captured_decode_witness(owner,requested,generation,capture,
-            (graph_version,version,plain,chunked),maximum,namespace,key,digest@,check,decode,intent),
+        out matches Ok(row) ==> captured_decode_witness(owner,requested,generation,capture,
+            (graph_version,version,plain,chunked),maximum,namespace,key,digest@,check,decode,row),
 {
     let AuditStorageCapture { current,staged,warm,lifecycle,recovery,pending,index,current_pending,
         current_index,reader,format } = capture;
@@ -276,16 +284,16 @@ fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Translate>(
         plain,chunked,version,maximum,fanout,owner,generation,current,staged,warm,lifecycle,recovery,
         pending,index,current_pending,current_index,reader,format,hash,identify,digest);
     proof {
-        if let Ok(Some(intent)) = &out {
+        if let Ok(row) = &out {
             let records = |k:ObjectId,r:ObjectRecord| staged_or_durable(k,r,staged@,warm,*owner,
                 pending_records(pending@),current_pending@.dom().union(current_index@.dom()),
                 generation,current,index@,reader.file.image(),format.scheme,digest@);
             assert(records =~= captured_records(owner,generation,capture,digest@));
             assert(source@ =~= captured_owner_records(owner,generation,capture,digest@));
             assert(decoded_from_capture(owner,requested,graph_version,version,plain,chunked,maximum,namespace,key,
-                source@,records,check,decode,*intent));
+                source@,records,check,decode,*row));
             assert(captured_decode_witness(owner,requested,generation,capture,
-                (graph_version,version,plain,chunked),maximum,namespace,key,digest@,check,decode,*intent));
+                (graph_version,version,plain,chunked),maximum,namespace,key,digest@,check,decode,*row));
         }
     }
     out
@@ -374,14 +382,14 @@ spec fn captured_owner_records<D,M>(owner:&u64,generation:u64,c:AuditStorageCapt
 spec fn captured_decode_witness<D,M,Check,Decode,Intent>(
     owner:&u64,root:crate::RootState,generation:u64,c:AuditStorageCapture<'_,D,M>,
     versions:(ObjectFormatVersion,ObjectFormatVersion,ObjectFormatVersion,ObjectFormatVersion),
-    maximum:u32,namespace:&str,key:&str,digest:spec_fn(ObjectRecord)->Seq<u8>,check:Check,decode:Decode,intent:Intent,
+    maximum:u32,namespace:&str,key:&str,digest:spec_fn(ObjectRecord)->Seq<u8>,check:Check,decode:Decode,row:Option<Intent>,
 ) -> bool where M:crate::positional_read::Media, Check:Fn(&[u8])->Option<u8>,
     Decode:FnOnce(&Vec<u8>)->Result<Intent,u8>,
 {
     let record = captured_records(owner,generation,c,digest);
     let source = captured_owner_records(owner,generation,c,digest);
     decoded_from_capture(owner,root,versions.0,versions.1,versions.2,versions.3,maximum,namespace,key,
-        source,record,check,decode,intent)
+        source,record,check,decode,row)
 }
 
 /// Compose guarded root selection with the captured projection and row decoder.
@@ -428,21 +436,20 @@ fn decode_guarded_audit_row<'a,G,D,M,H,I,Validate,Check,Decode,Intent,Translate,
         acquired == Ok(guard) && root == requested
         && select.ensures((&guard,&owner),Some((root,generation)))
         && materialize.ensures((guard,root,generation),Ok(c))
-        && (row matches Some(intent) ==>
-            captured_decode_witness(&owner,root,generation,c,versions,maximum,namespace,key,digest@,check,decode,intent)),
+        && captured_decode_witness(&owner,root,generation,c,versions,maximum,namespace,key,digest@,check,decode,row),
         acquired matches Err(error) ==> out == Err(error),
 {
     let read = |p:u64,root:crate::RootState,generation:u64,c:AuditStorageCapture<'a,D,M>|
         -> (result:Result<Option<Intent>,u8>)
         requires well_formed_audit_capture(c),
-        ensures result matches Ok(Some(intent)) ==>
-            captured_decode_witness(&p,root,generation,c,versions,maximum,namespace,key,digest@,check,decode,intent),
+        ensures result matches Ok(row) ==>
+            captured_decode_witness(&p,root,generation,c,versions,maximum,namespace,key,digest@,check,decode,row),
     {
         let result = decode_projection_audit_row(namespace,key,root,Some(root),versions.0,translate,validate,check,decode,
             versions.2,versions.3,versions.1,maximum,fanout,&p,generation,c,hash,identify,digest);
         proof {
-            if let Ok(Some(intent)) = &result {
-                assert(captured_decode_witness(&p,root,generation,c,versions,maximum,namespace,key,digest@,check,decode,*intent));
+            if let Ok(row) = &result {
+                assert(captured_decode_witness(&p,root,generation,c,versions,maximum,namespace,key,digest@,check,decode,*row));
             }
         }
         result
