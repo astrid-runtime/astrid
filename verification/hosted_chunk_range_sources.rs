@@ -6,60 +6,25 @@ use vstd::prelude::*;
 mod projection {
     use super::*;
     verus! {
-/// Decode the exact record obtained from a captured durable source.
-pub(super) fn captured_projection_head<D,M,H,I,F>(id:ObjectId,owner:&u64,generation:u64,current:u64,
-    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
-    lifecycle:u8,recovery:Result<(),u8>,
-    pending:&std::collections::BTreeMap<ObjectId,
-        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
-    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
-    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
-    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
-    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
-    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>,
-    version:ObjectFormatVersion,check:F)
+/// Decode the exact record supplied by the addressed audit graph reader.
+fn captured_projection_head<F,L>(id:ObjectId,owner:&u64,version:ObjectFormatVersion,
+    check:F,load:L,source:Ghost<spec_fn(u64,ObjectId,ObjectRecord)->bool>)
     -> (out:Result<crate::delta_chain::Head,u8>)
-    where M:crate::positional_read::Media,
-        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy, F:Fn(&[u8])->Option<u8>+Copy,
-    requires vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
-        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
-        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
-        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
-        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
-        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
-        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
-        vstd::std_specs::btree::btree_map_inv(current_pending),
-        vstd::std_specs::btree::btree_map_inv(current_index),
-        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
-        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
-        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+    where F:Fn(&[u8])->Option<u8>+Copy,
+        L:Fn(&u64,ObjectId)->Result<std::sync::Arc<ObjectRecord>,u8>,
+    requires load.requires((owner,id)),
+        forall|r:std::sync::Arc<ObjectRecord>| #[trigger] load.ensures((owner,id),Ok(r)) ==>
+            (source@)(*owner,id,*r),
         forall|key:&[u8]| #[trigger] check.requires((key,)),
-    ensures out matches Ok(head) ==> exists|record:ObjectRecord|
-        #[trigger] crate::projection_record::valid(&record,version,crate::projection_record::ROOT_LABEL,check,Ok(head))
-        && staged_or_durable(id,record,Map::empty(),warm,*owner,pending_records(pending@),
-            current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@),
+    ensures out matches Ok(head) ==>
+        crate::hosted_audit_replay::recovery_row::admitted_projection_record(owner,id,version,check,head,source@),
 {
-    let fetch = |p:&u64,key:ObjectId| -> (result:Result<std::sync::Arc<ObjectRecord>,u8>)
-        requires p == owner, key == id,
-        ensures result matches Ok(record) ==>
-            staged_or_durable(id,*record,Map::empty(),warm,*owner,pending_records(pending@),
-                current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@),
-    {
-        let staged = std::collections::BTreeMap::<ObjectId,ObjectRecord>::new();
-        assert(staged@ =~= Map::empty());
-        match captured_object(key,p,generation,current,&staged,warm,lifecycle,recovery,pending,index,
-            current_pending,current_index,reader,format,hash,identify,digest) {
-            Ok(Some(record)) => Ok(std::sync::Arc::new(record)),
-            _ => Err(1u8),
-        }
-    };
-    match crate::projection_record::read_at(owner,id,version,crate::projection_record::ROOT_LABEL,fetch,check) {
+    match crate::projection_record::read_at(owner,id,version,crate::projection_record::ROOT_LABEL,load,check) {
         Ok(head) => {
             proof {
-                let record = choose|r:std::sync::Arc<ObjectRecord>| #[trigger] fetch.ensures((owner,id),Ok(r))
+                let record = choose|r:std::sync::Arc<ObjectRecord>| #[trigger] load.ensures((owner,id),Ok(r))
                     && crate::projection_record::valid(&*r,version,crate::projection_record::ROOT_LABEL,check,Ok(head));
-                assert(staged_or_durable(id,*record,Map::empty(),warm,*owner,pending_records(pending@),
-                    current_pending@.dom().union(current_index@.dom()),generation,current,index@,reader.file.image(),format.scheme,digest@));
+                assert((source@)(*owner,id,*record));
             }
             Ok(head)
         },
@@ -77,39 +42,22 @@ spec fn captured_source<D>(warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecor
         staged_or_durable(k,r,Map::empty(),warm,p,pending_records(pending),members,generation,current,index,image,scheme,digest)
 }
 
-/// Replay every predecessor from the same captured durable source.
-/// Decode the exact record obtained from a captured durable source.
-fn replay_captured_projection<'a,D,M,H,I,F,S,Measure,Start,K,W,A>(id:ObjectId,owner:&'a u64,generation:u64,current:u64,
-    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
-    lifecycle:u8,recovery:Result<(),u8>,
-    pending:&std::collections::BTreeMap<ObjectId,
-        crate::overlay_object::Object<std::sync::Arc<ObjectRecord>,crate::ArenaLocation,D>>,
-    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
-    current_pending:&std::collections::BTreeMap<ObjectId,u64>,
-    current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
-    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
-    hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>,
-    version:ObjectFormatVersion,check:F,measure:Measure,start:Start,values:(K,W),translate:A)
+/// Replay every predecessor from the same addressed graph as the selected root.
+fn replay_captured_projection<'a,F,L,S,Measure,Start,K,W,A>(id:ObjectId,owner:&'a u64,
+    version:ObjectFormatVersion,check:F,load:L,source:Ghost<spec_fn(u64,ObjectId,ObjectRecord)->bool>,
+    measure:Measure,start:Start,values:(K,W),translate:A)
     -> (out:Result<crate::memo_projection::Projection<()>,u8>)
-    where M:crate::positional_read::Media,
-        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy, F:Fn(&[u8])->Option<u8>+Copy,
+    where F:Fn(&[u8])->Option<u8>+Copy,
+        L:Fn(&u64,ObjectId)->Result<std::sync::Arc<ObjectRecord>,u8>+Copy,
         Measure:FnOnce(&u64,Option<ObjectId>)->Result<crate::projection_recovery::Measured<(),()>,u8>,
         Start:FnOnce(&'a u64)->S,
         K:Fn(S,Option<ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),u8>+Copy,
         W:Fn(S,&crate::checkpoint_value::ValueSlot)->Result<(S,Vec<u8>),u8>+Copy,
         A:Fn(ObjectId,crate::delta_totals::ApplyError<u8>)->u8,
-    requires vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
-        vstd::laws_cmp::obeys_cmp_concrete_eq::<std::sync::Arc<u64>>(),
-        vstd::laws_cmp::obeys_cmp::<(u64,ObjectId)>(),
-        vstd::laws_cmp::obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
-        vstd::std_specs::cmp::borrowed_key_ordering_matches::<std::sync::Arc<u64>,u64>(),
-        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
-        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(index),
-        vstd::std_specs::btree::btree_map_inv(current_pending),
-        vstd::std_specs::btree::btree_map_inv(current_index),
-        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
-        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
-        forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
+    requires vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|p:&u64,k:ObjectId| #[trigger] load.requires((p,k)),
+        forall|p:&u64,k:ObjectId,r:std::sync::Arc<ObjectRecord>| #[trigger] load.ensures((p,k),Ok(r)) ==>
+            (source@)(*p,k,*r),
         forall|key:&[u8]| #[trigger] check.requires((key,)),
         forall|tree:Option<ObjectId>| #[trigger] measure.requires((owner,tree)),
         start.requires((owner,)),
@@ -117,22 +65,16 @@ fn replay_captured_projection<'a,D,M,H,I,F,S,Measure,Start,K,W,A>(id:ObjectId,ow
         forall|s:S,v:&crate::checkpoint_value::ValueSlot| #[trigger] values.1.requires((s,v)),
         forall|id:ObjectId,e:crate::delta_totals::ApplyError<u8>| #[trigger] translate.requires((id,e)),
     ensures out matches Ok(projection) ==> exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
-        #[trigger] crate::hosted_audit_replay::recovery_row::admitted_chain(owner,id,version,check,chain,end,projection,
-            captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
-                generation,current,index@,reader.file.image(),format.scheme,digest@))
+        #[trigger] crate::hosted_audit_replay::recovery_row::admitted_chain(owner,id,version,check,chain,end,projection,source@)
         && (exists|m:crate::projection_recovery::Measured<(),()>,history:Seq<crate::delta_replay::Cursor<(S,crate::overlay::OverlayMap)>>|
             #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals
             && #[trigger] crate::projection_recovery::chain_batches(owner,id,chain,m,start,values.0,values.1,history,(projection,()))),
-
 {
     use crate::hosted_audit_replay::recovery_row::{admitted_chain,admitted_projection_record,replay_audit_projection,step_head};
-    let source = Ghost(captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
-        generation,current,index@,reader.file.image(),format.scheme,digest@));
     let fetch = |p:&u64,k:ObjectId| -> (result:Result<crate::delta_chain::Head,u8>)
         ensures result matches Ok(head) ==> admitted_projection_record(p,k,version,check,head,source@),
     {
-        captured_projection_head(k,p,generation,current,warm,lifecycle,recovery,pending,index,
-            current_pending,current_index,reader,format,hash,identify,digest,version,check)
+        captured_projection_head(k,p,version,check,load,source)
     };
     let result = replay_audit_projection(owner,id,fetch,measure,start,values,translate);
     proof {
@@ -1102,7 +1044,8 @@ fn collect_captured_objects<L>(
         forall|id:ObjectId,l:ObjectRecord,r:ObjectRecord|
             #![trigger (source@)(*owner,id,l), (source@)(*owner,id,r)]
             (source@)(*owner,id,l) && (source@)(*owner,id,r) ==> l.same_contents(&r),
-    ensures out matches Ok(records) ==> forall|id:ObjectId| #[trigger] records@.contains_key(id) ==>
+    ensures out matches Ok(records) ==> vstd::std_specs::btree::btree_map_inv(&records)
+        && forall|id:ObjectId| #[trigger] records@.contains_key(id) ==>
         exists|record:ObjectRecord| #[trigger] (source@)(*owner,id,record) && records@[id].same_contents(&record),
 {
     let ghost domain = candidates@.filter(|id:ObjectId| exists|r:ObjectRecord| #[trigger] (source@)(*owner,id,r));
@@ -1159,10 +1102,11 @@ fn collect_durable_audit_records<D,M,H,I>(root:ObjectId,owner:&u64,generation:u6
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
         forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
         forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
-    ensures out matches Ok(records) ==> forall|id:ObjectId| #[trigger] records@.contains_key(id) ==>
-        exists|record:ObjectRecord| #[trigger] staged_or_durable(id,record,Map::empty(),warm,*owner,
-            pending_records(pending@),current_pending@.dom().union(current_index@.dom()),generation,current,
-            index@,reader.file.image(),format.scheme,digest@) && records@[id].same_contents(&record),
+    ensures out matches Ok(records) ==> vstd::std_specs::btree::btree_map_inv(&records)
+        && forall|id:ObjectId| #[trigger] records@.contains_key(id) ==>
+            staged_or_durable(id,records@[id],Map::empty(),warm,*owner,
+                pending_records(pending@),current_pending@.dom().union(current_index@.dom()),generation,current,
+                index@,reader.file.image(),format.scheme,digest@),
 {
     let members = Ghost(current_pending@.dom().union(current_index@.dom()));
     let source = Ghost(captured_source(warm,pending@,members@,generation,current,index@,
@@ -1196,7 +1140,36 @@ fn collect_durable_audit_records<D,M,H,I>(root:ObjectId,owner:&u64,generation:u6
                 (generation,current),index@,reader.file.image(),format.scheme,digest@);
         }
     }
-    collect_captured_objects(root,owner,load,source,candidates,reject)
+    let out = collect_captured_objects(root,owner,load,source,candidates,reject);
+    proof {
+        if let Ok(records) = &out {
+            assert forall|id:ObjectId| #[trigger] records@.contains_key(id) implies
+                staged_or_durable(id,records@[id],Map::empty(),warm,*owner,pending_records(pending@),
+                    members@,generation,current,index@,reader.file.image(),format.scheme,digest@) by {
+                let original = choose|r:ObjectRecord| #[trigger] (source@)(*owner,id,r)
+                    && records@[id].same_contents(&r);
+                assert((source@)(*owner,id,original));
+                copy_captured_record(id,records@[id],original,Map::empty(),warm,*owner,pending_records(pending@),
+                    members@,(generation,current),index@,reader.file.image(),format.scheme,digest@);
+            }
+        }
+    }
+    out
+}
+
+/// Copy the admitted record at the requested address in the owning closure.
+fn load_collected_record(id:ObjectId,records:&std::collections::BTreeMap<ObjectId,ObjectRecord>)
+    -> (out:Option<ObjectRecord>)
+    requires vstd::laws_cmp::obeys_cmp::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(records),
+    ensures out.is_some() == records@.contains_key(id),
+        out matches Some(record) ==> record.same_contents(&records@[id]),
+{
+    match crate::closure_load::preloaded(id,records) {
+        Ok(record) => Some(record.owned_record()),
+        Err(_) => None,
+    }
 }
 
 /// Require the same generation for the locations, reader and current engine state.
@@ -1276,26 +1249,37 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
     use crate::hosted_audit_replay::recovery_row::{audit_graph_selected,admitted_chain,decode_audit_root_graph};
     let source = Ghost(captured_source(warm,pending@,current_pending@.dom().union(current_index@.dom()),
         generation,current,index@,reader.file.image(),format.scheme,digest@));
-    let graph = |p:&u64,id:ObjectId| -> (out:Result<std::sync::Arc<ObjectRecord>,u8>)
-        ensures out matches Ok(r) ==> (source@)(*p,id,*r),
-    {
-        let staged = std::collections::BTreeMap::<ObjectId,ObjectRecord>::new();
-        assert(staged@ =~= Map::empty());
-        match captured_object(id,p,generation,current,&staged,warm,lifecycle,recovery,pending,index,
-            current_pending,current_index,reader,format,hash,identify,digest) {
-            Ok(Some(record)) => Ok(std::sync::Arc::new(record)),
-            _ => Err(errors.1),
-        }
+    let collected = match collect_durable_audit_records(requested.commit,owner,generation,current,
+        warm,lifecycle,recovery,pending,index,current_pending,current_index,reader,format,hash,identify,
+        digest,errors.1) {
+        Ok(records) => records,
+        Err(_) => return Err(errors.1),
     };
+    let records = &collected;
     let load = |id:ObjectId| -> (out:Result<Option<ObjectRecord>,u8>)
         ensures out matches Ok(Some(record)) ==> (source@)(*owner,id,record),
     {
-        let staged = std::collections::BTreeMap::<ObjectId,ObjectRecord>::new();
-        assert(staged@ =~= Map::empty());
-        match captured_object(id,owner,generation,current,&staged,warm,lifecycle,recovery,pending,index,
-            current_pending,current_index,reader,format,hash,identify,digest) {
-            Ok(record) => Ok(record),
-            Err(_) => Err(errors.1),
+        let out = load_collected_record(id,records);
+        proof {
+            if let Some(record) = &out {
+                assert(records@.contains_key(id));
+                copy_captured_record(id,*record,records@[id],Map::empty(),warm,*owner,pending_records(pending@),
+                    current_pending@.dom().union(current_index@.dom()),(generation,current),index@,
+                    reader.file.image(),format.scheme,digest@);
+                assert((source@)(*owner,id,*record));
+            }
+        }
+        Ok(out)
+    };
+    let graph = |p:&u64,id:ObjectId| -> (out:Result<std::sync::Arc<ObjectRecord>,u8>)
+        ensures out matches Ok(r) ==> (source@)(*p,id,*r),
+    {
+        if *p != *owner {
+            return Err(errors.1);
+        }
+        match load(id)? {
+            Some(record) => Ok(std::sync::Arc::new(record)),
+            None => Err(errors.1),
         }
     };
     let spill_source = Ghost(|id:ObjectId| choose|record:ObjectRecord| #[trigger] (source@)(*owner,id,record));
@@ -1456,8 +1440,8 @@ fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
             && captured_measurement(owner,chain.tree,chain.totals,value_check@,version,source@)
             && captured_replay_bytes(owner,chain,projection,versions,maximum,source@,version),
     {
-        let result = replay_captured_projection(head,owner,generation,current,warm,lifecycle,recovery,pending,index,
-            current_pending,current_index,reader,format,hash,identify,digest,version,check,measure,start,(lookup_value,read_value),translate);
+        let result = replay_captured_projection(head,owner,version,check,graph,source,
+            measure,start,(lookup_value,read_value),translate);
         proof {
             if let Ok(projection) = &result {
                 let (chain,end) = choose|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
@@ -1718,6 +1702,32 @@ proof fn same_content_witness(left:&ObjectRecord,right:&ObjectRecord,common:&Obj
         (#[trigger] left.contents().3[i]).fields() == (#[trigger] right.contents().3[i]).fields() by {
         assert(left.contents().3[i].fields() == common.contents().3[i].fields());
         assert(right.contents().3[i].fields() == common.contents().3[i].fields());
+    }
+}
+
+/// Copying logical contents preserves membership in the same captured source.
+proof fn copy_captured_record(id:ObjectId,copy:ObjectRecord,original:ObjectRecord,staged:Map<ObjectId,ObjectRecord>,
+    warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,owner:u64,
+    pending:Map<ObjectId,ObjectRecord>,members:Set<ObjectId>,generations:(u64,u64),
+    index:Map<ObjectId,crate::ArenaLocation>,image:Seq<u8>,scheme:crate::root_wire::Scheme,
+    digest:spec_fn(ObjectRecord)->Seq<u8>)
+    requires copy.same_contents(&original),
+        staged_or_durable(id,original,staged,warm,owner,pending,members,generations.0,generations.1,index,image,scheme,digest),
+    ensures staged_or_durable(id,copy,staged,warm,owner,pending,members,generations.0,generations.1,index,image,scheme,digest),
+{
+    if staged.contains_key(id) {
+        same_content_witness(&copy,&staged[id],&original);
+    } else if warm.is_some() && warm.unwrap().0 == owner && warm.unwrap().1 == id {
+        same_content_witness(&copy,&*warm.unwrap().2,&original);
+    } else if pending.contains_key(id) {
+        same_content_witness(&copy,&pending[id],&original);
+    } else {
+        let body = image.subrange(index[id].offset as int+52,
+            index[id].offset as int+52+index[id].payload_len);
+        let wire = choose|r:ObjectRecord| #[trigger] crate::verified_record::record_at(body,40,scheme,r)
+            && original.same_contents(&r) && digest(r) == id.digest();
+        same_content_witness(&copy,&wire,&original);
+        assert(authentic_child(id,copy,index,image,scheme,digest));
     }
 }
 

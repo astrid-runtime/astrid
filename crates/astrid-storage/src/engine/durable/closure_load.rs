@@ -198,6 +198,7 @@ pub(super) fn collect_captured<E,Load:Fn(ObjectId)->Result<ObjectRecord,E>+Copy>
             expected@.contains_key(id) && record.same_contents(&expected@[id]),
     ensures out matches Ok(records) ==> {
         let graph = expected@.map_values(|record:ObjectRecord| walk::children(record.contents().3));
+        &&& btree_map_inv(&records)
         &&& walk::closed(root,Set::empty(),graph,records@.dom())
         &&& (forall|nodes:Set<ObjectId>| #[trigger] walk::closed(root,Set::empty(),graph,nodes) ==> records@.dom().subset_of(nodes))
         &&& (forall|id:ObjectId| #[trigger] records@.contains_key(id) ==>

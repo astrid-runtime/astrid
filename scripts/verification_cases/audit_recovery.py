@@ -1106,8 +1106,8 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(
             text,
-            "match captured_object(key,p,generation,current,&staged,warm,lifecycle,recovery,pending,index,",
-            "match captured_object(ObjectId::new([0;32]),p,generation,current,&staged,warm,lifecycle,recovery,pending,index,",
+            "crate::projection_record::read_at(owner,id,version,crate::projection_record::ROOT_LABEL,load,check)",
+            "crate::projection_record::read_at(owner,ObjectId::new([0;32]),version,crate::projection_record::ROOT_LABEL,load,check)",
         ),
     )
     yield (
@@ -1124,8 +1124,8 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(
             text,
-            "replay_captured_projection(head,owner,generation,current,warm,lifecycle,recovery,pending,index,",
-            "replay_captured_projection(ObjectId::new([0;32]),owner,generation,current,warm,lifecycle,recovery,pending,index,",
+            "replay_captured_projection(head,owner,version,check,graph,source,",
+            "replay_captured_projection(ObjectId::new([0;32]),owner,version,check,graph,source,",
         ),
     )
     yield (
@@ -1142,8 +1142,8 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(
             text,
-            "match captured_object(id,owner,generation,current,&staged,warm,lifecycle,recovery,pending,index,\n            current_pending,current_index,reader,format,hash,identify,digest) {\n            Ok(record) => Ok(record),",
-            "match captured_object(ObjectId::new([0;32]),owner,generation,current,&staged,warm,lifecycle,recovery,pending,index,\n            current_pending,current_index,reader,format,hash,identify,digest) {\n            Ok(record) => Ok(record),",
+            "let out = load_collected_record(id,records);",
+            "let out = load_collected_record(ObjectId::new([0;32]),records);",
         ),
     )
     yield (
