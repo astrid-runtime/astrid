@@ -1492,6 +1492,15 @@ def audit_durability_consumers():
         ),
     )
     yield (
+        "fresh retry reuses the old arena index",
+        Path("verification/hosted_batch_slots.rs"),
+        lambda text: replace_once(
+            text,
+            "let placement = if generation == fresh {newer} else {older};",
+            "let placement = older;",
+        ),
+    )
+    yield (
         "fresh retry reuses the stale pending table",
         Path("verification/hosted_batch_slots.rs"),
         lambda text: replace_once(

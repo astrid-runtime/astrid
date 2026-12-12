@@ -490,6 +490,8 @@ pub(super) fn captured_index_selects_the_authenticated_record<D,M,H,I>(
         forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
     ensures
         !index@.contains_key(id) ==> out == Ok(crate::read_admission::Attempt::Missing),
+        index@.contains_key(id) && reader.generation != generation
+            ==> out == Ok(crate::read_admission::Attempt::Retry),
         out matches Ok(crate::read_admission::Attempt::Found(owned)) ==> index@.contains_key(id)
             && reader.generation == generation
             && exists|record:ObjectRecord, bytes:Vec<u8>|
@@ -516,6 +518,7 @@ pub(super) fn captured_index_selects_the_authenticated_record<D,M,H,I>(
                 entry.pending.is_none(), entry.location == index@.get(id),
             ensures
                 !index@.contains_key(id) ==> result == Ok(Attempt::Missing),
+                index@.contains_key(id) && reader.generation != generation ==> result == Ok(Attempt::Retry),
                 result matches Ok(Attempt::Found(owned)) ==> index@.contains_key(id)
                     && reader.generation == generation
                     && exists|record:ObjectRecord, bytes:Vec<u8>|
@@ -536,6 +539,75 @@ pub(super) fn captured_index_selects_the_authenticated_record<D,M,H,I>(
             result
         },
     )
+}
+
+/// After the reader advances, authenticate bytes from the freshly sampled index location.
+fn recapture_indexed_after_generation_change<D,M,H,I>(
+    owner:&u64,id:ObjectId,stale:u64,
+    pending:&std::collections::BTreeMap<ObjectId,
+        crate::overlay_object::Object<Arc<ObjectRecord>,crate::ArenaLocation,D>>,
+    older:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    newer:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,hash:H,identify:I,
+) -> (out:Result<Option<ObjectRecord>,CapturedEntryError<M::Error>>)
+    where M:crate::positional_read::Media,
+        H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy,I:FnOnce(&ObjectRecord)->[u8;32]+Copy,
+    requires stale != reader.generation,
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(pending),vstd::std_specs::btree::btree_map_inv(older),
+        vstd::std_specs::btree::btree_map_inv(newer),
+        !pending@.contains_key(id),older@.contains_key(id),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok(Some(owned)) ==> newer@.contains_key(id)
+        && exists|record:ObjectRecord,bytes:Vec<u8>|
+            #[trigger] owned.same_contents(&record)
+            && #[trigger] crate::verified_record::record_at(bytes@,40,format.scheme,record)
+            && bytes@ == reader.file.image().subrange(newer@[id].offset as int+52,
+                newer@[id].offset as int+52+newer@[id].payload_len)
+            && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest)
+                && digest@ == id.digest()),
+{
+    use crate::read_admission::{Attempt,read_until_current,retry_trace};
+    let fresh = reader.generation();
+    let probe = |generation:u64,p:&u64,key:ObjectId|
+        -> (out:Result<(u64,Option<ObjectRecord>),CapturedEntryError<M::Error>>)
+        requires p == owner,key == id,
+        ensures out == Ok((generation,None)),
+    { Ok((generation,None)) };
+    let read = |generation:u64,p:&u64,key:ObjectId|
+        -> (out:Result<(u64,Attempt<ObjectRecord>),CapturedEntryError<M::Error>>)
+        requires p == owner,key == id,
+        ensures generation != fresh ==> out == Ok((fresh,Attempt::Retry)),
+            out matches Ok((_,Attempt::Found(owned))) ==> generation == fresh && newer@.contains_key(id)
+                && exists|record:ObjectRecord,bytes:Vec<u8>|
+                    #[trigger] owned.same_contents(&record)
+                    && #[trigger] crate::verified_record::record_at(bytes@,40,format.scheme,record)
+                    && bytes@ == reader.file.image().subrange(newer@[id].offset as int+52,
+                        newer@[id].offset as int+52+newer@[id].payload_len)
+                    && (exists|digest:[u8;32]| #[trigger] identify.ensures((&record,),digest)
+                        && digest@ == id.digest()),
+    {
+        let placement = if generation == fresh {newer} else {older};
+        let attempt = captured_index_selects_the_authenticated_record(
+            p,key,generation,pending,placement,reader,format,hash,identify,
+        )?;
+        Ok((fresh,attempt))
+    };
+    let out = read_until_current(owner,id,stale,probe,read);
+    proof {
+        if let Ok(Some(owned)) = &out {
+            assert forall|before:u64,after:u64| !#[trigger]
+                probe.ensures((before,owner,id),Ok((after,Some(*owned)))) by {}
+            let (before,sampled,after,steps) = choose|before:u64,sampled:u64,after:u64,steps:Seq<(u64,u64)>|
+                probe.ensures((before,owner,id),Ok((sampled,None)))
+                && retry_trace(owner,id,stale,before,probe,read,steps)
+                && read.ensures((sampled,owner,id),Ok((after,Attempt::Found(*owned))));
+            assert(read.ensures((sampled,owner,id),Ok((after,Attempt::Found(*owned)))));
+            assert(sampled == fresh && before == fresh && steps.len() > 0);
+        }
+    }
+    out
 }
 
 /// Follow an actual confirmed frame through both warm-cache gates. A reference-free
