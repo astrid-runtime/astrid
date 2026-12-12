@@ -426,9 +426,72 @@ fn measure_checkpoint<Page,F>(
     Ok(crate::projection_recovery::Measured {root:tree,totals,boundary:(),validation:()})
 }
 
+spec fn replay_value_bytes<L>(
+    slot:&crate::checkpoint_value::ValueSlot,bytes:Vec<u8>,
+    versions:(ObjectFormatVersion,ObjectFormatVersion,ObjectFormatVersion),maximum:u32,
+    load:L,source:spec_fn(ObjectId)->ObjectRecord,
+) -> bool where L:Fn(ObjectId)->Result<Option<ObjectRecord>,u8> {
+    match *slot {
+        crate::checkpoint_value::ValueSlot::Inline(data) => bytes@ == data@,
+        crate::checkpoint_value::ValueSlot::Spilled {object,length} => exists|record:ObjectRecord|
+            #[trigger] load.ensures((object,),Ok(Some(record)))
+            && if record.contents().1 == versions.1.number() {
+                crate::hosted_audit_replay::recovery_row::chunked_intent_bytes(&record,length,maximum,bytes,load,source)
+            } else {
+                crate::spill_record::valid_payload(&record,versions.0,length) && bytes@ == record.contents().2
+            },
+    }
+}
+
+/// Reconstruct the exact bytes of a checkpoint or delta slot before replay accounts for it.
+fn resolve_replay_value<L,B>(
+    slot:&crate::checkpoint_value::ValueSlot,
+    versions:(ObjectFormatVersion,ObjectFormatVersion,ObjectFormatVersion),maximum:u32,
+    load:L,read:B,reject:u8,source:Ghost<spec_fn(ObjectId)->ObjectRecord>,
+) -> (out:Result<Vec<u8>,u8>)
+    where L:Fn(ObjectId)->Result<Option<ObjectRecord>,u8>+Copy,
+        B:Fn(Vec<ObjectId>)->Result<Vec<Option<ObjectRecord>>,u8>+Copy,
+    requires forall|id:ObjectId| #[trigger] load.requires((id,)),
+        forall|ids:Vec<ObjectId>| #[trigger] read.requires((ids,)),
+        forall|ids:Vec<ObjectId>,rows:Vec<Option<ObjectRecord>>,i:int|
+            #[trigger] read.ensures((ids,),Ok(rows)) && 0 <= i < ids.len() && i < rows.len()
+            && (#[trigger] rows@[i]).is_some() ==> rows@[i].unwrap().same_contents(&(source@)(ids@[i])),
+    ensures out matches Ok(bytes) ==> replay_value_bytes(slot,bytes,versions,maximum,load,source@),
+{
+    let load_slot = |id:ObjectId| -> (out:Result<ObjectRecord,u8>)
+        ensures out matches Ok(record) ==> load.ensures((id,),Ok(Some(record))),
+    { load(id)?.ok_or(reject) };
+    let chunk = |_:ObjectId,length:u64,record:&ObjectRecord| -> (out:Result<Vec<u8>,u8>)
+        ensures out matches Ok(bytes) ==>
+            crate::hosted_audit_replay::recovery_row::chunked_intent_bytes(record,length,maximum,bytes,load,source@),
+    {
+        crate::hosted_audit_replay::recovery_row::reconstruct_chunked_slot(
+            record,length,maximum,versions.2,load,read,reject,source,
+        )
+    };
+    match crate::spill_record::resolve(slot,versions.0,versions.1,load_slot,chunk) {
+        Ok(bytes) => {
+            proof {
+                if let crate::checkpoint_value::ValueSlot::Spilled {object,length} = *slot {
+                    let record = choose|r:ObjectRecord| #[trigger] load_slot.ensures((object,),Ok(r))
+                        && if r.contents().1 == versions.1.number() {
+                            chunk.ensures((object,length,&r),Ok(bytes))
+                        } else {
+                            crate::spill_record::valid_payload(&r,versions.0,length) && bytes@ == r.contents().2
+                        };
+                    assert(load.ensures((object,),Ok(Some(record))));
+                }
+            }
+            Ok(bytes)
+        },
+        Err(crate::spill_record::ResolveError::Source(error)) => Err(error),
+        Err(crate::spill_record::ResolveError::Invalid(_)) => Err(reject),
+    }
+}
+
 /// Decode the selected audit intent after replaying its captured durable projection.
-fn decode_captured_audit<'a,D,M,H,I,F,S,Start,K,W,A,Decode,R>(
-    namespace:&str,key:&str,owner:&'a u64,requested:crate::RootState,recovered:Option<crate::RootState>,
+fn decode_captured_audit<D,M,H,I,F,A,Decode,R>(
+    namespace:&str,key:&str,owner:&u64,requested:crate::RootState,recovered:Option<crate::RootState>,
     generation:u64,current:u64,
     warm:&Option<(u64,ObjectId,std::sync::Arc<ObjectRecord>)>,
     lifecycle:u8,recovery:Result<(),u8>,
@@ -439,15 +502,12 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Start,K,W,A,Decode,R>(
     current_index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
     reader:&crate::read_admission::Reader<M>,format:crate::indexed_frame::Format,
     hash:H,identify:I,digest:Ghost<spec_fn(ObjectRecord)->Seq<u8>>,
-    version:ObjectFormatVersion,check:F,start:Start,values:(K,W),translate:A,
+    version:ObjectFormatVersion,check:F,translate:A,
     versions:(ObjectFormatVersion,ObjectFormatVersion,ObjectFormatVersion),
     maximum:u32,decode:Decode,errors:(u8,u8,u8),
 ) -> (out:Result<Option<R>,u8>)
     where M:crate::positional_read::Media,
         H:FnOnce([u8;8],u64,&[u8])->[u8;32]+Copy, I:FnOnce(&ObjectRecord)->[u8;32]+Copy, F:Fn(&[u8])->Option<u8>+Copy,
-        Start:FnOnce(&'a u64)->S,
-        K:Fn(S,Option<ObjectId>,&Vec<u8>)->Result<(S,Option<Vec<u8>>),u8>+Copy,
-        W:Fn(S,&crate::checkpoint_value::ValueSlot)->Result<(S,Vec<u8>),u8>+Copy,
         A:Fn(ObjectId,crate::delta_totals::ApplyError<u8>)->u8,
         Decode:FnOnce(&Vec<u8>)->Result<R,u8>,
     requires vstd::laws_cmp::obeys_cmp::<std::sync::Arc<u64>>(),
@@ -463,9 +523,6 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Start,K,W,A,Decode,R>(
         forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
         forall|r:&ObjectRecord,d:[u8;32]| #[trigger] identify.ensures((r,),d) ==> d@ == (digest@)(*r),
         forall|key:&[u8]| #[trigger] check.requires((key,)),
-        start.requires((owner,)),
-        forall|s:S,t:Option<ObjectId>,key:&Vec<u8>| #[trigger] values.0.requires((s,t,key)),
-        forall|s:S,v:&crate::checkpoint_value::ValueSlot| #[trigger] values.1.requires((s,v)),
         forall|id:ObjectId,e:crate::delta_totals::ApplyError<u8>| #[trigger] translate.requires((id,e)),
         forall|bytes:Vec<u8>| #[trigger] decode.requires((&bytes,)),
     ensures recovered != Some(requested) ==> out == Err(errors.0),
@@ -575,6 +632,35 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Start,K,W,A,Decode,R>(
     {
         measure_checkpoint(tree,page,check_value,errors.1)
     };
+    let start = |_:&u64| ();
+    let read_value = |_:(),slot:&crate::checkpoint_value::ValueSlot| -> (out:Result<((),Vec<u8>),u8>)
+        ensures out matches Ok(((),bytes)) ==> replay_value_bytes(slot,bytes,versions,maximum,load,spill_source@),
+    {
+        let bytes = resolve_replay_value(slot,versions,maximum,load,read,errors.2,spill_source)?;
+        Ok(((),bytes))
+    };
+    let lookup_value = |_:(),tree:Option<ObjectId>,key:&Vec<u8>| -> (out:Result<((),Option<Vec<u8>>),u8>)
+        ensures out matches Ok(((),bytes)) ==> match tree {
+            None => bytes.is_none(),
+            Some(root) => match bytes {
+                None => crate::checkpoint_descent::finished((),root,key@,page,Ok(None)),
+                Some(raw) => exists|slot:crate::checkpoint_value::ValueSlot|
+                    #[trigger] crate::checkpoint_descent::finished((),root,key@,page,Ok(Some(slot)))
+                    && replay_value_bytes(&slot,raw,versions,maximum,load,spill_source@),
+            },
+        },
+    {
+        let slot = match crate::checkpoint_descent::lookup((),tree,key.as_slice(),page) {
+            Ok(slot) => slot,
+            Err(_) => return Err(errors.1),
+        };
+        if let Some(value) = slot {
+            let bytes = resolve_replay_value(&value,versions,maximum,load,read,errors.2,spill_source)?;
+            Ok(((),Some(bytes)))
+        } else {
+            Ok(((),None))
+        }
+    };
     let resolve = |p:&u64,head:ObjectId| -> (out:Result<crate::memo_projection::Projection<()>,u8>)
         requires p == owner,
         ensures out matches Ok(projection) ==> exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
@@ -582,7 +668,7 @@ fn decode_captured_audit<'a,D,M,H,I,F,S,Start,K,W,A,Decode,R>(
             && captured_measurement(owner,chain.tree,chain.totals,value_check@,version,source@),
     {
         let result = replay_captured_projection(head,owner,generation,current,warm,lifecycle,recovery,pending,index,
-            current_pending,current_index,reader,format,hash,identify,digest,version,check,measure,start,values,translate);
+            current_pending,current_index,reader,format,hash,identify,digest,version,check,measure,start,(lookup_value,read_value),translate);
         proof {
             if let Ok(projection) = &result {
                 let (chain,end) = choose|chain:crate::delta_chain::Chain,end:Option<ObjectId>|

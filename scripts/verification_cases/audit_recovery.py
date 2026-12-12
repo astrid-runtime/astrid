@@ -1043,8 +1043,8 @@ def audit_durability_consumers():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(
             text,
-            "                wrapper,length,maximum,file_version,load,read,retain_bytes,errors.2,source)?;",
-            "                wrapper,1,maximum,file_version,load,read,retain_bytes,errors.2,source)?;",
+            "reconstruct_chunked_slot(wrapper,length,maximum,file_version,load,read,errors.2,source)",
+            "reconstruct_chunked_slot(wrapper,1,maximum,file_version,load,read,errors.2,source)",
         ),
     )
     yield (
@@ -1324,5 +1324,14 @@ def audit_durability_consumers():
             text,
             "Ok(bytes) if u64::try_from(bytes.len()).ok() == Some(length) => Ok(bytes),",
             "Ok(bytes) => Ok(bytes),",
+        ),
+    )
+    yield (
+        "audit replay resolves a replacement without reading its slot",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "let bytes = resolve_replay_value(slot,versions,maximum,load,read,errors.2,spill_source)?;",
+            "let bytes = Vec::new();",
         ),
     )
