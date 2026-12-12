@@ -1372,8 +1372,8 @@ def audit_durability_consumers():
         Path("verification/hosted_chunk_range_sources.rs"),
         lambda text: replace_once(
             text,
-            "crate::spill_record::valid_payload(&record,versions.0,length) && bytes@ == record.contents().2\n            },\n    }\n}\n\nproof fn bind_captured_slot",
-            "crate::spill_record::valid_payload(&record,versions.0,length) && bytes@ == Seq::<u8>::empty()\n            },\n    }\n}\n\nproof fn bind_captured_slot",
+            "crate::spill_record::valid_payload(&record,versions.0,length) && bytes == record.contents().2\n            },\n    }\n}\n\nproof fn bind_captured_slot",
+            "crate::spill_record::valid_payload(&record,versions.0,length) && bytes == Seq::<u8>::empty()\n            },\n    }\n}\n\nproof fn bind_captured_slot",
         ),
     )
     yield (
@@ -1473,6 +1473,15 @@ def audit_durability_consumers():
             text,
             "&& checkpoint_spill_bytes(slot,bytes,plain,chunked,maximum,load,source@)\n                    ))",
             "&& true\n                    ))",
+        ),
+    )
+    yield (
+        "captured audit decoder discards the point reader result",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "crate::audit_binding::decode_intent_read(observed,",
+            "crate::audit_binding::decode_intent_read(Ok(Some(Vec::new())),",
         ),
     )
     yield (
