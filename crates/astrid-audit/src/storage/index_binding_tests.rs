@@ -60,36 +60,61 @@ async fn direct_and_paged_reads_bind_the_entry_id() {
 }
 
 #[tokio::test]
-async fn legacy_page_loads_a_matching_record() {
+async fn legacy_page_resumes_at_the_next_matching_record() {
     let storage = KvAuditStorage::in_memory();
-    let legacy_session = SessionId::new();
-    let legacy = test_entry(&legacy_session);
-    storage
-        .store
-        .set(
-            NS_ENTRIES,
-            &legacy.id.0.to_string(),
-            serde_json::to_vec(&legacy).unwrap(),
-        )
-        .await
-        .unwrap();
+    let session = SessionId::new();
+    let entries = [
+        test_entry(&session),
+        test_entry(&session),
+        test_entry(&session),
+    ];
+    for entry in &entries {
+        storage
+            .store
+            .set(
+                NS_ENTRIES,
+                &entry.id.0.to_string(),
+                serde_json::to_vec(entry).unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    let missing = AuditEntryId::new();
+    let ids = [&entries[0].id, &missing, &entries[1].id, &entries[2].id];
     storage
         .store
         .set(
             NS_SESSION_INDEX,
-            &legacy_session.0.to_string(),
-            serde_json::to_vec(&[&legacy.id]).unwrap(),
+            &session.0.to_string(),
+            serde_json::to_vec(&ids).unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(
+
+    assert!(
         storage
-            .get_session_entries_page(&legacy_session, None, 1)
+            .get_session_entries_page(&session, None, 0)
             .await
-            .unwrap()[0]
-            .1
-            .id,
-        legacy.id
+            .unwrap()
+            .is_empty()
+    );
+    let mut after = None;
+    for entry in &entries {
+        let mut page = storage
+            .get_session_entries_page(&session, after.as_deref(), 1)
+            .await
+            .unwrap();
+        assert_eq!(page.len(), 1);
+        let (cursor, row) = page.pop().unwrap();
+        assert_eq!(row.id, entry.id);
+        after = Some(cursor);
+    }
+    assert!(
+        storage
+            .get_session_entries_page(&session, after.as_deref(), 1)
+            .await
+            .unwrap()
+            .is_empty()
     );
 }
 
