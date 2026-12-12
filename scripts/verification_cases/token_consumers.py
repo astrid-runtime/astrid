@@ -53,6 +53,14 @@ def marker_batch_consumers():
             lambda s, a=clause, b=weaker: replace_once(s, a, b), membership,
         )
     projection = Path("crates/astrid-storage/src/kv/tree/memo_projection.rs")
+    yield (
+        "root header can lose the pinned projection",
+        projection,
+        lambda text: replace_once(text,
+            "Some(id) => resolve.ensures((owner,id,captured),Ok((p,c))),",
+            "Some(id) => exists|other:Option<Projection<B>>| #[trigger] resolve.ensures((owner,id,other),Ok((p,c))),"),
+        Path("verification/hosted_checkpoint_record.rs"),
+    )
     for label, clause, weaker in [
         ("captured snapshot", "out == Ok((captured.unwrap(),None))", "out.is_ok()"),
         ("current snapshot", "p.head == Some(id) && lookup.ensures((owner,id),Some(p))", "p.head == Some(id)"),

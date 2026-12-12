@@ -90,6 +90,55 @@ pub(super) fn read_root<P,G,T,E,L,Z,D>(owner:&P,root:super::RootState,graph:L,em
     Ok((g,t))
 }
 
+type RootProjection<G,B,C> = (G,(Projection<B>,Option<C>));
+
+/// Resolve the selected owner's component against the memo pinned for this read.
+pub(super) fn read_root_with_memo<P,G,B,C,E,L,Z,D>(
+    owner:&P,root:super::RootState,captured:Option<Projection<B>>,graph:L,empty:Z,resolve:D,
+) -> (out:Result<RootProjection<G,B,C>,E>)
+    where L:FnOnce(&P,super::RootState)->Result<(G,Option<ObjectId>),E>,
+        Z:FnOnce()->(Projection<B>,Option<C>),
+        D:FnOnce(&P,ObjectId,Option<Projection<B>>)->Result<(Projection<B>,Option<C>),E>,
+    requires graph.requires((owner,root)),empty.requires(()),
+        forall|g:G,id:ObjectId| #[trigger] graph.ensures((owner,root),Ok((g,Some(id))))
+            ==> resolve.requires((owner,id,captured)),
+        forall|p:Projection<B>,c:Option<C>| #[trigger] empty.ensures((),(p,c)) ==> p.head.is_none(),
+        forall|id:ObjectId,p:Projection<B>,c:Option<C>|
+            #[trigger] resolve.ensures((owner,id,captured),Ok((p,c))) ==> p.head == Some(id),
+    ensures match out {
+        Ok((g,(p,c))) => graph.ensures((owner,root),Ok((g,p.head))) && match p.head {
+            None => empty.ensures((),(p,c)),
+            Some(id) => resolve.ensures((owner,id,captured),Ok((p,c))),
+        },
+        Err(error) => graph.ensures((owner,root),Err(error))
+            || exists|g:G,id:ObjectId| #[trigger] graph.ensures((owner,root),Ok((g,Some(id))))
+                && resolve.ensures((owner,id,captured),Err(error)),
+    },
+{
+    let decode = |principal:&P,id:ObjectId| -> (out:Result<(Projection<B>,Option<C>),E>)
+        requires resolve.requires((principal,id,captured)),
+        ensures resolve.ensures((principal,id,captured),out),
+    { resolve(principal,id,captured) };
+    let out = read_root(owner,root,graph,empty,decode);
+    proof {
+        if let Ok((g,(p,c))) = &out {
+            assert(at_component(owner,root,graph,empty,decode,*g,(*p,*c)));
+            if !(graph.ensures((owner,root),Ok((*g,None))) && empty.ensures((),(*p,*c))) {
+                let id = choose|id:ObjectId| #[trigger] graph.ensures((owner,root),Ok((*g,Some(id))))
+                    && #[trigger] decode.ensures((owner,id),Ok((*p,*c)));
+                assert(resolve.ensures((owner,id,captured),Ok((*p,*c))));
+            }
+        } else if let Err(error) = &out {
+            if !graph.ensures((owner,root),Err(*error)) {
+                let (g,id) = choose|g:G,id:ObjectId| #[trigger] graph.ensures((owner,root),Ok((g,Some(id))))
+                    && decode.ensures((owner,id),Err(*error));
+                assert(resolve.ensures((owner,id,captured),Err(*error)));
+            }
+        }
+    }
+    out
+}
+
 /// Prefer the already captured projection, then query the current owner memo,
 /// then decode the addressed component. Only decoding produces a certificate.
 pub(super) fn resolve<P,B,C,E,L,D,M>(owner:&P,id:ObjectId,captured:Option<Projection<B>>,lookup:L,decode:D,mismatch:M)

@@ -159,4 +159,43 @@ fn projection_for_root(
     )
 }
 
+/// A recovered header reconciles the exact graph component with the pinned owner memo.
+fn header_uses_pinned_projection(
+    owner:u64,root:crate::RootState,component:Option<ObjectId>,
+    pinned:Option<crate::memo_projection::Projection<u64>>,
+    decoded:crate::memo_projection::Projection<u64>,certificate:u32,empty:crate::memo_projection::Projection<u64>,
+) -> (out:Result<(crate::memo_projection::Projection<u64>,Option<u32>),u8>)
+    requires empty.head.is_none(),
+    ensures out == match component {
+        None => Ok((empty,None)),
+        Some(id) => if pinned matches Some(p) && p.head == Some(id) { Ok((pinned.unwrap(),None)) }
+            else if decoded.head == Some(id) { Ok((decoded,Some(certificate))) } else { Err(3u8) },
+    },
+{
+    use crate::memo_projection::{self,Projection};
+    let graph = |subject:&u64,at:crate::RootState| -> (result:Result<((),Option<ObjectId>),u8>)
+        requires *subject == owner, at == root,
+        ensures result == Ok(((),component)),
+    { Ok(((),component)) };
+    let empty_projection = || -> (out:(Projection<u64>,Option<u32>))
+        ensures out == (empty,None),
+    { (empty,None) };
+    let resolve = |subject:&u64,id:ObjectId,captured:Option<Projection<u64>>|
+        -> (out:Result<(Projection<u64>,Option<u32>),u8>)
+        requires *subject == owner, component == Some(id),
+        ensures out == if captured matches Some(p) && p.head == Some(id) { Ok((captured.unwrap(),None)) }
+            else if decoded.head == Some(id) { Ok((decoded,Some(certificate))) } else { Err(3u8) },
+    {
+        memo_projection::resolve(subject,id,captured,
+            |_:&u64,_:ObjectId| -> (out:Option<Projection<u64>>) ensures out.is_none(), { None },
+            |_:&u64,_:ObjectId| -> (out:Result<(Projection<u64>,u32),u8>)
+                ensures out == Ok((decoded,certificate)), { Ok((decoded,certificate)) },
+            |_:ObjectId| -> (out:u8) ensures out == 3u8, { 3u8 })
+    };
+    match memo_projection::read_root_with_memo(&owner,root,pinned,graph,empty_projection,resolve) {
+        Ok(((),projection)) => Ok(projection),
+        Err(error) => Err(error),
+    }
+}
+
 }

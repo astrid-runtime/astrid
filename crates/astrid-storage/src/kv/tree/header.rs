@@ -76,19 +76,14 @@ where
     P: Clone + Ord,
     E: KvProjectionEngine<P>,
 {
-    let (graph, (projection, checkpoint)) = super::memo_projection::read_root(
+    let (graph, (projection, checkpoint)) = super::memo_projection::read_root_with_memo(
         &owner,
         root,
+        captured_projection,
         |principal, root| read_kv_graph(engine, principal, root),
         || (Projection::empty(), Some(TreeValidation::EMPTY)),
-        |principal, component| {
-            resolve_projection(
-                engine,
-                principal,
-                component,
-                captured_projection,
-                validation,
-            )
+        |principal, component, pinned| {
+            resolve_projection(engine, principal, component, pinned, validation)
         },
     )?;
     let crate::storage_model::header_graph::Graph {
