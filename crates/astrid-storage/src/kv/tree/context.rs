@@ -24,7 +24,7 @@ pub(super) mod value;
 
 mod replacement;
 use replacement::PreviousValue;
-pub(super) use replacement::Replacement;
+pub(super) use replacement::{Replacement, batch_condition_at, collect_batch_conditions};
 
 pub(super) struct TreeContext<'a, P, E> {
     engine: &'a E,

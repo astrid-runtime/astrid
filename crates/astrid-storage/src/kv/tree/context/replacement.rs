@@ -31,6 +31,47 @@ fn same(previous:Option<&Vec<u8>>,expected:Option<&[u8]>) -> (equal:bool)
     }
 }
 
+/// Preserve all condition results in order and permit staging only when all match.
+pub(crate) fn collect_batch_conditions<R>(observed:Vec<(bool,R)>) -> (out:(bool,Vec<R>))
+    ensures
+        out.0 == (forall|i:int| 0 <= i < observed@.len() ==> (#[trigger] observed@[i]).0),
+        out.1.len() == observed.len(),
+        forall|i:int| 0 <= i < observed@.len() ==> out.1@[i] == (#[trigger] observed@[i]).1,
+{
+    let ghost original = observed@;
+    let mut matched = true;
+    let mut rows = Vec::with_capacity(observed.len());
+    for (equal,row) in iter: observed
+        invariant iter.seq() == original, rows.len() == iter.index(),
+            matched == (forall|i:int| 0 <= i < iter.index() ==> (#[trigger] original[i]).0),
+            forall|i:int| 0 <= i < iter.index() ==> rows@[i] == (#[trigger] original[i]).1,
+    {
+        let ghost all_before = matched;
+        matched &= equal;
+        rows.push(row);
+        assert((forall|i:int| 0 <= i <= iter.index() ==> (#[trigger] original[i]).0)
+            == (all_before && equal)) by {
+            assert(original[iter.index()].0 == equal);
+        };
+    }
+    (matched,rows)
+}
+
+/// Compare the value read at the exact condition address with the expected value.
+pub(crate) fn batch_condition_at<H,E,Read:FnOnce(&H,&[u8])->Result<Option<Vec<u8>>,E>>(
+    header:&H,key:&[u8],expected:Option<&[u8]>,read:Read,
+) -> (out:Result<bool,E>)
+    requires read.requires((header,key)),
+    ensures match out {
+        Ok(matched) => exists|previous:Option<Vec<u8>>| #[trigger] read.ensures((header,key),Ok(previous))
+            && matched == (bytes(previous) == match expected { Some(value)=>Some(value@), None=>None }),
+        Err(error) => read.ensures((header,key),Err(error)),
+    },
+{
+    let previous = read(header,key)?;
+    Ok(same(previous.as_ref(),expected))
+}
+
 impl Replacement {
     pub(crate) closed spec fn fields(&self) -> (Seq<u8>,Option<Seq<u8>>,Option<(Option<usize>,bool)>) {
         (self.key@,bytes(self.value),match self.previous {

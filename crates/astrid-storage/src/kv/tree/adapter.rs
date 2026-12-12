@@ -435,19 +435,24 @@ where
     E: KvProjectionEngine<P> + 'static,
 {
     blocking.mutate(owner, |context, header| {
-        let mut conditions = Vec::with_capacity(batch.conditions().len());
-        let mut all_match = true;
+        let mut observed = Vec::with_capacity(batch.conditions().len());
         for condition in batch.conditions() {
             let KvBatchCondition::ValueEquals { key, expected } = condition;
-            let composite = key.composite();
-            let current = context.projected_get(header, &composite)?;
-            let matched = current.as_deref() == expected.as_deref();
-            all_match &= matched;
-            conditions.push(KvConditionResult {
-                key: key.clone(),
+            let matched = super::context::batch_condition_at(
+                header,
+                &key.composite(),
+                expected.as_deref(),
+                |header, address| context.projected_get(header, address),
+            )?;
+            observed.push((
                 matched,
-            });
+                KvConditionResult {
+                    key: key.clone(),
+                    matched,
+                },
+            ));
         }
+        let (all_match, conditions) = super::context::collect_batch_conditions(observed);
         let outcome = KvBatchOutcome {
             applied: all_match,
             conditions,

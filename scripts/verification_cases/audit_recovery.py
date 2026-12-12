@@ -45,6 +45,11 @@ def audit_index_binding():
 
 def audit_admission_consumers():
     yield (
+        "tree batch may ignore a failed condition",
+        Path("crates/astrid-storage/src/kv/tree/context/replacement.rs"),
+        lambda text: replace_once(text, "        matched &= equal;", "        matched |= equal;"),
+    )
+    yield (
         "tree batch may omit a changed pending deletion",
         Path("crates/astrid-storage/src/kv/tree/context/replacement.rs"),
         lambda text: replace_once(

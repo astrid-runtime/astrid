@@ -324,6 +324,15 @@ fn reject_other_binding(live: Vec<u8>, saved: &[u8], expected: Option<root_wire:
     }
 }
 
+/// A batch cannot pass if any declared condition differs from its observation.
+fn check_tree_attempt(observations:Vec<(bool,u64)>) -> (out:(bool,Vec<u64>))
+    ensures out.0 == (forall|i:int| 0 <= i < observations.len() ==> (#[trigger] observations@[i]).0),
+        out.1.len() == observations.len(),
+        forall|i:int| 0 <= i < observations.len() ==> out.1@[i] == (#[trigger] observations@[i]).1,
+{
+    crate::kv_replacement::collect_batch_conditions(observations)
+}
+
 /// A pending index deletion stages the exact stored key, or no write if absent.
 fn stage_pending_index_delete(key:Vec<u8>,header:&Option<Vec<u8>>)
     -> (out:Result<Option<crate::kv_replacement::Replacement>,u8>)
