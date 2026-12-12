@@ -575,14 +575,13 @@ fn append_tree_range<S: ContentSource>(
     })?;
     child_range::descend_in_order(loaded, traversal, |traversal, visit, record| {
         let child_path = if traversal.boundaries.is_some() {
-            let mut child_path = path.clone();
-            child_path.push(TreeStep {
-                tree: object,
-                child_index: u16::try_from(visit.index)
-                    .map_err(|_| ContentError::LengthOverflow)?,
-                child_count,
-            });
-            child_path
+            neighbor_lookup::push_tree_step(
+                path.clone(),
+                object,
+                visit.index,
+                usize::from(child_count),
+            )
+            .map_err(|_| ContentError::LengthOverflow)?
         } else {
             Vec::new()
         };

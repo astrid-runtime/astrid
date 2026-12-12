@@ -387,4 +387,34 @@ pub(super) fn emit_leaf_observation<P>(
     written?;
     Ok(LoadedChunk::retain(location.0,location.1,payload,path))
 }
+
+/// Pass the exact decoded child and extended tree path into the range recursion.
+fn descend_observed_child<P:Copy,S,Step>(
+    pair:(crate::child_range::Visit,ObjectRecord),state:S,parent:ObjectId,
+    context:(u32,bool,usize),profile:P,path:Vec<crate::chunk_range::TreeStep>,step:Step,
+) -> (out:Result<S,crate::chunk_range::Error>)
+    where Step:FnOnce(S,crate::child_range::RangeNode<ObjectRecord,P,Vec<crate::chunk_range::TreeStep>>)
+        -> Result<S,crate::chunk_range::Error>,
+    requires forall|node:crate::child_range::RangeNode<ObjectRecord,P,Vec<crate::chunk_range::TreeStep>>|
+        #[trigger] crate::child_range::admitted_range_node(pair,context,profile,node.path,node)
+            && node.path@ == path@.push(crate::chunk_range::TreeStep {
+                tree:parent,child_index:pair.0.index as u16,child_count:context.2 as u16,
+            }) ==> step.requires((state,node)),
+    ensures out.is_ok() ==> pair.0.index <= u16::MAX && context.2 <= u16::MAX
+        && (exists|node:crate::child_range::RangeNode<ObjectRecord,P,Vec<crate::chunk_range::TreeStep>>|
+            crate::child_range::admitted_range_node(pair,context,profile,node.path,node)
+            && node.path@ == path@.push(crate::chunk_range::TreeStep {
+                tree:parent,child_index:pair.0.index as u16,child_count:context.2 as u16,
+            })
+            && #[trigger] step.ensures((state,node),out)),
+{
+    let child_path = crate::neighbor_lookup::push_tree_step(path,parent,pair.0.index,context.2)?;
+    crate::child_range::append_child(pair,state,context,profile,child_path,
+        |before:S,node:crate::child_range::RangeNode<ObjectRecord,P,Vec<crate::chunk_range::TreeStep>>|
+            -> (result:Result<S,crate::chunk_range::Error>)
+            requires step.requires((before,node)),
+            ensures step.ensures((before,node),result),
+        { step(before,node) },
+        || crate::chunk_range::Error::Outside)
+}
 }
