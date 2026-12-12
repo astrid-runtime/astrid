@@ -802,7 +802,7 @@ pub(super) mod spill_root {
 
     verus! {
     /// Resolve the spill's owning file and load the root from that file's checked content edge.
-    fn load_spill_root<L,Profile,P,E>(wrapper:&crate::ObjectRecord,length:u64,maximum:u32,
+    pub(crate) fn load_spill_root<L,Profile,P,E>(wrapper:&crate::ObjectRecord,length:u64,maximum:u32,
         version:crate::ObjectFormatVersion,load:L,profile:Profile,reject:E)
         -> (out:Result<(crate::ObjectId,crate::ObjectRecord,crate::ObjectId,crate::ObjectRecord,u64,P),E>)
         where E:Copy, L:Fn(crate::ObjectId)->Result<Option<crate::ObjectRecord>,E>+Copy,

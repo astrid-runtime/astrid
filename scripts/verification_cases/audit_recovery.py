@@ -1608,6 +1608,12 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "audit spill recovery may decode bytes outside the validated read",
+        Path("verification/hosted_indexed_neighbor.rs"),
+        lambda text: replace_once(text, "    let out = decode(&data.bytes);",
+            "    let out = decode(&Vec::new());"),
+    )
+    yield (
         "captured range may return bytes without validating its reconstructed window",
         Path("verification/hosted_indexed_neighbor.rs"),
         lambda text: replace_once(text,
