@@ -271,4 +271,87 @@ pub(super) fn publish_observed_window<E,Left,Right,Overflow:Fn()->E+Copy,Invalid
     }
     out
 }
+
+pub(super) open spec fn interior_edge(
+    prior:LoadedChunk,current:LoadedChunk,profile:(u32,u32,u32,u64),
+) -> bool {
+    prior.start + prior.bytes@.len() == current.start
+    && (exists|at:int,tree:ObjectId,slot:u16|
+        #[trigger] crate::chunk_range::edge_at(prior.path@,current.path@,at,tree,slot))
+    && checked_neighbor(true,prior.bytes@,current,profile)
+}
+
+/// Accumulate the first and last observations using the production window transition.
+fn observe_range(
+    chunks:&[LoadedChunk],profile:(u32,u32,u32,u64),
+) -> (out:Result<(crate::chunk_range::FirstChunk,LoadedChunk),crate::chunk_range::Error>)
+    requires 256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+    ensures out matches Ok((first,last)) ==> chunks.len() > 0 &&
+        first.start == chunks@[0].start && first.path@ == chunks@[0].path@ &&
+        first.prefix@ == chunks@[0].bytes@.take(if chunks@[0].bytes@.len() < 2 {
+            chunks@[0].bytes@.len() as int } else { 2 }) &&
+        last.object == chunks@.last().object && last.start == chunks@.last().start &&
+        last.bytes@ == chunks@.last().bytes@ && last.path@ == chunks@.last().path@ &&
+        (forall|i:int| 0 < i < chunks.len() ==> #[trigger] interior_edge(chunks@[i-1],chunks@[i],profile)),
+{
+    use crate::chunk_range::{Error,FirstChunk,TreeStep,advance_window,observe_adjacent};
+    let mut first:Option<FirstChunk> = None;
+    let mut previous:Option<LoadedChunk> = None;
+    let mut index:usize = 0;
+    while index < chunks.len()
+        invariant 256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+            index <= chunks.len(), previous.is_some() == (index > 0), first.is_some() == (index > 0),
+            index > 0 ==> first.unwrap().start == chunks@[0].start &&
+                first.unwrap().path@ == chunks@[0].path@ &&
+                first.unwrap().prefix@ == chunks@[0].bytes@.take(if chunks@[0].bytes@.len() < 2 {
+                    chunks@[0].bytes@.len() as int } else { 2 }),
+            index > 0 ==> previous.unwrap().object == chunks@[index-1].object &&
+                previous.unwrap().start == chunks@[index-1].start &&
+                previous.unwrap().bytes@ == chunks@[index-1].bytes@ &&
+                previous.unwrap().path@ == chunks@[index-1].path@,
+            forall|i:int| 0 < i < index ==> #[trigger] interior_edge(chunks@[i-1],chunks@[i],profile),
+        decreases chunks.len() - index,
+    {
+        let current = &chunks[index];
+        let mut path = Vec::with_capacity(current.path.len());
+        path.extend_from_slice(current.path.as_slice());
+        let check = |prior:&LoadedChunk,start:u64,bytes:&[u8],path:&Vec<TreeStep>| -> (result:Result<(),Error>)
+            ensures result.is_ok() ==> prior.start + prior.bytes@.len() == start
+                && (exists|at:int,tree:ObjectId,slot:u16|
+                    #[trigger] crate::chunk_range::edge_at(prior.path@,path@,at,tree,slot))
+                && crate::chunk_boundary::checked_boundary(prior.bytes@,
+                    bytes@.take(if bytes@.len() < 2 { bytes@.len() as int } else { 2 }),false,profile,true),
+        {
+            let accept = |_:ObjectId,_:u16,prefix:&[u8]| -> (result:Result<(),Error>)
+                ensures result.is_ok() ==> crate::chunk_boundary::checked_boundary(
+                    prior.bytes@,prefix@,false,profile,true),
+            {
+                if crate::chunk_boundary::check_cut(&prior.bytes,prefix,false,profile.0,profile.1,profile.2,profile.3) {
+                    Ok(())
+                } else { Err(Error::Outside) }
+            };
+            observe_adjacent((prior.start,&prior.bytes,&prior.path),(start,bytes,path),accept,|_| Error::Outside)
+        };
+        let before = previous.as_ref();
+        let bytes = current.bytes.as_slice();
+        let ghost old_path = path;
+        let (new_first,last) = advance_window(first,before,current.object,current.start,bytes,path,check)?;
+        proof {
+            if let Some(prior) = before {
+                assert(check.ensures((prior,current.start,bytes,&old_path),Ok(())));
+                assert(bytes@ == current.bytes@);
+                assert(old_path@ == current.path@);
+                assert(current == &chunks@[index as int]);
+                assert(prior.start == chunks@[index-1].start);
+                assert(prior.bytes@ == chunks@[index-1].bytes@);
+                assert(prior.path@ == chunks@[index-1].path@);
+                assert(interior_edge(chunks@[index-1],*current,profile));
+            }
+        }
+        first = new_first;
+        previous = Some(last);
+        index += 1;
+    }
+    Ok((first.ok_or(Error::Outside)?,previous.ok_or(Error::Outside)?))
+}
 }

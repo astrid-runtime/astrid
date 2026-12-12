@@ -1602,6 +1602,12 @@ def audit_durability_consumers():
             "output,expected,None,validate,mismatch,publish,empty"),
     )
     yield (
+        "range observation may retain a different chunk start",
+        Path("verification/hosted_neighbor_lookup.rs"),
+        lambda text: replace_once(text, "advance_window(first,before,current.object,current.start,bytes,path,check)",
+            "advance_window(first,before,current.object,0,bytes,path,check)"),
+    )
+    yield (
         "captured range publication may check the wrong side of the first chunk",
         Path("verification/hosted_indexed_neighbor.rs"),
         lambda text: replace_once(text, "{ verify(offset,bytes,path,false) }",
