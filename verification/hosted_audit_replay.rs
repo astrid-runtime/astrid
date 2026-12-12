@@ -307,30 +307,51 @@ fn decode_recursive_spill<B,Decode,R,Error>(
     let reconstruct = |opened:(crate::ObjectId,u64,bool)| -> (result:Result<Vec<u8>,Error>)
         ensures result matches Ok(bytes) ==> bytes@ == (contents@)(opened.0) && bytes@.len() == length,
     {
-        let traverse = |initial:Vec<u8>| -> (out:Result<(Vec<u8>,()),Error>)
-            requires initial@.len() == 0,
-            ensures out matches Ok((bytes,())) ==> bytes@ == (contents@)(opened.0) && bytes@.len() == length,
+        let extent = |descriptor:&(crate::ObjectId,u64,bool)| -> (size:u64)
+            ensures size == descriptor.1,
+        { descriptor.1 };
+        let read_range = |descriptor:(crate::ObjectId,u64,bool),from:u64,size:u64|
+            -> (out:Result<(Vec<u8>,()),Error>)
+            requires descriptor == opened, from == 0, size == opened.1,
+            ensures out matches Ok((bytes,())) ==> bytes@ == (contents@)(descriptor.0) && bytes@.len() == length,
         {
-            let bytes = crate::hosted_chunk_tree_range::append_sourced_range(
-                node,initial,version,limits,(0,length),read,source)
-                .map_err(|_| read_error)?;
-            let Ok(expected) = usize::try_from(length) else { return Err(read_error); };
-            assert(expected as int == length);
-            crate::file_wire::complete_range(expected,bytes.len(),(bytes,()),
-                || -> (error:Error) ensures error == read_error, { read_error })
+            if size != length { return Err(descriptor_error); }
+            let traverse = |initial:Vec<u8>| -> (out:Result<(Vec<u8>,()),Error>)
+                requires initial@.len() == 0,
+                ensures out matches Ok((bytes,())) ==> bytes@ == (contents@)(opened.0) && bytes@.len() == length,
+            {
+                let bytes = crate::hosted_chunk_tree_range::append_sourced_range(
+                    node,initial,version,limits,(from,size),read,source)
+                    .map_err(|_| read_error)?;
+                let Ok(expected) = usize::try_from(size) else { return Err(read_error); };
+                assert(expected as int == length);
+                crate::file_wire::complete_range(expected,bytes.len(),(bytes,()),
+                    || -> (error:Error) ensures error == read_error, { read_error })
+            };
+            let result = crate::file_wire::read_buffer(traverse);
+            proof {
+                if let Ok((bytes,delta)) = &result {
+                    let initial = choose|initial:Vec<u8>| initial@.len() == 0
+                        && #[trigger] traverse.ensures((initial,),result);
+                    assert(traverse.ensures((initial,),result));
+                    assert(*delta == ());
+                    assert(bytes@ == (contents@)(opened.0) && bytes@.len() == length);
+                }
+            }
+            result
         };
-        let result = crate::file_wire::read_buffer(traverse);
+        let result = crate::file_wire::read_full_bytes(opened,extent,read_range);
         proof {
-            if let Ok((bytes,delta)) = &result {
-                let initial = choose|initial:Vec<u8>| initial@.len() == 0
-                    && #[trigger] traverse.ensures((initial,),result);
-                assert(traverse.ensures((initial,),result));
-                assert(*delta == ());
+            if let Ok(bytes) = &result {
+                let (size,delta) = choose|size:u64,delta:()| #![trigger
+                    extent.ensures((&opened,),size), read_range.ensures((opened,0u64,size),Ok((*bytes,delta)))]
+                    extent.ensures((&opened,),size) && read_range.ensures((opened,0u64,size),Ok((*bytes,delta)));
+                assert(size == opened.1 && delta == ());
+                assert(read_range.ensures((opened,0u64,size),Ok((*bytes,()))));
                 assert(bytes@ == (contents@)(opened.0) && bytes@.len() == length);
             }
         }
-        let (bytes,()) = result?;
-        Ok(bytes)
+        result
     };
     let out = decode_spilled_intent(wrapper,length,maximum,open,reconstruct,decode,
         wrapper_error,descriptor_error,contents);

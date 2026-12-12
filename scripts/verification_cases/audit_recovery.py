@@ -969,8 +969,8 @@ def audit_durability_consumers():
         Path("verification/hosted_audit_replay.rs"),
         lambda text: replace_once(
             text,
-            "            node,initial,version,limits,(0,length),read,source)",
-            "            node,initial,version,limits,(1,length),read,source)",
+            "                    node,initial,version,limits,(from,size),read,source)",
+            "                    node,initial,version,limits,(1,size),read,source)",
         ),
     )
     yield (
@@ -1558,6 +1558,11 @@ def audit_durability_consumers():
         "content cut scan retains the hash before processing the second byte",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
+    )
+    yield (
+        "audit spill reconstruction substitutes a different opened extent",
+        Path("verification/hosted_audit_replay.rs"),
+        lambda text: replace_once(text, "        { descriptor.1 }", "        { 0 }"),
     )
     yield (
         "selected spill admits the descriptor under a different declared length",
