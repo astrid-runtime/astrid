@@ -496,6 +496,44 @@ pub(super) open spec fn visit_position(children:Seq<(ObjectId,u64,u64)>,base:u64
     &&& v.base == base + length(children.take(v.index as int))
 }
 
+/// Select the exact child whose half-open extent covers the requested byte.
+pub(super) fn at_offset(children:&[(ObjectId,u64,u64)],base:u64,target:u64)
+    -> (out:Result<Option<Visit>,super::chunk_range::Error>)
+    ensures match out {
+        Ok(Some(visit)) => visit_position(children@,base,visit)
+            && visit.base <= target < visit.base + visit.length && visit.base + visit.length <= u64::MAX,
+        Ok(None) => target < base || base + length(children@) <= target,
+        Err(error) => error is Overflow && base + length(children@) > u64::MAX,
+    },
+{
+    let mut cursor = base;
+    let mut index = 0usize;
+    while index < children.len()
+        invariant index <= children.len(), cursor == base + length(children@.take(index as int)),
+            target < base || cursor <= target,
+        decreases children.len()-index,
+    {
+        let (object,len,chunks) = children[index];
+        let ghost prefix = children@.take(index as int);
+        let ghost next_prefix = children@.take(index as int+1);
+        assert(next_prefix.drop_last() =~= prefix);
+        assert(next_prefix.last() == children@[index as int]);
+        let Some(end) = cursor.checked_add(len) else {
+            proof { prefix_bound(children@,index as nat+1); }
+            return Err(super::chunk_range::Error::Overflow);
+        };
+        if cursor <= target && target < end {
+            let visit = Visit { index,object,length:len,chunks,base:cursor };
+            assert(visit_position(children@,base,visit));
+            return Ok(Some(visit));
+        }
+        cursor = end;
+        index = index.saturating_add(1);
+    }
+    assert(children@.take(index as int) =~= children@);
+    Ok(None)
+}
+
 pub(super) fn select(children:&[(ObjectId,u64,u64)],base:u64,start:u64,end:u64)
     -> (out:Option<Vec<Visit>>)
     ensures out.is_some() == (base + length(children@) <= u64::MAX),

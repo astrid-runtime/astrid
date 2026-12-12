@@ -620,52 +620,37 @@ fn load_chunk_at_offset<S: ContentSource>(
                 .into());
             }
             let children = decode_tree(object, &record, shape)?;
-            let mut cursor = 0_u64;
+            let visit = child_range::at_offset(&children, base_offset, target_offset)
+                .map_err(|_| ContentError::LengthOverflow)?
+                .ok_or(ContentError::InvalidObject {
+                    object,
+                    detail: "chunk lookup found no covering child",
+                })?;
             let child_count = children.len();
-            for (index, (child, child_length, child_chunk_count)) in
-                children.into_iter().enumerate()
-            {
-                let child_base = base_offset
-                    .checked_add(cursor)
-                    .ok_or(ContentError::LengthOverflow)?;
-                let child_end = child_base
-                    .checked_add(child_length)
-                    .ok_or(ContentError::LengthOverflow)?;
-                if target_offset >= child_base && target_offset < child_end {
-                    let child_index =
-                        u16::try_from(index).map_err(|_| ContentError::LengthOverflow)?;
-                    let child_count_u16 =
-                        u16::try_from(child_count).map_err(|_| ContentError::LengthOverflow)?;
-                    let mut child_path = path;
-                    child_path.push(TreeStep {
-                        tree: object,
-                        child_index,
-                        child_count: child_count_u16,
-                    });
-                    return load_chunk_at_offset(
-                        source,
-                        child,
-                        ExpectedShape {
-                            logical_bytes: child_length,
-                            chunk_count: child_chunk_count,
-                            tree_depth: shape.tree_depth.saturating_sub(1),
-                            profile: shape.profile,
-                            ends_file: shape.ends_file && index.saturating_add(1) == child_count,
-                        },
-                        child_base,
-                        target_offset,
-                        child_path,
-                    );
-                }
-                cursor = cursor
-                    .checked_add(child_length)
-                    .ok_or(ContentError::LengthOverflow)?;
-            }
-            Err(ContentError::InvalidObject {
-                object,
-                detail: "chunk lookup found no covering child",
-            }
-            .into())
+            let child_index =
+                u16::try_from(visit.index).map_err(|_| ContentError::LengthOverflow)?;
+            let child_count_u16 =
+                u16::try_from(child_count).map_err(|_| ContentError::LengthOverflow)?;
+            let mut child_path = path;
+            child_path.push(TreeStep {
+                tree: object,
+                child_index,
+                child_count: child_count_u16,
+            });
+            load_chunk_at_offset(
+                source,
+                visit.object,
+                ExpectedShape {
+                    logical_bytes: visit.length,
+                    chunk_count: visit.chunks,
+                    tree_depth: shape.tree_depth.saturating_sub(1),
+                    profile: shape.profile,
+                    ends_file: shape.ends_file && visit.index.saturating_add(1) == child_count,
+                },
+                visit.base,
+                target_offset,
+                child_path,
+            )
         },
         _ => Err(ContentError::InvalidObject {
             object,

@@ -1560,6 +1560,12 @@ def audit_durability_consumers():
         lambda text: replace_once(text, "        CutPair::Continue(second_hash)", "        CutPair::Continue(first_hash)"),
     )
     yield (
+        "neighbor lookup accepts a byte at the previous child end",
+        Path("crates/astrid-storage/src/content_dag/child_range.rs"),
+        lambda text: replace_once(text, "        if cursor <= target && target < end {",
+            "        if cursor <= target && target <= end {"),
+    )
+    yield (
         "content range checks a different first chunk observation",
         Path("crates/astrid-storage/src/content_dag/chunk_range.rs"),
         lambda text: replace_once(text, "    let checked = check_first(state,first)?;",
