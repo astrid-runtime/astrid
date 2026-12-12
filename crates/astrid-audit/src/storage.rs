@@ -15,13 +15,17 @@ use std::sync::Arc;
 mod anchor_marks;
 mod append;
 mod append_batch;
+pub(crate) mod binding;
 pub(crate) mod blind_move;
 mod census;
+mod debug;
 #[cfg(test)]
 mod frozen;
 mod global;
 mod heads_page;
 mod helpers;
+mod http_pending;
+mod http_retention;
 mod key_registry;
 mod key_types;
 mod metadata;
@@ -34,6 +38,7 @@ mod paging_session;
 mod prune_chain;
 mod prune_finish;
 mod receipt_history;
+mod replay;
 mod retention_hold;
 mod sealed_segments;
 mod system;
@@ -317,6 +322,8 @@ pub(crate) struct PrunePlan {
     segment_key: Option<String>,
     #[serde(default)]
     segment_accounted: bool,
+    #[serde(default)]
+    http_checked: bool,
 }
 
 static DURABLE_APPEND_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -495,34 +502,6 @@ impl KvAuditStorage {
             .map_err(|e| AuditError::SerializationError(e.to_string()))?;
         self.store
             .compare_and_swap(NS_CHAIN_METADATA, &key, expected, bytes)
-            .await
-            .map_err(|e| AuditError::StorageError(e.to_string()))
-    }
-
-    async fn load_global_metadata(&self) -> AuditResult<(Option<Vec<u8>>, GlobalMetadata)> {
-        let bytes = self
-            .store
-            .get(NS_GLOBAL_METADATA, "current")
-            .await
-            .map_err(|e| AuditError::StorageError(e.to_string()))?;
-        let metadata = bytes
-            .as_deref()
-            .map(serde_json::from_slice)
-            .transpose()
-            .map_err(|e| AuditError::SerializationError(e.to_string()))?
-            .unwrap_or_default();
-        Ok((bytes, metadata))
-    }
-
-    async fn persist_global_metadata(
-        &self,
-        expected: Option<&[u8]>,
-        metadata: &GlobalMetadata,
-    ) -> AuditResult<bool> {
-        let bytes = serde_json::to_vec(metadata)
-            .map_err(|e| AuditError::SerializationError(e.to_string()))?;
-        self.store
-            .compare_and_swap(NS_GLOBAL_METADATA, "current", expected, bytes)
             .await
             .map_err(|e| AuditError::StorageError(e.to_string()))
     }
@@ -888,12 +867,14 @@ impl AuditStorage for KvAuditStorage {
             Some(bytes) => {
                 let entry: AuditEntry = serde_json::from_slice(&bytes)
                     .map_err(|e| AuditError::SerializationError(e.to_string()))?;
-                if &entry.id != id {
-                    return Err(AuditError::StorageError(format!(
-                        "stored audit entry does not match lookup ID {id}"
-                    )));
-                }
-                Ok(Some(entry))
+                binding::Index::Entry(id.0.as_u128())
+                    .bind(entry, helpers::entry_coordinates)
+                    .map(Some)
+                    .map_err(|()| {
+                        AuditError::StorageError(format!(
+                            "stored audit entry does not match lookup ID {id}"
+                        ))
+                    })
             },
             None => Ok(None),
         }
@@ -986,12 +967,6 @@ impl AuditStorage for KvAuditStorage {
             .close()
             .await
             .map_err(|e| AuditError::StorageError(e.to_string()))
-    }
-}
-
-impl std::fmt::Debug for KvAuditStorage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KvAuditStorage").finish_non_exhaustive()
     }
 }
 

@@ -25,6 +25,11 @@
 //! runs; if it cannot be recorded, the call is refused and the refusal is
 //! recorded as a denial.
 
+mod admission_state;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use admission_state::PreparedAudit;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod http_recovery;
 mod lane;
 mod marker;
 mod writer;
@@ -35,11 +40,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use astrid_audit::PrincipalAttribution;
 use astrid_audit::host_call::{HOST_CALL_CLASSES, HostCallOutcome};
 use astrid_audit::{AuditAction, AuditLog, AuditOutcome, AuthorizationProof, CapsuleActor};
 use astrid_capsule::{
-    HostAuditActor, HostAuditEvent, HostAuditOutcome, HostAuditReceipt, HostAuditRefusal,
-    HostAuditSink,
+    HostApprovalDecision, HostAuditActor, HostAuditEvent, HostAuditOutcome, HostAuditReceipt,
+    HostAuditRefusal, HostAuditSink,
 };
 use astrid_config::types::AuditConfig;
 use astrid_core::{PrincipalId, SessionId, Timestamp};
@@ -403,8 +409,10 @@ impl KernelAuditSink {
 
     /// Drain detached HTTP submissions before stopping and draining the writer.
     pub(crate) async fn shutdown_with_detached_http(&self) {
-        self.detached_http.close().await;
-        self.shutdown();
+        let drained = self.detached_http.close_and_drain().await;
+        drained
+            .select(&self.detached_http, &self.queue, |writer| writer.shutdown())
+            .expect("the audit writer uses the drain from its own detached HTTP gate");
     }
 
     /// Map a neutral host event onto the internal audit action, stamped with
@@ -532,10 +540,17 @@ impl KernelAuditSink {
         event: HostAuditEvent<'_>,
         outcome: HostAuditOutcome<'_>,
     ) -> Call {
+        let attribution = match &event {
+            HostAuditEvent::HttpResponse(response) => PrincipalAttribution::Pinned(
+                astrid_audit::http_response_attribution(response.request.principal_uid),
+            ),
+            _ => PrincipalAttribution::Resolve,
+        };
         let mut action = Self::to_action(event, self.actor.as_deref().cloned());
         self.stamp_http_sequence(principal, &mut action);
         let (outcome, detail) = Self::classify(outcome);
         Call {
+            attribution,
             action,
             outcome,
             detail,
@@ -568,6 +583,34 @@ impl KernelAuditSink {
         outcome: HostAuditOutcome<'_>,
         at: Timestamp,
     ) {
+        self.record_attributed_at(principal, PrincipalAttribution::Resolve, event, outcome, at);
+    }
+
+    /// Queue a decision using the principal UID captured at operation admission.
+    pub(crate) fn record_captured_approval(
+        &self,
+        principal: &PrincipalId,
+        uid: astrid_core::PrincipalUid,
+        decision: HostApprovalDecision<'_>,
+        outcome: HostAuditOutcome<'_>,
+    ) {
+        self.record_attributed_at(
+            principal,
+            PrincipalAttribution::Pinned(Some(uid)),
+            HostAuditEvent::ApprovalDecided(decision),
+            outcome,
+            Timestamp::now(),
+        );
+    }
+
+    fn record_attributed_at(
+        &self,
+        principal: &PrincipalId,
+        attribution: PrincipalAttribution,
+        event: HostAuditEvent<'_>,
+        outcome: HostAuditOutcome<'_>,
+        at: Timestamp,
+    ) {
         if matches!(event, HostAuditEvent::FileProbe { .. })
             && matches!(outcome, HostAuditOutcome::Allowed)
             && !self.policy.persist_path_probes
@@ -583,6 +626,7 @@ impl KernelAuditSink {
         self.enqueue(
             principal,
             Call {
+                attribution,
                 action,
                 outcome,
                 detail,
@@ -650,6 +694,7 @@ impl HostAuditSink for KernelAuditSink {
         self.enqueue(
             principal,
             Call {
+                attribution: PrincipalAttribution::Resolve,
                 action,
                 outcome: HostCallOutcome::Denied,
                 detail: truncate_guest_str(&format!("fail-closed audit unavailable: {reason}")),
@@ -670,9 +715,7 @@ impl HostAuditSink for KernelAuditSink {
         self: Arc<Self>,
         principal: PrincipalId,
         completion: astrid_capsule::DetachedHttpCompletion,
-    ) where
-        Self: 'static,
-    {
+    ) {
         let Some(_permit) = self.detached_http.admit() else {
             let mut health = self.queue.shared.health();
             health.dropped_after_shutdown = health.dropped_after_shutdown.saturating_add(1);
@@ -725,10 +768,7 @@ impl HostAuditSink for KernelAuditSink {
         self: Arc<Self>,
         principal: PrincipalId,
         completion: astrid_capsule::DetachedHttpCompletion,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
-    where
-        Self: 'static,
-    {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         let Some(_permit) = self.detached_http.admit() else {
             self.finish_enqueue(&principal, Pushed::Closed);
             return Box::pin(std::future::ready(()));
@@ -754,7 +794,7 @@ impl HostAuditSink for KernelAuditSink {
         event: HostAuditEvent<'a>,
         outcome: HostAuditOutcome<'a>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = HostAuditReceipt> + Send + 'a>> {
-        Box::pin(self.commit_direct(principal, event, outcome))
+        Box::pin(self.commit_direct(principal, None, event, outcome))
     }
 }
 

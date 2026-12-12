@@ -1,0 +1,575 @@
+"""Mutations of mount worker and lease guarantees exercised by proof consumers."""
+
+from pathlib import Path
+
+from .common import LEASE_CALLBACK, replace_once
+
+def consumer_defects():
+    yield (
+        "HTTP writer shutdown may ignore the detached gate identity",
+        Path("verification/hosted_runtime_work.rs"),
+        lambda source: replace_once(source,
+            "drained.select_matching(matches_gate, writer, stop)",
+            "drained.select_matching(true, writer, stop)"),
+    )
+    yield (
+        "partial mount body may bypass a fresh expired observation",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(source,
+            "    let later = deadline.observe_then_poll(false,expired_now,|| 2u64);",
+            "    let later = deadline.observe_then_poll(true,body_now,|| 2u64);"),
+    )
+    yield (
+        "partial mount reply may advance by a different byte count",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(source,
+            "ReplyCursor::new(prefix,body).accept_write(accepted)",
+            "ReplyCursor::new(prefix,body).accept_write(1)"),
+    )
+    yield (
+        "mount stale frame may flush a nonconstant notice after expiry",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(source,
+            "        storage_callback::poll_reply(requires_live,\n"
+            "            || -> (marker: u64) ensures marker == 1 { 1 },",
+            "        storage_callback::poll_reply(false,\n"
+            "            || -> (marker: u64) ensures marker == 1 { 1 },"),
+    )
+    yield (
+        "mount credential refusal transport may replace its terminal denial",
+        LEASE_CALLBACK,
+        lambda source: replace_once(source,
+            "        None => deny.ensures((), result),",
+            "        None => true,"),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
+        "partial mount reply may bypass a later idle expiry",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(source,
+            "    let later = deadline.observe_then_poll(false,later_now,|| 2u64);",
+            "    let later = deadline.observe_then_poll(true,first_now,|| 2u64);"),
+    )
+    yield (
+        "mount flush may replace the selected serializer body",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(source,
+            "                && body@ == framed@ && prefix@ == storage_callback::frame_prefix(body@.len() as u32)",
+            "                && prefix@ == storage_callback::frame_prefix(body@.len() as u32)"),
+    )
+    yield (
+        "mount frame may substitute bytes from another serializer result",
+        LEASE_CALLBACK,
+        lambda source: replace_once(source,
+            "        Ok((prefix, framed)) => framed@ == body@ && body@.len() <= limit",
+            "        Ok((prefix, _)) => body@.len() <= limit"),
+        Path("verification/hosted_mount_reply.rs"),
+    )
+    yield (
+        "mount wire serialization may replace the selected envelope output",
+        Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
+        lambda source: replace_once(source,
+            "            Self::V1(frame) => v1.ensures((frame,), out),",
+            "            Self::V1(_) => true,"),
+        Path("verification/hosted_mount_reply.rs"),
+    )
+    yield (
+        "bound mount refusal may flush without its exact frame",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(source,
+            "        !gate.parts().0 && sent@ == prefix@ + body@ && flush.ensures((), result),",
+            "        !gate.parts().0 && flush.ensures((), result),"),
+    )
+    yield (
+        "replacement mount may send a restart refusal past its deadline",
+        Path("verification/hosted_shutdown_collection.rs"),
+        lambda source: replace_once(source,
+            "            &&& result == if live { Some(reply) } else { None }",
+            "            &&& result.is_some() ==> result == Some(reply)"),
+    )
+    yield (
+        "cancelled mount restart may lose the fresh-table condition",
+        Path("verification/hosted_shutdown_collection.rs"),
+        lambda source: replace_once(source,
+            "        out == match endpoint {\n"
+            "            Err(error) => Err(error),\n"
+            "            Ok(()) => Ok(if pending.is_none() && live.is_none() {\n"
+            "                Some(Err(missing))\n"
+            "            } else { None }),\n"
+            "        },",
+            "        match endpoint {\n"
+            "            Err(error) => out == Err(error),\n"
+            "            Ok(()) => out.is_ok(),\n"
+            "        },"),
+    )
+    yield (
+        "cancelled mount retirement may lose the selected receipt before restart",
+        Path("verification/hosted_shutdown_collection.rs"),
+        lambda source: replace_once(source,
+            "    ensures result == match endpoint { Ok(()) => Ok(requested), Err(error) => Err(error) },",
+            "    ensures result.is_ok() == endpoint.is_ok(),"),
+    )
+    yield (
+        "mount listener close may leave transport available to close again",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(source, "    ensures final(transport).is_none(),", "    ensures true,"),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
+        "mount worker loses fresh admission for the selected effect",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(source, "            acquire.ensures((&self.binding().1,), result.0@),", "            true,"),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "mount volume worker loses the fresh permit match outcome",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(source,
+            "Some(permit) => matches.ensures((&permit, &self.binding().1), result.1.is_some()),",
+            "Some(_) => true,"),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
+        "mount sync swaps target and backing",
+        Path("verification/hosted_mount_admission.rs"),
+        lambda source: replace_once(source,
+            "                destination.0.1, destination.0.2,",
+            "                destination.0.2, destination.0.1,"),
+        Path("verification/hosted_mount_admission.rs"),
+    )
+    yield (
+        "mount sync loses completion on the selected lease",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(source,
+            "&& complete.ensures((lease,), ()),\n        receipt matches Err(error)",
+            ",\n        receipt matches Err(error)"),
+        Path("verification/hosted_mount_admission.rs"),
+    )
+    yield (
+        "mount success skips the live lease observation",
+        Path("verification/hosted_mount_listener.rs"),
+        lambda source: replace_once(source,
+            "        poll_success_on_live_observation(live,",
+            "        poll_success_on_live_observation(true,"),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
+        "mount reply loses the exact transport refusal result",
+        LEASE_CALLBACK,
+        lambda source: replace_once(source,
+            "        None => deny.ensures((), result),",
+            "        None => true,"),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
+        "mount reply substitutes a different deadline sample",
+        Path("verification/hosted_mount_listener.rs"),
+        lambda source: replace_once(source,
+            "    let observed = if open {\n        deadline.observe_then_poll(within_idle, now,",
+            "    let observed = if open {\n        deadline.observe_then_poll(true, Some(0),"),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
+        "projection reclaim ignores a mounted original tree",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "    intent_clear && original_clear && moved_clear",
+            "    intent_clear && moved_clear"),
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+    )
+    yield (
+        "projection reclaim mutation loses the checkpoint mount observation",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "    ensures clear == (parent_clear && projection_clear && checkpoint_clear),",
+            "    ensures clear ==> parent_clear && projection_clear,"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
+        "projection replay loses its bound mount observation",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "observe.ensures((projection,), true) && claim.ensures((projection,), result.is_some())",
+            "claim.ensures((projection,), result.is_some())"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
+        "projection replay loses the selected claim result",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "|| (observe.ensures((projection,), true) && claim.ensures((projection,), result.is_some())),",
+            "|| observe.ensures((projection,), true),"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
+        "projection reclaim loses the exact preparation decision",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(source,
+            "        gone && empty && inventory ==> check.ensures((&target,), result.is_some()),",
+            "        result.is_some() ==> check.ensures((&target,), true),"),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
+        "mount admission loses the minted permit identity",
+        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+        lambda source: replace_once(
+            source,
+            "permit matches Some(value) ==> live.ensures((), true) && mint.ensures((), value),",
+            "permit.is_some() ==> live.ensures((), true),",
+        ),
+        Path("verification/hosted_mount_admission.rs"),
+    )
+    yield (
+        "mount deadline observation loses the sampled clock requirement",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "live == (old(self).monotonic.is_some() && (ClockObservation {\n"
+            "                within_idle, now, expires: old(self).epoch_secs,\n"
+            "            }).valid()),",
+            "live ==> old(self).monotonic.is_some(),",
+        ),
+        Path("verification/hosted_mount_admission.rs"),
+    )
+    yield (
+        "mount renewal can lose the replacement cutoff guarantees",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "final(self).monotonic matches Some(cutoff) ==> next.ensures((), Some((cutoff, final(self).epoch_secs))),",
+            "true,",
+        ),
+        Path("verification/hosted_mount_admission.rs"),
+    )
+    yield (
+        "expired mount renewal loses terminal expiry",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "final(self).monotonic.is_some() ==> old(self).monotonic.is_some()\n"
+            "                && (ClockObservation { within_idle, now, expires: old(self).epoch_secs }).valid(),",
+            "true,",
+        ),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    consumer = Path("verification/hosted_lease_model.rs")
+    yield (
+        "sealed mount listener loses exact refused stream closure",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(source,
+            "None => close.ensures((stream,), ()) && (kernel.is_none() || admit.ensures((), None)),",
+            "None => kernel.is_none() || admit.ensures((), None),"),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "mount listener exit loses the endpoint close receipt",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(source,
+            "    ensures exists|receipt: Receipt| close.ensures((listener,), receipt)\n"
+            "        && signal.ensures((exit, receipt), result),",
+            "    ensures true,"),
+        Path("verification/hosted_mount_listener.rs"),
+    )
+    yield (
+        "mount acknowledgement loses the listener exit observation guarantee",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(source,
+            "ensures exited == match observation { Ok(_) => None, Err(()) => Some(lease) },",
+            "ensures true,"),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "mount drain wait loses the registration guarantee",
+        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures register.ensures((waiter,), result.0), observe.ensures((gate, &result.0), result.1),",
+            "ensures observe.ensures((gate, &result.0), result.1),",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "mount final permit release loses the drain notification guarantee",
+        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+        lambda source: replace_once(
+            source,
+            "            old(self).parts() == (true, 1usize) ==> notify.ensures((), ()),\n",
+            "",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "mount publication loses its missing-reservation refusal",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
+        lambda source: replace_once(source, "        None => result == Err(candidate),", "        None => true,"),
+        consumer,
+    )
+    yield (
+        "mount replacement issuance loses the installed digest binding",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "ensures issued.0 == token, hash.ensures((&token,), issued.1),",
+            "ensures issued.0 == token,",
+        ),
+        consumer,
+    )
+    yield (
+        "mount credential rejection loses the exact live refusal",
+        consumer,
+        lambda source: replace_once(
+            source,
+            "ensures result.0 == request_id, (result.1 is Unauthorized) == live,\n        (result.1 is Stale) == !live, !(result.1 is Accepted),",
+            "ensures result.0 == request_id, !(result.1 is Accepted),",
+        ),
+        consumer,
+    )
+    yield (
+        "mount credential refusal loses its fixed wire error",
+        Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
+        lambda source: replace_once(
+            source,
+            '        ensures outcome matches Self::Failure(error)\n'
+            '            && error.code@ == "unauthorized"@\n'
+            '            && error.message@ == "storage mount lease token is invalid"@,',
+            "        ensures true,",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
+        "mount refusal flush ignores expiry",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "        deadline.observe_then_poll(false, now, flush)",
+            "        deadline.observe_then_poll(true, now, flush)",
+        ),
+        Path("verification/hosted_mount_reply.rs"),
+    )
+    yield (
+        "mount reply flush skips frame completion",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "    if !complete { return None; }\n    let result = gate.while_open(flush)?;",
+            "    let result = gate.while_open(flush)?;",
+        ),
+        Path("verification/hosted_mount_reply.rs"),
+    )
+    yield (
+        "mount reply can accept a count beyond the offered prefix",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
+        lambda source: replace_once(
+            source,
+            "            (result matches Err(ReplyWriteError::Overrun)) == (written as int > self.offered_len()),\n"
+            "            result matches Ok(cursor) ==> 0 < written as int <= self.offered_len()",
+            "            result matches Ok(cursor) ==> 0 < written as int",
+        ),
+        Path("verification/hosted_mount_reply.rs"),
+    )
+    yield (
+        "projection snapshot accepts an unresolved shared role",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda source: replace_once(
+            source,
+            "            && (match shared { None => s.is_none(), Some(id) => read.ensures((id,), Ok(s)) })\n"
+            "            && rows@ == option_entries(b) + option_entries(o) + option_entries(s),",
+            "            && rows@ == option_entries(b) + option_entries(o) + option_entries(s),",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
+        "projection snapshot row loses its requested lease identity",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
+        lambda source: replace_once(
+            source,
+            "            && if id == *expected { result == Ok(Some(value)) }\n"
+            "               else { result matches Err(error) && mismatch.ensures((), error) },",
+            "            && true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
+        "mount refusal envelope can bypass the live lease check",
+        Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
+        lambda source: replace_once(
+            source,
+            "        ensures live == match self {\n"
+            "            Self::V1(frame) => !(frame.outcome matches StorageFilesystemOutcomeV1::Failure(error)\n"
+            '                && error.code@ == "stale-lease"@ && error.message@ == stale_message@),\n'
+            "            Self::V2(frame) => !(frame.outcome matches StorageFilesystemOutcomeV2::Failure(error)\n"
+            '                && error.code@ == "stale-lease"@ && error.message@ == stale_message@),\n'
+            "        },",
+            "        ensures true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
+        "mount request protocol loses its checked reply version",
+        Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
+        lambda source: replace_once(
+            source,
+            "        ensures version == match protocol {\n"
+            "            STORAGE_FILESYSTEM_PROTOCOL_V1 => Some(Self::V1),\n"
+            "            STORAGE_FILESYSTEM_PROTOCOL_V2 => Some(Self::V2),\n"
+            "            _ => None,\n"
+            "        },",
+            "        ensures true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
+        "mount V2 envelope loses the original request correlation",
+        Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
+        lambda source: replace_once(
+            source,
+            "                && frame.request_id == request_id\n"
+            "                && (outcome matches",
+            "                && (outcome matches",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
+        "mount boot loses the reason for refusing fresh tables",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+        lambda source: replace_once(
+            source,
+            "result.is_none() ==> pending_empty.ensures((&pending,), false)\n"
+            "            || pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), false),",
+            "result.is_none() ==> true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
+        "mount boot loses the empty table guarantees",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+        lambda source: replace_once(
+            source,
+            "&& pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true),",
+            ",",
+        ),
+        consumer,
+    )
+    yield (
+        "mount revocation response loses its confirmed mount identity",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(
+            source,
+            "Ok(receipt) => render.ensures((receipt,), reply),",
+            "Ok(_) => true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
+        "mount retirement loses the original lookup refusal",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(
+            source,
+            "Ok(None) => target matches Err(error) && missing.ensures((), error),\n        Err(error) => target == Err(error),",
+            "Ok(None) => target matches Err(error) && missing.ensures((), error),\n        Err(_) => true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
+        "mount revocation response loses its exact refusal",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(
+            source,
+            "Err(error) => refuse.ensures((error,), reply),",
+            "Err(_) => true,",
+        ),
+        Path("verification/hosted_shutdown_collection.rs"),
+    )
+    yield (
+        "mount receipt loses the confirmed registry removal requirement",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures remove.ensures((id, lease), result.is_ok()),",
+            "ensures result.is_ok() ==> true,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "mount cleanup loses the preceding failure",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(
+            source,
+            "Err(error) => result == Err(error),\n        Ok(()) => remove.ensures((path,), result),",
+            "Err(_) => true,\n        Ok(()) => remove.ensures((path,), result),",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "mount retirement receipt loses its cleanup error and identity guarantees",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures receipt == match result { Ok(_) => Ok(id), Err(error) => Err(error) },",
+            "ensures true,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "mount task handoff loses the original owned payload",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(source, "ensures spawn.ensures((payload,), handle),", "ensures true,"),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "started mount worker loses the exact payload and permit guarantee",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures run.ensures((self.binding().0, &self.binding().1), result),",
+            "ensures true,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "queued mount worker loses the sealed permit refusal guarantee",
+        Path("crates/astrid-kernel/src/runtime_work/state.rs"),
+        lambda source: replace_once(
+            source,
+            "old(self).parts().0 || old(self).parts().1 == usize::MAX ==> permit.is_none(),",
+            "old(self).parts().1 == usize::MAX ==> permit.is_none(),",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "mount reply lifecycle loses the expiry outcome",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "requires_live ==> while_live.ensures((poll,), result),",
+            "true,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "mount lifecycle accepts a worker that can ignore a permit mismatch",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(permit) => matches.ensures((&permit, &self.binding().1), result.is_some()),",
+            "Some(_) => true,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "worker loses the sink's completion guarantee",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(source,
+            "ensures sink.ensures((&self.binding().0, self.binding().1), result)",
+            "ensures true"), consumer,
+    )
+    for name, clause in [
+        ("issued scope", "*bound.parts().1 == self.scope, "),
+        ("issued backing", ", *bound.parts().2 == self.backing"),
+        ("filesystem scope", "target == self.binding().0.parts().1 &&"),
+        ("volume backing", " && backing == self.binding().0.parts().2"),
+    ]:
+        yield (
+            f"callback contract omits {name}", LEASE_CALLBACK,
+            lambda source, clause=clause: replace_once(source, clause, ""), consumer,
+        )

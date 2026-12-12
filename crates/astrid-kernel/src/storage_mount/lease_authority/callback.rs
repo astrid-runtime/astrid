@@ -1,0 +1,631 @@
+//! Admission of a decoded operation on a private storage mount callback.
+use super::worker::Worker;
+use astrid_core::storage_filesystem::StorageFilesystemOperationV1 as Operation;
+use vstd::prelude::*;
+
+verus! {
+
+/// Render the selected result through its matching wire adapter.
+pub(crate) fn render_result<S, E, Reply, Success, Failure>(
+    result: Result<S, E>, success: Success, failure: Failure,
+) -> (reply: Reply)
+    where Success: FnOnce(S) -> Reply, Failure: FnOnce(E) -> Reply,
+    requires
+        result matches Ok(value) ==> success.requires((value,)),
+        result matches Err(error) ==> failure.requires((error,)),
+    ensures
+        result matches Ok(value) ==> success.ensures((value,), reply),
+        result matches Err(error) ==> failure.ensures((error,), reply),
+{
+    match result {
+        Ok(value) => success(value),
+        Err(error) => failure(error),
+    }
+}
+
+/// Keep a response attached to the exact lease that dispatched it.
+pub(crate) struct BoundReply<L, R> {
+    lease: L,
+    reply: R,
+}
+
+impl<L, R> BoundReply<L, R> {
+    pub(crate) closed spec fn binding(self) -> (L, R) { (self.lease, self.reply) }
+
+    pub(crate) fn new(lease: L, reply: R) -> (bound: Self)
+        ensures bound.binding() == (lease, reply),
+    {
+        Self { lease, reply }
+    }
+
+    pub(crate) fn into_parts(self) -> (parts: (L, R))
+        ensures parts == self.binding(),
+    {
+        (self.lease, self.reply)
+    }
+}
+
+/// Advance only over the bytes reported written by a successful poll.
+pub(crate) fn reply_remainder(bytes: &[u8], written: usize) -> (out: Option<&[u8]>)
+    ensures
+        out.is_some() == (0 < written <= bytes.len()),
+        out matches Some(rest) ==> rest@ == bytes@.skip(written as int)
+            && rest.len() < bytes.len(),
+{
+    if written == 0 || written > bytes.len() { None } else { Some(bytes.split_at(written).1) }
+}
+
+/// Keep the frame prefix ahead of the body across short writes.
+pub(crate) struct ReplyCursor<'a> {
+    prefix: &'a [u8],
+    body: &'a [u8],
+}
+
+/// Invalid progress from the transport while a reply is still pending.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) enum ReplyWriteError { Zero, Overrun }
+
+impl<'a> ReplyCursor<'a> {
+    pub(crate) closed spec fn remaining(self) -> Seq<u8> {
+        self.prefix@ + self.body@
+    }
+
+    pub(crate) closed spec fn offered_len(self) -> nat {
+        if self.prefix@.len() > 0 { self.prefix@.len() } else { self.body@.len() }
+    }
+
+    pub(crate) fn new(prefix: &'a [u8; 4], body: &'a [u8]) -> (cursor: Self)
+        ensures cursor.remaining() == prefix@ + body@, cursor.offered_len() == 4,
+    {
+        Self { prefix: prefix.as_slice(), body }
+    }
+
+    pub(crate) fn next(&self) -> (part: Option<&'a [u8]>)
+        ensures part.is_none() == (self.remaining().len() == 0),
+            part matches Some(bytes) ==> bytes.len() > 0
+                && bytes.len() == self.offered_len()
+                && bytes.len() <= self.remaining().len()
+                && bytes@ == self.remaining().take(bytes.len() as int),
+    {
+        if !self.prefix.is_empty() { Some(self.prefix) }
+        else if !self.body.is_empty() { Some(self.body) }
+        else { None }
+    }
+
+    /// Advance by exactly the progress reported for the offered slice.
+    #[cfg(any(unix, windows, verus_keep_ghost))]
+    pub(crate) fn accept_write(self, written: usize) -> (result: Result<Self, ReplyWriteError>)
+        ensures (result matches Err(ReplyWriteError::Zero)) == (written == 0),
+            (result matches Err(ReplyWriteError::Overrun)) == (written as int > self.offered_len()),
+            result matches Ok(cursor) ==> 0 < written as int <= self.offered_len()
+                && cursor.remaining() == self.remaining().skip(written as int)
+                && cursor.offered_len() == if written as int == self.offered_len() {
+                    cursor.remaining().len()
+                } else { (self.offered_len() - written) as nat },
+    {
+        if written == 0 { return Err(ReplyWriteError::Zero); }
+        self.advance(written).ok_or(ReplyWriteError::Overrun)
+    }
+
+    pub(crate) fn advance(self, written: usize) -> (out: Option<Self>)
+        ensures out matches Some(cursor) ==> 0 < written <= self.remaining().len()
+            && cursor.remaining() == self.remaining().skip(written as int)
+            && cursor.offered_len() == if written as int == self.offered_len() {
+                cursor.remaining().len()
+            } else { (self.offered_len() - written) as nat },
+            out.is_some() == (0 < written as int <= self.offered_len()),
+    {
+        if self.prefix.is_empty() {
+            let body = reply_remainder(self.body, written)?;
+            assert(self.prefix@ + body@ =~= self.remaining().skip(written as int));
+            Some(Self { prefix: self.prefix, body })
+        } else {
+            let prefix = reply_remainder(self.prefix, written)?;
+            assert(prefix@ + self.body@ =~= self.remaining().skip(written as int));
+            Some(Self { prefix, body: self.body })
+        }
+    }
+}
+
+pub(crate) open spec fn frame_prefix(value: u32) -> Seq<u8> {
+    seq![(value >> 24) as u8, ((value >> 16) & 0xff) as u8,
+        ((value >> 8) & 0xff) as u8, (value & 0xff) as u8]
+}
+
+/// Encode the length of the exact body selected by the reply writer.
+pub(crate) fn encode_frame_prefix(value: u32) -> (bytes: [u8; 4])
+    ensures bytes@ == frame_prefix(value),
+{
+    [
+        (value >> 24) as u8,
+        ((value >> 16) & 0xff) as u8,
+        ((value >> 8) & 0xff) as u8,
+        (value & 0xff) as u8,
+    ]
+}
+
+pub(crate) enum ReplyFrameError { Limit, Unrepresentable }
+
+/// Prepare a prefix only for a body that fits both framing limits.
+pub(crate) fn reply_frame_prefix(length: usize, limit: usize)
+    -> (result: Result<[u8; 4], ReplyFrameError>)
+    ensures match result {
+        Ok(prefix) => length <= limit && length as int <= u32::MAX as int
+            && prefix@ == frame_prefix(length as u32),
+        Err(ReplyFrameError::Limit) => length > limit,
+        Err(ReplyFrameError::Unrepresentable) => length <= limit && length as int > u32::MAX as int,
+    },
+{
+    if length > limit { return Err(ReplyFrameError::Limit); }
+    match u32::try_from(length) {
+        Ok(length) => Ok(encode_frame_prefix(length)),
+        Err(_) => Err(ReplyFrameError::Unrepresentable),
+    }
+}
+
+/// Keep exactly the serialized bytes used to compute the frame prefix.
+pub(crate) fn prepare_reply_frame(body: Vec<u8>, limit: usize)
+    -> (out: Result<([u8; 4], Vec<u8>), ReplyFrameError>)
+    ensures match out {
+        Ok((prefix, framed)) => framed@ == body@ && body@.len() <= limit
+            && body@.len() <= u32::MAX as int && prefix@ == frame_prefix(body@.len() as u32),
+        Err(ReplyFrameError::Limit) => body@.len() > limit,
+        Err(ReplyFrameError::Unrepresentable) => body@.len() <= limit && body@.len() > u32::MAX as int,
+    },
+{
+    let prefix = reply_frame_prefix(body.len(), limit)?;
+    Ok((prefix, body))
+}
+
+/// Decode the four wire bytes in network order.
+pub(crate) fn decode_frame_prefix(bytes: [u8; 4]) -> (value: u32)
+    ensures frame_prefix(value) == bytes@,
+{
+    let [first, second, third, fourth] = bytes;
+    let value = (u32::from(first) << 24) | (u32::from(second) << 16)
+        | (u32::from(third) << 8) | u32::from(fourth);
+    assert(frame_prefix(value) =~= bytes@) by {
+        assert((value >> 24) as u8 == first && ((value >> 16) & 0xff) as u8 == second
+            && ((value >> 8) & 0xff) as u8 == third && (value & 0xff) as u8 == fourth)
+            by (bit_vector) requires value == ((first as u32) << 24 | (second as u32) << 16
+                | (third as u32) << 8 | fourth as u32);
+    }
+    value
+}
+
+/// Return the frame length only when it fits the configured request limit.
+pub(crate) fn request_frame_length(bytes: [u8; 4], limit: usize) -> (length: Option<usize>)
+    ensures
+        forall|declared: u32| #[trigger] frame_prefix(declared) == bytes@ ==> (
+            if declared as int <= limit as int { length == Some(declared as usize) }
+            else { length.is_none() }),
+        length matches Some(accepted) ==> accepted <= limit && frame_prefix(accepted as u32) == bytes@,
+{
+    let declared = decode_frame_prefix(bytes);
+    proof {
+        assert forall|other: u32| #[trigger] frame_prefix(other) == bytes@ implies other == declared by {
+            assert(other == declared) by (bit_vector) requires
+                (other >> 24) as u8 == (declared >> 24) as u8,
+                ((other >> 16) & 0xff) as u8 == ((declared >> 16) & 0xff) as u8,
+                ((other >> 8) & 0xff) as u8 == ((declared >> 8) & 0xff) as u8,
+                (other & 0xff) as u8 == (declared & 0xff) as u8;
+        }
+    }
+    if u64::from(declared) <= limit as u64 { Some(declared as usize) } else { None }
+}
+
+/// Carry the original correlation and credential through operation decoding.
+pub(crate) fn decode_envelope<I, T, Wire, Decoded, E, Decode>(
+    request_id: I, token: T, operation: Wire, decode: Decode,
+) -> (result: Result<(I, T, Decoded), E>)
+    where Decode: FnOnce(Wire) -> Result<Decoded, E>,
+    requires decode.requires((operation,)),
+    ensures match result {
+        Ok((id, credential, effect)) => id == request_id && credential == token
+            && decode.ensures((operation,), Ok(effect)),
+        Err(error) => decode.ensures((operation,), Err(error)),
+    },
+{
+    match decode(operation) {
+        Ok(effect) => Ok((request_id, token, effect)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Retain the generated credential together with its own digest.
+pub(crate) fn bind_issued_credential<T, Hash>(token: T, hash: Hash)
+    -> (issued: (T, [u8; 32]))
+    where Hash: FnOnce(&T) -> [u8; 32],
+    requires hash.requires((&token,)),
+    ensures issued.0 == token, hash.ensures((&token,), issued.1),
+{
+    let digest = hash(&token);
+    (token, digest)
+}
+
+/// Compare the issued digest with the digest of the supplied credential.
+pub(crate) fn compare_credential<S: ?Sized, Hash, Compare>(
+    issued: &[u8; 32],
+    supplied: &S,
+    hash: Hash,
+    compare: Compare,
+) -> (accepted: bool)
+    where Hash: FnOnce(&S) -> [u8; 32], Compare: FnOnce(&[u8; 32], &[u8; 32]) -> bool,
+    requires
+        hash.requires((supplied,)),
+        forall|digest: [u8; 32]| hash.ensures((supplied,), digest)
+            ==> compare.requires((issued, &digest)),
+    ensures
+        exists|digest: [u8; 32]| hash.ensures((supplied,), digest)
+            && compare.ensures((issued, &digest), accepted),
+{
+    let digest = hash(supplied);
+    compare(issued, &digest)
+}
+
+/// Route a result-bearing reply through expiry. A fixed stale notice needs
+/// only the surrounding lease gate because it carries no backend result.
+pub(crate) fn poll_reply<T, P, L>(
+    requires_live: bool, poll: P, while_live: L,
+) -> (result: Option<T>)
+    where P: FnOnce() -> T, L: FnOnce(P) -> Option<T>,
+    requires
+        requires_live ==> while_live.requires((poll,)),
+        !requires_live ==> poll.requires(()),
+    ensures
+        requires_live ==> while_live.ensures((poll,), result),
+        !requires_live ==> (result matches Some(value) && poll.ensures((), value)),
+{
+    if requires_live { while_live(poll) } else { Some(poll()) }
+}
+
+/// Preserve the exact poll result across the work and expiry gates.
+#[allow(clippy::option_option)] // The outer option is the work gate's observation.
+pub(crate) fn finish_reply_poll<T>(observed: Option<Option<T>>) -> (result: Option<T>)
+    ensures result == match observed {
+        Some(value) => value,
+        None => None,
+    },
+{
+    observed.unwrap_or(None)
+}
+
+/// Preserve an admitted transport observation or construct the denial.
+pub(crate) fn transport_poll_result<T, Deny>(observed: Option<T>, deny: Deny) -> (result: T)
+    where Deny: FnOnce() -> T,
+    requires observed.is_none() ==> deny.requires(()),
+    ensures match observed {
+        Some(poll) => result == poll,
+        None => deny.ensures((), result),
+    },
+{
+    match observed {
+        Some(poll) => poll,
+        None => deny(),
+    }
+}
+
+/// Only a fully decoded request may be submitted to the dispatcher.
+pub(crate) fn decoded_request<T, E>(read: Result<Option<T>, E>) -> (request: Option<T>)
+    ensures request == match read {
+        Ok(value) => value,
+        Err(_) => None,
+    },
+{
+    read.unwrap_or(None)
+}
+
+pub(crate) struct ClockObservation {
+    pub(crate) within_idle: bool,
+    pub(crate) now: Option<u64>,
+    pub(crate) expires: u64,
+}
+
+impl ClockObservation {
+    pub(crate) open spec fn valid(self) -> bool {
+        self.within_idle && (self.now matches Some(sec) && sec <= self.expires)
+    }
+
+    pub(crate) fn permits(&self) -> (accepted: bool)
+        ensures accepted == self.valid(),
+    {
+        match self.now {
+            Some(sec) => self.within_idle && sec <= self.expires,
+            None => false,
+        }
+    }
+}
+
+/// Construct a deadline only when both clocks can represent the idle window.
+pub(crate) fn idle_cutoffs<T, AddMonotonic>(
+    wall: Option<u64>, idle_secs: u64, monotonic: AddMonotonic,
+) -> (cutoffs: Option<(T, u64)>)
+    where AddMonotonic: FnOnce() -> Option<T>,
+    requires monotonic.requires(()),
+    ensures
+        wall.is_none() ==> cutoffs.is_none(),
+        wall matches Some(second) && second as int + idle_secs as int > u64::MAX as int
+            ==> cutoffs.is_none(),
+        cutoffs matches Some((end, expires)) ==> monotonic.ensures((), Some(end))
+            && (wall matches Some(second) && expires as int == second as int + idle_secs as int),
+        (wall matches Some(second) && second as int + idle_secs as int <= u64::MAX as int)
+            && cutoffs.is_none() ==> monotonic.ensures((), None),
+{
+    let end = monotonic()?;
+    let expires = wall?.checked_add(idle_secs)?;
+    Some((end, expires))
+}
+
+/// A missing cutoff records terminal expiry. Renewal may replace both
+/// cutoffs only after a successful observation of the previous deadline.
+pub(crate) struct IdleDeadline<T> {
+    pub(crate) monotonic: Option<T>,
+    pub(crate) epoch_secs: u64,
+}
+
+impl<T> IdleDeadline<T> {
+    pub(crate) fn observe(&mut self, within_idle: bool, now: Option<u64>) -> (live: bool)
+        ensures
+            live == (old(self).monotonic.is_some() && (ClockObservation {
+                within_idle, now, expires: old(self).epoch_secs,
+            }).valid()),
+            final(self).epoch_secs == old(self).epoch_secs,
+            final(self).monotonic == if live { old(self).monotonic } else { None },
+    {
+        let observation = ClockObservation { within_idle, now, expires: self.epoch_secs };
+        let live = self.monotonic.is_some() && observation.permits();
+        if !live {
+            self.monotonic = None;
+        }
+        live
+    }
+
+    pub(crate) fn observe_then_poll<R, Poll: FnOnce() -> R>(
+        &mut self, within_idle: bool, now: Option<u64>, poll: Poll,
+    ) -> (result: Option<R>)
+        requires old(self).monotonic.is_some() && (ClockObservation {
+            within_idle, now, expires: old(self).epoch_secs,
+        }).valid() ==> poll.requires(()),
+        ensures
+            result.is_some() == (old(self).monotonic.is_some() && (ClockObservation {
+                within_idle, now, expires: old(self).epoch_secs,
+            }).valid()),
+            final(self).epoch_secs == old(self).epoch_secs,
+            final(self).monotonic == if result.is_some() { old(self).monotonic } else { None },
+            result matches Some(value) ==> poll.ensures((), value),
+    {
+        if self.observe(within_idle, now) { Some(poll()) } else { None }
+    }
+
+    pub(crate) fn renew<Next>(&mut self, within_idle: bool, now: Option<u64>, next: Next)
+        where Next: FnOnce() -> Option<(T, u64)>,
+        requires old(self).monotonic.is_some() && (ClockObservation {
+            within_idle, now, expires: old(self).epoch_secs,
+        }).valid() ==> next.requires(()),
+        ensures
+            final(self).monotonic.is_some() ==> old(self).monotonic.is_some()
+                && (ClockObservation { within_idle, now, expires: old(self).epoch_secs }).valid(),
+            final(self).monotonic.is_none() ==> final(self).epoch_secs == old(self).epoch_secs,
+            final(self).monotonic.is_none() && old(self).monotonic.is_some()
+                && (ClockObservation { within_idle, now, expires: old(self).epoch_secs }).valid()
+                ==> next.ensures((), None),
+            final(self).monotonic matches Some(cutoff) ==> next.ensures((), Some((cutoff, final(self).epoch_secs))),
+    {
+        if self.observe(within_idle, now) {
+            if let Some((monotonic, epoch_secs)) = next() {
+                self.monotonic = Some(monotonic);
+                self.epoch_secs = epoch_secs;
+            } else {
+                self.monotonic = None;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OperationClass { Read, Write, Sync }
+
+pub(crate) open spec fn access_class(operation: Operation) -> OperationClass {
+    match operation {
+        Operation::Write { .. } | Operation::SetLength { .. } | Operation::Create { .. }
+            | Operation::Remove { .. } | Operation::Rename { .. } => OperationClass::Write,
+        Operation::VolumeInfo | Operation::Stat { .. } | Operation::ReadDirectory { .. }
+            | Operation::Read { .. } => OperationClass::Read,
+        Operation::Sync => OperationClass::Sync,
+    }
+}
+
+pub(super) fn operation_class(operation: &Operation) -> (class: OperationClass)
+    ensures class == access_class(*operation),
+{
+    match operation {
+        Operation::VolumeInfo | Operation::Stat { .. } | Operation::ReadDirectory { .. }
+            | Operation::Read { .. } => OperationClass::Read,
+        Operation::Write { .. }
+        | Operation::SetLength { .. }
+        | Operation::Create { .. }
+        | Operation::Remove { .. }
+        | Operation::Rename { .. } => OperationClass::Write,
+        Operation::Sync => OperationClass::Sync,
+    }
+}
+
+impl OperationClass {
+    pub(crate) fn records_mutation(self) -> (records: bool)
+        ensures records == (self == Self::Write),
+    {
+        matches!(self, Self::Write)
+    }
+
+    pub(crate) open spec fn dirty_after(self, succeeded: bool) -> Option<bool> {
+        if !succeeded { None } else {
+            match self { Self::Read => None, Self::Write => Some(true), Self::Sync => Some(false) }
+        }
+    }
+
+    pub(crate) fn dirty_update(self, succeeded: bool) -> (update: Option<bool>)
+        ensures update == self.dirty_after(succeeded),
+    {
+        if !succeeded { return None; }
+        match self {
+            Self::Read => None,
+            Self::Write => Some(true),
+            Self::Sync => Some(false),
+        }
+    }
+
+    /// Account for the observed backend result without changing its payload.
+    pub(crate) fn finish<S, E, Account>(
+        self, result: Result<S, E>, account: Account,
+    ) -> (outcome: Result<S, E>)
+        where Account: FnOnce(Option<bool>),
+        requires account.requires((self.dirty_after(result.is_ok()),)),
+        ensures outcome == result, account.ensures((self.dirty_after(result.is_ok()),), ()),
+    {
+        account(self.dirty_update(result.is_ok()));
+        result
+    }
+
+    pub(crate) fn permits(self, writable: bool) -> (accepted: bool)
+        ensures accepted == (self != Self::Write || writable),
+    {
+        match self { Self::Read | Self::Sync => true, Self::Write => writable }
+    }
+    pub(crate) fn requires_serialization(self) -> (serialized: bool)
+        ensures serialized == (self == Self::Write || self == Self::Sync),
+    {
+        match self { Self::Read => false, Self::Write | Self::Sync => true }
+    }
+}
+
+/// Queue a filesystem worker only with the fence required by this operation.
+pub(crate) fn prepare_worker<G,T,Matches>(guard: Option<G>, live_after_wait: bool,
+    target: T, operation: Operation, matches: Matches)
+    -> (work: Option<Worker<Option<G>, (T, Operation, OperationClass)>>)
+    where Matches: FnOnce(&G, &T) -> bool,
+    requires guard matches Some(held) ==> matches.requires((&held, &target)),
+    ensures
+        access_class(operation) == OperationClass::Read ==> work.is_some() == guard.is_none(),
+        access_class(operation) != OperationClass::Read && (!live_after_wait || guard.is_none())
+            ==> work.is_none(),
+        access_class(operation) != OperationClass::Read && live_after_wait
+            ==> (guard matches Some(held) ==> matches.ensures((&held, &target), work.is_some())),
+        work matches Some(worker) ==> worker.binding() == (guard, (target, operation, access_class(operation))),
+{
+    let class = operation_class(&operation);
+    if class.requires_serialization() {
+        if !live_after_wait { return None; }
+        let held = guard.as_ref()?;
+        if !matches(held, &target) { return None; }
+    } else if guard.is_some() { return None; }
+    Some(Worker::new(guard, (target, operation, class)))
+}
+
+/// Interpret the credential match for the lease that owns this listener.
+pub(crate) fn authenticates_live_lease<F: FnOnce() -> bool>(
+    live: bool, credential_matches: F,
+) -> (accepted: bool)
+    requires live ==> credential_matches.requires(()),
+    ensures !live ==> !accepted, live ==> credential_matches.ensures((), accepted),
+{
+    live && credential_matches()
+}
+
+/// One-use evidence for the effect executor. Only admission can construct it.
+pub(crate) struct Admitted<L, O> {
+    lease: L,
+    operation: O,
+    class: OperationClass,
+}
+
+impl<L, O> Admitted<L, O> {
+    pub(crate) closed spec fn binding(self) -> (L, O, OperationClass) {
+        (self.lease, self.operation, self.class)
+    }
+}
+
+/// Immutable scope and backing selected when the lease is issued.
+pub(crate) struct Issued<T, B> {
+    pub(crate) scope: T,
+    pub(crate) backing: B,
+}
+
+impl<T, B> Issued<T, B> {
+    pub(crate) fn bind<L>(&self, lease: L) -> (bound: Destinations<L, &T, &B>)
+        ensures bound.parts().0 == lease, *bound.parts().1 == self.scope, *bound.parts().2 == self.backing,
+    {
+        Destinations { lease, mount: &self.scope, backing: &self.backing }
+    }
+}
+
+pub(crate) struct Destinations<L, T, H> {
+    lease: L,
+    mount: T,
+    backing: H,
+}
+
+impl<L, T, H> Destinations<L, T, H> {
+    pub(crate) closed spec fn parts(self) -> (L, T, H) {
+        (self.lease, self.mount, self.backing)
+    }
+}
+
+pub(crate) enum Effect<L, T, H> {
+    Volume(L, T, H),
+    Filesystem(L, T, H, Operation, OperationClass),
+}
+
+impl<L, T, H> Admitted<Destinations<L, T, H>, Operation> {
+    pub(crate) fn into_effect(self) -> (effect: Effect<L, T, H>)
+        ensures
+            (effect is Volume) == (self.binding().1 is VolumeInfo),
+            effect matches Effect::Volume(lease, scope, backing) ==> lease == self.binding().0.parts().0 &&
+                scope == self.binding().0.parts().1 && backing == self.binding().0.parts().2,
+            effect matches Effect::Filesystem(lease, target, home, op, class) ==>
+                lease == self.binding().0.parts().0 && target == self.binding().0.parts().1 &&
+                home == self.binding().0.parts().2 && op == self.binding().1 && class == self.binding().2,
+    {
+        let destinations = self.lease;
+        match self.operation {
+            Operation::VolumeInfo => Effect::Volume(destinations.lease, destinations.mount, destinations.backing),
+            operation => Effect::Filesystem(destinations.lease, destinations.mount,
+                destinations.backing, operation, self.class),
+        }
+    }
+}
+
+pub(crate) enum Admission<L, O> { Stale, Unauthorized, ReadOnly, Accepted(Admitted<L, O>) }
+
+/// Keep the wire correlation identity with the decision for this operation.
+pub(crate) fn admit_request<I, L>(
+    id: I, lease: L, live: bool, authenticated: bool, writable: bool, operation: Operation,
+) -> (request: (I, Admission<L, Operation>))
+    ensures
+        request.0 == id,
+        (request.1 is Stale) == !live,
+        (request.1 is Unauthorized) == (live && !authenticated),
+        (request.1 is Accepted) == (live && authenticated && (access_class(operation) != OperationClass::Write || writable)),
+        request.1 matches Admission::Accepted(actual) ==>
+            actual.binding() == (lease, operation, access_class(operation)),
+{
+    (id, admit(lease, live, authenticated, writable, operation))
+}
+
+pub(crate) fn admit<L>(
+    lease: L, live: bool, authenticated: bool, writable: bool, operation: Operation,
+) -> (outcome: Admission<L, Operation>)
+    ensures
+        (outcome is Stale) == !live,
+        (outcome is Unauthorized) == (live && !authenticated),
+        (outcome is ReadOnly) == (live && authenticated && access_class(operation) == OperationClass::Write && !writable),
+        (outcome is Accepted) == (live && authenticated && (access_class(operation) != OperationClass::Write || writable)),
+        outcome matches Admission::Accepted(actual) ==> actual.binding() == (lease, operation, access_class(operation)),
+{
+    let class = operation_class(&operation);
+    if !live { Admission::Stale }
+    else if !authenticated { Admission::Unauthorized }
+    else if !class.permits(writable) { Admission::ReadOnly }
+    else { Admission::Accepted(Admitted { lease, operation, class }) }
+}
+
+}

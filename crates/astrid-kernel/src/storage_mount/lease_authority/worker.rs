@@ -1,0 +1,212 @@
+//! Transfer a concrete effect and its serialization guard into synchronous execution.
+use vstd::prelude::*;
+
+verus! {
+
+/// Transfer owned work to the scheduler and return its waiting handle.
+pub(crate) fn handoff<P, H, Spawn>(payload: P, spawn: Spawn) -> (handle: H)
+    where Spawn: FnOnce(P) -> H,
+    requires spawn.requires((payload,)),
+    ensures spawn.ensures((payload,), handle),
+{
+    spawn(payload)
+}
+
+/// Queued work owns its resources ahead of the permit in Rust drop order.
+pub(crate) struct Queued<P, C> {
+    payload: P,
+    callback: C,
+}
+
+impl<P, C> Queued<P, C> {
+    pub(crate) closed spec fn binding(self) -> (P, C) { (self.payload, self.callback) }
+
+    pub(crate) fn new(payload: P, callback: C) -> (work: Self)
+        ensures work.binding() == (payload, callback),
+    {
+        Self { payload, callback }
+    }
+
+    /// Keep the counted permit until the owned worker call returns or unwinds.
+    pub(crate) fn run<R, Run>(self, run: Run) -> (result: R)
+        where Run: FnOnce(P, &C) -> R,
+        requires run.requires((self.binding().0, &self.binding().1)),
+        ensures run.ensures((self.binding().0, &self.binding().1), result),
+    {
+        run(self.payload, &self.callback)
+    }
+}
+
+/// Only a successful backend completion produces a receipt for this mount.
+pub(crate) fn sync_receipt<I, E, Lease, Complete>(
+    id: I, lease: &Lease, completion: Result<(), E>, complete: Complete,
+) -> (receipt: Result<I, E>)
+    where Complete: FnOnce(&Lease),
+    requires completion.is_ok() ==> complete.requires((lease,)),
+    ensures receipt == match completion { Ok(()) => Ok(id), Err(error) => Err(error) },
+        completion.is_ok() ==> complete.ensures((lease,), ()),
+{
+    match completion {
+        Ok(()) => {
+            complete(lease);
+            Ok(id)
+        },
+        Err(error) => Err(error),
+    }
+}
+
+/// Flush the exact target and backing selected for this lease.
+pub(crate) fn sync_selected<I, E, Lease, Target, Backing, Flush, Complete>(
+    id: I, lease: &Lease, target: Target, backing: Backing, flush: Flush, complete: Complete,
+) -> (receipt: Result<I, E>)
+    where Flush: FnOnce(Target, Backing) -> Result<(), E>, Complete: FnOnce(&Lease),
+    requires
+        flush.requires((target, backing)),
+        forall|out: Result<(), E>| flush.ensures((target, backing), out)
+            && out.is_ok() ==> complete.requires((lease,)),
+    ensures
+        receipt matches Ok(value) ==> value == id
+            && (exists|out: Result<(), E>| out.is_ok() && flush.ensures((target, backing), out))
+            && complete.ensures((lease,), ()),
+        receipt matches Err(error) ==> flush.ensures((target, backing), Err(error)),
+{
+    let completion = flush(target, backing);
+    let ghost observed = completion;
+    let receipt = sync_receipt(id, lease, completion, complete);
+    proof {
+        assert(flush.ensures((target, backing), observed));
+        match observed {
+            Ok(()) => {
+                assert(observed.is_ok());
+                assert(complete.ensures((lease,), ()));
+            },
+            Err(error) => {
+                assert(observed == Err(error));
+            },
+        }
+    }
+    receipt
+}
+
+/// The blocking worker owns the guard. The sink can borrow it during execution.
+pub(crate) struct Worker<G, E> {
+    guard: G,
+    effect: E,
+}
+
+impl<G, E> Worker<G, E> {
+    pub(crate) closed spec fn binding(self) -> (G, E) { (self.guard, self.effect) }
+
+    pub(crate) fn new(guard: G, effect: E) -> (worker: Self)
+        ensures worker.binding() == (guard, effect),
+    {
+        Self { guard, effect }
+    }
+
+    /// Move the admission permit into the same worker as the effect.
+    pub(crate) fn retain<P>(self, permit: P) -> (worker: Worker<(G, P), E>)
+        ensures worker.binding() == ((self.binding().0, permit), self.binding().1),
+    {
+        Worker::new((self.guard, permit), self.effect)
+    }
+
+    /// Retain a queued permit only when it belongs to the selected effect.
+    pub(crate) fn retain_matching<P, M>(
+        self, permit: P, matches: M,
+    ) -> (worker: Option<Worker<(G, P), E>>)
+        where M: FnOnce(&P, &E) -> bool,
+        requires matches.requires((&permit, &self.binding().1)),
+        ensures
+            matches.ensures((&permit, &self.binding().1), worker.is_some()),
+            worker matches Some(kept) ==>
+                kept.binding() == ((self.binding().0, permit), self.binding().1),
+    {
+        if matches(&permit, &self.effect) { Some(self.retain(permit)) } else { None }
+    }
+
+    #[cfg(verus_keep_ghost)]
+    pub(crate) fn run<R, F>(self, sink: F) -> (result: R)
+        where F: FnOnce(&G, E) -> R,
+        requires sink.requires((&self.binding().0, self.binding().1)),
+        ensures sink.ensures((&self.binding().0, self.binding().1), result),
+    {
+        sink(&self.guard, self.effect)
+    }
+
+    /// Acquire fresh admission for this worker's selected effect immediately before running it.
+    pub(crate) fn acquire_and_run<P, R, Acquire, Match, Sink>(
+        self, acquire: Acquire, matches: Match, sink: Sink,
+    ) -> (result: (Ghost<Option<P>>, Option<R>))
+        where Acquire: FnOnce(&E) -> Option<P>, Match: FnOnce(&P, &E) -> bool,
+            Sink: FnOnce(&P, &G, E) -> R,
+        requires
+            acquire.requires((&self.binding().1,)),
+            forall |permit: P| acquire.ensures((&self.binding().1,), Some(permit)) ==>
+                matches.requires((&permit, &self.binding().1))
+                && sink.requires((&permit, &self.binding().0, self.binding().1)),
+        ensures
+            acquire.ensures((&self.binding().1,), result.0@),
+            match result.0@ {
+                Some(permit) => matches.ensures((&permit, &self.binding().1), result.1.is_some()),
+                None => result.1.is_none(),
+            },
+            match (result.0@, result.1) {
+                (Some(permit), Some(value)) =>
+                    sink.ensures((&permit, &self.binding().0, self.binding().1), value),
+                _ => true,
+            },
+    {
+        let admission = acquire(&self.effect);
+        let ghost observed = admission;
+        let result = self.run_matching(admission, matches, sink);
+        (Ghost(observed), result)
+    }
+
+    /// Run the sink only while holding fresh admission for the effect.
+    pub(crate) fn run_matching<P, R, F, M>(
+        self, admission: Option<P>, matches: M, sink: F,
+    ) -> (result: Option<R>)
+        where F: FnOnce(&P, &G, E) -> R, M: FnOnce(&P, &E) -> bool,
+        requires
+            admission matches Some(permit) ==> matches.requires((&permit, &self.binding().1)),
+            admission matches Some(permit) ==>
+                sink.requires((&permit, &self.binding().0, self.binding().1)),
+        ensures
+            admission.is_none() ==> result.is_none(),
+            match admission {
+                Some(permit) => matches.ensures((&permit, &self.binding().1), result.is_some()),
+                None => true,
+            },
+            match (result, admission) {
+                (Some(value), Some(permit)) =>
+                    sink.ensures((&permit, &self.binding().0, self.binding().1), value),
+                _ => true,
+            },
+    {
+        let admission = match admission {
+            Some(permit) if matches(&permit, &self.effect) => Some(permit),
+            _ => None,
+        };
+        self.run_admitted(admission, sink)
+    }
+
+    fn run_admitted<P, R, F>(self, admission: Option<P>, sink: F) -> (result: Option<R>)
+        where F: FnOnce(&P, &G, E) -> R,
+        requires admission matches Some(permit) ==>
+            sink.requires((&permit, &self.binding().0, self.binding().1)),
+        ensures
+            result.is_some() == admission.is_some(),
+            match (result, admission) {
+                (Some(value), Some(permit)) =>
+                    sink.ensures((&permit, &self.binding().0, self.binding().1), value),
+                _ => true,
+            },
+    {
+        match admission {
+            Some(permit) => Some(sink(&permit, &self.guard, self.effect)),
+            None => None,
+        }
+    }
+}
+
+}

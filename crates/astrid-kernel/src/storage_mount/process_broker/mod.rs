@@ -15,6 +15,8 @@ mod process_identity;
 #[cfg(any(unix, windows))]
 use process_identity::parent_start_identity;
 #[cfg(any(unix, windows))]
+mod cleanup_progress;
+#[cfg(any(unix, windows))]
 mod mount_layout;
 #[cfg(any(unix, windows))]
 mod pending_mount;
@@ -23,12 +25,29 @@ mod process_cleanup;
 #[cfg(any(unix, windows))]
 mod process_stop;
 #[cfg(any(unix, windows))]
-use mount_layout::{ArmedMountRoot, pre_lease_failure, prepare_process_mount_layout};
+mod projection_release;
+#[cfg(any(unix, windows))]
+mod ready_identity;
+#[cfg(any(unix, windows))]
+mod restart_identity;
+#[cfg(any(target_os = "linux", target_os = "macos", all(unix, test)))]
+mod restart_mount_table;
+#[cfg(any(unix, windows))]
+mod restart_record;
+#[cfg(any(unix, windows))]
+mod stop_confirmation;
+#[cfg(any(unix, windows))]
+use mount_layout::{
+    ArmedMountRoot, PreparedProcessMount, pre_lease_failure, prepare_process_mount_layout,
+};
+#[cfg(any(unix, windows))]
 use mount_layout::{ensure_fleet_shared, ensure_owner_home};
 #[cfg(any(unix, windows))]
 use pending_mount::PendingMount;
 #[cfg(any(unix, windows))]
 use process_cleanup::{ProjectionCleanupState, RunningProvider, cleanup_projection_state};
+#[cfg(unix)]
+pub(crate) use restart_record::inspect_previous_launches;
 #[cfg(all(test, any(unix, windows)))]
 mod process_cache_tests;
 #[cfg(any(unix, windows))]
@@ -266,7 +285,8 @@ impl KernelProcessStorageMountBroker {
         let process_root = kernel.astrid_home.run_dir().join("process-storage");
         astrid_core::platform_fs::ensure_private_directory(&process_root)
             .map_err(|error| format!("create process storage root: {error}"))?;
-        let mount_root = process_root.join(uuid::Uuid::new_v4().simple().to_string());
+        let projection_id = uuid::Uuid::new_v4();
+        let mount_root = process_root.join(projection_id.simple().to_string());
         astrid_core::platform_fs::ensure_private_directory(&mount_root)
             .map_err(|error| format!("validate process storage mount root: {error}"))?;
         // Armed until the branch lease exists. Pre-lease returns drop the
@@ -276,9 +296,6 @@ impl KernelProcessStorageMountBroker {
             Ok(layout) => layout,
             Err(error) => return pre_lease_failure(projections, error),
         };
-        let workspace_mountpoint = layout.workspace;
-        let home_mountpoint = layout.home;
-        let fleet_shared_mountpoint = layout.fleet_shared;
         let parent_pid = std::process::id();
         let Some(parent_start) = parent_start_identity(parent_pid) else {
             return pre_lease_failure(
@@ -287,6 +304,24 @@ impl KernelProcessStorageMountBroker {
             );
         };
 
+        if let Err(error) = restart_record::record_launch(
+            &mount_root,
+            projection_id,
+            parent_pid,
+            &parent_start,
+            &layout,
+        ) {
+            return pre_lease_failure(
+                projections,
+                format!("record process storage projection launch: {error}"),
+            );
+        }
+
+        let PreparedProcessMount {
+            workspace: workspace_mountpoint,
+            home: home_mountpoint,
+            fleet_shared: fleet_shared_mountpoint,
+        } = layout;
         let provider = self.projection_provider_name();
         let paths = process_launch::ProjectionPaths {
             mount_root: mount_root.clone(),
@@ -642,7 +677,8 @@ impl KernelProcessStorageMountBroker {
             mount_root: mount_root.clone(),
             cleaned: false,
         };
-        let publication = cleanup_state.require_running_providers();
+        let (cleanup_failed, publication) =
+            cleanup_progress::publication_state(cleanup_state.require_running_providers());
         let cleanup_state = Arc::new(tokio::sync::Mutex::new(cleanup_state));
         let cleanup_state_for_projection = Arc::clone(&cleanup_state);
         let cleanup: ProjectionCleanup = Arc::new(move || {
@@ -666,7 +702,7 @@ impl KernelProcessStorageMountBroker {
             fleet_shared_mountpoint,
             refs: AtomicU64::new(0),
             closing: AtomicBool::new(false),
-            cleanup_failed: AtomicBool::new(publication.is_err()),
+            cleanup_failed: AtomicBool::new(cleanup_failed),
             cleanup,
         });
         projections.insert(key, Arc::clone(&projection));
@@ -690,25 +726,50 @@ impl KernelProcessStorageMountBroker {
 #[cfg(any(unix, windows))]
 pub(crate) async fn retry_failed_projection(
     projection: &Arc<CachedProcessProjection>,
-    projections: &Arc<
-        tokio::sync::Mutex<
-            std::collections::BTreeMap<ProcessProjectionKey, Arc<CachedProcessProjection>>,
-        >,
-    >,
+    projections: &ProjectionCache,
     key: ProcessProjectionKey,
 ) -> bool {
-    if !(projection.cleanup)().await {
-        return false;
+    let cleanup_ok = (projection.cleanup)().await;
+    if cleanup_ok {
+        evict_cleaned_projection(
+            &mut *projections.lock().await,
+            &key,
+            projection,
+            cleanup_ok,
+            true,
+        );
     }
-    let mut projections = projections.lock().await;
-    if projections
-        .get(&key)
-        .is_some_and(|current| Arc::ptr_eq(current, projection))
-    {
-        projections.remove(&key);
-        projection.cleanup_failed.store(false, Ordering::Release);
-    }
-    true
+    cleanup_ok
+}
+
+#[cfg(any(unix, windows))]
+fn evict_cleaned_projection(
+    projections: &mut ProjectionMap,
+    key: &ProcessProjectionKey,
+    projection: &Arc<CachedProcessProjection>,
+    cleanup_ok: bool,
+    clear_fence: bool,
+) {
+    // Both callbacks run synchronously under the caller's cache guard.
+    projection_release::evict_if_closed(
+        projections,
+        key,
+        projection,
+        cleanup_ok,
+        |cache, key, selected| cache.get(key).is_some_and(|row| Arc::ptr_eq(row, selected)),
+        |cache, key, selected| {
+            projection_release::remove_then_clear_fence(
+                cache,
+                key,
+                selected,
+                clear_fence,
+                |cache, key, _| {
+                    cache.remove(key);
+                },
+                |selected| selected.cleanup_failed.store(false, Ordering::Release),
+            );
+        },
+    );
 }
 
 /// Drop the cache guard before retrying cleanup so this helper can re-lock.
@@ -736,12 +797,14 @@ pub(crate) async fn admit_cached_process_projection<'cache>(
     ),
     String,
 > {
-    let Some(projection) = guard.get(&key).cloned() else {
+    let Some(projection) = guard.get(&key) else {
         return Ok((None, guard));
     };
-    if !projection.cleanup_failed.load(Ordering::Acquire) {
-        return Ok((Some(projection), guard));
+    let cleanup_failed = projection.cleanup_failed.load(Ordering::Acquire);
+    if let Some(reusable) = projection_release::reuse_projection(Some(projection), cleanup_failed) {
+        return Ok((Some(Arc::clone(reusable)), guard));
     }
+    let projection = Arc::clone(projection);
     // A failed last-close retains the projection so a later authenticated
     // mount can retry STOP/reap, lease revocation, and resource removal.
     // Do not hold this mutex across that await, and do not create a second
@@ -752,29 +815,37 @@ pub(crate) async fn admit_cached_process_projection<'cache>(
     }
     let guard = projections.lock().await;
     if let Some(current) = guard.get(&key).cloned() {
-        if current.cleanup_failed.load(Ordering::Acquire) {
-            return Err(
-                "native process storage projection requires administrative cleanup".to_owned(),
-            );
-        }
-        return Ok((Some(current), guard));
+        let cleanup_failed = current.cleanup_failed.load(Ordering::Acquire);
+        let reusable = projection_release::reuse_projection(Some(current), cleanup_failed)
+            .ok_or_else(|| {
+                "native process storage projection requires administrative cleanup".to_owned()
+            })?;
+        return Ok((Some(reusable), guard));
     }
     Ok((None, guard))
 }
 
 #[cfg(any(unix, windows))]
 fn retain_cached_projection(projection: &CachedProcessProjection) -> Result<(), String> {
-    if projection.closing.load(Ordering::Acquire) {
-        return Err("native process storage projection is closing".to_owned());
-    }
-    (projection.observe_providers)()?;
-    projection
-        .refs
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |previous| {
-            previous.checked_add(1)
-        })
-        .map(|_| ())
-        .map_err(|_| "native process storage projection reference count is exhausted".to_owned())
+    projection_release::retain_live_projection(
+        projection,
+        projection.closing.load(Ordering::Acquire),
+        || "native process storage projection is closing".to_owned(),
+        |selected| (selected.observe_providers)(),
+        |selected| {
+            selected
+                .refs
+                .fetch_update(
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                    projection_release::increment_refs,
+                )
+                .map(|_| ())
+                .map_err(|_| {
+                    "native process storage projection reference count is exhausted".to_owned()
+                })
+        },
+    )
 }
 
 #[cfg(any(unix, windows))]
@@ -791,9 +862,14 @@ fn retain_locked_projection(
     >,
     key: ProcessProjectionKey,
 ) -> Result<astrid_capsule::context::ProcessStorageMount, String> {
-    retain_cached_projection(&projection)?;
-    drop(projections);
-    Ok(projection_mount(projection, cache, key))
+    projection_release::retain_then_publish(
+        projection,
+        |selected| retain_cached_projection(selected),
+        |selected| {
+            drop(projections);
+            projection_mount(selected, cache, key)
+        },
+    )
 }
 
 #[cfg(any(unix, windows))]
@@ -811,14 +887,14 @@ pub(crate) fn projection_mount(
     let home_mountpoint = projection.home_mountpoint.clone();
     let fleet_shared_mountpoint = projection.fleet_shared_mountpoint.clone();
     let cleanup_projection = Arc::clone(&projection);
-    let cleanup = move || -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    let cleanup = move || -> Pin<Box<dyn Future<Output = bool> + Send>> {
         Box::pin(async move {
             {
                 let projections = projections.lock().await;
                 let previous_refs = match cleanup_projection.refs.fetch_update(
                     Ordering::AcqRel,
                     Ordering::Acquire,
-                    |previous| previous.checked_sub(1),
+                    projection_release::decrement_refs,
                 ) {
                     Ok(previous_refs) => previous_refs,
                     Err(current_refs) => {
@@ -827,37 +903,38 @@ pub(crate) fn projection_mount(
                             current_refs,
                             "process projection released without a counted reference"
                         );
-                        return;
+                        return false;
                     },
                 };
-                if previous_refs != 1 {
-                    return;
-                }
-                if !projections
+                let matches_cache = projections
                     .get(&key)
-                    .is_some_and(|current| Arc::ptr_eq(current, &cleanup_projection))
-                {
-                    return;
+                    .is_some_and(|current| Arc::ptr_eq(current, &cleanup_projection));
+                if !projection_release::fence_last_reference(
+                    &cleanup_projection,
+                    previous_refs,
+                    matches_cache,
+                    |selected| selected.closing.store(true, Ordering::Release),
+                ) {
+                    return true;
                 }
-                cleanup_projection.closing.store(true, Ordering::Release);
             }
             let cleanup_ok = (cleanup_projection.cleanup)().await;
-            if !cleanup_ok {
-                cleanup_projection
-                    .cleanup_failed
-                    .store(true, Ordering::Release);
-                return;
+            if !projection_release::complete_teardown(&cleanup_projection, cleanup_ok, |selected| {
+                selected.cleanup_failed.store(true, Ordering::Release);
+            }) {
+                return false;
             }
-            let mut projections = projections.lock().await;
-            if projections
-                .get(&key)
-                .is_some_and(|current| Arc::ptr_eq(current, &cleanup_projection))
-            {
-                projections.remove(&key);
-            }
+            evict_cleaned_projection(
+                &mut *projections.lock().await,
+                &key,
+                &cleanup_projection,
+                cleanup_ok,
+                false,
+            );
+            true
         })
     };
-    let mut mount = astrid_capsule::context::ProcessStorageMount::new_async(
+    let mut mount = astrid_capsule::context::ProcessStorageMount::new_tracked(
         workspace_mountpoint,
         home_mountpoint,
         cleanup,

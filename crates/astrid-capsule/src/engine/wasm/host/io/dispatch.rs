@@ -1,0 +1,55 @@
+//! Consume the operation and operands released by the current directory binding.
+use vstd::prelude::*;
+
+verus! {
+pub(super) fn dispatch<T,S,A,R,F: FnOnce(T,S,A) -> R>(
+    cancelled: bool, retired: bool, table: T, input: (S,A,F),
+) -> (out: Option<R>)
+    requires !cancelled && !retired ==> input.2.requires((table,input.0,input.1)),
+    ensures if cancelled || retired { out.is_none() }
+        else { out matches Some(r) && input.2.ensures((table,input.0,input.1),r) },
+{
+    if cancelled || retired { return None; }
+    let (stream,args,operation) = input;
+    Some(operation(table,stream,args))
+}
+/// Release the original native result only while the caller remains live.
+pub(super) fn disclose<R>(cancelled:bool, retired:bool, observed:R) -> (out:Option<R>)
+    ensures out == if cancelled || retired { None } else { Some(observed) },
+{
+    if cancelled || retired { None } else { Some(observed) }
+}
+
+/// Preserve a native error and withhold successful readiness after retirement.
+pub(super) fn poll_result<T, E, Cancelled, Retired>(
+    observed: Option<Result<T, E>>, retired: bool, cancel: Cancelled, retire: Retired,
+) -> (out: Result<T, E>)
+    where Cancelled: FnOnce() -> E, Retired: FnOnce() -> E,
+    requires observed.is_none() ==> cancel.requires(()),
+        observed matches Some(Ok(_)) && retired ==> retire.requires(()),
+    ensures match observed {
+        None => out matches Err(error) && cancel.ensures((), error),
+        Some(Err(error)) => out == Err(error),
+        Some(Ok(value)) => if retired {
+            out matches Err(error) && retire.ensures((), error)
+        } else { out == Ok(value) },
+    },
+{
+    match observed {
+        None => Err(cancel()),
+        Some(Err(error)) => Err(error),
+        Some(Ok(_)) if retired => Err(retire()),
+        Some(Ok(value)) => Ok(value),
+    }
+}
+
+
+/// Ready may disclose only a successful, live native observation.
+pub(super) fn poll_ready<E>(observed: Result<bool, E>, retired: bool) -> (ready: bool)
+    ensures ready == (!retired && observed == Ok(true)),
+{
+    matches!(disclose(false, retired, observed), Some(Ok(true)))
+}
+
+
+}

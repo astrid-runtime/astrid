@@ -25,20 +25,24 @@ const ENDPOINT_RETIREMENT_INTERVAL: Duration = Duration::from_millis(25);
 /// without holding the mount reservation mutex. The caller still checks the
 /// selected endpoint under the mutex before removing its lease.
 pub(super) async fn wait_until_absent(path: &Path) -> io::Result<()> {
+    wait_for_probe(|| {
+        let endpoint = path.to_owned();
+        async move {
+            tokio::task::spawn_blocking(move || local_transport::endpoint_is_present(&endpoint))
+                .await
+                .map_err(io::Error::other)?
+        }
+    })
+    .await
+}
+
+async fn wait_for_probe<F>(probe: impl Fn() -> F) -> io::Result<()>
+where
+    F: std::future::Future<Output = io::Result<bool>>,
+{
     tokio::time::timeout(ENDPOINT_RETIREMENT_TIMEOUT, async {
         loop {
-            // The probe may wait in Win32, so keep it off the runtime worker.
-            // One task per probe: `timeout` drops this future at the deadline,
-            // and dropping a `spawn_blocking` task does not stop its thread.
-            // A single loop would keep the pool thread until that loop noticed
-            // the deadline itself.
-            let endpoint = path.to_owned();
-            let present = tokio::task::spawn_blocking(move || {
-                local_transport::endpoint_is_present(&endpoint)
-            })
-            .await
-            .map_err(io::Error::other)??;
-            if !present {
+            if super::lease_authority::retirement::endpoint_absent(probe().await)? {
                 return Ok(());
             }
             tokio::time::sleep(ENDPOINT_RETIREMENT_INTERVAL).await;
@@ -54,8 +58,27 @@ pub(super) async fn wait_until_absent(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
+async fn cleanup_without_kernel(resource: &Path, endpoint: &Path) -> io::Result<()> {
+    wait_until_absent(endpoint).await?;
+    super::remove_mount_resources(resource, endpoint)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn probe_error_stops_the_wait_without_retry() {
+        let calls = std::cell::Cell::new(0);
+        let err = wait_for_probe(|| {
+            calls.set(calls.get() + 1);
+            std::future::ready(Err(io::Error::from(io::ErrorKind::PermissionDenied)))
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(calls.get(), 1);
+    }
 
     #[tokio::test]
     async fn live_endpoint_times_out_without_removing_the_endpoint() {
@@ -81,15 +104,13 @@ mod tests {
         let endpoint = work.path().join("callback");
         let listener = local_transport::bind(&endpoint).unwrap();
 
-        let error = super::super::cleanup_without_kernel(&resource, &endpoint)
+        let error = cleanup_without_kernel(&resource, &endpoint)
             .await
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(manifest.exists());
         drop(listener);
-        super::super::cleanup_without_kernel(&resource, &endpoint)
-            .await
-            .unwrap();
+        cleanup_without_kernel(&resource, &endpoint).await.unwrap();
         assert!(!resource.exists());
     }
 

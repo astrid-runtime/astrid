@@ -10,7 +10,6 @@ use super::{
 use crate::entry::AuditEntry;
 use crate::error::{AuditError, AuditResult};
 use astrid_capabilities::AuditEntryId;
-use astrid_crypto::ContentHash;
 
 struct Preparation {
     head_key: ChainKey,
@@ -44,20 +43,6 @@ struct AppendIntent {
     expected_global: Option<Vec<u8>>,
     next_global: GlobalMetadata,
     segment_key: Option<SegmentIndexKey>,
-}
-
-fn replay_head<'a>(
-    entry: &'a AuditEntryId,
-    entry_hash: ContentHash,
-    recorded: Option<&AuditEntryId>,
-    recorded_hash: ContentHash,
-) -> AuditResult<&'a AuditEntryId> {
-    if recorded == Some(entry) && recorded_hash == entry_hash {
-        return Ok(entry);
-    }
-    Err(AuditError::StorageError(
-        "audit append intent head does not match its entry".to_owned(),
-    ))
 }
 
 struct SessionSequenceWrite {
@@ -103,7 +88,7 @@ impl KvAuditStorage {
         let sequence = self
             .prepare_session_sequence(&entry.session_id, &entry.id)
             .await?;
-        let intent = self
+        let intent_written = self
             .install_append_intent(
                 entry,
                 &prepared,
@@ -112,74 +97,131 @@ impl KvAuditStorage {
                 segment_key.as_ref(),
                 &sequence,
             )
-            .await?;
+            .await;
 
-        self.commit_entry_and_head(&prepared, &intent).await?;
-        self.persist_chain_transition(entry, &prepared, &transition.next)
-            .await?;
-        self.persist_sealed_segment(segment_key.as_ref(), &transition.next)
-            .await?;
-        self.persist_append_global(&global).await?;
-        self.remove_append_intent().await?;
+        let preparation = &prepared;
+        let marked = super::binding::after_commit(intent_written, |intent| async move {
+            self.commit_entry_and_head(preparation, &intent).await
+        })?
+        .await;
+        let metadata_written = super::binding::after_write(
+            (entry, preparation, &transition.next),
+            marked,
+            |(entry, prepared, next)| self.persist_chain_transition(entry, prepared, next),
+        )?
+        .await;
+        let segment_written = super::binding::after_write(
+            (segment_key.as_ref(), &transition.next),
+            metadata_written,
+            |(segment, next)| self.persist_sealed_segment(segment, next),
+        )?
+        .await;
+        let global_written = super::binding::after_write(&global, segment_written, |global| {
+            self.persist_append_global(global)
+        })?
+        .await;
+        let pending_written = super::binding::after_write(entry, global_written, |entry| {
+            self.apply_http_pending_change(entry)
+        })?
+        .await;
+        super::binding::after_write((), pending_written, |()| self.remove_append_intent())?.await?;
         Ok(true)
     }
 
     pub(super) async fn recover_append_intents(&self) -> AuditResult<()> {
-        let bytes = self
-            .store
-            .get(NS_APPEND_INTENTS, APPEND_INTENT_KEY)
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        let Some(bytes) = bytes else {
+        let read = super::binding::intent_address(
+            NS_APPEND_INTENTS,
+            APPEND_INTENT_KEY,
+            |namespace, key| self.store.get(namespace, key),
+        )
+        .await;
+        let Some(recovered) = super::binding::decode_for_replay(
+            read,
+            |error| AuditError::StorageError(error.to_string()),
+            |bytes| {
+                serde_json::from_slice::<AppendIntent>(bytes)
+                    .map_err(|error| AuditError::SerializationError(error.to_string()))
+            },
+        )?
+        else {
             return Ok(());
         };
-        let intent: AppendIntent = serde_json::from_slice(&bytes)
-            .map_err(|error| AuditError::SerializationError(error.to_string()))?;
-        let head = replay_head(
-            &intent.entry.id,
-            intent.entry.content_hash(),
-            intent.next_metadata.head.as_ref(),
-            intent.next_metadata.head_hash,
-        )?;
-        self.commit_entry_projection(&intent).await?;
+        let projection = recovered
+            .start(
+                |intent| (intent.entry.id.0, intent.entry.content_hash()),
+                |intent| {
+                    intent
+                        .next_metadata
+                        .head
+                        .as_ref()
+                        .map(|id| (id.0, intent.next_metadata.head_hash))
+                },
+                |row, recorded| row == recorded,
+                |intent, (head, _)| async move {
+                    let entry_key = self.commit_entry_projection(intent).await?;
+                    Ok::<_, AuditError>((head, entry_key))
+                },
+            )
+            .ok_or_else(|| {
+                AuditError::StorageError(
+                    "audit append intent head does not match its entry".to_owned(),
+                )
+            })?;
+        let (head, entry_key) = projection.await?;
+        let intent = recovered.intent();
 
-        self.store
-            .set(
-                NS_COMMITTED_ENTRIES,
-                &intent.entry.id.0.to_string(),
-                vec![1],
+        let marked = self
+            .store
+            .set(NS_COMMITTED_ENTRIES, &entry_key, vec![1])
+            .await
+            .map_err(|error| AuditError::StorageError(error.to_string()));
+        let published = super::binding::after_write(head, marked, |head| async move {
+            let next_head = head.to_string().into_bytes();
+            self.recover_cas(
+                NS_CHAIN_HEADS,
+                intent.head_key.as_str(),
+                intent.expected_head.as_deref(),
+                &next_head,
             )
             .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        let next_head = head.0.to_string().into_bytes();
-        self.recover_cas(
-            NS_CHAIN_HEADS,
-            intent.head_key.as_str(),
-            intent.expected_head.as_deref(),
-            &next_head,
-        )
-        .await?;
-        let next_metadata = serde_json::to_vec(&intent.next_metadata)
-            .map_err(|error| AuditError::SerializationError(error.to_string()))?;
-        self.recover_cas(
-            NS_CHAIN_METADATA,
-            intent.head_key.as_str(),
-            intent.expected_metadata.as_deref(),
-            &next_metadata,
-        )
-        .await?;
-        self.persist_sealed_segment(intent.segment_key.as_ref(), &intent.next_metadata)
-            .await?;
-        let next_global = serde_json::to_vec(&intent.next_global)
-            .map_err(|error| AuditError::SerializationError(error.to_string()))?;
-        self.recover_cas(
-            NS_GLOBAL_METADATA,
-            "current",
-            intent.expected_global.as_deref(),
-            &next_global,
-        )
-        .await?;
-        self.remove_append_intent().await?;
+        })?
+        .await;
+        let metadata_written =
+            super::binding::after_write(intent, published, |intent| async move {
+                let next_metadata = serde_json::to_vec(&intent.next_metadata)
+                    .map_err(|error| AuditError::SerializationError(error.to_string()))?;
+                self.recover_cas(
+                    NS_CHAIN_METADATA,
+                    intent.head_key.as_str(),
+                    intent.expected_metadata.as_deref(),
+                    &next_metadata,
+                )
+                .await
+            })?
+            .await;
+        let segment_written = super::binding::after_write(intent, metadata_written, |intent| {
+            self.persist_sealed_segment(intent.segment_key.as_ref(), &intent.next_metadata)
+        })?
+        .await;
+        let global_written =
+            super::binding::after_write(intent, segment_written, |intent| async move {
+                let next_global = serde_json::to_vec(&intent.next_global)
+                    .map_err(|error| AuditError::SerializationError(error.to_string()))?;
+                self.recover_cas(
+                    NS_GLOBAL_METADATA,
+                    "current",
+                    intent.expected_global.as_deref(),
+                    &next_global,
+                )
+                .await
+            })?
+            .await;
+        let pending_written =
+            super::binding::after_write(&intent.entry, global_written, |entry| {
+                self.apply_http_pending_change(entry)
+            })?
+            .await;
+        super::binding::after_write((), pending_written, |()| self.remove_append_intent())?.await?;
         Ok(())
     }
 
@@ -191,24 +233,41 @@ impl KvAuditStorage {
         next: &[u8],
     ) -> AuditResult<()> {
         if self
-            .store
-            .compare_and_swap(namespace, key, expected, next.to_vec())
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?
+            .install_projection(namespace, key, expected, next)
+            .await?
         {
-            return Ok(());
-        }
-        let current = self
-            .store
-            .get(namespace, key)
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        if current.as_deref() == Some(next) {
             return Ok(());
         }
         Err(AuditError::StorageError(
             "durable audit append intent conflicts with canonical state".to_owned(),
         ))
+    }
+
+    async fn install_projection(
+        &self,
+        namespace: &str,
+        key: &str,
+        expected: Option<&[u8]>,
+        next: &[u8],
+    ) -> AuditResult<bool> {
+        let projection = super::replay::Projection {
+            namespace,
+            key,
+            expected,
+            next,
+        };
+        let swapped = projection
+            .install(|ns, key, old, new| self.store.compare_and_swap(ns, key, old, new.to_vec()))
+            .await
+            .map_err(|error| AuditError::StorageError(error.to_string()))?;
+        let Some(read) = projection.read_after_conflict(swapped, |ns, key| self.store.get(ns, key))
+        else {
+            return Ok(true);
+        };
+        let current = read
+            .await
+            .map_err(|error| AuditError::StorageError(error.to_string()))?;
+        Ok(projection.confirms(current.as_deref()))
     }
 
     async fn install_append_intent(
@@ -234,12 +293,18 @@ impl KvAuditStorage {
             next_global: global.metadata.clone(),
             segment_key: segment_key.cloned(),
         };
-        let bytes = serde_json::to_vec(&intent)
-            .map_err(|error| AuditError::SerializationError(error.to_string()))?;
-        self.store
-            .set(NS_APPEND_INTENTS, APPEND_INTENT_KEY, bytes)
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
+        super::binding::write_intent(
+            NS_APPEND_INTENTS,
+            APPEND_INTENT_KEY,
+            &intent,
+            |intent| {
+                serde_json::to_vec(intent)
+                    .map_err(|error| AuditError::SerializationError(error.to_string()))
+            },
+            |namespace, key, bytes| self.store.set(namespace, key, bytes),
+        )?
+        .await
+        .map_err(|error| AuditError::StorageError(error.to_string()))?;
         Ok(intent)
     }
 
@@ -283,11 +348,12 @@ impl KvAuditStorage {
     }
 
     async fn remove_append_intent(&self) -> AuditResult<()> {
-        self.store
-            .delete(NS_APPEND_INTENTS, APPEND_INTENT_KEY)
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))
-            .map(|_| ())
+        super::binding::intent_address(NS_APPEND_INTENTS, APPEND_INTENT_KEY, |namespace, key| {
+            self.store.delete(namespace, key)
+        })
+        .await
+        .map_err(|error| AuditError::StorageError(error.to_string()))
+        .map(|_| ())
     }
 
     async fn prepare_append(
@@ -387,63 +453,62 @@ impl KvAuditStorage {
         prepared: &Preparation,
         intent: &AppendIntent,
     ) -> AuditResult<()> {
-        self.commit_entry_projection(intent).await?;
-        let committed = self
-            .store
-            .compare_and_swap(
-                NS_CHAIN_HEADS,
-                prepared.head_key.as_str(),
-                prepared.expected_head_bytes.as_deref(),
-                intent.entry.id.0.to_string().into_bytes(),
-            )
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        if !committed {
-            return Err(AuditError::StorageError(
-                "audit chain head CAS lost after entry commit".to_owned(),
-            ));
-        }
-        self.store
-            .set(
-                NS_COMMITTED_ENTRIES,
-                &intent.entry.id.0.to_string(),
-                vec![1],
-            )
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))
+        let projected = self.commit_entry_projection(intent).await;
+        let (entry_key, committed) =
+            super::binding::after_commit(projected, |entry_key| async move {
+                let committed = self
+                    .store
+                    .compare_and_swap(
+                        NS_CHAIN_HEADS,
+                        prepared.head_key.as_str(),
+                        prepared.expected_head_bytes.as_deref(),
+                        entry_key.as_bytes().to_vec(),
+                    )
+                    .await
+                    .map_err(|error| AuditError::StorageError(error.to_string()));
+                (entry_key, committed)
+            })?
+            .await;
+        super::binding::after_head_swap(
+            entry_key,
+            committed,
+            || AuditError::StorageError("audit chain head CAS lost after entry commit".to_owned()),
+            |entry_key| async move {
+                self.store
+                    .set(NS_COMMITTED_ENTRIES, &entry_key, vec![1])
+                    .await
+                    .map_err(|error| AuditError::StorageError(error.to_string()))
+            },
+        )?
+        .await
     }
 
-    async fn commit_entry_projection(&self, intent: &AppendIntent) -> AuditResult<()> {
-        let entry_data = serde_json::to_vec(&intent.entry)
-            .map_err(|error| AuditError::SerializationError(error.to_string()))?;
+    async fn commit_entry_projection(&self, intent: &AppendIntent) -> AuditResult<String> {
+        let (entry_key, entry_data) = super::binding::encode_row(
+            &intent.entry,
+            |row| row.id.0.to_string(),
+            serde_json::to_vec,
+        )
+        .map_err(|error| AuditError::SerializationError(error.to_string()))?;
         self.store
-            .set(NS_ENTRIES, &intent.entry.id.0.to_string(), entry_data)
+            .set(NS_ENTRIES, &entry_key, entry_data)
             .await
             .map_err(|error| AuditError::StorageError(error.to_string()))?;
 
-        let sequence_swapped = self
-            .store
-            .compare_and_swap(
+        if self
+            .install_projection(
                 NS_SESSION_SEQUENCE,
                 intent.session_sequence_key.as_str(),
                 intent
                     .expected_session_sequence
                     .as_ref()
                     .map(SessionSequenceBytes::as_bytes),
-                intent.next_session_sequence.as_bytes().to_vec(),
+                intent.next_session_sequence.as_bytes(),
             )
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        if sequence_swapped {
-            return self.write_session_index(intent).await;
-        }
-        let current = self
-            .store
-            .get(NS_SESSION_SEQUENCE, intent.session_sequence_key.as_str())
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        if current.as_deref() == Some(intent.next_session_sequence.as_bytes()) {
-            return self.write_session_index(intent).await;
+            .await?
+        {
+            self.write_session_index(intent).await?;
+            return Ok(entry_key);
         }
         Err(AuditError::StorageError(
             "audit append intent conflicts with session sequence".to_owned(),

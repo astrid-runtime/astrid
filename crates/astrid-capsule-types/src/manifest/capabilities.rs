@@ -152,11 +152,13 @@ impl CapabilitiesDef {
     /// capability field whose "held" meaning is neither of those two must opt
     /// in here deliberately rather than be silently reported.
     fn value_is_held(value: &serde_json::Value) -> bool {
-        match value {
-            serde_json::Value::Bool(enabled) => *enabled,
-            serde_json::Value::Array(allowlist) => !allowlist.is_empty(),
-            _ => false,
-        }
+        use super::capability_value::{CapabilityValue, is_held};
+        let observed = match value {
+            serde_json::Value::Bool(enabled) => CapabilityValue::Flag(*enabled),
+            serde_json::Value::Array(allowlist) => CapabilityValue::Allowlist(allowlist.len()),
+            _ => CapabilityValue::Other,
+        };
+        is_held(observed)
     }
 
     /// The capability NAMES this capsule declared in its `[capabilities]`

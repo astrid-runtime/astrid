@@ -39,7 +39,7 @@ async fn device_retirement_waits_for_capability_lookup_and_denies_late_introspec
 
     assert!(matches!(
         cache.remove_paired_device(&principal, &key).unwrap(),
-        crate::profile_cache::DeviceRemoval::Removed
+        crate::profile_cache::DeviceRemoval::Removed(_)
     ));
     let mut retirement = tokio::spawn({
         let principal = principal.clone();

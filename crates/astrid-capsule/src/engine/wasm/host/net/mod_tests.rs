@@ -138,12 +138,108 @@ async fn udp_stub_pollable_and_destructor_preserve_unrelated_resources() {
     let socket = Resource::<UdpSocket>::new_borrow(chosen.rep());
     let child = HostUdpSocket::subscribe_readable(&mut state, socket).unwrap();
     HostPollable::drop(&mut state, child).unwrap();
+    HostUdpSocket::drop(&mut state, Resource::new_borrow(chosen.rep())).unwrap();
+    assert!(state.resource_table.get(&chosen).is_ok());
+    let dependent = state
+        .resource_table
+        .push_child("dependent", &chosen)
+        .unwrap();
+    HostUdpSocket::drop(&mut state, Resource::new_own(chosen.rep())).unwrap();
+    assert!(state.resource_table.get(&chosen).is_ok());
+    assert_eq!(state.resource_table.delete(dependent).unwrap(), "dependent");
     HostUdpSocket::drop(&mut state, Resource::new_own(chosen.rep())).unwrap();
 
     assert!(state.resource_table.get(&chosen).is_err());
     assert!(state.resource_table.delete(peer).is_ok());
     assert!(state.resource_table.delete(unrelated).is_ok());
     assert!(state.resource_table.is_empty());
+}
+
+#[tokio::test]
+async fn tcp_stub_halves_are_closed_and_release_their_exact_entries() {
+    use super::net::HostTcpStream;
+    use crate::engine::wasm::bindings::astrid::io::streams::{HostInputStream, HostOutputStream};
+    use wasmtime_wasi::p2::{DynInputStream, DynOutputStream, StreamError};
+
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let unrelated = state.resource_table.push("keep").unwrap();
+    // Disabled halves do not need to resolve the source socket.
+    let source = || Resource::<TcpStream>::new_borrow(u32::MAX);
+    let read = HostTcpStream::read_stream(&mut state, source()).unwrap();
+    let write = HostTcpStream::write_stream(&mut state, source()).unwrap();
+    let input = Resource::<DynInputStream>::new_borrow(read.rep());
+    let output = Resource::<DynOutputStream>::new_borrow(write.rep());
+
+    assert!(matches!(
+        state.resource_table.get_mut(&input).unwrap().read(1),
+        Err(StreamError::Closed)
+    ));
+    let writer = state.resource_table.get_mut(&output).unwrap();
+    assert!(matches!(writer.check_write(), Err(StreamError::Closed)));
+    assert!(matches!(
+        writer.write(bytes::Bytes::from_static(b"data")),
+        Err(StreamError::Closed)
+    ));
+    assert!(matches!(writer.flush(), Err(StreamError::Closed)));
+
+    HostInputStream::drop(&mut state, read).await.unwrap();
+    HostOutputStream::drop(&mut state, write).await.unwrap();
+    assert!(state.resource_table.get(&input).is_err());
+    assert!(state.resource_table.get(&output).is_err());
+    assert_eq!(state.resource_table.delete(unrelated).unwrap(), "keep");
+    assert!(state.resource_table.is_empty());
+}
+
+#[test]
+fn unavailable_udp_calls_return_capability_denied() {
+    use super::net::{HostUdpSocket, UdpSocket};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut state = minimal_host_state(runtime.handle().clone());
+    let socket = || Resource::<UdpSocket>::new_borrow(u32::MAX);
+
+    assert!(matches!(
+        state.udp_bind("127.0.0.1".into(), 0),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        state.send_to(socket(), vec![1], "127.0.0.1".into(), 9),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        state.recv_from(socket(), 1),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        HostUdpSocket::connect(&mut state, socket(), "127.0.0.1".into(), 9),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        HostUdpSocket::disconnect(&mut state, socket()),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        HostUdpSocket::send(&mut state, socket(), vec![1]),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        HostUdpSocket::recv(&mut state, socket(), 1),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        HostUdpSocket::peer_addr(&mut state, socket()),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        HostUdpSocket::set_read_timeout(&mut state, socket(), Some(10)),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+    assert!(matches!(
+        HostUdpSocket::local_addr(&mut state, socket()),
+        Err(ErrorCode::CapabilityDenied)
+    ));
 }
 
 #[test]
@@ -455,7 +551,17 @@ async fn localhost_binds_a_concrete_loopback_address() {
         .unwrap();
     let addr: std::net::SocketAddr = local.parse().unwrap();
     assert!(addr.ip().is_loopback());
+    assert_ne!(addr.port(), 0);
     HostTcpListener::drop(&mut state, listener).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nonloopback_bind_is_refused_before_a_listener_is_charged() {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let result = state.bind_tcp("192.0.2.1".into(), 0);
+    assert!(matches!(result, Err(ErrorCode::AirlockRejected)));
+    assert_eq!(state.tcp_listener_count.load(Ordering::Acquire), 0);
+    assert!(state.shared_listeners.is_empty());
 }
 
 #[test]
@@ -490,20 +596,446 @@ fn validate_host_accepts_max_length() {
 
 #[test]
 fn loopback_bind_host_accepts_loopback() {
-    assert!(is_loopback_bind_host("127.0.0.1"));
-    assert!(is_loopback_bind_host("127.0.0.5"));
-    assert!(is_loopback_bind_host("::1"));
-    assert!(is_loopback_bind_host("localhost"));
-    assert!(is_loopback_bind_host("LOCALHOST"));
+    assert!(bind_target("127.0.0.1", 0).is_some());
+    assert!(bind_target("127.0.0.5", 0).is_some());
+    assert!(bind_target("::1", 0).is_some());
+    assert!(bind_target("localhost", 0).is_some());
+    assert!(bind_target("LOCALHOST", 0).is_some());
 }
 
 #[test]
 fn loopback_bind_host_rejects_non_loopback() {
-    assert!(!is_loopback_bind_host("0.0.0.0"));
-    assert!(!is_loopback_bind_host("192.168.1.10"));
-    assert!(!is_loopback_bind_host("8.8.8.8"));
-    assert!(!is_loopback_bind_host("::"));
+    assert!(bind_target("0.0.0.0", 0).is_none());
+    assert!(bind_target("192.168.1.10", 0).is_none());
+    assert!(bind_target("8.8.8.8", 0).is_none());
+    assert!(bind_target("::", 0).is_none());
     // A hostname other than localhost is refused (not resolved).
-    assert!(!is_loopback_bind_host("example.com"));
-    assert!(!is_loopback_bind_host(""));
+    assert!(bind_target("example.com", 0).is_none());
+    assert!(bind_target("", 0).is_none());
+}
+
+#[test]
+fn dns_disclosure_keeps_admitted_addresses_in_resolver_order() {
+    let first: std::net::SocketAddr = "1.1.1.1:0".parse().unwrap();
+    let second: std::net::SocketAddr = "[2606:4700:4700::1111]:0".parse().unwrap();
+    let local = "127.0.0.1:0".parse::<std::net::SocketAddr>().unwrap();
+    let mut expected = vec![
+        second.ip().to_string(),
+        first.ip().to_string(),
+        second.ip().to_string(),
+    ];
+    // The native airlock has an operator-controlled development bypass.
+    if is_safe_ip(local.ip()) {
+        expected.insert(1, local.ip().to_string());
+    }
+    assert_eq!(
+        stream::disclose_dns_answers(&[second, local, first, second]),
+        expected,
+    );
+    assert!(stream::disclose_dns_answers(&[]).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dns_live_caller_gets_addresses_and_releases_admission() {
+    let temporary = tempfile::tempdir().unwrap();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let key =
+        crate::engine::wasm::test_fixtures::register_stream_caller(&mut state, temporary.path());
+    let tracker = Arc::new(crate::engine::wasm::PrincipalInvocationTracker::default());
+    state.principal_invocations = Some(Arc::clone(&tracker));
+    let principal = state.effective_principal();
+
+    // A numeric public address exercises native resolution without external DNS.
+    assert_eq!(state.lookup_host("1.1.1.1".into()).unwrap(), ["1.1.1.1"]);
+    assert_eq!(tracker.active(&principal), 0);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        state.device_sessions.retire(&principal, &key),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dns_retired_principal_is_denied_before_resolver_dispatch() {
+    use crate::engine::wasm::PrincipalInvocationTracker;
+
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let tracker = Arc::new(PrincipalInvocationTracker::default());
+    let principal = state.effective_principal();
+    tracker.retire(&principal);
+    state.principal_invocations = Some(tracker);
+
+    assert!(matches!(
+        state.lookup_host("1.1.1.1".into()),
+        Err(ErrorCode::CapabilityDenied)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dns_cancellation_on_resolver_completion_refuses_disclosure() {
+    let state = minimal_host_state(tokio::runtime::Handle::current());
+    let cancel = state.effective_cancel_token();
+    let result = stream::lookup_dns(&state, &cancel, None, |_work| async {
+        cancel.cancel();
+        Ok(vec!["1.1.1.1:0".parse().unwrap()])
+    });
+
+    assert!(matches!(result, Err(ErrorCode::Closed)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dns_alias_rebinding_stops_a_pending_resolver_before_its_next_poll() {
+    let state = minimal_host_state(tokio::runtime::Handle::current());
+    let principal = state.effective_principal();
+    let directory = state.principal_directory.clone();
+    let original = directory.uid_for(&principal).unwrap();
+    let (started, observed) = tokio::sync::oneshot::channel();
+    let (resume, resumed) = tokio::sync::oneshot::channel();
+    let rename = tokio::spawn(async move {
+        observed.await.unwrap();
+        directory
+            .rename(
+                original,
+                &principal,
+                astrid_core::PrincipalId::new("renamed-dns-caller").unwrap(),
+            )
+            .unwrap();
+        directory
+            .register(principal, astrid_core::PrincipalUid::from_bytes([47; 32]))
+            .unwrap();
+        resume.send(()).unwrap();
+    });
+    let cancel = state.effective_cancel_token();
+    let result = stream::lookup_dns(&state, &cancel, None, |_work| async {
+        started.send(()).unwrap();
+        resumed.await.unwrap();
+        panic!("a resolver must not be polled after its caller alias changes owners");
+    });
+    rename.await.unwrap();
+    assert!(matches!(result, Err(ErrorCode::Closed)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dns_device_retirement_wakes_the_pending_resolver_and_waits_for_drop() {
+    use crate::engine::wasm::test_fixtures::register_stream_caller;
+
+    let temporary = tempfile::tempdir().unwrap();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let key = register_stream_caller(&mut state, temporary.path());
+    let principal = state.effective_principal();
+    let sessions = state.device_sessions.clone();
+    let cancel = state.effective_cancel_token();
+    let fallback_cancel = cancel.clone();
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (released, dropped) = tokio::sync::oneshot::channel::<()>();
+    let span = std::time::Duration::from_secs(5);
+
+    let lookup = tokio::task::spawn_blocking(move || {
+        stream::lookup_dns(&state, &cancel, None, |_work| async move {
+            let released = released;
+            entered.send(()).unwrap();
+            std::future::pending::<()>().await;
+            drop(released);
+            Ok(Vec::new())
+        })
+    });
+
+    let drained = tokio::time::timeout(span, async {
+        waiting.await.unwrap();
+        sessions.retire(&principal, &key).await.unwrap();
+        assert!(
+            dropped.await.is_err(),
+            "resolver must be dropped without completion"
+        );
+    })
+    .await;
+    if drained.is_err() {
+        fallback_cancel.cancel();
+    }
+    let result = lookup.await.unwrap();
+    drained.expect("device retirement must wake and drain the resolver");
+    assert!(matches!(result, Err(ErrorCode::Closed)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dns_native_worker_keeps_its_slot_after_guest_cancellation() {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let slots = Arc::new(tokio::sync::Semaphore::new(1));
+    state.blocking_semaphore = Arc::clone(&slots);
+    let temporary = tempfile::tempdir().unwrap();
+    let key =
+        crate::engine::wasm::test_fixtures::register_stream_caller(&mut state, temporary.path());
+    let sessions = state.device_sessions.clone();
+    let tracker = Arc::new(crate::engine::wasm::PrincipalInvocationTracker::default());
+    state.principal_invocations = Some(Arc::clone(&tracker));
+    let principal = state.effective_principal();
+    let admission = state.begin_host_operation().unwrap();
+    let cancel = state.effective_cancel_token();
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let span = std::time::Duration::from_secs(5);
+    let lookup = tokio::task::spawn_blocking({
+        let cancel = cancel.clone();
+        move || {
+            stream::lookup_dns(&state, &cancel, admission, |work| {
+                stream::run_dns_worker(work, (), move |()| {
+                    entered.send(()).unwrap();
+                    blocked.recv_timeout(span).unwrap();
+                    Ok(vec!["1.1.1.1:0".parse().unwrap()])
+                })
+            })
+        }
+    });
+
+    tokio::time::timeout(span, waiting).await.unwrap().unwrap();
+    cancel.cancel();
+    let result = tokio::time::timeout(span, lookup).await;
+    let available_during_cancel = slots.available_permits();
+    let active_during_cancel = tracker.active(&principal);
+    tracker.retire(&principal);
+    let mut retirement = Box::pin(sessions.retire(&principal, &key));
+    let device_drained_early = tokio::select! {
+        biased;
+        _ = &mut retirement => true,
+        () = std::future::ready(()) => false,
+    };
+    release.send(()).unwrap();
+
+    assert!(matches!(result.unwrap().unwrap(), Err(ErrorCode::Closed)));
+    assert_eq!(available_during_cancel, 0);
+    assert_eq!(active_during_cancel, 1);
+    assert!(!device_drained_early);
+    tokio::time::timeout(span, retirement)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(span, tracker.wait_for_quiescence(&principal))
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(span, slots.acquire())
+            .await
+            .unwrap()
+            .is_ok()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dns_worker_refuses_to_start_if_principal_retires_after_submission() {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let tracker = Arc::new(crate::engine::wasm::PrincipalInvocationTracker::default());
+    state.principal_invocations = Some(Arc::clone(&tracker));
+    let principal = state.effective_principal();
+    let admission = state.begin_host_operation().unwrap();
+    let cancel = state.effective_cancel_token();
+    let result = stream::lookup_dns(&state, &cancel, admission, |work| {
+        // The captured observer is still live, but retirement has won by
+        // the time the submitted native worker checks its start authority.
+        tracker.retire(&principal);
+        stream::run_dns_worker(work, (), |()| Ok(vec!["1.1.1.1:0".parse().unwrap()]))
+    });
+
+    assert!(matches!(result, Err(ErrorCode::Closed)));
+    assert_eq!(tracker.active(&principal), 0);
+}
+
+#[tokio::test]
+async fn outbound_connect_checks_all_resolved_answers_before_dialling() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = listener.local_addr().unwrap();
+    let port = target.port();
+    let other_port = if port == u16::MAX { port - 1 } else { port + 1 };
+    let mut other = target;
+    other.set_port(other_port);
+    assert!(matches!(
+        stream::connect_resolved(&[], port, |_| true).await,
+        Err(ErrorCode::NameUnresolvable)
+    ));
+    assert!(matches!(
+        stream::connect_resolved(&[target, other], port, |_| true).await,
+        Err(ErrorCode::AirlockRejected)
+    ));
+    assert!(matches!(
+        stream::connect_resolved(&[target], port, |_| false).await,
+        Err(ErrorCode::AirlockRejected)
+    ));
+    let connection = stream::connect_resolved(&[target], port, |ip| ip == target.ip())
+        .await
+        .unwrap();
+    let (accepted, _) = listener.accept().await.unwrap();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let cancel = state.effective_cancel_token();
+    let guest = stream::finish_outbound(&mut state, Some(Ok(connection)), &cancel).unwrap();
+    let NetStream::Tcp(slot) = net_stream(&state.resource_table, guest.rep()).unwrap() else {
+        panic!("outbound handle must identify the published TCP slot");
+    };
+    let stream = slot.stream.lock().await;
+    assert_eq!(stream.peer_addr().unwrap(), target);
+    assert_eq!(accepted.peer_addr().unwrap(), stream.local_addr().unwrap());
+    drop(stream);
+    drop(slot);
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 1);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 1);
+    assert_eq!(state.net_stream_count, 1);
+    net::HostTcpStream::drop(&mut state, guest).unwrap();
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.net_stream_count, 0);
+}
+
+#[tokio::test]
+async fn outbound_peer_confirmation_rejects_socket_outside_offered_addresses() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = listener.local_addr().unwrap();
+    let connection = tokio::net::TcpStream::connect(target).await.unwrap();
+    let mut unoffered = target;
+    unoffered.set_port(if target.port() == u16::MAX {
+        target.port() - 1
+    } else {
+        target.port() + 1
+    });
+    assert!(matches!(
+        stream::confirm_connected_peer(&[unoffered], connection),
+        Err(ErrorCode::AirlockRejected)
+    ));
+}
+
+#[tokio::test]
+async fn outbound_publication_failure_releases_charge_and_closes_socket() {
+    use tokio::io::AsyncReadExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = listener.local_addr().unwrap();
+    let connection = stream::connect_resolved(&[target], target.port(), |_| true)
+        .await
+        .unwrap();
+    let (mut peer, _) = listener.accept().await.unwrap();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    state.resource_table.set_max_capacity(0);
+
+    let cancel = state.effective_cancel_token();
+    assert!(
+        matches!(stream::finish_outbound(&mut state, Some(Ok(connection)), &cancel), Err(ErrorCode::Unknown(message))
+        if message == format!("resource table: {}", wasmtime::component::ResourceTableError::Full))
+    );
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.net_stream_count, 0);
+    let mut byte = [0];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(1), peer.read(&mut byte))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read, 0);
+}
+
+#[tokio::test]
+async fn outbound_cancellation_after_confirmation_closes_socket_without_charging() {
+    use tokio::io::AsyncReadExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = listener.local_addr().unwrap();
+    let connection = stream::connect_resolved(&[target], target.port(), |_| true)
+        .await
+        .unwrap();
+    let (mut peer, _) = listener.accept().await.unwrap();
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let cancel = state.effective_cancel_token();
+    cancel.cancel();
+
+    assert!(matches!(
+        stream::finish_outbound(&mut state, Some(Ok(connection)), &cancel),
+        Err(ErrorCode::Closed)
+    ));
+    assert_eq!(state.capsule_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.local_net_stream_count.load(Ordering::Acquire), 0);
+    assert_eq!(state.net_stream_count, 0);
+    let mut byte = [0];
+    let read = tokio::time::timeout(std::time::Duration::from_secs(1), peer.read(&mut byte))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn outbound_deadline_refuses_a_result_ready_at_the_cutoff() {
+    let span = std::time::Duration::from_secs(1);
+    let deadline = tokio::time::Instant::now() + span;
+    let result = stream::before_connect_deadline(deadline, async {
+        tokio::time::advance(span).await;
+        Ok(42)
+    })
+    .await;
+    assert!(matches!(result, Err(ErrorCode::Timeout)));
+
+    let result = stream::before_connect_deadline(
+        deadline,
+        std::future::poll_fn(|_| -> std::task::Poll<Result<(), ErrorCode>> {
+            panic!("expired work must not be polled");
+        }),
+    )
+    .await;
+    assert!(matches!(result, Err(ErrorCode::Timeout)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn equivalent_ipv6_spellings_publish_the_same_worker_listener() {
+    let probe = match std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)) {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable => return,
+        Err(error) => panic!("IPv6 loopback probe failed: {error}"),
+    };
+    let endpoint = probe.local_addr().unwrap();
+    drop(probe);
+    let mut first = worker_host_state(tokio::runtime::Handle::current());
+    let mut second = worker_host_state(tokio::runtime::Handle::current());
+    second.shared_listeners = Arc::clone(&first.shared_listeners);
+    second.tcp_listener_count = Arc::clone(&first.tcp_listener_count);
+    let a = first
+        .bind_tcp("0:0:0:0:0:0:0:1".into(), endpoint.port())
+        .unwrap();
+    let b = second.bind_tcp("::1".into(), endpoint.port()).unwrap();
+    assert_eq!(
+        first.local_addr(Resource::new_borrow(a.rep())).unwrap(),
+        endpoint.to_string()
+    );
+    assert_eq!(
+        second.local_addr(Resource::new_borrow(b.rep())).unwrap(),
+        endpoint.to_string()
+    );
+    assert_eq!(first.tcp_listener_count.load(Ordering::Acquire), 1);
+    HostTcpListener::drop(&mut first, a).unwrap();
+    HostTcpListener::drop(&mut second, b).unwrap();
+    assert_eq!(first.tcp_listener_count.load(Ordering::Acquire), 0);
+    assert!(first.shared_listeners.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn worker_rejects_a_cached_listener_with_a_different_os_port() {
+    let mut worker = worker_host_state(tokio::runtime::Handle::current());
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let actual = listener.local_addr().unwrap();
+    let requested = if actual.port() == 1 { 2 } else { 1 };
+    let key = (actual.ip().to_string(), requested);
+    worker.shared_listeners.insert(
+        key.clone(),
+        SharedTcpListener {
+            listener: Arc::new(listener),
+            principal: worker.effective_principal(),
+            holders: std::sync::atomic::AtomicUsize::new(1),
+        },
+    );
+    worker.tcp_listener_count.store(1, Ordering::Release);
+    let result = worker.bind_tcp(key.0.clone(), requested);
+    assert!(matches!(result, Err(ErrorCode::AirlockRejected)));
+    assert!(worker.resource_table.is_empty());
+    let original = worker.shared_listeners.get(&key).unwrap();
+    assert_eq!(original.holders.load(Ordering::Acquire), 1);
+    assert_eq!(original.listener.local_addr().unwrap(), actual);
+    assert_eq!(worker.tcp_listener_count.load(Ordering::Acquire), 1);
 }

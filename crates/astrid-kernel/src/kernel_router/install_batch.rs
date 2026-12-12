@@ -46,7 +46,7 @@ struct Lease {
 
 impl Lease {
     fn require_owners(&self, owners: &InstallOwners) -> Result<(), String> {
-        if &self.owners == owners {
+        if self.owners.matches(owners) {
             Ok(())
         } else {
             Err("capsule install batch lease does not belong to this caller and target".into())
@@ -75,6 +75,19 @@ pub(super) fn open_batch_archive_source(
     source: &Path,
     expected: &CapsuleInstallBatchMember,
 ) -> Result<File, String> {
+    let (file, size) = open_install_archive_source(source)?;
+    if size != expected.source_bytes {
+        return Err(format!(
+            "capsule '{}' batch source size or type does not match its declaration",
+            expected.id
+        ));
+    }
+    Ok(file)
+}
+
+/// Open one regular archive and measure that descriptor without following
+/// its final path component.
+pub(super) fn open_install_archive_source(source: &Path) -> Result<(File, u64), String> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -92,20 +105,44 @@ pub(super) fn open_batch_archive_source(
     }
     let file = options
         .open(source)
-        .map_err(|error| format!("open batch capsule source {}: {error}", source.display()))?;
+        .map_err(|error| format!("open capsule source {}: {error}", source.display()))?;
     let metadata = file
         .metadata()
-        .map_err(|error| format!("inspect batch capsule source {}: {error}", source.display()))?;
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.len() != expected.source_bytes
+        .map_err(|error| format!("inspect capsule source {}: {error}", source.display()))?;
+    #[cfg(windows)]
     {
+        use std::os::windows::fs::MetadataExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(format!(
+                "capsule source {} is a reparse point",
+                source.display()
+            ));
+        }
+    }
+    if !metadata.is_file() {
         return Err(format!(
-            "capsule '{}' batch source size or type does not match its declaration",
+            "capsule source {} is not a regular file",
+            source.display()
+        ));
+    }
+    Ok((file, metadata.len()))
+}
+
+pub(super) fn verify_completed_archive_source(
+    source: &Path,
+    expected: &CapsuleInstallBatchMember,
+) -> Result<(), String> {
+    let file = open_batch_archive_source(source, expected)?;
+    let digest = digest_open_batch_archive_source(source, file, expected)?;
+    if digest != expected.source_digest {
+        return Err(format!(
+            "capsule '{}' completed batch source no longer matches its declaration",
             expected.id
         ));
     }
-    Ok(file)
+    Ok(())
 }
 
 fn digest_open_batch_archive_source(
@@ -192,7 +229,7 @@ impl InstallBatchRegistry {
         if let Some((batch_id, lease)) = self
             .leases
             .iter()
-            .find(|(_, lease)| &lease.owners == owners)
+            .find(|(_, lease)| lease.owners.matches(owners))
         {
             let same_declaration = lease.members.len() == declared.len()
                 && lease.members.iter().all(|(id, existing)| {
@@ -401,7 +438,9 @@ fn validate_member(member: &CapsuleInstallBatchMember) -> Result<(), String> {
             member.id
         ));
     }
-    if member.source_bytes == 0 || member.source_bytes > 64 * 1024 * 1024 {
+    if member.source_bytes == 0
+        || member.source_bytes > super::install_batch_archive::MAX_SOURCE_BYTES
+    {
         return Err(format!(
             "capsule '{}' batch source size must be 1..=67108864 bytes",
             member.id
@@ -510,7 +549,7 @@ mod tests {
 
         let error = open_batch_archive_source(&source, &member("one", 0))
             .expect_err("FIFO must never be accepted as an archive source");
-        assert!(error.contains("size or type"), "{error}");
+        assert!(error.contains("not a regular file"), "{error}");
     }
 
     #[test]
@@ -719,6 +758,11 @@ mod tests {
         let wrong_size = tempfile::NamedTempFile::new().expect("wrong-size source");
         std::fs::write(wrong_size.path(), b"xx").expect("wrong-size bytes");
         assert!(
+            open_batch_archive_source(wrong_size.path(), &member("one", 1))
+                .unwrap_err()
+                .contains("size or type")
+        );
+        assert!(
             registry
                 .reserve(
                     &owners,
@@ -847,7 +891,7 @@ mod tests {
         };
         let mut registry = InstallBatchRegistry::default();
         let batch_id = registry
-            .begin(&owners, vec![declaration])
+            .begin(&owners, vec![declaration.clone()])
             .expect("batch lease")
             .batch_id;
         let context = CapsuleInstallBatchContext {
@@ -864,6 +908,11 @@ mod tests {
             .expect("install attempt");
         registry.complete(&owners, &context).expect("mark complete");
         std::fs::write(source.path(), b"y").expect("tampered source bytes");
+        assert!(
+            verify_completed_archive_source(source.path(), &declaration)
+                .unwrap_err()
+                .contains("no longer matches")
+        );
         assert!(
             registry
                 .reserve(

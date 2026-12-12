@@ -1,12 +1,15 @@
 //! Principal-scoped replacement with lifecycle admission.
 
-use super::{Kernel, PreparedRuntimeReplacement, capsule_audit, runtime_work::OwnedWorkPermit};
+use super::{
+    Kernel, PreparedRuntimeReplacement, capsule_audit, capsule_retirement::RetirementAdmission,
+};
+use astrid_capsule::registry::{RestartSnapshot, RuntimeId};
 use astrid_capsule_types::error::CapsuleError;
 use astrid_core::PrincipalId;
-use std::{
-    ops::{Deref, DerefMut},
-    sync::Arc,
-};
+use std::sync::Arc;
+
+type LiveCapsule = Arc<dyn astrid_capsule::capsule::Capsule>;
+type RetiredViews = (RuntimeId, LiveCapsule, Vec<PrincipalId>);
 
 /// A retired generation did not drain within the restart deadline.
 #[derive(Debug)]
@@ -38,102 +41,195 @@ impl Drop for ActiveRestart<'_> {
     }
 }
 
-/// Own a ready replacement until its registry publication consumes it. A
-/// cancelled restart must not detach activated run-loop workers by dropping
-/// their `JoinHandle`s without first requesting cancellation and unload.
-pub(super) struct PendingRestart {
-    prepared: Option<PreparedRuntimeReplacement>,
-    cleanup_runtime: tokio::runtime::Handle,
-    cleanup_work: Option<OwnedWorkPermit>,
-}
+mod cleanup_outcome;
+mod drained_generation;
+use drained_generation::DrainedGeneration;
+type RestartDrain<'a> = DrainedGeneration<RuntimeId, tokio::sync::MutexGuard<'a, ()>>;
 
-impl PendingRestart {
-    pub(super) fn new(prepared: PreparedRuntimeReplacement, cleanup_work: OwnedWorkPermit) -> Self {
-        Self {
-            prepared: Some(prepared),
-            cleanup_runtime: tokio::runtime::Handle::current(),
-            cleanup_work: Some(cleanup_work),
-        }
-    }
+mod install_route;
+pub(crate) use install_route::InstallRoute;
+mod route_handoff;
+#[cfg(test)]
+mod route_handoff_tests;
 
-    fn take(&mut self) -> PreparedRuntimeReplacement {
-        self.prepared
-            .take()
-            .expect("pending restart candidate exists")
-    }
-
-    fn restore(&mut self, prepared: PreparedRuntimeReplacement) {
-        assert!(
-            self.prepared.replace(prepared).is_none(),
-            "candidate restored once"
-        );
-    }
-
-    fn restore_rejected(
-        &mut self,
-        rejected: astrid_capsule::registry::RuntimePublicationError,
-        runtime_id: astrid_capsule::registry::RuntimeId,
-        principal_uid: Option<astrid_core::PrincipalUid>,
-        system_runtime: bool,
-    ) -> CapsuleError {
-        self.restore(PreparedRuntimeReplacement {
-            capsule: rejected.capsule,
-            runtime_id,
-            principal_uid,
-            system_runtime,
-        });
-        rejected.error
-    }
-
-    fn spawn_cleanup(&mut self) -> Option<tokio::task::JoinHandle<()>> {
-        let mut prepared = self.prepared.take()?;
-        let cleanup_work = self
-            .cleanup_work
-            .take()
-            .expect("pending restart cleanup retains admitted work");
-        let id = prepared.capsule.id().clone();
-        prepared.capsule.retire();
-        prepared.capsule.request_cancel();
-        Some(self.cleanup_runtime.spawn(async move {
-            let _work = cleanup_work;
-            if let Err(error) = prepared.capsule.unload().await {
-                tracing::warn!(capsule_id = %id, %error, "Failed to unload abandoned restart candidate");
-            }
-        }))
-    }
-
-    async fn cleanup(&mut self) {
-        if let Some(task) = self.spawn_cleanup() {
-            let _ = task.await;
-        }
-    }
-}
-
-impl Deref for PendingRestart {
-    type Target = PreparedRuntimeReplacement;
-
-    fn deref(&self) -> &Self::Target {
-        self.prepared
-            .as_ref()
-            .expect("pending restart candidate exists")
-    }
-}
-
-impl DerefMut for PendingRestart {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.prepared
-            .as_mut()
-            .expect("pending restart candidate exists")
-    }
-}
-
-impl Drop for PendingRestart {
-    fn drop(&mut self) {
-        let _ = self.spawn_cleanup();
-    }
+/// Outcome observed by the owner-aware reload operation.
+pub(crate) enum ReloadDisposition {
+    Ready,
+    Absent,
 }
 
 impl Kernel {
+    /// Reload a single capsule by id without a daemon restart.
+    ///
+    /// If the capsule is already registered, [`Self::restart_capsule`] re-reads
+    /// its source directory — picking up the new content-addressed bytes a
+    /// reinstall wrote (a live upgrade / hot-swap). If it isn't registered yet,
+    /// the currently-installed set is discovered and loaded (a fresh add;
+    /// already-loaded capsules are skipped by `load_capsule`'s guard). Either
+    /// way `astrid.v1.capsules_loaded` is published so the tool surface
+    /// refreshes. Backs [`astrid_core::kernel_api::KernelRequest::ReloadCapsule`].
+    #[cfg(test)]
+    pub(crate) async fn reload_one_capsule(
+        &self,
+        id: &astrid_capsule_types::CapsuleId,
+        principal: &PrincipalId,
+    ) -> Result<(), anyhow::Error> {
+        self.reload_capsule_for_owner(id, principal, None).await
+    }
+
+    pub(crate) async fn reload_capsule_for_owner(
+        &self,
+        id: &astrid_capsule_types::CapsuleId,
+        principal: &PrincipalId,
+        admitted_uid: Option<astrid_core::PrincipalUid>,
+    ) -> Result<(), anyhow::Error> {
+        match self
+            .reload_if_present_for_owner(id, principal, admitted_uid)
+            .await?
+        {
+            ReloadDisposition::Ready => Ok(()),
+            ReloadDisposition::Absent => anyhow::bail!(
+                "capsule '{id}' was not found in the install directories or failed to load"
+            ),
+        }
+    }
+
+    /// Discover or refresh the requested generation. Only an observed absence
+    /// can return `Absent`; startup, ownership and replacement errors propagate.
+    pub(crate) async fn reload_if_present_for_owner(
+        &self,
+        id: &astrid_capsule_types::CapsuleId,
+        principal: &PrincipalId,
+        admitted_uid: Option<astrid_core::PrincipalUid>,
+    ) -> Result<ReloadDisposition, anyhow::Error> {
+        let view_guard = self.lock_capsule_view(principal, id).await;
+        let registered = self.capsules.read().await.runtime_id_for(principal, id);
+        if let Some(expected) = admitted_uid {
+            self.principal_directory
+                .bound_uid(principal, Some(expected))?;
+        }
+        if self.capabilities.is_principal_retiring(principal).await {
+            anyhow::bail!("cannot reload capsule '{id}' for retiring principal '{principal}'");
+        }
+        if let Some(runtime) = registered {
+            if admitted_uid.is_some_and(|uid| !runtime.key().scope().matches_view_owner(uid)) {
+                anyhow::bail!("capsule '{id}' belongs to a different principal UID");
+            }
+            match self.restart_capsule(id, principal, Some(&runtime)).await? {
+                RestartOutcome::Clean | RestartOutcome::OldInstanceLingering => {},
+                RestartOutcome::OldInstanceUnloadFailed(error) => {
+                    tracing::warn!(capsule_id = %id, %principal, %error,
+                        "Capsule reloaded but the old runtime failed to unload");
+                },
+                RestartOutcome::Superseded => anyhow::bail!(
+                    "capsule '{id}' for principal '{principal}' observed generation {generation} was superseded during reload",
+                    generation = runtime.generation()
+                ),
+            }
+            self.publish_capsules_loaded().await;
+        } else {
+            drop(view_guard);
+            // Build or refresh this principal's view from its installed set.
+            self.ensure_principal_loaded_for_owner(principal, admitted_uid)
+                .await;
+            if self.capsules.read().await.get_for(principal, id).is_none()
+                && let Some((_, dir)) = self
+                    .sorted_principal_capsules(principal, admitted_uid)
+                    .into_iter()
+                    .find(|(manifest, _)| manifest.package.name == id.as_str())
+            {
+                self.load_capsule_for_owner(dir, principal, admitted_uid)
+                    .await
+                    .map_err(|error| anyhow::anyhow!("capsule '{id}' failed to load: {error:#}"))?;
+            }
+            // Discovery takes this lock itself. Reacquire it for the final
+            // observation so a concurrent activation finishes before absence
+            // can acknowledge the environment write.
+            let _view_guard = self.lock_capsule_view(principal, id).await;
+            if self.capabilities.is_principal_retiring(principal).await {
+                anyhow::bail!("cannot reload capsule '{id}' for retiring principal '{principal}'");
+            }
+            {
+                let registry = self.capsules.read().await;
+                if let Some(uid) = admitted_uid {
+                    self.principal_directory.bound_uid(principal, Some(uid))?;
+                }
+                let Some(runtime) = registry.runtime_id_for(principal, id) else {
+                    return Ok(ReloadDisposition::Absent);
+                };
+                if admitted_uid.is_some_and(|uid| !runtime.key().scope().matches_view_owner(uid)) {
+                    anyhow::bail!("capsule '{id}' belongs to a different principal UID");
+                }
+            }
+            self.publish_capsules_loaded().await;
+        }
+        Ok(ReloadDisposition::Ready)
+    }
+
+    /// Prepare only the committed installed package and publish it under its
+    /// original install authority. Ordinary reload retains full discovery.
+    pub(crate) async fn activate_install_route(
+        &self,
+        activation: InstallRoute<'_>,
+    ) -> anyhow::Result<()> {
+        let _work = self
+            .runtime_work
+            .admit()
+            .ok_or_else(|| anyhow::anyhow!("runtime is shutting down"))?;
+        let id = activation.id;
+        let principal = activation.principal;
+        let uid = activation.uid;
+        let _view = self.lock_capsule_view(principal, id).await;
+        let _permit = activation.permit()?;
+        if self.capabilities.is_principal_retiring(principal).await {
+            anyhow::bail!("cannot activate capsule '{id}' for retiring principal '{principal}'");
+        }
+        let current = self.capsules.read().await.runtime_id_for(principal, id);
+        let source = activation.source(self)?;
+        if let Some(runtime) = current {
+            if !runtime.key().scope().matches_view_owner(uid) {
+                anyhow::bail!("capsule '{id}' belongs to a different principal UID");
+            }
+            let prepared = self
+                .prepare_replacement_from_source(
+                    id,
+                    principal,
+                    runtime.key().scope(),
+                    source,
+                    Some(&activation),
+                )
+                .await?;
+            match self
+                .publish_runtime_replacement(id, principal, runtime, prepared, Some(&activation))
+                .await?
+            {
+                RestartOutcome::Clean | RestartOutcome::OldInstanceLingering => {},
+                RestartOutcome::OldInstanceUnloadFailed(error) => {
+                    tracing::warn!(capsule_id = %id, %principal, %error,
+                        "Capsule activated but the old runtime failed to unload");
+                },
+                RestartOutcome::Superseded => anyhow::bail!(
+                    "capsule '{id}' for principal '{principal}' was superseded during install activation"
+                ),
+            }
+        } else {
+            self.load_runtime_from_source(source, principal, Some(uid), Some(&activation))
+                .await?;
+            if self
+                .capsules
+                .read()
+                .await
+                .runtime_id_for(principal, id)
+                .is_none()
+            {
+                anyhow::bail!("installed capsule '{id}' was not published");
+            }
+        }
+        activation.require_environment_release()?;
+        self.publish_capsules_loaded().await;
+        Ok(())
+    }
+
     /// Restart the exact runtime generation visible to `principal`. Principal
     /// failures affect only that immutable UID. A `SystemResident` failure
     /// rebuilds its explicit singleton and restores its dependent views.
@@ -142,8 +238,8 @@ impl Kernel {
     /// must become ready before it is atomically published. Returns
     /// [`RestartOutcome::Clean`] when the old runtime was then fully unloaded,
     /// [`RestartOutcome::OldInstanceUnloadFailed`] if its unload returned an error,
-    /// or [`RestartOutcome::OldInstanceLingering`] when another `Arc` still
-    /// holds its already-cancelled resources.
+    /// or [`RestartOutcome::OldInstanceLingering`] when cleanup is still
+    /// running after the observation window.
     ///
     /// # Errors
     ///
@@ -156,11 +252,11 @@ impl Kernel {
         principal: &PrincipalId,
         expected_runtime: Option<&astrid_capsule::registry::RuntimeId>,
     ) -> Result<RestartOutcome, anyhow::Error> {
-        let work = self
+        let _work = self
             .runtime_work
             .admit_owned()
             .ok_or_else(|| anyhow::anyhow!("runtime is shutting down"))?;
-        self.restart_capsule_admitted(id, principal, expected_runtime, &work)
+        self.restart_capsule_admitted(id, principal, expected_runtime)
             .await
     }
 
@@ -169,14 +265,27 @@ impl Kernel {
         id: &astrid_capsule_types::CapsuleId,
         principal: &PrincipalId,
         expected_runtime: Option<&astrid_capsule::registry::RuntimeId>,
-        work: &OwnedWorkPermit,
     ) -> Result<RestartOutcome, anyhow::Error> {
-        let Some((source_dir, current_runtime)) =
-            self.restart_source(id, principal, expected_runtime).await?
-        else {
-            return Ok(RestartOutcome::Superseded);
+        let (source_dir, current_runtime) = {
+            let registry = self.capsules.read().await;
+            let (runtime_id, capsule) =
+                match registry.restart_snapshot_for(principal, id, expected_runtime) {
+                    RestartSnapshot::Missing => {
+                        anyhow::bail!("capsule '{id}' not found in registry")
+                    },
+                    RestartSnapshot::Superseded => return Ok(RestartOutcome::Superseded),
+                    RestartSnapshot::Current(runtime_id, capsule) => (runtime_id, capsule),
+                };
+            let source_dir = capsule
+                .source_dir()
+                .map(std::path::Path::to_path_buf)
+                .ok_or_else(|| anyhow::anyhow!("capsule '{id}' has no source directory"))?;
+            (source_dir, runtime_id)
         };
 
+        // Prepare and prove a route-gated replacement while the current
+        // generation remains visible and healthy. A preparation or readiness
+        // failure leaves the running view untouched.
         match self.active_restarts.entry(current_runtime.clone()) {
             dashmap::mapref::entry::Entry::Occupied(_) => return Ok(RestartOutcome::Superseded),
             dashmap::mapref::entry::Entry::Vacant(entry) => {
@@ -187,172 +296,206 @@ impl Kernel {
             kernel: self,
             runtime: &current_runtime,
         };
-
-        // Prepare and prove a route-gated replacement while the current
-        // generation remains visible and healthy. A preparation or readiness
-        // failure leaves the running view untouched.
-        let mut prepared = self
-            .prepare_restart_candidate(id, &source_dir, principal, &current_runtime, work)
-            .await?;
-
-        let identity = capsule_audit::CapsuleIdentity::of(prepared.capsule.as_ref());
-        let load_guard = self.capsule_load_lock.lock().await;
-        if self.capabilities.is_principal_retiring(principal).await {
-            drop(load_guard);
-            discard_prepared_runtime(&mut prepared).await;
-            anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
-        }
-        let preflight = self
-            .retire_old_generation(id, principal, &current_runtime, &prepared)
-            .await;
-        let Ok(Some((old, viewers))) = preflight else {
-            drop(load_guard);
-            discard_prepared_runtime(&mut prepared).await;
-            return preflight.map(|_| RestartOutcome::Superseded);
-        };
-        drop(load_guard);
-        let load_guard = self
-            .drain_old_generation(id, &current_runtime, &old, viewers)
-            .await?;
-        drop(old);
-        if self.capabilities.is_principal_retiring(principal).await {
-            drop(load_guard);
-            discard_prepared_runtime(&mut prepared).await;
-            anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
-        }
-        let Some((mut previous, replacement)) = self
-            .publish_restart_candidate(id, principal, &current_runtime, &mut prepared, load_guard)
-            .await?
-        else {
-            return Ok(RestartOutcome::Superseded);
-        };
-        capsule_audit::record_capsule_loaded(self, principal, identity, "replace").await;
-
-        let outcome = unload_replaced_runtime(id, &mut previous).await;
-        if let Err(error) = replacement
-            .invoke_interceptor("handle_lifecycle_restart", &[], None)
-            .await
-        {
-            tracing::debug!(
-                capsule_id = %id,
-                error = %error,
-                "Capsule does not handle lifecycle restart (optional)"
-            );
-        }
-
-        Ok(outcome)
-    }
-
-    async fn publish_restart_candidate(
-        &self,
-        id: &astrid_capsule_types::CapsuleId,
-        principal: &PrincipalId,
-        current_runtime: &astrid_capsule::registry::RuntimeId,
-        prepared: &mut PendingRestart,
-        load_guard: tokio::sync::MutexGuard<'_, ()>,
-    ) -> Result<
-        Option<(
-            Arc<dyn astrid_capsule::capsule::Capsule>,
-            Arc<dyn astrid_capsule::capsule::Capsule>,
-        )>,
-        anyhow::Error,
-    > {
-        let mut registry = self.capsules.write().await;
-        if registry.runtime_id_for(principal, id).as_ref() != Some(current_runtime) {
-            drop((registry, load_guard));
-            discard_prepared_runtime(prepared).await;
-            return Ok(None);
-        }
-        let candidate = prepared.take();
-        let reservation = candidate.runtime_id.clone();
-        let principal_uid = candidate.principal_uid;
-        let publication = if candidate.system_runtime {
-            registry.try_replace_system_runtime_reserved(
-                current_runtime,
-                candidate.capsule,
-                candidate.runtime_id,
-            )
-        } else {
-            registry.try_replace_principal_runtime_reserved(
-                current_runtime,
-                candidate.capsule,
-                candidate.runtime_id,
-                principal,
-                candidate
-                    .principal_uid
-                    .expect("principal replacement resolved durable uid"),
-            )
-        };
-        let replaced = match publication {
-            Ok(replaced) => replaced,
-            Err(rejected) => {
-                let error = prepared.restore_rejected(
-                    rejected,
-                    reservation,
-                    principal_uid,
-                    candidate.system_runtime,
-                );
-                drop((registry, load_guard));
-                discard_prepared_runtime(prepared).await;
-                return Err(anyhow::anyhow!(error));
-            },
-        };
-        let replacement = registry
-            .get_for(principal, id)
-            .expect("replacement generation was atomically published");
-
-        // The old generation was retired and its attached views drained
-        // before this atomic registry replacement.
-        for viewer in registry.principals_viewing_runtime(&replaced.runtime_id) {
-            replacement.resume_for(&viewer);
-        }
-        replacement.publish();
-        drop((registry, load_guard));
-        Ok(Some((replaced.previous, replacement)))
-    }
-
-    async fn restart_source(
-        &self,
-        id: &astrid_capsule_types::CapsuleId,
-        principal: &PrincipalId,
-        expected_runtime: Option<&astrid_capsule::registry::RuntimeId>,
-    ) -> Result<Option<(std::path::PathBuf, astrid_capsule::registry::RuntimeId)>, anyhow::Error>
-    {
-        let registry = self.capsules.read().await;
-        let capsule = registry
-            .get_for(principal, id)
-            .ok_or_else(|| anyhow::anyhow!("capsule '{id}' not found in registry"))?;
-        let runtime_id = registry
-            .runtime_id_for(principal, id)
-            .ok_or_else(|| anyhow::anyhow!("capsule '{id}' not found in registry"))?;
-        if expected_runtime.is_some_and(|expected| expected != &runtime_id) {
-            return Ok(None);
-        }
-        let source_dir = capsule
-            .source_dir()
-            .map(std::path::Path::to_path_buf)
-            .ok_or_else(|| anyhow::anyhow!("capsule '{id}' has no source directory"))?;
-        Ok(Some((source_dir, runtime_id)))
-    }
-
-    async fn prepare_restart_candidate(
-        &self,
-        id: &astrid_capsule_types::CapsuleId,
-        source_dir: &std::path::Path,
-        principal: &PrincipalId,
-        current_runtime: &astrid_capsule::registry::RuntimeId,
-        work: &OwnedWorkPermit,
-    ) -> Result<PendingRestart, anyhow::Error> {
         let mut shutdown = self.shutdown_tx.subscribe();
-        tokio::select! {
+        let prepared = tokio::select! {
             biased;
             _ = shutdown.wait_for(|requested| *requested) => {
                 anyhow::bail!("capsule '{id}' restart preparation interrupted by shutdown");
             },
-            result = self.prepare_runtime_replacement(
-                id, source_dir, principal, current_runtime.key().scope(), work
-            ) => result,
+            prepared = self.prepare_runtime_replacement(
+                id, &source_dir, principal, current_runtime.key().scope(),
+            ) => prepared?,
+        };
+
+        self.publish_runtime_replacement(id, principal, current_runtime.clone(), prepared, None)
+            .await
+    }
+
+    async fn publish_runtime_replacement(
+        &self,
+        id: &astrid_capsule_types::CapsuleId,
+        principal: &PrincipalId,
+        current_runtime: astrid_capsule::registry::RuntimeId,
+        mut prepared: super::PreparedRuntimeReplacement,
+        activation: Option<&InstallRoute<'_>>,
+    ) -> Result<RestartOutcome, anyhow::Error> {
+        if !prepared.system_runtime && prepared.principal_uid.is_none() {
+            prepared.capsule.cleanup_rejected().await;
+            anyhow::bail!("principal replacement did not resolve a durable UID");
         }
+        let identity = capsule_audit::CapsuleIdentity::of(prepared.capsule.runtime());
+        let retirement = match self.admit_replacement_retirement(activation) {
+            Ok(retirement) => retirement,
+            Err(error) => {
+                return self
+                    .reject_replacement(activation, prepared.capsule, Err(error))
+                    .await;
+            },
+        };
+        let drained = match self
+            .retire_and_drain_generation(id, principal, &current_runtime, &prepared, activation)
+            .await
+        {
+            Ok(Some(guard)) => guard,
+            Ok(None) => {
+                return self
+                    .reject_replacement(
+                        activation,
+                        prepared.capsule,
+                        Ok(RestartOutcome::Superseded),
+                    )
+                    .await;
+            },
+            Err(error) => {
+                return self
+                    .reject_replacement(activation, prepared.capsule, Err(error))
+                    .await;
+            },
+        };
+        let publication = self
+            .commit_replacement(id, principal, drained, &mut prepared, activation)
+            .await;
+        let (previous, replacement) = match publication {
+            Ok(Some(published)) => published,
+            Ok(None) => {
+                return self
+                    .reject_replacement(
+                        activation,
+                        prepared.capsule,
+                        Ok(RestartOutcome::Superseded),
+                    )
+                    .await;
+            },
+            Err(error) => {
+                return self
+                    .reject_replacement(activation, prepared.capsule, Err(error))
+                    .await;
+            },
+        };
+        let (exclusive, started) = tokio::sync::oneshot::channel();
+        let cleanup = retirement.spawn_unload(previous, move || {
+            let _ = exclusive.send(());
+        });
+        capsule_audit::record_capsule_loaded(self, principal, identity, "replace").await;
+
+        let outcome = wait_for_retired_runtime(id, started, cleanup).await;
+        route_handoff::notify_installed(&replacement, |installed| {
+            notify_capsule_restarted(id, installed.as_ref())
+        })
+        .await;
+        Ok(outcome)
+    }
+
+    // The drain receipt retains the load guard through the checked route swap.
+    async fn commit_replacement(
+        &self,
+        id: &astrid_capsule_types::CapsuleId,
+        principal: &PrincipalId,
+        drained: RestartDrain<'_>,
+        prepared: &mut PreparedRuntimeReplacement,
+        activation: Option<&InstallRoute<'_>>,
+    ) -> anyhow::Result<Option<(LiveCapsule, LiveCapsule)>> {
+        if self.capabilities.is_principal_retiring(principal).await {
+            anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
+        }
+        let activation = if let Some(activation) = activation {
+            let observed = self.capsules.read().await.runtime_id_for(principal, id);
+            let Some((route, release)) =
+                drained.prepare_current(observed.as_ref(), activation, |route, _| {
+                    (route, route.authorize_environment_release(self))
+                })
+            else {
+                return Ok(None);
+            };
+            drained_generation::prepared_install(route, release.await)?
+        } else {
+            None
+        };
+        let mut registry = self.capsules.write().await;
+        let observed = registry.runtime_id_for(principal, id);
+        let owner = prepared.principal_uid.filter(|_| !prepared.system_runtime);
+        let uid = activation
+            .map(|install| install.uid)
+            .or(prepared.principal_uid);
+        drained
+            .with_replacement(
+                observed.as_ref(),
+                &prepared.runtime_id,
+                |current_runtime, reserved| {
+                    self.while_publishing_capsule(principal, uid, id, activation, || {
+                        prepared.capsule.transfer(|runtime| {
+                            let replaced = match owner {
+                                None => registry.try_replace_system_runtime_reserved(
+                                    current_runtime,
+                                    runtime,
+                                    reserved.clone(),
+                                ),
+                                Some(uid) => registry.try_replace_principal_runtime_reserved(
+                                    current_runtime,
+                                    runtime,
+                                    reserved.clone(),
+                                    principal,
+                                    uid,
+                                ),
+                            };
+                            let replaced = replaced.map_err(|rejected| {
+                                (rejected.capsule, anyhow::anyhow!(rejected.error))
+                            })?;
+                            Ok(publish_replacement_routes(&registry, replaced))
+                        })
+                    })
+                },
+            )
+            .transpose()
+    }
+
+    fn admit_replacement_retirement(
+        &self,
+        activation: Option<&InstallRoute<'_>>,
+    ) -> anyhow::Result<RetirementAdmission<Option<astrid_capsule_install::InstallPermit>>> {
+        let permit = activation.map(InstallRoute::permit).transpose()?.flatten();
+        RetirementAdmission::reserve(&self.runtime_work, permit)
+    }
+
+    async fn reject_replacement(
+        &self,
+        activation: Option<&InstallRoute<'_>>,
+        capsule: crate::capsule_candidate::CapsuleCandidate,
+        outcome: anyhow::Result<RestartOutcome>,
+    ) -> anyhow::Result<RestartOutcome> {
+        let withdrawal = InstallRoute::withdraw_environment_release(activation, self).await;
+        let outcome = match (outcome, capsule.cleanup().await) {
+            (Err(error), Err(cleanup)) => {
+                Err(error.context(format!("candidate cleanup failed: {cleanup:#}")))
+            },
+            (Ok(_), Err(cleanup)) => Err(cleanup),
+            (outcome, Ok(())) => outcome,
+        };
+        InstallRoute::after_withdrawal(outcome, withdrawal)
+    }
+
+    async fn retire_and_drain_generation(
+        &self,
+        id: &astrid_capsule_types::CapsuleId,
+        principal: &PrincipalId,
+        current: &astrid_capsule::registry::RuntimeId,
+        prepared: &PreparedRuntimeReplacement,
+        activation: Option<&InstallRoute<'_>>,
+    ) -> anyhow::Result<Option<RestartDrain<'_>>> {
+        let load_guard = self.capsule_load_lock.lock().await;
+        if self.capabilities.is_principal_retiring(principal).await {
+            anyhow::bail!("cannot replace capsule '{id}' for retiring principal '{principal}'");
+        }
+        let old = self
+            .retire_old_generation(id, principal, current, prepared, activation)
+            .await?;
+        drop(load_guard);
+        let Some((selected, old, viewers)) = old else {
+            return Ok(None);
+        };
+        self.drain_old_generation(id, &selected, &old, viewers)
+            .await
+            .map(Some)
     }
 
     async fn retire_old_generation(
@@ -361,37 +504,51 @@ impl Kernel {
         principal: &PrincipalId,
         current_runtime: &astrid_capsule::registry::RuntimeId,
         prepared: &PreparedRuntimeReplacement,
-    ) -> Result<Option<(Arc<dyn astrid_capsule::capsule::Capsule>, Vec<PrincipalId>)>, anyhow::Error>
-    {
-        let (old, viewers) = {
+        activation: Option<&InstallRoute<'_>>,
+    ) -> Result<Option<RetiredViews>, anyhow::Error> {
+        let (selected, old, viewers) = {
             let registry = self.capsules.read().await;
-            if registry.runtime_id_for(principal, id).as_ref() != Some(current_runtime) {
+            let RestartSnapshot::Current(selected, old) =
+                registry.restart_snapshot_for(principal, id, Some(current_runtime))
+            else {
                 return Ok(None);
-            }
+            };
             if prepared.system_runtime {
                 registry.validate_system_runtime_replacement(
                     current_runtime,
-                    prepared.capsule.as_ref(),
+                    prepared.capsule.runtime(),
                     &prepared.runtime_id,
                 )?;
             }
-            (
-                registry
-                    .get_for(principal, id)
-                    .expect("validated runtime remains registered"),
-                registry.principals_viewing_runtime(current_runtime),
-            )
+            let viewers = registry.principals_viewing_runtime(&selected);
+            (selected, old, viewers)
         };
 
         // A held Arc can prevent exclusive unload. Retire every attached view
         // before waiting, then drain old host work before publishing the new
         // generation. Cancellation leaves the registered old view closed.
-        old.retire();
-        old.request_cancel();
-        for viewer in &viewers {
-            old.request_cancel_for(viewer);
+        let uid = activation
+            .map(|install| install.uid)
+            .or(prepared.principal_uid);
+        let retire = || {
+            Ok(Some(drained_generation::retired_views(
+                selected,
+                old,
+                viewers,
+                |runtime| runtime.retire(),
+                |runtime| runtime.request_cancel(),
+                |runtime, viewer| runtime.request_cancel_for(viewer),
+            )))
+        };
+        if let Some(activation) = activation {
+            anyhow::ensure!(
+                activation.matches(principal, uid, id),
+                "retirement target differs from the admitted installation"
+            );
+            activation.with_current_package(self, retire)
+        } else {
+            self.while_publishing_capsule(principal, uid, id, None, retire)
         }
-        Ok(Some((old, viewers)))
     }
 
     async fn drain_old_generation<'a>(
@@ -400,7 +557,7 @@ impl Kernel {
         current_runtime: &astrid_capsule::registry::RuntimeId,
         old: &Arc<dyn astrid_capsule::capsule::Capsule>,
         viewers: Vec<PrincipalId>,
-    ) -> Result<tokio::sync::MutexGuard<'a, ()>, anyhow::Error> {
+    ) -> anyhow::Result<RestartDrain<'a>> {
         // Shutdown joins this restart's work permit, but has a shorter hard
         // grace than a normal restart drain. Dropping the drain future leaves
         // the old generation retired and registered; the pending candidate's
@@ -421,7 +578,7 @@ impl Kernel {
         current_runtime: &astrid_capsule::registry::RuntimeId,
         old: &Arc<dyn astrid_capsule::capsule::Capsule>,
         mut viewers: Vec<PrincipalId>,
-    ) -> Result<tokio::sync::MutexGuard<'a, ()>, anyhow::Error> {
+    ) -> anyhow::Result<RestartDrain<'a>> {
         let deadline = astrid_runtime::time::Instant::now()
             .checked_add(self.runtime_limits.restart_quiesce_timeout)
             .ok_or_else(|| anyhow::anyhow!("restart quiescence deadline overflow"))?;
@@ -430,25 +587,27 @@ impl Kernel {
             for viewer in viewers.drain(..) {
                 let remaining =
                     deadline.saturating_duration_since(astrid_runtime::time::Instant::now());
-                astrid_runtime::time::timeout(remaining, old.quiesce_for(&viewer))
+                let observed = astrid_runtime::time::timeout(remaining, old.quiesce_for(&viewer))
                     .await
                     .map_err(|_| RestartDrainTimeout {
                         id: id.clone(),
                         phase: "principal drain",
-                    })?;
-                drained.push(viewer);
+                    });
+                drained_generation::record_viewer_drain(&mut drained, viewer, observed)?;
             }
             // System runtimes can be called with a principal that is not an
             // attached registry view (including caller-less default calls).
             // The instance retirement fence closes those admissions as well.
             let remaining =
                 deadline.saturating_duration_since(astrid_runtime::time::Instant::now());
-            astrid_runtime::time::timeout(remaining, old.quiesce_all())
+            let observed = astrid_runtime::time::timeout(remaining, old.quiesce_all())
                 .await
                 .map_err(|_| RestartDrainTimeout {
                     id: id.clone(),
                     phase: "runtime drain",
-                })?;
+                });
+            let quiesced =
+                drained_generation::QuiescedGeneration::observe(current_runtime.clone(), observed)?;
             let remaining =
                 deadline.saturating_duration_since(astrid_runtime::time::Instant::now());
             let load_guard =
@@ -458,28 +617,108 @@ impl Kernel {
                         id: id.clone(),
                         phase: "lifecycle lock reacquisition",
                     })?;
-            let attached = self
-                .capsules
-                .read()
+            let remaining =
+                deadline.saturating_duration_since(astrid_runtime::time::Instant::now());
+            let attached = astrid_runtime::time::timeout(remaining, self.capsules.read())
                 .await
-                .principals_viewing_runtime(current_runtime);
-            viewers = attached
-                .into_iter()
-                .filter(|viewer| !drained.contains(viewer))
-                .collect();
-            if viewers.is_empty() {
-                return Ok(load_guard);
-            }
-            for viewer in &viewers {
-                old.request_cancel_for(viewer);
-            }
+                .map_err(|_| RestartDrainTimeout {
+                    id: id.clone(),
+                    phase: "registry viewer observation",
+                })?
+                .principals_viewing_runtime(quiesced.viewer_generation());
+            let (load_guard, pending) = match DrainedGeneration::from_viewer_snapshot(
+                quiesced, load_guard, &attached, &drained,
+            ) {
+                Ok(drained) => return Ok(drained),
+                Err(retry) => retry,
+            };
+            viewers = drained_generation::retry_viewers(
+                old,
+                pending.as_slice(),
+                |runtime, viewer| runtime.request_cancel_for(viewer),
+                Clone::clone,
+            );
             drop(load_guard);
         }
     }
 }
 
-pub(super) async fn discard_prepared_runtime(prepared: &mut PendingRestart) {
-    prepared.cleanup().await;
+async fn notify_capsule_restarted(
+    id: &astrid_capsule_types::CapsuleId,
+    replacement: &dyn astrid_capsule::capsule::Capsule,
+) {
+    if let Err(error) = replacement
+        .invoke_interceptor("handle_lifecycle_restart", &[], None)
+        .await
+    {
+        tracing::debug!(capsule_id = %id, %error, "Capsule does not handle lifecycle restart (optional)");
+    }
+}
+
+/// The registry write guard is held throughout. Principal replacement also
+/// holds the directory read guard until its route handoff has completed.
+fn publish_replacement_routes(
+    registry: &astrid_capsule::registry::CapsuleRegistry,
+    replaced: astrid_capsule::registry::ReplacedRuntime,
+) -> (
+    Arc<dyn astrid_capsule::capsule::Capsule>,
+    Arc<dyn astrid_capsule::capsule::Capsule>,
+) {
+    let replacement = replaced
+        .installed(registry)
+        .expect("the write guard still holds the newly installed generation");
+    let (previous, replacement, ()) = route_handoff::handoff(
+        replaced.previous,
+        replacement,
+        |previous| previous.retire(),
+        |previous, ()| previous.request_cancel(),
+        |replacement, ()| {
+            for viewer in registry.principals_viewing_runtime(&replaced.runtime_id) {
+                replacement.resume_for(&viewer);
+            }
+        },
+        |replacement, ()| replacement.publish(),
+    );
+    (previous, replacement)
+}
+
+/// Outcome of publishing a fresh generation and observing its predecessor.
+#[derive(Debug)]
+pub(super) enum RestartOutcome {
+    /// The old runtime was exclusively unloaded after the fresh generation was
+    /// atomically published.
+    Clean,
+    /// The replacement was published and exclusive unload returned the engine error.
+    OldInstanceUnloadFailed(CapsuleError),
+    /// The replacement is live and the old runtime is still owned by cleanup.
+    OldInstanceLingering,
+    /// The observed failed generation was already replaced before restart.
+    Superseded,
+}
+
+async fn wait_for_retired_runtime(
+    id: &astrid_capsule_types::CapsuleId,
+    started: tokio::sync::oneshot::Receiver<()>,
+    cleanup: tokio::task::JoinHandle<astrid_capsule_types::error::CapsuleResult<()>>,
+) -> RestartOutcome {
+    use cleanup_outcome::CleanupOutcome;
+
+    let started = astrid_runtime::time::timeout(std::time::Duration::from_millis(950), started);
+    let observed = if started.await.is_ok() {
+        Some(cleanup.await)
+    } else {
+        None
+    };
+    match cleanup_outcome::classify(observed, |error| {
+        CapsuleError::ExecutionFailed(format!("retired runtime cleanup task: {error}"))
+    }) {
+        CleanupOutcome::Clean => RestartOutcome::Clean,
+        CleanupOutcome::Failed(error) => RestartOutcome::OldInstanceUnloadFailed(error),
+        CleanupOutcome::Lingering => {
+            tracing::debug!(capsule_id = %id, "Old runtime cleanup continues after replacement");
+            RestartOutcome::OldInstanceLingering
+        },
+    }
 }
 
 #[cfg(test)]
@@ -506,56 +745,6 @@ pub(super) mod preparation_test_hook {
             barrier.release.acquire().await.unwrap().forget();
         }
     }
-}
-
-/// Whether [`Kernel::restart_capsule`] fully tore the old instance down.
-///
-/// A restart publishes a fresh generation either way; this is a diagnostic of what
-/// happened to the OLD one. It deliberately does NOT drive the retry cap: the
-/// cap counts consecutive HEALTH failures (a lingering old instance is a normal,
-/// harmless state for a busy capsule whose dispatcher consumer still holds a
-/// clone — it is NOT a restart failure), and the health monitor prunes a
-/// tracker when the capsule RECOVERS, not on the restart-call outcome.
-#[derive(Debug)]
-pub(super) enum RestartOutcome {
-    /// The old runtime was exclusively unloaded after the fresh generation was
-    /// atomically published.
-    Clean,
-    /// The replacement was published and exclusive unload returned the engine error.
-    OldInstanceUnloadFailed(CapsuleError),
-    /// The old runtime's exclusive `unload` was skipped because an `Arc` clone
-    /// (e.g. a live dispatcher consumer holding a clone for up to its idle
-    /// grace) was still held. Its run-loop and subprocesses were cooperatively
-    /// cancelled — no CPU/process leak — and its memory reclaims when the last
-    /// clone drops. This is common for a capsule under load and is NOT counted
-    /// as a restart failure.
-    OldInstanceLingering,
-    /// The observed failed generation was already replaced before restart.
-    Superseded,
-}
-
-async fn unload_replaced_runtime(
-    id: &astrid_capsule_types::CapsuleId,
-    previous: &mut Arc<dyn astrid_capsule::capsule::Capsule>,
-) -> RestartOutcome {
-    for retry in 0..20_u32 {
-        if let Some(capsule) = Arc::get_mut(previous) {
-            return match capsule.unload().await {
-                Ok(()) => RestartOutcome::Clean,
-                Err(error) => RestartOutcome::OldInstanceUnloadFailed(error),
-            };
-        }
-        if retry < 19 {
-            astrid_runtime::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    }
-    tracing::warn!(
-        capsule_id = %id,
-        strong_count = Arc::strong_count(previous),
-        "Old capsule generation remains referenced after replacement; autonomous \
-         work was cancelled and memory reclaims when the last reference drops"
-    );
-    RestartOutcome::OldInstanceLingering
 }
 
 #[cfg(test)]

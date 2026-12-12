@@ -218,7 +218,12 @@ impl HostAuditSink for CommitSink {
                 .unwrap()
                 .push((request.headers_hash, request.injected_secrets.to_vec()));
         }
-        Box::pin(std::future::ready(HostAuditReceipt::default()))
+        Box::pin(std::future::ready(HostAuditReceipt {
+            http_request: None,
+            principal_uid: None,
+            sequence: None,
+            entry_id: Some(astrid_capabilities::AuditEntryId::new()),
+        }))
     }
 }
 

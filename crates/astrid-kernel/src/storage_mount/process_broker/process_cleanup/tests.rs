@@ -154,7 +154,7 @@ async fn revoke_lease_if_present_is_idempotent_and_preserves_principal_check() {
         .storage_mounts
         .get(&lease.mount_id)
         .expect("lease remains after foreign reject");
-    state.mark_revoked_for_test();
+    state.expire_for_test();
     drop(state);
 
     revoke_lease_if_present(&kernel, &caller, false, lease.mount_id)
@@ -240,10 +240,32 @@ async fn cleanup_retries_after_failed_root_removal() {
     };
     assert!(!first, "first pass must fail closed on root removal");
     assert!(
-        cleanup_projection_state(cleanup_state).await,
+        mount_root.exists(),
+        "failed removal must leave the root for retry"
+    );
+    assert!(
+        !cleanup_state.lock().await.cleaned,
+        "failed removal cannot record completion"
+    );
+    for mount_id in [branch_lease.mount_id, owner_lease.mount_id] {
+        assert!(
+            !kernel.storage_mounts.contains_key(&mount_id),
+            "the original lease {mount_id} must already be retired"
+        );
+    }
+    assert!(
+        cleanup_projection_state(Arc::clone(&cleanup_state)).await,
         "retry must succeed after idempotent revoke and restored root mode"
     );
     assert!(!mount_root.exists(), "projection root must be removed");
+    assert!(
+        cleanup_state.lock().await.cleaned,
+        "retry records completion"
+    );
+    assert!(
+        cleanup_projection_state(cleanup_state).await,
+        "another cleanup observes completion"
+    );
     revoke_lease_if_present(&kernel, &caller, true, branch_lease.mount_id)
         .await
         .unwrap();
@@ -376,6 +398,47 @@ async fn rollback_launch(marker: u8) -> RollbackLaunch {
         shared_lease,
         key,
     }
+}
+
+#[tokio::test]
+async fn failed_fleet_stop_keeps_all_projection_leases_for_retry() {
+    let launch = rollback_launch(0xD3).await;
+    let workspace = launch.paths.workspace_mountpoint.clone();
+    let owner = launch.paths.home_mountpoint.clone();
+    let shared = launch
+        .paths
+        .fleet_shared_mountpoint
+        .clone()
+        .expect("Fleet mountpoint");
+    let mut fleet = reaped_provider(shared).await;
+    // An unconfirmed stop with no child handle must fail closed.
+    fleet.child = None;
+    fleet.stopped = false;
+    let cleanup = Arc::new(tokio::sync::Mutex::new(ProjectionCleanupState {
+        kernel: Arc::downgrade(&launch.kernel),
+        principal: launch.caller.clone(),
+        branch: reaped_provider(workspace).await,
+        owner: reaped_provider(owner).await,
+        shared: Some(fleet),
+        branch_id: launch.branch_lease.mount_id,
+        owner_id: Some(launch.owner_lease.mount_id),
+        shared_id: Some(launch.shared_lease.mount_id),
+        mount_root: launch.mount_root.clone(),
+        cleaned: false,
+    }));
+
+    assert!(!cleanup_projection_state(Arc::clone(&cleanup)).await);
+    assert_launch_leases(&launch, true, "unconfirmed Fleet stop retains lease");
+    assert!(launch.mount_root.exists());
+    {
+        let mut state = cleanup.lock().await;
+        assert!(!state.cleaned);
+        // Supply the now-confirmed stop before retrying the same projection.
+        state.shared.as_mut().expect("Fleet provider").stopped = true;
+    }
+    assert!(cleanup_projection_state(cleanup).await);
+    assert_launch_leases(&launch, false, "confirmed stop allows retirement");
+    assert!(!launch.mount_root.exists());
 }
 
 fn projection_cache() -> Arc<
@@ -521,7 +584,6 @@ fn bind_ready_control_socket() -> (tempfile::TempDir, PathBuf, tokio::task::Join
     (socket_root, control_path, listener_task)
 }
 
-#[cfg(unix)]
 fn assert_launch_leases(launch: &RollbackLaunch, present: bool, reason: &str) {
     for mount_id in [
         launch.branch_lease.mount_id,

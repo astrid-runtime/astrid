@@ -14,7 +14,7 @@ use astrid_core::storage_filesystem::{
     STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1, StorageFilesystemFailureV1,
     StorageFilesystemOperationV2, StorageFilesystemOutcomeV2, StorageFilesystemRequestV2,
     StorageFilesystemResponseV2, StorageProviderServiceLaunchV1, StorageProviderServiceReadyV1,
-    storage_provider_service_ready_challenge,
+    start_for_current_parent, storage_provider_service_ready_challenge,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
@@ -72,8 +72,17 @@ pub(crate) async fn run() -> Result<()> {
         bail!("FSKit service parent process is not alive");
     }
     probe_callback(&launch).await?;
-    let listener = bind_control(&launch.control_path)?;
-    let mut mounted = match crate::native_mount(&launch.lease, &launch.mountpoint).await {
+    let listener = start_for_current_parent(parent_is_alive(&launch.parent), || {
+        bind_control(&launch.control_path)
+    })
+    .context("FSKit service parent changed during the callback probe")??;
+    let Some(start_mount) = start_for_current_parent(parent_is_alive(&launch.parent), || {
+        crate::native_mount(&launch.lease, &launch.mountpoint)
+    }) else {
+        let _ = local_transport::remove_endpoint(&launch.control_path);
+        bail!("FSKit service parent changed before mount startup");
+    };
+    let mut mounted = match start_mount.await {
         Ok(()) => true,
         Err(error) => {
             let _ = local_transport::remove_endpoint(&launch.control_path);
@@ -85,32 +94,40 @@ pub(crate) async fn run() -> Result<()> {
         let _ = local_transport::remove_endpoint(&launch.control_path);
         return Err(error);
     }
-    let ready = StorageProviderServiceReadyV1 {
-        schema: STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1,
-        provider: crate::PROVIDER_NAME.to_owned(),
-        mount_id: launch.lease.mount_id.as_uuid(),
-        control_path: launch.control_path.clone(),
-        challenge,
-    };
-    let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &ready).context("encode FSKit readiness")?;
-    stdout
-        .write_all(b"\n")
-        .context("terminate FSKit readiness response")?;
-    drop(stdout);
-
-    let result = service_loop(&listener, &launch, &mut mounted).await;
-    if mounted {
-        let unmount = crate::native_unmount(&launch.mountpoint).await;
-        if let Err(unmount_error) = unmount {
-            return match result {
-                Ok(()) => Err(unmount_error),
-                Err(primary) => Err(primary.context(unmount_error)),
+    let publication =
+        start_for_current_parent(parent_is_alive(&launch.parent), || -> Result<()> {
+            let ready = StorageProviderServiceReadyV1 {
+                schema: STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1,
+                provider: crate::PROVIDER_NAME.to_owned(),
+                mount_id: launch.lease.mount_id.as_uuid(),
+                control_path: launch.control_path.clone(),
+                challenge,
             };
-        }
-    }
+            let mut stdout = std::io::stdout().lock();
+            serde_json::to_writer(&mut stdout, &ready).context("encode FSKit readiness")?;
+            stdout
+                .write_all(b"\n")
+                .context("terminate FSKit readiness response")?;
+            stdout.flush().context("flush FSKit readiness")?;
+            Ok(())
+        })
+        .context("FSKit service parent changed before readiness publication")
+        .and_then(|result| result);
+    let result = match publication {
+        Ok(()) => service_loop(&listener, &launch, &mut mounted).await,
+        Err(error) => Err(error),
+    };
+    let unmount = if mounted {
+        crate::native_unmount(&launch.mountpoint).await
+    } else {
+        Ok(())
+    };
     let _ = local_transport::remove_endpoint(&launch.control_path);
-    result
+    match (result, unmount) {
+        (result, Ok(())) => result,
+        (Ok(()), Err(unmount_error)) => Err(unmount_error),
+        (Err(primary), Err(unmount_error)) => Err(primary.context(unmount_error)),
+    }
 }
 
 fn read_launch() -> Result<StorageProviderServiceLaunchV1> {
@@ -307,7 +324,11 @@ async fn service_loop(
                 if stop { return Ok(()); }
             },
             _ = poll.tick() => {
-                if !parent_is_alive(&launch.parent) || probe_callback(launch).await.is_err() {
+                let callback_healthy = parent_is_alive(&launch.parent) && probe_callback(launch).await.is_ok();
+                if !astrid_core::storage_filesystem::provider_may_serve(
+                    parent_is_alive(&launch.parent),
+                    callback_healthy,
+                ) {
                     return Ok(());
                 }
             },
@@ -412,18 +433,17 @@ fn parent_is_alive(
         return linux_process_start_identity(parent.pid).as_deref() == Some(identity);
     }
     #[cfg(target_os = "macos")]
-    if let Some(identity) = parent.start_identity.as_deref() {
-        return mac_process_start_identity(parent.pid).as_deref() == Some(identity);
+    {
+        astrid_core::storage_filesystem::provider_parent_is_current(
+            true,
+            parent.start_identity.as_deref(),
+            mac_process_start_identity(parent.pid).as_deref(),
+        )
     }
-    #[cfg(target_os = "macos")]
-    if parent.start_identity.is_none() {
-        return false;
+    #[cfg(not(target_os = "macos"))]
+    {
+        parent.start_identity.is_none()
     }
-    #[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
-    if parent.start_identity.is_some() {
-        return false;
-    }
-    true
 }
 
 #[cfg(not(unix))]
@@ -539,6 +559,24 @@ mod tests {
             token: "0123456789abcdef".to_owned(),
         };
         assert!(parent_is_alive(&parent));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_parent_liveness_refuses_a_stale_start_identity_for_a_live_pid() {
+        let pid = std::process::id();
+        let observed = mac_process_start_identity(pid).expect("current process");
+        let mut parent = StorageProviderParentLifetimeV1 {
+            pid,
+            start_identity: Some(observed),
+            token: "0123456789abcdef".to_owned(),
+        };
+        assert!(parent_is_alive(&parent));
+
+        parent.start_identity = Some("0:0".to_owned());
+        assert!(!parent_is_alive(&parent));
+        parent.start_identity = None;
+        assert!(!parent_is_alive(&parent));
     }
 
     #[test]

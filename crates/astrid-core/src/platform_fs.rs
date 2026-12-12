@@ -15,6 +15,23 @@ mod executable;
 #[cfg(any(unix, test))]
 mod mount_boundary;
 pub mod name_semantics;
+#[cfg(any(unix, windows))]
+mod private_directory_observation;
+#[cfg(unix)]
+use private_directory_observation::directory_identity_of_unix;
+#[cfg(any(unix, windows))]
+pub use private_directory_observation::{
+    observe_empty_private_child_directory, observe_private_child_directory,
+    observe_private_directory_inventory, private_directory_identity,
+};
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod private_directory_move;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use private_directory_move::{
+    move_private_child_directory, private_child_names_absent, remove_matching_private_file,
+    remove_recorded_empty_private_child,
+};
 mod private_projection;
 pub use executable::replace_executable_set;
 #[cfg(any(unix, windows))]
@@ -25,6 +42,15 @@ mod staging_scope;
 
 #[cfg(unix)]
 use mount_boundary::MountBoundary;
+/// Read the Linux mount ID attached to this live filesystem descriptor.
+///
+/// # Errors
+/// Returns an error when procfs cannot supply an unambiguous mount ID.
+#[cfg(target_os = "linux")]
+pub fn linux_mount_id(file: &std::fs::File) -> io::Result<std::num::NonZeroU64> {
+    MountId::of(file).map(MountId::get)
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) use mount_boundary::MountId;
 #[cfg(all(test, target_os = "linux"))]
@@ -57,6 +83,8 @@ pub(crate) mod windows;
 mod directory_identity;
 
 pub use directory_identity::DirectoryIdentity;
+#[cfg(windows)]
+pub use windows::PRIVATE_FILE_TRANSACTION_LOCK_NAME;
 #[cfg(windows)]
 pub use windows::directory_capability;
 #[cfg(windows)]
@@ -460,6 +488,51 @@ pub(crate) fn read_private_file_to_string(path: &Path) -> io::Result<String> {
     }
 }
 
+/// Read a bounded private file and identify the validated directory used to open it.
+///
+/// # Errors
+///
+/// Returns an error on an invalid path, privacy violation, or failed or oversized read.
+#[cfg(any(unix, windows))]
+pub fn read_private_file_with_directory_identity(
+    path: &Path,
+    limit: u64,
+) -> io::Result<(DirectoryIdentity, Vec<u8>)> {
+    #[cfg(unix)]
+    {
+        let parent = path.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "private file has no parent")
+        })?;
+        let directory = open_existing_directory_no_follow(parent)?;
+        validate_open_private_directory_unix(&directory, parent)?;
+        let mut file = open_file_in_directory_unix(&directory, path)?;
+        MountBoundary::new(&directory)?.validate(&file)?;
+        validate_open_private_file_unix(&file, path)?;
+        let bytes = read_private_bounded(&mut file, limit)?;
+        Ok((directory_identity_of_unix(&directory)?, bytes))
+    }
+    #[cfg(windows)]
+    {
+        windows::read_private_file_with_directory_identity(path, limit)
+    }
+}
+
+#[cfg(any(unix, windows))]
+fn read_private_bounded(file: &mut std::fs::File, limit: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read as _;
+
+    let mut contents = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut contents)?;
+    if contents.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "private file exceeds read limit",
+        ));
+    }
+    Ok(contents)
+}
+
 /// Atomically write one private file.
 ///
 /// The temporary is created exclusively beside the destination, secured before
@@ -614,9 +687,14 @@ fn ensure_private_directory_unix(path: &Path) -> io::Result<()> {
 
 #[cfg(unix)]
 fn validate_private_directory_unix(path: &Path) -> io::Result<()> {
+    let directory = open_directory_no_follow_unix(path)?;
+    validate_open_private_directory_unix(&directory, path)
+}
+
+#[cfg(unix)]
+fn validate_open_private_directory_unix(directory: &std::fs::File, path: &Path) -> io::Result<()> {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
-    let directory = open_directory_no_follow_unix(path)?;
     let metadata = directory.metadata()?;
     if metadata.uid() != nix::unistd::getuid().as_raw() {
         return Err(io::Error::new(
@@ -634,36 +712,46 @@ fn validate_private_directory_unix(path: &Path) -> io::Result<()> {
         ));
     }
     #[cfg(target_os = "macos")]
-    macos_acl::validate(&directory)?;
+    macos_acl::validate(directory)?;
     Ok(())
 }
 
 #[cfg(unix)]
 fn restrict_private_file_unix(path: &Path) -> io::Result<()> {
+    let file = open_file_no_follow_unix(path)?;
+    restrict_open_private_file_unix(&file, path)?;
+    drop(file);
+    validate_private_file_unix(path)
+}
+
+#[cfg(unix)]
+pub(crate) fn restrict_open_private_file_unix(file: &std::fs::File, path: &Path) -> io::Result<()> {
     use nix::sys::stat::{Mode, fchmod, fstat};
 
-    let file = open_file_no_follow_unix(path)?;
-    let metadata = fstat(&file).map_err(nix_io_error)?;
+    let metadata = fstat(file).map_err(nix_io_error)?;
     if metadata.st_mode & 0o170_000 != 0o100_000 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("private path is not a regular file: {}", path.display()),
         ));
     }
-    fchmod(&file, Mode::from_bits_truncate(0o600)).map_err(nix_io_error)?;
+    fchmod(file, Mode::from_bits_truncate(0o600)).map_err(nix_io_error)?;
     file.sync_all()?;
     #[cfg(target_os = "macos")]
-    macos_acl::restrict(&file)?;
-    drop(file);
-    validate_private_file_unix(path)
+    macos_acl::restrict(file)?;
+    Ok(())
 }
 
 #[cfg(unix)]
 fn validate_private_file_unix(path: &Path) -> io::Result<()> {
+    validate_open_private_file_unix(&open_file_no_follow_unix(path)?, path)
+}
+
+#[cfg(unix)]
+pub(crate) fn validate_open_private_file_unix(file: &std::fs::File, path: &Path) -> io::Result<()> {
     use nix::sys::stat::fstat;
 
-    let file = open_file_no_follow_unix(path)?;
-    let metadata = fstat(&file).map_err(nix_io_error)?;
+    let metadata = fstat(file).map_err(nix_io_error)?;
     if metadata.st_mode & 0o170_000 != 0o100_000 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -695,30 +783,38 @@ fn validate_private_file_unix(path: &Path) -> io::Result<()> {
         ));
     }
     #[cfg(target_os = "macos")]
-    macos_acl::validate(&file)?;
+    macos_acl::validate(file)?;
     Ok(())
 }
 
 #[cfg(unix)]
 fn open_file_no_follow_unix(path: &Path) -> io::Result<std::fs::File> {
-    use nix::fcntl::{OFlag, openat};
-    use nix::sys::stat::Mode;
-
     let parent = path.parent().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("private file has no parent: {}", path.display()),
         )
     })?;
+    let directory = open_directory_no_follow_unix(parent)?;
+    open_file_in_directory_unix(&directory, path)
+}
+
+#[cfg(unix)]
+fn open_file_in_directory_unix(
+    directory: &std::fs::File,
+    path: &Path,
+) -> io::Result<std::fs::File> {
+    use nix::fcntl::{OFlag, openat};
+    use nix::sys::stat::Mode;
+
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("private file has no name: {}", path.display()),
         )
     })?;
-    let directory = open_directory_no_follow_unix(parent)?;
     let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK;
-    openat(&directory, name, flags, Mode::from_bits_truncate(0o600))
+    openat(directory, name, flags, Mode::from_bits_truncate(0o600))
         .map(std::fs::File::from)
         .map_err(nix_io_error)
 }
@@ -878,3 +974,24 @@ fn nix_io_error(error: nix::errno::Errno) -> io::Error {
 #[cfg(test)]
 #[path = "platform_fs/tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[test]
+fn private_record_open_stays_in_the_held_directory_after_rename() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("root");
+    let retained = scratch.path().join("retained");
+    ensure_private_directory(&root).unwrap();
+    let record = root.join("record");
+    atomic_write_private_file(&record, b"original").unwrap();
+    let directory = open_directory_no_follow_unix(&root).unwrap();
+    validate_open_private_directory_unix(&directory, &root).unwrap();
+
+    std::fs::rename(&root, &retained).unwrap();
+    ensure_private_directory(&root).unwrap();
+    atomic_write_private_file(&record, b"replacement").unwrap();
+
+    let mut file = open_file_in_directory_unix(&directory, &record).unwrap();
+    validate_open_private_file_unix(&file, &record).unwrap();
+    assert_eq!(read_private_bounded(&mut file, 32).unwrap(), b"original");
+}

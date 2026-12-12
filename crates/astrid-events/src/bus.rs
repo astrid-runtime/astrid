@@ -4,16 +4,30 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::broadcast;
-use tracing::{debug, trace, warn};
+use tracing::{debug, trace};
 
 use astrid_core::PrincipalId;
 
 mod audit_publisher;
 mod client_lifecycle;
-mod dispatch;
 pub use audit_publisher::AuditPublisher;
 pub use client_lifecycle::{ClientLifecyclePublisher, ClientLifecycleRegistration};
+mod dispatch;
+mod guest_route;
+pub use guest_route::{GuestAuditScope, GuestRouteScope};
+mod hosted_elicit;
+pub use hosted_elicit::{
+    HostedElicitAuthority, HostedElicitRejection, HostedElicitReply, HostedElicitWait,
+};
+mod kernel_reply;
+pub use kernel_reply::KernelReplyPublisher;
+mod native_grant_result;
 mod native_prompt;
+pub use native_prompt::{NativePromptLease, NativePromptLifetime};
+mod publication;
+mod receiver;
+
+pub use receiver::EventReceiver;
 
 #[cfg(test)]
 use crate::route::MAX_SUBSCRIPTION_BUDGET_BYTES;
@@ -46,16 +60,6 @@ where
 /// Default channel capacity for the event bus.
 pub(crate) const DEFAULT_CHANNEL_CAPACITY: usize = 1024;
 
-/// How many consecutive non-matching events a topic-filtered subscriber may
-/// drain before yielding to the scheduler. A subscriber filtering a backlog
-/// under a broadcast storm would otherwise hold its worker for this many
-/// synchronous iterations (`broadcast::recv` returns buffered items without
-/// awaiting). Kept small to bound that monopolization, but not 1 — yielding on
-/// every event would slow the drain enough to risk self-induced lag. Normal
-/// operation rarely reaches it: `recv().await` parks between events when the
-/// channel isn't backlogged.
-const YIELD_AFTER_SKIPPED: usize = 32;
-
 /// Counter: events published to the bus, labelled by the bounded
 /// `event_kind` (`AstridEvent::event_type`, a closed `&'static str` set).
 pub(crate) const METRIC_BUS_EVENTS_PUBLISHED_TOTAL: &str = "astrid_bus_events_published_total";
@@ -87,6 +91,7 @@ const SUBSCRIBER_UNTAGGED: &str = "untagged";
 pub struct EventBus {
     /// Sender for broadcasting events.
     sender: broadcast::Sender<Arc<AstridEvent>>,
+    kernel_reply_stamp: Option<Arc<()>>,
     /// Best-effort lane, excluding publications delivered through reservation.
     unreserved_sender: broadcast::Sender<Arc<AstridEvent>>,
     delivery_admitter: crate::admission::AdmitterSlot,
@@ -104,7 +109,9 @@ pub struct EventBus {
     /// Clones share this token. Absent authority rejects every lifecycle
     /// publication, including its broadcast.
     client_lifecycle_authority: Option<Arc<()>>,
-    native_prompts: Arc<SubscriberRegistry>,
+    native_prompts: Arc<native_prompt::NativePromptObservers>,
+    native_grant_results: Arc<native_grant_result::NativeGrantResultObservers>,
+    hosted_elicits: Option<Arc<hosted_elicit::Waiters>>,
     audit_publisher: Option<Arc<()>>,
     /// Channel capacity.
     capacity: usize,
@@ -140,13 +147,16 @@ impl EventBus {
         let (unreserved_sender, _) = broadcast::channel(capacity);
         Self {
             sender,
+            kernel_reply_stamp: None,
             unreserved_sender,
             delivery_admitter: Arc::new(parking_lot::RwLock::new(None)),
             ordered_delivery: Arc::new(parking_lot::Mutex::new(None)),
             registry: Arc::new(SubscriberRegistry::new()),
             client_lifecycle: Arc::new(SubscriberRegistry::new()),
             client_lifecycle_authority: None,
-            native_prompts: Arc::new(SubscriberRegistry::new()),
+            native_prompts: Arc::default(),
+            native_grant_results: Arc::default(),
+            hosted_elicits: None,
             audit_publisher: None,
             capacity,
             ipc_seq: Arc::new(AtomicU64::new(1)),
@@ -182,6 +192,28 @@ impl EventBus {
         self.publish_reserved(event, None, None, Vec::new())
     }
 
+    /// Publish while a nonblocking admission guard covers the bus enqueue.
+    ///
+    /// The callback runs under publication ordering and must neither block nor
+    /// re-enter the bus. The guard is released before synchronous observers
+    /// and routed fanout. A refused admission publishes nothing.
+    #[must_use]
+    pub fn publish_guarded<G>(
+        &self,
+        event: AstridEvent,
+        acquire: impl FnOnce() -> Option<G>,
+    ) -> Option<usize> {
+        self.publish_reserved_guarded((event, None, None), None, None, Vec::new(), None, acquire)
+    }
+
+    fn requires_private_transport(&self, event: &AstridEvent) -> bool {
+        native_prompt::is_private_prompt(event)
+            || matches!(event, AstridEvent::Ipc { message, .. } if crate::grant_result::is_reserved(message))
+            || (self.has_hosted_elicitation()
+                && matches!(event, AstridEvent::Ipc { message, .. }
+                    if matches!(message.payload, crate::ipc::IpcPayload::ElicitResponse { .. })))
+    }
+
     /// Reserve bounded correctness-critical delivery, without publishing yet.
     /// No bus lock is held during the wait. Ordinary synchronous publication
     /// remains available to lifecycle and management paths.
@@ -193,7 +225,7 @@ impl EventBus {
         &self,
         event: AstridEvent,
     ) -> Result<crate::ReservedPublication<'_>, crate::DeliveryAdmissionError> {
-        if native_prompt::is_private_prompt(&event) || !self.admits_audit(&event, None) {
+        if self.requires_private_transport(&event) || !self.admits_audit(&event, None) {
             return Err(crate::DeliveryAdmissionError::Closed);
         }
         let admitter = match self.delivery_admitter.read().as_ref() {
@@ -282,36 +314,41 @@ impl EventBus {
         EventReceiver::new(self.unreserved_sender.subscribe(), None, subscriber)
     }
 
-    pub(crate) fn commit_reserved(
+    pub(crate) fn commit_reserved<G>(
         &self,
         publication: crate::ReservedPublication<'_>,
+        acquire: impl FnOnce() -> Option<G>,
     ) -> Result<usize, crate::DeliveryAdmissionError> {
         let _guard = self.publish_order.lock();
         // A reservation taken while the bus was unconfigured must not turn
         // into an unreserved publication through a newly installed dispatcher.
-        if publication.delivery.is_none() && self.delivery_admitter.read().is_some() {
-            return Err(crate::DeliveryAdmissionError::Closed);
-        }
-        if publication.handoff.is_none() && self.ordered_delivery.lock().is_some() {
-            return Err(crate::DeliveryAdmissionError::Closed);
-        }
-        if publication
-            .handoff
-            .as_ref()
-            .is_some_and(|handoff| handoff.sender.is_closed())
-        {
-            return Err(crate::DeliveryAdmissionError::Closed);
-        }
-        let guards = publication
-            .delivery
+        let delivery_required =
+            publication.delivery.is_none() && self.delivery_admitter.read().is_some();
+        let inbox_required =
+            publication.handoff.is_none() && self.ordered_delivery.lock().is_some();
+        let observed_handoff = publication.handoff.map(|handoff| {
+            let closed = handoff.sender.is_closed();
+            (handoff, closed)
+        });
+        let (delivery, handoff) = crate::admission::commit::recheck(
+            publication.delivery,
+            observed_handoff,
+            delivery_required,
+            inbox_required,
+        )
+        .ok_or(crate::DeliveryAdmissionError::Closed)?;
+        let guards = delivery
             .as_ref()
             .map_or_else(|| Ok(Vec::new()), |delivery| delivery.commit_guards())?;
-        Ok(self.publish_reserved(
-            publication.event,
-            publication.delivery,
-            publication.handoff,
+        self.publish_reserved_guarded(
+            (publication.event, None, None),
+            delivery,
+            handoff,
             guards,
-        ))
+            None,
+            acquire,
+        )
+        .ok_or(crate::DeliveryAdmissionError::Closed)
     }
 
     pub(crate) fn publish_reserved(
@@ -321,20 +358,37 @@ impl EventBus {
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
     ) -> usize {
-        self.publish_authorized(event, delivery, handoff, guards, None, None)
+        self.publish_reserved_guarded((event, None, None), delivery, handoff, guards, None, || {
+            Some(())
+        })
+        .unwrap_or(0)
     }
 
-    fn publish_authorized(
+    fn publish_reserved_guarded<G>(
         &self,
-        mut event: AstridEvent,
+        (mut event, publisher, native_observers): (
+            AstridEvent,
+            Option<&KernelReplyPublisher>,
+            Option<&SubscriberRegistry>,
+        ),
         delivery: Option<Box<dyn crate::ReservedEventDelivery>>,
         handoff: Option<crate::ordered_delivery::ReservedHandoff>,
         guards: Vec<crate::RouteCommitGuard>,
         audit: Option<&AuditPublisher>,
-        native_observers: Option<&SubscriberRegistry>,
-    ) -> usize {
-        if native_prompt::is_private_prompt(&event) || !self.admits_audit(&event, audit) {
-            return 0;
+        acquire: impl FnOnce() -> Option<G>,
+    ) -> Option<usize> {
+        if !self.admits_audit(&event, audit) {
+            return None;
+        }
+        // The bus-bound audit handle also authenticates the kernel reply
+        // stamp. Ordinary callers cannot acquire either handle.
+        let audit_reply = audit
+            .and_then(|_| self.kernel_reply_stamp.clone())
+            .map(KernelReplyPublisher);
+        if !self.prepare_kernel_reply(&mut event, publisher.or(audit_reply.as_ref()))
+            || self.requires_private_transport(&event)
+        {
+            return None;
         }
         // A lifecycle observer may control process lifetime. Keep sequence
         // assignment, transport publication, and synchronous observation in
@@ -343,6 +397,7 @@ impl EventBus {
         // ability for synchronous subscribers to publish follow-up events.
         let publish_guard = self.publish_order.lock();
 
+        let (mut event, admission) = publication::admit(event, acquire())?;
         // Stamp IPC messages with a monotonic sequence number for ordered delivery.
         if let AstridEvent::Ipc {
             ref mut message, ..
@@ -389,6 +444,11 @@ impl EventBus {
         // publish recursively; those callbacks must not deadlock this commit.
         drop(guards);
 
+        // Enqueue the broadcast before releasing the authority guard, then
+        // allow tracing, metrics, and subscribers to call their own hooks.
+        let broadcast = self.sender.send(Arc::clone(&event));
+        drop(admission);
+
         // Publish throughput by bounded event kind. `rate()` shows bus
         // load; paired with the per-subscriber lag counter it localises a
         // feedback storm. `event_type()` is a closed `&'static str` set,
@@ -398,8 +458,7 @@ impl EventBus {
 
         trace!(event_type = %event.event_type(), "Publishing event");
 
-        // Broadcast to async subscribers first so they don't wait for synchronous subscribers
-        let count = if let Ok(c) = self.sender.send(Arc::clone(&event)) {
+        let count = if let Ok(c) = broadcast {
             debug!(
                 event_type = %event.event_type(),
                 receiver_count = c,
@@ -426,7 +485,7 @@ impl EventBus {
         // per-(capsule, topic, principal) delivery via the demux here.
         self.dispatch_to_routes(&event);
 
-        count.saturating_add(unreserved_count)
+        Some(count.saturating_add(unreserved_count))
     }
 
     /// Subscribe to events.
@@ -775,6 +834,7 @@ impl Clone for EventBus {
         // every publisher holding any clone of the bus.
         Self {
             sender: self.sender.clone(),
+            kernel_reply_stamp: self.kernel_reply_stamp.clone(),
             unreserved_sender: self.unreserved_sender.clone(),
             delivery_admitter: Arc::clone(&self.delivery_admitter),
             ordered_delivery: Arc::clone(&self.ordered_delivery),
@@ -782,151 +842,14 @@ impl Clone for EventBus {
             client_lifecycle: Arc::clone(&self.client_lifecycle),
             client_lifecycle_authority: self.client_lifecycle_authority.clone(),
             native_prompts: Arc::clone(&self.native_prompts),
+            native_grant_results: Arc::clone(&self.native_grant_results),
+            hosted_elicits: self.hosted_elicits.clone(),
             audit_publisher: self.audit_publisher.clone(),
             capacity: self.capacity,
             ipc_seq: Arc::clone(&self.ipc_seq),
             publish_order: Arc::clone(&self.publish_order),
             routes: Arc::clone(&self.routes),
             next_subscription_rep: Arc::clone(&self.next_subscription_rep),
-        }
-    }
-}
-
-/// Receiver for events from the event bus.
-pub struct EventReceiver {
-    receiver: broadcast::Receiver<Arc<AstridEvent>>,
-    /// Optional topic pattern. If specified, only `AstridEvent::Ipc` messages matching
-    /// this pattern will be yielded (non-IPC events will be strictly filtered out).
-    topic_pattern: Option<String>,
-    /// Cumulative count of messages lost due to broadcast channel lag.
-    /// Incremented each time the receiver falls behind the sender.
-    lagged_count: u64,
-    /// Stable label for this receiver in [`METRIC_BUS_RECEIVER_LAGGED_TOTAL`].
-    /// A fixed `&'static str` (code-assigned, never caller text) so the
-    /// lag counter's cardinality is bounded.
-    subscriber: &'static str,
-}
-
-impl EventReceiver {
-    /// Create a new receiver with an optional topic filter and a stable
-    /// subscriber label for lag attribution.
-    pub(crate) fn new(
-        receiver: broadcast::Receiver<Arc<AstridEvent>>,
-        topic_pattern: Option<String>,
-        subscriber: &'static str,
-    ) -> Self {
-        Self {
-            receiver,
-            topic_pattern,
-            lagged_count: 0,
-            subscriber,
-        }
-    }
-
-    /// Check if an event matches our topic pattern.
-    ///
-    /// Uses segment-aware matching. A `*` in a non-trailing position matches
-    /// exactly one segment. A trailing `*` (last segment) matches one or more
-    /// remaining segments, enabling namespace-level subscriptions (e.g.
-    /// `astrid.v1.lifecycle.*` matches all lifecycle events regardless of depth).
-    ///
-    /// Note: this differs from `dispatcher::topic_matches` used for interceptor
-    /// routing, where `*` always matches exactly one segment (equal segment
-    /// count is required). Topics deeper than 20 segments are rejected.
-    fn matches(&self, event: &AstridEvent) -> bool {
-        let Some(pattern) = &self.topic_pattern else {
-            return true;
-        };
-
-        let AstridEvent::Ipc { message, .. } = event else {
-            // If a topic pattern is set, we ONLY care about matching IPC events.
-            return false;
-        };
-
-        crate::topic_pattern_matches(pattern, &message.topic)
-    }
-
-    /// Returns and resets the cumulative count of messages lost due to
-    /// broadcast channel lag since the last call.
-    pub fn drain_lagged(&mut self) -> u64 {
-        std::mem::take(&mut self.lagged_count)
-    }
-
-    /// Receive the next event.
-    ///
-    /// Returns `None` if the channel is closed or if events were dropped
-    /// due to the receiver being too slow.
-    pub async fn recv(&mut self) -> Option<Arc<AstridEvent>> {
-        let mut skipped: usize = 0;
-        loop {
-            match self.receiver.recv().await {
-                Ok(event) => {
-                    if self.matches(&event) {
-                        return Some(event);
-                    }
-                    // Filtered-out event. Yield every `YIELD_AFTER_SKIPPED`
-                    // non-matching events so a subscriber draining a backlog
-                    // under a broadcast storm can't hold the worker for an
-                    // unbounded synchronous run.
-                    skipped = skipped.wrapping_add(1);
-                    if skipped.is_multiple_of(YIELD_AFTER_SKIPPED) {
-                        #[cfg(not(target_os = "wasi"))]
-                        tokio::task::yield_now().await;
-                        #[cfg(target_os = "wasi")]
-                        std::hint::spin_loop();
-                    }
-                },
-                Err(broadcast::error::RecvError::Lagged(count)) => {
-                    tracing::error!(target: "astrid.bus", security_event = true, skipped = count, subscriber = self.subscriber, "Event receiver lagged, events dropped");
-                    self.lagged_count = self.lagged_count.saturating_add(count);
-                    metrics::counter!(
-                        METRIC_BUS_RECEIVER_LAGGED_TOTAL,
-                        "subscriber" => self.subscriber,
-                    )
-                    .increment(count);
-                    // A lag means the broadcast buffer overran this receiver —
-                    // i.e. a storm is in progress. Yield before catching up so
-                    // the catch-up doesn't monopolize the worker at the worst
-                    // possible moment.
-                    #[cfg(not(target_os = "wasi"))]
-                    tokio::task::yield_now().await;
-                    #[cfg(target_os = "wasi")]
-                    std::hint::spin_loop();
-                    // Just yielded — reset so the next non-matching event can't
-                    // trigger an immediate back-to-back yield.
-                    skipped = 0;
-                },
-                Err(broadcast::error::RecvError::Closed) => return None,
-            }
-        }
-    }
-
-    /// Try to receive the next event without blocking.
-    ///
-    /// Returns `Some(event)` if an event is available, or `None` if no event
-    /// is available or the channel is closed.
-    pub fn try_recv(&mut self) -> Option<Arc<AstridEvent>> {
-        loop {
-            match self.receiver.try_recv() {
-                Ok(event) => {
-                    if self.matches(&event) {
-                        return Some(event);
-                    }
-                },
-                Err(broadcast::error::TryRecvError::Lagged(count)) => {
-                    warn!(skipped = count, "Event receiver lagged, events dropped");
-                    self.lagged_count = self.lagged_count.saturating_add(count);
-                    metrics::counter!(
-                        METRIC_BUS_RECEIVER_LAGGED_TOTAL,
-                        "subscriber" => self.subscriber,
-                    )
-                    .increment(count);
-                    // Continue receiving
-                },
-                Err(
-                    broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed,
-                ) => return None,
-            }
         }
     }
 }

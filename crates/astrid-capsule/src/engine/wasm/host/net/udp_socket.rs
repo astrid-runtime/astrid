@@ -16,7 +16,7 @@ impl HostUdpSocket for HostState {
         _peer_host: String,
         _peer_port: u16,
     ) -> Result<u32, ErrorCode> {
-        Err(ErrorCode::CapabilityDenied)
+        super::destinations::deny_udp(ErrorCode::CapabilityDenied)
     }
 
     fn recv_from(
@@ -24,7 +24,7 @@ impl HostUdpSocket for HostState {
         _self_: Resource<UdpSocket>,
         _max_bytes: u32,
     ) -> Result<Option<UdpDatagram>, ErrorCode> {
-        Err(ErrorCode::CapabilityDenied)
+        super::destinations::deny_udp(ErrorCode::CapabilityDenied)
     }
 
     fn connect(
@@ -33,15 +33,15 @@ impl HostUdpSocket for HostState {
         _peer_host: String,
         _peer_port: u16,
     ) -> Result<(), ErrorCode> {
-        Err(ErrorCode::CapabilityDenied)
+        super::destinations::deny_udp(ErrorCode::CapabilityDenied)
     }
 
     fn disconnect(&mut self, _self_: Resource<UdpSocket>) -> Result<(), ErrorCode> {
-        Err(ErrorCode::CapabilityDenied)
+        super::destinations::deny_udp(ErrorCode::CapabilityDenied)
     }
 
     fn send(&mut self, _self_: Resource<UdpSocket>, _data: Vec<u8>) -> Result<u32, ErrorCode> {
-        Err(ErrorCode::CapabilityDenied)
+        super::destinations::deny_udp(ErrorCode::CapabilityDenied)
     }
 
     fn recv(
@@ -49,11 +49,11 @@ impl HostUdpSocket for HostState {
         _self_: Resource<UdpSocket>,
         _max_bytes: u32,
     ) -> Result<Option<Vec<u8>>, ErrorCode> {
-        Err(ErrorCode::CapabilityDenied)
+        super::destinations::deny_udp(ErrorCode::CapabilityDenied)
     }
 
     fn peer_addr(&mut self, _self_: Resource<UdpSocket>) -> Result<Option<String>, ErrorCode> {
-        Err(ErrorCode::CapabilityDenied)
+        super::destinations::deny_udp(ErrorCode::CapabilityDenied)
     }
 
     fn set_read_timeout(
@@ -61,11 +61,11 @@ impl HostUdpSocket for HostState {
         _self_: Resource<UdpSocket>,
         _timeout_ms: Option<u64>,
     ) -> Result<(), ErrorCode> {
-        Err(ErrorCode::CapabilityDenied)
+        super::destinations::deny_udp(ErrorCode::CapabilityDenied)
     }
 
     fn local_addr(&mut self, _self_: Resource<UdpSocket>) -> Result<String, ErrorCode> {
-        Err(ErrorCode::CapabilityDenied)
+        super::destinations::deny_udp(ErrorCode::CapabilityDenied)
     }
 
     fn subscribe_readable(
@@ -76,13 +76,13 @@ impl HostUdpSocket for HostState {
     }
 
     fn drop(&mut self, rep: Resource<UdpSocket>) -> wasmtime::Result<()> {
-        let candidate = Resource::<UdpSocketSlot>::new_borrow(rep.rep());
-        // Wasmtime removes a row before downcasting it during deletion.
-        if self.resource_table.get(&candidate).is_ok() {
-            let _ = self
-                .resource_table
-                .delete(Resource::<UdpSocketSlot>::new_own(rep.rep()));
-        }
+        let _ = super::destinations::dispose_udp(rep.rep(), rep.owned(), |selected| {
+            super::super::io::release::from_table(
+                &mut self.resource_table,
+                Resource::<UdpSocketSlot>::new_own(selected),
+                wasmtime::component::ResourceTable::delete,
+            )
+        });
         Ok(())
     }
 }

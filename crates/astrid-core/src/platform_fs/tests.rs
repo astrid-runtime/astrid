@@ -201,3 +201,68 @@ fn exclusive_private_directory_creation_refuses_existing_names() {
     );
     assert_eq!(std::fs::read(path.join("preserved")).unwrap(), b"original");
 }
+
+#[cfg(unix)]
+#[test]
+fn private_record_read_requires_the_named_parent_to_exist() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("private");
+    super::ensure_private_directory(&root).unwrap();
+    super::atomic_write_private_file(&root.join("receipt"), b"ancestor").unwrap();
+
+    let error =
+        super::read_private_file_with_directory_identity(&root.join("missing").join("receipt"), 64)
+            .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a private mount namespace with CAP_SYS_ADMIN"]
+fn bind_mount_private_record_read_rejects_a_mounted_leaf() {
+    use super::mount_fixtures::{BindMount, require_private_namespace};
+
+    require_private_namespace();
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join("private");
+    super::ensure_private_directory(&root).unwrap();
+    let receipt = root.join("receipt");
+    super::atomic_write_private_file(&receipt, b"expected").unwrap();
+    assert_eq!(
+        super::read_private_file_with_directory_identity(&receipt, 64)
+            .unwrap()
+            .1,
+        b"expected"
+    );
+    let _mount = BindMount::attach(&receipt).unwrap();
+    assert!(super::read_private_file_with_directory_identity(&receipt, 64).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn private_observations_require_the_named_directory() {
+    let scratch = tempfile::tempdir().unwrap();
+    let parent = scratch.path().join("private");
+    ensure_private_directory(&parent).unwrap();
+    ensure_private_directory(&parent.join("child")).unwrap();
+    let parent_id = private_directory_identity(&parent).unwrap();
+    let child_id = private_directory_identity(&parent.join("child")).unwrap();
+    let missing = parent.join("missing");
+
+    assert_eq!(
+        private_directory_identity(&missing).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        observe_private_directory_inventory(&missing, parent_id, &["child"])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        observe_private_child_directory(&missing, parent_id, "child", child_id)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+}

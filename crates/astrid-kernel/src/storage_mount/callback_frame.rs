@@ -1,23 +1,26 @@
 //! Storage callback framing. The lease authority lives in the parent module.
 
+use std::future::{Future, poll_fn};
 use std::io;
+use std::task::Poll;
 
 use astrid_core::local_transport::LocalStream;
 use astrid_core::storage_filesystem::{
-    STORAGE_FILESYSTEM_MAX_IO_BYTES, STORAGE_FILESYSTEM_PROTOCOL_V1,
-    STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemOperationV1, StorageFilesystemOperationV2,
-    StorageFilesystemOutcomeV1, StorageFilesystemOutcomeV2, StorageFilesystemRequestV1,
-    StorageFilesystemRequestV2, StorageFilesystemResponseV1, StorageFilesystemResponseV2,
-    StorageFilesystemSuccessV1, StorageFilesystemSuccessV2,
+    STORAGE_FILESYSTEM_MAX_IO_BYTES, STORAGE_FILESYSTEM_PROTOCOL_V1, StorageFilesystemOperationV1,
+    StorageFilesystemOperationV2, StorageFilesystemOutcomeV1, StorageFilesystemReplyVersion,
+    StorageFilesystemRequestV1, StorageFilesystemRequestV2,
 };
 use base64::Engine as _;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
-use super::MAX_CALLBACK_FRAME_BYTES;
+use super::lease_authority::callback::{
+    BoundReply, ReplyCursor, ReplyFrameError, ReplyWriteError, prepare_reply_frame,
+};
+use super::{MAX_CALLBACK_FRAME_BYTES, STALE_LEASE, StorageMountLeaseState};
 
 pub(super) struct CallbackRequest {
     pub(super) request: StorageFilesystemRequestV1,
-    pub(super) response_version: u16,
+    pub(super) response_version: StorageFilesystemReplyVersion,
 }
 
 #[derive(serde::Deserialize)]
@@ -25,10 +28,7 @@ struct ProtocolProbe {
     protocol_version: u16,
 }
 
-pub(super) enum CallbackResponse {
-    V1(StorageFilesystemResponseV1),
-    V2(StorageFilesystemResponseV2),
-}
+pub(super) use astrid_core::storage_filesystem::StorageFilesystemReply as CallbackResponse;
 
 #[cfg(any(unix, windows))]
 pub(super) async fn read_request(
@@ -40,44 +40,53 @@ pub(super) async fn read_request(
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(error) => return Err(error),
     }
-    let length = u32::from_be_bytes(length) as usize;
-    if length > MAX_CALLBACK_FRAME_BYTES {
+    let Some(length) =
+        super::lease_authority::callback::request_frame_length(length, MAX_CALLBACK_FRAME_BYTES)
+    else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "mount callback frame exceeds limit",
         ));
-    }
+    };
     let mut bytes = vec![0_u8; length];
     stream.read_exact(&mut bytes).await?;
     let protocol = serde_json::from_slice::<ProtocolProbe>(&bytes)
         .map_err(io::Error::other)?
         .protocol_version;
-    if protocol == STORAGE_FILESYSTEM_PROTOCOL_V2 {
-        let request = serde_json::from_slice::<StorageFilesystemRequestV2>(&bytes)
-            .map_err(io::Error::other)?;
-        let operation = decode_operation_v2(request.operation)?;
-        Ok(Some(CallbackRequest {
-            request: StorageFilesystemRequestV1 {
+    let response_version = StorageFilesystemReplyVersion::from_request_protocol(protocol)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unsupported storage filesystem protocol",
+            )
+        })?;
+    let request = match response_version {
+        StorageFilesystemReplyVersion::V1 => {
+            serde_json::from_slice::<StorageFilesystemRequestV1>(&bytes)
+                .map_err(io::Error::other)?
+        },
+        StorageFilesystemReplyVersion::V2 => {
+            let request = serde_json::from_slice::<StorageFilesystemRequestV2>(&bytes)
+                .map_err(io::Error::other)?;
+            let (request_id, lease_token, operation) =
+                super::lease_authority::callback::decode_envelope(
+                    request.request_id,
+                    request.lease_token,
+                    request.operation,
+                    decode_operation_v2,
+                )?;
+            StorageFilesystemRequestV1 {
                 protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
-                request_id: request.request_id,
-                lease_token: request.lease_token,
+                request_id,
+                lease_token,
                 operation,
-            },
-            response_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
-        }))
-    } else if protocol == STORAGE_FILESYSTEM_PROTOCOL_V1 {
-        let request = serde_json::from_slice::<StorageFilesystemRequestV1>(&bytes)
-            .map_err(io::Error::other)?;
-        Ok(Some(CallbackRequest {
-            request,
-            response_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
-        }))
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unsupported storage filesystem protocol",
-        ))
-    }
+            }
+        },
+    };
+    Ok(Some(CallbackRequest {
+        request,
+        response_version,
+    }))
 }
 
 fn decode_operation_v2(
@@ -137,58 +146,132 @@ fn decode_operation_v2(
 }
 
 #[cfg(any(unix, windows))]
-pub(super) async fn write_response(
-    stream: &mut LocalStream,
-    response: CallbackResponse,
+pub(super) async fn write_response<W: AsyncWrite + Unpin>(
+    stream: &mut W,
+    response: BoundReply<&StorageMountLeaseState, CallbackResponse>,
 ) -> Result<(), io::Error> {
-    let bytes = match response {
-        CallbackResponse::V1(response) => serde_json::to_vec(&response),
-        CallbackResponse::V2(response) => serde_json::to_vec(&response),
+    let (lease, response) = response.into_parts();
+    let requires_live = response.requires_live_lease(STALE_LEASE);
+    let encoded = response.serialize_with(
+        |response| serde_json::to_vec(&response),
+        |response| serde_json::to_vec(&response),
+    );
+    let bytes = encoded.map_err(io::Error::other)?;
+    let (prefix, bytes) =
+        prepare_reply_frame(bytes, MAX_CALLBACK_FRAME_BYTES).map_err(|error| {
+            let message = match error {
+                ReplyFrameError::Limit => "mount callback response exceeds limit",
+                ReplyFrameError::Unrepresentable => "mount callback response is too large",
+            };
+            io::Error::new(io::ErrorKind::InvalidData, message)
+        })?;
+    let mut cursor = ReplyCursor::new(&prefix, &bytes);
+    while let Some(remaining) = cursor.next() {
+        let written = poll_reply(lease, requires_live, stream.write(remaining)).await?;
+        cursor = cursor.accept_write(written).map_err(|error| match error {
+            ReplyWriteError::Zero => io::ErrorKind::WriteZero.into(),
+            ReplyWriteError::Overrun => io::Error::new(
+                io::ErrorKind::InvalidData,
+                "mount callback writer reported writing past the supplied buffer",
+            ),
+        })?;
     }
-    .map_err(io::Error::other)?;
-    if bytes.len() > MAX_CALLBACK_FRAME_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "mount callback response exceeds limit",
-        ));
-    }
-    let length = u32::try_from(bytes.len()).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "mount callback response is too large",
-        )
-    })?;
-    stream.write_all(&length.to_be_bytes()).await?;
-    stream.write_all(&bytes).await?;
-    stream.flush().await
+    poll_reply(lease, requires_live, stream.flush()).await
 }
 
-pub(super) fn response_v2(response: StorageFilesystemResponseV1) -> StorageFilesystemResponseV2 {
-    let outcome = match response.outcome {
-        StorageFilesystemOutcomeV1::Success(success) => {
-            StorageFilesystemOutcomeV2::Success(match success {
-                StorageFilesystemSuccessV1::Done => StorageFilesystemSuccessV2::Done,
-                StorageFilesystemSuccessV1::Entry(entry) => {
-                    StorageFilesystemSuccessV2::Entry(entry)
-                },
-                StorageFilesystemSuccessV1::Entries(entries) => {
-                    StorageFilesystemSuccessV2::Entries(entries)
-                },
-                StorageFilesystemSuccessV1::Data(data) => StorageFilesystemSuccessV2::Data {
-                    data_base64: base64::engine::general_purpose::STANDARD.encode(data),
-                },
-                StorageFilesystemSuccessV1::Written(length) => {
-                    StorageFilesystemSuccessV2::Written(length)
-                },
-            })
-        },
-        StorageFilesystemOutcomeV1::Failure(failure) => {
-            StorageFilesystemOutcomeV2::Failure(failure)
-        },
+async fn poll_reply<T>(
+    lease: &StorageMountLeaseState,
+    requires_live: bool,
+    io: impl Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    let mut io = std::pin::pin!(io);
+    poll_fn(|cx| {
+        let observed = lease.with_reply_poll(requires_live, || io.as_mut().poll(cx));
+        super::lease_authority::callback::transport_poll_result(observed, || {
+            Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "mount reply outlived its lease",
+            )))
+        })
+    })
+    .await
+}
+
+pub(super) fn build_response(
+    version: StorageFilesystemReplyVersion,
+    request_id: String,
+    outcome: StorageFilesystemOutcomeV1,
+) -> CallbackResponse {
+    CallbackResponse::for_request(version, request_id, outcome, |bytes| {
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use astrid_core::storage_filesystem::StorageFilesystemFailureV1;
+    use astrid_core::storage_filesystem::{
+        StorageFilesystemEntryKindV1, StorageFilesystemEntryV1, StorageFilesystemSuccessV1,
     };
-    StorageFilesystemResponseV2 {
-        protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V2,
-        request_id: response.request_id,
-        outcome,
+    use serde_json::json;
+
+    #[test]
+    fn version_two_reply_preserves_wire_variants_and_correlation() {
+        let entry = StorageFilesystemEntryV1 {
+            name: "sample".to_owned(),
+            kind: StorageFilesystemEntryKindV1::File,
+            logical_bytes: 7,
+        };
+        let entry_json = json!({"name": "sample", "kind": "file", "logical_bytes": 7});
+        let cases = [
+            (
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done),
+                json!({"status": "success", "detail": {"result": "done"}}),
+            ),
+            (
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Entry(
+                    entry.clone(),
+                )),
+                json!({"status": "success", "detail": {"result": "entry", "value": entry_json}}),
+            ),
+            (
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Entries(vec![
+                    entry,
+                ])),
+                json!({"status": "success", "detail": {"result": "entries", "value": [entry_json]}}),
+            ),
+            (
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(7)),
+                json!({"status": "success", "detail": {"result": "written", "value": 7}}),
+            ),
+            (
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(vec![
+                    0xfb, 0xff,
+                ])),
+                json!({"status": "success", "detail": {"result": "data", "value": {"data_base64": "+/8="}}}),
+            ),
+            (
+                StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 {
+                    code: "not-found".to_owned(),
+                    message: "missing file".to_owned(),
+                }),
+                json!({"status": "failure", "detail": {"code": "not-found", "message": "missing file"}}),
+            ),
+        ];
+
+        for (outcome, expected) in cases {
+            let CallbackResponse::V2(reply) = build_response(
+                StorageFilesystemReplyVersion::V2,
+                "request-雪".to_owned(),
+                outcome,
+            ) else {
+                panic!("expected V2 response");
+            };
+            assert_eq!(
+                serde_json::to_value(reply).unwrap(),
+                json!({"protocol_version": 2, "request_id": "request-雪", "outcome": expected}),
+            );
+        }
     }
 }

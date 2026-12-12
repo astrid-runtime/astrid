@@ -26,6 +26,7 @@ astrid-gateway = { workspace = true }
 astrid-kernel = { workspace = true }
 astrid-storage = { workspace = true }
 astrid-telemetry = { workspace = true, features = ["config"] }
+astrid-types = { workspace = true }
 astrid-uplink = { workspace = true }
 clap = { workspace = true }
 colored = { workspace = true }
@@ -47,14 +48,21 @@ uuid = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true }
 signal-hook = { workspace = true }
+vstd = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+astrid-mcp = { workspace = true }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+astrid-mcp = { workspace = true, features = ["test-support"] }
+
 [dev-dependencies]
+astrid-uplink = { workspace = true, features = ["test-support"] }
 astrid-crypto = { workspace = true }
 astrid-events = { workspace = true }
-astrid-types = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }

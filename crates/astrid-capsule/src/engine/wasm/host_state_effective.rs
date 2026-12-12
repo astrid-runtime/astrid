@@ -31,27 +31,6 @@ impl ListenerDeviceDeny {
 }
 
 impl HostState {
-    /// Revalidate the device that authenticated the current caller before a host effect.
-    pub(crate) fn check_caller_device(&self) -> Result<(), ()> {
-        let Some(caller) = &self.caller_context else {
-            return Ok(());
-        };
-        let Some(id) = caller.device_key_id.as_deref() else {
-            return Ok(());
-        };
-        let principal = astrid_core::PrincipalId::new(caller.principal.as_deref().ok_or(())?)
-            .map_err(|_| ())?;
-        let key = astrid_core::profile::DeviceKeyId::new(id).map_err(|_| ())?;
-        let profile = self
-            .profile_cache
-            .as_ref()
-            .ok_or(())?
-            .resolve(&principal)
-            .map_err(|_| ())?;
-        profile.active_device(&key).ok_or(())?;
-        Ok(())
-    }
-
     /// Admit one principal-scoped host operation and hold its lifecycle count
     /// until the returned guard drops.
     pub(crate) fn begin_host_operation(
@@ -98,9 +77,25 @@ impl HostState {
         let Some(message) = self.caller_context.as_ref() else {
             return Ok(None);
         };
-        let registration = message.device_registration_id;
-        let Some(raw) = message.device_key_id.as_deref() else {
-            return if registration.is_none() {
+        self.classify_message_device(message)
+    }
+
+    /// Revalidate a queued message before using its device authority for an effect.
+    pub(crate) fn begin_message_device_operation(
+        &self,
+        message: &astrid_events::ipc::IpcMessage,
+    ) -> Result<Option<astrid_core::profile::device_sessions::DeviceSession>, ()> {
+        self.classify_message_device(message).map_err(|_| ())
+    }
+
+    fn classify_message_device(
+        &self,
+        message: &astrid_events::ipc::IpcMessage,
+    ) -> Result<Option<astrid_core::profile::device_sessions::DeviceSession>, ListenerDeviceDeny>
+    {
+        let device = message.device_stamp();
+        let Some(raw) = device.fingerprint else {
+            return if device.registration.is_none() {
                 Ok(None)
             } else {
                 Err(ListenerDeviceDeny::Malformed)
@@ -115,9 +110,30 @@ impl HostState {
         .map_err(|_| ListenerDeviceDeny::Malformed)?;
         let key = astrid_core::profile::DeviceKeyId::new(raw.to_owned())
             .map_err(|_| ListenerDeviceDeny::Malformed)?;
+        self.bind_classified_device_operation(&principal, key, device.registration)
+            .map(Some)
+    }
+
+    pub(crate) fn bind_device_operation(
+        &self,
+        principal: &astrid_core::PrincipalId,
+        key: astrid_core::profile::DeviceKeyId,
+        registration: Option<uuid::Uuid>,
+    ) -> Result<astrid_core::profile::device_sessions::DeviceSession, ()> {
+        self.bind_classified_device_operation(principal, key, registration)
+            .map_err(|_| ())
+    }
+
+    // Register the pending lookup before reading the profile so retirement also fences it.
+    fn bind_classified_device_operation(
+        &self,
+        principal: &astrid_core::PrincipalId,
+        key: astrid_core::profile::DeviceKeyId,
+        registration: Option<uuid::Uuid>,
+    ) -> Result<astrid_core::profile::device_sessions::DeviceSession, ListenerDeviceDeny> {
+        use astrid_core::profile::device_sessions::DeviceSessionError;
         self.device_sessions
-            .bind_current(&principal, key, |owner, fingerprint| {
-                use astrid_core::profile::device_sessions::DeviceSessionError;
+            .bind_current(principal, key, |owner, fingerprint| {
                 let profile = self
                     .profile_cache
                     .as_ref()
@@ -133,13 +149,11 @@ impl HostState {
                     .ok_or(DeviceSessionError::Retired)?;
                 Ok(record.registration_id)
             })
-            .map(Some)
-            .map_err(|error| {
-                use astrid_core::profile::device_sessions::DeviceSessionError;
-                match error {
-                    DeviceSessionError::Retired => ListenerDeviceDeny::NotCurrent,
-                    DeviceSessionError::Unavailable => ListenerDeviceDeny::Unavailable,
-                }
+            .map_err(|error| match error {
+                DeviceSessionError::Retired | DeviceSessionError::PrincipalRetiring => {
+                    ListenerDeviceDeny::NotCurrent
+                },
+                DeviceSessionError::Unavailable => ListenerDeviceDeny::Unavailable,
             })
     }
 
@@ -162,7 +176,7 @@ impl HostState {
     pub fn effective_kv(&self) -> &ScopedKvStore {
         #[cfg(debug_assertions)]
         self.debug_assert_invocation_field_set(self.invocation_kv.is_some(), "invocation_kv");
-        self.invocation_kv.as_ref().unwrap_or(&self.kv)
+        crate::engine::wasm::guest_kv::select(self.invocation_kv.as_ref(), &self.kv)
     }
 
     /// The current invocation's capsule KV namespace,
@@ -198,7 +212,10 @@ impl HostState {
     /// for principal-less work.
     #[must_use]
     pub fn effective_home(&self) -> Option<&PrincipalMount> {
-        self.invocation_home.as_ref().or(self.home.as_ref())
+        crate::engine::wasm::mount_selection::effective(
+            self.invocation_home.as_ref(),
+            self.home.as_ref(),
+        )
     }
 
     /// Return the effective tmp mount for the current invocation. Same
@@ -206,7 +223,10 @@ impl HostState {
     /// [`effective_home`](Self::effective_home).
     #[must_use]
     pub fn effective_tmp(&self) -> Option<&PrincipalMount> {
-        self.invocation_tmp.as_ref().or(self.tmp.as_ref())
+        crate::engine::wasm::mount_selection::effective(
+            self.invocation_tmp.as_ref(),
+            self.tmp.as_ref(),
+        )
     }
 
     /// Return the effective authoritative workspace branch for this call.
@@ -215,12 +235,11 @@ impl HostState {
     /// caller; principal runtimes use their load-time branch.
     #[must_use]
     pub fn effective_workspace(&self) -> Option<&PrincipalMount> {
-        if self.workspace_mount_resolver.is_some() && self.invocation_storage_uid.is_some() {
-            return self.invocation_workspace.as_ref();
-        }
-        self.invocation_workspace
-            .as_ref()
-            .or(self.workspace.as_ref())
+        crate::engine::wasm::mount_selection::workspace(
+            self.workspace_mount_resolver.is_some() && self.invocation_storage_uid.is_some(),
+            self.invocation_workspace.as_ref(),
+            self.workspace.as_ref(),
+        )
     }
 
     /// Return an owned native home root when the effective mount has one.

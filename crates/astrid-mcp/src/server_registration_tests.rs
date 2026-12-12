@@ -134,6 +134,407 @@ async fn superseded_registration_never_starts_its_process() {
     assert!(Arc::ptr_eq(&current, &replacement));
 }
 
+#[cfg(unix)]
+async fn park_unpublished_child(
+    manager: &Arc<ServerManager>,
+    name: &str,
+) -> (
+    Arc<Registration>,
+    tokio::task::JoinHandle<McpResult<()>>,
+    Pid,
+    registration::PausePermit,
+) {
+    let home = tempfile::tempdir().unwrap();
+    let pid_path = home.path().join("child.pid");
+    let mut config = ServerConfig::stdio(name, "/bin/sh").trusted();
+    config.args = vec![
+        "-c".to_owned(),
+        "printf '%s' \"$$\" > \"$1\"; while :; do sleep 1; done".to_owned(),
+        "fixture".to_owned(),
+        pid_path.to_string_lossy().into_owned(),
+    ];
+    let registration = manager.register(name, config).await.unwrap();
+    let mut paused = registration.arm_handshake_pause();
+    let connecting = tokio::spawn({
+        let manager = Arc::clone(manager);
+        let registration = Arc::clone(&registration);
+        async move { manager.connect_server(&registration, handler(), None).await }
+    });
+    tokio::time::timeout(Duration::from_secs(2), paused.wait_until_reached())
+        .await
+        .unwrap();
+    let pid = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_path)
+                && let Ok(pid) = text.parse::<i32>()
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        manager
+            .running
+            .read()
+            .await
+            .get(name)
+            .unwrap()
+            .service
+            .is_none()
+    );
+    (registration, connecting, Pid::from_raw(pid), paused)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_waits_for_the_child_before_handshake_publication() {
+    let name = "pending-stop";
+    let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+    let (_, connecting, pid, _pause) = park_unpublished_child(&manager, name).await;
+    tokio::time::timeout(Duration::from_secs(6), manager.stop(name))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_process_terminated(pid);
+    assert!(!manager.is_running(name).await);
+    assert!(matches!(
+        connecting.await.unwrap(),
+        Err(McpError::ServerNotRunning { .. })
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn exact_stop_reaps_unpublished_child_after_name_reuse() {
+    let name = "pending-stop";
+    let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+    let (registration, connecting, pid, _pause) = park_unpublished_child(&manager, name).await;
+    let previous = manager.running.write().await.remove(name).unwrap();
+    let replacement = manager
+        .register(name, ServerConfig::stdio(name, "unused"))
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(6),
+        manager.stop_registration(&registration),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_process_terminated(pid);
+    assert!(Arc::ptr_eq(
+        &manager.registration(name).await.unwrap(),
+        &replacement
+    ));
+    drop(previous);
+    assert!(matches!(
+        connecting.await.unwrap(),
+        Err(McpError::ServerNotRunning { .. })
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_reaps_detached_child_while_its_transport_owner_is_parked() {
+    let name = "detached-at-shutdown";
+    let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+    let (_, connecting, pid, pause) = park_unpublished_child(&manager, name).await;
+    let detached = manager.running.write().await.remove(name).unwrap();
+    let replacement = manager
+        .register(name, ServerConfig::stdio(name, "unused"))
+        .await
+        .unwrap();
+    assert!(!Arc::ptr_eq(&replacement, &detached.registration));
+
+    tokio::time::timeout(Duration::from_secs(6), manager.shutdown())
+        .await
+        .expect("detached process must not depend on its waiting transport")
+        .unwrap();
+    assert_process_terminated(pid);
+    assert!(!connecting.is_finished(), "handshake is still parked");
+
+    pause.resume();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(6), connecting)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    drop(detached);
+}
+
+#[cfg(unix)]
+mod pipe_setup_failure {
+    use super::*;
+    use process_wrap::tokio::{ChildWrapper, CommandWrap, CommandWrapper};
+    use std::future::Future;
+    use std::io;
+    use std::process::Stdio;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use tokio::sync::oneshot;
+
+    #[derive(Debug)]
+    struct MissingStdout {
+        pid: Arc<AtomicU32>,
+        entered: Option<oneshot::Sender<()>>,
+        release: Option<oneshot::Receiver<()>>,
+        report_success: bool,
+    }
+
+    #[derive(Debug)]
+    struct HeldCleanup {
+        child: Box<dyn ChildWrapper>,
+        entered: Option<oneshot::Sender<()>>,
+        release: Option<oneshot::Receiver<()>>,
+        report_success: bool,
+    }
+
+    impl ChildWrapper for HeldCleanup {
+        fn inner(&self) -> &dyn ChildWrapper {
+            self.child.as_ref()
+        }
+        fn inner_mut(&mut self) -> &mut dyn ChildWrapper {
+            self.child.as_mut()
+        }
+        fn into_inner(self: Box<Self>) -> Box<dyn ChildWrapper> {
+            self.child
+        }
+
+        fn kill(&mut self) -> Box<dyn Future<Output = io::Result<()>> + Send + '_> {
+            Box::new(async {
+                if let Some(entered) = self.entered.take() {
+                    let _ = entered.send(());
+                }
+                if let Some(release) = self.release.take() {
+                    let _ = release.await;
+                }
+                Box::into_pin(self.child.kill()).await?;
+                if self.report_success {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("fixture cleanup confirmation missing"))
+                }
+            })
+        }
+    }
+
+    impl CommandWrapper for MissingStdout {
+        fn pre_spawn(
+            &mut self,
+            command: &mut tokio::process::Command,
+            _: &CommandWrap,
+        ) -> io::Result<()> {
+            command.stdout(Stdio::null());
+            Ok(())
+        }
+
+        fn wrap_child(
+            &mut self,
+            child: Box<dyn ChildWrapper>,
+            _: &CommandWrap,
+        ) -> io::Result<Box<dyn ChildWrapper>> {
+            self.pid.store(
+                child.id().expect("spawned child has a PID"),
+                Ordering::Release,
+            );
+            Ok(Box::new(HeldCleanup {
+                child,
+                entered: self.entered.take(),
+                release: self.release.take(),
+                report_success: self.report_success,
+            }))
+        }
+    }
+
+    struct PendingChild {
+        connecting: tokio::task::JoinHandle<McpResult<()>>,
+        release: oneshot::Sender<()>,
+        pid: Pid,
+    }
+
+    async fn fail_before_pipes(manager: &Arc<ServerManager>, report_success: bool) -> PendingChild {
+        let name = "pipe-failure";
+        let registration = manager
+            .register(name, ServerConfig::stdio(name, "/bin/sh").trusted())
+            .await
+            .unwrap();
+        let child_pid = Arc::new(AtomicU32::new(0));
+        let (entered, started_cleanup) = oneshot::channel();
+        let (release, blocked_cleanup) = oneshot::channel();
+        let missing_pipe = MissingStdout {
+            pid: Arc::clone(&child_pid),
+            entered: Some(entered),
+            release: Some(blocked_cleanup),
+            report_success,
+        };
+        let connecting = tokio::spawn({
+            let manager = Arc::clone(manager);
+            async move {
+                manager
+                    .connect_server_with_stdio_start(&registration, handler(), None, move |start| {
+                        let mut command = tokio::process::Command::new("/bin/sh");
+                        command.args(["-c", "while :; do sleep 1; done"]);
+                        let mut wrapped = crate::server_process::wrap_process_tree(command);
+                        wrapped.wrap(missing_pipe);
+                        start.spawn(wrapped)
+                    })
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(2), started_cleanup)
+            .await
+            .unwrap()
+            .unwrap();
+        let pid = i32::try_from(child_pid.load(Ordering::Acquire)).unwrap();
+        assert!(pid > 1);
+        PendingChild {
+            connecting,
+            release,
+            pid: Pid::from_raw(pid),
+        }
+    }
+
+    #[tokio::test]
+    async fn start_failure_waits_for_the_child_whose_pipe_setup_failed() {
+        let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+        let name = "pipe-failure";
+        let PendingChild {
+            mut connecting,
+            release,
+            pid,
+        } = fail_before_pipes(&manager, true).await;
+        let previous = manager.running.write().await.remove(name).unwrap();
+        let replacement = manager
+            .register(name, ServerConfig::stdio(name, "unused"))
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut connecting)
+                .await
+                .is_err()
+        );
+        release.send(()).unwrap();
+
+        let error = tokio::time::timeout(Duration::from_secs(6), connecting)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(error, McpError::ServerStartFailed { .. }));
+        assert!(error.to_string().contains("child stdout was unavailable"));
+        assert!(Arc::ptr_eq(
+            &manager.registration(name).await.unwrap(),
+            &replacement
+        ));
+        drop(previous);
+        assert_process_terminated(pid);
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_cleanup_after_the_registration_is_detached() {
+        let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+        let PendingChild {
+            connecting,
+            release,
+            pid,
+        } = fail_before_pipes(&manager, true).await;
+        let detached = manager
+            .running
+            .write()
+            .await
+            .remove("pipe-failure")
+            .unwrap();
+        let mut shutdown = Box::pin(manager.shutdown());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut shutdown)
+                .await
+                .is_err()
+        );
+        assert!(
+            manager
+                .register("late", ServerConfig::stdio("late", "unused"))
+                .await
+                .is_err()
+        );
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(6), shutdown)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_process_terminated(pid);
+        assert!(connecting.await.unwrap().is_err());
+        drop(detached);
+    }
+    #[tokio::test]
+    async fn dropping_shutdown_waiter_keeps_its_drain_and_result() {
+        let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+        let PendingChild {
+            connecting,
+            release,
+            pid,
+        } = fail_before_pipes(&manager, false).await;
+        let mut shutdown = Box::pin(manager.shutdown());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut shutdown)
+                .await
+                .is_err()
+        );
+        let mut completion = manager.shutdown_completion();
+        drop(shutdown);
+        release.send(()).unwrap();
+
+        // Observe the original drain before starting another shutdown call.
+        let result =
+            tokio::time::timeout(Duration::from_secs(6), completion.wait_for(Option::is_some))
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap_err()
+                .clone();
+        assert!(result.contains("fixture cleanup confirmation missing"));
+        let repeated = manager.shutdown().await.unwrap_err();
+        assert!(matches!(repeated, McpError::ConnectionFailed(reason) if reason == result));
+        assert_process_terminated(pid);
+        assert!(connecting.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn shutdown_reports_an_unconfirmed_detached_child() {
+        let manager = Arc::new(ServerManager::new(ServersConfig::default()));
+        let PendingChild {
+            connecting,
+            release,
+            pid,
+        } = fail_before_pipes(&manager, false).await;
+        let detached = manager
+            .running
+            .write()
+            .await
+            .remove("pipe-failure")
+            .unwrap();
+        release.send(()).unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(6), manager.shutdown())
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("fixture cleanup confirmation missing")
+        );
+        assert!(connecting.await.unwrap().is_err());
+        assert_process_terminated(pid);
+        drop(detached);
+    }
+}
+
 #[tokio::test]
 async fn publish_does_not_install_into_a_replacement() {
     let manager = Arc::new(ServerManager::new(manual_configs()));
@@ -430,6 +831,49 @@ async fn wait_for_descendant_pid(pid_file: &std::path::Path) -> Pid {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn retry_closes_the_prior_service_before_reusing_its_registration() {
+    let home = tempfile::tempdir().unwrap();
+    let pid_file = home.path().join("child.pid");
+    let executable = std::env::current_exe().unwrap();
+    let manager = ServerManager::new(ServersConfig::default());
+    let registration = manager
+        .register("alias", reluctant_fixture_config(&executable, &pid_file))
+        .await
+        .unwrap();
+    manager
+        .connect_server(&registration, handler(), None)
+        .await
+        .unwrap();
+    let descendant = wait_for_descendant_pid(&pid_file).await;
+    {
+        let running = manager.running.read().await;
+        running
+            .get("alias")
+            .unwrap()
+            .service
+            .as_ref()
+            .unwrap()
+            .cancellation_token()
+            .cancel();
+    }
+    registration.fabricate_success(19);
+    tokio::time::timeout(
+        Duration::from_secs(8),
+        manager.connect_server(&registration, handler(), None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_process_terminated(descendant);
+    let running = manager.running.read().await;
+    let current = running.get("alias").unwrap();
+    assert_eq!(current.marker, 19);
+    assert!(current.service.is_none());
+    assert!(Arc::ptr_eq(&current.registration, &registration));
+}
+
+#[cfg(unix)]
 #[test]
 fn fixture_cleanup_tracks_only_a_foreign_process_group() {
     assert!(tracked_group(Pid::from_raw(0)).is_none());
@@ -628,6 +1072,10 @@ async fn lost_race_closes_a_real_orphaned_process_tree() {
             .ready
     );
 }
+
+#[cfg(target_os = "linux")]
+#[path = "server_registration_tests/package_custody.rs"]
+mod package_custody;
 
 #[tokio::test]
 async fn note_restart_does_not_account_against_a_replacement() {

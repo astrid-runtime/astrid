@@ -487,6 +487,273 @@ fn off_runtime_http_completion_is_committed_before_return() {
     kernel_sink.shutdown();
 }
 
+async fn audited_request(sink: &dyn HostAuditSink, principal: &PrincipalId) -> HostAuditReceipt {
+    sink.commit(
+        principal,
+        HostAuditEvent::HttpRequest(request("api.example.com")),
+        HostAuditOutcome::Allowed,
+    )
+    .await
+}
+
+#[cfg(unix)]
+#[test]
+fn restart_reconciles_only_unanswered_http_requests_and_is_idempotent() {
+    use astrid_core::dirs::{AstridHome, WorkspaceLayout};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(temp.path().join("runtime"));
+    let executor = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    let boot = || {
+        crate::Kernel::boot_configured_in_home(
+            home.clone(),
+            SessionId::new(),
+            temp.path().to_owned(),
+            std::collections::HashMap::new(),
+            WorkspaceLayout::default(),
+            |_| Ok(Default::default()),
+        )
+    };
+    let first_runtime = executor();
+    let (original, request_id, complete_id, reply_id) = first_runtime.block_on(async {
+        let (first, _) = boot().await.unwrap();
+        let actor = first
+            .audit_sink
+            .attributed(HostAuditActor {
+                capsule_id: "restart-fixture".to_owned(),
+                wasm_hash: Some(ContentHash::hash(b"restart-fixture")),
+            })
+            .unwrap();
+        let principal = PrincipalId::default();
+        let pending = audited_request(actor.as_ref(), &principal).await;
+        let complete = audited_request(actor.as_ref(), &principal).await;
+        let reply = actor
+            .commit(
+                &principal,
+                HostAuditEvent::HttpResponse(HostHttpResponse {
+                    request: &complete,
+                    status: Some(204),
+                    body_hash: None,
+                    body_len: 0,
+                    complete: true,
+                    provider_request_ids: &[],
+                }),
+                HostAuditOutcome::Allowed,
+            )
+            .await;
+        let request_id = pending.entry_id.unwrap();
+        let original = first.audit_log.get(&request_id).await.unwrap().unwrap();
+        let reply_id = reply.entry_id.unwrap();
+        let complete_id = complete.entry_id.unwrap();
+        drop(actor);
+        first.shutdown(None).await;
+        (original, request_id, complete_id, reply_id)
+    });
+    drop(first_runtime);
+
+    for _ in 0..2 {
+        executor().block_on(async {
+            let (reopened, _) = boot().await.unwrap();
+            assert_recovered_http_audit(&reopened, &original, &request_id, &complete_id, &reply_id)
+                .await;
+            reopened.shutdown(None).await;
+        });
+    }
+}
+
+#[cfg(unix)]
+async fn assert_recovered_http_audit(
+    reopened: &crate::Kernel,
+    original: &astrid_audit::AuditEntry,
+    request_id: &astrid_audit::AuditEntryId,
+    complete_id: &astrid_audit::AuditEntryId,
+    reply_id: &astrid_audit::AuditEntryId,
+) {
+    let principal = PrincipalId::default();
+    let entries = reopened
+        .audit_log
+        .get_principal_entries(&original.session_id, Some(&principal))
+        .await
+        .unwrap();
+    let linked = |id: astrid_audit::AuditEntryId| {
+        entries.iter().filter(move |entry| {
+            matches!(
+                &entry.action,
+                AuditAction::HttpResponse { request_entry_id: Some(link), .. } if *link == id
+            )
+        })
+    };
+    let mut recovered = linked(request_id.clone());
+    let marker = recovered.next().expect("unanswered request reconciled");
+    assert!(recovered.next().is_none(), "recovery must be idempotent");
+    assert!(matches!(
+        (&original.action, &marker.action),
+        (
+            AuditAction::HttpRequest { run_id, sequence, actor, .. },
+            AuditAction::HttpResponse {
+                run_id: recovered_run, sequence: recovered_seq, actor: recovered_actor,
+                complete: false, status: None, body_hash: None, body_len: 0, ..
+            },
+        ) if run_id == recovered_run && sequence == recovered_seq && actor == recovered_actor
+    ));
+    assert!(matches!(
+        &marker.outcome,
+        AuditOutcome::Failure { error } if error == "HTTP outcome unknown after runtime restart"
+    ));
+    assert_eq!(
+        marker.v2.as_ref().and_then(|seal| seal.principal_uid),
+        original.v2.as_ref().and_then(|seal| seal.principal_uid),
+    );
+    assert_eq!(
+        linked(complete_id.clone())
+            .map(|entry| &entry.id)
+            .collect::<Vec<_>>(),
+        [reply_id]
+    );
+    assert!(
+        reopened
+            .audit_log
+            .verify_chain(&original.session_id)
+            .await
+            .unwrap()
+            .valid
+    );
+}
+
+#[cfg(unix)]
+mod crash {
+    use super::*;
+    use astrid_audit::AuditEntryId;
+    use astrid_core::dirs::{AstridHome, WorkspaceLayout};
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const CHILD_ROOT: &str = "ASTRID_HTTP_AUDIT_CRASH_FIXTURE";
+    const REQUEST_ID: &str = "request-id";
+    const READY: &str = "fixture-ready";
+
+    async fn boot(root: &Path) -> Arc<crate::Kernel> {
+        crate::Kernel::boot_configured_in_home(
+            AstridHome::from_path(root.join("runtime")),
+            SessionId::SYSTEM,
+            root.to_owned(),
+            std::collections::HashMap::new(),
+            WorkspaceLayout::default(),
+            |_| Ok(Default::default()),
+        )
+        .await
+        .unwrap()
+        .0
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "subprocess fixture for restart_recovers_http_audit_after_process_kill"]
+    async fn hold_committed_http_request() {
+        let root = std::path::PathBuf::from(std::env::var_os(CHILD_ROOT).unwrap());
+        let kernel = boot(&root).await;
+        let receipt = audited_request(kernel.audit_sink.as_ref(), &PrincipalId::default()).await;
+        let id = receipt.entry_id.expect("durable request receipt");
+        let mut file = std::fs::File::create(root.join(REQUEST_ID)).unwrap();
+        serde_json::to_writer(&mut file, &id).unwrap();
+        file.sync_all().unwrap();
+        std::fs::File::create(root.join(READY)).unwrap();
+        std::future::pending::<()>().await;
+    }
+
+    struct ChildGuard(Child);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn kill_after_receipt(root: &Path) -> AuditEntryId {
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "audit_sink::http_tests::crash::hold_committed_http_request",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(CHILD_ROOT, root)
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
+        let start = Instant::now();
+        while !root.join(READY).exists() {
+            assert!(
+                child.0.try_wait().unwrap().is_none(),
+                "fixture exited before receipt"
+            );
+            assert!(
+                start.elapsed() < Duration::from_mins(1),
+                "fixture never published a receipt"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child.0.kill().unwrap();
+        assert!(!child.0.wait().unwrap().success());
+        serde_json::from_slice(&std::fs::read(root.join(REQUEST_ID)).unwrap()).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn restart_recovers_http_audit_after_process_kill() {
+        let temp = tempfile::tempdir().unwrap();
+        let request_id = kill_after_receipt(temp.path());
+        let reopened = boot(temp.path()).await;
+        let entries = reopened
+            .audit_log
+            .get_principal_entries(&SessionId::SYSTEM, Some(&PrincipalId::default()))
+            .await
+            .unwrap();
+        let request = entries.iter().find(|entry| entry.id == request_id).unwrap();
+        let AuditAction::HttpRequest {
+            run_id, sequence, ..
+        } = &request.action
+        else {
+            panic!("durable receipt must select the original HTTP request");
+        };
+        let completed: Vec<_> = entries.iter().filter(|entry| matches!(
+            &entry.action,
+            AuditAction::HttpResponse { request_entry_id: Some(id), .. } if *id == request_id
+        )).collect();
+        assert_eq!(completed.len(), 1);
+        let completion = completed[0];
+        assert!(matches!(
+            &completion.action,
+            AuditAction::HttpResponse {
+                run_id: recovered_run, sequence: recovered_sequence, complete: false,
+                status: None, body_hash: None, body_len: 0, ..
+            } if recovered_run == run_id && recovered_sequence == sequence
+        ));
+        assert!(matches!(
+            &completion.outcome,
+            AuditOutcome::Failure { error } if error == "HTTP outcome unknown after runtime restart"
+        ));
+        assert!(
+            reopened
+                .audit_log
+                .verify_chain(&SessionId::SYSTEM)
+                .await
+                .unwrap()
+                .valid
+        );
+        reopened.shutdown(None).await;
+    }
+}
+
 #[tokio::test]
 async fn detached_http_handoff_accounts_overflow_in_the_signed_chain() {
     let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
@@ -554,13 +821,7 @@ async fn cancelling_http_completion_wait_preserves_the_signed_response() {
     let session = SessionId::new();
     let sink = Arc::new(sink(&log, &session));
     let principal = PrincipalId::default();
-    let receipt = sink
-        .commit(
-            &principal,
-            HostAuditEvent::HttpRequest(request("api.example.com")),
-            HostAuditOutcome::Allowed,
-        )
-        .await;
+    let receipt = audited_request(sink.as_ref(), &principal).await;
     let request_id = receipt.entry_id.clone().unwrap();
     let observer = Arc::clone(&sink).complete_http(
         principal.clone(),
@@ -601,245 +862,106 @@ async fn cancelling_http_completion_wait_preserves_the_signed_response() {
     assert!(log.verify_chain(&session).await.unwrap().valid);
 }
 
-/// A store that fails the first mutation after it is armed, then passes
-/// everything through.
-struct FailNextMutationStore {
-    inner: MemoryKvStore,
-    armed: AtomicBool,
-    failed: AtomicBool,
-}
-
-impl FailNextMutationStore {
-    fn fail_if_armed(&self) -> StorageResult<()> {
-        if self.armed.load(Ordering::SeqCst) && !self.failed.swap(true, Ordering::SeqCst) {
-            return Err(StorageError::Internal(
-                "injected next mutation failure".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl KvStore for FailNextMutationStore {
-    fn supports_atomic_batch(&self) -> bool {
-        self.inner.supports_atomic_batch()
-    }
-
-    async fn get(&self, namespace: &str, key: &str) -> StorageResult<Option<Vec<u8>>> {
-        self.inner.get(namespace, key).await
-    }
-
-    async fn set(&self, namespace: &str, key: &str, value: Vec<u8>) -> StorageResult<()> {
-        self.fail_if_armed()?;
-        self.inner.set(namespace, key, value).await
-    }
-
-    async fn delete(&self, namespace: &str, key: &str) -> StorageResult<bool> {
-        self.fail_if_armed()?;
-        self.inner.delete(namespace, key).await
-    }
-
-    async fn exists(&self, namespace: &str, key: &str) -> StorageResult<bool> {
-        self.inner.exists(namespace, key).await
-    }
-
-    async fn list_keys(&self, namespace: &str) -> StorageResult<Vec<String>> {
-        self.inner.list_keys(namespace).await
-    }
-
-    async fn compare_and_swap(
-        &self,
-        namespace: &str,
-        key: &str,
-        expected: Option<&[u8]>,
-        new: Vec<u8>,
-    ) -> StorageResult<bool> {
-        self.fail_if_armed()?;
-        self.inner
-            .compare_and_swap(namespace, key, expected, new)
-            .await
-    }
-
-    async fn clear_namespace(&self, namespace: &str) -> StorageResult<u64> {
-        self.fail_if_armed()?;
-        self.inner.clear_namespace(namespace).await
-    }
-
-    async fn apply_batch(&self, batch: &KvMutationBatch) -> StorageResult<KvBatchOutcome> {
-        self.fail_if_armed()?;
-        self.inner.apply_batch(batch).await
-    }
-}
-
-/// A detached completion whose direct append returns no durable entry is
-/// handed to the writer, which retries it, instead of being dropped with only
-/// a failed counter.
-#[test]
-fn an_off_runtime_completion_is_handed_to_the_writer_when_its_append_fails() {
-    let store = Arc::new(FailNextMutationStore {
-        inner: MemoryKvStore::new(),
-        armed: AtomicBool::new(false),
-        failed: AtomicBool::new(false),
-    });
-    let log = Arc::new(
-        AuditLog::open_with_kv_store(Arc::clone(&store) as Arc<dyn KvStore>, KeyPair::generate())
-            .expect("open audit log"),
-    );
+#[tokio::test]
+async fn http_completion_preserves_the_request_uid_after_alias_reuse() {
+    let runtime_key = Arc::new(KeyPair::generate());
+    let log = Arc::new(AuditLog::in_memory(Arc::clone(&runtime_key)));
     let session = SessionId::new();
-    let kernel_sink = Arc::new(sink(&log, &session));
-    let principal = PrincipalId::new("alice").expect("principal");
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let receipt = runtime.block_on(kernel_sink.commit(
-        &principal,
-        HostAuditEvent::HttpRequest(request("api.example.com")),
-        HostAuditOutcome::Allowed,
-    ));
-    let request_id = receipt.entry_id.clone().expect("durable request");
-
-    // Arm the fault after the request is durable, so only the completion's
-    // direct append fails.
-    store.armed.store(true, Ordering::SeqCst);
-    Arc::clone(&kernel_sink).complete_http_detached(
-        principal,
-        astrid_capsule::DetachedHttpCompletion {
-            request: receipt,
-            status: Some(200),
-            body_hash: None,
-            body_len: 0,
-            complete: false,
-            request_ids: Vec::new(),
-            failure: None,
-        },
-    );
-
-    runtime.block_on(async {
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            kernel_sink.shutdown_with_detached_http(),
-        )
-        .await
-        .expect("audit drains");
-    });
-    let entries = runtime
-        .block_on(log.get_session_entries(&session))
-        .expect("entries");
-    assert_eq!(
-        entries
-            .iter()
-            .filter(|entry| matches!(
-                &entry.action,
-                AuditAction::HttpResponse {
-                    request_entry_id: Some(id),
-                    status: Some(200),
-                    ..
-                } if *id == request_id
-            ))
-            .count(),
-        1,
-        "the handed-off completion must reach the chain"
-    );
-    assert_eq!(
-        kernel_sink.health().failed,
-        0,
-        "a handed-off completion is not a failed one"
-    );
-}
-
-/// Shutdown waits for an admitted detached completion.
-///
-/// While the permit is held the fence stays pending and the lane stays
-/// `Open`, so that poll has not asked the writer to stop. The fence closes
-/// only after the permit drops, and the writer is gone afterwards. The
-/// pending poll does not read `worker_alive`: that flag stays false until the
-/// writer thread has been scheduled, which this poll does not do.
-#[tokio::test(flavor = "current_thread")]
-async fn shutdown_waits_for_an_admitted_detached_completion() {
-    let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
-    let session = SessionId::new();
-    let kernel_sink = Arc::new(sink(&log, &session));
-
-    let permit = kernel_sink
-        .detached_http
-        .admit()
-        .expect("admit a completion");
-    let shutdown = kernel_sink.shutdown_with_detached_http();
-    tokio::pin!(shutdown);
-    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-    assert!(
-        shutdown.as_mut().poll(&mut context).is_pending(),
-        "the fence must not close while a completion is admitted"
-    );
-    assert_eq!(
-        kernel_sink.queue.shared.lanes().lifecycle,
-        super::lane::Lifecycle::Open,
-        "the first poll must not ask the writer to stop"
-    );
-    drop(permit);
-
-    tokio::time::timeout(std::time::Duration::from_secs(5), shutdown)
-        .await
-        .expect("the fence closes once the permit drops");
-    assert!(
-        !kernel_sink.health().worker_alive,
-        "the writer is gone once the fence closes"
-    );
-}
-
-/// An awaited completion returns only after its entry is durable, so a guest
-/// response is released by the write itself and not by the writer stopping.
-#[tokio::test(flavor = "current_thread")]
-async fn an_awaited_completion_is_released_by_its_durable_entry() {
-    let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
-    let session = SessionId::new();
-    let kernel_sink = Arc::new(sink(&log, &session));
-    let principal = PrincipalId::new("alice").expect("principal");
-    let receipt = kernel_sink
-        .commit(
-            &principal,
-            HostAuditEvent::HttpRequest(request("api.example.com")),
-            HostAuditOutcome::Allowed,
-        )
-        .await;
-    let request_id = receipt.entry_id.clone().expect("durable request");
-
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        Arc::clone(&kernel_sink).complete_http(
-            principal,
-            astrid_capsule::DetachedHttpCompletion {
-                request: receipt,
-                status: Some(200),
-                body_hash: None,
-                body_len: 0,
-                complete: false,
-                request_ids: Vec::new(),
-                failure: None,
-            },
-        ),
-    )
+    let directory = astrid_storage::PrincipalDirectory::default();
+    let alias = PrincipalId::new("alice").unwrap();
+    let original_uid = astrid_core::PrincipalUid::from_bytes([1; 32]);
+    let replacement_uid = astrid_core::PrincipalUid::from_bytes([2; 32]);
+    directory.register(alias.clone(), original_uid).unwrap();
+    log.enable_entry_v2(astrid_audit::EntryV2Config {
+        audit_key: Arc::new(KeyPair::generate()),
+        genesis_roles: vec![(astrid_audit::KeyRole::AuditV1, runtime_key)],
+        principals: Some(Arc::new(directory.clone())),
+    })
     .await
-    .expect("the awaited completion is released");
+    .unwrap();
+    log.prepare_http_pending_index().await.unwrap();
+    let sink = Arc::new(sink(&log, &session));
+    let first = audited_request(sink.as_ref(), &alias).await;
+    let second = audited_request(sink.as_ref(), &alias).await;
+    directory
+        .rename(original_uid, &alias, PrincipalId::new("renamed").unwrap())
+        .unwrap();
+    directory.register(alias.clone(), replacement_uid).unwrap();
+    let completion = |request: HostAuditReceipt| astrid_capsule::DetachedHttpCompletion {
+        request,
+        status: Some(206),
+        body_hash: None,
+        body_len: 0,
+        complete: false,
+        request_ids: Vec::new(),
+        failure: None,
+    };
+    Arc::clone(&sink)
+        .complete_http(alias.clone(), completion(first))
+        .await;
+    Arc::clone(&sink).complete_http_detached(alias.clone(), completion(second));
+    sink.shutdown_with_detached_http().await;
 
-    let entries = log.get_session_entries(&session).await.expect("entries");
-    assert_eq!(
-        entries
-            .iter()
-            .filter(|entry| matches!(
-                &entry.action,
-                AuditAction::HttpResponse {
-                    request_entry_id: Some(id),
-                    ..
-                } if *id == request_id
-            ))
-            .count(),
-        1,
-        "the entry is readable when the wait returns"
+    let entries = log
+        .get_principal_entries(&session, Some(&alias))
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 4);
+    assert!(
+        entries.iter().all(
+            |entry| entry.v2.as_ref().and_then(|seal| seal.principal_uid) == Some(original_uid)
+        )
     );
-    assert_eq!(kernel_sink.health().persisted, 1);
-    kernel_sink.shutdown();
+    assert!(entries[0].is_completed_by_http_response(&entries[2]));
+    assert!(entries[1].is_completed_by_http_response(&entries[3]));
+    assert!(log.http_pending_page(None, 128).await.unwrap().is_empty());
+    assert!(log.verify_chain(&session).await.unwrap().valid);
 }
+
+#[tokio::test]
+async fn http_response_keeps_the_request_run_and_capsule_across_sinks() {
+    let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));
+    let session = SessionId::new();
+    let principal = PrincipalId::default();
+    let original = sink(&log, &session);
+    let original_actor = original
+        .attributed(HostAuditActor {
+            capsule_id: "original".into(),
+            wasm_hash: Some(ContentHash::hash(b"original component")),
+        })
+        .unwrap();
+    let reserved = audited_request(original_actor.as_ref(), &principal).await;
+    let second = audited_request(original_actor.as_ref(), &principal).await;
+    let replacement = sink(&log, &session);
+    let replacement_actor = replacement
+        .attributed(HostAuditActor {
+            capsule_id: "replacement".into(),
+            wasm_hash: Some(ContentHash::hash(b"replacement component")),
+        })
+        .unwrap();
+    let completion = |request: HostAuditReceipt| astrid_capsule::DetachedHttpCompletion {
+        request,
+        status: Some(204),
+        body_hash: None,
+        body_len: 0,
+        complete: true,
+        request_ids: Vec::new(),
+        failure: None,
+    };
+    Arc::clone(&replacement_actor)
+        .complete_http(principal.clone(), completion(reserved))
+        .await;
+    replacement_actor.complete_http_detached(principal.clone(), completion(second));
+    replacement.shutdown_with_detached_http().await;
+    original.shutdown();
+    let entries = log
+        .get_principal_entries(&session, Some(&principal))
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 4);
+    assert!(entries[0].is_completed_by_http_response(&entries[2]));
+    assert!(entries[1].is_completed_by_http_response(&entries[3]));
+    assert!(log.verify_chain(&session).await.unwrap().valid);
+}
+
+mod detached_shutdown_tests;

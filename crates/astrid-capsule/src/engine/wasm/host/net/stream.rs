@@ -8,6 +8,249 @@ use crate::engine::wasm::bindings::astrid::net::host::NetReadStatus;
 /// Bounded timeout on a `connect-tcp` outbound handshake.
 pub(super) const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+use super::reservation::{self, RegisterError, StreamCharge};
+use super::{ErrorCode, HostState, Resource, TcpStream};
+
+impl HostState {
+    pub(super) fn register_tcp_stream(
+        &mut self,
+        stream: tokio::net::TcpStream,
+        charge: StreamCharge,
+    ) -> Result<Resource<TcpStream>, ErrorCode> {
+        reservation::register(self, stream, charge).map_err(|error| match error {
+            RegisterError::Quota => ErrorCode::Quota,
+            RegisterError::Table(error) => ErrorCode::Unknown(format!("resource table: {error}")),
+        })
+    }
+}
+
+/// The peer was observed in the admitted dial list. Only this module can
+/// construct the value that the outbound host call can publish.
+pub(super) struct ConfirmedTcpStream(tokio::net::TcpStream);
+
+pub(super) fn finish_outbound(
+    host: &mut HostState,
+    observed: Option<Result<ConfirmedTcpStream, ErrorCode>>,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<Resource<TcpStream>, ErrorCode> {
+    let socket = super::destinations::complete(observed, cancel.is_cancelled(), ErrorCode::Closed)?;
+    host.register_tcp_stream(socket.0, StreamCharge::Fresh)
+}
+
+/// Bound DNS, dialing and peer confirmation by one monotonic deadline.
+pub(super) async fn before_connect_deadline<T>(
+    deadline: tokio::time::Instant,
+    work: impl Future<Output = Result<T, ErrorCode>>,
+) -> Result<T, ErrorCode> {
+    if tokio::time::Instant::now() >= deadline {
+        return Err(ErrorCode::Timeout);
+    }
+    let observed = tokio::time::timeout_at(deadline, work)
+        .await
+        .map_err(|_| ErrorCode::Timeout)?;
+    // A ready future can complete on the same poll as Tokio's delay.
+    super::destinations::timed_completion(observed, tokio::time::Instant::now() >= deadline)
+        .ok_or(ErrorCode::Timeout)?
+}
+
+/// Hand Tokio only the address slice accepted for this destination port.
+pub(super) async fn connect_resolved(
+    answers: &[std::net::SocketAddr],
+    port: u16,
+    allowed_ip: impl Fn(std::net::IpAddr) -> bool,
+) -> Result<ConfirmedTcpStream, ErrorCode> {
+    let socket = super::destinations::connect(
+        answers,
+        port,
+        |address, allowed_port| address.port() == allowed_port && allowed_ip(address.ip()),
+        tokio::net::TcpStream::connect,
+    )
+    .map_err(|error| match error {
+        super::destinations::Refusal::Empty => super::ErrorCode::NameUnresolvable,
+        super::destinations::Refusal::Denied => super::ErrorCode::AirlockRejected,
+    })?
+    .await
+    .map_err(super::map_io_err)?;
+    confirm_connected_peer(answers, socket)
+}
+
+pub(super) fn confirm_connected_peer(
+    answers: &[std::net::SocketAddr],
+    socket: tokio::net::TcpStream,
+) -> Result<ConfirmedTcpStream, ErrorCode> {
+    let peer = socket.peer_addr().map_err(super::map_io_err)?;
+    super::destinations::confirm_peer(
+        answers,
+        &peer,
+        socket,
+        PartialEq::eq,
+        vstd::prelude::Ghost::assume_new(),
+    )
+    .map(ConfirmedTcpStream)
+    .ok_or(ErrorCode::AirlockRejected)
+}
+
+/// The observer and native worker share one admission until both have exited.
+struct DnsAdmission {
+    principal: Option<crate::engine::wasm::PrincipalInvocationGuard>,
+    device: Option<astrid_core::profile::device_sessions::DeviceSession>,
+}
+
+pub(super) struct DnsWork {
+    _permit: tokio::sync::OwnedSemaphorePermit,
+    admission: std::sync::Arc<DnsAdmission>,
+    caller: astrid_core::PrincipalId,
+    owner: astrid_core::PrincipalUid,
+    directory: astrid_storage::PrincipalDirectory,
+    cancel: tokio_util::sync::CancellationToken,
+}
+
+/// Resolve and disclose addresses under the captured caller's authority.
+pub(super) fn lookup_dns<Resolve>(
+    host: &HostState,
+    cancel: &tokio_util::sync::CancellationToken,
+    principal_guard: Option<crate::engine::wasm::PrincipalInvocationGuard>,
+    resolve: impl FnOnce(DnsWork) -> Resolve,
+) -> Result<Vec<String>, ErrorCode>
+where
+    Resolve: Future<Output = Result<Vec<std::net::SocketAddr>, ErrorCode>>,
+{
+    use std::task::Poll;
+
+    let principal = host.effective_principal();
+    let directory = &host.principal_directory;
+    let owner = directory
+        .bound_uid(
+            &principal,
+            host.invocation_storage_uid.or(host.runtime_owner_uid),
+        )
+        .map_err(|_| ErrorCode::Closed)?;
+    let admission = std::sync::Arc::new(DnsAdmission {
+        principal: principal_guard,
+        device: host
+            .begin_device_operation()
+            .map_err(|()| ErrorCode::Closed)?,
+    });
+    let device = &admission.device;
+    let result = super::util::bounded_block_on_cancellable_owned(
+        &host.runtime_handle,
+        &host.blocking_semaphore,
+        cancel,
+        |permit| async {
+            let mut resolve = std::pin::pin!(async {
+                resolve(DnsWork {
+                    _permit: permit,
+                    admission: std::sync::Arc::clone(&admission),
+                    caller: principal.clone(),
+                    owner,
+                    directory: directory.clone(),
+                    cancel: cancel.clone(),
+                })
+                .await
+            });
+            let work = std::future::poll_fn(|cx| {
+                super::destinations::poll_bound_dns(cx, |cx| {
+                    let poll = || {
+                        directory
+                            .with_bound_input(&principal, owner, cx, |cx| {
+                                super::destinations::dns_bound_effect(
+                                    !cancel.is_cancelled(),
+                                    cx,
+                                    |cx| resolve.as_mut().poll(cx),
+                                )
+                            })
+                            .ok()
+                            .flatten()
+                    };
+                    match device {
+                        Some(device) => device.with_live_poll(poll).flatten(),
+                        None => poll(),
+                    }
+                })
+                .unwrap_or(Poll::Ready(Err(ErrorCode::Closed)))
+            });
+            let addresses = match device {
+                Some(device) => device.while_live(work).await.ok_or(ErrorCode::Closed)?,
+                None => work.await,
+            };
+            super::destinations::format_dns_observation(
+                addresses,
+                cancel.is_cancelled(),
+                ErrorCode::Closed,
+                |addresses| disclose_dns_answers(&addresses),
+            )
+        },
+    );
+    super::destinations::complete_bound_lookup(result, ErrorCode::Closed, |result| {
+        let disclose = || {
+            directory
+                .with_bound_input(&principal, owner, result, |result| {
+                    super::destinations::complete(result, cancel.is_cancelled(), ErrorCode::Closed)
+                })
+                .ok()
+        };
+        match device {
+            Some(device) => device.with_live_poll(disclose).flatten(),
+            None => disclose(),
+        }
+    })
+}
+
+impl DnsWork {
+    /// Sample all start conditions before entering the OS resolver. The
+    /// operation and device guards remain owned until that resolver returns.
+    fn may_start(&self) -> bool {
+        let bound =
+            || {
+                self.directory
+                    .with_bound_input(&self.caller, self.owner, (), |()| {
+                        !self.cancel.is_cancelled()
+                            && self.admission.principal.as_ref().is_none_or(
+                                crate::engine::wasm::PrincipalInvocationGuard::may_start,
+                            )
+                    })
+                    .ok()
+            };
+        let observed = match &self.admission.device {
+            Some(device) => device.with_live_poll(bound),
+            None => Some(bound()),
+        };
+        super::destinations::dns_worker_may_start(observed)
+    }
+}
+
+/// Capacity and authority stay with the blocking worker until it exits.
+pub(super) async fn run_dns_worker<Input: Send + 'static, T: Send + 'static>(
+    work: DnsWork,
+    input: Input,
+    resolve: impl FnOnce(Input) -> Result<T, ErrorCode> + Send + 'static,
+) -> Result<T, ErrorCode> {
+    let task = tokio::task::spawn_blocking(move || {
+        // OS resolution can block. Keep the owned authority, but release
+        // the synchronous start checks before entering the resolver.
+        let (_work, result) =
+            super::destinations::run_admitted_dns_work(work, input, DnsWork::may_start, resolve);
+        result.unwrap_or(Err(ErrorCode::Closed))
+    });
+    tokio_util::task::AbortOnDropHandle::new(task)
+        .await
+        .map_err(|_| ErrorCode::Closed)?
+}
+
+pub(super) fn disclose_dns_answers(answers: &[std::net::SocketAddr]) -> Vec<String> {
+    super::destinations::disclose(
+        answers,
+        |address| {
+            super::destinations::disclose_answer(
+                address,
+                |address| super::is_safe_ip(address.ip()),
+                |address| address.ip().to_string(),
+            )
+        },
+        vstd::prelude::Ghost::assume_new(),
+    )
+}
+
 /// Host-side cap on a single byte-stream read/peek buffer.
 pub(super) const MAX_BYTES_PER_CALL: usize = 10 * 1024 * 1024;
 

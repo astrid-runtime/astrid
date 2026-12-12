@@ -192,9 +192,7 @@ pub fn migrate_native_capsules_with_report(
         let package = CapsulePackage::new(archive, meta_bytes, durable_authority_bytes);
         let expectation = match registry.get_snapshot(&owner, id)? {
             None => CapsuleInstallExpectation::Absent,
-            Some(snapshot) if snapshot.package() == &package => {
-                CapsuleInstallExpectation::Generation(snapshot.generation())
-            },
+            Some(snapshot) if snapshot.package() == &package => snapshot.publication_expectation(),
             Some(_) => bail!("durable capsule {id} conflicts with legacy native content"),
         };
         registry.install(&owner, id, &package, expectation)?;
@@ -670,7 +668,7 @@ mod tests {
                 &owner,
                 UPGRADED_ID,
                 &package,
-                CapsuleInstallExpectation::Generation(snapshot.generation()),
+                snapshot.publication_expectation(),
             )
             .unwrap();
         assert!(

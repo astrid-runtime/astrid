@@ -213,6 +213,69 @@ mod tests {
         assert!(store.list().await.unwrap().is_empty());
     }
 
+    #[tokio::test]
+    async fn reservation_reopens_with_its_exact_record_and_owner() {
+        use astrid_storage::{StateOwner, open_runtime_kv};
+
+        let dir = TempDir::new().unwrap();
+        let home = AstridHome::from_path(dir.path());
+        let unlimited = |_: &StateOwner| Ok(None);
+        let record = DurablePairToken {
+            token_hash: hash_token("durable reservation"),
+            principal_uid: PrincipalUid::from_bytes([7; 32]),
+            expires_at_epoch: now_epoch().saturating_add(300),
+            issued_at_epoch: now_epoch(),
+            label: Some("durable".to_owned()),
+            scope: DeviceScope::Full,
+        };
+        let volume = open_runtime_kv(&home, Arc::new(unlimited)).await.unwrap();
+        let store = DurablePairTokenStore::new(volume.clone()).unwrap();
+        assert!(store.issue(&record).await.unwrap());
+        assert!(store.reserve_if_unchanged(&record).await.unwrap());
+        drop(store);
+        volume.close().await.unwrap();
+        drop(volume);
+
+        let volume = open_runtime_kv(&home, Arc::new(unlimited)).await.unwrap();
+        let store = DurablePairTokenStore::new(volume.clone()).unwrap();
+        assert!(
+            store
+                .redeemable(&record.token_hash)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let impostor = DurablePairToken {
+            principal_uid: PrincipalUid::from_bytes([8; 32]),
+            ..record.clone()
+        };
+        assert!(!store.release_reservation(&impostor).await.unwrap());
+        assert!(!store.consume_reservation(&impostor).await.unwrap());
+        assert!(store.release_reservation(&record).await.unwrap());
+        assert_eq!(
+            store.redeemable(&record.token_hash).await.unwrap(),
+            Some(record.clone())
+        );
+        assert!(store.reserve_if_unchanged(&record).await.unwrap());
+        assert!(store.consume_reservation(&record).await.unwrap());
+        drop(store);
+        volume.close().await.unwrap();
+        drop(volume);
+
+        let volume = open_runtime_kv(&home, Arc::new(unlimited)).await.unwrap();
+        let store = DurablePairTokenStore::new(volume.clone()).unwrap();
+        assert!(!store.release_reservation(&record).await.unwrap());
+        assert!(
+            store
+                .redeemable(&record.token_hash)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        drop(store);
+        volume.close().await.unwrap();
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn legacy_import_binds_uid_retires_and_restarts() {

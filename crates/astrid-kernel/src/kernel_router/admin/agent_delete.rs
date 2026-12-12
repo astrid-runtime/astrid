@@ -94,6 +94,10 @@ pub(super) async fn agent_delete(
         }
     }
 
+    if let Err(error) = kernel.device_sessions.retire_principal(&principal).await {
+        return err_internal(format!("principal session retirement failed: {error}"));
+    }
+
     if let Err(e) = kernel
         .identity_store
         .unlink(AGENT_IDENTITY_PLATFORM, principal.as_str())
@@ -117,6 +121,10 @@ pub(super) async fn agent_delete(
 
     if let Err(error) = pending.retire_workspaces(kernel).await {
         return err_internal(error);
+    }
+
+    if let Err(response) = pending.persist_gateway_fence(kernel, &principal).await {
+        return response;
     }
 
     // Native state reclamation resolves quota policy through the profile. Keep
@@ -156,6 +164,38 @@ pub(super) struct PendingIdentityRemoval {
 impl PendingIdentityRemoval {
     pub(super) const fn principal_uid(&self) -> Option<astrid_core::PrincipalUid> {
         self.principal_uid
+    }
+
+    async fn persist_gateway_fence(
+        &self,
+        kernel: &crate::Kernel,
+        principal: &PrincipalId,
+    ) -> Result<(), AdminResponseBody> {
+        let guard = self.ownership_guard.as_ref().ok_or_else(|| {
+            err_internal("principal retirement has no ownership reservation".into())
+        })?;
+        let reserved = guard.reserved_alias().await.map_err(|error| {
+            err_internal(format!("read principal retirement reservation: {error}"))
+        })?;
+        if &reserved != principal {
+            return Err(err_internal(
+                "principal retirement reservation alias changed".into(),
+            ));
+        }
+        let epoch = astrid_runtime::clock::now_epoch_secs();
+        let persisted = astrid_storage::gateway_fences::record_principal_max(
+            kernel.kv.as_ref(),
+            &reserved,
+            epoch,
+        )
+        .await
+        .map_err(|error| err_internal(format!("persist principal retirement fence: {error}")))?;
+        astrid_storage::gateway_fences::publish_principal(
+            &kernel.gateway_principal_fences,
+            reserved,
+            persisted,
+        )
+        .map_err(|error| err_internal(format!("publish principal retirement fence: {error}")))
     }
 
     /// Called after quiescence, before removing the profile needed by quotas.
@@ -358,6 +398,14 @@ pub(super) async fn finish_identity_removal(
             ))
         })?;
     }
+    kernel
+        .device_sessions
+        .finish_principal_retirement(principal)
+        .map_err(|error| {
+            err_internal(format!(
+                "principal session retirement completion failed: {error}"
+            ))
+        })?;
     kernel
         .capabilities
         .finish_principal_retirement(principal)

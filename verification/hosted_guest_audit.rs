@@ -1,0 +1,170 @@
+//! Guest audit queue admission composes the alias scope and the UID guard.
+use crate::route_scope::{Scope, accepts_audit};
+use vstd::prelude::*;
+
+verus! {
+
+fn self_audit_admission(
+    subscriber: &[u8],
+    publisher: Option<&[u8]>,
+    authenticated: bool,
+    owner: Option<&[u8; 32]>,
+    actor: Option<&[u8; 32]>,
+) -> (admitted: bool)
+    ensures admitted == (
+        authenticated
+        && (publisher matches Some(alias) && alias@ == subscriber@)
+        && (owner matches Some(expected) && (actor matches Some(actual) && expected@ == actual@))
+    ),
+{
+    // Runtime routes also allow system messages in the general IPC scope.
+    // A hosted self-only audit record must nevertheless have a named actor.
+    publisher.is_some()
+        && Scope::PrincipalOrSystem(subscriber).accepts(publisher)
+        && accepts_audit(authenticated, false, owner, actor)
+}
+
+// Once a timeout wins the mutex, no late writer can admit the call.
+fn audit_admission_abandonment_is_terminal(written: Result<(), String>) -> (next: Option<crate::audit_admission_state::AdmitState>)
+    ensures next.is_none(),
+{
+    use crate::audit_admission_state::AdmitState;
+    match AdmitState::Pending.abandon() {
+        Some(abandoned) => abandoned.settle(written),
+        None => unreachable!(),
+    }
+}
+
+// Conversely, a timely settlement cannot be overwritten by timeout.
+fn audit_admission_settlement_is_terminal(written: Result<(), String>) -> (next: Option<crate::audit_admission_state::AdmitState>)
+    ensures next.is_none(),
+{
+    use crate::audit_admission_state::AdmitState;
+    match AdmitState::Pending.settle(written) {
+        Some(settled) => settled.abandon(),
+        None => unreachable!(),
+    }
+}
+
+fn audit_batch_releases_only_exact_successes(
+    results: Vec<Result<(), u8>>, expected: usize,
+) -> (released: bool)
+    ensures released ==> (results@.len() == expected
+        && forall|i: int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()),
+{
+    matches!(crate::audit_admission_state::batch_outcome(results, expected),
+        crate::audit_admission_state::BatchOutcome::Complete)
+}
+
+fn audit_log_emits_ids_only_for_complete_storage_acknowledgements(
+    acknowledgements: &[bool], count: usize,
+) -> (committed: bool)
+    ensures committed ==> (acknowledgements@.len() == count
+        && forall|i: int| 0 <= i < acknowledgements@.len() ==> #[trigger] acknowledgements@[i]),
+{
+    crate::audit_batch_commit::complete(acknowledgements, count)
+}
+
+fn audit_log_receipts_keep_each_signed_id(
+    entries: Vec<(u64,u64)>,
+) -> (ids: Vec<Result<u64, u8>>)
+    ensures ids@.len() == entries@.len(),
+        forall|i: int| 0 <= i < ids@.len() ==> #[trigger] ids@[i] == Ok(entries@[i].1),
+{
+    crate::audit_batch_commit::receipts(entries,
+        |entry: (u64,u64)| -> (id: u64) ensures id == entry.1 { entry.1 })
+}
+
+/// Restart advances to the selected page cursor only after a complete append.
+fn reconciled_audit_page(results:Vec<Result<(),u8>>,count:usize,last:u64)
+    -> (out:Result<Option<u64>,u8>)
+    ensures
+        out.is_ok() == (results@.len() == count
+            && forall|i:int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()),
+        out matches Ok(next) ==> next == Some(last),
+        results@.len() != count ==> out == Err(1u8),
+{
+    crate::audit_admission_state::reconcile_page(results,count,last,
+        || -> (error:u8) ensures error == 1u8, {1u8})
+}
+
+/// Only a reconciled audit log can reach the native producer factory.
+fn native_producer_log(log:u64,reconciled:Result<(),u8>) -> (out:Result<u64,u8>)
+    ensures out == match reconciled { Ok(()) => Ok(log), Err(error) => Err(error) },
+{
+    let ready = crate::audit_admission_state::PreparedAudit::after_reconcile(log,reconciled)?;
+    Ok(ready.into_log())
+}
+
+/// Restart preserves a recorded UID and rejects an incompatible audit format.
+fn recovered_audit_identity(principal:Option<u64>,uid:Option<u128>,supports_uid:bool)
+    -> (out:Result<(u64,Option<u128>),u8>)
+    ensures out == if !supports_uid && uid.is_some() { Err(1u8) }
+        else { match principal { Some(owner) => Ok((owner,uid)), None => Err(2u8) } },
+{
+    crate::audit_admission_state::admit_recovery_principal(principal,uid,supports_uid,
+        || -> (error:u8) ensures error == 1u8, {1u8},
+        || -> (error:u8) ensures error == 2u8, {2u8})
+}
+
+/// Recovery copies the receipt linkage and request observations into the response.
+fn recovered_audit_response(id:u128,run:u64,sequence:u64,actor:Option<u64>)
+    -> (out:crate::audit_admission_state::RecoveryRequest<Option<u128>,u64,u64>)
+    ensures out.id == Some(id), out.run == run, out.sequence == sequence, out.actor == actor,
+{
+    crate::audit_admission_state::RecoveryRequest { id,run,sequence,actor }.linked_response()
+}
+
+/// Restart submits the ordered responses prepared from this exact receipt page.
+fn prepared_restart_page(page:Vec<u64>,bad:u64) -> (out:Result<Option<(Vec<u64>,u64)>,u8>)
+    ensures match out {
+        Ok(None) => page.len() == 0,
+        Ok(Some(parts)) => page.len() > 0 && parts.0@ == page@ && parts.1 == page@.last()
+            && forall|i:int| 0 <= i < page.len() ==> #[trigger] parts.0@[i] != bad,
+        Err(error) => error == 1u8 && page@.contains(bad),
+    },
+{
+    let select = |id:&u64| -> (cursor:u64) ensures cursor == *id, { *id };
+    let prepare = |id:u64| -> (out:Result<u64,u8>) ensures out == if id == bad {Err(1u8)} else {Ok(id)},
+        { if id == bad {Err(1u8)} else {Ok(id)} };
+    match crate::audit_admission_state::prepare_recovery_batch(page,select,prepare) {
+        Ok(None) => Ok(None),
+        Ok(Some(batch)) => {
+            let parts = batch.into_parts();
+            assert(select.ensures((&page@[page.len()-1],),parts.1));
+            assert(page@.last() == page@[page.len()-1]);
+            assert(parts.0@ =~= page@) by {
+                assert forall|i:int| 0 <= i < page.len() implies parts.0@[i] == page@[i] by {
+                    assert(prepare.ensures((page@[i],),Ok(parts.0@[i])));
+                }
+            }
+            assert forall|i:int| 0 <= i < page.len() implies #[trigger] parts.0@[i] != bad by {
+                assert(prepare.ensures((page@[i],),Ok(parts.0@[i])));
+            }
+            Ok(Some(parts))
+        },
+        Err(error) => {
+            let ghost i = choose|i:int| 0 <= i < page.len() && #[trigger] prepare.ensures((page@[i],),Err(error));
+            assert(page@[i] == bad);
+            assert(page@.contains(bad));
+            Err(error)
+        },
+    }
+}
+
+/// The selected cursor comes from the last receipt and requires all appends.
+fn recovered_audit_page(page:&[u64],results:Vec<Result<(),u8>>) -> (out:Result<Option<u64>,u8>)
+    ensures if page.len() == 0 { out == Ok(None) } else {
+        (out.is_ok() == (results@.len() == page.len()
+            && forall|i:int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()))
+        && (out matches Ok(next) ==> next == Some(page@[page.len() - 1]))
+    },
+{
+    let Some(last) = crate::audit_admission_state::recovery_page_cursor(page,
+        |id:&u64| -> (cursor:u64) ensures cursor == *id, { *id })
+        else { return Ok(None); };
+    crate::audit_admission_state::reconcile_page(results,page.len(),last,
+        || -> (error:u8) ensures error == 1u8, {1u8})
+}
+
+}

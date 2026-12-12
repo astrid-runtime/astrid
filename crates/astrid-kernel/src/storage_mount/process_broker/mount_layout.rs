@@ -19,14 +19,14 @@ pub(super) fn prepare_process_mount_layout(
     mount_root: &std::path::Path,
     owner: StateOwner,
 ) -> Result<PreparedProcessMount, String> {
-    let workspace_mountpoint = mount_root.join("workspace");
-    let home_mountpoint = mount_root.join("owner");
+    let workspace_mountpoint = mount_root.join(super::restart_record::WORKSPACE_MOUNTPOINT);
+    let home_mountpoint = mount_root.join(super::restart_record::OWNER_MOUNTPOINT);
     astrid_core::platform_fs::ensure_private_directory(&workspace_mountpoint)
         .map_err(|error| format!("create workspace mountpoint: {error}"))?;
     astrid_core::platform_fs::ensure_private_directory(&home_mountpoint)
         .map_err(|error| format!("create owner mountpoint: {error}"))?;
     let fleet_shared_mountpoint = if let StateOwner::Fleet(_) = owner {
-        let path = mount_root.join("shared");
+        let path = mount_root.join(super::restart_record::SHARED_MOUNTPOINT);
         astrid_core::platform_fs::ensure_private_directory(&path)
             .map_err(|error| format!("create Fleet shared mountpoint: {error}"))?;
         Some(path)

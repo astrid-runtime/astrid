@@ -224,14 +224,8 @@ pub(super) enum RacedPollAccept {
     Retired,
 }
 
-/// Socket taken by readiness, or a stop that must not be published.
-pub(super) enum ReadinessAccept {
-    Stream(tokio::net::TcpStream, std::net::SocketAddr),
-    /// Set only when this stop already took a socket off the queue.
-    Stop {
-        peer: Option<std::net::SocketAddr>,
-    },
-}
+pub(super) type ReadinessAccept =
+    super::reservation::ReadinessAccept<tokio::net::TcpStream, std::net::SocketAddr>;
 
 /// Fresh accept.
 ///
@@ -320,19 +314,15 @@ pub(super) async fn accept_for_readiness(
             // Accept has returned. Synchronous so the poll entry cannot drop
             // this future before a discarded peer is paired with this listener.
             PollCallerStamp::run_post_accept(&binding.poll_caller);
-            match result {
-                // This connection is already off the kernel queue. Completing the
-                // watch tells the guest; parking here would wait for instance
-                // teardown after the socket was dropped. The pre-accept branch stays
-                // pending so a later admitted poll can still take a queued socket.
-                Ok((stream, peer)) if cancel.is_cancelled() || !binding.admits_poll() => {
+            super::reservation::finish_readiness_accept(
+                result,
+                cancel.is_cancelled(),
+                || binding.admits_poll(),
+                |stream| {
                     drop(stream);
                     PollCallerStamp::retire_live(&binding.poll_caller);
-                    ReadinessAccept::Stop { peer: Some(peer) }
                 },
-                Ok((stream, peer)) => ReadinessAccept::Stream(stream, peer),
-                Err(_error) => ReadinessAccept::Stop { peer: None },
-            }
+            )
         },
         () = cancel.cancelled() => ReadinessAccept::Stop { peer: None },
         () = retirement => {

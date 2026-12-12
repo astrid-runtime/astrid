@@ -1,0 +1,232 @@
+//! Compose the permit mint with the deadline observation used by the runtime gate.
+use crate::runtime_work_state::State;
+use vstd::prelude::*;
+
+verus! {
+
+fn mount_gate_mints_only_the_selected_permit<T>(
+    state: &mut State, live: bool, selected: T,
+) -> (permit: Option<T>)
+    ensures
+        permit == (if !old(state).parts().0 && old(state).parts().1 < usize::MAX && live {
+            Some(selected)
+        } else { None }),
+        final(state).parts().0 == old(state).parts().0,
+        final(state).parts().1 as int == old(state).parts().1 as int
+            + if permit.is_some() { 1int } else { 0int },
+{
+    state.admit_permit(
+        || -> (accepted: bool) ensures accepted == live { live },
+        || -> (value: T) ensures value == selected { selected },
+    )
+}
+
+// Compose the two checked operations called while the production gate is locked.
+fn mount_gate_admits_only_a_live_deadline<T>(
+    state: &mut State, deadline: crate::storage_callback::IdleDeadline<u64>,
+    within_idle: bool, wall: Option<u64>, selected: T,
+) -> (permit: Option<T>)
+    ensures
+        permit == (if !old(state).parts().0 && old(state).parts().1 < usize::MAX
+            && deadline.monotonic.is_some() && (crate::storage_callback::ClockObservation {
+                within_idle, now: wall, expires: deadline.epoch_secs,
+            }).valid() { Some(selected) } else { None }),
+        final(state).parts().0 == old(state).parts().0,
+        final(state).parts().1 as int == old(state).parts().1 as int
+            + if permit.is_some() { 1int } else { 0int },
+{
+    let live = move || -> (allowed: bool)
+        ensures allowed == (deadline.monotonic.is_some() && (crate::storage_callback::ClockObservation {
+            within_idle, now: wall, expires: deadline.epoch_secs,
+        }).valid()),
+    {
+        let mut sampled = deadline;
+        sampled.observe(within_idle, wall)
+    };
+    state.admit_permit(live, || -> (value: T) ensures value == selected { selected })
+}
+
+// Even a successful renewal by already admitted work cannot reopen a sealed gate.
+fn renewing_after_seal_cannot_admit_another_permit<T>(
+    state: &mut State,
+    deadline: &mut crate::storage_callback::IdleDeadline<u64>,
+    renewed: (u64, u64),
+    selected: T,
+) -> (permit: Option<T>)
+    requires
+        old(deadline).monotonic.is_some(),
+        old(deadline).epoch_secs > 0,
+        renewed.1 > 0,
+    ensures
+        permit.is_none(),
+        final(state).parts() == (true, old(state).parts().1),
+        final(deadline).monotonic == Some(renewed.0),
+        final(deadline).epoch_secs == renewed.1,
+{
+    state.close();
+    deadline.renew(true, Some(0),
+        || -> (replacement: Option<(u64, u64)>) ensures replacement == Some(renewed)
+        { Some(renewed) },
+    );
+    // Give the second request a valid clock observation despite the seal.
+    let sampled = crate::storage_callback::IdleDeadline {
+        monotonic: deadline.monotonic,
+        epoch_secs: deadline.epoch_secs,
+    };
+    mount_gate_admits_only_a_live_deadline(state, sampled, true, Some(0), selected)
+}
+
+// Administrative sync checks the backing lock, then obtains a fresh permit
+// for the same lease before it can produce a completion receipt.
+fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
+    lease: u64, target: u64, backing: u64, backing_lock: u64,
+    guard: u64, live: bool, held_callback: u64,
+    permit: Option<u64>, completion: Result<(), E>, complete: Complete,
+) -> (result: Option<Result<u64, E>>)
+    requires completion.is_ok() ==> complete.requires((&lease,)),
+    ensures
+        result.is_some() == (live && guard == backing_lock && held_callback == lease && permit == Some(lease)),
+        result == Some(Ok(lease)) ==> complete.ensures((&lease,), ()),
+        result matches Some(receipt) ==> receipt == match completion {
+            Ok(()) => Ok(lease), Err(error) => Err(error),
+        },
+{
+    use crate::storage_callback::{OperationClass, prepare_worker};
+    use crate::storage_filesystem::StorageFilesystemOperationV1 as Op;
+    let selected = (lease, target, backing, backing_lock);
+    let worker = prepare_worker(Some(guard), live, selected, Op::Sync,
+        |held: &u64, destination: &(u64, u64, u64, u64)| -> (matches: bool)
+            ensures matches == (*held == destination.3)
+        { *held == destination.3 })?;
+    let worker = worker.retain_matching(held_callback,
+        |admitted: &u64, destination: &((u64, u64, u64, u64), Op, OperationClass)| -> (matches: bool)
+            ensures matches == (*admitted == destination.0.0)
+        { *admitted == destination.0.0 })?;
+    let (_, receipt) = worker.acquire_and_run(
+        |destination: &((u64, u64, u64, u64), Op, OperationClass)| -> (fresh: Option<u64>)
+            requires destination.0 == selected
+            ensures fresh == permit
+        { permit },
+        |admitted: &u64, destination: &((u64, u64, u64, u64), Op, OperationClass)| -> (matches: bool)
+            ensures matches == (*admitted == destination.0.0)
+        { *admitted == destination.0.0 },
+        |_: &u64, held: &(Option<u64>, u64), destination: ((u64, u64, u64, u64), Op, OperationClass)|
+            -> (receipt: Result<u64, E>)
+            requires held == &(Some(guard), held_callback), destination.0 == selected
+            ensures receipt == match completion { Ok(()) => Ok(destination.0.0), Err(error) => Err(error) },
+                receipt.is_ok() ==> complete.ensures((&lease,), ()),
+        {
+            crate::worker::sync_selected(destination.0.0, &destination.0.0,
+                destination.0.1, destination.0.2,
+                |actual_target: u64, actual_backing: u64| -> (flushed: Result<(), E>)
+                    requires actual_target == target, actual_backing == backing
+                    ensures flushed == completion
+                { completion },
+                complete,
+            )
+        },
+    );
+    receipt
+}
+
+fn windows_probe_receives_the_selected_lease_endpoint(lease: &(u64, u64)) -> (selection: (&(u64, u64), u64))
+    ensures selection == (lease, lease.1),
+{
+    crate::mount_retirement::select_endpoint_probe(
+        lease,
+        |lease: &(u64, u64)| -> (path: u64) ensures path == lease.1, { lease.1 },
+        |path: u64| -> (probe_target: u64) ensures probe_target == path, { path },
+    )
+}
+
+// An individual probe cannot authorize removal on presence or error.
+fn windows_pipe_probe_hands_off_absence(
+    observation: Result<bool,u8>, lease:u64,
+) -> (outcome: Result<Option<u64>,u8>)
+    ensures outcome == match observation {
+        Ok(false) => Ok(Some(lease)), Ok(true) => Ok(None), Err(error) => Err(error),
+    },
+{
+    let absent = crate::mount_retirement::endpoint_absent(observation)?;
+    if absent {
+        crate::mount_retirement::endpoint_observed(Ok(()), Some(lease))
+    } else {
+        Ok(None)
+    }
+}
+
+// The Windows pre-cleanup observation passes the exact listener and
+// connection evidence on success. A timeout or probe error stops the adapter.
+fn windows_endpoint_observation_preserves_drain(
+    endpoint: Result<(), String>, listener: u64, connections: u64,
+) -> (outcome: Result<(u64, u64), String>)
+    ensures match endpoint {
+        Ok(()) => outcome == Ok((listener, connections)),
+        Err(error) => outcome == Err(error),
+    },
+{
+    crate::mount_retirement::endpoint_observed(endpoint, (listener, connections))
+}
+
+// Compose the Windows wait gate with the same receipt path used after
+// native drain. Success still requires matching observations for this lease.
+pub(super) fn windows_mount_revocation_receipt<V>(
+    endpoint: Result<(), String>, callbacks: &State, connections: &State,
+    callback_matches: bool, connection_matches: bool,
+    id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
+    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool,
+    removal_error: String,
+) -> (receipt: Result<u64, String>)
+    ensures receipt == match endpoint {
+        Err(error) => Err(error),
+        Ok(()) => if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
+            || !callback_matches || !connection_matches || exit.is_ok() || listener != lease {
+                Err(drain_error)
+            } else {
+                match current {
+                    None => Ok(id),
+                    Some(other) if other != lease => Err(replaced),
+                    Some(_) => match cleanup {
+                        Err(error) => Err(error),
+                        Ok(()) => if removed { Ok(id) } else { Err(removal_error) },
+                    },
+                }
+            },
+    },
+{
+    let (listener, connections) =
+        crate::mount_retirement::endpoint_observed(endpoint, (listener, connections))?;
+    crate::hosted_runtime_work::native_mount_revocation_receipt(
+        callbacks, connections, callback_matches, connection_matches, id, lease, listener,
+        exit, current, drain_error, replaced, cleanup, removed, removal_error,
+    )
+}
+
+// A timed-out or failed endpoint observation cannot produce a retirement
+// acknowledgement for a selected, still-registered lease.
+fn endpoint_refusal_withholds_retirement_receipt(
+    mount: u64, root: u64, endpoint: Result<(), String>,
+) -> (receipt: Result<u64, String>)
+    requires endpoint.is_err(),
+    ensures receipt == Err(endpoint.unwrap_err()),
+{
+    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge, finish_resource_cleanup};
+    cleanup_and_acknowledge(mount, &root, RegistryObservation::Selected, String::new(),
+        |path: &u64| -> (outcome: Result<(), String>)
+            requires path == &root
+            ensures outcome == endpoint
+        {
+            finish_resource_cleanup(endpoint, path,
+                |_: &u64| -> (result: Result<(), String>) ensures result == Ok(()) { Ok(()) },
+                |_: &u64| -> (result: Result<(), String>) ensures result == Ok(()) { Ok(()) },
+                |_: &u64| -> (result: Result<(), String>) ensures result == Ok(()) { Ok(()) },
+            )
+        },
+        |id: &u64, path: &u64| -> (removed: Result<(), String>)
+            requires id == &mount, path == &root
+            ensures removed == Ok(())
+        { Ok(()) },
+    )
+}
+
+}

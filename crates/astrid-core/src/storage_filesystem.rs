@@ -14,12 +14,6 @@ use uuid::Uuid;
 use crate::WorkspaceUid;
 use crate::storage_provider::{StorageMountId, StorageProviderAccessV1, StorageProviderViewV1};
 
-/// Current private mount-service protocol version.
-pub const STORAGE_FILESYSTEM_PROTOCOL_V1: u16 = 1;
-
-/// Version-two framing encodes byte payloads as base64 strings.
-pub const STORAGE_FILESYSTEM_PROTOCOL_V2: u16 = 2;
-
 /// Version of the private provider-service launch envelope.
 pub const STORAGE_FILESYSTEM_SERVICE_LAUNCH_SCHEMA_V1: u16 = 1;
 
@@ -28,6 +22,12 @@ pub const STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1: u16 = 1;
 
 /// Maximum byte payload accepted in one filesystem callback.
 pub const STORAGE_FILESYSTEM_MAX_IO_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Native Linux mount source used by brokered process projections.
+#[must_use]
+pub fn process_projection_fuse_source(mount: StorageMountId) -> String {
+    format!("astrid-projection:{mount}")
+}
 
 /// The authoritative target fixed into one native mount lease.
 ///
@@ -198,95 +198,22 @@ fn canonical_challenge_path(path: &Path) -> Result<String, String> {
         .ok_or_else(|| "challenge path is not valid UTF-8".to_owned())
 }
 
-/// Provider-independent filesystem entry kind.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum StorageFilesystemEntryKindV1 {
-    /// Regular byte file.
-    File,
-    /// Namespace directory.
-    Directory,
-}
-
-/// Provider-independent filesystem metadata.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct StorageFilesystemEntryV1 {
-    /// Final UTF-8 path segment.
-    pub name: String,
-    /// Entry kind.
-    pub kind: StorageFilesystemEntryKindV1,
-    /// Logical file length, or zero for a directory.
-    pub logical_bytes: u64,
-}
-
-/// One filesystem operation over the owner already bound to the lease.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case", tag = "operation")]
-pub enum StorageFilesystemOperationV1 {
-    /// Read volume presentation and current backing capacity as JSON Data.
-    /// The object contains `volume_name`, `block_size`, `total_blocks`, `free_blocks`,
-    /// and `available_blocks`. Capacity is physical, not a quota reservation.
-    VolumeInfo,
-    /// Inspect a relative path. The empty string is the root.
-    Stat {
-        /// Canonical slash-separated relative path.
-        path: String,
-    },
-    /// Enumerate direct children.
-    ReadDirectory {
-        /// Canonical slash-separated relative path.
-        path: String,
-    },
-    /// Read one exact file range.
-    Read {
-        /// Canonical slash-separated relative path.
-        path: String,
-        /// Initial byte offset.
-        offset: u64,
-        /// Requested byte count, bounded by [`STORAGE_FILESYSTEM_MAX_IO_BYTES`].
-        length: u64,
-    },
-    /// Replace a range, extending with zeroes when necessary.
-    Write {
-        /// Canonical slash-separated relative path.
-        path: String,
-        /// Initial byte offset.
-        offset: u64,
-        /// Replacement bytes, bounded by [`STORAGE_FILESYSTEM_MAX_IO_BYTES`].
-        data: Vec<u8>,
-    },
-    /// Set exact file length, truncating or zero-extending.
-    SetLength {
-        /// Canonical slash-separated relative path.
-        path: String,
-        /// New logical byte length.
-        length: u64,
-    },
-    /// Create an empty regular file or directory.
-    Create {
-        /// Canonical slash-separated relative path.
-        path: String,
-        /// Requested entry kind.
-        kind: StorageFilesystemEntryKindV1,
-    },
-    /// Remove one file or empty directory.
-    Remove {
-        /// Canonical slash-separated relative path.
-        path: String,
-    },
-    /// Rename an entry within the same mounted owner view.
-    Rename {
-        /// Existing relative path.
-        from: String,
-        /// New relative path.
-        to: String,
-        /// Atomically replace a compatible destination when it exists.
-        replace: bool,
-    },
-    /// Flush all acknowledged mutations to durable storage.
-    Sync,
-}
+mod operation;
+mod parent_lifetime;
+pub use parent_lifetime::{
+    provider_may_serve, provider_parent_is_current, start_for_current_parent,
+};
+mod reply;
+pub use operation::{
+    CAPSULE_PUBLICATIONS_PREFIX, CAPSULES_PREFIX, StorageFilesystemEntryKindV1,
+    StorageFilesystemOperationV1, relative_path, starts_with_component,
+};
+pub use reply::{
+    STORAGE_FILESYSTEM_PROTOCOL_V1, STORAGE_FILESYSTEM_PROTOCOL_V2, StorageFilesystemEntryV1,
+    StorageFilesystemFailureV1, StorageFilesystemOutcomeV1, StorageFilesystemOutcomeV2,
+    StorageFilesystemReply, StorageFilesystemReplyVersion, StorageFilesystemResponseV1,
+    StorageFilesystemResponseV2, StorageFilesystemSuccessV1, StorageFilesystemSuccessV2,
+};
 
 /// One authenticated request on a private mount callback endpoint.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -382,95 +309,6 @@ pub struct StorageFilesystemRequestV2 {
     pub lease_token: String,
     /// Requested operation.
     pub operation: StorageFilesystemOperationV2,
-}
-
-/// Successful filesystem result.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case", tag = "result", content = "value")]
-pub enum StorageFilesystemSuccessV1 {
-    /// Operation completed without a value.
-    Done,
-    /// One entry was found.
-    Entry(StorageFilesystemEntryV1),
-    /// Directory children in canonical order.
-    Entries(Vec<StorageFilesystemEntryV1>),
-    /// Exact bytes read.
-    Data(Vec<u8>),
-    /// A write published this exact logical file length.
-    Written(u64),
-}
-
-/// Version-two successful result with bounded base64 byte payloads.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case", tag = "result", content = "value")]
-pub enum StorageFilesystemSuccessV2 {
-    /// Operation completed without a value.
-    Done,
-    /// One entry was found.
-    Entry(StorageFilesystemEntryV1),
-    /// Directory children in canonical order.
-    Entries(Vec<StorageFilesystemEntryV1>),
-    /// Exact bytes read as standard base64 with padding.
-    Data {
-        /// Standard base64 with padding.
-        data_base64: String,
-    },
-    /// A write published this exact logical file length.
-    Written(u64),
-}
-
-/// Stable error returned to native filesystem adapters.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct StorageFilesystemFailureV1 {
-    /// Stable code mapped to the native provider's closest errno/status.
-    pub code: String,
-    /// Bounded diagnostic safe to log locally.
-    pub message: String,
-}
-
-/// One callback result.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case", tag = "status", content = "detail")]
-pub enum StorageFilesystemOutcomeV1 {
-    /// The operation completed.
-    Success(StorageFilesystemSuccessV1),
-    /// The operation failed without changing lease authority.
-    Failure(StorageFilesystemFailureV1),
-}
-
-/// One response on a private mount callback endpoint.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct StorageFilesystemResponseV1 {
-    /// Exact protocol version.
-    pub protocol_version: u16,
-    /// Correlation identity copied from the request.
-    pub request_id: String,
-    /// Operation result.
-    pub outcome: StorageFilesystemOutcomeV1,
-}
-
-/// One version-two callback result.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case", tag = "status", content = "detail")]
-pub enum StorageFilesystemOutcomeV2 {
-    /// The operation completed.
-    Success(StorageFilesystemSuccessV2),
-    /// The operation failed without changing lease authority.
-    Failure(StorageFilesystemFailureV1),
-}
-
-/// One version-two response on a private mount callback endpoint.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct StorageFilesystemResponseV2 {
-    /// Exact protocol version.
-    pub protocol_version: u16,
-    /// Correlation identity copied from the request.
-    pub request_id: String,
-    /// Operation result.
-    pub outcome: StorageFilesystemOutcomeV2,
 }
 
 #[cfg(test)]

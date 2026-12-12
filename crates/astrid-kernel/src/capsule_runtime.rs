@@ -3,78 +3,12 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-use super::runtime_work::OwnedWorkPermit;
-use super::{Kernel, PrincipalId, explicit_workspace_portal_root};
+#[cfg(target_os = "linux")]
+use astrid_capsule::engine::mcp::NativePackageEntries;
+
 #[cfg(test)]
-use super::{capsule_adversarial_tests, ingress_readiness};
-
-/// Own a loaded candidate across every await until registry publication.
-/// Cancellation retires it synchronously and joins async unload to shutdown.
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-pub(super) struct PendingCapsuleLoad {
-    capsule: Option<Box<dyn astrid_capsule::capsule::Capsule>>,
-    cleanup_runtime: tokio::runtime::Handle,
-    cleanup_work: Option<OwnedWorkPermit>,
-}
-
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-impl PendingCapsuleLoad {
-    fn new(capsule: Box<dyn astrid_capsule::capsule::Capsule>, work: &OwnedWorkPermit) -> Self {
-        Self {
-            capsule: Some(capsule),
-            cleanup_runtime: tokio::runtime::Handle::current(),
-            cleanup_work: Some(work.clone()),
-        }
-    }
-
-    pub(super) fn capsule(&self) -> &dyn astrid_capsule::capsule::Capsule {
-        self.capsule.as_deref().expect("pending capsule exists")
-    }
-
-    pub(super) fn capsule_mut(&mut self) -> &mut dyn astrid_capsule::capsule::Capsule {
-        self.capsule.as_deref_mut().expect("pending capsule exists")
-    }
-
-    pub(super) fn take(&mut self) -> Box<dyn astrid_capsule::capsule::Capsule> {
-        self.capsule.take().expect("pending capsule exists")
-    }
-
-    pub(super) fn restore(&mut self, capsule: Box<dyn astrid_capsule::capsule::Capsule>) {
-        assert!(
-            self.capsule.replace(capsule).is_none(),
-            "candidate restored once"
-        );
-    }
-
-    fn spawn_cleanup(&mut self) -> Option<tokio::task::JoinHandle<()>> {
-        let capsule = self.capsule.take()?;
-        let work = self
-            .cleanup_work
-            .take()
-            .expect("cleanup retains admitted work");
-        let id = capsule.id().clone();
-        capsule.retire();
-        capsule.request_cancel();
-        Some(self.cleanup_runtime.spawn(async move {
-            let _work = work;
-            crate::capsule_removal::unload_rejected_runtime(capsule, &id).await;
-        }))
-    }
-
-    pub(super) async fn cleanup(&mut self) {
-        if let Some(task) = self.spawn_cleanup() {
-            let _ = task.await;
-        }
-    }
-}
-
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-impl Drop for PendingCapsuleLoad {
-    fn drop(&mut self) {
-        let _ = self.spawn_cleanup();
-    }
-}
+use super::capsule_adversarial_tests;
+use super::{Kernel, PrincipalId, explicit_workspace_portal_root};
 
 pub(super) fn capture_native_log_root(
     home: &astrid_core::dirs::AstridHome,
@@ -89,6 +23,68 @@ pub(super) fn capture_native_log_root(
 }
 
 impl Kernel {
+    #[cfg(target_os = "linux")]
+    pub(super) fn confirm_native_package(
+        &self,
+        bound: Option<&super::BoundMaterialization>,
+        dir: &std::path::Path,
+        principal: &PrincipalId,
+        manifest: &astrid_capsule_types::manifest::CapsuleManifest,
+    ) -> anyhow::Result<Option<Arc<NativePackageEntries>>> {
+        let Some(bound) = bound else {
+            return Ok(None);
+        };
+        let package = self.confirm_published_materialization(dir, principal, manifest, bound)?;
+        if !self.mcp.server_manager().has_hosted_linux_launch()
+            || !manifest
+                .mcp_servers
+                .iter()
+                .any(|server| server.server_type.as_deref() == Some("stdio"))
+        {
+            return Ok(None);
+        }
+
+        let sidecars = [
+            ("meta.json", package.metadata_bytes()),
+            (
+                "authority.json",
+                package.snapshot().package().authority.as_slice(),
+            ),
+        ];
+        let publication = self
+            .principal_store
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("native package release requires the durable store"))?
+            .package_launch_authority(bound.uid, package.id(), package.snapshot())?;
+        let entries = NativePackageEntries::from_archive(
+            package.archive_entries().chain(sidecars),
+            package.archive_directories(),
+            publication,
+        );
+        Ok(Some(Arc::new(entries)))
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    fn construct_capsule_candidate(
+        &self,
+        loader: &astrid_capsule::loader::CapsuleLoader,
+        manifest: astrid_capsule_types::manifest::CapsuleManifest,
+        dir: &std::path::Path,
+        build_permit: Option<astrid_capsule_install::InstallPermit>,
+    ) -> anyhow::Result<super::capsule_candidate::CapsuleCandidate> {
+        let executor = tokio::runtime::Handle::try_current()?;
+        let work = self
+            .runtime_work
+            .admit_owned()
+            .ok_or_else(|| anyhow::anyhow!("kernel is closing runtime work"))?;
+        Ok(super::capsule_candidate::CapsuleCandidate::new(
+            executor,
+            work,
+            loader.create_capsule(manifest, dir.to_path_buf())?,
+            build_permit,
+        ))
+    }
+
     /// Build and load one mutable runtime. `Some(principal)` installs that
     /// principal's concrete KV/home/env authority from construction onward.
     /// `None` is reserved for an explicitly classified `SystemResident` service
@@ -104,10 +100,15 @@ impl Kernel {
         manifest: astrid_capsule_types::manifest::CapsuleManifest,
         dir: &std::path::Path,
         principal: Option<&PrincipalId>,
-        runtime_id: astrid_capsule::registry::RuntimeId,
-        work: &OwnedWorkPermit,
-    ) -> Result<PendingCapsuleLoad, anyhow::Error> {
+        admission: (
+            astrid_capsule::registry::RuntimeId,
+            Option<astrid_capsule_install::InstallPermit>,
+        ),
+        package_origin: Option<Arc<astrid_capsule::capsule::RuntimePackageOrigin>>,
+        #[cfg(target_os = "linux")] archive: Option<Arc<NativePackageEntries>>,
+    ) -> Result<super::capsule_candidate::CapsuleCandidate, anyhow::Error> {
         self.verify_workspace_capsule_tree(dir)?;
+        let (runtime_id, build_permit) = admission;
         let load_principal = principal.cloned().unwrap_or_default();
 
         let loader = astrid_capsule::loader::CapsuleLoader::new(
@@ -121,16 +122,18 @@ impl Kernel {
         .with_compiled_wasm_cache(self.compiled_wasm.clone())
         .with_native_log_root(self.native_log_root.clone())
         .with_runtime_id(runtime_id)
+        .with_package_origin(package_origin)
         .with_deferred_background_activation();
-        let capsule = loader.create_capsule(manifest, dir.to_path_buf())?;
-        let mut candidate = PendingCapsuleLoad::new(capsule, work);
-        let capsule_name = candidate.capsule().id().to_string();
+        #[cfg(target_os = "linux")]
+        let loader = loader.with_native_package_entries(archive);
+        let capsule = self.construct_capsule_candidate(&loader, manifest, dir, build_permit)?;
+        let capsule_name = capsule.runtime().id().to_string();
 
         let kv = astrid_storage::ScopedKvStore::new(
             Arc::clone(&self.kv),
             principal.map_or_else(
-                || format!("system:capsule:{}", candidate.capsule().id()),
-                |principal| format!("{principal}:capsule:{}", candidate.capsule().id()),
+                || format!("system:capsule:{}", capsule.runtime().id()),
+                |principal| format!("{principal}:capsule:{}", capsule.runtime().id()),
             ),
         )?;
 
@@ -185,7 +188,7 @@ impl Kernel {
         // Thread the live group config so capsule invocation checks observe
         // runtime group mutations without requiring capsule reloads. Load-time
         // run-loop decisions take their own explicit snapshot.
-        .with_live_group_config(Arc::clone(&self.groups))
+        .with_guarded_group_config(Arc::clone(&self.groups), Arc::clone(&self.admin_write_lock))
         // Hand this capsule its operator-approved local-egress allowlist (if
         // any) so the SSRF airlock can exempt sanctioned loopback/private
         // endpoints for it. Absent entry = empty = no exemptions.
@@ -214,9 +217,6 @@ impl Kernel {
         }
         #[cfg(test)]
         capsule_adversarial_tests::record_capsule_context(&capsule_name, &ctx);
-        candidate.capsule_mut().load(&ctx).await?;
-        #[cfg(test)]
-        ingress_readiness::tests::pause_after_load(&capsule_name).await;
-        Ok(candidate)
+        capsule.load(&ctx).await
     }
 }

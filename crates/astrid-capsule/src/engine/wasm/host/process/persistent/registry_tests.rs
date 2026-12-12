@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use astrid_core::principal::PrincipalId;
 
-use super::{PersistentProcessRegistry, SpawnParams};
+use super::{ErrorCode, PersistentProcessRegistry, SpawnParams};
 
 /// Spawn a real child running `sh -c <script>`, in its own process group
 /// (mirroring the production sandboxed path), with stdout/stderr piped.
@@ -172,9 +172,84 @@ async fn spawn_wait_read_and_owner_isolation() {
     assert!(!logs.running);
 
     // Exited but retained → still resolvable; release reaps it.
+    assert!(matches!(
+        reg.release(&id, &alice, "cap-b"),
+        Err(ErrorCode::NoSuchProcess)
+    ));
     assert!(reg.status(&id, &alice, "cap-a").is_ok());
+    assert!(matches!(
+        reg.release(&id, &bob, "cap-a"),
+        Err(ErrorCode::NoSuchProcess)
+    ));
+    assert!(
+        reg.status_many(std::slice::from_ref(&id), &alice, "cap-b")
+            .is_empty()
+    );
+    assert_eq!(
+        reg.status_many(std::slice::from_ref(&id), &alice, "cap-a")[0].id,
+        id
+    );
     reg.release(&id, &alice, "cap-a").expect("release");
+    reg.release(&id, &alice, "cap-a").expect("already removed");
     assert!(reg.status(&id, &alice, "cap-a").is_err());
+}
+
+#[tokio::test]
+async fn retirement_removes_all_owned_capsules_and_preserves_foreign_entries() {
+    let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
+    let alice = PrincipalId::new("alice").unwrap();
+    let bob = PrincipalId::new("bob").unwrap();
+    let register = |owner: &PrincipalId, capsule: &str| {
+        let (child, stdout, stderr, pid) = spawn_raw("exit 0");
+        registry
+            .spawn(params(owner, capsule, child, stdout, stderr, pid, 3))
+            .expect("register child")
+    };
+    let first = register(&alice, "shared");
+    let other = register(&bob, "shared");
+    let second = register(&alice, "another");
+
+    registry.shutdown_for(&alice);
+    registry.shutdown_for(&alice);
+    for (token, capsule) in [(first, "shared"), (second, "another")] {
+        assert!(matches!(
+            registry.status(&token, &alice, capsule),
+            Err(ErrorCode::NoSuchProcess)
+        ));
+    }
+    let exit = registry
+        .wait(&other, &bob, "shared", Duration::from_secs(5))
+        .await
+        .expect("foreign child remains registered");
+    assert_eq!(exit.exit_code, Some(0));
+    registry.release(&other, &bob, "shared").unwrap();
+}
+
+#[tokio::test]
+async fn graceful_shutdown_detaches_every_token_and_finishes_its_monitor() {
+    let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
+    let mut children = Vec::new();
+    for name in ["alice", "bob"] {
+        let owner = PrincipalId::new(name).unwrap();
+        let (child, stdout, stderr, pid) = spawn_raw("exec sleep 30");
+        let token = registry
+            .spawn(params(&owner, "shared", child, stdout, stderr, pid, 1))
+            .expect("register child");
+        let exit = registry.lock()[&registry.key_of(&token)].exit_rx.clone();
+        assert!(exit.borrow().is_none());
+        children.push((owner, token, exit));
+    }
+    tokio::time::timeout(Duration::from_secs(5), registry.shutdown_and_wait())
+        .await
+        .expect("shutdown joins the selected monitors");
+    registry.shutdown();
+    for (owner, token, exit) in children {
+        assert!(matches!(
+            registry.status(&token, &owner, "shared"),
+            Err(ErrorCode::NoSuchProcess)
+        ));
+        assert!(exit.borrow().is_some(), "monitor observed child exit");
+    }
 }
 
 #[tokio::test]
@@ -194,6 +269,11 @@ async fn concurrent_cap_enforced_and_stop_reaps() {
     let id1 = reg
         .spawn(params(&p, "cap", c1, o1, e1, pid1, 1))
         .expect("first spawn");
+
+    assert!(matches!(
+        reg.release(&id1, &p, "cap"),
+        Err(ErrorCode::InvalidInput)
+    ));
 
     // Second spawn must be rejected with `quota`.
     let (c2, o2, e2, pid2) = spawn_raw("sleep 30");
@@ -387,6 +467,90 @@ async fn write_stdin_delivers_survives_reset_and_close_eofs() {
     reg.release(&id, &alice, "cap").expect("release");
 }
 
+#[cfg(unix)]
+#[test]
+fn group_signal_fallback_uses_the_same_positive_pid_and_signal() {
+    use super::signal_target::{DeliveryError, deliver};
+    use std::cell::RefCell;
+
+    for (pid, group_ok) in [(0, false), (u32::MAX, false), (73, true), (73, false)] {
+        let calls = RefCell::new(Vec::new());
+        let result = deliver(
+            pid,
+            15u8,
+            |p, s| {
+                calls.borrow_mut().push(("group", p, s));
+                group_ok
+            },
+            |p, s| {
+                calls.borrow_mut().push(("process", p, s));
+                Err(7u8)
+            },
+        );
+        let observed = calls.into_inner();
+        match pid {
+            0 => {
+                assert!(matches!(result, Err(DeliveryError::Closed)));
+                assert!(observed.is_empty());
+            },
+            u32::MAX => {
+                assert!(matches!(result, Err(DeliveryError::InvalidPid)));
+                assert!(observed.is_empty());
+            },
+            _ if group_ok => {
+                assert!(result.is_ok());
+                assert_eq!(observed, [("group", 73, 15)]);
+            },
+            _ => {
+                assert!(matches!(result, Err(DeliveryError::Send(7))));
+                assert_eq!(observed, [("group", 73, 15), ("process", 73, 15)]);
+            },
+        }
+    }
+    let fallback = deliver(
+        73,
+        15u8,
+        |_, _| false,
+        |pid, signal| {
+            assert_eq!((pid, signal), (73, 15));
+            Ok::<(), u8>(())
+        },
+    );
+    assert!(fallback.is_ok());
+}
+
+#[test]
+fn token_collision_never_replaces_another_child() {
+    use std::cell::Cell;
+    use std::collections::HashMap;
+
+    for fresh_at_end in [false, true] {
+        let mut entries = HashMap::from([(7u8, (42u8, "existing"))]);
+        let draws = Cell::new(0u8);
+        let result = super::publication::publish(
+            &mut entries,
+            "pending",
+            |attempt| {
+                assert_eq!(attempt, draws.get());
+                draws.set(attempt + 1);
+                attempt
+            },
+            |attempt| if fresh_at_end && *attempt == 8 { 9 } else { 7 },
+            |token, child| (*token, child),
+        );
+        assert_eq!(draws.get(), 9);
+        assert_eq!(entries[&7], (42, "existing"));
+        if fresh_at_end {
+            assert_eq!(result, Ok(8));
+            assert_eq!(entries[&9], (8, "pending"));
+            assert_eq!(entries.len(), 2);
+        } else {
+            assert_eq!(result, Err("pending"));
+            assert_eq!(entries.len(), 1);
+        }
+    }
+}
+
 #[tokio::test]
 async fn cancelled_blocked_stdin_write_closes_the_checked_out_pipe() {
     let reg = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
@@ -513,4 +677,69 @@ async fn instance_shutdown_joins_removed_process_cleanup_across_a_cancelled_wait
         .await
         .unwrap();
     assert!(resolved.exit_rx.borrow().is_some());
+}
+
+#[tokio::test]
+async fn engine_unload_retries_the_retained_persistent_monitor_drain() {
+    use crate::engine::ExecutionEngine as _;
+    use std::future::{Future as _, poll_fn};
+    use std::task::Poll;
+
+    let registry = Arc::new(PersistentProcessRegistry::new(
+        tokio::runtime::Handle::current(),
+    ));
+    let mut engine = crate::engine::wasm::WasmEngine::new(
+        toml::from_str("[package]\nname = 'unload-drain'\nversion = '0.0.1'").unwrap(),
+        std::path::PathBuf::new(),
+        crate::FuelLedger::default(),
+        crate::FuelRateLimiter::default(),
+        crate::MemoryLedger::default(),
+        crate::engine::wasm::limits::CapsuleRuntimeLimits::default(),
+        crate::engine::wasm::limits::HttpLimits::default(),
+    );
+    engine.persistent_processes = Some(Arc::clone(&registry));
+    let principal = PrincipalId::new("unload-drain").unwrap();
+    let (child, stdout, stderr, pid) = spawn_raw("sleep 30");
+    let mut spawn_params = params(&principal, "cap", child, stdout, stderr, pid, 1);
+    let (cleanup_started, started) = tokio::sync::oneshot::channel();
+    let (release_cleanup, released) = tokio::sync::oneshot::channel::<()>();
+    spawn_params.process_storage_mount = Some(crate::context::ProcessStorageMount::new_async(
+        std::path::PathBuf::new(),
+        std::path::PathBuf::new(),
+        move || {
+            Box::pin(async move {
+                let _ = cleanup_started.send(());
+                let _ = released.await;
+            })
+        },
+    ));
+    registry.spawn(spawn_params).unwrap();
+    registry.shutdown_for(&principal);
+    tokio::time::timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap()
+        .unwrap();
+
+    {
+        let unload = engine.unload();
+        tokio::pin!(unload);
+        assert!(poll_fn(|cx| Poll::Ready(unload.as_mut().poll(cx).is_pending())).await);
+    }
+    assert!(
+        engine
+            .persistent_processes
+            .as_ref()
+            .is_some_and(|held| Arc::ptr_eq(held, &registry))
+    );
+    {
+        let retry = engine.unload();
+        tokio::pin!(retry);
+        assert!(poll_fn(|cx| Poll::Ready(retry.as_mut().poll(cx).is_pending())).await);
+        release_cleanup.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), &mut retry)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert!(engine.persistent_processes.is_none());
 }

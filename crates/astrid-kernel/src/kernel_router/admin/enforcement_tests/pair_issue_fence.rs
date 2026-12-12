@@ -38,9 +38,13 @@ async fn queued_pair_issue_denies_a_caller_whose_retirement_began_while_waiting(
     let mut queued = Box::pin(super::super::handle_admin_request(
         &kernel,
         Topic::from_raw("astrid.v1.admin.auth.pair.issue"),
-        caller.clone(),
-        None,
-        super::super::ResponseRecipient::default(),
+        crate::kernel_router::ManagementCaller {
+            principal: caller.clone(),
+            expected_uid: None,
+            install_transport: crate::kernel_router::InstallTransport::Other,
+            request_owner: None,
+        },
+        astrid_events::ipc::DeviceStamp::default(),
         request.into(),
     ));
     tokio::select! {

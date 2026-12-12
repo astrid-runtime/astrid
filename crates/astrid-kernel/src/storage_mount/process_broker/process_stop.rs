@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use astrid_core::local_transport::{self, ConnectOutcome};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
 
+use super::stop_confirmation::{self, Confirmation};
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "kebab-case", tag = "status", deny_unknown_fields)]
 enum ProcessProviderStopResponse {
@@ -25,23 +27,15 @@ pub(super) async fn stop_process_provider(
     if !protocol_ok {
         let _ = child.start_kill();
     }
-    if !reap_child(child).await {
-        return false;
-    }
-    if protocol_ok {
-        return true;
-    }
-    // A crashed child can leave a stale or absent control endpoint. Treat
-    // that as stopped only after the process has been reaped and the
-    // endpoint is confirmed dead; a live endpoint still owning the key
-    // remains wedged.
-    match local_transport::connect_outcome(&control_path).await {
-        Ok(ConnectOutcome::Absent | ConnectOutcome::Stale) => true,
-        Ok(ConnectOutcome::Connected(stream)) => {
-            drop(stream);
-            false
-        },
-        Err(_) => false,
+    match stop_confirmation::after_wait(protocol_ok, reap_child(child).await) {
+        Confirmation::Rejected => false,
+        Confirmation::Reaped => true,
+        // Without a STOP acknowledgement, the reaped child must also have
+        // left an absent or stale endpoint before this key is reusable.
+        Confirmation::CheckEndpoint => matches!(
+            local_transport::connect_outcome(&control_path).await,
+            Ok(ConnectOutcome::Absent | ConnectOutcome::Stale)
+        ),
     }
 }
 

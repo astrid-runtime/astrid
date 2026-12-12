@@ -1,4 +1,5 @@
 //! Enforce idle time across wall-clock changes and retain the wire expiry.
+use super::lease_authority::callback::{IdleDeadline, idle_cutoffs};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -24,45 +25,41 @@ impl Clock {
     }
 }
 
-struct Deadline {
-    monotonic: Option<Instant>,
-    epoch_secs: u64,
+type Deadline = IdleDeadline<Instant>;
+
+fn cutoffs(now: Clock) -> Option<(Instant, u64)> {
+    idle_cutoffs(now.epoch_secs(), IDLE_TIMEOUT.as_secs(), || {
+        now.monotonic.checked_add(IDLE_TIMEOUT)
+    })
 }
 
-impl Deadline {
-    fn from_clock(now: Clock) -> Option<Self> {
-        Some(Self {
-            monotonic: Some(now.monotonic.checked_add(IDLE_TIMEOUT)?),
-            epoch_secs: now.epoch_secs()?.checked_add(IDLE_TIMEOUT.as_secs())?,
-        })
-    }
+fn deadline(now: Clock) -> Option<Deadline> {
+    let (monotonic, epoch_secs) = cutoffs(now)?;
+    Some(Deadline {
+        monotonic: Some(monotonic),
+        epoch_secs,
+    })
+}
 
-    fn live(&mut self, now: Clock) -> bool {
-        if self.monotonic.is_some_and(|end| now.monotonic <= end)
-            && now.epoch_secs().is_some_and(|sec| sec <= self.epoch_secs)
-        {
-            return true;
-        }
-        self.monotonic = None;
-        false
-    }
+fn within_idle(deadline: &Deadline, now: Clock) -> bool {
+    deadline.monotonic.is_some_and(|end| now.monotonic <= end)
+}
 
-    fn renew(&mut self, now: Clock) {
-        if self.live(now) {
-            if let Some(next) = Self::from_clock(now) {
-                *self = next;
-            } else {
-                self.monotonic = None;
-            }
-        }
-    }
+fn observe(deadline: &mut Deadline, now: Clock) -> bool {
+    deadline.observe(within_idle(deadline, now), now.epoch_secs())
+}
+
+fn renew(deadline: &mut Deadline, now: Clock) {
+    deadline.renew(within_idle(deadline, now), now.epoch_secs(), || {
+        cutoffs(now)
+    });
 }
 
 pub(super) struct LeaseExpiry(Mutex<Deadline>);
 
 impl LeaseExpiry {
     pub(super) fn new() -> Result<Self, String> {
-        Deadline::from_clock(Clock::now())
+        deadline(Clock::now())
             .map(|deadline| Self(Mutex::new(deadline)))
             .ok_or_else(|| "cannot establish the native mount lease deadline".to_owned())
     }
@@ -74,11 +71,18 @@ impl LeaseExpiry {
     }
 
     pub(super) fn live(&self) -> bool {
-        self.lock().live(Clock::now())
+        observe(&mut self.lock(), Clock::now())
+    }
+
+    pub(super) fn while_live<T>(&self, poll: impl FnOnce() -> T) -> Option<T> {
+        let mut deadline = self.lock();
+        let now = Clock::now();
+        let within_idle = within_idle(&deadline, now);
+        deadline.observe_then_poll(within_idle, now.epoch_secs(), poll)
     }
 
     pub(super) fn renew(&self) {
-        self.lock().renew(Clock::now());
+        renew(&mut self.lock(), Clock::now());
     }
 
     #[cfg(test)]
@@ -105,16 +109,42 @@ mod tests {
     }
 
     #[test]
+    fn reply_poll_holds_the_deadline_lock_and_never_renews_it() {
+        let expiry = LeaseExpiry::new().unwrap();
+        let epoch = expiry.epoch_secs();
+        assert_eq!(
+            expiry.while_live(|| {
+                assert!(matches!(
+                    expiry.0.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                7
+            }),
+            Some(7)
+        );
+        assert!(expiry.0.try_lock().is_ok());
+        assert_eq!(expiry.epoch_secs(), epoch);
+
+        expiry.elapse_idle_for_test();
+        assert_eq!(
+            expiry.while_live(|| panic!("an expired lease cannot poll the transport")),
+            None::<()>
+        );
+        assert!(expiry.0.try_lock().is_ok());
+        assert_eq!(expiry.epoch_secs(), epoch);
+    }
+
+    #[test]
     fn backward_wall_time_cannot_extend_idle_time_or_revive_a_lease() {
         let start = clock();
-        let mut deadline = Deadline::from_clock(start).unwrap();
+        let mut deadline = deadline(start).unwrap();
         let late = Clock {
             monotonic: start.monotonic + IDLE_TIMEOUT + Duration::from_secs(1),
             wall: start.wall - Duration::from_secs(10),
         };
-        assert!(!deadline.live(late));
-        deadline.renew(late);
-        assert!(!deadline.live(late));
+        assert!(!observe(&mut deadline, late));
+        renew(&mut deadline, late);
+        assert!(!observe(&mut deadline, late));
     }
 
     #[test]
@@ -124,34 +154,37 @@ mod tests {
             wall: UNIX_EPOCH - Duration::from_secs(1),
             ..start
         };
-        assert!(Deadline::from_clock(missing).is_none());
-        let mut deadline = Deadline::from_clock(start).unwrap();
-        deadline.renew(missing);
-        assert!(!deadline.live(start));
+        assert!(deadline(missing).is_none());
+        let mut deadline = deadline(start).unwrap();
+        renew(&mut deadline, missing);
+        assert!(!observe(&mut deadline, start));
     }
 
     #[test]
     fn renewal_moves_both_deadlines_and_keeps_the_advertised_cutoff() {
         let start = clock();
-        let mut deadline = Deadline::from_clock(start).unwrap();
+        let mut deadline = deadline(start).unwrap();
         let active = Clock {
             monotonic: start.monotonic + IDLE_TIMEOUT,
             wall: start.wall + IDLE_TIMEOUT,
         };
-        deadline.renew(active);
+        renew(&mut deadline, active);
         assert_eq!(
             deadline.epoch_secs,
             active.epoch_secs().unwrap() + IDLE_TIMEOUT.as_secs()
         );
-        assert!(deadline.live(Clock {
-            monotonic: active.monotonic + IDLE_TIMEOUT,
-            ..active
-        }));
+        assert!(observe(
+            &mut deadline,
+            Clock {
+                monotonic: active.monotonic + IDLE_TIMEOUT,
+                ..active
+            }
+        ));
         let after_wall = Clock {
             wall: active.wall + IDLE_TIMEOUT + Duration::from_secs(1),
             ..active
         };
-        assert!(!deadline.live(after_wall));
-        assert!(!deadline.live(active));
+        assert!(!observe(&mut deadline, after_wall));
+        assert!(!observe(&mut deadline, active));
     }
 }

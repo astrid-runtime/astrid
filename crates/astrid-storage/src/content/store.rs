@@ -11,6 +11,7 @@ use crate::content_dag::{
     VerifiedContent, build_content, build_content_streaming, describe_content, open_content,
     read_opened_content_and_verify,
 };
+use crate::engine::transaction_records;
 use crate::engine::{
     PrincipalProjectionEngine, PrincipalProjectionError, ProjectionCacheEntry, ProjectionCacheKey,
     ProjectionCachePayload, RootTransaction,
@@ -26,17 +27,16 @@ use super::catalog::{
     build_catalog, decode_legacy_catalog, delete, insert, list, list_prefix as catalog_list_prefix,
     lookup, root_from_record, validate_catalog,
 };
+use super::component_labels;
 use super::kv_projection::PrincipalKvAdapter;
 use super::{
-    ContentBatchExpectation, ContentEntry, ContentName, ContentReadBatchEntry, ContentWriteOutcome,
-    PrincipalContentError,
+    ContentBatchExpectation, ContentEntry, ContentName, ContentWriteOutcome, PrincipalContentError,
 };
 use crate::kv::{KvQuotaResolver, KvValidationCache, validated_projection_quota};
 use crate::principal_graph::{LEGACY_PRINCIPAL_GRAPH_VERSION, PRINCIPAL_GRAPH_VERSION};
 
-const KV_COMPONENT_LABEL: &[u8] = b"kv";
-const PARENT_LABEL: &[u8] = b"parent";
-pub(super) const STATE_LABEL: &[u8] = b"state";
+const PARENT_LABEL: &[u8] = commit_candidate::PARENT;
+pub(super) const STATE_LABEL: &[u8] = commit_candidate::STATE;
 // Native content transfer target, shared by batched writers and restoration.
 // Coalesces verified I/O while keeping transfer memory independent of file size.
 // This is a soft I/O batch size, not a retention, record, or deployment limit.
@@ -620,6 +620,21 @@ where
         moves: &[(ContentName, ContentName)],
         replacements: &[ContentName],
     ) -> Result<bool, PrincipalContentError> {
+        self.rename_batch_replacing_checked(
+            principal,
+            moves,
+            replacements,
+            &ContentBatchExpectation::Any,
+        )
+    }
+
+    pub(crate) fn rename_batch_replacing_checked(
+        &self,
+        principal: &P,
+        moves: &[(ContentName, ContentName)],
+        replacements: &[ContentName],
+        expectation: &ContentBatchExpectation,
+    ) -> Result<bool, PrincipalContentError> {
         if moves.is_empty() {
             return Ok(true);
         }
@@ -629,6 +644,7 @@ where
         loop {
             let epoch = self.validated_kv.memo_epoch();
             let mut header = self.header_at_epoch(principal, epoch)?.as_ref().clone();
+            self.check_batch_preconditions(principal, &header, Some(expectation).into())?;
             let mut values = Vec::with_capacity(moves.len());
             for (source, destination) in moves {
                 let Some(value) = self.catalog_lookup(principal, header.catalog, source)? else {
@@ -853,45 +869,6 @@ where
         handle.read().map(Some)
     }
 
-    /// Read several names from one immutable owner-root snapshot.
-    ///
-    /// Each returned descriptor and byte vector is tied to the same decoded
-    /// catalog header. Callers can use the descriptors as a conditional batch
-    /// expectation without a preflight race between separate reads.
-    ///
-    /// # Errors
-    ///
-    /// Returns a content, graph, projection, or verification error without
-    /// returning partial results.
-    pub fn read_batch(
-        &self,
-        principal: &P,
-        names: &[ContentName],
-    ) -> Result<Vec<Option<ContentReadBatchEntry>>, PrincipalContentError> {
-        let header = self.header(principal)?;
-        let source = EngineSource::<P, E>::new(self.engine.as_ref(), principal);
-        let mut result = Vec::with_capacity(names.len());
-        for name in names {
-            let Some(entry) = self.catalog_lookup(principal, header.catalog, name)? else {
-                result.push(None);
-                continue;
-            };
-            let opened = open_content(&source, entry.file).map_err(map_read_error)?;
-            let descriptor = opened.descriptor();
-            if descriptor.logical_bytes() != entry.logical_bytes {
-                return Err(invalid(
-                    entry.file,
-                    "catalog and file logical lengths disagree",
-                ));
-            }
-            let (bytes, verified) =
-                read_opened_content_and_verify(&source, opened).map_err(map_read_error)?;
-            self.mark_verified(principal, verified);
-            result.push(Some(ContentReadBatchEntry { descriptor, bytes }));
-        }
-        Ok(result)
-    }
-
     /// Reconstruct an exact range of one named value.
     ///
     /// # Errors
@@ -937,45 +914,30 @@ where
     fn header(&self, principal: &P) -> Result<Arc<ContentHeader>, PrincipalContentError> {
         self.header_at_epoch(principal, self.validated_kv.memo_epoch())
     }
-
-    fn header_at_epoch(
-        &self,
-        principal: &P,
-        epoch: crate::kv::MemoEpoch,
-    ) -> Result<Arc<ContentHeader>, PrincipalContentError> {
-        let root = self.engine.current_root(principal)?;
-        if let Some(root) = root
-            && let Some(header) = self
-                .engine
-                .load_projection_cache(principal, root.commit, DECODED_HEADER_CACHE_KEY)
-                .and_then(|entry| entry.downcast::<ContentHeader>())
-            && header.root == Some(root)
-        {
-            return Ok(header);
-        }
-        let header = self.decode_header(principal, root, epoch)?;
-        let Some(root) = root else {
-            return Ok(Arc::new(header));
-        };
-        let header = Arc::new(header);
-        let _ = self.engine.retain_projection_cache(
-            principal,
-            root.commit,
-            DECODED_HEADER_CACHE_KEY,
-            ProjectionCacheEntry::from_shared(Arc::clone(&header)),
-        );
-        Ok(header)
-    }
 }
 
 mod append;
+mod catalog_observation;
+pub(crate) use catalog_observation::CatalogObservation;
+
 mod bulk;
+mod commit_candidate;
+mod components;
+#[cfg(test)]
+mod components_tests;
 mod constructors;
 mod handoff;
+mod header_cache;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod header_cache_tests;
+use crate::storage_model::header_graph;
+#[cfg(test)]
+mod header_graph_tests;
 mod internals;
 mod native;
 mod pending_catalog;
 mod projection;
+mod quota_transition;
 mod read_handle;
 mod workspace;
 

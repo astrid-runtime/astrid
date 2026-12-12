@@ -1,9 +1,70 @@
 //! Resolve mount lease authority and its immutable storage target.
 
-use super::{
-    FilesystemPath, Kernel, PrincipalId, StateOwner, StorageFilesystemTargetV1,
-    StorageProviderViewV1, WorkspaceBranchStore,
+pub(super) mod callback;
+pub(super) mod destination;
+mod requester;
+pub(super) mod reservation;
+pub(super) mod retirement;
+#[cfg(not(target_family = "wasm"))]
+pub(super) mod shutdown;
+pub(super) mod subtree;
+pub(super) mod worker;
+pub(super) use requester::{
+    authorize_management_lease, confirm_fresh_tables, render_status, require_live_entry,
+    resolve_live_entry,
 };
+use subtree::{BoundSubtree, Owner, Subtree};
+
+use super::{
+    Kernel, PrincipalId, StateOwner, StorageFilesystemTargetV1, StorageProviderViewV1,
+    WorkspaceBranchStore,
+};
+
+type MountOwner = Owner<astrid_core::PrincipalUid, astrid_core::FleetUid>;
+pub(super) type LeaseTarget = destination::Target<
+    astrid_core::PrincipalUid,
+    astrid_core::FleetUid,
+    astrid_core::WorkspaceUid,
+>;
+
+impl From<StateOwner> for MountOwner {
+    fn from(owner: StateOwner) -> Self {
+        match owner {
+            StateOwner::System => Self::System,
+            StateOwner::Principal(uid) => Self::Principal(uid),
+            StateOwner::Fleet(uid) => Self::Fleet(uid),
+        }
+    }
+}
+
+impl From<MountOwner> for StateOwner {
+    fn from(owner: MountOwner) -> Self {
+        match owner {
+            Owner::System => Self::System,
+            Owner::Principal(uid) => Self::Principal(uid),
+            Owner::Fleet(uid) => Self::Fleet(uid),
+        }
+    }
+}
+
+impl LeaseTarget {
+    pub(super) fn wire(self) -> StorageFilesystemTargetV1 {
+        match self {
+            Self::OwnerRoot(_) => StorageFilesystemTargetV1::OwnerRoot,
+            Self::WorkspaceBranch(_, workspace) => {
+                StorageFilesystemTargetV1::WorkspaceBranch { workspace }
+            },
+            Self::Subtree(subtree) => StorageFilesystemTargetV1::OwnerSubtree {
+                prefix: match subtree {
+                    BoundSubtree::PrincipalHome(_) => Subtree::PrincipalHome,
+                    BoundSubtree::FleetShared(_) => Subtree::FleetShared,
+                }
+                .prefix()
+                .to_owned(),
+            },
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum LeaseAuthority {
@@ -11,63 +72,40 @@ pub(super) enum LeaseAuthority {
     Process(astrid_core::PrincipalUid),
 }
 
-pub(super) fn admitted_requester_uid(
-    kernel: &Kernel,
-    caller: &PrincipalId,
-    authority: LeaseAuthority,
-) -> Result<Option<astrid_core::PrincipalUid>, String> {
-    let allow_cross_owner = matches!(
-        authority,
-        LeaseAuthority::Management {
-            allow_cross_owner: true,
-        },
-    );
-    match authority {
-        LeaseAuthority::Process(expected) => {
-            let observed = kernel
+impl LeaseAuthority {
+    pub(super) fn requester(
+        self,
+        kernel: &Kernel,
+        caller: &PrincipalId,
+    ) -> Result<(Option<astrid_core::PrincipalUid>, bool), String> {
+        match self {
+            Self::Process(uid) => kernel
                 .principal_directory
-                .uid_for(caller)
-                .map_err(|error| format!("resolve storage lease requester: {error}"))?;
-            if expected != observed {
-                return Err("process projection owner changed".to_owned());
-            }
-            Ok(Some(observed))
-        },
-        LeaseAuthority::Management { .. } => match kernel.principal_directory.uid_for(caller) {
-            Ok(uid) => Ok(Some(uid)),
-            Err(_) if allow_cross_owner => Ok(None),
-            Err(error) => Err(format!("resolve storage lease requester: {error}")),
-        },
+                .bound_uid(caller, Some(uid))
+                .map(|bound| (Some(bound), false))
+                .map_err(|_| "process projection owner changed".to_owned()),
+            Self::Management { allow_cross_owner } => {
+                match kernel.principal_directory.uid_for(caller) {
+                    Ok(uid) => Ok((Some(uid), allow_cross_owner)),
+                    Err(_) if allow_cross_owner => Ok((None, true)),
+                    Err(error) => Err(format!("resolve storage lease requester: {error}")),
+                }
+            },
+        }
     }
 }
 
 pub(super) async fn resolve_owner(
     kernel: &Kernel,
     caller: &PrincipalId,
-    authority: LeaseAuthority,
     requester_uid: Option<astrid_core::PrincipalUid>,
+    allow_cross_owner: bool,
     view: &StorageProviderViewV1,
     target: StorageFilesystemTargetV1,
-) -> Result<(StateOwner, StorageFilesystemTargetV1), String> {
-    let allow_cross_owner = matches!(
-        authority,
-        LeaseAuthority::Management {
-            allow_cross_owner: true,
-        },
-    );
-    let caller_uid = || match authority {
-        LeaseAuthority::Process(expected) => {
-            let observed = kernel
-                .principal_directory
-                .uid_for(caller)
-                .map_err(|error| error.to_string())?;
-            if expected != observed {
-                return Err("process projection owner changed".to_owned());
-            }
-            Ok(observed)
-        },
-        LeaseAuthority::Management { .. } => requester_uid
-            .ok_or_else(|| format!("principal `{caller}` has no immutable storage identity")),
+) -> Result<LeaseTarget, String> {
+    let caller_uid = || {
+        requester_uid
+            .ok_or_else(|| format!("principal `{caller}` has no immutable storage identity"))
     };
     let owner = match view {
         StorageProviderViewV1::Principal(principal) => {
@@ -138,19 +176,22 @@ pub(super) async fn resolve_owner(
             }
         }
     }
-    if let StorageFilesystemTargetV1::OwnerSubtree { prefix } = &target {
-        if prefix != "home" && prefix != "shared" {
-            return Err("owner subtree prefix is not a kernel-admitted attachment".to_owned());
-        }
-        if prefix == "home" && !matches!(owner, StateOwner::Principal(_)) {
-            return Err("principal HOME must resolve to the principal owner".to_owned());
-        }
-        if prefix == "shared" && !matches!(owner, StateOwner::Fleet(_)) {
-            return Err("Fleet shared attachment requires a Fleet owner".to_owned());
-        }
-        FilesystemPath::new(prefix.clone())
-            .map_err(|error| format!("resolve owner subtree prefix: {error}"))?;
-    }
-
-    Ok((owner, target))
+    let target = match target {
+        StorageFilesystemTargetV1::OwnerRoot => LeaseTarget::OwnerRoot(owner.into()),
+        StorageFilesystemTargetV1::WorkspaceBranch { workspace } => {
+            LeaseTarget::WorkspaceBranch(owner.into(), workspace)
+        },
+        StorageFilesystemTargetV1::OwnerSubtree { prefix } => {
+            let subtree = Subtree::parse(&prefix).ok_or_else(|| {
+                "owner subtree prefix is not a kernel-admitted attachment".to_owned()
+            })?;
+            LeaseTarget::Subtree(subtree.bind(owner.into()).ok_or_else(|| match subtree {
+                Subtree::PrincipalHome => {
+                    "principal HOME must resolve to the principal owner".to_owned()
+                },
+                Subtree::FleetShared => "Fleet shared attachment requires a Fleet owner".to_owned(),
+            })?)
+        },
+    };
+    Ok(target)
 }

@@ -10,6 +10,36 @@ fn uid(byte: u8) -> PrincipalUid {
 }
 
 #[test]
+fn owned_publication_runs_under_the_binding_or_returns_its_candidate() {
+    let directory = PrincipalDirectory::default();
+    let original = alias("original");
+    let renamed = alias("renamed");
+    let owner = uid(1);
+    directory.register(original.clone(), owner).unwrap();
+    let candidate = Box::new(37);
+    let candidate = directory
+        .with_bound_input(&original, owner, candidate, |candidate| {
+            assert!(directory.inner.try_write().is_none());
+            candidate
+        })
+        .unwrap();
+    directory.rename(owner, &original, renamed.clone()).unwrap();
+    directory.register(original.clone(), uid(2)).unwrap();
+    let candidate = directory
+        .with_bound_input(&original, owner, candidate, |_| {
+            panic!("cannot publish an old owner's candidate into a reused alias")
+        })
+        .unwrap_err();
+    directory.inner.write().principals.remove(&owner);
+    let candidate = directory
+        .with_bound_input(&renamed, owner, candidate, |_| {
+            panic!("cannot publish through a one-way binding")
+        })
+        .unwrap_err();
+    assert_eq!(*candidate, 37);
+}
+
+#[test]
 fn live_binding_holds_read_authority_through_the_callback() {
     let directory = PrincipalDirectory::default();
     let owner = alias("alice");
@@ -179,118 +209,93 @@ fn batch_membership_yields_to_pending_writers_before_completing() {
     progressed.expect("a pending writer must progress before the batch finishes");
 }
 
-#[tokio::test]
-async fn recovery_holds_one_directory_read_across_every_callback() {
-    use std::sync::Arc;
+#[test]
+fn recovery_observes_one_directory_across_reservations() {
+    struct Observer<'a> {
+        directory: &'a PrincipalDirectory,
+        targets: Vec<PrincipalId>,
+        fail_on: Option<PrincipalId>,
+    }
+    impl crate::RetirementSink<PrincipalId> for Observer<'_> {
+        type Error = &'static str;
 
-    use crate::{MemoryKvStore, OwnershipStore};
+        fn restore(&mut self, alias: PrincipalId) -> Result<(), Self::Error> {
+            assert!(self.directory.inner.try_write().is_none());
+            self.targets.push(alias);
+            if self.targets.last() == self.fail_on.as_ref() {
+                Err("recovery stopped")
+            } else {
+                Ok(())
+            }
+        }
+    }
 
     let directory = PrincipalDirectory::default();
-    let first = alias("first");
-    let second = alias("second");
-    let first_uid = uid(1);
-    let second_uid = uid(2);
-    directory.register(first.clone(), first_uid).unwrap();
-    directory.register(second.clone(), second_uid).unwrap();
-    let ownership = OwnershipStore::new(Arc::new(MemoryKvStore::new()), directory.clone()).unwrap();
-    drop(
-        ownership
-            .guard_principal_deletion_for_alias(first_uid, first.clone())
-            .await
-            .unwrap(),
-    );
-    drop(
-        ownership
-            .guard_principal_deletion(second_uid)
-            .await
-            .unwrap(),
-    );
-    let snapshot = ownership.load().await.unwrap();
+    let first = uid(1);
+    let second = uid(2);
+    directory.register(alias("first"), first).unwrap();
+    directory.register(alias("second"), second).unwrap();
+    let mut stored = serde_json::to_value(crate::OwnershipSnapshot::default()).unwrap();
+    stored["principal_deletions"] =
+        serde_json::json!({ first.to_string(): { "alias": "retained" }, second.to_string(): {} });
+    let ownership = serde_json::from_value(stored).unwrap();
 
-    let mut seen = Vec::new();
+    let mut observer = Observer {
+        directory: &directory,
+        targets: Vec::new(),
+        fail_on: Some(alias("retained")),
+    };
+    assert_eq!(
+        directory.replay_retirements(&ownership, &mut observer),
+        Err("recovery stopped")
+    );
+    assert_eq!(observer.targets, [alias("retained")]);
+    assert!(directory.inner.try_write().is_some());
+    observer.fail_on = Some(alias("first"));
+    observer.targets.clear();
+    assert_eq!(
+        directory.replay_retirements(&ownership, &mut observer),
+        Err("recovery stopped")
+    );
+    assert_eq!(observer.targets, [alias("retained"), alias("first")]);
+    assert!(directory.inner.try_write().is_some());
+    observer.fail_on = None;
+    observer.targets.clear();
     directory
-        .replay_retirements(&snapshot, |alias| {
-            assert!(
-                directory.inner.try_write().is_none(),
-                "directory writers must wait until every retirement callback finishes"
-            );
-            seen.push(alias);
-            Ok::<(), ()>(())
-        })
+        .replay_retirements(&ownership, &mut observer)
         .unwrap();
-    assert_eq!(seen, vec![first, second]);
+    assert_eq!(
+        observer.targets,
+        [alias("retained"), alias("first"), alias("second")]
+    );
     assert!(directory.inner.try_write().is_some());
 }
 
-#[tokio::test]
-async fn recovery_rejects_a_deletion_with_no_retained_or_live_alias() {
-    use std::sync::Arc;
-
-    use crate::{MemoryKvStore, OwnershipStore, StorageError};
-
+#[test]
+fn caller_and_target_bindings_share_the_operation_guard() {
     let directory = PrincipalDirectory::default();
-    let gone = alias("gone");
-    let kept = alias("kept");
-    let unresolved = uid(1);
-    let retained = uid(2);
-    directory.register(gone.clone(), unresolved).unwrap();
-    directory.register(kept.clone(), retained).unwrap();
-    let ownership = OwnershipStore::new(Arc::new(MemoryKvStore::new()), directory.clone()).unwrap();
-    drop(
-        ownership
-            .guard_principal_deletion(unresolved)
-            .await
-            .unwrap(),
-    );
-    drop(
-        ownership
-            .guard_principal_deletion_for_alias(retained, kept)
-            .await
-            .unwrap(),
-    );
-    directory.unregister(&gone, unresolved);
-    let snapshot = ownership.load().await.unwrap();
+    let caller = alias("caller");
+    let target = alias("target");
+    directory.register(caller.clone(), uid(1)).unwrap();
+    directory.register(target.clone(), uid(2)).unwrap();
 
-    let error = directory
-        .replay_retirements(&snapshot, |_alias| -> Result<(), StorageError> {
-            panic!("an unresolved deletion must not install a fence or skip ahead");
-        })
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        RetirementReplayError::Unresolved(uid) if uid == unresolved
-    ));
-    assert!(directory.inner.try_write().is_some());
-}
-
-#[tokio::test]
-async fn recovery_fences_a_retained_alias_after_its_uid_leaves_the_directory() {
-    use std::sync::Arc;
-
-    use crate::{MemoryKvStore, OwnershipStore};
-
-    let directory = PrincipalDirectory::default();
-    let name = alias("retained");
-    let id = uid(4);
-    directory.register(name.clone(), id).unwrap();
-    let ownership = OwnershipStore::new(Arc::new(MemoryKvStore::new()), directory.clone()).unwrap();
-    drop(
-        ownership
-            .guard_principal_deletion_for_alias(id, name.clone())
-            .await
-            .unwrap(),
-    );
-    directory.unregister(&name, id);
-    let snapshot = ownership.load().await.unwrap();
-
-    let mut seen = Vec::new();
-    directory
-        .replay_retirements(&snapshot, |alias| {
+    let output = directory
+        .with_bound_access(Some((&caller, uid(1))), (&target, uid(2)), 42, |input| {
             assert!(directory.inner.try_write().is_none());
-            seen.push(alias);
-            Ok::<(), ()>(())
+            input
         })
         .unwrap();
-    assert_eq!(seen, vec![name]);
-    assert!(directory.inner.try_write().is_some());
+    assert_eq!(output, 42);
+
+    directory.inner.write().principals.remove(&uid(1));
+    assert_eq!(
+        directory.with_bound_access(Some((&caller, uid(1))), (&target, uid(2)), output, |_| {
+            panic!("one-sided caller binding must reject the operation")
+        }),
+        Err(42),
+    );
+    assert_eq!(
+        directory.with_bound_access(None, (&target, uid(2)), output, |input| input),
+        Ok(42),
+    );
 }

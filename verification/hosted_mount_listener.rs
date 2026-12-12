@@ -1,0 +1,415 @@
+//! Native listener lifetime, expiry and accepted connection authority.
+use crate::storage_callback;
+use vstd::prelude::*;
+
+verus! {
+
+fn listener_exit_selects_the_receiver_for_the_same_lease<L, R, Select>(lease: &L, select: Select)
+    -> (selected: (&L, R))
+    where Select: FnOnce(&L) -> R,
+    requires select.requires((lease,)),
+    ensures selected.0 == lease, select.ensures((lease,), selected.1),
+{
+    crate::mount_retirement::select_listener_exit(lease, select)
+}
+
+fn listener_exit_evidence_names_the_closed_lease(lease: u64, wait: Result<(), ()>)
+    -> (observed: Option<u64>)
+    ensures observed.is_some() == wait.is_err(), observed matches Some(id) ==> id == lease,
+{
+    crate::mount_retirement::observe_listener_exit(lease, &wait)
+}
+
+// Orderly listener retirement closes its own endpoint before releasing its
+// exit sender. The native adapters supply the handle destruction semantics.
+fn listener_exit_sender_follows_endpoint_close<S, E, Receipt, Close, Release>(
+    endpoint: S, sender: E, close: Close, release: Release,
+)
+    where Close: FnOnce(S) -> Receipt, Release: FnOnce(E, Receipt),
+    requires close.requires((endpoint,)),
+        forall|receipt: Receipt| close.ensures((endpoint,), receipt)
+            ==> release.requires((sender, receipt)),
+    ensures exists|receipt: Receipt| close.ensures((endpoint,), receipt)
+        && release.ensures((sender, receipt), ()),
+{
+    crate::mount_retirement::close_before_release(endpoint, sender, close, release);
+}
+
+// Explicit close and subsequent drop consume the original pair only once.
+fn listener_transport_is_closed_once(
+    transport: &mut Option<(u64, u64)>,
+) -> (observed: (Option<(u64, u64)>, Option<(u64, u64)>))
+    ensures observed == (*old(transport), None), final(transport).is_none(),
+{
+    use crate::mount_retirement::close_listener_once;
+    let first = close_listener_once(
+        transport,
+        |socket: u64| -> (closed: u64) ensures closed == socket { socket },
+        |sender: u64, socket: u64| -> (pair: (u64, u64)) ensures pair == (socket, sender)
+        { (socket, sender) },
+    );
+    let second = close_listener_once(
+        transport,
+        |socket: u64| -> (closed: u64) ensures closed == socket { socket },
+        |sender: u64, socket: u64| -> (pair: (u64, u64)) ensures pair == (socket, sender)
+        { (socket, sender) },
+    );
+    (first, second)
+}
+
+fn renewal_overflow_closes_the_existing_deadline() -> (state: storage_callback::IdleDeadline<u64>)
+    ensures state.monotonic.is_none(), state.epoch_secs == u64::MAX,
+{
+    let mut state = storage_callback::IdleDeadline { monotonic: Some(1u64), epoch_secs: u64::MAX };
+    state.renew(true, Some(u64::MAX), || -> (next: Option<(u64, u64)>)
+        ensures next.is_none()
+    {
+        storage_callback::idle_cutoffs(Some(u64::MAX), 1, || Some(2u64))
+    });
+    state
+}
+
+fn renewal_keeps_exact_checked_cutoffs(end: u64, elapsed: u64)
+    -> (state: storage_callback::IdleDeadline<u64>)
+    requires elapsed < u64::MAX,
+    ensures state.monotonic == Some(end), state.epoch_secs as int == elapsed as int + 1,
+{
+    let mut state = storage_callback::IdleDeadline { monotonic: Some(0u64), epoch_secs: elapsed };
+    state.renew(true, Some(elapsed),
+        || -> (next: Option<(u64, u64)>)
+            ensures next matches Some((m, e)) && m == end && e as int == elapsed as int + 1
+        {
+            storage_callback::idle_cutoffs(Some(elapsed), 1,
+                || -> (cutoff: Option<u64>) ensures cutoff == Some(end) { Some(end) })
+        },
+    );
+    state
+}
+
+fn observed_expiry_survives_later_clock_renewals(
+    expires: u64, samples: &[(bool, Option<u64>, Option<(u64, u64)>)],
+) -> (state: storage_callback::IdleDeadline<u64>)
+    ensures state.monotonic.is_none(), state.epoch_secs == expires,
+{
+    let mut state = storage_callback::IdleDeadline { monotonic: Some(0u64), epoch_secs: expires };
+    let live = state.observe(false, Some(0));
+    assert(!live);
+    let mut i = 0;
+    while i < samples.len()
+        invariant i <= samples.len(), state.monotonic.is_none(), state.epoch_secs == expires,
+        decreases samples.len() - i,
+    {
+        let (within_idle, wall, replacement) = samples[i];
+        state.renew(within_idle, wall, || replacement);
+        let live = state.observe(within_idle, wall);
+        assert(!live);
+        i += 1;
+    }
+    state
+}
+
+fn expired_listener_releases_its_pending_accept_before_sealing(
+    lease: u64, pending: u64, live: bool,
+) -> (outcome: Option<u64>)
+    ensures outcome == if live { None } else { Some(lease) },
+{
+    use crate::mount_retirement::{close_before_release, expiry_ends_listener};
+    if !expiry_ends_listener(&lease, |selected: &u64| -> (observed: bool)
+        requires *selected == lease
+        ensures observed == live
+    { live }) {
+        return None;
+    }
+    close_before_release(
+        pending, lease,
+        |accept: u64| -> (released: u64)
+            requires accept == pending
+            ensures released == pending
+        { accept },
+        |selected: u64, released: u64|
+            requires selected == lease, released == pending, !live
+        {},
+    );
+    Some(lease)
+}
+
+fn listener_accept_error_never_hands_off_a_stream(error: u64, transient: bool)
+    -> (outcome: crate::mount_retirement::ListenerPoll<u64>)
+    ensures (outcome is Retry) == transient, (outcome is Retire) == !transient,
+{
+    crate::mount_retirement::accept_outcome(Err(error),
+        |_: &u64| -> (retry: bool) ensures retry == transient { transient },
+    )
+}
+
+fn accepted_connection_keeps_kernel_stream_and_permit(
+    kernel: u64, stream: u64, permit: Option<u64>,
+) -> (result: Result<(u64, u64, u64), u64>)
+    ensures result == match permit {
+        Some(value) => Ok((kernel, stream, value)),
+        None => Err(stream),
+    },
+{
+    crate::mount_retirement::admit_connection(
+        Some(kernel), stream, || -> (out: Option<u64>) ensures out == permit { permit },
+    )
+}
+
+fn connection_without_issuing_kernel_is_closed(stream: u64, permit: u64)
+    -> (result: Option<(u64, u64, u64)>)
+    ensures result.is_none(),
+{
+    crate::mount_retirement::handoff_connection(
+        None, stream, || -> (out: Option<u64>) ensures out == Some(permit) { Some(permit) },
+        |unused: u64| requires unused == stream {},
+    )
+}
+
+fn connection_task_requires_exact_lease<T, Start>(
+    kernel: u64, stream: u64, lease: u64, permit: u64, start: Start,
+) -> (task: Option<T>)
+    where Start: FnOnce(u64, u64, u64, u64) -> T,
+    requires start.requires((kernel, lease, stream, permit)),
+    ensures task.is_some() == (permit == lease),
+        task matches Some(value) ==> start.ensures((kernel, lease, stream, permit), value),
+{
+    crate::mount_retirement::start_connection(
+        (kernel, stream, permit), lease,
+        |held: &u64, selected: &u64| -> (matches: bool)
+            ensures matches == (*held == *selected)
+        { *held == *selected },
+        start,
+        |_, _| (),
+    )
+}
+
+// The transport and permit used at orderly exit come from the same admission.
+fn admitted_connection_closes_its_stream_before_releasing_its_permit(
+    kernel: u64, stream: u64, permit: u64,
+) -> (result: bool)
+    ensures result,
+{
+    let admitted = crate::mount_retirement::handoff_connection(
+        Some(kernel), stream,
+        || -> (out: Option<u64>) ensures out == Some(permit) { Some(permit) },
+        |_unused: u64| {},
+    );
+    let Some((owner, socket, drain_permit)) = admitted else { return false; };
+    assert(owner == kernel);
+    let (socket, drain_permit) = crate::mount_retirement::start_connection(
+        (owner, socket, drain_permit), permit,
+        |held: &u64, lease: &u64| -> (matches: bool) ensures matches == (*held == *lease)
+        { *held == *lease },
+        |_owner: u64, _lease: u64, socket: u64, permit: u64| -> (task: (u64, u64))
+            ensures task == (socket, permit)
+        { (socket, permit) },
+        |_, _| (),
+    ).unwrap();
+    crate::mount_retirement::close_before_release(
+        socket, drain_permit,
+        |socket: u64| -> (closed: u64)
+            requires socket == stream
+            ensures closed == stream
+        { socket },
+        |released: u64, closed: u64| requires released == permit && closed == stream {},
+    );
+    true
+}
+
+// Volume queries have no serialization guard. Both permits must belong
+// to this lease before the worker can read from its selected backing.
+fn mount_volume_checks_both_permits(
+    lease: u64, backing: u64, callback: u64, fresh: Option<u64>,
+) -> (result: Option<(u64, u64)>)
+    ensures result == if callback == lease && fresh == Some(lease) {
+        Some((lease, backing))
+    } else { None },
+{
+    let selected = (lease, backing);
+    let worker = crate::worker::Worker::new((), selected).retain_matching(
+        callback,
+        |permit: &u64, selected: &(u64, u64)| -> (matches: bool)
+            ensures matches == (*permit == selected.0)
+        { *permit == selected.0 },
+    )?;
+    let (_, result) = worker.acquire_and_run(
+        |selected: &(u64, u64)| -> (admission: Option<u64>)
+            requires *selected == (lease, backing)
+            ensures admission == fresh
+        { fresh },
+        |permit: &u64, selected: &(u64, u64)| -> (matches: bool)
+            ensures matches == (*permit == selected.0)
+        { *permit == selected.0 },
+        |_: &u64, held: &((), u64), selected: (u64, u64)| -> (read: (u64, u64))
+            requires held.1 == callback, selected == (lease, backing)
+            ensures read == selected
+        { selected },
+    );
+    result
+}
+
+// The native adapter supplies the bound lease's gate and its sampled
+// deadline. A success keeps the reply identity through one transport poll.
+fn poll_bound_mount_success<L, Q, R, Poll>(
+    state: &crate::runtime_work_state::State, lease: L, request: Q,
+    outcome: crate::mount_wire_reply::StorageFilesystemSuccessV2, live: bool,
+    stale_message: &str, poll: Poll,
+) -> (result: Option<R>)
+    where Poll: FnOnce(L, Q, crate::mount_wire_reply::StorageFilesystemOutcomeV2) -> R,
+    requires !state.parts().0 && live ==> poll.requires(
+        (lease, request, crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(outcome)),
+    ),
+    ensures
+        result.is_some() == (!state.parts().0 && live),
+        result matches Some(value) ==> poll.ensures(
+            (lease, request, crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(outcome)), value,
+        ),
+{
+    use crate::mount_wire_reply::StorageFilesystemOutcomeV2 as Outcome;
+    use crate::storage_callback::{BoundReply, finish_reply_poll};
+    let (selected, (correlation, payload)) =
+        BoundReply::new(lease, (request, Outcome::Success(outcome))).into_parts();
+    let requires_live = payload.requires_live_lease(stale_message);
+    assert(requires_live);
+    let observed = state.while_open(|| -> (out: Option<R>)
+        requires !state.parts().0
+        ensures out.is_some() == live,
+            out matches Some(value) ==> poll.ensures(
+                (selected, correlation, Outcome::Success(outcome)), value,
+            ),
+    {
+        poll_success_on_live_observation(live,
+            || -> (value: R) requires live
+                ensures poll.ensures((selected, correlation, Outcome::Success(outcome)), value)
+            { poll(selected, correlation, payload) },
+        )
+    });
+    finish_reply_poll(observed)
+}
+
+fn poll_success_on_live_observation<R, Send: FnOnce() -> R>(
+    live: bool, send: Send,
+) -> (result: Option<R>)
+    requires live ==> send.requires(()),
+    ensures result.is_some() == live,
+        result matches Some(value) ==> send.ensures((), value),
+{
+    crate::storage_callback::poll_reply(true, send,
+        |selected: Send| -> (result: Option<R>)
+            requires live ==> selected.requires(())
+            ensures result.is_some() == live,
+                result matches Some(value) ==> selected.ensures((), value),
+        { if live { Some(selected()) } else { None } },
+    )
+}
+
+// The native transport adapter completes a refused poll with a terminal
+// error. It forwards a permitted transport result, including Pending.
+fn bound_mount_success_transport_result<L, Q, R, Poll, Deny>(
+    state: &crate::runtime_work_state::State, lease: L, request: Q,
+    outcome: crate::mount_wire_reply::StorageFilesystemSuccessV2, live: bool,
+    stale_message: &str, poll: Poll, deny: Deny,
+) -> (result: R)
+    where Poll: FnOnce(L, Q, crate::mount_wire_reply::StorageFilesystemOutcomeV2) -> R,
+        Deny: FnOnce() -> R,
+    requires
+        !state.parts().0 && live ==> poll.requires(
+            (lease, request, crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(outcome)),
+        ),
+        state.parts().0 || !live ==> deny.requires(()),
+    ensures
+        !state.parts().0 && live ==> poll.ensures(
+            (lease, request, crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(outcome)),
+            result,
+        ),
+        state.parts().0 || !live ==> deny.ensures((), result),
+{
+    let observed = poll_bound_mount_success(state, lease, request, outcome, live, stale_message, poll);
+    crate::storage_callback::transport_poll_result(observed, deny)
+}
+
+// A supplied clock sample is checked against the same idle deadline used
+// by the native reply adapter. A sealed gate leaves the deadline untouched.
+fn mount_success_samples_deadline<Q, R, Poll, Deny>(
+    state: &crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>, within_idle: bool, now: Option<u64>,
+    lease: u64, request: Q, outcome: crate::mount_wire_reply::StorageFilesystemSuccessV2,
+    stale_message: &str, poll: Poll, deny: Deny,
+) -> (result: R)
+    where Poll: FnOnce(u64, Q, crate::mount_wire_reply::StorageFilesystemOutcomeV2) -> R,
+        Deny: FnOnce() -> R,
+    requires
+        poll.requires((lease, request, crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(outcome))),
+        deny.requires(()),
+    ensures
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        state.parts().0 ==> final(deadline).monotonic == old(deadline).monotonic,
+        !state.parts().0 ==> {
+            let live = old(deadline).monotonic.is_some() && (storage_callback::ClockObservation {
+                within_idle, now, expires: old(deadline).epoch_secs,
+            }).valid();
+            &&& final(deadline).monotonic == if live { old(deadline).monotonic } else { None }
+            &&& if live {
+                poll.ensures((lease, request, crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(outcome)), result)
+            } else { deny.ensures((), result) }
+        },
+        state.parts().0 ==> deny.ensures((), result),
+{
+    use crate::mount_wire_reply::StorageFilesystemOutcomeV2 as Outcome;
+    use crate::storage_callback::{BoundReply, transport_poll_result};
+    let (selected, (correlation, payload)) =
+        BoundReply::new(lease, (request, Outcome::Success(outcome))).into_parts();
+    let requires_live = payload.requires_live_lease(stale_message);
+    assert(requires_live);
+
+    let open = state.while_open(|| ()).is_some();
+    let observed = if open {
+        deadline.observe_then_poll(within_idle, now,
+            || -> (value: R)
+                ensures poll.ensures((selected, correlation, Outcome::Success(outcome)), value)
+            { poll(selected, correlation, payload) },
+        )
+    } else { None };
+    transport_poll_result(observed, deny)
+}
+
+// An old-credential failure uses the live transport path on both wire
+// versions. A withheld poll becomes the adapter's terminal refusal.
+fn bound_credential_refusal_samples_deadline<R, Poll, Deny>(
+    state: &crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>, within_idle: bool, now: Option<u64>,
+    lease: u64, reply: crate::mount_wire_reply::StorageFilesystemReply,
+    version: crate::mount_wire_reply::StorageFilesystemReplyVersion,
+    request: String, stale_message: &str, poll: Poll, deny: Deny,
+) -> (result: R)
+    where Poll: FnOnce(u64, crate::mount_wire_reply::StorageFilesystemReply) -> R,
+        Deny: FnOnce() -> R,
+    requires crate::lease_model::exact_credential_refusal(reply, version, request),
+        poll.requires((lease,reply)), deny.requires(()),
+    ensures final(deadline).epoch_secs == old(deadline).epoch_secs,
+        state.parts().0 ==> final(deadline).monotonic == old(deadline).monotonic
+            && deny.ensures((),result),
+        !state.parts().0 ==> {
+            let live = old(deadline).monotonic.is_some() && (storage_callback::ClockObservation {
+                within_idle, now, expires: old(deadline).epoch_secs,
+            }).valid();
+            &&& final(deadline).monotonic == if live { old(deadline).monotonic } else { None }
+            &&& if live { poll.ensures((lease,reply),result) } else { deny.ensures((),result) }
+        },
+{
+    use crate::storage_callback::{BoundReply, transport_poll_result};
+    let (selected, envelope) = BoundReply::new(lease,reply).into_parts();
+    let requires_live = envelope.requires_live_lease(stale_message);
+    assert(requires_live);
+    let open = state.while_open(|| ()).is_some();
+    let observed = if open {
+        deadline.observe_then_poll(within_idle,now,
+            || -> (value: R) ensures poll.ensures((selected,envelope),value)
+            { poll(selected,envelope) },
+        )
+    } else { None };
+    transport_poll_result(observed,deny)
+}
+
+
+}

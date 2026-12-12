@@ -75,6 +75,7 @@ pub(in crate::kernel_router::admin) async fn quota_set(
         kernel,
         AdminAuditEntry {
             caller,
+            caller_uid: authorization.and_then(|request| request.expected_uid),
             method: "admin.quota.set",
             required_cap,
             device_key_id,

@@ -1,0 +1,495 @@
+//! Bind registry removal and cleanup to the drained lease.
+
+use vstd::prelude::*;
+
+verus! {
+
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) enum ListenerPoll<S> { Accepted(S), Retry, Retire }
+
+/// Only a classified transient accept error keeps the listener serving.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn accept_outcome<S, E, Retry>(result: Result<S, E>, retry: Retry) -> (outcome: ListenerPoll<S>)
+    where Retry: FnOnce(&E) -> bool,
+    requires result matches Err(error) ==> retry.requires((&error,)),
+    ensures match result {
+        Ok(stream) => outcome matches ListenerPoll::Accepted(accepted) && accepted == stream,
+        Err(error) => !(outcome is Accepted) && retry.ensures((&error,), outcome is Retry),
+    },
+{
+    match result {
+        Ok(stream) => ListenerPoll::Accepted(stream),
+        Err(error) if retry(&error) => ListenerPoll::Retry,
+        Err(_) => ListenerPoll::Retire,
+    }
+}
+
+/// Stop the accept loop once the selected lease is no longer live.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn expiry_ends_listener<L, Live>(lease: &L, live: Live) -> (expired: bool)
+    where Live: FnOnce(&L) -> bool,
+    requires live.requires((lease,)),
+    ensures live.ensures((lease,), !expired),
+{
+    !live(lease)
+}
+
+/// Observe only the receiver selected for the lease carried into the wait.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn select_listener_exit<L, R, Select>(lease: &L, select: Select)
+    -> (selected: (&L, R))
+    where Select: FnOnce(&L) -> R,
+    requires select.requires((lease,)),
+    ensures selected.0 == lease, select.ensures((lease,), selected.1),
+{
+    (lease, select(lease))
+}
+
+/// Values delivered by the channel do not witness listener exit.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn observe_listener_exit<L, V>(
+    lease: L, observation: &Result<V, ()>,
+) -> (exited: Option<L>)
+    ensures exited == match observation { Ok(_) => None, Err(()) => Some(lease) },
+{
+    match observation {
+        Ok(_) => None,
+        Err(()) => Some(lease),
+    }
+}
+
+/// Use the selected listener's exit evidence before consulting either drain.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn acknowledge_listener_drain<T, Drain>(
+    listener_matches: bool, subject: T, drain: Drain,
+) -> (confirmed: Option<T>)
+    where Drain: FnOnce(T) -> Option<T>,
+    requires listener_matches ==> drain.requires((subject,)),
+    ensures
+        !listener_matches ==> confirmed.is_none(),
+        listener_matches ==> drain.ensures((subject,), confirmed),
+{
+    if listener_matches { drain(subject) } else { None }
+}
+
+/// Continue retirement only with drain evidence bound to the lease.
+pub(crate) fn retire_after_drain<T, R, E, Reject, Retire>(
+    drained: Option<T>, reject: Reject, retire: Retire,
+) -> (result: Result<R, E>)
+    where Reject: FnOnce() -> E, Retire: FnOnce(T) -> Result<R, E>,
+    requires drained.is_none() ==> reject.requires(()),
+        drained matches Some(subject) ==> retire.requires((subject,)),
+    ensures match drained {
+        None => result matches Err(error) && reject.ensures((), error),
+        Some(subject) => retire.ensures((subject,), result),
+    },
+{
+    match drained {
+        None => Err(reject()),
+        Some(subject) => retire(subject),
+    }
+}
+
+/// Construct a native probe for the selected lease's endpoint.
+#[cfg(any(windows, verus_keep_ghost))]
+pub(crate) fn select_endpoint_probe<L, P, Work, Endpoint, Probe>(
+    lease: &L, endpoint: Endpoint, probe: Probe,
+) -> (selected: (&L, Work))
+    where Endpoint: FnOnce(&L) -> P, Probe: FnOnce(P) -> Work,
+    requires endpoint.requires((lease,)),
+        forall|path: P| #[trigger] endpoint.ensures((lease,), path) ==> probe.requires((path,)),
+    ensures exists|path: P, work: Work|
+        #[trigger] endpoint.ensures((lease,), path) && #[trigger] probe.ensures((path,), work)
+            && selected == (lease, work),
+{
+    let path = endpoint(lease);
+    let work = probe(path);
+    let selected = (lease, work);
+    proof {
+        assert(exists|target: P, pending: Work| #[trigger] endpoint.ensures((lease,), target)
+            && #[trigger] probe.ensures((target,), pending) && selected == (lease, pending)) by {
+            assert(endpoint.ensures((lease,), path) && probe.ensures((path,), work));
+        }
+    }
+    selected
+}
+
+/// A Windows probe finishes the wait only when it reports absence.
+#[cfg(any(windows, verus_keep_ghost))]
+pub(crate) fn endpoint_absent<E>(observed: Result<bool,E>) -> (out:Result<bool,E>)
+    ensures out == match observed { Ok(present) => Ok(!present), Err(error) => Err(error) },
+{
+    match observed { Ok(present) => Ok(!present), Err(error) => Err(error) }
+}
+
+/// Forward drain evidence only after the endpoint absence observation succeeds.
+#[cfg(any(windows, verus_keep_ghost))]
+pub(crate) fn endpoint_observed<D, E>(endpoint: Result<(), E>, drain: D)
+    -> (outcome: Result<D, E>)
+    ensures outcome == match endpoint { Ok(()) => Ok(drain), Err(error) => Err(error) },
+{
+    match endpoint {
+        Ok(()) => Ok(drain),
+        Err(error) => Err(error),
+    }
+}
+
+/// Keep a failed cleanup or registry removal from becoming a receipt.
+pub(crate) fn retirement_receipt<I, E>(id: I, result: Result<bool, E>) -> (receipt: Result<I, E>)
+    ensures receipt == match result { Ok(_) => Ok(id), Err(error) => Err(error) },
+{
+    match result {
+        Ok(_) => Ok(id),
+        Err(error) => Err(error),
+    }
+}
+
+/// Invoke the success renderer only with a confirmed retirement receipt.
+pub(crate) fn render_revocation<R, E, Reply, Render, Refuse>(
+    outcome: Result<R, E>, render: Render, refuse: Refuse,
+) -> (reply: Reply)
+    where Render: FnOnce(R) -> Reply, Refuse: FnOnce(E) -> Reply,
+    requires match outcome {
+        Ok(receipt) => render.requires((receipt,)),
+        Err(error) => refuse.requires((error,)),
+    },
+    ensures match outcome {
+        Ok(receipt) => render.ensures((receipt,), reply),
+        Err(error) => refuse.ensures((error,), reply),
+    },
+{
+    match outcome {
+        Ok(receipt) => render(receipt),
+        Err(error) => refuse(error),
+    }
+}
+
+/// Retain the exact authorized allocation for retirement, including stale entries.
+pub(crate) fn retirement_target<L, E, Missing>(
+    selected: Result<Option<L>, E>, missing: Missing,
+) -> (target: Result<L, E>)
+    where Missing: FnOnce() -> E,
+    requires selected == Ok(None) ==> missing.requires(()),
+    ensures match selected {
+        Ok(Some(lease)) => target == Ok(lease),
+        Ok(None) => target matches Err(error) && missing.ensures((), error),
+        Err(error) => target == Err(error),
+    },
+{
+    match selected {
+        Ok(Some(lease)) => Ok(lease),
+        Ok(None) => Err(missing()),
+        Err(error) => Err(error),
+    }
+}
+
+/// A registry lookup distinguishes a completed removal from a replacement.
+pub(crate) enum RegistryObservation { Absent, Selected, Replacement }
+
+impl RegistryObservation {
+    /// Classify the slot while its registry access guard is still held.
+    pub(crate) fn observe<L, Matches>(current: Option<L>, selected: &L, matches: Matches)
+        -> (observation: Self)
+        where Matches: FnOnce(&L, &L) -> bool,
+        requires current matches Some(lease) ==> matches.requires((&lease, selected)),
+        ensures
+            (observation is Absent) == current.is_none(),
+            current matches Some(lease) ==> matches.ensures((&lease, selected), observation is Selected),
+    {
+        match current {
+            None => Self::Absent,
+            Some(lease) if matches(&lease, selected) => Self::Selected,
+            Some(_) => Self::Replacement,
+        }
+    }
+
+    pub(crate) fn select<E>(self, replaced: E) -> (result: Result<bool, E>)
+        ensures result == match self {
+            Self::Absent => Ok(false),
+            Self::Selected => Ok(true),
+            Self::Replacement => Err(replaced),
+        },
+    {
+        match self {
+            Self::Absent => Ok(false),
+            Self::Selected => Ok(true),
+            Self::Replacement => Err(replaced),
+        }
+    }
+}
+
+/// Confirm that the registry removed the selected mount key and allocation.
+pub(crate) fn confirm_registry_removal<I, L, E, Remove, Missing>(
+    id: &I, lease: &L, remove: Remove, missing: Missing,
+) -> (result: Result<(), E>)
+    where Remove: FnOnce(&I, &L) -> bool, Missing: FnOnce() -> E,
+    requires remove.requires((id, lease)),
+        remove.ensures((id, lease), false) ==> missing.requires(()),
+    ensures remove.ensures((id, lease), result.is_ok()),
+        result matches Err(error) ==> missing.ensures((), error),
+{
+    if remove(id, lease) { Ok(()) } else { Err(missing()) }
+}
+
+/// Clean the selected lease before releasing its registry slot. A failed
+/// cleanup preserves the slot so another retirement attempt can retry it.
+pub(crate) fn cleanup_before_removal<I, L, Cleanup, Remove>(
+    id: &I,
+    lease: &L,
+    observation: RegistryObservation,
+    replaced: String,
+    cleanup: Cleanup,
+    remove: Remove,
+) -> (result: Result<bool, String>)
+    where Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
+    requires
+        observation is Selected ==> cleanup.requires((lease,)),
+        observation is Selected && cleanup.ensures((lease,), Ok(()))
+            ==> remove.requires((id, lease)),
+    ensures match observation {
+        RegistryObservation::Absent => result == Ok(false),
+        RegistryObservation::Replacement => result == Err(replaced),
+        RegistryObservation::Selected => match result {
+            Ok(false) => false,
+            Ok(true) => cleanup.ensures((lease,), Ok(())) && remove.ensures((id, lease), Ok(())),
+            Err(error) => cleanup.ensures((lease,), Err(error))
+                || cleanup.ensures((lease,), Ok(())) && remove.ensures((id, lease), Err(error)),
+        },
+    },
+{
+    if !observation.select(replaced)? {
+        return Ok(false);
+    }
+    cleanup(lease)?;
+    remove(id, lease)?;
+    Ok(true)
+}
+
+/// Bind the retirement receipt to the same subject passed to cleanup and removal.
+pub(crate) fn cleanup_and_acknowledge<I, L, Cleanup, Remove>(
+    id: I, lease: &L, observation: RegistryObservation, replaced: String,
+    cleanup: Cleanup, remove: Remove,
+) -> (receipt: Result<I, String>)
+    where Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
+    requires
+        observation is Selected ==> cleanup.requires((lease,)),
+        observation is Selected && cleanup.ensures((lease,), Ok(()))
+            ==> remove.requires((&id, lease)),
+    ensures match observation {
+        RegistryObservation::Absent => receipt == Ok(id),
+        RegistryObservation::Replacement => receipt == Err(replaced),
+        RegistryObservation::Selected => match receipt {
+            Ok(confirmed) => confirmed == id && cleanup.ensures((lease,), Ok(()))
+                && remove.ensures((&id, lease), Ok(())),
+            Err(error) => cleanup.ensures((lease,), Err(error))
+                || cleanup.ensures((lease,), Ok(())) && remove.ensures((&id, lease), Err(error)),
+        },
+    },
+{
+    let outcome = cleanup_before_removal(&id, lease, observation, replaced, cleanup, remove);
+    retirement_receipt(id, outcome)
+}
+
+/// Pass both cleanup paths from the retired lease to the same removal.
+pub(crate) fn remove_selected_paths<'a, L, P, R, Paths, Remove>(
+    lease: &'a L, paths: Paths, remove: Remove,
+) -> (result: R)
+    where Paths: FnOnce(&'a L) -> (P, P), Remove: FnOnce(P, P) -> R,
+    requires paths.requires((lease,)),
+        forall|root: P, endpoint: P| #[trigger] paths.ensures((lease,), (root, endpoint))
+            ==> remove.requires((root, endpoint)),
+    ensures exists|root: P, endpoint: P|
+        #[trigger] paths.ensures((lease,), (root, endpoint))
+        && #[trigger] remove.ensures((root, endpoint), result),
+{
+    let (root, endpoint) = paths(lease);
+    let result = remove(root, endpoint);
+    proof {
+        assert(exists|selected_root: P, selected_endpoint: P|
+            #[trigger] paths.ensures((lease,), (selected_root, selected_endpoint))
+            && #[trigger] remove.ensures((selected_root, selected_endpoint), result)) by {
+            assert(paths.ensures((lease,), (root, endpoint))
+                && remove.ensures((root, endpoint), result));
+        }
+    }
+    result
+}
+
+/// Retry may treat a missing resource as completed. Preserve all other errors.
+pub(crate) fn absent_is_removed<E, Absent: FnOnce(&E) -> bool>(
+    removal: Result<(), E>, absent: Absent,
+) -> (result: Result<(), E>)
+    requires removal matches Err(error) ==> absent.requires((&error,)),
+    ensures match removal {
+        Ok(()) => result == Ok(()),
+        Err(error) => exists|missing: bool|
+            #[trigger] absent.ensures((&error,), missing)
+            && result == if missing { Ok(()) } else { Err(error) },
+    },
+{
+    let Err(error) = removal else { return Ok(()); };
+    let missing = absent(&error);
+    let result = if missing { Ok(()) } else { Err(error) };
+    proof {
+        assert(exists|observed: bool| #[trigger] absent.ensures((&error,), observed)
+            && result == if observed { Ok(()) } else { Err(error) }) by {
+            assert(absent.ensures((&error,), missing));
+        }
+    }
+    result
+}
+
+/// Proceed with the next removal only when the preceding adapter succeeded.
+pub(crate) fn remove_after<P: ?Sized, E, Remove: FnOnce(&P) -> Result<(), E>>(
+    previous: Result<(), E>, path: &P, remove: Remove,
+) -> (result: Result<(), E>)
+    requires previous.is_ok() ==> remove.requires((path,)),
+    ensures match previous {
+        Err(error) => result == Err(error),
+        Ok(()) => remove.ensures((path,), result),
+    },
+{
+    match previous {
+        Err(error) => Err(error),
+        Ok(()) => remove(path),
+    }
+}
+
+/// Continue resource cleanup after the endpoint result, keeping the original root.
+pub(crate) fn finish_resource_cleanup<P: ?Sized, E, Prepare, Manifest, Root>(
+    endpoint: Result<(), E>, root: &P, prepare: Prepare, manifest: Manifest, directory: Root,
+) -> (result: Result<(), E>)
+    where Prepare: FnOnce(&P) -> Result<(), E>, Manifest: FnOnce(&P) -> Result<(), E>,
+        Root: FnOnce(&P) -> Result<(), E>,
+    requires
+        endpoint.is_ok() ==> prepare.requires((root,)),
+        forall|prepared: Result<(), E>| endpoint.is_ok() && prepare.ensures((root,), prepared) && prepared.is_ok()
+            ==> manifest.requires((root,)),
+        forall|prepared: Result<(), E>, removed: Result<(), E>| endpoint.is_ok()
+            && prepare.ensures((root,), prepared) && prepared.is_ok()
+            && manifest.ensures((root,), removed) && removed.is_ok() ==> directory.requires((root,)),
+    ensures match endpoint {
+        Err(error) => result == Err(error),
+        Ok(()) => exists|prepared: Result<(), E>| prepare.ensures((root,), prepared)
+            && match prepared {
+                Err(error) => result == Err(error),
+                Ok(()) => exists|removed: Result<(), E>| manifest.ensures((root,), removed)
+                    && match removed {
+                        Err(error) => result == Err(error),
+                        Ok(()) => directory.ensures((root,), result),
+                    },
+            },
+    },
+{
+    let prepared = remove_after(endpoint, root, prepare);
+    let removed = remove_after(prepared, root, manifest);
+    remove_after(removed, root, directory)
+}
+
+/// Transfer the accepted stream only with the issuing kernel and a permit.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn admit_connection<K, S, P, Admit>(kernel: Option<K>, stream: S, admit: Admit)
+    -> (result: Result<(K, S, P), S>)
+    where Admit: FnOnce() -> Option<P>,
+    requires kernel.is_some() ==> admit.requires(()),
+    ensures match result {
+        Ok((owner, accepted, permit)) => kernel == Some(owner) && accepted == stream
+            && admit.ensures((), Some(permit)),
+        Err(unused) => unused == stream && (kernel.is_none() || admit.ensures((), None)),
+    },
+{
+    let Some(kernel) = kernel else { return Err(stream); };
+    match admit() {
+        Some(permit) => Ok((kernel, stream, permit)),
+        None => Err(stream),
+    }
+}
+
+/// A refused stream is closed without handing it to a connection task.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn handoff_connection<K, S, P, Admit, Close>(
+    kernel: Option<K>, stream: S, admit: Admit, close: Close,
+) -> (result: Option<(K, S, P)>)
+    where Admit: FnOnce() -> Option<P>, Close: FnOnce(S),
+    requires kernel.is_some() ==> admit.requires(()), close.requires((stream,)),
+    ensures match result {
+        Some((owner, accepted, permit)) => kernel == Some(owner) && accepted == stream
+            && admit.ensures((), Some(permit)),
+        None => close.ensures((stream,), ()) && (kernel.is_none() || admit.ensures((), None)),
+    },
+{
+    match admit_connection(kernel, stream, admit) {
+        Ok(connection) => Some(connection),
+        Err(unused) => {
+            close(unused);
+            None
+        },
+    }
+}
+
+/// Start a task only with a connection permit for the selected lease.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn start_connection<K, L, S, P, T, Match, Start, Refuse>(
+    admitted: (K, S, P), lease: L, matches: Match, start: Start, refuse: Refuse,
+) -> (task: Option<T>)
+    where Match: FnOnce(&P, &L) -> bool, Start: FnOnce(K, L, S, P) -> T, Refuse: FnOnce(S, P),
+    requires matches.requires((&admitted.2, &lease)),
+        start.requires((admitted.0, lease, admitted.1, admitted.2)),
+        refuse.requires((admitted.1, admitted.2)),
+    ensures matches.ensures((&admitted.2, &lease), task.is_some()),
+        task matches Some(value) ==> start.ensures((admitted.0, lease, admitted.1, admitted.2), value),
+{
+    let (kernel, stream, permit) = admitted;
+    if matches(&permit, &lease) {
+        Some(start(kernel, lease, stream, permit))
+    } else {
+        // Keep endpoint closure ahead of releasing even a refused permit.
+        refuse(stream, permit);
+        None
+    }
+}
+
+/// Close the native transport before making exit observable to waiters.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn close_before_release<L, E, Receipt, R, Close, Signal>(
+    listener: L,
+    exit: E,
+    close: Close,
+    signal: Signal,
+) -> (result: R)
+    where Close: FnOnce(L) -> Receipt, Signal: FnOnce(E, Receipt) -> R,
+    requires
+        close.requires((listener,)),
+        forall|receipt: Receipt| close.ensures((listener,), receipt)
+            ==> signal.requires((exit, receipt)),
+    ensures exists|receipt: Receipt| close.ensures((listener,), receipt)
+        && signal.ensures((exit, receipt), result),
+{
+    let receipt = close(listener);
+    signal(exit, receipt)
+}
+
+/// Consume the socket and exit signal before closing either one.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn close_listener_once<L, E, Receipt, R, Close, Signal>(
+    transport: &mut Option<(L, E)>, close: Close, signal: Signal,
+) -> (result: Option<R>)
+    where Close: FnOnce(L) -> Receipt, Signal: FnOnce(E, Receipt) -> R,
+    requires (*old(transport)) matches Some((socket, exit)) ==>
+        close.requires((socket,))
+        && forall|receipt: Receipt| close.ensures((socket,), receipt)
+            ==> signal.requires((exit, receipt)),
+    ensures final(transport).is_none(),
+        match *old(transport) {
+            None => result.is_none(),
+            Some((socket, exit)) => result matches Some(value)
+                && exists|receipt: Receipt| close.ensures((socket,), receipt)
+                    && signal.ensures((exit, receipt), value),
+        },
+{
+    let (socket, exit) = transport.take()?;
+    Some(close_before_release(socket, exit, close, signal))
+}
+
+
+}

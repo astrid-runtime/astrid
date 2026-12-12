@@ -13,6 +13,7 @@ use astrid_core::UplinkProfile;
 use astrid_core::kernel_api::CommandKind;
 
 mod capabilities;
+mod capability_value;
 mod topics;
 
 pub use capabilities::{CapabilitiesDef, CapabilityExpansion};

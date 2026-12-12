@@ -81,6 +81,8 @@ impl HostAuditSink for ApprovalSink {
                     .unwrap()
                     .push((request_id.to_owned(), entry_id.clone()));
                 HostAuditReceipt {
+                    http_request: None,
+                    principal_uid: None,
                     sequence: None,
                     entry_id: Some(entry_id),
                 }

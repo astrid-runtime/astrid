@@ -1,0 +1,284 @@
+//! Bind mount resource cleanup and registry removal to retirement receipts.
+use vstd::prelude::*;
+
+verus! {
+
+// The actual endpoint failure must reach the receipt boundary without registry removal.
+fn failed_endpoint_cannot_acknowledge_mount_retirement<Prepare, Manifest, Root, Remove>(
+    id: u64, root: u64, error: String, prepare: Prepare, manifest: Manifest,
+    directory: Root, remove: Remove,
+) -> (receipt: Result<u64, String>)
+    where Prepare: FnOnce(&u64) -> Result<(), String>, Manifest: FnOnce(&u64) -> Result<(), String>,
+        Root: FnOnce(&u64) -> Result<(), String>, Remove: FnOnce(&u64, &u64) -> Result<(), String>,
+    ensures receipt == Err(error),
+{
+    crate::mount_retirement::cleanup_and_acknowledge(
+        id, &root, crate::mount_retirement::RegistryObservation::Selected, String::new(),
+        |selected: &u64| -> (outcome: Result<(), String>)
+            requires *selected == root,
+            ensures outcome == Err(error),
+        {
+            crate::mount_retirement::finish_resource_cleanup(
+                Err(error), selected, prepare, manifest, directory,
+            )
+        },
+        remove,
+    )
+}
+
+// Once the endpoint is absent, failure to prepare the resource directory
+// still stops retirement. Windows uses this stage to retire the private lock.
+fn failed_transaction_lock_retirement_withholds_receipt<Manifest, Root, Remove>(
+    id: u64, root: u64, failure: String, manifest: Manifest, directory: Root, remove: Remove,
+) -> (receipt: Result<u64, String>)
+    where Manifest: FnOnce(&u64) -> Result<(), String>, Root: FnOnce(&u64) -> Result<(), String>,
+        Remove: FnOnce(&u64, &u64) -> Result<(), String>,
+    ensures receipt == Err(failure),
+{
+    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge, finish_resource_cleanup};
+    cleanup_and_acknowledge(id, &root, RegistryObservation::Selected, String::new(),
+        |selected: &u64| -> (outcome: Result<(), String>)
+            requires *selected == root
+            ensures outcome == Err(failure)
+        {
+            finish_resource_cleanup(Ok(()), selected,
+                |path: &u64| -> (prepared: Result<(), String>)
+                    requires *path == root
+                    ensures prepared == Err(failure)
+                { Err(failure) },
+                manifest, directory,
+            )
+        },
+        remove,
+    )
+}
+
+// An absent endpoint on retry permits cleanup of the same root and acknowledgement
+// only after removal of the selected registry allocation has been confirmed.
+fn retry_acknowledges_only_the_selected_mount(
+    id: u64, lease: u64, removed: bool,
+) -> (receipt: Result<u64, String>)
+    ensures receipt.is_ok() == removed,
+        receipt matches Ok(confirmed) ==> confirmed == id,
+{
+    use crate::mount_retirement::{
+        RegistryObservation, absent_is_removed, cleanup_and_acknowledge,
+        confirm_registry_removal, finish_resource_cleanup,
+    };
+    cleanup_and_acknowledge(
+        id, &lease, RegistryObservation::Selected, String::new(),
+        |selected: &u64| -> (result: Result<(), String>)
+            requires *selected == lease,
+            ensures result == Ok(()),
+        {
+            let endpoint = absent_is_removed(Err(String::new()), |_: &String| -> (out: bool) ensures out, { true });
+            finish_resource_cleanup(
+                endpoint, selected,
+                |root: &u64| -> (result: Result<(), String>)
+                    requires *root == lease, ensures result == Ok(()) { Ok(()) },
+                |root: &u64| -> (result: Result<(), String>)
+                    requires *root == lease, ensures result == Ok(()) { Ok(()) },
+                |root: &u64| -> (result: Result<(), String>)
+                    requires *root == lease, ensures result == Ok(()) { Ok(()) },
+            )
+        },
+        |key: &u64, selected: &u64| -> (result: Result<(), String>)
+            requires *key == id, *selected == lease,
+            ensures result.is_ok() == removed,
+        {
+            let result = confirm_registry_removal(
+                key, selected,
+                |actual: &u64, allocation: &u64| -> (done: bool)
+                    requires *actual == id, *allocation == lease,
+                    ensures done == removed { removed },
+                || String::new(),
+            );
+            assert(result.is_ok() == removed);
+            result
+        },
+    )
+}
+
+// The Windows retry must pass the fresh observation before taking the
+// already-absent endpoint path and removing the original registry allocation.
+fn windows_endpoint_retry_acknowledges_only_the_selected_mount(
+    endpoint: Result<(), String>, id: u64, lease: u64, removed: bool,
+) -> (receipt: Result<u64, String>)
+    ensures match endpoint {
+        Err(error) => receipt == Err(error),
+        Ok(()) => receipt.is_ok() == removed,
+    },
+    receipt matches Ok(confirmed) ==> confirmed == id,
+{
+    let (id, lease) = crate::mount_retirement::endpoint_observed(endpoint, (id, lease))?;
+    retry_acknowledges_only_the_selected_mount(id, lease, removed)
+}
+
+// A stale retry cannot touch either allocation once its registry slot was replaced.
+fn replaced_slot_refuses_mount_retry_before_resource_cleanup<Cleanup, Remove>(
+    id: u64, original: u64, replacement: u64, replaced: String,
+    cleanup: Cleanup, remove: Remove,
+) -> (receipt: Result<u64, String>)
+    where Cleanup: FnOnce(&u64) -> Result<(), String>,
+        Remove: FnOnce(&u64, &u64) -> Result<(), String>,
+    requires original != replacement,
+    ensures receipt == Err(replaced),
+{
+    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge};
+    let observed = RegistryObservation::observe(
+        Some(replacement),
+        &original,
+        |current: &u64, selected: &u64| -> (matches: bool)
+            ensures matches == (*current == *selected) { *current == *selected },
+    );
+    cleanup_and_acknowledge(id, &original, observed, replaced, cleanup, remove)
+}
+
+// A successful wait for the original pipe to disappear cannot authorize
+// removal when the registry now contains a different allocation.
+fn windows_endpoint_retry_refuses_replacement<Cleanup, Remove>(
+    endpoint: Result<(), String>, id: u64, original: u64, replacement: u64,
+    replaced: String, cleanup: Cleanup, remove: Remove,
+) -> (receipt: Result<u64, String>)
+    where Cleanup: FnOnce(&u64) -> Result<(), String>,
+        Remove: FnOnce(&u64, &u64) -> Result<(), String>,
+    requires original != replacement,
+    ensures receipt == match endpoint {
+        Err(error) => Err(error), Ok(()) => Err(replaced),
+    },
+{
+    let (id, original) = crate::mount_retirement::endpoint_observed(endpoint, (id, original))?;
+    replaced_slot_refuses_mount_retry_before_resource_cleanup(
+        id, original, replacement, replaced, cleanup, remove,
+    )
+}
+
+fn unconfirmed_native_removal_refuses_mount_receipt(
+    id: u64, lease: u64, missing: String,
+) -> (receipt: Result<u64, String>)
+    ensures receipt == Err(missing),
+{
+    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge, confirm_registry_removal};
+    cleanup_and_acknowledge(id, &lease, RegistryObservation::Selected, String::new(),
+        |_: &u64| -> (out: Result<(), String>) ensures out.is_ok() { Ok(()) },
+        |key: &u64, selected: &u64| -> (out: Result<(), String>)
+            requires *key == id, *selected == lease
+            ensures out == Err(missing)
+        {
+            confirm_registry_removal(key, selected,
+                |actual: &u64, allocation: &u64| -> (removed: bool)
+                    requires *actual == id, *allocation == lease
+                    ensures !removed
+                { false },
+                || -> (error: String) ensures error == missing { missing })
+        })
+}
+
+fn finish_selected_mount_receipt<I, L, Cleanup, Remove>(id: I, lease: &L,
+    cleanup: Cleanup, remove: Remove) -> (receipt: Result<I, String>)
+    where Cleanup: FnOnce(&L) -> Result<(), String>, Remove: FnOnce(&I, &L) -> Result<(), String>,
+    requires cleanup.requires((lease,)),
+        cleanup.ensures((lease,), Ok(())) ==> remove.requires((&id, lease)),
+    ensures match receipt {
+        Ok(confirmed) => confirmed == id && cleanup.ensures((lease,), Ok(()))
+            && remove.ensures((&id, lease), Ok(())),
+        Err(error) => cleanup.ensures((lease,), Err(error))
+            || cleanup.ensures((lease,), Ok(())) && remove.ensures((&id, lease), Err(error)),
+    },
+{
+    crate::mount_retirement::cleanup_and_acknowledge(id, lease,
+        crate::mount_retirement::RegistryObservation::Selected, String::new(), cleanup, remove)
+}
+
+// A retirement already acknowledged by another worker is idempotent, while
+// a subsequent explicit request must go through a fresh registry lookup.
+fn absent_retry_preserves_internal_receipt_but_refuses_explicit_request<L, Cleanup, Remove>(
+    id: u64, lease: &L, missing: String, cleanup: Cleanup, remove: Remove,
+) -> (result: (Result<u64, String>, Result<L, String>))
+    where Cleanup: FnOnce(&L) -> Result<(), String>,
+        Remove: FnOnce(&u64, &L) -> Result<(), String>,
+    ensures result == (Ok(id), Err(missing)),
+{
+    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge, retirement_target};
+    let receipt = cleanup_and_acknowledge(
+        id, lease, RegistryObservation::Absent, String::new(), cleanup, remove,
+    );
+    let request = retirement_target(
+        Ok(None::<L>), || -> (error: String) ensures error == missing { missing },
+    );
+    (receipt, request)
+}
+
+// A failed Windows wait prevents the in-flight retry from acknowledging
+// even an absent slot. A fresh request still uses its own absent lookup.
+fn windows_absent_slot_retry_keeps_explicit_lookup_separate<L, Cleanup, Remove>(
+    endpoint: Result<(), String>, id: u64, lease: &L, missing: String,
+    cleanup: Cleanup, remove: Remove,
+) -> (result: (Result<u64, String>, Result<L, String>))
+    where Cleanup: FnOnce(&L) -> Result<(), String>,
+        Remove: FnOnce(&u64, &L) -> Result<(), String>,
+    ensures result.0 == match endpoint { Err(error) => Err(error), Ok(()) => Ok(id) },
+        result.1 == Err(missing),
+{
+    use crate::mount_retirement::{endpoint_observed, retirement_target};
+    match endpoint_observed(endpoint, (id, lease)) {
+        Ok((selected, allocation)) => absent_retry_preserves_internal_receipt_but_refuses_explicit_request(
+            selected, allocation, missing, cleanup, remove,
+        ),
+        Err(error) => {
+            let request = retirement_target(
+                Ok(None::<L>), || -> (error: String) ensures error == missing { missing },
+            );
+            (Err(error), request)
+        },
+    }
+}
+
+// Only the exact registry allocation bound to the caller may become an
+// explicit retirement target. An authorized cross-owner request still needs a row.
+pub(super) fn resolve_explicit_revocation_target<L, E>(
+    id: u64, current: Option<L>, issued: Option<[u8; 32]>, caller: Option<[u8; 32]>,
+    cross_owner: bool, missing: E, denied: E,
+) -> (target: Result<L, E>)
+    ensures target == match current {
+        None => Err(missing),
+        Some(lease) => if cross_owner
+            || (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@)
+        { Ok(lease) } else { Err(denied) },
+    },
+{
+    use crate::storage_lease_requester::{authorize_management_lease, resolve_live_entry};
+    let selected = resolve_live_entry(
+        &id,
+        |requested: &u64| -> (row: Option<L>) requires *requested == id
+            ensures row == current { current },
+        |observed: L| -> (out: Result<L, E>)
+            ensures out == if cross_owner
+                || (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@)
+            { Ok(observed) } else { Err(denied) },
+        {
+            authorize_management_lease(
+                observed, issued, cross_owner,
+                || -> (resolved: Option<[u8; 32]>) ensures resolved == caller { caller },
+                || -> (error: E) ensures error == denied { denied },
+            )
+        },
+    );
+    crate::mount_retirement::retirement_target(
+        selected, || -> (error: E) ensures error == missing { missing },
+    )
+}
+
+fn cleanup_paths_belong_to_the_retired_lease(lease: &(u64, u64, u64)) -> (paths: (u64, u64))
+    ensures paths == (lease.1, lease.2),
+{
+    crate::mount_retirement::remove_selected_paths(
+        lease,
+        |lease: &(u64, u64, u64)| -> (out: (u64, u64))
+            ensures out == (lease.1, lease.2), { (lease.1, lease.2) },
+        |root: u64, endpoint: u64| -> (out: (u64, u64))
+            ensures out == (root, endpoint), { (root, endpoint) },
+    )
+}
+
+}

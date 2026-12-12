@@ -2,7 +2,9 @@
 use std::borrow::Borrow;
 
 use crate::engine::{KvProjectionEngine, KvProjectionError, RootTransaction};
-use crate::storage_model::{ModelError, ObjectId, RootGeneration, RootState};
+use crate::storage_model::{ModelError, ObjectId, RootState};
+
+use super::commit_receipt::{self, Mismatch};
 use crate::{StorageError, StorageResult};
 
 /// Reject a crossed owner before an engine can commit or publish a checkpoint cache.
@@ -28,21 +30,13 @@ fn validate_root(
     commit: ObjectId,
     root: RootState,
 ) -> Result<RootState, KvProjectionError> {
-    if root.commit != commit {
-        return Err(KvProjectionError::Engine(
-            "KV engine returned a root for a different commit".to_owned(),
-        ));
-    }
-    let generation = match expected {
-        Some(prior) => prior.generation.checked_next(),
-        None => Some(RootGeneration::INITIAL),
-    };
-    if Some(root.generation) != generation {
-        return Err(KvProjectionError::Engine(
-            "KV engine returned a root with an unexpected generation".to_owned(),
-        ));
-    }
-    Ok(root)
+    commit_receipt::validate(expected, commit, root).map_err(|error| {
+        let message = match error {
+            Mismatch::Commit => "KV engine returned a root for a different commit",
+            Mismatch::Generation => "KV engine returned a root with an unexpected generation",
+        };
+        KvProjectionError::Engine(message.to_owned())
+    })
 }
 
 /// Capture the transaction's owner and commit before handing it to the engine.

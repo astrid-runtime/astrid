@@ -6,7 +6,18 @@ async fn partial_cleanup_can_be_retried_without_reopening_the_lease() {
     let home = astrid_core::dirs::AstridHome::from_path(root.path().join(".astrid"));
     let kernel = crate::test_kernel_with_home(home).await;
     let caller = PrincipalId::default();
-    let lease = issue_read_only(&kernel, &caller, &root.path().join("mount")).await;
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        root.path().join("mount"),
+    )
+    .await
+    .unwrap();
     let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
     let retained = lease.resource_path.join("retained");
     std::fs::write(&retained, b"keep").unwrap();

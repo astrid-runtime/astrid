@@ -36,6 +36,8 @@ use tokio_util::sync::CancellationToken;
 use wasmtime::Store;
 use wasmtime::component::{Instance, InstancePre};
 
+mod return_policy;
+
 use super::accounted_store::AccountedStore;
 use super::host_state::HostState;
 use crate::error::{CapsuleError, CapsuleResult};
@@ -74,8 +76,12 @@ impl InstantiationEpochPolicy {
             Self::Exempt { rearm_ticks } => {
                 debug_assert!(rearm_ticks > 0, "exempt epoch window must be non-zero");
                 store.set_epoch_deadline(rearm_ticks);
-                store.epoch_deadline_callback(move |_store| {
-                    Ok(wasmtime::UpdateDeadline::Continue(rearm_ticks))
+                store.epoch_deadline_callback(move |store| {
+                    Ok(if store.data().private_reply.is_retired() {
+                        wasmtime::UpdateDeadline::Interrupt
+                    } else {
+                        wasmtime::UpdateDeadline::Continue(rearm_ticks)
+                    })
                 });
             },
         }
@@ -298,7 +304,7 @@ impl CapsuleInstancePool {
             pooled: Some(pooled),
             available: Arc::clone(&self.available),
             reset_resources_on_return: self.reset_resources_on_return,
-            reusable: true,
+            call_state: return_policy::CheckoutState::Idle,
             _permit: permit,
         })
     }
@@ -306,23 +312,27 @@ impl CapsuleInstancePool {
     /// Close future checkouts and release the Stores returned by drained calls.
     pub(super) async fn retire_stores(&self) {
         self.permits.close();
-        if let Some(task) = &self.evict_task {
-            task.abort();
-            while !task.is_finished() {
-                tokio::task::yield_now().await;
-            }
-        }
-        let stores = {
-            let mut available = self.available.lock().expect("instance pool mutex poisoned");
-            std::mem::take(&mut *available)
+        self.evict_task.iter().for_each(JoinHandle::abort);
+        let release = || {
+            super::worker_join::detach_idle_stores(
+                &mut *self.available.lock().expect("poisoned pool"),
+                VecDeque::new(),
+            )
         };
-        drop(stores);
+        loop {
+            if let Some(stores) = super::worker_join::finish_pool_retirement(
+                &self.evict_task,
+                JoinHandle::is_finished,
+                release,
+            ) {
+                drop(stores);
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
     }
 
-    /// Invoke the production Store factory twice.
-    ///
-    /// The load path captures that factory. Calling it here is what fails if
-    /// two Stores are handed one shared identity registry.
+    /// Invoke the production factory twice to detect shared Store identity state.
     #[cfg(test)]
     pub(super) fn two_factory_states(&self) -> (HostState, HostState) {
         let first = (self.builder.make_state)();
@@ -405,17 +415,17 @@ pub(super) struct PoolCheckout {
     /// Mirrors [`CapsuleInstancePool::reset_resources_on_return`]; copied at
     /// checkout so the drop path needs no back-pointer to the pool.
     reset_resources_on_return: bool,
-    reusable: bool,
+    call_state: return_policy::CheckoutState,
     _permit: OwnedSemaphorePermit,
 }
 
 impl PoolCheckout {
     pub(super) fn begin_call(&mut self) {
-        self.reusable = false;
+        self.call_state.begin_call();
     }
 
     pub(super) fn complete_call(&mut self) {
-        self.reusable = true;
+        self.call_state.complete_call();
     }
 
     /// The leased instance handle (`Copy`), for typed-func lookup. Taking it
@@ -433,25 +443,33 @@ impl PoolCheckout {
 
 impl Drop for PoolCheckout {
     fn drop(&mut self) {
-        if let Some(mut pooled) = self.pooled.take() {
-            // A guest can retain component handles after a successful call.
-            // Replacing the host table does not clear those guest handles.
-            let reuse = self.reusable
-                && (!self.reset_resources_on_return
-                    || pooled.store.data().resource_table.is_empty());
-            // Discard also releases shared resource quota, even for a size-1
-            // pool that normally preserves handles between successful calls.
-            clear_on_return(
-                pooled.store.data_mut(),
-                self.reset_resources_on_return || !self.reusable,
+        if let Some(pooled) = self.pooled.take() {
+            let state = pooled.store.data();
+            let decision = return_policy::policy(
+                self.call_state.reusable() && pooled.store.can_reuse(),
+                self.reset_resources_on_return,
+                &state.active_http_streams,
+                || state.resource_table.is_empty(),
             );
-            if reuse {
+            let returned = return_policy::finish(decision, pooled, |mut instance, reset| {
+                clear_on_return(instance.store.data_mut(), reset);
+                instance
+            });
+            if let return_policy::Returned::Warm(pooled) = returned {
                 self.available
                     .lock()
                     .expect("instance pool mutex poisoned")
                     .push_back(pooled);
             }
         }
+    }
+}
+
+impl return_policy::ConnectionBindings
+    for dashmap::DashMap<u32, super::host_state::ConnectionIdentity>
+{
+    fn clear_bindings(&mut self) {
+        self.clear();
     }
 }
 
@@ -494,7 +512,7 @@ impl Drop for PoolCheckout {
 /// (streams/pollables) live in the `resource_table` cleared above, not in the
 /// ctx, whose sole content is the inherited-stderr stdio config.
 pub(super) fn clear_on_return(state: &mut HostState, reset_resources: bool) {
-    state.caller_context = None;
+    super::caller_slot::replace(&mut state.caller_context, None);
     state.tool_result = None;
     state.interceptor_active = false;
     state.invocation_kv = None;
@@ -514,14 +532,15 @@ pub(super) fn clear_on_return(state: &mut HostState, reset_resources: bool) {
     state.invocation_cancel_token = None;
     state.clear_ingress_frame();
 
+    // The Wasmtime table holds the markers; the Rust map owns the HTTP responses.
+    return_policy::reset_resources(
+        &mut state.resource_table,
+        &mut state.active_http_streams,
+        &mut state.connection_principals,
+        reset_resources,
+        wasmtime::component::ResourceTable::new,
+    );
     if reset_resources {
-        // Drops every entry still in the old table (orphaned subscriptions,
-        // HTTP/net streams, process handles, WASI fds) via their `Drop` impls.
-        state.resource_table = wasmtime::component::ResourceTable::new();
-        // The mirror counters are O(1) shadows of the table's contents; reset
-        // them to the empty-table baseline so the per-(principal) gates start
-        // from zero for the next lease.
-        state.active_http_streams.clear();
         let local_streams = state.local_net_stream_count.swap(0, Ordering::AcqRel);
         state.net_stream_count = 0;
         if local_streams != 0 {
@@ -535,13 +554,6 @@ pub(super) fn clear_on_return(state: &mut HostState, reset_resources: bool) {
         state.subscription_count = 0;
         state.process_count_total = 0;
         state.process_count_by_principal.clear();
-        // Rebuilding the table drops every `NetStream` (the raw value's
-        // `Drop`, not the host-trait `drop` that normally calls
-        // `unbind_connection_principal`), so clear the per-connection
-        // principal registry to the same empty-table baseline rather than
-        // leaking entries for connections whose stream is now gone
-        // (issue #45/#852).
-        state.connection_principals.clear();
         super::host::net::disconnect_remaining_clients(state);
     }
 }

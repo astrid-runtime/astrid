@@ -151,20 +151,30 @@ impl HostCallSummary {
     /// compare them with this summary.
     #[must_use]
     pub fn matches_calls(&self, calls: &[HostCallRef<'_>]) -> bool {
+        self.matches_attributed_calls(calls.iter().map(|call| (*call, None)))
+    }
+
+    /// Verify a fold that may include calls with a captured principal UID.
+    #[must_use]
+    pub fn matches_attributed_calls<'a>(
+        &self,
+        calls: impl IntoIterator<Item = (HostCallRef<'a>, Option<astrid_core::PrincipalUid>)>,
+    ) -> bool {
         let mut fold = HostCallFold::new();
-        for call in calls {
-            let Some(digest) = host_call_digest(call) else {
+        let mut first = None;
+        let mut last = None;
+        for (call, uid) in calls {
+            let Some(digest) = attributed_host_call_digest(&call, uid) else {
                 return false;
             };
+            first.get_or_insert(*call.at);
+            last = Some(*call.at);
             fold.push(&digest);
         }
-        let (Some(first), Some(last)) = (calls.first(), calls.last()) else {
-            return false;
-        };
         fold.count() == self.count
             && fold.value() == self.fold
-            && *first.at == self.first_at
-            && *last.at == self.last_at
+            && first == Some(self.first_at)
+            && last == Some(self.last_at)
     }
 }
 
@@ -235,6 +245,26 @@ pub fn host_call_class(action: &AuditAction) -> Option<&'static str> {
         AuditAction::ApprovalDenied { .. } => Some("approval_denied"),
         _ => None,
     }
+}
+
+/// Bind a captured UID to the existing call digest. Calls without a UID keep
+/// their existing digest and can coexist in the same bounded loss summary.
+/// A captured call hashes the length-prefixed attribution domain followed
+/// by the 32-byte UID and the 32-byte original digest.
+#[must_use]
+pub fn attributed_host_call_digest(
+    call: &HostCallRef<'_>,
+    uid: Option<astrid_core::PrincipalUid>,
+) -> Option<ContentHash> {
+    let digest = host_call_digest(call)?;
+    let Some(uid) = uid else {
+        return Some(digest);
+    };
+    let mut hasher = blake3::Hasher::new();
+    write_lp(&mut hasher, b"astrid.audit.attributed-host-call.v1");
+    hasher.update(uid.as_bytes());
+    hasher.update(digest.as_bytes());
+    Some(ContentHash::from(*hasher.finalize().as_bytes()))
 }
 
 /// Digest of one host call (see the module docs), or `None` when the action

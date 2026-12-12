@@ -1,0 +1,381 @@
+//! Native mount callback reply binding, framing, and expiry.
+
+use crate::storage_callback;
+use vstd::prelude::*;
+
+verus! {
+
+fn mount_reply_retains_backend_error<E>(error: E) -> (reply: Result<(), E>)
+    ensures reply == Err(error),
+{
+    storage_callback::render_result(Err::<(), E>(error),
+        |value: ()| -> (result: Result<(), E>) ensures result == Ok(value) { Ok(value) },
+        |error: E| -> (result: Result<(), E>) ensures result == Err(error) { Err(error) },
+    )
+}
+
+fn mount_reply_writer_receives_dispatch_lease<L, R>(lease: L, reply: R)
+    -> (parts: (L, R))
+    ensures parts == (lease, reply),
+{
+    storage_callback::BoundReply::new(lease, reply).into_parts()
+}
+
+// The bound reply selects the matching native serializer without changing
+// the correlated response supplied to it.
+fn bound_refusal_selects_exact_wire_serializer(
+    listener: u64, reply: crate::mount_wire_reply::StorageFilesystemReply,
+    version: crate::mount_wire_reply::StorageFilesystemReplyVersion, request: String,
+    v1: Result<Vec<u8>,u8>, v2: Result<Vec<u8>,u8>,
+) -> (out: (u64, Result<Vec<u8>,u8>))
+    requires crate::lease_model::exact_credential_refusal(reply, version, request),
+    ensures out == (listener, match version {
+        crate::mount_wire_reply::StorageFilesystemReplyVersion::V1 => v1,
+        crate::mount_wire_reply::StorageFilesystemReplyVersion::V2 => v2,
+    }),
+{
+    use crate::mount_wire_reply::{StorageFilesystemReply,StorageFilesystemResponseV1,StorageFilesystemResponseV2};
+    let (bound, envelope) = mount_reply_writer_receives_dispatch_lease(listener,reply);
+    let encoded = envelope.serialize_with(
+        |frame: StorageFilesystemResponseV1| -> (bytes: Result<Vec<u8>,u8>)
+            requires envelope == StorageFilesystemReply::V1(frame)
+            ensures bytes == v1
+        { v1 },
+        |frame: StorageFilesystemResponseV2| -> (bytes: Result<Vec<u8>,u8>)
+            requires envelope == StorageFilesystemReply::V2(frame)
+            ensures bytes == v2
+        { v2 },
+    );
+    (bound,encoded)
+}
+
+// A framing failure or a serializer error cannot produce a frame. Success
+// binds the bytes from the selected serializer to the computed prefix.
+fn bound_refusal_frames_selected_serializer_output(
+    listener: u64, reply: crate::mount_wire_reply::StorageFilesystemReply,
+    version: crate::mount_wire_reply::StorageFilesystemReplyVersion, request: String,
+    v1: Result<Vec<u8>,u8>, v2: Result<Vec<u8>,u8>, limit: usize,
+) -> (out: Result<(u64,[u8;4],Vec<u8>),u8>)
+    requires crate::lease_model::exact_credential_refusal(reply, version, request),
+    ensures match if version is V1 { v1 } else { v2 } {
+        Err(error) => out == Err(error),
+        Ok(body) => if body@.len() > limit || body@.len() > u32::MAX as int {
+            out == Err(0)
+        } else {
+            out matches Ok((bound,prefix,framed)) && bound == listener
+                && body@ == framed@ && prefix@ == storage_callback::frame_prefix(body@.len() as u32)
+        },
+    },
+{
+    let (bound, encoded) = bound_refusal_selects_exact_wire_serializer(
+        listener,reply,version,request,v1,v2,
+    );
+    let body = encoded?;
+    match storage_callback::prepare_reply_frame(body,limit) {
+        Ok((prefix,framed)) => Ok((bound,prefix,framed)),
+        Err(_) => Err(0),
+    }
+}
+
+fn v1_v2_mount_reply_expiry_policy_agrees(
+    outcome: crate::mount_wire_reply::StorageFilesystemOutcomeV1, stale: &str,
+) -> (requires_live: bool)
+    ensures requires_live == !(outcome matches crate::mount_wire_reply::StorageFilesystemOutcomeV1::Failure(error)
+        && error.code@ == "stale-lease"@ && error.message@ == stale@),
+{
+    let original = outcome.requires_live_lease(stale);
+    let converted = outcome.into_v2(|_| String::new()).requires_live_lease(stale);
+    assert(converted == original);
+    converted
+}
+
+fn v2_mount_reply_preserves_written_length(length: u64)
+    -> (reply: crate::mount_wire_reply::StorageFilesystemOutcomeV2)
+    ensures reply == crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(
+        crate::mount_wire_reply::StorageFilesystemSuccessV2::Written(length)),
+{
+    use crate::mount_wire_reply::*;
+    StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
+        .into_v2(|_| String::new())
+}
+
+// The transport cannot claim body bytes were written while the prefix
+// remains the only offered slice, even if the combined frame is larger.
+fn first_mount_reply_write_rejects_overrun<'a>(
+    prefix: &'a [u8; 4], body: &'a [u8], written: usize,
+) -> (result: Result<storage_callback::ReplyCursor<'a>, storage_callback::ReplyWriteError>)
+    requires written > 4,
+    ensures result matches Err(storage_callback::ReplyWriteError::Overrun),
+{
+    storage_callback::ReplyCursor::new(prefix, body).accept_write(written)
+}
+
+// An accepted count consumes the leading bytes of the slice offered to the
+// transport. Resume from the checked suffix on each subsequent write.
+fn mount_reply_write_trace(prefix: &[u8; 4], body: &[u8], counts: &[usize])
+    -> (result: Option<(bool, Ghost<Seq<u8>>)>)
+    ensures result matches Some((complete, sent)) ==>
+        sent@ == (prefix@ + body@).take(sent@.len() as int)
+            && sent@.len() <= prefix@.len() + body@.len()
+            && (complete <==> sent@ == prefix@ + body@),
+{
+    let mut cursor = storage_callback::ReplyCursor::new(prefix, body);
+    let ghost frame = prefix@ + body@;
+    let ghost mut sent = Seq::<u8>::empty();
+    for index in 0..counts.len()
+        invariant sent + cursor.remaining() == frame,
+    {
+        let offered = cursor.next()?;
+        let count = counts[index];
+        let ghost previous = cursor.remaining();
+        let Ok(advanced) = cursor.accept_write(count) else { return None; };
+        assert(count <= offered.len());
+        assert(offered@.len() == offered.len());
+        assert(offered@.len() <= previous.len());
+        assert(offered@ == previous.take(offered.len() as int));
+        assert forall|i: int| 0 <= i < count implies offered@[i] == previous[i] by {
+            assert(offered@[i] == previous.take(offered.len() as int)[i]);
+            assert(previous.take(offered.len() as int)[i] == previous[i]);
+        }
+        assert(offered@.take(count as int) =~= previous.take(count as int));
+        assert(previous.take(count as int) + advanced.remaining() =~= previous);
+        proof {
+            sent = sent + offered@.take(count as int);
+            assert(sent + advanced.remaining() =~= frame);
+        }
+        cursor = advanced;
+    }
+    let complete = cursor.next().is_none();
+    if complete {
+        assert(sent =~= frame);
+    }
+    assert(sent =~= frame.take(sent.len() as int));
+    Some((complete, Ghost(sent)))
+}
+
+// Even a completely written frame still needs an open work gate at flush.
+fn mount_reply_flush_requires_complete_frame<R, Flush>(
+    prefix: &[u8; 4], body: &[u8], counts: &[usize],
+    gate: &crate::runtime_work_state::State, flush: Flush,
+) -> (receipt: Option<(R, Ghost<Seq<u8>>)>)
+    where Flush: FnOnce() -> R,
+    requires !gate.parts().0 ==> flush.requires(()),
+    ensures receipt matches Some((result, sent)) ==>
+        !gate.parts().0 && sent@ == prefix@ + body@ && flush.ensures((), result),
+        gate.parts().0 ==> receipt.is_none(),
+{
+    let (complete, sent) = mount_reply_write_trace(prefix, body, counts)?;
+    if !complete { return None; }
+    let result = gate.while_open(flush)?;
+    Some((result, sent))
+}
+
+// Compose version-selected serialization and checked frame preparation with
+// the writer's complete trace. The flush belongs to the same bound listener.
+fn bound_restart_refusal_flushes_exact_frame<Flush>(
+    listener: u64, reply: crate::mount_wire_reply::StorageFilesystemReply,
+    version: crate::mount_wire_reply::StorageFilesystemReplyVersion,
+    request: String, v1: Result<Vec<u8>,u8>, v2: Result<Vec<u8>,u8>,
+    counts: &[usize], limit: usize, gate: &crate::runtime_work_state::State, flush: Flush,
+) -> (result: Result<Option<(u64, Ghost<Seq<u8>>)>,u8>)
+    where Flush: FnOnce(u64) -> u64,
+    requires crate::lease_model::exact_credential_refusal(reply, version, request),
+        !gate.parts().0 ==> flush.requires((listener,)),
+    ensures match if version is V1 { v1 } else { v2 } {
+        Err(error) => result == Err(error),
+        Ok(body) => if body@.len() > limit || body@.len() > u32::MAX as int {
+            result == Err(0)
+        } else {
+            result matches Ok(flushed)
+                && (gate.parts().0 ==> flushed.is_none())
+                && (flushed matches Some((observed, sent)) ==>
+                    !gate.parts().0
+                    && sent@ == storage_callback::frame_prefix(body@.len() as u32) + body@
+                    && flush.ensures((listener,), observed))
+        },
+    },
+{
+    let (bound,prefix,body) = bound_refusal_frames_selected_serializer_output(
+        listener,reply,version,request,v1,v2,limit,
+    )?;
+    if gate.while_open(|| ()).is_none() { return Ok(None); }
+    let observed = mount_reply_flush_requires_complete_frame(&prefix, body.as_slice(), counts, gate,
+        || -> (value: u64)
+            requires bound == listener, flush.requires((listener,))
+            ensures flush.ensures((listener,), value)
+        { flush(bound) });
+    if let Some((value,sent)) = observed {
+        assert(sent@ == prefix@ + body@);
+        assert(flush.ensures((listener,), value));
+    }
+    Ok(observed)
+}
+
+// A credential refusal takes the live-deadline branch in either wire
+// version. A complete frame is insufficient to poll the transport at expiry.
+fn expired_mount_refusal_cannot_flush<R, Flush>(
+    prefix: &[u8; 4], body: &[u8], counts: &[usize],
+    gate: &crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>,
+    now: Option<u64>, stale: &str, v2: bool, flush: Flush,
+) -> (result: Option<R>)
+    where Flush: FnOnce() -> R,
+    ensures result.is_none(),
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+{
+    let Some((complete, _)) = mount_reply_write_trace(prefix, body, counts) else {
+        return None;
+    };
+    if !complete || gate.while_open(|| ()).is_none() { return None; }
+
+    let refusal = crate::mount_wire_reply::StorageFilesystemOutcomeV1::unauthorized_credential();
+    let requires_live = if v2 {
+        v1_v2_mount_reply_expiry_policy_agrees(refusal, stale)
+    } else {
+        refusal.requires_live_lease(stale)
+    };
+    if requires_live {
+        // The native adapter owns the work mutex and supplies the clock sample.
+        deadline.observe_then_poll(false, now, flush)
+    } else {
+        // This is the native transport's ungated arm for the fixed stale notice.
+        assert(false);
+        None
+    }
+}
+
+// The first admitted poll can make partial progress. A later observation
+// still controls the next transport poll and cannot refresh the deadline.
+fn reply_partial_progress_cannot_bypass_later_expiry(
+    prefix: &[u8;4], body: &[u8], progress: usize,
+    open: &crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>,
+    first_now: Option<u64>, later_now: Option<u64>,
+) -> (out: (Ghost<Seq<u8>>, Option<u64>))
+    requires !open.parts().0, 0 < progress < 4,
+        old(deadline).monotonic.is_some(),
+        (storage_callback::ClockObservation {
+            within_idle: true, now: first_now, expires: old(deadline).epoch_secs,
+        }).valid(),
+    ensures out.0@ == (prefix@ + body@).skip(progress as int), out.1.is_none(),
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        final(deadline).monotonic.is_none(),
+{
+    // The initial live observation admits a write that leaves a prefix suffix.
+    let is_open = open.while_open(|| ());
+    assert(is_open.is_some());
+    let first = deadline.observe_then_poll(true,first_now,
+        || -> (written: usize) ensures written == progress { progress },
+    );
+    assert(first == Some(progress));
+    let accepted = first.unwrap();
+    let Ok(cursor) = storage_callback::ReplyCursor::new(prefix,body).accept_write(accepted) else {
+        assert(false);
+        return (Ghost(Seq::empty()),None);
+    };
+    let ghost remaining = cursor.remaining();
+    assert(remaining.len() > 0);
+    let is_open = open.while_open(|| ());
+    assert(is_open.is_some());
+    let later = deadline.observe_then_poll(false,later_now,|| 2u64);
+    (Ghost(remaining),later)
+}
+
+// Once the complete prefix is sent, the next admitted write advances by
+// the reported body count. Expiry then prevents polling the body suffix.
+fn reply_body_progress_cannot_bypass_later_expiry(
+    prefix: &[u8;4], body: &[u8], progress: usize,
+    open: &crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>,
+    prefix_now: Option<u64>, body_now: Option<u64>, expired_now: Option<u64>,
+) -> (out: (Ghost<Seq<u8>>, Option<u64>))
+    requires !open.parts().0, 0 < progress < body@.len(),
+        old(deadline).monotonic.is_some(),
+        (storage_callback::ClockObservation {
+            within_idle: true, now: prefix_now, expires: old(deadline).epoch_secs,
+        }).valid(),
+        (storage_callback::ClockObservation {
+            within_idle: true, now: body_now, expires: old(deadline).epoch_secs,
+        }).valid(),
+    ensures out.0@ == body@.skip(progress as int), out.1.is_none(),
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        final(deadline).monotonic.is_none(),
+{
+    let is_open = open.while_open(|| ());
+    assert(is_open.is_some());
+    let first = deadline.observe_then_poll(true,prefix_now,
+        || -> (written: usize) ensures written == 4 { 4 },
+    );
+    let Ok(cursor) = storage_callback::ReplyCursor::new(prefix,body).accept_write(first.unwrap()) else {
+        assert(false);
+        return (Ghost(Seq::empty()),None);
+    };
+    assert(cursor.remaining() =~= body@);
+    let Some(offered) = cursor.next() else {
+        assert(false);
+        return (Ghost(Seq::empty()),None);
+    };
+    assert(offered@ == body@.take(offered.len() as int));
+    let is_open = open.while_open(|| ());
+    assert(is_open.is_some());
+    let second = deadline.observe_then_poll(true,body_now,
+        || -> (written: usize) ensures written == progress { progress },
+    );
+    let accepted = second.unwrap();
+    let Ok(cursor) = cursor.accept_write(accepted) else {
+        assert(false);
+        return (Ghost(Seq::empty()),None);
+    };
+    let ghost remaining = cursor.remaining();
+    let is_open = open.while_open(|| ());
+    assert(is_open.is_some());
+    let later = deadline.observe_then_poll(false,expired_now,|| 2u64);
+    (Ghost(remaining),later)
+}
+
+// An exact fixed stale notice can finish a frame on an expired lease
+// only while the listener gate is open. A similar notice remains gated.
+fn expired_mount_notice_flushes_only_if_fixed(
+    prefix: &[u8;4], body: &[u8], counts: &[usize],
+    gate: &crate::runtime_work_state::State,
+    code: String, message: String, stale: &str, v2: bool,
+) -> (out: Option<(u64, Ghost<Seq<u8>>)>)
+    ensures out matches Some((marker,sent)) ==>
+        marker == 1 && !gate.parts().0 && code@ == "stale-lease"@ && message@ == stale@
+        && sent@ == prefix@ + body@,
+        gate.parts().0 || code@ != "stale-lease"@ || message@ != stale@ ==> out.is_none(),
+{
+    use crate::mount_wire_reply::{StorageFilesystemFailureV1,StorageFilesystemOutcomeV1};
+    let notice = StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 {code,message});
+    let requires_live = if v2 {
+        v1_v2_mount_reply_expiry_policy_agrees(notice,stale)
+    } else {
+        notice.requires_live_lease(stale)
+    };
+    let (complete,sent) = mount_reply_write_trace(prefix,body,counts)?;
+    if !complete { return None; }
+    let observed = gate.while_open(|| -> (result: Option<u64>)
+        ensures result == if requires_live { None } else { Some(1u64) }
+    {
+        storage_callback::poll_reply(requires_live,
+            || -> (marker: u64) ensures marker == 1 { 1 },
+            |_| -> (blocked: Option<u64>) ensures blocked.is_none() { None },
+        )
+    });
+    let marker = storage_callback::finish_reply_poll(observed)?;
+    Some((marker,sent))
+}
+
+fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)
+    ensures accepted == if length <= limit && length as int <= u32::MAX as int {
+        Some(length)
+    } else { None },
+{
+    let Ok(prefix) = storage_callback::reply_frame_prefix(length, limit) else { return None; };
+    let accepted = storage_callback::request_frame_length(prefix, limit);
+    assert(storage_callback::frame_prefix(length as u32) == prefix@);
+    assert((length as u32) as usize == length);
+    accepted
+}
+
+}

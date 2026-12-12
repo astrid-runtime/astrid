@@ -13,12 +13,12 @@ use subtle::ConstantTimeEq as _;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::{
-    Arc, AtomicBool, AtomicU64, CachedProcessProjection, Kernel, Ordering, Path, PathBuf,
-    PrincipalId, ProcessProjectionKey, ProjectionCache, ProjectionCleanup, ProjectionCleanupState,
+    Arc, AtomicBool, AtomicU64, CachedProcessProjection, Kernel, Path, PathBuf, PrincipalId,
+    ProcessProjectionKey, ProjectionCache, ProjectionCleanup, ProjectionCleanupState,
     ProjectionMap, RunningProvider, STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1, StorageMountId,
     StorageMountLeaseV1, StorageProviderServiceLaunchV1, StorageProviderServiceReadyV1,
     cleanup_projection_state, generate_lease_token, platform_process_provider_name,
-    storage_provider_service_ready_challenge,
+    retry_failed_projection, storage_provider_service_ready_challenge,
 };
 
 #[cfg(any(unix, windows))]
@@ -196,9 +196,8 @@ pub(super) async fn rollback_failed_launch(
         mount_root: failed.mount_root,
         cleaned: false,
     }));
-    let cleanup_state_for_projection = Arc::clone(&cleanup_state);
     let cleanup: ProjectionCleanup = Arc::new(move || {
-        let cleanup_state = Arc::clone(&cleanup_state_for_projection);
+        let cleanup_state = Arc::clone(&cleanup_state);
         Box::pin(async move { cleanup_projection_state(cleanup_state).await })
     });
     let projection = Arc::new(CachedProcessProjection {
@@ -217,20 +216,10 @@ pub(super) async fn rollback_failed_launch(
     // Admission of every other key uses this mutex. Drop it before the
     // potentially slow STOP/reap, unmount, and revocation work.
     drop(guard);
-    let cleaned = cleanup_projection_state(cleanup_state).await;
-    let mut guard = projections.lock().await;
-    if !cleaned {
+    if !retry_failed_projection(&projection, projections, key).await {
         tracing::error!(
             "native process projection launch rollback is incomplete; same-key mounts stay fenced until cleanup finishes"
         );
-        return;
-    }
-    if guard
-        .get(&key)
-        .is_some_and(|current| Arc::ptr_eq(current, &projection))
-    {
-        guard.remove(&key);
-        projection.cleanup_failed.store(false, Ordering::Release);
     }
 }
 
@@ -325,6 +314,13 @@ pub(super) async fn complete_provider_handshake(
     mut child: tokio::process::Child,
     launch: &StorageProviderServiceLaunchV1,
 ) -> Result<tokio::process::Child, ProcessProviderLaunchError> {
+    if let Err(error) = super::restart_record::record_provider(&child, launch) {
+        return Err(live_provider_error(
+            child,
+            format!("record native storage provider before launch: {error}"),
+            None,
+        ));
+    }
     let stderr_task = child.stderr.take().map(|stderr| {
         tokio::spawn(async move {
             let mut bytes = Vec::new();
@@ -445,11 +441,15 @@ pub(crate) fn validate_process_provider_ready(
     if canonical != line {
         return Err("native storage provider readiness is not canonical JSON".to_owned());
     }
-    if ready.schema != STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1
-        || ready.provider != platform_process_provider_name()
-        || ready.mount_id != launch.lease.mount_id.as_uuid()
-        || ready.control_path != launch.control_path
-    {
+    if !super::ready_identity::matches(
+        ready.schema,
+        STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1,
+        &ready.provider,
+        platform_process_provider_name(),
+        ready.mount_id.as_u128(),
+        launch.lease.mount_id.as_uuid().as_u128(),
+        ready.control_path == launch.control_path,
+    ) {
         return Err("native storage provider readiness identity mismatch".to_owned());
     }
     let expected = storage_provider_service_ready_challenge(

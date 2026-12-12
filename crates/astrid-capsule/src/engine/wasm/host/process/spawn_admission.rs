@@ -1,0 +1,244 @@
+//! Admission before persistent process preparation. The native gate supplies
+//! the live policy decisions, caller identity, cancellation and audit sink.
+use std::collections::VecDeque;
+use vstd::prelude::*;
+
+verus! {
+
+pub(super) const MISSING_HOST_GATE: &str = "no security gate configured";
+
+/// Obtain a decision for the exact executable from the configured host gate.
+pub(super) fn host_refusal<'a, G: ?Sized, Check: FnOnce(&'a G, &str, &str) -> Option<String>>(
+    gate: Option<&'a G>, capsule: &str, command: &str, check: Check,
+) -> (refusal: Option<String>)
+    requires gate matches Some(gate) ==> check.requires((gate, capsule, command)),
+    ensures match gate {
+        None => refusal matches Some(reason) && reason@ == MISSING_HOST_GATE@,
+        Some(gate) => check.ensures((gate, capsule, command), refusal),
+    },
+{
+    match gate {
+        Some(gate) => check(gate, capsule, command),
+        None => Some(MISSING_HOST_GATE.to_owned()),
+    }
+}
+
+/// Bind a typed process-table row to its creator before handing it back.
+pub(super) enum HandleAdmission<T> { Closed, Foreign, Owned(T) }
+
+pub(super) fn admit_handle<T, Owner: FnOnce(&T, &str) -> bool>(
+    entry: Option<T>, principal: &str, owns: Owner,
+) -> (out: HandleAdmission<T>)
+    requires entry matches Some(entry) ==> owns.requires((&entry, principal)),
+    ensures match (entry, out) {
+        (None, HandleAdmission::Closed) => true,
+        (Some(entry), HandleAdmission::Foreign) => owns.ensures((&entry, principal), false),
+        (Some(entry), HandleAdmission::Owned(selected)) => selected == entry
+            && owns.ensures((&entry, principal), true),
+        _ => false,
+    },
+{
+    let Some(entry) = entry else { return HandleAdmission::Closed; };
+    if owns(&entry, principal) { HandleAdmission::Owned(entry) } else { HandleAdmission::Foreign }
+}
+
+/// Read the PID from the exact child reached through the admitted table row.
+pub(super) fn observe_child_pid<'a, P: ?Sized, C: ?Sized + 'a, Child, Pid>(
+    process: &'a P, child: Child, pid: Pid,
+) -> (out: Option<u32>)
+    where Child: FnOnce(&'a P) -> Option<&'a C>, Pid: FnOnce(&C) -> Option<u32>,
+    requires child.requires((process,)),
+        forall|target: &C| #[trigger] child.ensures((process,), Some(target))
+            ==> pid.requires((target,)),
+    ensures child.ensures((process,), None) && out.is_none()
+        || exists|target: &C| #[trigger] child.ensures((process,), Some(target))
+            && pid.ensures((target,), out),
+{
+    let target = child(process)?;
+    pid(target)
+}
+
+/// Build a tracked reaper with the same child, mount and injection guard.
+pub(super) fn reaper_work<C, M, I, W, Build: FnOnce(C, Option<M>, Option<I>) -> W>(
+    child: C, mount: Option<M>, injection: Option<I>, build: Build,
+) -> (work: W)
+    requires build.requires((child, mount, injection)),
+    ensures build.ensures((child, mount, injection), work),
+{
+    build(child, mount, injection)
+}
+
+/// Transfer cleanup only after the wait observes successful child exit.
+pub(super) fn complete_wait<C, M>(
+    exited: bool, child: &mut Option<C>, mount: &mut Option<M>, pid: Option<u32>,
+) -> (out: (Option<M>, Option<u32>))
+    ensures if exited {
+        final(child).is_none() && final(mount).is_none() && out == (*old(mount), pid)
+    } else {
+        *final(child) == *old(child) && *final(mount) == *old(mount)
+            && out == (None, None)
+    },
+{
+    if exited {
+        let _ = child.take();
+        (mount.take(), pid)
+    } else {
+        (None, None)
+    }
+}
+
+/// Drain the two log streams from the same admitted process row.
+pub(super) fn read_log_pair<P, T, Out, Err>(
+    process: &P, stdout: Out, stderr: Err,
+) -> (out: (T, T))
+    where Out: FnOnce(&P) -> T, Err: FnOnce(&P) -> T,
+    requires stdout.requires((process,)), stderr.requires((process,)),
+    ensures stdout.ensures((process,), out.0), stderr.ensures((process,), out.1),
+{
+    (stdout(process), stderr(process))
+}
+
+/// Drain the locked stream in order, leaving no retained bytes.
+pub(super) fn drain_log_bytes(buffer: &mut VecDeque<u8>) -> (out: Vec<u8>)
+    ensures out@ == old(buffer)@, final(buffer)@.len() == 0,
+{
+    let ghost original = buffer@;
+    let mut remaining = buffer.len();
+    let mut bytes = Vec::with_capacity(remaining);
+    while remaining > 0
+        invariant bytes@ + buffer@ == original, remaining == buffer@.len(),
+        decreases remaining,
+    {
+        let byte = buffer.pop_front().expect("nonempty buffer");
+        bytes.push(byte);
+        remaining -= 1;
+        assert(bytes@ + buffer@ =~= original);
+    }
+    assert(bytes@ =~= original);
+    bytes
+}
+
+/// Keep the newest bytes of the stream, in production arrival order.
+pub(super) fn append_log_bytes(buffer: &mut VecDeque<u8>, incoming: &[u8], capacity: usize)
+    ensures ({
+        let joined = old(buffer)@ + incoming@;
+        final(buffer)@ == joined.skip(if joined.len() > capacity { (joined.len() - capacity) as int } else { 0 })
+    }),
+{
+    let ghost old_bytes = buffer@;
+    let mut i = 0;
+    while i < incoming.len()
+        invariant i <= incoming.len(), buffer@ == old_bytes + incoming@.take(i as int),
+        decreases incoming.len() - i,
+    {
+        buffer.push_back(incoming[i]);
+        i += 1;
+        assert(buffer@ =~= old_bytes + incoming@.take(i as int));
+    }
+    assert(buffer@ =~= old_bytes + incoming@);
+    let ghost joined = buffer@;
+    let excess = buffer.len().saturating_sub(capacity);
+    let mut removed = 0;
+    while removed < excess
+        invariant removed <= excess, excess <= joined.len(),
+            buffer@ == joined.skip(removed as int),
+        decreases excess - removed,
+    {
+        let _ = buffer.pop_front();
+        removed += 1;
+        assert(buffer@ =~= joined.skip(removed as int));
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+pub(super) enum Check<P,E,M> {
+    Principal(Seq<char>, bool),
+    Host(Seq<char>, Seq<char>, Option<String>),
+    Owner(Option<P>),
+    Cancelled(bool),
+    Audit(Seq<char>, Option<E>),
+    Prepare(P, Seq<char>, Result<M,E>),
+}
+
+pub(super) trait Gate<P,E,M> {
+    spec fn checks(&self) -> Seq<Check<P,E,M>>;
+
+    fn principal(&mut self, command: &str) -> (allowed: bool)
+        ensures final(self).checks() == old(self).checks().push(Check::Principal(command@, allowed));
+    fn host(&mut self, capsule: &str, command: &str) -> (result: Option<String>)
+        ensures final(self).checks() == old(self).checks().push(Check::Host(capsule@, command@, result));
+    fn owner(&mut self) -> (principal: Option<P>)
+        ensures final(self).checks() == old(self).checks().push(Check::Owner(principal));
+    fn cancelled(&mut self) -> (stopped: bool)
+        ensures final(self).checks() == old(self).checks().push(Check::Cancelled(stopped));
+    fn audit(&mut self, command: &str) -> (result: Option<E>)
+        ensures final(self).checks() == old(self).checks().push(Check::Audit(command@, result));
+    fn prepare(&mut self, owner: &P, command: &str) -> (result: Result<M,E>)
+        ensures final(self).checks() == old(self).checks().push(Check::Prepare(*owner,command@,result));
+
+}
+
+pub(super) enum Refusal<E> {
+    Principal, Host(String), Persistence, Unauthenticated, IdleTimeout, Cancelled, Audit(E), Prepare(E),
+}
+
+pub(super) open spec fn declared(names: Seq<String>) -> bool {
+    exists|i:int| 0 <= i < names.len() && (#[trigger] names[i])@ == "allow_persistent"@
+}
+
+fn allows_persistence(names: &[String]) -> (yes: bool)
+    ensures yes == declared(names@),
+{
+    let mut i = 0;
+    while i < names.len()
+        invariant i <= names.len(),
+            forall|j:int| 0 <= j < i ==> (#[trigger] names@[j])@ != "allow_persistent"@,
+        decreases names.len() - i,
+    {
+        if names[i].as_str() == "allow_persistent" { return true; }
+        i = i.saturating_add(1);
+    }
+    false
+}
+
+pub(super) fn authorize<P,E,M,G:Gate<P,E,M>>(gate:&mut G, names:&[String],
+    capsule:&str, command:&str, idle:Option<u64>) -> (out:Result<(P,M),Refusal<E>>)
+    ensures ({
+        let before = old(gate).checks();
+        let after = final(gate).checks();
+        let principal = before.push(Check::Principal(command@,true));
+        let host = principal.push(Check::Host(capsule@,command@,None));
+        let granted = declared(names@);
+        match out {
+            Err(Refusal::Principal) => after == before.push(Check::Principal(command@,false)),
+            Err(Refusal::Host(reason)) => after == principal.push(Check::Host(capsule@,command@,Some(reason))),
+            Err(Refusal::Persistence) => !granted && after == host,
+            Err(Refusal::Unauthenticated) => granted && after == host.push(Check::Owner(None)),
+            Err(Refusal::IdleTimeout) => granted && idle == Some(0) && exists|p:P| after == host.push(Check::Owner(Some(p))),
+            Err(Refusal::Cancelled) => granted && idle != Some(0) && exists|p:P|
+                after == host.push(Check::Owner(Some(p))).push(Check::Cancelled(true)),
+            Err(Refusal::Audit(e)) => granted && idle != Some(0) && exists|p:P|
+                after == host.push(Check::Owner(Some(p))).push(Check::Cancelled(false)).push(Check::Audit(command@,Some(e))),
+            Err(Refusal::Prepare(e)) => granted && idle != Some(0) && exists|p:P|
+                after == host.push(Check::Owner(Some(p))).push(Check::Cancelled(false)).push(Check::Audit(command@,None))
+                    .push(Check::Prepare(p,command@,Err(e))),
+            Ok((p,m)) => granted && idle != Some(0) &&
+                after == host.push(Check::Owner(Some(p))).push(Check::Cancelled(false)).push(Check::Audit(command@,None))
+                    .push(Check::Prepare(p,command@,Ok(m))),
+        }
+    }),
+{
+    if !gate.principal(command) { return Err(Refusal::Principal); }
+    if let Some(reason) = gate.host(capsule, command) { return Err(Refusal::Host(reason)); }
+    if !allows_persistence(names) { return Err(Refusal::Persistence); }
+    let Some(principal) = gate.owner() else { return Err(Refusal::Unauthenticated); };
+    if idle == Some(0) { return Err(Refusal::IdleTimeout); }
+    if gate.cancelled() { return Err(Refusal::Cancelled); }
+    if let Some(e) = gate.audit(command) { return Err(Refusal::Audit(e)); }
+    match gate.prepare(&principal, command) {
+        Ok(mount) => Ok((principal,mount)),
+        Err(e) => Err(Refusal::Prepare(e)),
+    }
+}
+
+}

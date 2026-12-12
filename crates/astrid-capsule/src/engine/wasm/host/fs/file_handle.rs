@@ -21,9 +21,7 @@ impl HostFileHandle for HostState {
         _offset: u64,
         _max_bytes: u32,
     ) -> Result<Vec<u8>, ErrorCode> {
-        Err(ErrorCode::Unknown(
-            "FileHandle.read-at: positional read port pending".to_string(),
-        ))
+        super::unsupported(super::refusal::Unsupported::HandleReadAt)
     }
 
     fn write_at(
@@ -32,36 +30,27 @@ impl HostFileHandle for HostState {
         _offset: u64,
         _data: Vec<u8>,
     ) -> Result<u32, ErrorCode> {
-        Err(ErrorCode::Unknown(
-            "FileHandle.write-at: positional write port pending".to_string(),
-        ))
+        super::unsupported(super::refusal::Unsupported::HandleWriteAt)
     }
 
     fn sync_data(&mut self, _self_: Resource<FileHandle>) -> Result<(), ErrorCode> {
-        Err(ErrorCode::Unknown(
-            "FileHandle.sync-data: fdatasync port pending".to_string(),
-        ))
+        super::unsupported(super::refusal::Unsupported::HandleSyncData)
     }
 
     fn sync_all(&mut self, _self_: Resource<FileHandle>) -> Result<(), ErrorCode> {
-        Err(ErrorCode::Unknown(
-            "FileHandle.sync-all: fsync port pending".to_string(),
-        ))
+        super::unsupported(super::refusal::Unsupported::HandleSyncAll)
     }
 
     fn stat(&mut self, _self_: Resource<FileHandle>) -> Result<FileStat, ErrorCode> {
-        Err(ErrorCode::Unknown(
-            "FileHandle.stat: fstat port pending".to_string(),
-        ))
+        super::unsupported(super::refusal::Unsupported::HandleStat)
     }
 
     fn set_len(&mut self, _self_: Resource<FileHandle>, _size: u64) -> Result<(), ErrorCode> {
-        Err(ErrorCode::Unknown(
-            "FileHandle.set-len: ftruncate port pending".to_string(),
-        ))
+        super::unsupported(super::refusal::Unsupported::HandleSetLen)
     }
 
-    fn drop(&mut self, _rep: Resource<FileHandle>) -> wasmtime::Result<()> {
+    fn drop(&mut self, rep: Resource<FileHandle>) -> wasmtime::Result<()> {
+        super::refusal::dispose_stub(rep);
         Ok(())
     }
 }

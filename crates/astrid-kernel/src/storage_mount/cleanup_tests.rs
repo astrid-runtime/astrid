@@ -24,6 +24,31 @@ fn cleanup_preserves_parent_opened_by_another_lease() {
 }
 
 #[tokio::test]
+async fn failed_mount_manifest_closes_the_prepared_listener_and_cleans_its_socket() {
+    let temporary = tempfile::tempdir().unwrap();
+    let resource = temporary.path().join("mount");
+    std::fs::create_dir(&resource).unwrap();
+    let endpoint = resource.join("control.sock");
+    let manifest = resource.join(LEASE_MANIFEST_NAME);
+    std::fs::create_dir(&manifest).unwrap();
+    let listener = local_transport::bind(&endpoint).unwrap();
+
+    let candidate: io::Result<(_, ())> = lease_authority::reservation::prepare_publication(
+        Ok(listener),
+        &manifest,
+        |path| std::fs::write(path, b"mount receipt"),
+        |listener| rollback_private_listener(listener, &resource, &endpoint),
+    );
+
+    assert!(candidate.is_err());
+    assert!(!endpoint.exists());
+    assert!(
+        manifest.is_dir(),
+        "rollback must preserve unrelated directory contents"
+    );
+}
+
+#[tokio::test]
 async fn failed_bind_removes_empty_resource_directory_and_preserves_live_endpoint() {
     let temporary = tempfile::Builder::new()
         .prefix("astrid-bind-")

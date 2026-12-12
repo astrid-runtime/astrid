@@ -1,0 +1,423 @@
+//! Retain the physical record and principal entry together while updating their recency.
+use super::{ObjectId, ObjectRecord};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::{
+    laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq},
+    std_specs::btree::{btree_map_inv, btree_set_inv},
+};
+
+verus! {
+pub(super) enum InlineInsert { AlreadyPresent, Vacant(usize), Promote }
+
+/// Prefer a matching entry anywhere in the inline set over filling a hole.
+pub(super) fn inline_insert<P,Eq>(
+    slots:&[Option<Arc<P>>;3], principal:&Arc<P>, equal:Eq,
+) -> (out:InlineInsert)
+    where Eq:Fn(&Arc<P>,&Arc<P>)->bool,
+    requires forall|stored:&Arc<P>| #[trigger] equal.requires((stored,principal)),
+    ensures match out {
+        InlineInsert::AlreadyPresent => exists|i:int,stored:&Arc<P>|
+            #![trigger slots@[i], equal.ensures((stored,principal),true)]
+            0 <= i < 3 && slots@[i] == Some(*stored) && equal.ensures((stored,principal),true),
+        InlineInsert::Vacant(i) => i < 3 && slots@[i as int].is_none() &&
+            (forall|j:int| 0 <= j < i ==> #[trigger] slots@[j].is_some()) &&
+            (forall|j:int| 0 <= j < 3 && #[trigger] slots@[j].is_some() ==>
+                exists|s:&Arc<P>| slots@[j] == Some(*s) && #[trigger] equal.ensures((s,principal),false)),
+        InlineInsert::Promote => forall|i:int| 0 <= i < 3 ==>
+            #[trigger] slots@[i].is_some() && (exists|s:&Arc<P>| slots@[i] == Some(*s) && #[trigger] equal.ensures((s,principal),false)),
+    },
+{
+    let mut vacancy: Option<usize> = None;
+    let mut i = 0usize;
+    while i < 3
+        invariant i <= 3,
+            forall|stored:&Arc<P>| #[trigger] equal.requires((stored,principal)),
+            vacancy matches Some(j) ==> j < i && slots@[j as int].is_none(),
+            forall|j:int| 0 <= j < i && (vacancy.is_none() || j < vacancy.unwrap()) ==> #[trigger] slots@[j].is_some(),
+            forall|j:int| 0 <= j < i && #[trigger] slots@[j].is_some() ==>
+                exists|s:&Arc<P>| slots@[j] == Some(*s) && #[trigger] equal.ensures((s,principal),false),
+        decreases 3-i,
+    {
+        match &slots[i] {
+            Some(stored) => {
+                let same = equal(stored,principal);
+                if same { return InlineInsert::AlreadyPresent; }
+                assert(exists|s:&Arc<P>| slots@[i as int] == Some(*s) && #[trigger] equal.ensures((s,principal),false)) by {
+                    assert(equal.ensures((stored,principal),false));
+                };
+            },
+            None => if vacancy.is_none() { vacancy = Some(i); },
+        }
+        i = i.saturating_add(1);
+    }
+    match vacancy {
+        Some(i) => InlineInsert::Vacant(i),
+        None => InlineInsert::Promote,
+    }
+}
+
+/// Find the first matching inline membership without changing the other slots.
+pub(super) fn inline_member<P,Eq>(
+    slots:&[Option<Arc<P>>;3], principal:&P, equal:Eq,
+) -> (out:Option<usize>)
+    where Eq:Fn(&P,&P)->bool,
+    requires forall|stored:&P| #[trigger] equal.requires((stored,principal)),
+    ensures
+        out matches Some(i) ==> i < 3 && (exists|s:&P|
+            slots@[i as int] matches Some(member) && *member == *s &&
+                #[trigger] equal.ensures((s,principal),true)),
+        forall|j:int| 0 <= j < 3 && (out.is_none() || j < out.unwrap()) &&
+            #[trigger] slots@[j].is_some() ==> exists|s:&P|
+                slots@[j] matches Some(member) && *member == *s &&
+                #[trigger] equal.ensures((s,principal),false),
+{
+    let mut i = 0usize;
+    while i < 3
+        invariant i <= 3,
+            forall|s:&P| #[trigger] equal.requires((s,principal)),
+            forall|j:int| 0 <= j < i && #[trigger] slots@[j].is_some() ==>
+                exists|s:&P| slots@[j] matches Some(member) && *member == *s &&
+                    #[trigger] equal.ensures((s,principal),false),
+        decreases 3-i,
+    {
+        if let Some(member) = &slots[i] {
+            let stored = &**member;
+            let matches = equal(stored,principal);
+            if matches {
+                assert(exists|s:&P| slots@[i as int] matches Some(key) && *key == *s &&
+                    #[trigger] equal.ensures((s,principal),true)) by {
+                    assert(equal.ensures((stored,principal),true));
+                }
+                return Some(i);
+            }
+            assert(exists|s:&P| slots@[i as int] matches Some(key) && *key == *s &&
+                #[trigger] equal.ensures((s,principal),false)) by {
+                assert(equal.ensures((stored,principal),false));
+            };
+        }
+        i = i.saturating_add(1);
+    }
+    None
+}
+
+/// Clear only the slot identified by the checked inline search.
+pub(super) fn remove_inline_member<P,Eq>(
+    slots:[Option<Arc<P>>;3], principal:&P, equal:Eq,
+) -> (out:[Option<Arc<P>>;3])
+    where Eq:Fn(&P,&P)->bool,
+    requires forall|stored:&P| #[trigger] equal.requires((stored,principal)),
+    ensures out@ == slots@ ||
+        (exists|i:int,s:&P| #![trigger slots@[i], equal.ensures((s,principal),true)]
+            0 <= i < 3 && (slots@[i] matches Some(member) &&
+            *member == *s && equal.ensures((s,principal),true) &&
+            out@ == slots@.update(i,None))),
+{
+    match inline_member(&slots,principal,equal) {
+        Some(0) => {
+            let [_,second,third] = slots;
+            [None,second,third]
+        },
+        Some(1) => {
+            let [first,_,third] = slots;
+            [first,None,third]
+        },
+        Some(_) => {
+            let [first,second,_] = slots;
+            [first,second,None]
+        },
+        None => slots,
+    }
+}
+
+/// Move every occupied inline slot and insert the requested principal.
+pub(super) fn promote_members<P:Ord>(
+    slots:[Option<Arc<P>>;3], principal:Arc<P>,
+) -> (out:BTreeSet<Arc<P>>)
+    requires obeys_cmp::<Arc<P>>(), obeys_cmp_concrete_eq::<Arc<P>>(),
+    ensures btree_set_inv(&out),
+        forall|member:Arc<P>| #[trigger] out@.contains(member) ==
+            (member == principal || slots@[0] == Some(member) ||
+                slots@[1] == Some(member) || slots@[2] == Some(member)),
+{
+    let [first,second,third] = slots;
+    let mut shared = BTreeSet::new();
+    if let Some(member) = first { shared.insert(member); }
+    if let Some(member) = second { shared.insert(member); }
+    if let Some(member) = third { shared.insert(member); }
+    shared.insert(principal);
+    shared
+}
+
+/// Remove only the requested principal from shared membership.
+pub(super) fn remove_shared_member<P:Ord>(shared:&mut BTreeSet<Arc<P>>, principal:&P)
+    requires btree_set_inv(old(shared)), obeys_cmp::<Arc<P>>(), obeys_cmp::<&P>(),
+        obeys_cmp_concrete_eq::<Arc<P>>(), obeys_cmp_concrete_eq::<&P>(), obeys_cmp_concrete_eq::<P>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<P>,P>(),
+    ensures btree_set_inv(final(shared)),
+        forall|member:Arc<P>| #[trigger] final(shared)@.contains(member) ==
+            (old(shared)@.contains(member) && *member != *principal),
+{
+    let ghost before = *shared;
+    let _removed = shared.remove(principal);
+    proof {
+        use vstd::std_specs::{borrow::BorrowSpec, btree::btree_set_remove_ensures};
+        use vstd::std_specs::cmp::OrdSpec;
+        assert(btree_set_remove_ensures(&before,shared,principal,_removed));
+        if _removed {
+            let key = choose|key:Arc<P>| #[trigger] before@.contains(key) &&
+                principal.cmp_spec(<Arc<P> as BorrowSpec<P>>::borrow_spec(&key)) is Equal &&
+                shared@ == before@.remove(key);
+            assert(*key == *principal);
+        } else {
+            assert forall|key:Arc<P>| #[trigger] before@.contains(key) implies *key != *principal by {
+                assert(!(principal.cmp_spec(<Arc<P> as BorrowSpec<P>>::borrow_spec(&key)) is Equal));
+            }
+        }
+    };
+}
+
+/// Return the exact remaining inline representation when a shared set has at most one member.
+pub(super) fn inline_after_removal<P:Ord>(shared:&BTreeSet<Arc<P>>)
+    -> (out:Option<[Option<Arc<P>>;3]>)
+    requires btree_set_inv(shared), obeys_cmp::<Arc<P>>(),
+    ensures out.is_some() == (shared@.len() <= 1),
+        out matches Some(slots) ==> slots@[1].is_none() && slots@[2].is_none() &&
+            (forall|member:Arc<P>| #[trigger] shared@.contains(member) == (slots@[0] == Some(member))),
+{
+    if shared.len() > 1 { return None; }
+    let mut members = shared.iter();
+    let ghost before = vstd::std_specs::iter::IteratorSpec::remaining(&members);
+    let first = members.next();
+    proof {
+        if let Some(member) = first {
+            assert(before.len() == 1);
+            assert(before[0] == member);
+            let singleton = Seq::<Arc<P>>::empty().push(*member);
+            assert(before.unref() =~= singleton);
+            Seq::<Arc<P>>::empty().lemma_push_to_set_commute(*member);
+            assert(Seq::<Arc<P>>::empty().to_set() =~= Set::<Arc<P>>::empty());
+            assert(before.unref().to_set() =~= Set::empty().insert(*member));
+        } else {
+            assert(before.len() == 0);
+            assert(before.unref().to_set() == Set::<Arc<P>>::empty());
+        }
+    }
+    let slot = match first {
+        Some(member) => Some(Arc::clone(member)),
+        None => None,
+    };
+    Some([slot,None,None])
+}
+
+/// Check the post-eviction charge without accepting arithmetic overflow.
+pub(super) fn fits_charge(charged:u64, added:u64, limit:Option<u64>) -> (out:bool)
+    ensures out == match limit {None => true, Some(limit) => charged as int + added as int <= limit},
+{
+    match limit {
+        None => true,
+        Some(limit) => match charged.checked_add(added) {
+            Some(total) => total <= limit,
+            None => false,
+        },
+    }
+}
+
+pub(super) struct CachedObject<M> {
+    pub(super) record:Arc<ObjectRecord>,
+    pub(super) weight:u64,
+    pub(super) last_access:u64,
+    pub(super) principals:M,
+}
+
+pub(super) struct PrincipalEntry<V> {
+    pub(super) last_access:u64,
+    pub(super) projections:V,
+}
+
+pub(super) struct Partition<V> {
+    pub(super) entries:BTreeMap<ObjectId,PrincipalEntry<V>>,
+    pub(super) lru:BTreeSet<(u64,ObjectId)>,
+    pub(super) charged_bytes:u64,
+}
+
+/// Charge one newly published association to the global account.
+pub(super) fn charge_association(bytes:u64, count:u64, weight:u64) -> (out:(u64,u64))
+    ensures out.0 == if bytes as int + weight as int > u64::MAX {u64::MAX}
+        else {(bytes as int + weight as int) as u64},
+        out.1 == if count == u64::MAX {u64::MAX} else {(count + 1) as u64},
+{
+    (bytes.saturating_add(weight),count.saturating_add(1))
+}
+
+/// Publish the charged membership into the already selected principal partition.
+pub(super) fn charge_attachment<V>(
+    partition:&mut Partition<V>, id:ObjectId, weight:u64, tick:u64, projections:V,
+)
+    requires btree_map_inv(&old(partition).entries),
+        obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures btree_map_inv(&final(partition).entries),
+        final(partition).entries@ == old(partition).entries@.insert(id,PrincipalEntry {last_access:tick,projections}),
+        final(partition).lru == old(partition).lru,
+        final(partition).charged_bytes ==
+            if old(partition).charged_bytes as int + weight as int > u64::MAX {u64::MAX}
+            else {(old(partition).charged_bytes as int + weight as int) as u64},
+{
+    partition.charged_bytes = partition.charged_bytes.saturating_add(weight);
+    partition.entries.insert(id,PrincipalEntry {last_access:tick,projections});
+}
+
+/// Use one principal key to select the forward partition and publish its reverse membership.
+pub(super) fn attach<P,V,S,R,F,I>(
+    principal:Arc<P>, id:ObjectId, weight:u64, tick:u64, projections:V,
+    select:F, insert:I,
+) -> (out:(S,R))
+    where F:FnOnce(Arc<P>,ObjectId,u64,u64,V)->S, I:FnOnce(Arc<P>)->R,
+    requires select.requires((principal,id,weight,tick,projections)), insert.requires((principal,)),
+    ensures select.ensures((principal,id,weight,tick,projections),out.0),
+        insert.ensures((principal,),out.1),
+{
+    let membership = Arc::clone(&principal);
+    let result = select(principal,id,weight,tick,projections);
+    (result,insert(membership))
+}
+
+fn partition<'a,P:Ord,V>(map:&'a mut BTreeMap<Arc<P>,V>,p:&P) -> (out:Option<&'a mut V>)
+    requires btree_map_inv(old(map)),obeys_cmp::<Arc<P>>(),obeys_cmp::<&P>(),obeys_cmp_concrete_eq::<&P>(),obeys_cmp_concrete_eq::<P>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<P>,P>(),
+    ensures btree_map_inv(final(map)),match out {
+        None => final(map)@ == old(map)@ && forall|key:Arc<P>| #[trigger] old(map)@.contains_key(key) ==> *key != *p,
+        Some(v) => exists|key:Arc<P>| #[trigger] old(map)@.contains_key(key) && *key == *p &&
+            *v == old(map)@[key] && final(map)@ == old(map)@.insert(key,*final(v)),
+    },
+{
+    map.get_mut(p)
+}
+
+pub(super) fn install<M>(objects:&mut BTreeMap<ObjectId,CachedObject<M>>,id:ObjectId,
+    record:Arc<ObjectRecord>,weight:u64,tick:u64,members:M)
+    requires btree_map_inv(old(objects)),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures btree_map_inv(final(objects)),final(objects)@ == old(objects)@.insert(id,
+        CachedObject {record,weight,last_access:tick,principals:members}),
+{
+    objects.insert(id,CachedObject {record,weight,last_access:tick,principals:members});
+}
+
+type Recency = BTreeSet<(u64,ObjectId)>;
+
+pub(super) open spec fn next(tick:u64) -> u64 { if tick == u64::MAX {tick} else {(tick+1) as u64} }
+
+fn touch<M,V,F>(id:ObjectId,objects:&mut BTreeMap<ObjectId,CachedObject<M>>,
+    owner:&mut BTreeMap<ObjectId,PrincipalEntry<V>>,clock:&mut u64,global_lru:&mut Recency,
+    owner_lru:&mut Recency,check:F) -> (out:Option<Arc<ObjectRecord>>)
+    where F:FnOnce(&M),
+    requires btree_map_inv(old(objects)),btree_map_inv(old(owner)),btree_set_inv(old(global_lru)),btree_set_inv(old(owner_lru)),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<(u64,ObjectId)>(),obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
+        old(objects)@.contains_key(id) && old(owner)@.contains_key(id) ==> check.requires((&old(objects)@[id].principals,)),
+    ensures btree_map_inv(final(objects)),btree_map_inv(final(owner)),btree_set_inv(final(global_lru)),btree_set_inv(final(owner_lru)),
+        ({
+            if old(objects)@.contains_key(id) && old(owner)@.contains_key(id) {
+                let entry = old(objects)@[id]; let account = old(owner)@[id]; let tick = next(*old(clock));
+                &&& out == Some(entry.record) && *final(clock) == tick
+                &&& final(objects)@ == old(objects)@.insert(id,CachedObject {last_access:tick,..entry})
+                &&& final(owner)@ == old(owner)@.insert(id,PrincipalEntry {last_access:tick,..account})
+                &&& final(global_lru)@ == old(global_lru)@.remove((entry.last_access,id)).insert((tick,id))
+                &&& final(owner_lru)@ == old(owner_lru)@.remove((account.last_access,id)).insert((tick,id))
+            } else {
+                &&& out.is_none() && *final(clock) == *old(clock)
+                &&& final(objects)@ == old(objects)@ && final(owner)@ == old(owner)@
+                &&& final(global_lru)@ == old(global_lru)@ && final(owner_lru)@ == old(owner_lru)@
+            }
+        }),
+{
+    let account = owner.get_mut(&id)?;
+    let entry = objects.get_mut(&id)?;
+    check(&entry.principals);
+    let tick = clock.saturating_add(1);
+    *clock = tick;
+    let old_tick = entry.last_access;
+    entry.last_access = tick;
+    global_lru.remove(&(old_tick,id));
+    global_lru.insert((tick,id));
+    let old_tick = account.last_access;
+    account.last_access = tick;
+    owner_lru.remove(&(old_tick,id));
+    owner_lru.insert((tick,id));
+    Some(Arc::clone(&entry.record))
+}
+
+pub(super) open spec fn member<P,V>(partitions:Map<Arc<P>,Partition<V>>,owner:P,id:ObjectId) -> bool {
+    exists|key:Arc<P>| #[trigger] partitions.contains_key(key) && *key == owner &&
+        partitions[key].entries@.contains_key(id)
+}
+
+pub(super) open spec fn account_after<V>(before:Partition<V>,after:Partition<V>,id:ObjectId,tick:Option<u64>) -> bool {
+    &&& after.charged_bytes == before.charged_bytes
+    &&& match tick {
+        None => after.entries@ == before.entries@ && after.lru@ == before.lru@,
+        Some(t) => before.entries@.contains_key(id) && ({
+            let old = before.entries@[id];
+            &&& after.entries@ == before.entries@.insert(id,PrincipalEntry {last_access:t,..old})
+            &&& after.lru@ == before.lru@.remove((old.last_access,id)).insert((t,id))
+        }),
+    }
+}
+
+pub(super) fn visit<P:Ord,M,V,F>(owner:&P,id:ObjectId,partitions:&mut BTreeMap<Arc<P>,Partition<V>>,
+    objects:&mut BTreeMap<ObjectId,CachedObject<M>>,clock:&mut u64,global_lru:&mut Recency,check:F)
+    -> (out:Option<Arc<ObjectRecord>>)
+    where F:FnOnce(&M),
+    requires btree_map_inv(old(partitions)),btree_map_inv(old(objects)),btree_set_inv(old(global_lru)),
+        obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),obeys_cmp::<(u64,ObjectId)>(),
+        obeys_cmp_concrete_eq::<(u64,ObjectId)>(),obeys_cmp::<Arc<P>>(),obeys_cmp::<&P>(),obeys_cmp_concrete_eq::<&P>(),
+        obeys_cmp_concrete_eq::<P>(),vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<P>,P>(),
+        forall|key:Arc<P>| #[trigger] old(partitions)@.contains_key(key) && *key == *owner ==>
+            btree_map_inv(&old(partitions)@[key].entries) && btree_set_inv(&old(partitions)@[key].lru),
+        old(objects)@.contains_key(id) && member(old(partitions)@,*owner,id) ==> check.requires((&old(objects)@[id].principals,)),
+    ensures btree_map_inv(final(partitions)),btree_map_inv(final(objects)),btree_set_inv(final(global_lru)),
+        out == if old(objects)@.contains_key(id) && member(old(partitions)@,*owner,id) {
+            Some(old(objects)@[id].record)
+        } else { None },
+        final(objects)@.dom() == old(objects)@.dom(),
+        forall|k:ObjectId| #[trigger] final(objects)@.contains_key(k) ==> final(objects)@[k].record == old(objects)@[k].record,
+        out.is_none() ==> final(objects)@ == old(objects)@ &&
+            *final(clock) == *old(clock) && final(global_lru)@ == old(global_lru)@,
+        out.is_some() ==> *final(clock) == next(*old(clock)),
+        out.is_some() ==> final(objects)@[id].last_access == *final(clock),
+        out.is_some() ==> final(global_lru)@ == old(global_lru)@.remove((old(objects)@[id].last_access,id)).insert((*final(clock),id)),
+        final(partitions)@.dom() == old(partitions)@.dom(),
+        forall|peer:Arc<P>| #[trigger] old(partitions)@.contains_key(peer) ==> (
+            if *peer != *owner { final(partitions)@[peer] == old(partitions)@[peer] }
+            else {account_after(old(partitions)@[peer],final(partitions)@[peer],id,
+                if out.is_some() {Some(*final(clock))} else {None})}
+        ),
+{
+    let Some(part) = partition(partitions,owner) else {
+        assert(!member(old(partitions)@,*owner,id));
+        return None;
+    };
+    let ghost key = choose|k:Arc<P>| #[trigger] old(partitions)@.contains_key(k) && *k == *owner && *part == old(partitions)@[k];
+    proof { if part.entries@.contains_key(id) {assert(member(old(partitions)@,*owner,id));} }
+    let ghost before = *part;
+    let result = touch(id,objects,&mut part.entries,clock,global_lru,&mut part.lru,check);
+    assert(account_after(before,*part,id,if result.is_some() {Some(*clock)} else {None}));
+    assert(partitions@.dom() =~= old(partitions)@.dom());
+    result
+}
+
+}
+
+impl<V> Default for Partition<V> {
+    fn default() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            lru: BTreeSet::new(),
+            charged_bytes: 0,
+        }
+    }
+}

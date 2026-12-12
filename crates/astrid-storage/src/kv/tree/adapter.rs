@@ -4,17 +4,18 @@
 //! pool. The WASM build has no blocking executor and delegates inline to its
 //! host-backed engine.
 
-use crate::engine::KvProjectionEngine;
+use crate::engine::{KvProjectionEngine, ReadyKvRoot};
 use async_trait::async_trait;
 
 use super::hot_cache::HotRead;
+use super::hot_lookup::{PointReadPlan, plan_point};
 use super::{BlockingTreeStore, Replacement, TreeKvStore, map_engine};
 use crate::error::{StorageError, StorageResult};
 use crate::kv::principal::KvPrincipalResolver;
 use crate::kv::{
     KvBatchCondition, KvBatchMutation, KvBatchOutcome, KvConditionResult, KvEntry, KvMutationBatch,
-    KvStore, composite_key, namespace_range_end, namespace_range_start, prefix_range_end,
-    validate_key, validate_namespace, validate_prefix,
+    KvRelatedKey, KvRelatedRead, KvStore, KvWriteAdmission, composite_key, namespace_range_end,
+    namespace_range_start, prefix_range_end, validate_key, validate_namespace, validate_prefix,
 };
 
 #[async_trait]
@@ -46,55 +47,70 @@ where
         validate_key(key)?;
         let owner = self.resolver.resolve(namespace)?;
         let composite = composite_key(namespace, key);
-        if let (Some(cache), Some(root)) = (
-            self.hot_cache.as_ref(),
-            self.engine.current_kv_root_if_ready(&owner),
-        ) && let HotRead::Hit(value) = cache.get(&owner, root.get(), &composite)
-        {
-            return Ok(value);
-        }
+        let (owner, composite) = match plan_point(
+            owner,
+            composite,
+            |owner| {
+                self.engine
+                    .current_kv_root_if_ready(owner)
+                    .map(ReadyKvRoot::get)
+            },
+            |owner, root, key| match self.hot_cache.as_ref()?.get(owner, root, key) {
+                HotRead::Hit(value) => Some(value),
+                HotRead::Miss => None,
+            },
+        ) {
+            PointReadPlan::Cached(value) => return Ok(value),
+            PointReadPlan::Blocking(owner, composite) => (owner, composite),
+        };
         let blocking = self.blocking_store();
         let cache = self.hot_cache.clone();
-        let cache_owner = owner.clone();
-        let cache_key = composite.clone();
         run_blocking(move || {
-            let (read_root, value) = blocking.read(owner, |context, header| {
-                context
-                    .projected_get(header, &composite)
-                    .map(|value| (header.root, value))
+            let read = super::hot_lookup::PointRead::load(owner, composite, |owner, key| {
+                super::hot_lookup::read_captured_point(
+                    owner,
+                    key,
+                    |owner| blocking.header(owner),
+                    |header| header.root,
+                    |header, key| {
+                        blocking.read_at_header(header, |context, header| {
+                            context.projected_get(header, key)
+                        })
+                    },
+                )
             })?;
-            if let Some(cache) = cache {
-                cache.insert(&cache_owner, read_root, cache_key, value.as_deref());
-            }
-            Ok(value)
+            Ok(read.retain(|owner, key, root, value| {
+                if let Some(cache) = cache {
+                    cache.insert(owner, root, key, value.as_deref());
+                }
+            }))
         })
         .await
     }
 
+    async fn get_related(
+        &self,
+        namespace: &str,
+        key: &str,
+        select: KvRelatedKey,
+    ) -> StorageResult<KvRelatedRead> {
+        self.read_related(namespace, key, select).await
+    }
+
     async fn set(&self, namespace: &str, key: &str, value: Vec<u8>) -> StorageResult<()> {
-        validate_namespace(namespace)?;
-        validate_key(key)?;
-        let owner = self.resolver.resolve(namespace)?;
-        let composite = composite_key(namespace, key);
-        let blocking = self.blocking_store();
-        run_blocking(move || {
-            blocking.mutate(&owner, |context, header| {
-                let previous = context.projected_get(header, &composite)?;
-                if previous.as_deref() == Some(value.as_slice()) {
-                    return Ok(((), Vec::new(), false));
-                }
-                Ok((
-                    (),
-                    vec![Replacement::observed(
-                        composite.clone(),
-                        previous,
-                        Some(value.clone()),
-                    )],
-                    true,
-                ))
-            })
-        })
-        .await
+        self.set_on_worker(namespace, key, value, || Some(()))
+            .await
+            .map(|_| ())
+    }
+
+    async fn set_with_admission(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: Vec<u8>,
+        admit: KvWriteAdmission,
+    ) -> StorageResult<bool> {
+        self.set_on_worker(namespace, key, value, admit).await
     }
 
     async fn delete(&self, namespace: &str, key: &str) -> StorageResult<bool> {
@@ -175,9 +191,8 @@ where
         validate_namespace(namespace)?;
         validate_prefix(prefix)?;
         let owner = self.resolver.resolve(namespace)?;
-        let start = composite_key(namespace, prefix);
-        let end = prefix_range_end(namespace, prefix);
-        let strip = namespace.len().saturating_add(1);
+        let (start, end, strip) =
+            super::encoding::projection_range(namespace.as_bytes(), prefix.as_bytes());
         let blocking = self.blocking_store();
         run_blocking(move || {
             blocking.read(owner, |context, header| {
@@ -195,10 +210,9 @@ where
         validate_namespace(namespace)?;
         validate_prefix(prefix)?;
         let owner = self.resolver.resolve(namespace)?;
-        let start = composite_key(namespace, prefix);
-        let end = prefix_range_end(namespace, prefix);
+        let (start, end, strip) =
+            super::encoding::projection_range(namespace.as_bytes(), prefix.as_bytes());
         let namespace = namespace.to_owned();
-        let strip = namespace.len().saturating_add(1);
         let blocking = self.blocking_store();
         run_blocking(move || {
             blocking.read(owner, |context, header| {
@@ -227,10 +241,9 @@ where
         validate_namespace(namespace)?;
         validate_prefix(prefix)?;
         let owner = self.resolver.resolve(namespace)?;
-        let start = composite_key(namespace, prefix);
-        let end = prefix_range_end(namespace, prefix);
+        let (start, end, strip) =
+            super::encoding::projection_range(namespace.as_bytes(), prefix.as_bytes());
         let namespace = namespace.to_owned();
-        let strip = namespace.len().saturating_add(1);
         let blocking = self.blocking_store();
         run_blocking(move || {
             blocking.read(owner, |context, header| {
@@ -244,6 +257,14 @@ where
             })
         })
         .await
+    }
+
+    async fn visit_namespace(
+        &self,
+        namespace: &str,
+        visit: crate::kv::KvEntryVisitor,
+    ) -> StorageResult<()> {
+        self.visit_entries_with_prefix(namespace, "", visit).await
     }
 
     async fn compare_and_swap(
@@ -261,22 +282,13 @@ where
         let blocking = self.blocking_store();
         run_blocking(move || {
             blocking.mutate(&owner, |context, header| {
-                let current = context.projected_get(header, &composite)?;
-                if current.as_deref() != expected.as_deref() {
-                    return Ok((false, Vec::new(), false));
-                }
-                if current.as_deref() == Some(new.as_slice()) {
-                    return Ok((true, Vec::new(), false));
-                }
-                Ok((
-                    true,
-                    vec![Replacement::observed(
-                        composite.clone(),
-                        current,
-                        Some(new.clone()),
-                    )],
-                    true,
-                ))
+                Replacement::compare_at(
+                    header,
+                    &composite,
+                    expected.as_deref(),
+                    &new,
+                    |header, key| context.projected_get(header, key),
+                )
             })
         })
         .await
@@ -287,6 +299,23 @@ where
         let blocking = self.blocking_store();
         let batch = batch.clone();
         run_blocking(move || apply_batch_blocking(&blocking, &owner, &batch)).await
+    }
+
+    async fn apply_batch_with_admission(
+        &self,
+        batch: &KvMutationBatch,
+        admit: KvWriteAdmission,
+    ) -> StorageResult<Option<KvBatchOutcome>> {
+        let owner = resolve_batch_owner(self, batch)?;
+        let blocking = self.blocking_store();
+        let batch = batch.clone();
+        run_blocking(move || {
+            super::write_admission::run(admit(), (owner, batch), |(owner, batch)| {
+                apply_batch_blocking(&blocking, &owner, &batch)
+            })
+            .transpose()
+        })
+        .await
     }
 
     async fn clear_namespace(&self, namespace: &str) -> StorageResult<u64> {
@@ -314,6 +343,41 @@ where
     P: Clone + Ord + Send + Sync + 'static,
     E: KvProjectionEngine<P> + 'static,
 {
+    async fn set_on_worker<Permit: Send + 'static>(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: Vec<u8>,
+        admit: impl FnOnce() -> Option<Permit> + Send + 'static,
+    ) -> StorageResult<bool>
+    where
+        R: KvPrincipalResolver<P>,
+    {
+        validate_namespace(namespace)?;
+        validate_key(key)?;
+        let owner = self.resolver.resolve(namespace)?;
+        let composite = composite_key(namespace, key);
+        let blocking = self.blocking_store();
+        run_blocking(move || {
+            // The native blocking task can outlive its awaiting future.
+            // Acquire before entering the engine and retain through publication and retries.
+            super::write_admission::run(
+                admit(),
+                (owner, composite, value),
+                |(owner, composite, value)| {
+                    blocking.mutate(&owner, |context, header| {
+                        Replacement::set_at(header, &composite, &value, |header, key| {
+                            context.projected_get(header, key)
+                        })
+                    })
+                },
+            )
+            .transpose()
+            .map(|result| result.is_some())
+        })
+        .await
+    }
+
     pub(crate) async fn clear_namespace_for_owner(
         &self,
         owner: &P,
@@ -370,26 +434,31 @@ where
     P: Clone + Ord + Send + Sync + 'static,
     E: KvProjectionEngine<P> + 'static,
 {
-    blocking.mutate(owner, |context, header| {
-        let mut conditions = Vec::with_capacity(batch.conditions().len());
-        let mut all_match = true;
+    blocking.mutate_batch(owner, |context, header| {
+        let mut observed = Vec::with_capacity(batch.conditions().len());
         for condition in batch.conditions() {
             let KvBatchCondition::ValueEquals { key, expected } = condition;
-            let composite = key.composite();
-            let current = context.projected_get(header, &composite)?;
-            let matched = current.as_deref() == expected.as_deref();
-            all_match &= matched;
-            conditions.push(KvConditionResult {
-                key: key.clone(),
+            let matched = super::context::batch_condition_at(
+                header,
+                &key.composite(),
+                expected.as_deref(),
+                |header, address| context.projected_get(header, address),
+            )?;
+            observed.push((
                 matched,
-            });
+                KvConditionResult {
+                    key: key.clone(),
+                    matched,
+                },
+            ));
         }
+        let (all_match, conditions) = super::context::collect_batch_conditions(observed);
         let outcome = KvBatchOutcome {
             applied: all_match,
             conditions,
         };
         if !all_match {
-            return Ok((outcome, Vec::new(), false));
+            return Ok((outcome, Vec::new()));
         }
 
         // The mutation projection rejects no-op replacements. Filter those
@@ -400,18 +469,20 @@ where
         for mutation in batch.mutations() {
             let key = mutation.key().composite();
             let replacement = mutation.replacement().map(<[u8]>::to_vec);
-            let previous = context.projected_get(header, &key)?;
-            if previous != replacement {
-                mutations.push(Replacement::observed(key, previous, replacement));
+            if let Some(change) =
+                Replacement::stage_if_changed(header, key, replacement, |header, address| {
+                    context.projected_get(header, address)
+                })?
+            {
+                mutations.push(change);
             }
         }
-        let changed = !mutations.is_empty();
-        Ok((outcome, mutations, changed))
+        Ok((outcome, mutations))
     })
 }
 
 #[cfg(not(target_family = "wasm"))]
-async fn run_blocking<T, F>(operation: F) -> StorageResult<T>
+pub(super) async fn run_blocking<T, F>(operation: F) -> StorageResult<T>
 where
     T: Send + 'static,
     F: FnOnce() -> StorageResult<T> + Send + 'static,
@@ -424,7 +495,7 @@ where
 }
 
 #[cfg(target_family = "wasm")]
-async fn run_blocking<T, F>(operation: F) -> StorageResult<T>
+pub(super) async fn run_blocking<T, F>(operation: F) -> StorageResult<T>
 where
     F: FnOnce() -> StorageResult<T>,
 {

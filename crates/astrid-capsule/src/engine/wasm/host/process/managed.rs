@@ -74,13 +74,15 @@ pub(super) fn kill_and_reap(child: &mut tokio::process::Child) -> Option<i32> {
 /// are ignored rather than substituted with an unrelated PID.
 #[cfg(unix)]
 pub(super) fn kill_process_group(raw_pid: u32) {
-    let Ok(raw) = i32::try_from(raw_pid) else {
-        return;
-    };
-    let pid = nix::unistd::Pid::from_raw(raw);
-    if nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGKILL).is_err() {
-        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
-    }
+    use nix::sys::signal::{Signal, kill, killpg};
+    use nix::unistd::Pid;
+
+    let _ = super::persistent::signal_target::deliver(
+        raw_pid,
+        Signal::SIGKILL,
+        |raw, signal| killpg(Pid::from_raw(raw), signal).is_ok(),
+        |raw, signal| kill(Pid::from_raw(raw), signal),
+    );
 }
 
 impl Drop for ManagedProcess {
@@ -95,16 +97,19 @@ impl Drop for ManagedProcess {
             kill_and_reap(&mut child);
             let injection = self.injection_guard.take();
             let mount = self.process_storage_mount.take();
-            tracker.reapers.spawn_on(
-                async move {
+            let reap = super::spawn_admission::reaper_work(
+                child,
+                mount,
+                injection,
+                |mut child, mount, injection| async move {
                     let _ = child.wait().await;
                     if let Some(mount) = mount {
                         mount.close_async().await;
                     }
                     drop(injection);
                 },
-                &runtime,
             );
+            tracker.reapers.spawn_on(reap, &runtime);
         } else {
             kill_and_reap(&mut child);
         }
@@ -114,7 +119,7 @@ impl Drop for ManagedProcess {
 /// Drain a buffer into a lossy UTF-8 string.
 pub(super) fn drain_buffer(buf: &Mutex<VecDeque<u8>>) -> String {
     let mut locked = buf.lock().unwrap_or_else(|e| e.into_inner());
-    let bytes: Vec<u8> = locked.drain(..).collect();
+    let bytes = super::spawn_admission::drain_log_bytes(&mut locked);
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
@@ -135,11 +140,11 @@ pub(super) fn spawn_reader_task<R>(
                 Ok(0) => break,
                 Ok(n) => {
                     let mut locked = buffer.lock().unwrap_or_else(|e| e.into_inner());
-                    locked.extend(&chunk[..n]);
-                    let excess = locked.len().saturating_sub(MAX_BUFFER_BYTES);
-                    if excess > 0 {
-                        locked.drain(..excess);
-                    }
+                    super::spawn_admission::append_log_bytes(
+                        &mut locked,
+                        &chunk[..n],
+                        MAX_BUFFER_BYTES,
+                    );
                 },
                 Err(_) => break,
             }
@@ -167,20 +172,9 @@ pub(super) fn prepare_sandboxed_command(
     inject_env: &[(String, String)],
     extra_masks: &[std::path::PathBuf],
 ) -> Result<Command, String> {
-    let mut inner_cmd = Command::new(cmd);
-    let str_args: Vec<&str> = args.iter().map(String::as_str).collect();
-    inner_cmd.args(&str_args);
-    // `cwd` has already been resolved and boundary-checked by the process host.
-    // It normally points into the writable CoW workspace; a capability-gated
-    // `home://` request can instead target the invoking principal's home.
-    inner_cmd.current_dir(&context.cwd);
-    inner_cmd.env_clear();
-    for (key, value) in &context.env {
-        inner_cmd.env(key, value);
-    }
-    for (k, v) in inject_env {
-        inner_cmd.env(k, v);
-    }
+    // The host has confined cwd to the workspace or an authorized home:// or shared:// root.
+    let inner_cmd =
+        super::command::build(cmd, args, context.cwd.as_path(), &context.env, inject_env);
 
     SandboxCommand::wrap_with_process_paths(
         &inner_cmd,
@@ -192,6 +186,29 @@ pub(super) fn prepare_sandboxed_command(
         true,
     )
     .map_err(|e| format!("failed to wrap command in sandbox: {e}"))
+}
+
+// Native adapter for the verified constructor. Its contract relies on std::process::Command.
+impl<'a> super::command::Builder<'a, &'a std::path::Path> for Command {
+    fn new(program: &'a str) -> Self {
+        Command::new(program)
+    }
+
+    fn arguments(&mut self, args: &'a [String]) {
+        self.args(args);
+    }
+
+    fn directory(&mut self, cwd: &'a std::path::Path) {
+        self.current_dir(cwd);
+    }
+
+    fn clear_environment(&mut self) {
+        self.env_clear();
+    }
+
+    fn set(&mut self, key: &str, value: &str) {
+        self.env(key, value);
+    }
 }
 
 /// Wire a freshly-spawned child's stdout / stderr into tokio reader

@@ -495,6 +495,9 @@ async fn send_admin_scoped(
     let mut msg = IpcMessage::new(topic, IpcPayload::RawJson(payload), kernel.session_id.0);
     msg.principal = Some(caller.as_str().to_string());
     msg.device_key_id = device_key_id.map(str::to_owned);
+    msg.device_registration_id =
+        crate::kernel_router::tests::capture_test_device(kernel, caller, device_key_id)
+            .registration;
     let _ = kernel.event_bus.publish(astrid_events::AstridEvent::Ipc {
         metadata: astrid_events::EventMetadata::new("test"),
         message: msg,
@@ -618,6 +621,7 @@ enum QueuedPairProfileFault {
     Disabled,
     Removed,
     Unreadable,
+    ReplacedOwner,
 }
 
 #[tokio::test]
@@ -678,6 +682,11 @@ async fn pair_storage_error_is_a_failed_authorized_operation() {
     .await;
 }
 
+#[tokio::test]
+async fn queued_pair_refuses_replaced_signed_owner() {
+    queued_pair_refusal(QueuedPairProfileFault::ReplacedOwner).await;
+}
+
 async fn queued_pair_refusal(fault: QueuedPairProfileFault) {
     let (_dir, kernel) = fixture().await;
     let caller = pid("queued_pair_audit");
@@ -686,6 +695,16 @@ async fn queued_pair_refusal(fault: QueuedPairProfileFault) {
         ..Default::default()
     };
     seed_profile(&kernel, &caller, &profile);
+    let original = astrid_core::PrincipalUid::from_bytes([71; 32]);
+    let expected_uid = if matches!(fault, QueuedPairProfileFault::ReplacedOwner) {
+        kernel
+            .principal_directory
+            .register(caller.clone(), original)
+            .unwrap();
+        Some(original)
+    } else {
+        None
+    };
     let guard = kernel.admin_write_lock.lock().await;
     let request = AdminRequestKind::PairDeviceIssue {
         expires_secs: Some(300),
@@ -703,9 +722,13 @@ async fn queued_pair_refusal(fault: QueuedPairProfileFault) {
     let mut queued = Box::pin(super::handle_admin_request(
         &kernel,
         Topic::from_raw("astrid.v1.admin.auth.pair.issue"),
-        caller.clone(),
-        None,
-        super::ResponseRecipient::default(),
+        crate::kernel_router::ManagementCaller {
+            principal: caller.clone(),
+            expected_uid,
+            install_transport: crate::kernel_router::InstallTransport::Other,
+            request_owner: None,
+        },
+        astrid_events::ipc::DeviceStamp::default(),
         request.into(),
     ));
     tokio::select! {
@@ -727,6 +750,19 @@ async fn queued_pair_refusal(fault: QueuedPairProfileFault) {
                 b"not valid profile toml",
             )
             .unwrap();
+        },
+        QueuedPairProfileFault::ReplacedOwner => {
+            kernel
+                .principal_directory
+                .rename(original, &caller, pid("previous_pair_issuer"))
+                .unwrap();
+            kernel
+                .principal_directory
+                .register(
+                    caller.clone(),
+                    astrid_core::PrincipalUid::from_bytes([72; 32]),
+                )
+                .unwrap();
         },
     }
     drop(guard);

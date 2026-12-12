@@ -2,7 +2,7 @@
 //!
 //! The writer takes slots from the front of the lanes (global queue order,
 //! so every chain's FIFO order is kept) and appends them with one
-//! `append_batch_with_principal` call. That call signs the entries in slice
+//! `append_batch_with_attribution` call. That call signs the entries in slice
 //! order against each chain's durable head and commits the batch atomically
 //! under the audit log's durable append lock, so the chain position and the
 //! signature are assigned where they become durable. A failed batch is
@@ -18,6 +18,7 @@ use astrid_storage::ScopedKvStore;
 use tracing::warn;
 
 use super::HostAuditPolicy;
+use super::admission_state::{BatchOutcome, batch_outcome, completion_ack};
 use super::lane::{AdmitTicket, Lanes, Lifecycle, Slot, SlotKind, gap_entry};
 use super::marker::{GapDuty, LaneMarker};
 
@@ -361,20 +362,18 @@ impl Writer<'_> {
                 .iter()
                 .map(|slot| slot.request(&self.config.session))
                 .collect();
-            let results = self
-                .runtime
-                .block_on(self.config.audit_log.append_batch_with_principal(requests));
-            let error = if results.len() == slots.len() {
-                results
-                    .into_iter()
-                    .find_map(Result::err)
-                    .map(|error| error.to_string())
-            } else {
-                Some("audit batch returned a partial result".to_owned())
-            };
-            let Some(error) = error else {
-                self.settle(slots);
-                return true;
+            let results = self.runtime.block_on(
+                self.config
+                    .audit_log
+                    .append_batch_with_attribution(requests),
+            );
+            let error = match batch_outcome(results, slots.len()) {
+                BatchOutcome::Complete => {
+                    self.settle(slots);
+                    return true;
+                },
+                BatchOutcome::WrongCount => "audit batch returned a partial result".to_owned(),
+                BatchOutcome::Failed(error) => error.to_string(),
             };
             attempt = attempt.saturating_add(1);
             {
@@ -387,7 +386,9 @@ impl Writer<'_> {
             // completion for the writer's retry.
             for slot in &mut slots {
                 if let SlotKind::HttpCompletion { committed, .. } = &mut slot.kind {
-                    committed.take();
+                    completion_ack(committed.take(), false, |waiter| {
+                        let _ = waiter.send(());
+                    });
                 }
             }
             self.refuse_admissions(&mut slots, &error);
@@ -466,9 +467,9 @@ impl Writer<'_> {
             match slot.kind {
                 SlotKind::HttpCompletion { committed, .. } => {
                     health.persisted = health.persisted.saturating_add(1);
-                    if let Some(committed) = committed {
-                        let _ = committed.send(());
-                    }
+                    completion_ack(committed, true, |waiter| {
+                        let _ = waiter.send(());
+                    });
                 },
                 SlotKind::Run { .. } => {
                     health.persisted = health.persisted.saturating_add(calls);

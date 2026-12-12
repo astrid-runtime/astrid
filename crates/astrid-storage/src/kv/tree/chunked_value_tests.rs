@@ -208,3 +208,271 @@ async fn checkpoint_reuses_unchanged_chunked_values() {
     assert!(store.list_keys(namespace).await.unwrap().is_empty());
     store.close().await.unwrap();
 }
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn named_identity_creation_survives_abrupt_exit_as_one_batch() {
+    use crate::IdentityStore;
+
+    const CHILD: &str = "ASTRID_NAMED_IDENTITY_BATCH_FIXTURE";
+    const TEST: &str = "kv::tree_tests::chunked_value_tests::named_identity_creation_survives_abrupt_exit_as_one_batch";
+    const COMMITTED: i32 = 76;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    if let Some(path) = std::env::var_os(CHILD) {
+        runtime.block_on(async {
+            let store = open_durable_identity(std::path::Path::new(&path));
+            store.create_user(Some("named fixture")).await.unwrap();
+            // Do not run destructors, checkpoint, or close the store.
+            std::process::exit(COMMITTED);
+        });
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", TEST])
+        .env(CHILD, temp.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        child.status.code(),
+        Some(COMMITTED),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+
+    runtime.block_on(async {
+        let store = open_durable_identity(temp.path());
+        let from_name = store
+            .get_user_by_name("named fixture")
+            .await
+            .unwrap()
+            .unwrap();
+        let from_id = store.get_user(from_name.id).await.unwrap().unwrap();
+        assert_eq!(from_name.id, from_id.id);
+        assert_eq!(from_id.display_name.as_deref(), Some("named fixture"));
+    });
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn open_durable_identity(root: &std::path::Path) -> crate::KvIdentityStore {
+    crate::KvIdentityStore::new(open_durable_identity_scope(root))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn open_durable_identity_scope(root: &std::path::Path) -> crate::ScopedKvStore {
+    let engine = Arc::new(
+        DurableEngine::open(
+            root,
+            TestIdentity,
+            Utf8Codec,
+            RecoveryLimits::process_addressable(),
+        )
+        .unwrap(),
+    );
+    let backend = TreeKvStore::<String, TestIdentity, Resolver, _>::from_engine(engine, Resolver);
+    crate::ScopedKvStore::new(Arc::new(backend), "alice:capsule:identity").unwrap()
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn acknowledged_identity_link_and_unlink_survive_abrupt_exit() {
+    use crate::IdentityStore;
+
+    const CHILD: &str = "ASTRID_IDENTITY_LINK_RESTART_FIXTURE";
+    const ROOT: &str = "ASTRID_IDENTITY_LINK_RESTART_ROOT";
+    const TEST: &str = "kv::tree_tests::chunked_value_tests::acknowledged_identity_link_and_unlink_survive_abrupt_exit";
+    const ACKNOWLEDGED: i32 = 77;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    if let Ok(stage) = std::env::var(CHILD) {
+        runtime.block_on(async {
+            let path = std::env::var_os(ROOT).unwrap();
+            let store = open_durable_identity(std::path::Path::new(&path));
+            match stage.as_str() {
+                "link" => {
+                    let subject = store.create_user(Some("link subject")).await.unwrap();
+                    let other = store.create_user(Some("other subject")).await.unwrap();
+                    store
+                        .link("Matrix", "same-id", subject.id, "verified")
+                        .await
+                        .unwrap();
+                    store
+                        .link("discord", "same-id", other.id, "fixture")
+                        .await
+                        .unwrap();
+                },
+                "unlink" => assert!(store.unlink("Matrix", "same-id").await.unwrap()),
+                _ => panic!("unknown identity fixture stage {stage}"),
+            }
+            // Return only after the native backend acknowledged each mutation.
+            std::process::exit(ACKNOWLEDGED);
+        });
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let run_child = |stage: &str| {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env(CHILD, stage)
+            .env(ROOT, temp.path())
+            .output()
+            .unwrap();
+        assert_eq!(
+            child.status.code(),
+            Some(ACKNOWLEDGED),
+            "{stage} fixture: {}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+    };
+
+    run_child("link");
+    let subject = runtime.block_on(async {
+        let store = open_durable_identity(temp.path());
+        let subject = store
+            .get_user_by_name("link subject")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store
+                .resolve("Matrix", "same-id")
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            subject.id
+        );
+        let links = store.list_links(subject.id).await.unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].platform, "matrix");
+        assert_eq!(links[0].platform_user_id, "same-id");
+        assert_eq!(links[0].astrid_user_id, subject.id);
+        assert_eq!(links[0].method, "verified");
+        subject.id
+    });
+
+    run_child("unlink");
+    runtime.block_on(async {
+        let store = open_durable_identity(temp.path());
+        assert!(store.resolve("Matrix", "same-id").await.unwrap().is_none());
+        assert!(store.list_links(subject).await.unwrap().is_empty());
+        assert!(store.get_user(subject).await.unwrap().is_some());
+        let other = store
+            .get_user_by_name("other subject")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store
+                .resolve("discord", "same-id")
+                .await
+                .unwrap()
+                .unwrap()
+                .id,
+            other.id
+        );
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn identity_related_read_keeps_both_rows_at_one_root() {
+    use crate::kv::KvRelatedRead;
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+
+    let store = Arc::new(
+        TreeKvStore::<String, TestIdentity, Resolver, MeasuringEngine>::from_engine(
+            Arc::new(MeasuringEngine::new()),
+            Resolver,
+        ),
+    );
+    let namespace = "alice:capsule:identity";
+    store
+        .set(namespace, "link", b"user".to_vec())
+        .await
+        .unwrap();
+    store
+        .set(namespace, "user", b"before".to_vec())
+        .await
+        .unwrap();
+
+    let (entered, paused) = oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let reader = store.clone();
+    let bound = Duration::from_secs(10);
+    let pending = tokio::spawn(async move {
+        reader
+            .get_related(
+                namespace,
+                "link",
+                Box::new(move |row| {
+                    let key = std::str::from_utf8(row).unwrap().to_owned();
+                    entered.send(()).unwrap();
+                    resume.recv_timeout(bound).unwrap();
+                    Ok(key)
+                }),
+            )
+            .await
+            .unwrap()
+    });
+
+    tokio::time::timeout(bound, paused).await.unwrap().unwrap();
+    let updated =
+        tokio::time::timeout(bound, store.set(namespace, "user", b"after".to_vec())).await;
+    release.send(()).unwrap();
+    updated.unwrap().unwrap();
+
+    let KvRelatedRead::Found(row) = tokio::time::timeout(bound, pending).await.unwrap().unwrap()
+    else {
+        panic!("related user was missing from the captured root");
+    };
+    assert_eq!(row.namespace, namespace);
+    assert_eq!(row.key, "user");
+    assert_eq!(row.value, b"before");
+    assert_eq!(
+        store.get(namespace, "user").await.unwrap().unwrap(),
+        b"after"
+    );
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test]
+async fn identity_native_snapshot_checks_the_selected_user_row() {
+    use crate::{IdentityError, IdentityStore, KvIdentityStore};
+
+    let root = tempfile::tempdir().unwrap();
+    let scope = open_durable_identity_scope(root.path());
+    let store = KvIdentityStore::new(scope.clone());
+    let original = store.create_user(Some("original")).await.unwrap();
+    let unrelated = store.create_user(Some("unrelated")).await.unwrap();
+    store
+        .link("matrix", "fixture", original.id, "test")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store.resolve("matrix", "fixture").await.unwrap(),
+        Some(original.clone())
+    );
+    let unrelated_row = scope
+        .get(&format!("user/{}", unrelated.id))
+        .await
+        .unwrap()
+        .unwrap();
+    scope
+        .set(&format!("user/{}", original.id), unrelated_row)
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        store.resolve("matrix", "fixture").await,
+        Err(IdentityError::Storage(error)) if error.contains("does not match address")
+    ));
+    assert_eq!(store.get_user(unrelated.id).await.unwrap(), Some(unrelated));
+}

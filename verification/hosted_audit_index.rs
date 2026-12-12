@@ -1,0 +1,236 @@
+//! Session-index lookup binds both the primary identifier and the session to the returned payload.
+use crate::audit_binding::{Coordinates, Index};
+use vstd::prelude::*;
+
+verus! {
+struct Record<'a> {
+    entry: u128,
+    session: u128,
+    owner: Option<&'a str>,
+    payload: &'a [u8],
+}
+
+fn coordinates(row: &Record) -> (at: Coordinates)
+    ensures at.entry == row.entry, at.session == row.session,
+{
+    Coordinates { entry: row.entry, session: row.session }
+}
+
+fn lookup<'a>(session: u128, entry: u128, decoded: Option<Record<'a>>) -> (out: Result<Option<Record<'a>>, ()>)
+    ensures out == match decoded {
+        None => Ok(None),
+        Some(row) if row.entry == entry && row.session == session => Ok(Some(row)),
+        Some(_) => Err(()),
+    },
+{
+    let Some(row) = decoded else { return Ok(None); };
+    let stored = Index::Entry(entry).bind(row, coordinates)?;
+    let selected = Index::Session(session).bind(stored, coordinates)?;
+    Ok(Some(selected))
+}
+fn signed_row_uses_its_own_key_and_encoding(row: &(u128, u64), serialized: Result<u64, u8>)
+    -> (stored: Result<(u128, u64), u8>)
+    ensures stored == match serialized { Ok(value) => Ok((row.0, value)), Err(error) => Err(error) },
+{
+    crate::audit_binding::encode_row(row,
+        |entry: &(u128,u64)| -> (key: u128) requires entry == row ensures key == entry.0 { entry.0 },
+        |entry: &(u128,u64)| -> (value: Result<u64,u8>) requires entry == row
+            ensures value == serialized { serialized },
+    )
+}
+
+fn principal_lookup<'a>(
+    session: u128, entry: u128, owner: Option<&'a str>, decoded: Option<Record<'a>>,
+) -> (out: Result<Option<Record<'a>>, ()>)
+    ensures out == match decoded {
+        None => Ok(None),
+        Some(row) if row.entry != entry || row.session != session => Err(()),
+        Some(row) if crate::audit_binding::principal_matches(row.owner, owner) => Ok(Some(row)),
+        Some(_) => Ok(None),
+    },
+{
+    let Some(row) = lookup(session, entry, decoded)? else { return Ok(None); };
+    Ok(crate::audit_binding::bind_selected_row(row,
+        |candidate: &Record<'a>| -> (selected: bool)
+            ensures selected == crate::audit_binding::principal_matches(candidate.owner, owner)
+        { crate::audit_binding::same_principal(candidate.owner, owner) },
+    ))
+}
+
+fn replay_retains_only_the_recorded_signed_entry(row: u128, recorded: Option<u128>)
+    -> (head: Option<u128>)
+    ensures head == if recorded == Some(row) { Some(row) } else { None },
+{
+    crate::audit_binding::replay_head(row, recorded,
+        |id: u128, head: u128| -> (matches: bool) ensures matches == (id == head)
+        { id == head },
+        |id: u128| -> (retained: u128) ensures retained == id { id },
+    )
+}
+
+fn replay_checks_id_and_hash(
+    row: (u128, u128), recorded: Option<(u128, u128)>,
+) -> (head: Option<(u128, u128)>)
+    ensures head == if recorded == Some(row) { Some(row) } else { None },
+{
+    crate::audit_binding::replay_head(row, recorded,
+        |entry: (u128, u128), metadata: (u128, u128)| -> (matches: bool)
+            ensures matches == (entry == metadata)
+        { entry == metadata },
+        |entry: (u128, u128)| -> (retained: (u128, u128)) ensures retained == entry
+        { entry },
+    )
+}
+
+/// A completed rebuild publishes the exact marker at the fixed metadata address.
+fn publish_rebuilt_pending_index(rebuilt:Result<(),u8>) -> (out:Result<u8,u8>)
+    ensures out == match rebuilt { Err(error) => Err(error), Ok(()) => Ok(b'1') },
+{
+    crate::audit_binding::publish_pending_version(rebuilt,"audit:http_pending_meta","version",b'1',
+        |namespace:&str,key:&str,version:u8| -> (written:u8)
+            requires namespace@ == "audit:http_pending_meta"@, key@ == "version"@, version == b'1',
+            ensures written == b'1',
+        { version })
+}
+
+/// A rebuild cursor belongs to the same row whose update succeeded.
+fn rebuild_audit_row(row:(u64,u128),applied:Result<(),u8>) -> (out:Result<Option<u64>,u8>)
+    ensures out == match applied { Ok(()) => Ok(Some(row.0)), Err(error) => Err(error) },
+{
+    let (cursor,result) = crate::audit_binding::pending_rebuild_row(row,
+        |entry:u128| -> (result:Result<(),u8>)
+            requires entry == row.1,
+            ensures result == applied,
+        { applied });
+    crate::audit_binding::pending_rebuild_cursor(cursor,result)
+}
+
+/// Startup retains every verified receipt in the page and refuses a bad receipt.
+fn verified_pending_receipts(entries:Vec<u64>,bad:u64) -> (out:Result<Vec<u64>,u8>)
+    ensures out matches Ok(page) ==> page == entries && !entries@.contains(bad),
+        out matches Err(error) ==> error == 7u8 && entries@.contains(bad),
+{
+    let check = |row:&u64| -> (out:Result<(),u8>)
+        ensures out == if *row == bad { Err(7u8) } else { Ok(()) },
+    { if *row == bad { Err(7u8) } else { Ok(()) } };
+    let out = crate::audit_binding::validate_pending_page(entries,check);
+    proof {
+        if out.is_ok() && entries@.contains(bad) {
+            let i = choose|i:int| 0 <= i < entries.len() && entries@[i] == bad;
+            assert(check.ensures((&entries@[i],),Ok(())));
+        }
+        if let Err(error) = &out {
+            let i = choose|i:int| 0 <= i < entries.len()
+                && #[trigger] check.ensures((&entries@[i],),Err(*error));
+            assert(entries@[i] == bad);
+            assert(entries@.contains(entries@[i]));
+        }
+    }
+    out
+}
+
+/// A pending index row must retain the exact addressed receipt and request kind.
+fn pending_index_receipt<'a>(id:u128,row:Record<'a>,pending:bool)
+    -> (out:Option<Record<'a>>)
+    ensures out == if row.entry == id && pending { Some(row) } else { None },
+{
+    let Ok(bound) = Index::Entry(id).bind(row,coordinates) else { return None; };
+    crate::audit_binding::bind_selected_row(bound,
+        |entry:&Record<'a>| -> (out:bool)
+            requires *entry == row,
+            ensures out == pending,
+        { pending })
+}
+
+/// Retirement consumes the exact response link and the matching request row.
+fn retire_completed_request(
+    target:u128,request:Option<u128>,sequence:u64,reply_sequence:u64,
+    same_chain:bool,same_run:bool,same_uid:bool,same_actor:bool,
+) -> (out:Option<u128>)
+    ensures out == if request == Some(target) && sequence == reply_sequence
+        && same_chain && same_run && same_uid && same_actor { Some(target) } else { None },
+{
+    let request_ref = request.as_ref();
+    crate::audit_binding::pending_retirement(target,request_ref,
+        |id:&u128| -> (out:u128) ensures out == *id, { *id },
+        |id:&u128| -> (out:bool)
+            ensures out == (*id == target && sequence == reply_sequence
+                && same_chain && same_run && same_uid && same_actor),
+        {
+            same_chain && crate::http_recovery_binding::linked(
+                *id,Some(target),sequence,reply_sequence,same_run,same_uid,same_actor)
+        })
+}
+
+/// A canonical index key selects one identity across the lookup and receipt check.
+fn decoded_pending_receipt(key:&[u8], requested:[u8;16], row:[u8;16], pending:bool)
+    -> (out:Option<[u8;16]>)
+    requires astrid_core::uuid_text::spells(requested@,key@),
+    ensures out == if requested == row && pending { Some(row) } else { None },
+{
+    let decoded = crate::audit_binding::PendingKey::decode(key,
+        |text:&[u8]| -> (legacy:Result<[u8;16],()>)
+            ensures legacy == Err(()),
+        { Err(()) });
+    assert(decoded.is_ok());
+    let address = decoded.unwrap();
+    let lookup = address.lookup_id();
+    assert(lookup == requested);
+    address.retain(row,
+        |entry:&[u8;16]| -> (id:[u8;16])
+            ensures id == *entry,
+        { *entry },
+        |entry:&[u8;16]| -> (accepted:bool)
+            ensures accepted == pending,
+        { pending })
+}
+
+/// Pending deletion preserves its operation and key through system scoping.
+fn scoped_pending_delete(key:&str) -> (out:(&'static str,String,bool))
+    ensures out.0 == "system:control:audit",
+        out.1@ == "audit:http_pending"@ + seq![':'] + key@, !out.2,
+{
+    crate::audit_binding::system_batch_item("audit:http_pending",key,false,
+        |scope:&str,encoded:String,set:bool| -> (out:(&'static str,String,bool))
+            requires scope == "system:control:audit",
+            ensures out.0 == scope, out.1 == encoded, out.2 == set,
+        { ("system:control:audit",encoded,set) })
+}
+
+/// Both vectors reach validation in full before the translated batch can be submitted.
+fn translated_audit_batch(conditions:&[u64],mutations:&[u64],valid:bool)
+    -> (out:Result<(Vec<u64>,Vec<u64>),u8>)
+    ensures if valid {
+        out matches Ok(batch) && batch.0@ == conditions@ && batch.1@ == mutations@
+    } else { out == Err(1u8) },
+{
+    let preserve = |item:&u64| -> (value:u64) ensures value == *item, { *item };
+    let physical_conditions = crate::audit_binding::translate_batch_items(conditions,preserve);
+    let physical_mutations = crate::audit_binding::translate_batch_items(mutations,preserve);
+    assert(physical_conditions@ =~= conditions@) by {
+        assert forall|i:int| 0 <= i < conditions.len() implies physical_conditions@[i] == conditions@[i] by {
+            assert(preserve.ensures((&conditions@[i],),physical_conditions@[i]));
+        }
+    }
+    assert(physical_mutations@ =~= mutations@) by {
+        assert forall|i:int| 0 <= i < mutations.len() implies physical_mutations@[i] == mutations@[i] by {
+            assert(preserve.ensures((&mutations@[i],),physical_mutations@[i]));
+        }
+    }
+    let validated = if valid { Ok((physical_conditions,physical_mutations)) } else { Err(1u8) };
+    crate::audit_binding::after_commit(validated,
+        |batch:(Vec<u64>,Vec<u64>)| -> (submitted:(Vec<u64>,Vec<u64>)) ensures submitted == batch, { batch })
+}
+
+/// A pending audit continuation stays in the same keyspace as its first page.
+fn pending_page_bounds(after:Option<&str>) -> (out:(String,Option<String>))
+    ensures out.0@ == "audit:http_pending"@ + seq![':'] + ""@,
+        match after {
+            None => out.1.is_none(),
+            Some(cursor) => out.1 matches Some(encoded) && encoded@ == ("audit:http_pending"@ + seq![':']) + cursor@,
+        },
+{
+    crate::audit_binding::system_page_bounds("audit:http_pending","",after)
+}
+
+}

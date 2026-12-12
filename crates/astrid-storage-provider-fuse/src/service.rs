@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
+use astrid_core::storage_filesystem::start_for_current_parent;
 use astrid_core::local_transport::{self, LocalStream};
 use astrid_core::platform_fs;
 use astrid_core::storage_filesystem::{
@@ -61,30 +62,46 @@ async fn run_launch(launch: StorageProviderServiceLaunchV1) -> Result<()> {
         bail!("FUSE service parent process is not alive");
     }
     probe_callback(&launch).await?;
-    let listener = bind_control_listener(&launch.control_path)?;
-    let mut session = match filesystem::start_session(launch.lease.clone(), &launch.mountpoint) {
+    let listener = start_for_current_parent(parent_is_alive(&launch.parent), || {
+        bind_control_listener(&launch.control_path)
+    })
+    .context("FUSE service parent changed during the callback probe")??;
+    let Some(start_mount) = start_for_current_parent(parent_is_alive(&launch.parent), || {
+        filesystem::start_process_projection(launch.lease.clone(), &launch.mountpoint)
+    }) else {
+        let _ = std::fs::remove_file(&launch.control_path);
+        bail!("FUSE service parent changed before mount startup");
+    };
+    let mut session = match start_mount {
         Ok(session) => Some(session),
         Err(error) => {
             let _ = std::fs::remove_file(&launch.control_path);
             return Err(error);
         },
     };
-    let ready = StorageProviderServiceReadyV1 {
-        schema: STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1,
-        provider: crate::PROVIDER_NAME.to_owned(),
-        mount_id: launch.lease.mount_id.as_uuid(),
-        control_path: launch.control_path.clone(),
-        challenge,
+    let publication = start_for_current_parent(parent_is_alive(&launch.parent), || -> Result<()> {
+        let ready = StorageProviderServiceReadyV1 {
+            schema: STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1,
+            provider: crate::PROVIDER_NAME.to_owned(),
+            mount_id: launch.lease.mount_id.as_uuid(),
+            control_path: launch.control_path.clone(),
+            challenge,
+        };
+        let mut stdout = std::io::stdout().lock();
+        serde_json::to_writer(&mut stdout, &ready).context("encode FUSE readiness")?;
+        stdout
+            .write_all(b"\n")
+            .context("terminate FUSE readiness response")?;
+        stdout.flush()?;
+        drop(stdout);
+        Ok(())
+    })
+    .context("FUSE service parent changed before readiness publication")
+    .and_then(|result| result);
+    let result = match publication {
+        Ok(()) => service_loop(&listener, &launch, &mut session).await,
+        Err(error) => Err(error),
     };
-    let mut stdout = std::io::stdout().lock();
-    serde_json::to_writer(&mut stdout, &ready).context("encode FUSE readiness")?;
-    stdout
-        .write_all(b"\n")
-        .context("terminate FUSE readiness response")?;
-    stdout.flush()?;
-    drop(stdout);
-
-    let result = service_loop(&listener, &launch, &mut session).await;
     if let Some(session) = session.take() {
         let unmount = tokio::task::spawn_blocking(|| session.umount_and_join()).await;
         match unmount {
@@ -154,7 +171,11 @@ async fn service_loop(
                 if stop { return Ok(()); }
             },
             _ = poll.tick() => {
-                if !parent_is_alive(&launch.parent) || probe_callback(launch).await.is_err() {
+                let callback_healthy = parent_is_alive(&launch.parent) && probe_callback(launch).await.is_ok();
+                if !astrid_core::storage_filesystem::provider_may_serve(
+                    parent_is_alive(&launch.parent),
+                    callback_healthy,
+                ) {
                     return Ok(());
                 }
             },
@@ -357,14 +378,17 @@ fn parent_is_alive(
         return false;
     }
     #[cfg(target_os = "linux")]
-    if let Some(identity) = parent.start_identity.as_deref() {
-        return linux_process_start_identity(parent.pid).as_deref() == Some(identity);
+    {
+        astrid_core::storage_filesystem::provider_parent_is_current(
+            true,
+            parent.start_identity.as_deref(),
+            linux_process_start_identity(parent.pid).as_deref(),
+        )
     }
     #[cfg(not(target_os = "linux"))]
-    if parent.start_identity.is_some() {
-        return false;
+    {
+        parent.start_identity.is_none()
     }
-    true
 }
 
 #[cfg(not(unix))]

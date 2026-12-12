@@ -1,10 +1,18 @@
-use crate::content_dag::ChunkingProfile;
+use super::chunk_range::{
+    LoadedChunk, RightBoundary, canonical_byte_cut, neighbor_prefix, right_boundary, scan_masks,
+    verify_new_edge,
+};
+#[cfg(verus_keep_ghost)]
+use super::chunk_range::{byte_cut_result, profile_masks};
+use vstd::prelude::*;
+
+verus! {
 
 // Frozen from fastcdc 4.0.1's v2020 implementation. This small verifier is
 // intentionally local because content reads remain available without `std`,
 // while the upstream crate requires it. Builders are cross-checked against
 // this code in tests so the identity-bearing cut-point policy cannot drift.
-const MASKS: [u64; 26] = [
+pub(super) const MASKS: [u64; 26] = [
     0,
     0,
     0,
@@ -35,7 +43,7 @@ const MASKS: [u64; 26] = [
 
 #[rustfmt::skip]
 #[allow(clippy::unreadable_literal)]
-const GEAR: [u64; 256] = [
+pub(super) const GEAR: [u64; 256] = [
     0x3b5d3c7d207e37dc, 0x784d68ba91123086, 0xcd52880f882e7298, 0xeacf8e4e19fdcca7,
     0xc31f385dfbd1632b, 0x1d5f27001e25abe6, 0x83130bde3c9ad991, 0xc4b225676e9b7649,
     0xaa329b29e08eb499, 0xb67fcbd21e577d58, 0x0027baaada2acf6b, 0xe3ef2d5ac73c2226,
@@ -102,70 +110,148 @@ const GEAR: [u64; 256] = [
     0x8e3e4221d3614413, 0xef14d0d86bf1a22c, 0xe1d830d3f16c5ddb, 0xaabd2b2a451504e1,
 ];
 
-#[allow(clippy::similar_names)]
-fn cut_index(left: &[u8], right_prefix: &[u8], profile: ChunkingProfile) -> usize {
-    let minimum = profile.minimum_bytes() as usize;
-    let average = profile.average_bytes() as usize;
-    let maximum = profile.maximum_bytes() as usize;
-    let source_length = left.len().saturating_add(right_prefix.len());
-    let remaining = source_length.min(maximum);
-    if remaining <= minimum {
-        return remaining;
-    }
-    let center = average.min(remaining);
-    let bits = average.trailing_zeros() as usize;
-    let mask_s = MASKS[bits.saturating_add(1)];
-    let mask_l = MASKS[bits.saturating_sub(1)];
-    let mask_s_ls = mask_s << 1;
-    let mask_l_ls = mask_l << 1;
-    let seed = profile.gear_seed();
-    let seed_ls = seed << 1;
-    let byte_at = |index: usize| {
-        if index >= left.len() {
-            right_prefix[index.saturating_sub(left.len())]
-        } else {
-            left[index]
-        }
-    };
-    let mut index = minimum / 2;
-    let mut hash = 0_u64;
-    while index < center / 2 {
-        let at = index.saturating_mul(2);
-        hash = (hash << 2).wrapping_add((GEAR[byte_at(at) as usize] << 1) ^ seed_ls);
-        if hash & mask_s_ls == 0 {
-            return at;
-        }
-        hash = hash.wrapping_add(GEAR[byte_at(at.saturating_add(1)) as usize] ^ seed);
-        if hash & mask_s == 0 {
-            return at.saturating_add(1);
-        }
-        index = index.saturating_add(1);
-    }
-    while index < remaining / 2 {
-        let at = index.saturating_mul(2);
-        hash = (hash << 2).wrapping_add((GEAR[byte_at(at) as usize] << 1) ^ seed_ls);
-        if hash & mask_l_ls == 0 {
-            return at;
-        }
-        hash = hash.wrapping_add(GEAR[byte_at(at.saturating_add(1)) as usize] ^ seed);
-        if hash & mask_l == 0 {
-            return at.saturating_add(1);
-        }
-        index = index.saturating_add(1);
-    }
-    remaining
+pub(super) open spec fn checked_boundary(
+    left:Seq<u8>,right:Seq<u8>,final_chunk:bool,profile:(u32,u32,u32,u64),accepted:bool,
+) -> bool {
+    byte_cut_result(left,right,final_chunk,GEAR@,(profile.0 as usize,profile.1 as usize,profile.2 as usize),
+        profile_masks(profile.1,MASKS@),profile.3,accepted)
 }
 
+/// Apply the production tables to the supplied stored profile and exact slices.
+pub(super) fn check_cut(
+    left:&[u8],right_prefix:&[u8],final_chunk:bool,minimum:u32,average:u32,maximum:u32,seed:u64,
+) -> (out:bool)
+    requires 256 <= average <= 4_194_304, maximum <= usize::MAX, minimum <= usize::MAX,
+    ensures checked_boundary(left@,right_prefix@,final_chunk,(minimum,average,maximum,seed),out),
+{
+    let masks = scan_masks(average,&MASKS);
+    canonical_byte_cut(left,right_prefix,final_chunk,&GEAR,
+        (minimum as usize,average as usize,maximum as usize),masks,seed)
+}
+
+/// Record fresh traversal evidence only after the production cut accepts these bytes.
+pub(super) fn check_new_edge<Edge,E>(
+    edge:Edge,known:bool,left:&[u8],right:&[u8],profile:(u32,u32,u32,u64),invalid:E,
+) -> (out:Result<Option<Edge>,E>)
+    requires 256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+    ensures if known { out == Ok(None) } else {
+        match out {
+            Ok(Some(verified)) => verified == edge && checked_boundary(left@,right@,false,profile,true),
+            Ok(None) => false,
+            Err(error) => error == invalid && checked_boundary(left@,right@,false,profile,false),
+        }
+    },
+{
+    let validate = move || -> (result:Result<(),E>)
+        ensures checked_boundary(left@,right@,false,profile,result.is_ok()),
+            result matches Err(error) ==> error == invalid,
+    {
+        if check_cut(left,right,false,profile.0,profile.1,profile.2,profile.3) { Ok(()) }
+        else { Err(invalid) }
+    };
+    verify_new_edge(edge,known,validate)
+}
+
+/// Validate a fresh edge using the full chunk loaded at the predecessor offset.
+pub(super) fn check_predecessor<Edge,E,Load,Invalid>(
+    edge:Edge,known:bool,offset:u64,right:&[u8],profile:(u32,u32,u32,u64),load:Load,invalid:Invalid,
+) -> (out:Result<Option<Edge>,E>)
+    where Load:FnOnce(u64)->Result<LoadedChunk,E>, Invalid:FnOnce(super::ObjectId)->E,
+    requires 256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+        !known ==> load.requires((offset,)),
+        forall|object:super::ObjectId| #[trigger] invalid.requires((object,)),
+    ensures if known { out == Ok(None) } else {
+        match out {
+            Ok(Some(verified)) => verified == edge && (exists|left:LoadedChunk| #[trigger]
+                load.ensures((offset,),Ok(left)) && checked_boundary(left.bytes@,right@,false,profile,true)),
+            Ok(None) => false,
+            Err(error) => load.ensures((offset,),Err(error)) ||
+                (exists|left:LoadedChunk| #[trigger] load.ensures((offset,),Ok(left)) &&
+                    invalid.ensures((left.object,),error) &&
+                    checked_boundary(left.bytes@,right@,false,profile,false)),
+        }
+    },
+{
+    if known { return Ok(None); }
+    let left = load(offset)?;
+    let error = invalid(left.object);
+    check_new_edge(edge,false,&left.bytes,right,profile,error)
+}
+
+/// Validate a fresh edge using the exact prefix of the chunk loaded at the right offset.
+pub(super) fn check_successor<Edge,E,Load>(
+    edge:Edge,known:bool,offset:u64,left:&[u8],profile:(u32,u32,u32,u64),load:Load,invalid:E,
+) -> (out:Result<Option<Edge>,E>)
+    where Load:FnOnce(u64)->Result<LoadedChunk,E>,
+    requires 256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+        !known ==> load.requires((offset,)),
+    ensures if known { out == Ok(None) } else {
+        match out {
+            Ok(Some(verified)) => verified == edge && (exists|right:LoadedChunk| #[trigger]
+                load.ensures((offset,),Ok(right)) && checked_boundary(left@,
+                    right.bytes@.take(if right.bytes@.len() < 2 { right.bytes@.len() as int } else { 2 }),
+                    false,profile,true)),
+            Ok(None) => false,
+            Err(error) => load.ensures((offset,),Err(error)) || (error == invalid &&
+                (exists|right:LoadedChunk| #[trigger] load.ensures((offset,),Ok(right)) &&
+                    checked_boundary(left@,right.bytes@.take(if right.bytes@.len() < 2 {
+                        right.bytes@.len() as int } else { 2 }),false,profile,false))),
+        }
+    },
+{
+    if known { return Ok(None); }
+    let right = load(offset)?;
+    let prefix = neighbor_prefix(&right.bytes);
+    check_new_edge(edge,false,left,prefix,profile,invalid)
+}
+
+/// Validate the terminal chunk or return the exact byte to load for a neighbor check.
+pub(super) fn check_right_boundary<E>(
+    end:u64,logical_bytes:u64,chunks:u64,last:&[u8],profile:(u32,u32,u32,u64),invalid:E,
+) -> (out:Result<Option<u64>,E>)
+    requires 256 <= profile.1 <= 4_194_304, profile.0 <= usize::MAX, profile.2 <= usize::MAX,
+    ensures if end < logical_bytes { out == Ok(Some(end)) }
+        else if chunks <= 1 { out == Ok(None) }
+        else {
+            match out {
+                Ok(None) => checked_boundary(last@,Seq::empty(),true,profile,true),
+                Err(error) => error == invalid && checked_boundary(last@,Seq::empty(),true,profile,false),
+                Ok(Some(_)) => false,
+            }
+        },
+{
+    match right_boundary(end,logical_bytes,chunks) {
+        RightBoundary::Neighbor(offset) => Ok(Some(offset)),
+        RightBoundary::FinalChunk => {
+            let empty: &[u8] = &[];
+            let accepted = check_cut(last,empty,true,profile.0,profile.1,profile.2,profile.3);
+            assert(empty@ =~= Seq::<u8>::empty());
+            assert(checked_boundary(last@,Seq::empty(),true,profile,accepted));
+            if accepted { Ok(None) }
+            else { Err(invalid) }
+        },
+        RightBoundary::None => Ok(None),
+    }
+}
+
+}
+
+#[cfg(all(test, not(verus_keep_ghost)))]
+use super::ChunkingProfile;
+
+#[cfg(all(test, not(verus_keep_ghost)))]
 pub(crate) fn is_canonical_boundary(
     left: &[u8],
     right_prefix: &[u8],
     profile: ChunkingProfile,
 ) -> bool {
-    !left.is_empty()
-        && !right_prefix.is_empty()
-        && cut_index(left, right_prefix, profile) == left.len()
-}
-
-pub(crate) fn is_canonical_final_chunk(bytes: &[u8], profile: ChunkingProfile) -> bool {
-    !bytes.is_empty() && cut_index(bytes, &[], profile) == bytes.len()
+    check_cut(
+        left,
+        right_prefix,
+        false,
+        profile.minimum_bytes(),
+        profile.average_bytes(),
+        profile.maximum_bytes(),
+        profile.gear_seed(),
+    )
 }

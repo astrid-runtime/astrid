@@ -26,6 +26,7 @@
 
 mod audit;
 mod authority;
+mod command;
 mod compat;
 mod context;
 mod handle;
@@ -33,8 +34,12 @@ mod inject;
 mod managed;
 mod persistent;
 mod persistent_command;
+mod process_batch;
+use crate::registry_keys;
+mod spawn_admission;
 mod synchronous;
 mod tracker;
+mod tracker_registry;
 
 use std::collections::VecDeque;
 use std::process::Stdio;
@@ -112,6 +117,15 @@ fn prepare_process_storage_mount(
     op: &str,
     command: &str,
 ) -> Result<Option<ProcessStorageMount>, ErrorCode> {
+    prepare_process_storage_mount_for(state, op, command, || state.effective_principal())
+}
+
+fn prepare_process_storage_mount_for(
+    state: &HostState,
+    op: &str,
+    command: &str,
+    owner: impl FnOnce() -> astrid_core::principal::PrincipalId,
+) -> Result<Option<ProcessStorageMount>, ErrorCode> {
     let pathless = state.effective_workspace().is_some_and(|mount| {
         matches!(
             &mount.location,
@@ -143,7 +157,7 @@ fn prepare_process_storage_mount(
             );
             ErrorCode::CapabilityDenied
         })?;
-    let principal = state.effective_principal();
+    let principal = owner();
     util::bounded_block_on(
         &state.runtime_handle,
         &state.io_semaphore,
@@ -172,8 +186,6 @@ impl process::Host for HostState {
             audit_process(self, "astrid:process/host.spawn", &cmd_for_audit, &result);
             return result;
         }
-        let security = self.security.clone();
-        let capsule_id = self.capsule_id.as_str().to_owned();
         let handle = self.runtime_handle.clone();
         let semaphore = self.blocking_semaphore.clone();
         let cancel_token = self.effective_cancel_token();
@@ -192,25 +204,8 @@ impl process::Host for HostState {
             return Err(ErrorCode::CapabilityDenied);
         }
 
-        if let Some(sec) = security {
-            let cmd = request.cmd.to_string();
-            let check = util::bounded_block_on(&handle, &semaphore, async move {
-                sec.check_host_process(&capsule_id, &cmd).await
-            });
-            if let Err(reason) = check {
-                // Gate-denied spawn: record the denial as `Denied` (exactly
-                // once) and fail closed before any exec.
-                record_process_denied(self, "astrid:process/host.spawn", &cmd_for_audit, &reason);
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        } else {
-            // No security gate configured → spawn is denied fail-closed.
-            record_process_denied(
-                self,
-                "astrid:process/host.spawn",
-                &cmd_for_audit,
-                "no security gate configured",
-            );
+        if let Some(reason) = self.process_host_refusal(self.capsule_id.as_str(), &request.cmd) {
+            record_process_denied(self, "astrid:process/host.spawn", &cmd_for_audit, &reason);
             return Err(ErrorCode::CapabilityDenied);
         }
 
@@ -386,10 +381,7 @@ impl process::Host for HostState {
             return Err(ErrorCode::Quota);
         }
 
-        let security = self.security.clone();
-        let capsule_id = self.capsule_id.as_str().to_owned();
         let handle = self.runtime_handle.clone();
-        let semaphore = self.blocking_semaphore.clone();
 
         if !self.principal_process_allows(&request.cmd) {
             record_process_denied(
@@ -401,26 +393,12 @@ impl process::Host for HostState {
             return Err(ErrorCode::CapabilityDenied);
         }
 
-        if let Some(sec) = security {
-            let cmd = request.cmd.to_string();
-            let check = util::bounded_block_on(&handle, &semaphore, async move {
-                sec.check_host_process(&capsule_id, &cmd).await
-            });
-            if let Err(reason) = check {
-                record_process_denied(
-                    self,
-                    "astrid:process/host.spawn-background",
-                    &cmd_for_audit,
-                    &reason,
-                );
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        } else {
+        if let Some(reason) = self.process_host_refusal(self.capsule_id.as_str(), &request.cmd) {
             record_process_denied(
                 self,
                 "astrid:process/host.spawn-background",
                 &cmd_for_audit,
-                "no security gate configured",
+                &reason,
             );
             return Err(ErrorCode::CapabilityDenied);
         }
@@ -640,86 +618,8 @@ impl process::Host for HostState {
         let handle = self.runtime_handle.clone();
         let semaphore = self.blocking_semaphore.clone();
 
-        if !self.principal_process_allows(&request.cmd) {
-            record_process_denied(
-                self,
-                "astrid:process/host.spawn-persistent",
-                &cmd_for_audit,
-                "restricted principal process policy denied executable",
-            );
-            return Err(ErrorCode::CapabilityDenied);
-        }
-
-        // Capability gate FIRST — a capsule lacking `host_process` gets
-        // `capability-denied` (consistent with `spawn` / `spawn-background`
-        // and the WIT "Security-gated" header), BEFORE any persistence-
-        // feasibility checks. Otherwise an ungranted capsule with no caller in
-        // scope would observe `persist-unsupported` instead of the capability
-        // error.
-        let Some(sec) = self.security.clone() else {
-            record_process_denied(
-                self,
-                "astrid:process/host.spawn-persistent",
-                &cmd_for_audit,
-                "no security gate configured",
-            );
-            return Err(ErrorCode::CapabilityDenied);
-        };
-        {
-            let cmd = request.cmd.to_string();
-            let cid = self.capsule_id.as_str().to_owned();
-            let check = util::bounded_block_on(&handle, &semaphore, async move {
-                sec.check_host_process(&cid, &cmd).await
-            });
-            if let Err(reason) = check {
-                record_process_denied(
-                    self,
-                    "astrid:process/host.spawn-persistent",
-                    &cmd_for_audit,
-                    &reason,
-                );
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        }
-
-        // Persistent exec is an operator sub-grant ON TOP of `host_process`:
-        // the capsule must also declare `allow_persistent` to spawn a child
-        // that OUTLIVES the instance. `host_process` alone keeps only the
-        // ephemeral `spawn` / `spawn-background`. Manifest-derived, so it's the
-        // same capability set `enumerate-capabilities` reports.
-        if !self
-            .capability_names
-            .iter()
-            .any(|c| c == "allow_persistent")
-        {
-            record_process_denied(
-                self,
-                "astrid:process/host.spawn-persistent",
-                &cmd_for_audit,
-                "persistent exec requires the allow_persistent capability",
-            );
-            return Err(ErrorCode::CapabilityDenied);
-        }
-
-        // Persistence feasibility: refuse the owner-fallback principal — a
-        // persistent id must be scoped to an authenticated principal, else
-        // unauthenticated paths would share a `default` namespace that
-        // `list-processes` enumerates.
-        let Some(principal) = authenticated_principal(self) else {
-            return Err(ErrorCode::PersistUnsupported);
-        };
-        // `some(0)` idle timeout is rejected per the WIT.
-        if request.idle_timeout_ms == Some(0) {
-            return Err(ErrorCode::InvalidInput);
-        }
-        self.ensure_audited_process_launch("astrid:process/host.spawn-persistent", &cmd_for_audit)?;
-
-        admit_spawn(self, &cmd_for_audit)?;
-        let process_mount = prepare_process_storage_mount(
-            self,
-            "astrid:process/host.spawn-persistent",
-            request.cmd.as_str(),
-        )?;
+        let (principal, process_mount) =
+            persistent::admit_and_prepare(self, &request.cmd, request.idle_timeout_ms)?;
         let workspace_root = process_mount.as_ref().map_or_else(
             || self.workspace_root.clone(),
             |mount| mount.workspace_root.clone(),

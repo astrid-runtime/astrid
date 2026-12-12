@@ -1,21 +1,13 @@
 //! Batched principal audit append implementation.
 
 use super::{
-    AuditAction, AuditEntry, AuditEntryId, AuditError, AuditLog, AuditOutcome, AuditResult,
-    AuthorizationProof, ChainHead, ChainKey, EntryRequest, HeadState,
+    AuditEntry, AuditEntryId, AuditError, AuditLog, AuditResult, ChainHead, ChainKey, EntryRequest,
+    HeadState, PrincipalAuditEntry,
 };
-use astrid_core::{PrincipalId, SessionId};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-type PrincipalEntry = (
-    SessionId,
-    PrincipalId,
-    AuditAction,
-    AuthorizationProof,
-    AuditOutcome,
-);
 type SignedEntry = (usize, AuditEntry, Option<AuditEntryId>);
 
 struct SignedBatch {
@@ -26,25 +18,24 @@ struct SignedBatch {
 impl AuditLog {
     pub(super) async fn append_batch_with_principal_impl(
         &self,
-        entries: Vec<PrincipalEntry>,
+        entries: impl Iterator<Item = PrincipalAuditEntry>,
     ) -> Vec<AuditResult<AuditEntryId>> {
+        let entries: Vec<_> = entries
+            .map(|entry| EntryRequest {
+                session_id: entry.session,
+                principal_uid: entry
+                    .attribution
+                    .resolve(|| self.capture_principal_uid(Some(&entry.principal))),
+                principal: Some(entry.principal),
+                actor: None,
+                action: entry.action,
+                authorization: entry.authorization,
+                outcome: entry.outcome,
+            })
+            .collect();
         if entries.is_empty() {
             return Vec::new();
         }
-        let entries: Vec<_> = entries
-            .into_iter()
-            .map(
-                |(session_id, principal, action, authorization, outcome)| EntryRequest {
-                    session_id,
-                    principal_uid: self.capture_principal_uid(Some(&principal)),
-                    principal: Some(principal),
-                    actor: None,
-                    action,
-                    authorization,
-                    outcome,
-                },
-            )
-            .collect();
         let _append_guard = self.append_coordinator.lock().await;
         let mut handles = HashMap::new();
         let mut cas_attempts = 0_u32;
@@ -92,18 +83,12 @@ impl AuditLog {
                     return batch_error(entries.len(), &error);
                 },
             };
-            if append_results.len() != signed.entries.len()
-                || append_results.iter().any(|committed| !committed)
-            {
+            if !super::batch_commit::complete(&append_results, signed.entries.len()) {
                 self.invalidate_batch_heads(&handles).await;
                 continue;
             }
             self.publish_batch_heads(&handles, signed.heads).await;
-            return signed
-                .entries
-                .into_iter()
-                .map(|(_, entry, _)| Ok(entry.id))
-                .collect();
+            return super::batch_commit::receipts(signed.entries, |(_, entry, _)| entry.id);
         }
     }
 
