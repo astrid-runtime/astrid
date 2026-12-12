@@ -1608,6 +1608,13 @@ def audit_durability_consumers():
             "match observe_range(chunks.get(chunks.len().saturating_sub(1)..).unwrap_or(&[]),profile)"),
     )
     yield (
+        "captured audit recovery may read a different checkpoint key",
+        Path("verification/hosted_indexed_neighbor.rs"),
+        lambda text: replace_once(text,
+            "namespace,key,requested,recovered,overlay,state,tree,load_page,resolve,decode,4u8,5u8",
+            'namespace,"",requested,recovered,overlay,state,tree,load_page,resolve,decode,4u8,5u8'),
+    )
+    yield (
         "checkpoint slot resolution may load a different spill address",
         Path("verification/hosted_indexed_neighbor.rs"),
         lambda text: replace_once(text,

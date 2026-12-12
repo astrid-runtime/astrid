@@ -1020,7 +1020,7 @@ pub(crate) mod recovery_row {
     }
 
     /// Route the recovered audit address through native checkpoint descent and resolve its exact slot.
-    fn decode_checkpoint_intent<S,Read,Resolve,Decode,R>(
+    pub(crate) fn decode_checkpoint_intent<S,Read,Resolve,Decode,R>(
         namespace:&str,key:&str,requested:crate::RootState,recovered:Option<crate::RootState>,
         overlay:&crate::overlay::OverlayMap,state:S,tree:Option<crate::ObjectId>,load:Read,
         resolve:Resolve,decode:Decode,root_error:u8,lookup_error:u8,
