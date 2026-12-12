@@ -5,6 +5,26 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Allow the first recovery entry to survive a retry without granting a second.
+fn retry_cannot_enter_recovery_twice(owner:&u64,id:ObjectId) -> (out:Result<Option<()>,u8>)
+    ensures out == Err(1u8),
+{
+    use crate::read_admission::{Attempt,RecoveryScope,read_until_current};
+    let probe = |scope:RecoveryScope,_:&u64,_:ObjectId|
+        -> (out:Result<(RecoveryScope,Option<()>),u8>)
+        ensures out == Ok((scope,None)),
+    { Ok((scope,None)) };
+    let read = |mut scope:RecoveryScope,_:&u64,_:ObjectId|
+        -> (out:Result<(RecoveryScope,Attempt<()>),u8>)
+        ensures if scope.entered() { out == Err(1u8) }
+            else { out matches Ok((next,Attempt::Retry)) && next.entered() },
+    {
+        if scope.try_enter() { Ok((scope,Attempt::Retry)) } else { Err(1u8) }
+    };
+    let initial = RecoveryScope::new();
+    read_until_current(owner,id,initial,probe,read)
+}
+
 /// A stale placement must take a new snapshot before its record can be returned.
 fn retry_refreshes_the_captured_generation(
     owner:&u64,id:ObjectId,stale:u64,fresh:u64,record:ObjectId,

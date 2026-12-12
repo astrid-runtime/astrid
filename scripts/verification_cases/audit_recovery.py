@@ -1483,6 +1483,15 @@ def audit_durability_consumers():
         ),
     )
     yield (
+        "durable retry admits a second authoritative recovery",
+        Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "        if self.entered { return false; }",
+            "        if self.entered { return true; }",
+        ),
+    )
+    yield (
         "durable guard captures a different object",
         Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
         lambda text: replace_once(

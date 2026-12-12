@@ -93,7 +93,7 @@ where
         read_admission::read_until_current(
             principal,
             id,
-            RecoveryScope::default(),
+            RecoveryScope::new(),
             |mut recovery, owner, id| {
                 let cached = read_admission::probe_object(
                     self.lifecycle.load(std::sync::atomic::Ordering::Acquire),
@@ -193,7 +193,7 @@ where
         principal: &P,
         ids: &[ObjectId],
     ) -> Result<Vec<Option<Arc<ObjectRecord>>>, DurableError> {
-        let mut recovery = RecoveryScope::default();
+        let mut recovery = RecoveryScope::new();
         self.ensure_cached_read_usable_with(&mut recovery)?;
         let mut batch = super::batch_slots::prepare(principal, ids, |owner, id| {
             self.object_cache.get(owner, id)
@@ -268,7 +268,7 @@ where
             id,
             generation,
             record,
-            &mut RecoveryScope::default(),
+            &mut RecoveryScope::new(),
         )
     }
 
@@ -293,7 +293,7 @@ where
     }
 
     fn ensure_cached_read_usable(&self) -> Result<(), DurableError> {
-        self.ensure_cached_read_usable_with(&mut RecoveryScope::default())
+        self.ensure_cached_read_usable_with(&mut RecoveryScope::new())
     }
 
     fn ensure_cached_read_usable_with(

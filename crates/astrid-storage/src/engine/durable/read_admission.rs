@@ -10,6 +10,29 @@ use vstd::{
 
 verus! {
 
+/// A read may enter authoritative recovery at most once across its attempts.
+pub(super) struct RecoveryScope {
+    entered: bool,
+}
+
+impl RecoveryScope {
+    pub(super) closed spec fn entered(&self) -> bool { self.entered }
+
+    pub(super) fn try_enter(&mut self) -> (accepted:bool)
+        ensures accepted == !old(self).entered(), final(self).entered(),
+    {
+        if self.entered { return false; }
+        self.entered = true;
+        true
+    }
+
+    pub(super) const fn new() -> (out:Self)
+        ensures !out.entered(),
+    {
+        Self { entered:false }
+    }
+}
+
 /// Preserve exactly the selected shared record when returning an owned result.
 pub(super) fn owned_read<E>(
     selected: Result<Option<std::sync::Arc<super::ObjectRecord>>,E>,

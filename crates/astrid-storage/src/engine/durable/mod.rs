@@ -913,7 +913,8 @@ use native_io::{
     create_private as create_private_file_capability, open_directory as open_directory_capability,
     open_rw as open_rw_capability, sync_directory as sync_store_directory_capability,
 };
-use recovery::{RecoveryScope, recover_store, recover_volume};
+use read_admission::RecoveryScope;
+use recovery::{recover_store, recover_volume};
 #[cfg(test)]
 use roots::encode_root_record;
 use roots::{encode_root_snapshot, recover_root_history, recover_roots};

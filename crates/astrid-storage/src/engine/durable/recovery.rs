@@ -23,20 +23,7 @@ type RecoveredWal<P, I, C> = (RecoveredStore<P>, Option<DurableWal<P, I, C>>);
 use std::path::Path;
 use std::sync::Arc;
 
-#[derive(Default)]
-pub(super) struct RecoveryScope {
-    entered: bool,
-}
-
-impl RecoveryScope {
-    fn enter(&mut self) -> Result<(), DurableError> {
-        if self.entered {
-            return Err(DurableError::RequiresRecovery);
-        }
-        self.entered = true;
-        Ok(())
-    }
-}
+use super::read_admission::RecoveryScope;
 
 pub(super) fn recover_store<P, I, C>(
     store_root: &cap_std::fs::Dir,
@@ -615,7 +602,7 @@ where
     }
 
     pub(super) fn lock_usable(&self) -> Result<MutexGuard<'_, DurableInner<P>>, DurableError> {
-        self.lock_usable_with(&mut RecoveryScope::default())
+        self.lock_usable_with(&mut RecoveryScope::new())
     }
 
     pub(super) fn lock_usable_with(
@@ -639,7 +626,9 @@ where
             GuardState::Ready => false,
         };
         if needs_recovery {
-            recovery.enter()?;
+            if !recovery.try_enter() {
+                return Err(DurableError::RequiresRecovery);
+            }
             // Never join a checkpoint worker while holding `inner`: the worker only
             // try_locks the arbiter, but may hold the physical mutex. Release inner,
             // cancel/join under the arbiter, then re-lock and recheck before recovering.

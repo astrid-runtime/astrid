@@ -38,7 +38,7 @@ where
     ///
     /// Returns a recovery error when authoritative reopen cannot complete.
     pub fn object(&self, id: ObjectId) -> Result<Option<ObjectRecord>, DurableError> {
-        let mut recovery = RecoveryScope::default();
+        let mut recovery = RecoveryScope::new();
         loop {
             let (location, generation) = {
                 let inner = self.lock_usable_with(&mut recovery)?;

@@ -1486,7 +1486,7 @@ fn one_read_scope_never_enters_recovery_twice() {
         },
     )
     .unwrap();
-    let mut recovery = RecoveryScope::default();
+    let mut recovery = RecoveryScope::new();
     {
         let mut inner = engine.inner.lock();
         engine.mark_requires_recovery(&mut inner);
