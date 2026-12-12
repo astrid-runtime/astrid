@@ -67,7 +67,13 @@ pub(super) fn replay_captured_projection<'a,F,L,S,Measure,Start,K,W,A>(id:Object
         forall|s:S,t:Option<ObjectId>,key:&Vec<u8>| #[trigger] values.0.requires((s,t,key)),
         forall|s:S,v:&crate::checkpoint_value::ValueSlot| #[trigger] values.1.requires((s,v)),
         forall|id:ObjectId,e:crate::delta_totals::ApplyError<u8>| #[trigger] translate.requires((id,e)),
-    ensures out matches Ok(projection) ==> exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
+    ensures out matches Ok(projection) ==> exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>,
+        m:crate::projection_recovery::Measured<(),()>,cursor:crate::delta_replay::Cursor<(S,crate::overlay::OverlayMap)>|
+        #![trigger crate::hosted_audit_replay::recovery_row::admitted_chain(owner,id,version,check,chain,end,projection,source@),
+            crate::projection_recovery::assembled(id,chain,m,cursor,(projection,()))]
+        crate::hosted_audit_replay::recovery_row::admitted_chain(owner,id,version,check,chain,end,projection,source@)
+        && crate::projection_recovery::assembled(id,chain,m,cursor,(projection,())),
+        out matches Ok(projection) ==> exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
         #[trigger] crate::hosted_audit_replay::recovery_row::admitted_chain(owner,id,version,check,chain,end,projection,source@)
         && (exists|m:crate::projection_recovery::Measured<(),()>,history:Seq<crate::delta_replay::Cursor<(S,crate::overlay::OverlayMap)>>|
             #[trigger] measure.ensures((owner,chain.tree),Ok(m)) && m.root == chain.tree && m.totals == chain.totals

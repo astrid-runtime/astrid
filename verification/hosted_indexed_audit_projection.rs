@@ -23,8 +23,12 @@ spec fn replayed_component<Check>(
     owner:&u64,head:ObjectId,version:ObjectFormatVersion,source:spec_fn(u64,ObjectId,ObjectRecord)->bool,
     projection:crate::memo_projection::Projection<()>,check:Check,
 ) -> bool where Check:Fn(&[u8])->Option<u8> {
-    exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
-        #[trigger] crate::hosted_audit_replay::recovery_row::admitted_chain(owner,head,version,check,chain,end,projection,source)
+    exists|chain:crate::delta_chain::Chain,end:Option<ObjectId>,
+        m:crate::projection_recovery::Measured<(),()>,cursor:crate::delta_replay::Cursor<((),crate::overlay::OverlayMap)>|
+        #![trigger crate::hosted_audit_replay::recovery_row::admitted_chain(owner,head,version,check,chain,end,projection,source),
+            crate::projection_recovery::assembled(head,chain,m,cursor,(projection,()))]
+        crate::hosted_audit_replay::recovery_row::admitted_chain(owner,head,version,check,chain,end,projection,source)
+        && crate::projection_recovery::assembled(head,chain,m,cursor,(projection,()))
 }
 
 spec fn captured_replayed_graph<Check>(
@@ -227,9 +231,15 @@ fn decode_projection_audit_row<D,M,H,I,Validate,Check,Decode,Intent,Translate>(
             measure,start,(lookup,read_value),translate);
         proof {
             if let Ok(projection) = &result {
-                let (chain,end) = choose|chain:crate::delta_chain::Chain,end:Option<ObjectId>|
-                    #[trigger] crate::hosted_audit_replay::recovery_row::admitted_chain(
-                        p,head,version,check,chain,end,*projection,source@);
+                let (chain,end,m,cursor) = choose|chain:crate::delta_chain::Chain,end:Option<ObjectId>,
+                    m:crate::projection_recovery::Measured<(),()>,
+                    cursor:crate::delta_replay::Cursor<((),crate::overlay::OverlayMap)>|
+                    #![trigger crate::hosted_audit_replay::recovery_row::admitted_chain(
+                        p,head,version,check,chain,end,*projection,source@),
+                        crate::projection_recovery::assembled(head,chain,m,cursor,(*projection,()))]
+                    crate::hosted_audit_replay::recovery_row::admitted_chain(
+                        p,head,version,check,chain,end,*projection,source@)
+                    && crate::projection_recovery::assembled(head,chain,m,cursor,(*projection,()));
                 assert(replayed_component(owner,head,version,source@,*projection,check));
             }
         }
