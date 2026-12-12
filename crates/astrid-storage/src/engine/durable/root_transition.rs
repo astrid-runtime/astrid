@@ -248,6 +248,21 @@ pub(super) fn read_guarded<P, G, R, E, Read: FnOnce(G, &P) -> Option<R>>(
     Ok(read(guard, owner))
 }
 
+/// Keep the acquired guard in the closure that selects and materializes the root.
+pub(super) fn snapshot_guarded<P,G,R,E,Read>(
+    owner:&P,acquired:Result<G,E>,read:Read,
+) -> (out:Result<Option<R>,E>)
+    where Read:FnOnce(G,&P)->Result<Option<R>,E>,
+    requires acquired matches Ok(guard) ==> read.requires((guard,owner)),
+    ensures match acquired {
+        Err(error) => out == Err(error),
+        Ok(guard) => read.ensures((guard,owner),out),
+    },
+{
+    let guard = acquired?;
+    read(guard,owner)
+}
+
 /// Group preparation observes the latest accepted entry for this owner.
 pub(super) fn current<P:Ord,R:Copy>(pending:&BTreeMap<P,R>, published:&BTreeMap<P,R>, owner:&P)
     -> (root:Option<R>)

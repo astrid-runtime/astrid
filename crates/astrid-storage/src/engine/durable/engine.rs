@@ -758,29 +758,36 @@ where
     ///
     /// Returns an authoritative recovery or graph-validation error.
     pub fn snapshot(&self, principal: &P) -> Result<Option<RootSnapshot>, DurableError> {
-        let mut inner = self.lock_usable()?;
-        let Some(root) = inner.roots_by_principal.get(principal).copied() else {
-            return Ok(None);
-        };
-        let DurableInner {
-            files,
-            index,
-            pending_wal,
-            ..
-        } = &mut *inner;
-        let files = live_files_mut(files)?;
-        let records = materialize_closure(
-            &mut ClosureObjects {
-                arena: &mut files.arena,
-                index,
-                incoming: &BTreeMap::new(),
-                pending: Some(pending_wal),
-                identity: &self.identity,
-                limits: self.limits,
+        super::root_transition::snapshot_guarded(
+            principal,
+            self.lock_usable(),
+            |mut inner, owner| {
+                let Some(root) =
+                    super::root_transition::published(&inner.roots_by_principal, owner)
+                else {
+                    return Ok(None);
+                };
+                let DurableInner {
+                    files,
+                    index,
+                    pending_wal,
+                    ..
+                } = &mut *inner;
+                let files = live_files_mut(files)?;
+                let records = materialize_closure(
+                    &mut ClosureObjects {
+                        arena: &mut files.arena,
+                        index,
+                        incoming: &BTreeMap::new(),
+                        pending: Some(pending_wal),
+                        identity: &self.identity,
+                        limits: self.limits,
+                    },
+                    root.commit,
+                )?;
+                Ok(Some(RootSnapshot { root, records }))
             },
-            root.commit,
-        )?;
-        Ok(Some(RootSnapshot { root, records }))
+        )
     }
 
     /// Calculate stable logical usage for one principal.

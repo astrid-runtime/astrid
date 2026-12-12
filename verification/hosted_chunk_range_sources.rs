@@ -934,6 +934,46 @@ proof fn bind_measured_checkpoint<Page,F,Measure>(
     }
 }
 
+/// Refine the native guarded snapshot handoff for a view with a published
+/// root map and arena generation sampled under the same writer guard.
+fn capture_recovered_root<G,Select,Materialize,T>(
+    owner:&u64,acquired:Result<G,u8>,select:Select,materialize:Materialize,
+) -> (out:Result<Option<(crate::RootState,u64,T)>,u8>)
+    where Select:Fn(&G,&u64)->Option<(crate::RootState,u64)>,
+        Materialize:FnOnce(G,crate::RootState,u64)->Result<T,u8>,
+    requires forall|g:G| #[trigger] select.requires((&g,owner)),
+        forall|g:G,root:crate::RootState,generation:u64|
+            #[trigger] select.ensures((&g,owner),Some((root,generation))) ==> materialize.requires((g,root,generation)),
+    ensures match acquired {
+        Err(error) => out == Err(error),
+        Ok(g) => match out {
+            Ok(None) => select.ensures((&g,owner),None),
+            Ok(Some((root,generation,records))) => select.ensures((&g,owner),Some((root,generation)))
+                && materialize.ensures((g,root,generation),Ok(records)),
+            Err(error) => exists|root:crate::RootState,generation:u64|
+                #[trigger] select.ensures((&g,owner),Some((root,generation)))
+                && materialize.ensures((g,root,generation),Err(error)),
+        },
+    },
+{
+    let read = |guard:G,at:&u64| -> (out:Result<Option<(crate::RootState,u64,T)>,u8>)
+        requires at == owner,
+        ensures match out {
+            Ok(None) => select.ensures((&guard,at),None),
+            Ok(Some((root,generation,records))) => select.ensures((&guard,at),Some((root,generation)))
+                && materialize.ensures((guard,root,generation),Ok(records)),
+            Err(error) => exists|root:crate::RootState,generation:u64|
+                #[trigger] select.ensures((&guard,at),Some((root,generation)))
+                && materialize.ensures((guard,root,generation),Err(error)),
+        },
+    {
+        let Some((root,generation)) = select(&guard,at) else { return Ok(None); };
+        let records = materialize(guard,root,generation)?;
+        Ok(Some((root,generation,records)))
+    };
+    crate::root_transition::snapshot_guarded(owner,acquired,read)
+}
+
 /// Require the same generation for the locations, reader and current engine state.
 fn admit_audit_generation<M:crate::positional_read::Media>(
     captured:u64,current:u64,reader:&crate::read_admission::Reader<M>,

@@ -1430,3 +1430,12 @@ def audit_durability_consumers():
             "read.confirm(captured).is_some()",
         ),
     )
+    yield (
+        "guarded recovery snapshot materializes a different arena generation",
+        Path("verification/hosted_chunk_range_sources.rs"),
+        lambda text: replace_once(
+            text,
+            "let records = materialize(guard,root,generation)?;",
+            "let records = materialize(guard,root,0)?;",
+        ),
+    )
