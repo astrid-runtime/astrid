@@ -1492,6 +1492,15 @@ def audit_durability_consumers():
         ),
     )
     yield (
+        "guarded retention substitutes the sampled generation",
+        Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "Ok(keep(acquired?,principal,id,generation,record))",
+            "Ok(keep(acquired?,principal,id,0,record))",
+        ),
+    )
+    yield (
         "durable guard captures a different object",
         Path("crates/astrid-storage/src/engine/durable/read_admission.rs"),
         lambda text: replace_once(

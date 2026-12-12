@@ -280,16 +280,24 @@ where
         record: ObjectRecord,
         recovery: &mut RecoveryScope,
     ) -> Result<Option<Arc<ObjectRecord>>, DurableError> {
-        let inner = self.lock_usable_with(recovery)?;
-        Ok(super::read_admission::retain_indexed(
+        read_admission::retain_guarded(
+            self.lock_usable_with(recovery),
             principal,
             id,
-            (generation, inner.arena_generation),
+            generation,
             record,
-            &inner.index,
-            inner.pending_wal.object_index(),
-            |owner, key, loaded| self.object_cache.insert(owner, key, loaded),
-        ))
+            |inner, principal, id, generation, record| {
+                read_admission::retain_indexed(
+                    principal,
+                    id,
+                    (generation, inner.arena_generation),
+                    record,
+                    &inner.index,
+                    inner.pending_wal.object_index(),
+                    |owner, key, loaded| self.object_cache.insert(owner, key, loaded),
+                )
+            },
+        )
     }
 
     fn ensure_cached_read_usable(&self) -> Result<(), DurableError> {

@@ -300,6 +300,8 @@ pub(super) fn pending_attempt_preserves_owned_record<D>(
         vstd::std_specs::btree::btree_map_inv(current_pending),vstd::std_specs::btree::btree_map_inv(current_index),
         pending@.contains_key(id),
     ensures
+        (generation != current || (!current_pending@.contains_key(id) && !current_index@.contains_key(id)))
+            ==> out == Ok(crate::read_admission::Attempt::Retry),
         out matches Ok(crate::read_admission::Attempt::Found((p,k,record))) ==>
             generation == current && (current_pending@.contains_key(id) || current_index@.contains_key(id)) &&
             p == *owner && k == id && record.same_contents(&*pending@[id].record),
@@ -323,11 +325,21 @@ pub(super) fn pending_attempt_preserves_owned_record<D>(
             out matches Ok(Some((p,k,owned))) && p == *owner && k == key && owned.same_contents(&record)
         } else { out == Ok(None) },
     {
-        let kept = read_admission::retain_indexed(owner,key,(sampled,current),record,current_index,current_pending,
-            |owner:&u64,key:ObjectId,record:ObjectRecord| -> (out:(u64,ObjectId,Arc<ObjectRecord>))
-                ensures out.0 == *owner && out.1 == key && *out.2 == record,
-            { (*owner,key,Arc::new(record)) },
-        );
+        let kept = read_admission::retain_guarded(Ok::<_,u8>(current),owner,key,sampled,record,
+            |observed:u64,p:&u64,id:ObjectId,generation:u64,r:ObjectRecord|
+                -> (out:Option<(u64,ObjectId,Arc<ObjectRecord>)>)
+                requires observed == current,
+                ensures out.is_some() == (generation == current
+                    && (current_pending@.contains_key(id) || current_index@.contains_key(id))),
+                    out matches Some(row) ==> row.0 == *p && row.1 == id && *row.2 == r,
+            {
+                read_admission::retain_indexed(p,id,(generation,observed),r,current_index,current_pending,
+                    |owner:&u64,key:ObjectId,record:ObjectRecord| -> (out:(u64,ObjectId,Arc<ObjectRecord>))
+                        ensures out.0 == *owner && out.1 == key && *out.2 == record,
+                    { (*owner,key,Arc::new(record)) },
+                )
+            },
+        )?;
         match kept {
             Some((owner,key,shared)) => match read_admission::owned_read::<u8>(Ok(Some(shared))) {
                 Ok(Some(owned)) => Ok(Some((owner,key,owned))),
@@ -341,6 +353,10 @@ pub(super) fn pending_attempt_preserves_owned_record<D>(
     let ghost placement = snapshot.location;
     let out = read_admission::attempt_snapshot(owner,snapshot,no_disk,retain);
     proof {
+        if generation != current || (!current_pending@.contains_key(id) && !current_index@.contains_key(id)) {
+            assert forall|r:ObjectRecord,e:u8| !#[trigger] retain.ensures((owner,id,generation,r),Err(e)) by {}
+            assert(out == Ok(read_admission::Attempt::Retry));
+        }
         if let Ok(read_admission::Attempt::Found(result)) = &out {
             let record = choose|r:ObjectRecord|
                 #[trigger] read_admission::offered(id,generation,Some(captured),placement,no_disk,r) &&

@@ -172,6 +172,20 @@ pub(super) fn retain_indexed<P,L,W,R,C,F>(
     retain(principal,id,generations.0,generations.1,record,present,insert)
 }
 
+/// Bind retention to the exact acquired writer guard, address and candidate.
+pub(super) fn retain_guarded<P,G,R,C,E,Keep>(
+    acquired:Result<G,E>,principal:&P,id:ObjectId,generation:u64,record:R,keep:Keep,
+) -> (out:Result<Option<C>,E>)
+    where Keep:FnOnce(G,&P,ObjectId,u64,R)->Option<C>,
+    requires acquired matches Ok(guard) ==> keep.requires((guard,principal,id,generation,record)),
+    ensures match acquired {
+        Err(error) => out == Err(error),
+        Ok(guard) => out matches Ok(kept) && keep.ensures((guard,principal,id,generation,record),kept),
+    },
+{
+    Ok(keep(acquired?,principal,id,generation,record))
+}
+
 pub(super) enum Attempt<C> { Missing, Retry, Found(C) }
 
 /// Translate one attempt into a reply or another snapshot iteration.
