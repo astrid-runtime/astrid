@@ -327,6 +327,21 @@ pub(super) fn pending_index_ready<E,Unsupported>(
     }
 }
 
+/// Publish the index version only after the rebuild completes.
+pub(super) fn publish_pending_version<'a,E,W,Write>(
+    rebuilt:Result<(),E>,namespace:&'a str,key:&'a str,version:u8,write:Write,
+) -> (out:Result<W,E>)
+    where Write:FnOnce(&'a str,&'a str,u8)->W,
+    requires rebuilt.is_ok() ==> write.requires((namespace,key,version)),
+    ensures match rebuilt {
+        Err(error) => out == Err(error),
+        Ok(()) => out matches Ok(work) && write.ensures((namespace,key,version),work),
+    },
+{
+    rebuilt?;
+    Ok(write(namespace,key,version))
+}
+
 /// Pass the exact namespace and key to the intent storage adapter.
 pub(super) fn intent_address<'a, W, Observe: FnOnce(&'a str, &'a str) -> W>(
     namespace: &'a str, key: &'a str, observe: Observe,

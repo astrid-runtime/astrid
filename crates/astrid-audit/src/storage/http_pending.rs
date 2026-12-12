@@ -85,6 +85,19 @@ impl KvAuditStorage {
             return Ok(());
         }
 
+        let rebuilt = self.rebuild_http_pending_index().await;
+        super::binding::publish_pending_version(
+            rebuilt,
+            NS_HTTP_PENDING_META,
+            VERSION_KEY,
+            VERSION,
+            |namespace, key, version| self.store.set(namespace, key, vec![version]),
+        )?
+        .await
+        .map_err(storage_error)
+    }
+
+    async fn rebuild_http_pending_index(&self) -> AuditResult<()> {
         // Replaying the retained signed sequence from the beginning also
         // repairs any prefix applied by an interrupted initialization.
         self.store
@@ -106,10 +119,7 @@ impl KvAuditStorage {
                 }
             }
         }
-        self.store
-            .set(NS_HTTP_PENDING_META, VERSION_KEY, vec![VERSION])
-            .await
-            .map_err(storage_error)
+        Ok(())
     }
 
     pub(crate) async fn http_pending_page(

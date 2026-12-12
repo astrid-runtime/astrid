@@ -7,6 +7,11 @@ from .common import replace_once
 
 def audit_intent_cases():
     yield (
+        "audit index readiness may publish after a failed rebuild",
+        Path("crates/astrid-audit/src/storage/binding.rs"),
+        lambda text: replace_once(text, "    rebuilt?;","    let _ = rebuilt;"),
+    )
+    yield (
         "audit startup may accept an unrecognized pending index version",
         Path("crates/astrid-audit/src/storage/binding.rs"),
         lambda text: replace_once(text,

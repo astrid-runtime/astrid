@@ -82,4 +82,15 @@ fn replay_checks_id_and_hash(
     )
 }
 
+/// A completed rebuild publishes the exact marker at the fixed metadata address.
+fn publish_rebuilt_pending_index(rebuilt:Result<(),u8>) -> (out:Result<u8,u8>)
+    ensures out == match rebuilt { Err(error) => Err(error), Ok(()) => Ok(b'1') },
+{
+    crate::audit_binding::publish_pending_version(rebuilt,"audit:http_pending_meta","version",b'1',
+        |namespace:&str,key:&str,version:u8| -> (written:u8)
+            requires namespace@ == "audit:http_pending_meta"@, key@ == "version"@, version == b'1',
+            ensures written == b'1',
+        { version })
+}
+
 }
