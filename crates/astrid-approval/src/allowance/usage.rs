@@ -20,4 +20,17 @@ pub(super) fn consume(remaining:&mut Option<u32>)
     }
 }
 
+/// Reject expired or exhausted entries before testing the workspace and action.
+pub(super) fn admits<T,U:Copy>(entry:&T, expired:bool, remaining:Option<u32>, request:U,
+    workspace:impl FnOnce(&T,U)->bool,
+    action:impl FnOnce(&T,U)->bool,
+) -> (out:bool)
+    requires workspace.requires((entry,request)), action.requires((entry,request)),
+    ensures if expired || remaining==Some(0) { !out }
+        else { (workspace.ensures((entry,request),false) && !out)
+            || (workspace.ensures((entry,request),true) && action.ensures((entry,request),out)) },
+{
+    !expired && available(remaining) && workspace(entry,request) && action(entry,request)
+}
+
 }

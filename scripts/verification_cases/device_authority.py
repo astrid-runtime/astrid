@@ -7,6 +7,12 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "allowance use may ignore the selected workspace",
+        Path("crates/astrid-approval/src/allowance/usage.rs"),
+        lambda text: replace_once(text, "&& workspace(entry,request) && action(entry,request)", "&& action(entry,request)"),
+        Path("crates/astrid-approval/src/allowance/usage.rs"),
+    )
+    yield (
         "finite allowance use may be returned without consumption",
         Path("crates/astrid-approval/src/allowance/usage.rs"),
         lambda text: replace_once(text, "*count = count.saturating_sub(1);", "*count = count.saturating_sub(0);"),

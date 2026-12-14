@@ -406,16 +406,19 @@ fn allowance_matches(
     action: &SensitiveAction,
     workspace_root: Option<&Path>,
 ) -> bool {
-    if !allowance.is_valid() {
-        return false;
-    }
-    // Workspace-scoped allowances only match when the workspace root matches.
-    if let Some(allowance_ws) = &allowance.workspace_root
-        && workspace_root != Some(allowance_ws.as_path())
-    {
-        return false;
-    }
-    allowance.action_pattern.matches(action, workspace_root)
+    super::usage::admits(
+        allowance,
+        allowance.is_expired(),
+        allowance.uses_remaining,
+        (action, workspace_root),
+        |selected, (_, requested_workspace)| {
+            selected
+                .workspace_root
+                .as_deref()
+                .is_none_or(|scope| requested_workspace == Some(scope))
+        },
+        |selected, (action, workspace)| selected.action_pattern.matches(action, workspace),
+    )
 }
 
 impl Default for AllowanceStore {

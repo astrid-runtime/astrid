@@ -149,4 +149,21 @@ fn consume_session_endpoint(
     true
 }
 
+/// Eligibility of one selected session allowance before its remaining uses are changed.
+fn eligible_session_entry(
+    grant:&(u64,u64,Option<u16>,Option<u64>), request:(u64,u64,u16,Option<u64>),
+    expired:bool, remaining:Option<u32>,
+) -> (out:bool)
+    ensures out == (!expired && remaining!=Some(0) && (grant.3.is_none() || grant.3==request.3)
+        && grant.0==request.0 && grant.1==request.1 && (grant.2.is_none() || grant.2==Some(request.2))),
+{
+    crate::allowance_usage::admits(grant,expired,remaining,request,
+        |entry:&(u64,u64,Option<u16>,Option<u64>), target:(u64,u64,u16,Option<u64>)| -> (r:bool)
+            ensures r == (entry.3.is_none() || entry.3==target.3),
+        { match entry.3 { None=>true, Some(scope)=>target.3==Some(scope) } },
+        |entry:&(u64,u64,Option<u16>,Option<u64>), target:(u64,u64,u16,Option<u64>)| -> (r:bool)
+            ensures r == (entry.0==target.0 && entry.1==target.1 && (entry.2.is_none() || entry.2==Some(target.2))),
+        { network_allowance((entry.0,entry.1,entry.2),(target.0,target.1,target.2)) })
+}
+
 }
