@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart optional field may supply foreign shared evidence",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_optional.rs"),
+        lambda source: replace_once(
+            source,
+            "&& shared == shared_prefix_at(bytes@, lo as int, hi as int)",
+            "&& true",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart mount prefix may shift a required field",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_framing.rs"),
         lambda source: replace_once(
@@ -45,7 +55,7 @@ def consumer_defects():
         "restart mount number loses the decoded identity",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_number.rs"),
         lambda source: replace_once(
-            source, "value > 0 && decimal(bytes@) == Some(value as nat),", "value > 0,",
+            source, "value > 0 && decimal(bytes@.subrange(start as int, end as int)) == Some(value as nat),", "value > 0,",
         ),
         Path("verification/hosted_restart_snapshot.rs"),
     )

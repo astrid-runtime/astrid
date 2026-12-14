@@ -23,6 +23,8 @@ mod restart_snapshot;
 mod restart_mount_path;
 #[path = "../crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_number.rs"]
 mod restart_mount_number;
+#[path = "../crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_optional.rs"]
+mod restart_mount_optional;
 #[path = "../crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_framing.rs"]
 mod restart_mount_framing;
 #[path = "hosted_restart_snapshot.rs"]

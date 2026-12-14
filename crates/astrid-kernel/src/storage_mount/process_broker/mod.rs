@@ -35,6 +35,8 @@ mod restart_mount_framing;
 #[cfg(any(target_os = "linux", all(unix, test)))]
 mod restart_mount_number;
 #[cfg(any(target_os = "linux", all(unix, test)))]
+mod restart_mount_optional;
+#[cfg(any(target_os = "linux", all(unix, test)))]
 mod restart_mount_path;
 #[cfg(any(target_os = "linux", target_os = "macos", all(unix, test)))]
 mod restart_mount_table;

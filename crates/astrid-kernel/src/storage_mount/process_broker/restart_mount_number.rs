@@ -21,57 +21,62 @@ pub(super) closed spec fn decimal(bytes: Seq<u8>) -> Option<nat>
     }
 }
 
-pub(super) fn parse_mount_number(bytes: &[u8]) -> (out: Option<u64>)
+pub(super) fn parse_mount_number(bytes: &[u8], start: usize, end: usize) -> (out: Option<u64>)
+    requires start <= end <= bytes.len(),
     ensures match out {
-        Some(value) => value > 0 && decimal(bytes@) == Some(value as nat),
-        None => match decimal(bytes@) {
+        Some(value) => value > 0 && decimal(bytes@.subrange(start as int, end as int)) == Some(value as nat),
+        None => match decimal(bytes@.subrange(start as int, end as int)) {
             Some(value) => value == 0 || value > u64::MAX,
             None => true,
         },
     },
 {
     let mut number = 0u64;
-    let mut cursor = 0usize;
-    let ghost length = bytes@.len();
+    let mut cursor = start;
+    let ghost selected = bytes@.subrange(start as int, end as int);
     proof {
         reveal(decimal);
-        assert(bytes@.take(0) =~= Seq::<u8>::empty());
+        assert(selected.take(0) =~= Seq::<u8>::empty());
     }
-    while cursor < bytes.len()
-        invariant cursor <= bytes.len(),
-            decimal(bytes@.take(cursor as int)) == Some(number as nat),
-        decreases bytes.len() - cursor,
+    while cursor < end
+        invariant start <= cursor <= end <= bytes.len(),
+            selected == bytes@.subrange(start as int, end as int),
+            decimal(selected.take((cursor - start) as int)) == Some(number as nat),
+        decreases end - cursor,
     {
         let byte = bytes[cursor];
         let next = cursor.saturating_add(1);
         proof {
             reveal(decimal);
-            assert(bytes@.take(next as int).last() == byte);
-            assert(bytes@.take(next as int).drop_last() =~= bytes@.take(cursor as int));
+            assert(selected.len() == end - start);
+            assert(next as int == cursor as int + 1);
+            assert(selected[(cursor - start) as int] == byte);
+            assert(selected.take((next - start) as int).last() == byte);
+            assert(selected.take((next - start) as int).drop_last() =~= selected.take((cursor - start) as int));
         }
         let digit = byte.wrapping_sub(b'0');
         if digit > 9 {
             proof {
-                assert(decimal(bytes@.take(next as int)).is_none());
-                invalid_tail(bytes@, next as nat);
+                assert(decimal(selected.take((next - start) as int)).is_none());
+                invalid_tail(selected, (next - start) as nat);
             }
             return None;
         }
         let digit = u64::from(digit);
         let ghost exact = number as nat * 10 + digit as nat;
-        assert(decimal(bytes@.take(next as int)) == Some(exact));
+        assert(decimal(selected.take((next - start) as int)) == Some(exact));
         let Some(scaled) = number.checked_mul(10) else {
-            proof { overflow_tail(bytes@, next as nat, exact); }
+            proof { overflow_tail(selected, (next - start) as nat, exact); }
             return None;
         };
         let Some(value) = scaled.checked_add(digit) else {
-            proof { overflow_tail(bytes@, next as nat, exact); }
+            proof { overflow_tail(selected, (next - start) as nat, exact); }
             return None;
         };
         number = value;
         cursor = next;
     }
-    assert(bytes@.take(length as int) =~= bytes@);
+    assert(selected.take((end - start) as int) =~= selected);
     if number == 0 { None } else { Some(number) }
 }
 

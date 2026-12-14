@@ -185,16 +185,18 @@ fn parse_row(line: &[u8]) -> io::Result<MountRow> {
     let mut shared = false;
     if separator > 0 {
         let optional = &tail[..separator.saturating_sub(1)];
+        let mut start = 0usize;
         for field in optional.split(|byte| *byte == b' ') {
-            if let Some(group) = field.strip_prefix(b"shared:") {
+            let end = start.saturating_add(field.len());
+            if super::restart_mount_optional::shared_field(optional, start, end)
+                .ok_or_else(invalid_table)?
+            {
                 if shared {
                     return Err(invalid_table());
                 }
-                parse_mount_id(group)?;
                 shared = true;
-            } else if field.is_empty() {
-                return Err(invalid_table());
             }
+            start = end.saturating_add(1);
         }
     }
     let suffix = &tail[separator.saturating_add(2)..];
@@ -215,7 +217,7 @@ fn parse_row(line: &[u8]) -> io::Result<MountRow> {
 
 #[cfg(any(target_os = "linux", test))]
 fn parse_mount_id(bytes: &[u8]) -> io::Result<std::num::NonZeroU64> {
-    super::restart_mount_number::parse_mount_number(bytes)
+    super::restart_mount_number::parse_mount_number(bytes, 0, bytes.len())
         .and_then(std::num::NonZeroU64::new)
         .ok_or_else(invalid_table)
 }
@@ -613,6 +615,27 @@ mod tests {
         ] {
             let row = format!("24 1 0:2 / / rw - {suffix}\n");
             assert!(MountTable::parse(row.as_bytes()).is_err(), "{suffix:?}");
+        }
+    }
+
+    #[test]
+    fn linux_shared_field_requires_one_exact_nonzero_group() {
+        for (fields, expected) in [
+            ("xshared:7 master:4", Some(false)),
+            ("master:4 shared:7", Some(true)),
+            ("shared:7 shared:8", None),
+            ("shared:0", None),
+            ("shared:", None),
+            ("shared:18446744073709551616", None),
+        ] {
+            let row = format!("24 1 0:2 / / rw {fields} - ext4 /dev/root rw");
+            match expected {
+                Some(expected) => {
+                    let attachment = parse_row(row.as_bytes()).unwrap().linux_attachment.unwrap();
+                    assert_eq!(attachment.shared, expected, "{fields}");
+                },
+                None => assert!(parse_row(row.as_bytes()).is_err(), "{fields}"),
+            }
         }
     }
 

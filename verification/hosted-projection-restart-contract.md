@@ -268,8 +268,12 @@ the first standalone separator before reading the filesystem and source. The che
 ordinary byte, decodes the four kernel mountinfo escapes, and refuses
 relative paths and malformed escapes. Mount, parent, and shared-group
 identities use the checked nonzero decimal conversion, which rejects invalid
-bytes and overflow without changing the value. The native adapters supply the observations,
-which can change after a read and supply no detachment authority. Before the broker releases the provider
+bytes and overflow without changing the value. The checked classifier accepts
+shared propagation evidence only from an optional field with the exact
+`shared:` prefix and a valid group number. Rust's native splitter supplies
+field bounds, and the native loop rejects duplicate shared fields. The native adapters supply
+the observations, which can change after a read and supply no detachment
+authority. Before the broker releases the provider
 launch envelope, it persists the provider's process identity and lease UUID.
 Boot runs the checked provider receipt decision on the decoded schema, requested
 role, projection UUID, held directory binding, nonzero lease UUID, and process

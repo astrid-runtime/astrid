@@ -52,7 +52,8 @@ fn require_exact_mount_number(bytes: &[u8]) -> (out: Option<u64>)
         },
     },
 {
-    crate::restart_mount_number::parse_mount_number(bytes)
+    assert(bytes@.subrange(0,bytes@.len() as int) =~= bytes@);
+    crate::restart_mount_number::parse_mount_number(bytes,0,bytes.len())
 }
 
 fn require_complete_mount_rows(bytes: &[u8]) -> (out: Result<Vec<(usize,usize)>,()>)
@@ -105,6 +106,18 @@ fn require_linux_mount_prefix(row: &[u8]) -> (out: Option<[usize;6]>)
     ensures out matches Some(ends) ==> crate::restart_mount_framing::fixed_fields(row@, ends@),
 {
     crate::restart_mount_framing::prefix_boundaries(row)
+}
+
+fn require_exact_shared_field(bytes: &[u8], lo: usize, hi: usize) -> (out: Option<bool>)
+    requires lo <= hi <= bytes.len(),
+    ensures out matches Some(shared) ==> lo < hi
+        && shared == crate::restart_mount_optional::shared_prefix_at(bytes@, lo as int, hi as int)
+        && (shared ==> match crate::restart_mount_number::decimal(bytes@.subrange(lo as int + 7, hi as int)) {
+            Some(value) => 0 < value <= u64::MAX,
+            None => false,
+        }),
+{
+    crate::restart_mount_optional::shared_field(bytes,lo,hi)
 }
 
 fn read_first_complete(
