@@ -51,31 +51,35 @@ pub(super) fn require_bind_fd_support() -> io::Result<()> {
 /// Open the bind source before checking its identity. A path validated first
 /// could be changed to a symlink before bwrap resolves a later `--bind`.
 pub(super) fn open_bind_source(path: &Path) -> io::Result<(PathBuf, File)> {
+    use super::bind_source::{BindSourceError, validate};
     use std::os::unix::fs::MetadataExt;
 
-    // O_PATH pins the object without performing I/O. O_RDONLY would block on
-    // a FIFO with no writer and reject a legitimate write-only grant.
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
-        .open(path)?;
-    let fd_path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
-    let source = fd_path.read_link()?;
-    if !source.is_absolute() {
-        return Err(io::Error::new(
+    validate(
+        path,
+        |path| {
+            // O_PATH pins the object without I/O or a FIFO writer.
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
+                .open(path)
+        },
+        |file| PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd())).read_link(),
+        |path| path.is_absolute(),
+        |file| file.metadata().map(|meta| (meta.dev(), meta.ino())),
+        |path| path.metadata().map(|meta| (meta.dev(), meta.ino())),
+        |path| super::resolve_sandbox_path(path),
+    )
+    .map_err(|error| match error {
+        BindSourceError::Native(error) => error,
+        BindSourceError::NonAbsolute => io::Error::new(
             io::ErrorKind::PermissionDenied,
             "process bind source did not resolve to an absolute path",
-        ));
-    }
-    let opened = file.metadata()?;
-    let named = source.metadata()?;
-    if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
-        return Err(io::Error::new(
+        ),
+        BindSourceError::IdentityChanged => io::Error::new(
             io::ErrorKind::PermissionDenied,
             "process bind source changed during validation",
-        ));
-    }
-    Ok((super::resolve_sandbox_path(&source)?, file))
+        ),
+    })
 }
 
 impl<'a> super::bwrap_flags::BindSink<'a, (PathBuf, File)> for Command {

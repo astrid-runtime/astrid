@@ -6,6 +6,14 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "Linux descriptor grant may omit matching pathname identity",
+        Path("crates/astrid-workspace/src/sandbox/bind_source.rs"),
+        lambda text: replace_once(
+            text, "&& #[trigger] path_id.ensures((&source,),Ok(id)),", ",",
+        ),
+        Path("verification/hosted_sandbox_payload.rs"),
+    )
+    yield (
         "Linux native bind assembly may promote read grants to writable",
         Path("crates/astrid-workspace/src/sandbox/bwrap_flags.rs"),
         lambda text: replace_once(
