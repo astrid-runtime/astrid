@@ -201,7 +201,7 @@ pub(super) fn matches_provider(
 }
 
 /// Bind the source of one exact root mount to the expected projection lease.
-#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
 pub(super) fn matches_mount_source(
     source: Option<&[u8]>, another_row: bool, expected: &[u8],
 ) -> (matches: bool)
@@ -357,17 +357,6 @@ pub(super) fn confirms_retained_mount<D, E, Read>(
     {
         read(descriptor)
     }).unwrap_or_default()
-}
-
-/// Allow only a unique attachment with a distinct, unique, nonshared parent.
-#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
-pub(super) fn permits_nonshared_attachment(
-    duplicate_child: bool, self_parent: bool, parent_shared: Option<bool>, duplicate_parent: bool,
-) -> (allowed: bool)
-    ensures allowed == (!duplicate_child && !self_parent && parent_shared == Some(false)
-        && !duplicate_parent),
-{
-    !duplicate_child && !self_parent && parent_shared == Some(false) && !duplicate_parent
 }
 
 /// An unrelated row is harmless. Every row inside the tree needs an exact owner.

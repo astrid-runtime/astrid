@@ -6,6 +6,28 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart lookup may authorize a stacked projection path",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures out matches Some((id, selected)) ==>"
+            " binds_source(rows@, path@, source@, id.get(), selected as int),",
+            "ensures true,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
+        "restart lookup may accept an ambiguous attachment parent",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures allowed ==> exists|child: int, parent: int| #[trigger]"
+            " nonshared_parent(rows@, id, child, parent),",
+            "ensures true,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart mount row may report unrelated observations",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_row.rs"),
         lambda source: replace_once(

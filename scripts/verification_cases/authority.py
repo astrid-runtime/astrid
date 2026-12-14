@@ -16,8 +16,8 @@ def defects():
     return [
         (
             "restart accepts an attachment under a shared propagation parent",
-            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
-            lambda text: replace_once(text, "    !duplicate_child && !self_parent && parent_shared == Some(false) && !duplicate_parent\n}", "    !duplicate_child && !self_parent && !duplicate_parent\n}"),
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
+            lambda text: replace_once(text, "let allowed = !parent_attachment.shared;", "let allowed = true;"),
         ),
         (
             "restart removes a recorded Unix mountpoint without fresh mount evidence",

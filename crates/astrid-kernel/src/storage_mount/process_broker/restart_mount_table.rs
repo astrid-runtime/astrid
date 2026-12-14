@@ -1,5 +1,8 @@
 //! Read-only native mount-table evidence for restart diagnostics.
 
+#[cfg(any(target_os = "linux", test))]
+use super::restart_mount_lookup::LinuxAttachment;
+use super::restart_mount_lookup::MountRow;
 use std::{ffi::OsStr, io, os::unix::ffi::OsStrExt as _, path::Path};
 
 #[cfg(target_os = "macos")]
@@ -8,23 +11,6 @@ mod macos;
 
 pub(super) struct MountTable {
     rows: Vec<MountRow>,
-}
-
-struct MountRow {
-    #[cfg(any(target_os = "linux", test))]
-    linux_attachment: Option<LinuxAttachment>,
-    path: Vec<u8>,
-    #[cfg(any(target_os = "linux", test))]
-    fuse_source: Option<Vec<u8>>,
-    #[cfg(target_os = "macos")]
-    fskit_source: Option<Vec<u8>>,
-}
-
-#[cfg(any(target_os = "linux", test))]
-struct LinuxAttachment {
-    id: std::num::NonZeroU64,
-    parent: std::num::NonZeroU64,
-    shared: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -106,44 +92,19 @@ impl MountTable {
         mount: astrid_core::storage_provider::StorageMountId,
     ) -> Option<std::num::NonZeroU64> {
         let expected = astrid_core::storage_filesystem::process_projection_fuse_source(mount);
-        let mut rows = self.at_rows(path);
-        let row = rows.next();
-        super::restart_identity::matches_mount_source(
-            row.and_then(|row| row.fuse_source.as_deref()),
-            rows.next().is_some(),
+        super::restart_mount_lookup::projection_id(
+            &self.rows,
+            path.as_os_str().as_bytes(),
             expected.as_bytes(),
         )
-        .then_some(row.and_then(|row| {
-            row.linux_attachment
-                .as_ref()
-                .map(|attachment| attachment.id)
-        }))
-        .flatten()
+        .map(|(id, _)| id)
     }
 
     /// A shared attachment parent can propagate an unmount to its peers.
     /// Require unambiguous child and parent rows in this snapshot.
     #[cfg(any(target_os = "linux", test))]
     pub(super) fn mount_has_nonshared_parent(&self, mount: std::num::NonZeroU64) -> bool {
-        let mut attachments = self
-            .rows
-            .iter()
-            .filter_map(|row| row.linux_attachment.as_ref());
-        let Some(attachment) = attachments.find(|row| row.id == mount) else {
-            return false;
-        };
-        let duplicate_child = attachments.any(|row| row.id == mount);
-        let mut parents = self
-            .rows
-            .iter()
-            .filter_map(|row| row.linux_attachment.as_ref())
-            .filter(|row| row.id == attachment.parent);
-        super::restart_identity::permits_nonshared_attachment(
-            duplicate_child,
-            attachment.parent == attachment.id,
-            parents.next().map(|parent| parent.shared),
-            parents.next().is_some(),
-        )
+        super::restart_mount_lookup::has_nonshared_parent(&self.rows, mount)
     }
 
     #[cfg(target_os = "macos")]
@@ -400,6 +361,12 @@ mod tests {
         let parent = "24 1 0:2 / / rw - ext4 /dev/root rw\n";
         let duplicate = MountTable::parse(format!("{parent}{target}{parent}").as_bytes()).unwrap();
         assert!(!duplicate.mount_has_nonshared_parent(id));
+        let duplicate_child =
+            MountTable::parse(format!("{parent}{target}{target}").as_bytes()).unwrap();
+        assert!(!duplicate_child.mount_has_nonshared_parent(id));
+        let self_parent = target.replace("25 24", "25 25");
+        let table = MountTable::parse(format!("{parent}{self_parent}").as_bytes()).unwrap();
+        assert!(!table.mount_has_nonshared_parent(id));
         let malformed = format!("24 1 0:2 / / rw shared:no - ext4 /dev/root rw\n{target}");
         assert!(MountTable::parse(malformed.as_bytes()).is_err());
     }

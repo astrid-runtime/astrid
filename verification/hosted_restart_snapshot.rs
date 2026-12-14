@@ -136,6 +136,24 @@ fn require_linux_row_binding(bytes: &[u8]) -> (out: Option<crate::restart_mount_
     crate::restart_mount_row::decode_mount_row(bytes)
 }
 
+fn require_unique_linux_projection(
+    rows: &[crate::restart_mount_lookup::MountRow], path: &[u8], source: &[u8],
+) -> (out: Option<(core::num::NonZeroU64, usize)>)
+    ensures out matches Some((id, selected)) ==>
+        crate::restart_mount_lookup::binds_source(rows@, path@, source@, id.get(), selected as int),
+{
+    crate::restart_mount_lookup::projection_id(rows, path, source)
+}
+
+fn require_unique_nonshared_parent(
+    rows: &[crate::restart_mount_lookup::MountRow], id: core::num::NonZeroU64,
+) -> (allowed: bool)
+    ensures allowed ==> exists|child: int, parent: int|
+        #[trigger] crate::restart_mount_lookup::nonshared_parent(rows@, id, child, parent),
+{
+    crate::restart_mount_lookup::has_nonshared_parent(rows, id)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

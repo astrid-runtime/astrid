@@ -272,7 +272,10 @@ while refusing relative paths and malformed escapes. Mount, parent, and
 shared-group IDs use checked nonzero decimal conversion. The optional-field
 scan rejects empty fields, malformed shared groups, and duplicate shared
 fields. The FUSE source is exposed only for an accepted filesystem type
-and a decoded mount root of `/`. The native adapters supply observations
+and a decoded mount root of `/`. The checked Linux lookup returns a mount
+ID only from the unique row at the requested path and with the requested
+FUSE source. The separate attachment lookup requires one child row and
+one distinct, nonshared parent row with its recorded ID. The native adapters supply observations
 that can change after a read and supply no detachment authority.
 Before the broker releases the provider
 launch envelope, it persists the provider's process identity and lease UUID.

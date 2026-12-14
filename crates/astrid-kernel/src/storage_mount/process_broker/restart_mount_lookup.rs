@@ -1,0 +1,169 @@
+//! Exact Linux snapshot lookups used by restart recovery.
+#[cfg(all(any(target_os = "linux", test), not(verus_keep_ghost)))]
+use super::restart_identity::record_bytes_equal;
+#[cfg(verus_keep_ghost)]
+use crate::process_restart_identity::record_bytes_equal;
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+use std::num::NonZeroU64;
+use vstd::prelude::*;
+
+verus! {
+
+pub(super) struct MountRow {
+    #[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+    pub(super) linux_attachment: Option<LinuxAttachment>,
+    pub(super) path: Vec<u8>,
+    #[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+    pub(super) fuse_source: Option<Vec<u8>>,
+    #[cfg(target_os = "macos")]
+    pub(super) fskit_source: Option<Vec<u8>>,
+}
+
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) struct LinuxAttachment {
+    pub(super) id: NonZeroU64,
+    pub(super) parent: NonZeroU64,
+    pub(super) shared: bool,
+}
+
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) open spec fn row_id(row: MountRow) -> Option<u64> {
+    match row.linux_attachment {
+        Some(attachment) => Some(attachment.id.get()),
+        None => None,
+    }
+}
+
+pub(super) open spec fn only_match<T, F: Fn(&T) -> bool>(rows: &[T], test: F, selected: int) -> bool {
+    0 <= selected < rows.len() && test.ensures((&rows@[selected],), true)
+        && forall|i: int| 0 <= i < rows.len() && i != selected
+            ==> test.ensures((&(#[trigger] rows@[i]),), false)
+}
+
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+fn unique<T, F: Fn(&T) -> bool>(rows: &[T], test: F) -> (out: Option<usize>)
+    requires forall|i: int| 0 <= i < rows.len() ==> test.requires((&(#[trigger] rows@[i]),)),
+    ensures match out {
+        Some(selected) => only_match(rows, test, selected as int),
+        None => (forall|i: int| 0 <= i < rows.len() ==> test.ensures((&(#[trigger] rows@[i]),), false))
+            || (exists|i: int, j: int| 0 <= i < j < rows.len()
+                && test.ensures((&(#[trigger] rows@[i]),), true)
+                && test.ensures((&(#[trigger] rows@[j]),), true)),
+    },
+{
+    let mut cursor = 0usize;
+    let mut match_index: Option<usize> = None;
+    while cursor < rows.len()
+        invariant cursor <= rows.len(),
+            forall|i: int| 0 <= i < rows.len() ==> test.requires((&(#[trigger] rows@[i]),)),
+            match_index matches Some(found) ==> found < cursor && test.ensures((&rows@[found as int],), true),
+            forall|i: int| 0 <= i < cursor && match_index != Some(i as usize)
+                ==> test.ensures((&(#[trigger] rows@[i]),), false),
+        decreases rows.len() - cursor,
+    {
+        if test(&rows[cursor]) {
+            if match_index.is_some() {
+                return None;
+            }
+            match_index = Some(cursor);
+        }
+        cursor = cursor.saturating_add(1);
+    }
+    match_index
+}
+
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) open spec fn only_id(rows: Seq<MountRow>, id: NonZeroU64, selected: int) -> bool {
+    0 <= selected < rows.len() && row_id(rows[selected]) == Some(id.get())
+        && forall|i: int| 0 <= i < rows.len() && i != selected
+            ==> row_id(#[trigger] rows[i]) != Some(id.get())
+}
+
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+fn find_id(rows: &[MountRow], id: NonZeroU64) -> (out: Option<usize>)
+    ensures out matches Some(i) ==> only_id(rows@, id, i as int),
+{
+    let test = |row: &MountRow| -> (matched: bool)
+        ensures matched == (row_id(*row) == Some(id.get())),
+    {
+        if let Some(attachment) = &row.linux_attachment {
+            attachment.id.get() == id.get()
+        } else {
+            false
+        }
+    };
+    let out = unique(rows, test);
+    proof {
+        if let Some(i) = out {
+            assert forall|j: int| 0 <= j < rows.len() && j != i
+                implies row_id(#[trigger] rows@[j]) != Some(id.get()) by {
+                assert(test.ensures((&rows@[j],), false));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) open spec fn nonshared_parent(rows: Seq<MountRow>, id: NonZeroU64, child: int, parent: int) -> bool {
+    only_id(rows, id, child) && child != parent
+        && rows[child].linux_attachment is Some && rows[parent].linux_attachment is Some
+        && only_id(rows, rows[child].linux_attachment.unwrap().parent, parent)
+        && !rows[parent].linux_attachment.unwrap().shared
+}
+
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) fn has_nonshared_parent(rows: &[MountRow], id: NonZeroU64) -> (allowed: bool)
+    ensures allowed ==> exists|child: int, parent: int| #[trigger] nonshared_parent(rows@, id, child, parent),
+{
+    let Some(child) = find_id(rows, id) else { return false };
+    let Some(attachment) = &rows[child].linux_attachment else { return false };
+    if attachment.parent.get() == id.get() {
+        return false;
+    }
+    let Some(parent) = find_id(rows, attachment.parent) else { return false };
+    let Some(parent_attachment) = &rows[parent].linux_attachment else { return false };
+    let allowed = !parent_attachment.shared;
+    assert(allowed ==> nonshared_parent(rows@, id, child as int, parent as int));
+    allowed
+}
+
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) open spec fn binds_source(
+    rows: Seq<MountRow>, path: Seq<u8>, source: Seq<u8>, id: u64, selected: int,
+) -> bool {
+    0 <= selected < rows.len() && rows[selected].path@ == path
+        && row_id(rows[selected]) == Some(id)
+        && (rows[selected].fuse_source matches Some(value) && value@ == source)
+        && forall|i: int| 0 <= i < rows.len() && i != selected
+            ==> (#[trigger] rows[i]).path@ != path
+}
+
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) fn projection_id(rows: &[MountRow], path: &[u8], source: &[u8]) -> (out: Option<(NonZeroU64, usize)>)
+    ensures out matches Some((id, selected)) ==> binds_source(rows@, path@, source@, id.get(), selected as int),
+{
+    let test = |row: &MountRow| -> (matched: bool)
+        ensures matched == (row.path@ == path@),
+    {
+        record_bytes_equal(row.path.as_slice(), path)
+    };
+    let selected = unique(rows, test)?;
+    let row = &rows[selected];
+    let attachment = row.linux_attachment.as_ref()?;
+    let observed = row.fuse_source.as_ref()?;
+    if !record_bytes_equal(observed.as_slice(), source) {
+        return None;
+    }
+    let id = attachment.id;
+    proof {
+        assert forall|i: int| 0 <= i < rows.len() && i != selected
+            implies (#[trigger] rows@[i]).path@ != path@ by {
+            assert(test.ensures((&rows@[i],), false));
+        }
+        assert(binds_source(rows@, path@, source@, id.get(), selected as int));
+    }
+    Some((id, selected))
+}
+
+}
