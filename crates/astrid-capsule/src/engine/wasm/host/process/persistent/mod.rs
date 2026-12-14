@@ -765,13 +765,12 @@ impl PersistentProcessRegistry {
             |entry| entry.owned_by(principal, capsule_id),
             PersistentEntry::is_live,
         );
-        match outcome {
-            selection::Release::Absent => {},
-            selection::Release::Foreign => return Err(ErrorCode::NoSuchProcess),
-            selection::Release::Live => return Err(ErrorCode::InvalidInput),
-            selection::Release::Removed(entry) => reap_entry(entry),
-        }
-        Ok(())
+        selection::finish_release(
+            outcome,
+            ErrorCode::NoSuchProcess,
+            ErrorCode::InvalidInput,
+            reap_entry,
+        )
     }
 
     /// Sweep idle / over-lifetime / exit-retention-elapsed entries. The

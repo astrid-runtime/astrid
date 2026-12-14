@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent release may report success without retiring the removed row",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/selection.rs"),
+        lambda text: replace_once(
+            text,
+            "Release::Removed(entry) => out == Ok(()) && reap.ensures((entry,), ()),",
+            "Release::Removed(_) => out == Ok(()),",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent stdin cancellation may discard the pipe without closing its row",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/stdin_custody.rs"),
         lambda text: replace_once(

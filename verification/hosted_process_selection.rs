@@ -719,6 +719,33 @@ fn monitor_token_for_publication<C, R, T, Reservation, Start: FnOnce(C, R, Reser
     crate::process_publication::start_monitor(child, cleanup, reservation, token, start)
 }
 
+fn require_owned_release<K: Eq + core::hash::Hash, T, E, O, L, Reap>(
+    entries: &mut HashMap<K, T>, key: &K, owns: O, live: L,
+    foreign: E, running: E, reap: Reap,
+) -> (out: Result<(), E>)
+    where O: FnOnce(&T) -> bool, L: FnOnce(&T) -> bool, Reap: FnOnce(T),
+    requires hash_map_inv(old(entries)), obeys_key_model::<K>(), obeys_concrete_eq::<K>(),
+        old(entries)@.contains_key(*key) ==> owns.requires((&old(entries)@[*key],)),
+        old(entries)@.contains_key(*key) && owns.ensures((&old(entries)@[*key],), true)
+            ==> live.requires((&old(entries)@[*key],)),
+        old(entries)@.contains_key(*key) && owns.ensures((&old(entries)@[*key],), true)
+            && live.ensures((&old(entries)@[*key],), false)
+            ==> reap.requires((old(entries)@[*key],)),
+    ensures hash_map_inv(final(entries)),
+        final(entries)@ != old(entries)@ ==> {
+            let before = old(entries)@;
+            before.contains_key(*key)
+                && owns.ensures((&before[*key],), true)
+                && live.ensures((&before[*key],), false)
+                && final(entries)@ == before.remove(*key)
+                && reap.ensures((before[*key],), ())
+                && out == Ok(())
+        },
+{
+    let outcome = crate::process_selection::release(entries, key, owns, live);
+    crate::process_selection::finish_release(outcome, foreign, running, reap)
+}
+
 fn require_cancelled_stdin_checkout<Row, Pipe, Close, Dispose>(
     row: &Row, pipe: Option<Pipe>, close: Close, dispose: Dispose,
 )

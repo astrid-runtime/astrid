@@ -188,4 +188,28 @@ pub(super) fn release<K: Eq + Hash,T,O:FnOnce(&T)->bool,L:FnOnce(&T)->bool>(
         None => Release::Absent,
     }
 }
+
+/// Dispatch retirement only for the exact entry removed by an owned release.
+pub(super) fn finish_release<T, E, Reap: FnOnce(T)>(
+    outcome: Release<T>, foreign: E, live: E, reap: Reap,
+) -> (out: Result<(), E>)
+    requires outcome matches Release::Removed(entry) ==> reap.requires((entry,)),
+    ensures match outcome {
+        Release::Absent => out == Ok(()),
+        Release::Foreign => out == Err(foreign),
+        Release::Live => out == Err(live),
+        Release::Removed(entry) => out == Ok(()) && reap.ensures((entry,), ()),
+    },
+{
+    match outcome {
+        Release::Absent => Ok(()),
+        Release::Foreign => Err(foreign),
+        Release::Live => Err(live),
+        Release::Removed(entry) => {
+            reap(entry);
+            Ok(())
+        },
+    }
+}
+
 }
