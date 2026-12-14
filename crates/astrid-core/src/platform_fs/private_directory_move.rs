@@ -115,9 +115,10 @@ fn directory_flags() -> OFlag {
 
 /// Rename the verified `child` from `source` to the unoccupied `destination`.
 ///
-/// No supported platform renames a directory through its descriptor, so the
-/// leaf is compared with that descriptor immediately before a rename by name.
-/// The destination is then compared again, and a rename that carried another
+/// Linux and macOS rename a directory by name only, so the leaf is compared
+/// with that descriptor immediately before the rename. Windows renames through
+/// its captured handle in `windows/captured_directory.rs` instead. The
+/// destination is then compared again, and a rename that carried another
 /// directory is undone under the conditions [`undo_relocation`] checks.
 fn rename_verified_child(
     directory: &File,
@@ -151,9 +152,11 @@ fn rename_verified_child(
 
 /// Return the directory a rejected rename carried back to `source`.
 ///
-/// The return rename is issued only while the destination still names the
-/// directory the first rename carried and the source stays absent, so it
-/// cannot overwrite an entry and cannot move a directory that arrived later.
+/// The return rename is issued only after the destination is observed to name
+/// the directory the first rename carried and the source is observed to be
+/// absent, so it cannot overwrite an entry. The directory moved is the one
+/// observed at the destination: one that arrives there after that observation
+/// is moved as well, and the identity check after the rename reports it.
 fn undo_relocation(
     directory: &File,
     carried: DirectoryIdentity,

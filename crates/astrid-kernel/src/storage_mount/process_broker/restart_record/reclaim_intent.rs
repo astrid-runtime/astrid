@@ -5,6 +5,7 @@ use astrid_core::platform_fs::{self, PrivateProjectionInspection};
 use std::{ffi::OsStr, io, path::Path};
 
 const PREFIX: &str = ".reclaim-";
+const MOVED_PREFIX: &str = ".retired-";
 #[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 const DRAINED_PREFIX: &str = ".reclaim-drained-";
 const SUFFIX: &str = ".json";
@@ -31,11 +32,29 @@ fn projection_from_record_name(name: &str, prefix: &str) -> Option<uuid::Uuid> {
 }
 
 pub(super) fn moved_name(projection: uuid::Uuid) -> String {
-    format!(".retired-{}", projection.simple())
+    format!("{MOVED_PREFIX}{}", projection.simple())
+}
+
+/// The projection a retired root name records, when it is a canonical one.
+pub(super) fn projection_from_moved_name(name: &OsStr) -> Option<uuid::Uuid> {
+    let value = name.to_str()?.strip_prefix(MOVED_PREFIX)?;
+    uuid::Uuid::parse_str(value)
+        .ok()
+        .filter(|id| id.simple().to_string() == value)
+}
+
+/// Whether a projection's reclaim intent is still recorded beside its root.
+/// An intent is a regular file; an error reading the directory is reported.
+pub(super) fn intent_is_recorded(directory: &Path, projection: uuid::Uuid) -> io::Result<bool> {
+    match std::fs::symlink_metadata(directory.join(name(projection))) {
+        Ok(metadata) => Ok(metadata.file_type().is_file()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
-fn drained_name(projection: uuid::Uuid) -> String {
+pub(super) fn drained_name(projection: uuid::Uuid) -> String {
     format!("{DRAINED_PREFIX}{}{SUFFIX}", projection.simple())
 }
 
@@ -251,11 +270,7 @@ pub(super) fn reclaim_unmounted_unix(
 ) -> io::Result<ReclaimProgress> {
     let verify_mount_boundary = || {
         let mounts = super::MountTable::read()?;
-        if mounts.at(canonical_directory) != super::MountObservation::Absent
-            || !super::reclaim_observation_clear(canonical_directory, &mounts, projection)
-            || mounts.at(&canonical_directory.join(drained_name(projection)))
-                != super::MountObservation::Absent
-        {
+        if super::reclaim_is_mount_blocked(canonical_directory, &mounts, projection) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "reclaim mount boundary changed",
@@ -263,6 +278,16 @@ pub(super) fn reclaim_unmounted_unix(
         }
         Ok(())
     };
+    reclaim_with_boundary(directory, projection, &verify_mount_boundary)
+}
+
+/// The reclaim steps, each behind the caller's mount-boundary check.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn reclaim_with_boundary(
+    directory: &Path,
+    projection: uuid::Uuid,
+    verify_mount_boundary: &dyn Fn() -> io::Result<()>,
+) -> io::Result<ReclaimProgress> {
     if let Some(progress) = resume_unix_receipts(directory, projection, verify_mount_boundary)? {
         return Ok(progress);
     }
