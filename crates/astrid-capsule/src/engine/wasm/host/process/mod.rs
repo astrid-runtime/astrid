@@ -374,10 +374,14 @@ impl process::Host for HostState {
         // The per-principal concurrent cap is SHARED with the persistent tier:
         // count this principal's live persistent processes too, so mixing the
         // two tiers cannot exceed the cap.
-        let persistent_live = self.persistent_processes.live_count(&principal);
-        if by_principal + persistent_live >= effective_cap
-            || self.process_count_total >= MAX_BACKGROUND_PROCESSES
-        {
+        if !spawn_admission::background_quota_allows(
+            &principal,
+            by_principal,
+            self.process_count_total,
+            effective_cap,
+            MAX_BACKGROUND_PROCESSES,
+            |creator| self.persistent_processes.live_count(creator),
+        ) {
             return Err(ErrorCode::Quota);
         }
 

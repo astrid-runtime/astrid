@@ -58,6 +58,23 @@ pub(super) fn observe_child_pid<'a, P: ?Sized, C: ?Sized + 'a, Child, Pid>(
     pid(target)
 }
 
+/// Count both process tiers against the same principal's concurrent limit.
+pub(super) fn background_quota_allows<P, Live: FnOnce(&P) -> usize>(
+    creator: &P, background_live: usize, total: usize, principal_limit: usize,
+    total_limit: usize, persistent_live: Live,
+) -> (allowed: bool)
+    requires persistent_live.requires((creator,)),
+    ensures exists|live: usize| #[trigger] persistent_live.ensures((creator,), live)
+        && allowed == ((background_live as int + live as int) < principal_limit as int
+            && total < total_limit),
+{
+    let live = persistent_live(creator);
+    match background_live.checked_add(live) {
+        Some(combined) => combined < principal_limit && total < total_limit,
+        None => false,
+    }
+}
+
 /// Publish the managed child and charge its creator only after a successful insertion.
 pub(super) fn publish_background<P, Child, Handle, E, Publish, Charge>(
     creator: P, child: Child, publish: Publish, charge: Charge,

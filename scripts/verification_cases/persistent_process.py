@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "background process quota may ignore the principal's persistent processes",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "&& allowed == ((background_live as int + live as int) < principal_limit as int\n            && total < total_limit),",
+            ",",
+        ),
+        Path("verification/hosted_process_custody.rs"),
+    )
+    yield (
         "background process publication may omit charging the selected creator",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(

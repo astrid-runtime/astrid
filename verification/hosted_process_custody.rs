@@ -6,6 +6,20 @@ use vstd::std_specs::hash::{hash_map_inv, obeys_key_model};
 
 verus! {
 
+fn require_background_quota<P, Live: FnOnce(&P) -> usize>(
+    creator: &P, background_live: usize, total: usize, principal_limit: usize,
+    total_limit: usize, persistent_live: Live,
+) -> (allowed: bool)
+    requires persistent_live.requires((creator,)),
+    ensures exists|live: usize| #[trigger] persistent_live.ensures((creator,), live)
+        && allowed == ((background_live as int + live as int) < principal_limit as int
+            && total < total_limit),
+{
+    crate::spawn_admission::background_quota_allows(
+        creator, background_live, total, principal_limit, total_limit, persistent_live,
+    )
+}
+
 fn require_background_publication<P, Child, Handle, E, Publish, Charge>(
     creator: P, child: Child, publish: Publish, charge: Charge,
 ) -> (out: Result<Handle, E>)
