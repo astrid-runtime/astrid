@@ -69,9 +69,10 @@ use config::{
     DEFAULT_STOP_GRACE, MAX_READ_SINCE_BYTES, MAX_REGISTRY_ENTRIES, MAX_RETAINED_PER_PRINCIPAL,
     MAX_STDIN_WRITE, MAX_STOP_GRACE, clamp_label, clamp_log_ring, overflow_from_wit, resolve_ttls,
 };
+pub(super) use entry::ExitCleanup;
 use entry::{
-    ExitCleanup, HostSignal, PersistentEntry, Phase, ProcessCore, current_exit, is_unobserved,
-    map_signal, reap_entry, signal_running, spawn_monitor, spawn_ring_reader, wait_for_exit,
+    HostSignal, PersistentEntry, Phase, ProcessCore, current_exit, is_unobserved, map_signal,
+    reap_entry, signal_running, spawn_monitor, spawn_ring_reader, wait_for_exit,
 };
 use ids::mint_id;
 use ring::{LogRing, Stream, decode_cursor, encode_cursor};
@@ -135,6 +136,8 @@ pub(in crate::engine::wasm::host::process) struct SpawnParams {
 pub struct PersistentProcessRegistry {
     entries: Mutex<HashMap<IdHash, PersistentEntry>>,
     monitors: TaskTracker,
+    #[cfg(all(test, unix))]
+    rejected_exit: Mutex<Option<entry::RejectedExitGate>>,
     /// Per-registry random key for the keyed BLAKE3 id hash, so the stored
     /// map keys are not a precomputable function of the token alone.
     hash_key: [u8; 32],
@@ -152,6 +155,38 @@ impl std::fmt::Debug for PersistentProcessRegistry {
     }
 }
 
+/// A pre-launch tracker reservation owned by this registry.
+pub(super) struct LaunchReservation<'a> {
+    registry: &'a PersistentProcessRegistry,
+    token: tokio_util::task::task_tracker::TaskTrackerToken,
+}
+
+impl LaunchReservation<'_> {
+    pub(super) fn publish(self, params: SpawnParams) -> Result<String, ErrorCode> {
+        self.registry.publish(params, self.token)
+    }
+
+    pub(super) fn retire(self, child: tokio::process::Child, cleanup: ExitCleanup) {
+        #[cfg(all(test, unix))]
+        let exit_gate = self
+            .registry
+            .rejected_exit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        self.registry.runtime.spawn(async move {
+            let _reservation = self.token;
+            entry::retire_rejected(
+                child,
+                cleanup,
+                #[cfg(all(test, unix))]
+                exit_gate,
+            )
+            .await;
+        });
+    }
+}
+
 impl PersistentProcessRegistry {
     /// Construct a registry bound to a tokio runtime handle.
     #[must_use]
@@ -163,6 +198,8 @@ impl PersistentProcessRegistry {
         Self {
             entries: Mutex::new(HashMap::new()),
             monitors: TaskTracker::new(),
+            #[cfg(all(test, unix))]
+            rejected_exit: Mutex::new(None),
             hash_key,
             runtime,
         }
@@ -201,20 +238,41 @@ impl PersistentProcessRegistry {
         })
     }
 
-    /// Spawn a persistent process, returning its `process-id`. Enforces the
-    /// concurrent + retained + global caps atomically under the map lock.
+    /// Reserve membership before creating a child. Shutdown seals this gate
+    /// under the same lock and waits for every reservation to finish.
+    pub(super) fn reserve_launch(&self) -> Result<LaunchReservation<'_>, ErrorCode> {
+        let _entries = self.lock();
+        if self.monitors.is_closed() {
+            return Err(ErrorCode::Cancelled);
+        }
+        Ok(LaunchReservation {
+            registry: self,
+            token: self.monitors.token(),
+        })
+    }
+
+    #[cfg(test)]
     pub(in crate::engine::wasm::host::process) fn spawn(
         &self,
         p: SpawnParams,
     ) -> Result<String, ErrorCode> {
+        self.reserve_launch()?.publish(p)
+    }
+
+    /// Publish a child covered by a pre-launch reservation.
+    fn publish(
+        &self,
+        p: SpawnParams,
+        token: tokio_util::task::task_tracker::TaskTrackerToken,
+    ) -> Result<String, ErrorCode> {
         let mut map = self.lock();
         if self.monitors.is_closed() {
             drop(map);
-            return reject_spawn(p, ErrorCode::Cancelled);
+            return self.reject_spawn(token, p, ErrorCode::Cancelled);
         }
         if map.len() >= MAX_REGISTRY_ENTRIES {
             drop(map);
-            return reject_spawn(p, ErrorCode::RegistryFull);
+            return self.reject_spawn(token, p, ErrorCode::RegistryFull);
         }
         let (mut live, mut retained) = (0usize, 0usize);
         for e in map.values() {
@@ -227,11 +285,11 @@ impl PersistentProcessRegistry {
         }
         if retained >= MAX_RETAINED_PER_PRINCIPAL {
             drop(map);
-            return reject_spawn(p, ErrorCode::RegistryFull);
+            return self.reject_spawn(token, p, ErrorCode::RegistryFull);
         }
         if live >= p.concurrent_cap {
             drop(map);
-            return reject_spawn(p, ErrorCode::Quota);
+            return self.reject_spawn(token, p, ErrorCode::Quota);
         }
 
         let mut id = mint_id();
@@ -244,7 +302,8 @@ impl PersistentProcessRegistry {
             if tries > 8 {
                 // 256-bit space: unreachable in practice. Fail closed.
                 drop(map);
-                return reject_spawn(
+                return self.reject_spawn(
+                    token,
                     p,
                     ErrorCode::Unknown("process-id collision space exhausted".to_string()),
                 );
@@ -307,6 +366,26 @@ impl PersistentProcessRegistry {
             },
         );
         Ok(id)
+    }
+
+    fn reject_spawn(
+        &self,
+        token: tokio_util::task::task_tracker::TaskTrackerToken,
+        params: SpawnParams,
+        error: ErrorCode,
+    ) -> Result<String, ErrorCode> {
+        LaunchReservation {
+            registry: self,
+            token,
+        }
+        .retire(
+            params.child,
+            ExitCleanup {
+                injection: params.injection_guard,
+                storage_mount: params.process_storage_mount,
+            },
+        );
+        Err(error)
     }
 
     /// Number of LIVE (not-yet-exited) persistent processes a principal owns.
@@ -738,13 +817,6 @@ impl PersistentProcessRegistry {
             reap_entry(entry);
         }
     }
-}
-
-fn reject_spawn(mut p: SpawnParams, err: ErrorCode) -> Result<String, ErrorCode> {
-    let _ = entry::send_signal(p.os_pid, HostSignal::Kill);
-    let _ = p.child.start_kill();
-    let _ = p.child.try_wait();
-    Err(err)
 }
 
 fn lost_monitor() -> ErrorCode {
