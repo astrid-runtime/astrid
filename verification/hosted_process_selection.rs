@@ -138,6 +138,20 @@ fn confirmed_persistent_stop<E,T,R,F:FnOnce(u32)->R>(
     Ok(crate::process_exit_confirmation::finish_confirmed(key,exit,remove))
 }
 
+/// A launch prelude can require a pipe without granting subsequent registry writes.
+fn persistent_stdin_publication<P>(keep:Option<bool>, prelude:bool, pipe:Option<P>)
+    -> (out:(bool,crate::process_stdin_custody::Stdin<P>))
+    ensures out.0 == (keep == Some(true) || prelude),
+        out.1 == match (keep,pipe) {
+            (Some(true),Some(pipe)) => crate::process_stdin_custody::Stdin::Idle(pipe),
+            _ => crate::process_stdin_custody::Stdin::Closed,
+        },
+{
+    let required = crate::process_stdin_custody::requires_pipe(keep,prelude);
+    let retained = crate::process_stdin_custody::retain_pipe(keep,pipe);
+    (required,crate::process_stdin_custody::Stdin::new(retained))
+}
+
 /// A checked-out pipe is exclusive. Retirement or close prevents restoration.
 fn persistent_stdin_custody<P>(pipe: P, close_during_write: bool, written: bool)
     -> (out: crate::process_stdin_custody::Stdin<P>)

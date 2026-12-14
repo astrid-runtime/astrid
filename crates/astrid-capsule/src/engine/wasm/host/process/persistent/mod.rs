@@ -60,7 +60,7 @@ mod ring;
 mod selection;
 pub(super) mod signal_target;
 mod snapshot;
-mod stdin_custody;
+pub(super) mod stdin_custody;
 pub(super) use admission::admit_and_prepare;
 use selection::Selection;
 

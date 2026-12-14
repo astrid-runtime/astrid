@@ -707,7 +707,10 @@ impl process::Host for HostState {
             return result;
         }
 
-        let want_stdin = request.keep_stdin_open.unwrap_or(false) || request.stdin.is_some();
+        let want_stdin = persistent::stdin_custody::requires_pipe(
+            request.keep_stdin_open,
+            request.stdin.is_some(),
+        );
         let command = persistent_command::build(
             &request,
             &workspace_root,
@@ -779,11 +782,8 @@ impl process::Host for HostState {
                 },
             }
         }
-        let stdin_for_registry = if request.keep_stdin_open.unwrap_or(false) {
-            stdin
-        } else {
-            None
-        };
+        let stdin_for_registry =
+            persistent::stdin_custody::retain_pipe(request.keep_stdin_open, stdin);
 
         let command = format!("{} {}", request.cmd, request.args.join(" "));
         let injection_audit = prepared.audit;

@@ -6,6 +6,12 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent prelude can publish stdin without retention opt-in",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/stdin_custody.rs"),
+        lambda text: replace_once(text, "ensures out == if keep == Some(true) { pipe } else { None },", "ensures true,"),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent clean EOF loses the selected pipe observation",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/log_window.rs"),
         lambda text: replace_once(text, "ensures out == (exited && clean_eof && next >= end),", "ensures out ==> exited,"),
