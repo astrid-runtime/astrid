@@ -145,7 +145,10 @@ fn consume_session_endpoint(
 {
     let available = !expired && crate::allowance_usage::available(*remaining);
     if !session_network_allowance(principal,request,owner,grant,available) {return false;}
-    crate::allowance_usage::consume(remaining);
+    let (selected, next) = crate::allowance_usage::take_selected(&grant,*remaining,
+        |entry:&(u64,u64,Option<u16>)| -> (r:(u64,u64,Option<u16>)) ensures r==*entry { *entry });
+    assert(selected==grant);
+    *remaining=next;
     true
 }
 

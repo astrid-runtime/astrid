@@ -151,17 +151,13 @@ impl AllowanceStore {
         let principal_map = store.get_mut(principal)?;
         // Clean expired entries for this principal only.
         principal_map.retain(|_, a| !a.is_expired());
-        let id = principal_map
-            .values()
-            .find(|a| allowance_matches(a, action, workspace_root))?
-            .id
-            .clone();
-        let allowance = principal_map.get(&id)?.clone();
-        // Consume use atomically
-        if let Some(selected) = principal_map.get_mut(&id) {
-            super::usage::consume(&mut selected.uses_remaining);
-        }
-        Some(allowance)
+        let selected = principal_map
+            .values_mut()
+            .find(|allowance| allowance_matches(allowance, action, workspace_root))?;
+        let (snapshot, remaining) =
+            super::usage::take_selected(selected, selected.uses_remaining, Allowance::clone);
+        selected.uses_remaining = remaining;
+        Some(snapshot)
     }
 
     /// Consume one use of an allowance belonging to `principal`.

@@ -33,4 +33,22 @@ pub(super) fn admits<T,U:Copy>(entry:&T, expired:bool, remaining:Option<u32>, re
     !expired && available(remaining) && workspace(entry,request) && action(entry,request)
 }
 
+/// Take a snapshot and compute the next use count for the same matched entry.
+pub(super) fn take_selected<T,R>(selected:&T, remaining:Option<u32>,
+    snapshot:impl FnOnce(&T)->R,
+) -> (out:(R,Option<u32>))
+    requires snapshot.requires((selected,)),
+    ensures snapshot.ensures((selected,),out.0),
+        out.1 == match remaining {
+            None => None,
+            Some(count) => Some(if count == 0 { 0 } else { (count - 1) as u32 }),
+        },
+{
+    let observation = snapshot(selected);
+    assert(snapshot.ensures((selected,),observation));
+    let mut next = remaining;
+    consume(&mut next);
+    (observation,next)
+}
+
 }
