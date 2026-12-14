@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart Darwin native byte count may differ from the reserved rows",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
+        lambda source: replace_once(
+            source,
+            "&& bytes as int == rows as int * row_size as int && bytes > 0,",
+            "&& bytes > 0,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart Darwin snapshot may expose an uninitialized record",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
         lambda source: replace_once(

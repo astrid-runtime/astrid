@@ -233,6 +233,13 @@ fn require_native_linux_snapshot<E, Read, Invalid>(read: Read, invalid: Invalid)
     crate::restart_mount_row::read_mount_snapshot(read, invalid)
 }
 
+fn require_exact_darwin_buffer(reported: i32, row_size: usize) -> (out: Option<(usize, i32)>)
+    ensures out matches Some((rows, bytes)) ==> rows as int == reported as int
+        + restart_snapshot::DARWIN_RESERVED_ROWS as int && bytes as int == rows as int * row_size as int,
+{
+    restart_snapshot::darwin_snapshot_buffer(reported, row_size)
+}
+
 fn require_exact_native_prefix(reported: i32, capacity: usize) -> (out: Option<usize>)
     ensures out matches Some(written) ==> written as int == reported as int && 0 < written < capacity,
 {

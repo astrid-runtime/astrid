@@ -2,26 +2,15 @@
 
 #![allow(unsafe_code)]
 
-use std::{ffi::c_int, io, mem::MaybeUninit};
+use std::{io, mem::MaybeUninit};
 
 use nix::libc::{MNT_NOWAIT, getfsstat, statfs};
 
 use super::super::restart_snapshot::{
-    MountRowError, accepted_native_rows, decode_darwin_mount_row, observe_projected_snapshot,
+    MountRowError, accepted_native_rows, darwin_snapshot_buffer, decode_darwin_mount_row,
+    observe_projected_snapshot,
 };
 use super::MountRow;
-
-/// Rows reserved beyond the count reported before a read.
-///
-/// A read that runs out of buffer reports exactly the buffer's capacity, so
-/// only a count that reaches the capacity can hide a mount. With `MNT_NOWAIT`
-/// the kernel skips a mount without reporting an error only once its unmount
-/// has completed, and it does not refresh mount statistics on that flag, so
-/// a busy filesystem cannot be omitted. Every other mount the read reaches
-/// is written, so a count below the capacity is a complete read of the table
-/// it walked: the buffer cut nothing. A count that reaches the capacity means
-/// the table grew to fill the reserve, and the table is read again.
-const RESERVED_ROWS: usize = 2;
 
 pub(super) fn mount_rows() -> io::Result<Vec<MountRow>> {
     // A full buffer can be a truncated table. Retry the native observation
@@ -38,6 +27,17 @@ pub(super) fn mount_rows() -> io::Result<Vec<MountRow>> {
     )
 }
 
+/// Rows reserved beyond the count reported before a read.
+///
+/// A read that runs out of buffer reports exactly the buffer's capacity, so
+/// only a count that reaches the capacity can hide a mount. With `MNT_NOWAIT`
+/// the kernel skips a mount without reporting an error only once its unmount
+/// has completed, and it does not refresh mount statistics on that flag, so
+/// a busy filesystem cannot be omitted. Every other mount the read reaches
+/// is written, so a count below the capacity is a complete read of the table
+/// it walked: the buffer cut nothing. A count that reaches the capacity means
+/// the table grew to fill the reserve, and the table is read again.
+///
 /// Rows of one complete table read, or `None` when the table changed size.
 fn snapshot() -> io::Result<Option<Vec<MaybeUninit<statfs>>>> {
     // SAFETY: a null buffer and zero size request only the row count.
@@ -45,11 +45,12 @@ fn snapshot() -> io::Result<Option<Vec<MaybeUninit<statfs>>>> {
     if count <= 0 {
         return Err(io::Error::last_os_error());
     }
-    let capacity = usize::try_from(count)
-        .map_err(io::Error::other)?
-        .saturating_add(RESERVED_ROWS);
-    let size =
-        c_int::try_from(capacity.saturating_mul(size_of::<statfs>())).map_err(io::Error::other)?;
+    let (capacity, size) = darwin_snapshot_buffer(count, size_of::<statfs>()).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "macOS mount snapshot size is out of range",
+        )
+    })?;
     let mut rows = Vec::<MaybeUninit<statfs>>::new();
     rows.try_reserve_exact(capacity).map_err(io::Error::other)?;
     // SAFETY: the allocated buffer is aligned, writable for size bytes, and
@@ -86,6 +87,16 @@ fn decode_row(entry: &MaybeUninit<statfs>) -> io::Result<MountRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_reservation_and_byte_count_describe_the_same_buffer() {
+        assert_eq!(darwin_snapshot_buffer(3, 8), Some((5, 40)));
+        assert_eq!(darwin_snapshot_buffer(0, 8), None);
+        assert_eq!(darwin_snapshot_buffer(-1, 8), None);
+        assert_eq!(darwin_snapshot_buffer(3, 0), None);
+        assert_eq!(darwin_snapshot_buffer(3, usize::MAX), None);
+        assert_eq!(darwin_snapshot_buffer(i32::MAX, 1), None);
+    }
 
     #[test]
     fn only_the_exact_fitting_native_prefix_is_admitted() {

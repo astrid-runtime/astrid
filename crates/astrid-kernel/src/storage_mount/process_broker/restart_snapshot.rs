@@ -20,6 +20,33 @@ pub(super) fn complete_count(written: usize, capacity: usize) -> (complete: bool
     written != 0 && written < capacity
 }
 
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
+pub(super) const DARWIN_RESERVED_ROWS: usize = 2;
+
+/// Derive the reservation and C byte count from the same native row size.
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
+pub(super) fn darwin_snapshot_buffer(reported: i32, row_size: usize)
+    -> (out: Option<(usize, i32)>)
+    ensures out matches Some((rows, bytes)) ==>
+        reported > 0 && row_size > 0
+        && rows as int == reported as int + DARWIN_RESERVED_ROWS as int
+        && bytes as int == rows as int * row_size as int && bytes > 0,
+{
+    if reported <= 0 || row_size == 0 {
+        return None;
+    }
+    #[expect(clippy::cast_sign_loss, reason = "the positive count check precedes conversion")]
+    let initial = reported as usize;
+    let rows = initial.checked_add(DARWIN_RESERVED_ROWS)?;
+    let bytes = rows.checked_mul(row_size)?;
+    if bytes == 0 || bytes > i32::MAX as usize {
+        return None;
+    }
+    #[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap, reason = "the C signed size bound is checked")]
+    let native_bytes = bytes as i32;
+    Some((rows, native_bytes))
+}
+
 /// Admit only the exact nonempty native prefix that fits below the supplied capacity.
 #[cfg(any(target_os = "macos", verus_keep_ghost))]
 pub(super) fn accepted_native_rows(reported: i32, capacity: usize) -> (out: Option<usize>)
