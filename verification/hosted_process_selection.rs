@@ -719,6 +719,20 @@ fn monitor_token_for_publication<C, R, T, Reservation, Start: FnOnce(C, R, Reser
     crate::process_publication::start_monitor(child, cleanup, reservation, token, start)
 }
 
+fn require_confirmed_stop_retirement<K, E, Entry, Receiver, Remove, Reap>(
+    key: K, exit: crate::process_exit_confirmation::ConfirmedExit<E>, receiver: Receiver, remove: Remove, reap: Reap,
+) -> (out: (E, Receiver))
+    where Remove: FnOnce(K) -> Option<Entry>, Reap: FnOnce(Entry),
+    requires remove.requires((key,)),
+        forall|entry: Entry| #[trigger] remove.ensures((key,), Some(entry))
+            ==> reap.requires((entry,)),
+    ensures out.0 == exit.observed(), out.1 == receiver,
+        remove.ensures((key,), None) || exists|entry: Entry|
+            #[trigger] remove.ensures((key,), Some(entry)) && reap.ensures((entry,), ()),
+{
+    crate::process_exit_confirmation::retire_confirmed(key, exit, receiver, remove, reap)
+}
+
 fn require_owned_release<K: Eq + core::hash::Hash, T, E, O, L, Reap>(
     entries: &mut HashMap<K, T>, key: &K, owns: O, live: L,
     foreign: E, running: E, reap: Reap,

@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent stop may wait on a substituted cleanup receiver",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/exit_confirmation.rs"),
+        lambda text: replace_once(
+            text,
+            "ensures out.0 == exit.observed(), out.1 == receiver,",
+            "ensures out.0 == exit.observed(),",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent release may report success without retiring the removed row",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/selection.rs"),
         lambda text: replace_once(

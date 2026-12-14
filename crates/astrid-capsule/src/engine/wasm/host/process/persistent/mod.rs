@@ -731,14 +731,15 @@ impl PersistentProcessRegistry {
             }
         };
         // Remove under the lock and let the monitor finish cleanup outside it.
-        let (exit, removed) =
-            exit_confirmation::finish_confirmed(r.key, exit, |key| self.lock().remove(&key));
-        if let Some(entry) = removed {
-            reap_entry(entry);
-        }
+        let (exit, mut exit_rx) = exit_confirmation::retire_confirmed(
+            r.key,
+            exit,
+            r.exit_rx,
+            |key| self.lock().remove(&key),
+            reap_entry,
+        );
         // The monitor publishes exit before closing the projection, then
         // drops the sole sender when cleanup is finished.
-        let mut exit_rx = r.exit_rx;
         if tokio::time::timeout(MAX_STOP_GRACE, async {
             while exit_rx.changed().await.is_ok() {}
         })

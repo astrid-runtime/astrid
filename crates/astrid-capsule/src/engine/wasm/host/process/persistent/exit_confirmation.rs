@@ -161,4 +161,24 @@ pub(super) fn finish_confirmed<K, E, R, F: FnOnce(K) -> R>(
     (exit.into_record(), remove(key))
 }
 
+/// Hand the removed entry to retirement and retain the selected cleanup receiver.
+pub(super) fn retire_confirmed<K, E, Entry, Receiver, Remove, Reap>(
+    key: K, exit: ConfirmedExit<E>, receiver: Receiver, remove: Remove, reap: Reap,
+) -> (out: (E, Receiver))
+    where Remove: FnOnce(K) -> Option<Entry>, Reap: FnOnce(Entry),
+    requires remove.requires((key,)),
+        forall|entry: Entry| #[trigger] remove.ensures((key,), Some(entry))
+            ==> reap.requires((entry,)),
+    ensures out.0 == exit.observed(), out.1 == receiver,
+        remove.ensures((key,), None) || exists|entry: Entry|
+            #[trigger] remove.ensures((key,), Some(entry)) && reap.ensures((entry,), ()),
+{
+    let (record, removed) = finish_confirmed(key, exit, remove);
+    if let Some(entry) = removed {
+        reap(entry);
+    }
+    (record, receiver)
+}
+
+
 }
