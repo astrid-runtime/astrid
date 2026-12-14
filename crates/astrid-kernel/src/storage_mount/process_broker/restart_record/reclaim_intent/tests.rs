@@ -722,3 +722,6 @@ fn reclaim_intent_survives_projection_rename_and_refuses_changed_record() {
     assert_eq!(std::fs::read(path).unwrap(), content);
     assert!(renamed.join(super::super::RECORD_NAME).is_file());
 }
+
+#[path = "tests/main_reclaim.rs"]
+mod main_reclaim;

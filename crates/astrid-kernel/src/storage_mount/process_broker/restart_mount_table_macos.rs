@@ -11,6 +11,18 @@ use super::super::restart_snapshot::{
 };
 use super::MountRow;
 
+/// Rows reserved beyond the count reported before a read.
+///
+/// A read that runs out of buffer reports exactly the buffer's capacity, so
+/// only a count that reaches the capacity can hide a mount. With `MNT_NOWAIT`
+/// the kernel skips a mount without reporting an error only once its unmount
+/// has completed, and it does not refresh mount statistics on that flag, so
+/// a busy filesystem cannot be omitted. Every other mount the read reaches
+/// is written, so a count below the capacity is a complete read of the table
+/// it walked: the buffer cut nothing. A count that reaches the capacity means
+/// the table grew to fill the reserve, and the table is read again.
+const RESERVED_ROWS: usize = 2;
+
 pub(super) fn mount_rows() -> io::Result<Vec<MountRow>> {
     // A full buffer can be a truncated table. Retry the native observation
     // before exposing rows as evidence to restart recovery.
@@ -35,7 +47,7 @@ fn snapshot() -> io::Result<Option<Vec<MaybeUninit<statfs>>>> {
     }
     let capacity = usize::try_from(count)
         .map_err(io::Error::other)?
-        .saturating_add(1);
+        .saturating_add(RESERVED_ROWS);
     let size =
         c_int::try_from(capacity.saturating_mul(size_of::<statfs>())).map_err(io::Error::other)?;
     let mut rows = Vec::<MaybeUninit<statfs>>::new();
