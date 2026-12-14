@@ -30,6 +30,23 @@ use astrid_core::profile::{
     AuthMethod, CommandAlwaysGrant, DeviceKeyId, PrincipalProfile, ProfileError, ProfileResult,
 };
 
+/// A Unix profile rename is visible before its directory entry is durable.
+#[cfg(unix)]
+fn confirm_consent_profile_publication(path: &std::path::Path) -> ProfileResult<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| std::io::Error::other("consent profile has no containing directory"))?;
+    std::fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn confirm_consent_profile_publication(_path: &std::path::Path) -> ProfileResult<()> {
+    // Windows uses its journaled private-file replacement.
+    Ok(())
+}
+
 /// Outcome of removing a key from an existing principal profile.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DeviceRemoval {
@@ -357,6 +374,7 @@ impl PrincipalProfileCache {
             .or_default();
 
         if entries.iter().any(|e| e.eq_ignore_ascii_case(endpoint)) {
+            confirm_consent_profile_publication(&path)?;
             // Already persisted for this capsule — idempotent. The profile was
             // just loaded from disk while holding the cache write lock, so it
             // is the current system-of-record value and can refresh the cache
@@ -371,8 +389,10 @@ impl PrincipalProfileCache {
         // `save_to_path` re-runs `validate()` before writing, so a malformed
         // profile never reaches disk.
         profile.save_to_path(&path)?;
+        // A directory sync failure cannot undo the visible rename. Drop the
+        // cached snapshot before reporting that persistence is uncertain.
         guard.invalidate(principal);
-        Ok(())
+        confirm_consent_profile_publication(&path)
     }
 
     /// Persist an operator-consented command-family grant to `principal`'s
@@ -487,6 +507,7 @@ impl PrincipalProfileCache {
                 && grant.workspace_root.as_deref() == workspace_root
         });
         if already {
+            confirm_consent_profile_publication(&path)?;
             guard.profiles.insert(principal.clone(), Arc::new(profile));
             return Ok(());
         }
@@ -498,7 +519,7 @@ impl PrincipalProfileCache {
         });
         profile.save_to_path(&path)?;
         guard.invalidate(principal);
-        Ok(())
+        confirm_consent_profile_publication(&path)
     }
 
     /// Number of principals currently cached. Test-only introspection.
