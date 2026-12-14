@@ -300,6 +300,14 @@ The immediate and blocking I/O splice adapters admit one request containing the 
 
 Six immediate stream operations (read, skip, check-write, write, write-zeroes and flush) retain the principal and device admission and execute under the current directory read lock. The checked dispatch consumes the typed handle, operands and operation returned by that binding. It refuses a sampled cancellation or retired device. Its composed theorem preserves the callback result for the selected table and operands, including the original write payload. The native adapter selects the WASI method, samples liveness and supplies the actual table. Wasmtime handle resolution, the stream implementation, the provenance of the stream at allocation and cancellation after the liveness sample remain outside this theorem.
 
+The immediate and blocking entry points use a checked lookup gate inside
+the live directory binding. The gate passes the original handle to the
+selected operation only after the typed lookup succeeds in that Store's
+table. The blocking entry takes this step after acquiring capacity. The proof
+composes that gate with cancellation and the two directory observations.
+Wasmtime's typed lookup and the creator invariant for the table remain native
+refinement obligations.
+
 The native adapter composes the verified directory and dispatch routines. The proof consumer checks their contracts together. Lock acquisition, token sampling and WASI effects remain trusted.
 
 The five blocking single-stream operations (read, skip, write-and-flush, flush and write-zeroes-and-flush) use the same dispatch after acquiring I/O capacity and check the owner under the directory lock on every synchronous poll of their WASI futures. The lock is released between polls. Their completion rechecks the directory, cancellation and device retirement before returning the observed result. The completion theorem composes selection of an expected or freshly observed UID, both directory observations and release of that exact result. Native guard capture, reading the token and device signal, WASI method selection, and execution of the future remain outside the theorem. The checks cannot undo bytes already consumed or written. Input and output subscriptions use the immediate dispatch to publish a child of the selected borrowed stream. Independent ownership of derived pollables across invocations remains open.

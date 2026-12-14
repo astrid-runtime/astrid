@@ -115,6 +115,35 @@ fn stream_access<T,S,A,R,F:FnOnce(T,S,A)->R>(
         { crate::io_dispatch::dispatch(cancelled,retired,table,bound) }).ok()?
 }
 
+/// An admitted call still has to resolve its exact stream in its own table.
+fn with_resolved_stream<T,S,A,R,E,L:FnOnce(&T,&S)->Result<(),E>,F:FnOnce(T,S,A)->R>(
+    alias:&[u8], uid:&[u8;32], forward:Option<&[u8;32]>, reverse:Option<&[u8]>,
+    cancelled:bool, retired:bool, table:T, stream:S, args:A, lookup:L, op:F,
+) -> (out:Option<Result<R,E>>)
+    requires lookup.requires((&table,&stream)),op.requires((table,stream,args)),
+    ensures if !cancelled && !retired && (forward matches Some(f) && f@==uid@)
+        && (reverse matches Some(r) && r@==alias@) {
+        match out {
+            Some(Ok(value))=>lookup.ensures((&table,&stream),Ok(()))
+                && op.ensures((table,stream,args),value),
+            Some(Err(error))=>lookup.ensures((&table,&stream),Err(error)),
+            None=>false,
+        }
+    } else {out.is_none()},
+{
+    stream_access(alias,uid,forward,reverse,cancelled,retired,table,stream,args,
+        |t:T,s:S,a:A| -> (r:Result<R,E>)
+            requires t==table && s==stream && a==args,
+            ensures match r {
+                Ok(value)=>lookup.ensures((&t,&s),Ok(())) && op.ensures((t,s,a),value),
+                Err(error)=>lookup.ensures((&t,&s),Err(error)),
+            },
+        {
+            let selected=crate::io_dispatch::resolve(&t,s,lookup)?;
+            Ok(op(t,selected,a))
+        })
+}
+
 // The completion snapshot may differ from both opening and start. Preserve the
 // exact observed bytes or error only if the captured UID still owns the alias.
 fn blocking_completion<R>(alias:&[u8],expected:Option<[u8;32]>, opening:[u8;32],

@@ -5,6 +5,39 @@ use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
 use wasmtime_wasi::p2::{DynInputStream, DynOutputStream, StreamError};
 
 #[tokio::test]
+async fn typed_lookup_refusal_precedes_stream_callbacks() {
+    use super::authority::{access, blocking_access};
+
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let different_resource = state.resource_table.push("keep").unwrap();
+    let input = || Resource::<DynInputStream>::new_borrow(different_resource.rep());
+    let result = access(
+        &mut state,
+        input(),
+        (),
+        |_, _, ()| -> Result<(), StreamError> {
+            panic!("invalid stream reached immediate callback")
+        },
+    );
+    assert!(matches!(result, Err(StreamError::Trap(_))));
+
+    let result = blocking_access(
+        &mut state,
+        input(),
+        (),
+        |_, _, ()| -> std::future::Ready<Result<(), StreamError>> {
+            panic!("invalid stream reached blocking callback")
+        },
+    )
+    .await;
+    assert!(matches!(result, Err(StreamError::Trap(_))));
+    assert_eq!(
+        *state.resource_table.get(&different_resource).unwrap(),
+        "keep"
+    );
+}
+
+#[tokio::test]
 async fn immediate_operations_preserve_the_streams_on_owner_refusal() {
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
     let input = state

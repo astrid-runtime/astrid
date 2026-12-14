@@ -115,6 +115,14 @@ impl Authority {
     }
 }
 
+fn resolve<S: 'static>(
+    table: &ResourceTable,
+    stream: Resource<S>,
+) -> Result<Resource<S>, StreamError> {
+    super::dispatch::resolve(table, stream, |table, stream| table.get(stream).map(|_| ()))
+        .map_err(StreamError::from)
+}
+
 /// Keep both lifetime guards and the current owner binding through a synchronous
 /// table operation. The typed resource and its arguments travel together.
 pub(super) fn access<S: 'static, A, R, E: From<StreamError>>(
@@ -131,7 +139,10 @@ pub(super) fn access<S: 'static, A, R, E: From<StreamError>>(
         &mut state.resource_table,
         stream,
         args,
-        operation,
+        |table, stream, args| {
+            let stream = resolve(table, stream)?;
+            operation(table, stream, args)
+        },
     )?
 }
 
@@ -154,7 +165,16 @@ where
         &state.io_semaphore,
         &cancel,
         async {
-            let work = admission.start(directory, &cancel, table, stream, args, operation)?;
+            let work = admission.start(
+                directory,
+                &cancel,
+                table,
+                stream,
+                args,
+                |table, stream, args| {
+                    resolve(table, stream).map(|stream| operation(table, stream, args))
+                },
+            )??;
             admission.while_bound(directory, &cancel, work).await
         },
     );

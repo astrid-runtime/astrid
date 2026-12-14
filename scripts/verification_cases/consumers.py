@@ -91,6 +91,12 @@ def consumer_defects():
     splice = Path("crates/astrid-capsule/src/engine/wasm/host/io/splice.rs")
     splice_trace = Path("verification/hosted_io_splice.rs")
     yield (
+        "stream dispatch bypasses typed lookup",
+        Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
+        lambda s: replace_once(s, "    lookup(table,&stream)?;\n", ""),
+    )
+
+    yield (
         "retired pollable may disclose immediate readiness",
         Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
         lambda s: replace_once(s, "    ensures ready == (!retired && observed == Ok(true)),",

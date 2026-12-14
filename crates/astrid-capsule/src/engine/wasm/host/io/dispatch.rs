@@ -13,6 +13,20 @@ pub(super) fn dispatch<T,S,A,R,F: FnOnce(T,S,A) -> R>(
     let (stream,args,operation) = input;
     Some(operation(table,stream,args))
 }
+/// Release the exact typed operand only after resolving it in the selected table.
+pub(super) fn resolve<T,S,E,F:FnOnce(&T,&S)->Result<(),E>>(
+    table:&T, stream:S, lookup:F,
+) -> (out:Result<S,E>)
+    requires lookup.requires((table,&stream)),
+    ensures match out {
+        Ok(selected) => selected == stream && lookup.ensures((table,&stream),Ok(())),
+        Err(error) => lookup.ensures((table,&stream),Err(error)),
+    },
+{
+    lookup(table,&stream)?;
+    Ok(stream)
+}
+
 /// Release the original native result only while the caller remains live.
 pub(super) fn disclose<R>(cancelled:bool, retired:bool, observed:R) -> (out:Option<R>)
     ensures out == if cancelled || retired { None } else { Some(observed) },
