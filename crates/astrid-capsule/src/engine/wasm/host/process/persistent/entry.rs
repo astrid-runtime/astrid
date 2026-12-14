@@ -111,10 +111,11 @@ impl PersistentEntry {
             c.stdout.overflow_dropped,
             c.stderr.overflow_dropped,
         );
+        let (id, label, command) = super::snapshot::identity(&self.id, &self.label, &self.command);
         ProcessInfo {
-            id: self.id.clone(),
-            label: self.label.clone(),
-            command: self.command.clone(),
+            id,
+            label,
+            command,
             os_pid: snapshot.pid,
             phase: snapshot.phase.into(),
             exit: snapshot.exit.map(Into::into),

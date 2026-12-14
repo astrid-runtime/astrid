@@ -17,6 +17,14 @@ pub(super) enum Phase {
     Unobserved,
 }
 
+/// The static text comes from the same row as the lifecycle observation.
+pub(super) fn identity(id: &str, label: &str, command: &str)
+    -> (out: (String, String, String))
+    ensures out.0@ == id@, out.1@ == label@, out.2@ == command@,
+{
+    (id.to_owned(), label.to_owned(), command.to_owned())
+}
+
 pub(super) struct Snapshot<E> {
     pub(super) pid: Option<u32>,
     pub(super) phase: Phase,

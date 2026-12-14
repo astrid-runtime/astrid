@@ -6,6 +6,12 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent process status loses the selected command",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/snapshot.rs"),
+        lambda text: replace_once(text, "out.2@ == command@,", "true,"),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent process status loses the phase-bound PID observation",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/snapshot.rs"),
         lambda text: replace_once(

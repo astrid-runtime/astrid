@@ -222,6 +222,30 @@ fn persistent_status_snapshot(
     )
 }
 
+/// Static status text is obtained from the same owned row as the projection.
+fn persistent_status_identity(
+    entries:&HashMap<[u8;32],Entry<(String,String,String)>>,
+    key:&[u8;32], principal:&[u8], capsule:&[u8],
+) -> (out:Option<(String,String,String)>)
+    requires hash_map_inv(entries), obeys_key_model::<[u8;32]>(), obeys_concrete_eq::<[u8;32]>(),
+    ensures ({
+        if entries@.contains_key(*key) && entries@[*key].creator@ == principal@
+            && entries@[*key].package@ == capsule@ {
+            let (id,label,command) = entries@[*key].target;
+            out matches Some(info) && info.0@ == id@ && info.1@ == label@ && info.2@ == command@
+        } else { out.is_none() }
+    }),
+{
+    process_selection::disclose(entries,key,
+        |entry:&Entry<(String,String,String)>| -> (owned:bool)
+            ensures owned == (entry.creator@ == principal@ && entry.package@ == capsule@),
+        { process_selection::matches(principal,capsule,entry.creator.as_slice(),entry.package.as_slice()) },
+        |entry:&Entry<(String,String,String)>| -> (info:(String,String,String))
+            ensures info.0@ == entry.target.0@ && info.1@ == entry.target.1@ && info.2@ == entry.target.2@,
+        { crate::persistent_process_snapshot::identity(&entry.target.0,&entry.target.1,&entry.target.2) },
+    )
+}
+
 /// The scan discloses exactly the rows passing both ownership and label admission.
 fn persistent_list(
     entries:&HashMap<[u8;32],Entry<(bool,u64)>>, principal:&[u8], capsule:&[u8],
