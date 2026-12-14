@@ -7,6 +7,12 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "command transaction may ignore a retired responder on the loaded profile",
+        Path("crates/astrid-capsule/src/profile_cache/command.rs"),
+        lambda text: replace_once(text, "&& current(&profile, devices[1])", ""),
+        Path("crates/astrid-capsule/src/profile_cache/command.rs"),
+    )
+    yield (
         "command grant save may lose the exact profile and grant",
         Path("crates/astrid-capsule/src/profile_cache/command.rs"),
         lambda text: replace_once(text, "&& save.ensures((profile,grant),result)", "&& true"),

@@ -202,26 +202,43 @@ fn command_publication<'a>(profile:CommandProfile<'a>, caller:(&str,Option<u128>
 
 /// A duplicate reuses the selected profile; a new grant reaches save unchanged.
 #[derive(PartialEq, Eq)]
-enum CommandPublication {
-    Reuse(u64),
-    Save(u64,u64,Result<(),u8>),
+enum CommandPublication<P> {
+    Reuse(P),
+    Save(P,u64,Result<(),u8>),
 }
 
-fn command_transaction(profile:u64, grant:u64, existing:Option<u64>, saved:Result<(),u8>)
-    -> (out:CommandPublication)
+fn command_transaction<P:Copy>(profile:P, grant:u64, existing:Option<u64>, saved:Result<(),u8>)
+    -> (out:CommandPublication<P>)
     ensures out == if existing == Some(grant) { CommandPublication::Reuse(profile) }
         else { CommandPublication::Save(profile,grant,saved) },
 {
     crate::profile_command::publish_command(profile,grant,
-        |_:&u64, candidate:&u64| -> (r:bool) ensures r == (existing == Some(*candidate)) {
+        |_:&P, candidate:&u64| -> (r:bool) ensures r == (existing == Some(*candidate)) {
             existing == Some(*candidate)
         },
-        |selected:u64| -> (r:CommandPublication) ensures r == CommandPublication::Reuse(selected) {
+        |selected:P| -> (r:CommandPublication<P>) ensures r == CommandPublication::Reuse(selected) {
             CommandPublication::Reuse(selected)
         },
-        |selected:u64, candidate:u64| -> (r:CommandPublication)
+        |selected:P, candidate:u64| -> (r:CommandPublication<P>)
             ensures r == CommandPublication::Save(selected,candidate,saved),
         { CommandPublication::Save(selected,candidate,saved) })
+}
+
+/// The same loaded registration snapshot gates both cache reuse and the save callback.
+fn admitted_command_transaction<'a>(
+    profile:CommandProfile<'a>, caller:(&str,Option<u128>), responder:(&str,Option<u128>),
+    grant:u64, existing:Option<u64>, saved:Result<(),u8>,
+) -> (out:Option<CommandPublication<&'a [Registration]>>)
+    ensures out == if current(profile,caller) && current(profile,responder) {
+        Some(if existing == Some(grant) { CommandPublication::Reuse(profile.rows) }
+            else { CommandPublication::Save(profile.rows,grant,saved) })
+    } else { None },
+{
+    crate::profile_command::on_current_profile(profile,[caller,responder],current_stamp,
+        |loaded:CommandProfile<'a>| -> (result:CommandPublication<&'a [Registration]>)
+            ensures result == if existing == Some(grant) { CommandPublication::Reuse(loaded.rows) }
+                else { CommandPublication::Save(loaded.rows,grant,saved) },
+        { command_transaction(loaded.rows,grant,existing,saved) })
 }
 
 spec fn fenced(owner:&str,key:&str,retire:Option<(&str,&str)>) -> bool {
