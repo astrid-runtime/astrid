@@ -8,7 +8,29 @@ use nix::libc::{MNT_NOWAIT, getfsstat, statfs};
 
 use super::MountRow;
 
+/// Reads attempted before a mount table that keeps changing size is refused.
+const SNAPSHOT_ATTEMPTS: usize = 4;
+
 pub(super) fn mount_rows() -> io::Result<Vec<MountRow>> {
+    // A mount that appears between the size query and the enumeration fills
+    // the reserved row. Read the table again instead of reporting a boundary
+    // from a snapshot the OS could not return in full.
+    for _ in 1..SNAPSHOT_ATTEMPTS {
+        if let Some(rows) = snapshot()? {
+            return observed_rows(rows);
+        }
+    }
+    let rows = snapshot()?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "macOS mount snapshot is empty or kept growing during enumeration",
+        )
+    })?;
+    observed_rows(rows)
+}
+
+/// Rows of one complete table read, or `None` when the table changed size.
+fn snapshot() -> io::Result<Option<Vec<MaybeUninit<statfs>>>> {
     // SAFETY: a null buffer and zero size request only the row count.
     let count = unsafe { getfsstat(std::ptr::null_mut(), 0, MNT_NOWAIT) };
     if count <= 0 {
@@ -29,13 +51,14 @@ pub(super) fn mount_rows() -> io::Result<Vec<MountRow>> {
     }
     let written = usize::try_from(written).map_err(io::Error::other)?;
     if written == 0 || written >= capacity {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "macOS mount snapshot is empty or grew during enumeration",
-        ));
+        return Ok(None);
     }
     // SAFETY: the OS reported fewer initialized rows than the reserved capacity.
     unsafe { rows.set_len(written) };
+    Ok(Some(rows))
+}
+
+fn observed_rows(rows: Vec<MaybeUninit<statfs>>) -> io::Result<Vec<MountRow>> {
     rows.into_iter()
         .map(|entry| {
             // SAFETY: only initialized rows were included in the vector length.
