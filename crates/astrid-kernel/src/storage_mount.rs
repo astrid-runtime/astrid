@@ -13,16 +13,16 @@ use astrid_core::storage_filesystem::{
     STORAGE_FILESYSTEM_MAX_IO_BYTES, STORAGE_FILESYSTEM_PROTOCOL_V1,
     STORAGE_FILESYSTEM_PROTOCOL_V2, STORAGE_FILESYSTEM_SERVICE_LAUNCH_SCHEMA_V1,
     STORAGE_FILESYSTEM_SERVICE_READY_SCHEMA_V1, StorageFilesystemEntryKindV1,
-    StorageFilesystemEntryV1, StorageFilesystemFailureV1, StorageFilesystemOperationV1,
-    StorageFilesystemOutcomeV1, StorageFilesystemResponseV1, StorageFilesystemSuccessV1,
-    StorageFilesystemTargetV1, StorageMountLeaseV1, StorageProviderParentLifetimeV1,
-    StorageProviderServiceLaunchV1, StorageProviderServiceReadyV1,
+    StorageFilesystemOperationV1, StorageFilesystemOutcomeV1, StorageFilesystemResponseV1,
+    StorageFilesystemSuccessV1, StorageFilesystemTargetV1, StorageMountLeaseV1,
+    StorageProviderParentLifetimeV1, StorageProviderServiceLaunchV1, StorageProviderServiceReadyV1,
     storage_provider_service_ready_challenge,
 };
 #[cfg(test)]
 use astrid_core::storage_filesystem::{
-    StorageFilesystemOperationV2, StorageFilesystemOutcomeV2, StorageFilesystemRequestV1,
-    StorageFilesystemRequestV2, StorageFilesystemResponseV2, StorageFilesystemSuccessV2,
+    StorageFilesystemEntryV1, StorageFilesystemFailureV1, StorageFilesystemOperationV2,
+    StorageFilesystemOutcomeV2, StorageFilesystemRequestV1, StorageFilesystemRequestV2,
+    StorageFilesystemResponseV2, StorageFilesystemSuccessV2,
 };
 use astrid_core::storage_provider::{
     StorageMountId, StorageProviderAccessV1, StorageProviderViewV1,
@@ -924,53 +924,8 @@ async fn pause_callback_wait_for_test(state: &StorageMountLeaseState) {
     }
 }
 
-fn entry(value: &FilesystemEntry) -> StorageFilesystemEntryV1 {
-    StorageFilesystemEntryV1 {
-        name: value.name().to_owned(),
-        kind: match value.kind() {
-            FilesystemEntryKind::File => StorageFilesystemEntryKindV1::File,
-            FilesystemEntryKind::Directory => StorageFilesystemEntryKindV1::Directory,
-        },
-        logical_bytes: value.logical_bytes(),
-    }
-}
-
-fn map_filesystem_error(error: &FilesystemError) -> StorageFilesystemOutcomeV1 {
-    let code = match error {
-        FilesystemError::InvalidPath(_) => "invalid-path",
-        FilesystemError::NotFound(_) => "not-found",
-        FilesystemError::IsDirectory(_) => "is-directory",
-        FilesystemError::NotDirectory(_) => "not-directory",
-        FilesystemError::AlreadyExists(_) => "already-exists",
-        FilesystemError::DirectoryNotEmpty(_) => "directory-not-empty",
-        FilesystemError::NamespaceConflict(_) => "namespace-conflict",
-        FilesystemError::Staging(_) => "staging",
-        FilesystemError::Content(_) => "storage",
-    };
-    failure(code, &error.to_string())
-}
-
-fn failure(code: &str, message: &str) -> StorageFilesystemOutcomeV1 {
-    StorageFilesystemOutcomeV1::Failure(StorageFilesystemFailureV1 {
-        code: code.to_owned(),
-        message: message.chars().take(1024).collect(),
-    })
-}
-
-fn is_mutation(operation: &StorageFilesystemOperationV1) -> bool {
-    matches!(
-        operation,
-        StorageFilesystemOperationV1::Write { .. }
-            | StorageFilesystemOperationV1::SetLength { .. }
-            | StorageFilesystemOperationV1::Create { .. }
-            | StorageFilesystemOperationV1::Remove { .. }
-            | StorageFilesystemOperationV1::Rename { .. }
-    )
-}
-
-fn requires_mutation_serialization(operation: &StorageFilesystemOperationV1) -> bool {
-    is_mutation(operation) || matches!(operation, StorageFilesystemOperationV1::Sync)
-}
+mod outcome;
+use outcome::{entry, failure, is_mutation, map_filesystem_error, requires_mutation_serialization};
 
 mod resources;
 use resources::{cleanup_resource, publish_issued_manifest, remove_mount_resources};
