@@ -7,6 +7,12 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "session egress may use an allowance after availability is lost",
+        Path("verification/hosted_egress_reply.rs"),
+        lambda text: replace_once(text, "{ selected==owner && available && network_allowance(grant,*action) }", "{ selected==owner && network_allowance(grant,*action) }"),
+        Path("verification/hosted_egress_reply.rs"),
+    )
+    yield (
         "network session allowance may accept a different capsule",
         Path("crates/astrid-approval/src/allowance/network_match.rs"),
         lambda text: replace_once(text, "if !same_capsule(grant.0,request.0) || !same_host(grant.1,request.1)", "if !same_host(grant.1,request.1)"),

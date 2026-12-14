@@ -113,4 +113,22 @@ fn network_allowance(grant:(u64,u64,Option<u16>),request:(u64,u64,u16))->(out:bo
         |allowed:u16,actual:u16| -> (r:bool) ensures r==(allowed==actual) {allowed==actual})
 }
 
+/// A selected owner's live allowance must cover the same capsule, host and port.
+fn session_network_allowance(
+    principal:u64, request:(u64,u64,u16), owner:u64,
+    grant:(u64,u64,Option<u16>), available:bool,
+) -> (out:bool)
+    ensures out == (principal==owner && available && grant.0==request.0 && grant.1==request.1
+        && (grant.2.is_none() || grant.2==Some(request.2))),
+{
+    egress_reply::session_lookup(principal,request,
+        |capsule:u64, host:u64, port:u16| -> (a:(u64,u64,u16))
+            ensures a==(capsule,host,port),
+        { (capsule,host,port) },
+        |selected:u64, action:&(u64,u64,u16)| -> (r:bool)
+            ensures r == (selected==owner && available && grant.0==action.0 && grant.1==action.1
+                && (grant.2.is_none() || grant.2==Some(action.2))),
+        { selected==owner && available && network_allowance(grant,*action) })
+}
+
 }
