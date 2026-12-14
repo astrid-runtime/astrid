@@ -128,6 +128,32 @@ impl<D> PollDevice<D> {
     }
 }
 
+/// The principal, generation and device observation published by one poll entry.
+pub(crate) struct PollCaller<P,D> {
+    pub(crate) principal:P,
+    pub(crate) generation:Option<u64>,
+    pub(crate) device:PollDevice<D>,
+}
+
+impl<P,D> PollCaller<P,D> {
+    pub(crate) fn capture(principal:P,generation:Option<u64>,device:Result<Option<D>,()>)
+        -> (out:Self)
+        ensures out.principal==principal && out.generation==generation,
+            out.device==match device {
+                Ok(Some(session))=>PollDevice::Live(session),
+                Ok(None)=>PollDevice::Absent,
+                Err(())=>PollDevice::Denied,
+            },
+    {
+        let device=match device {
+            Ok(Some(session))=>PollDevice::Live(session),
+            Ok(None)=>PollDevice::Absent,
+            Err(())=>PollDevice::Denied,
+        };
+        Self {principal,generation,device}
+    }
+}
+
 /// Sample device admission only for the exact caller and generation.
 pub(crate) fn poll_caller_admission<P,EqPrincipal:FnOnce(&P,&P)->bool,Device:FnOnce()->bool>(
     observed:&P,expected:&P,observed_generation:Option<u64>,expected_generation:Option<u64>,

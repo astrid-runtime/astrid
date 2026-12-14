@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use astrid_core::profile::device_sessions::DeviceSession;
 
-use crate::engine::wasm::host::io::dispatch::PollDevice;
+use crate::engine::wasm::host::io::dispatch::{PollCaller, PollDevice};
 
 /// One listener this poll entered. The endpoint is what the record names.
 struct ListenerReadinessNote {
@@ -31,9 +31,7 @@ type PostAcceptHook = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 /// Caller identity last published by one store's poll entry points.
 pub(crate) struct PollCallerStamp {
-    principal: astrid_core::principal::PrincipalId,
-    generation: Option<u64>,
-    device: PollDevice<DeviceSession>,
+    caller: PollCaller<astrid_core::principal::PrincipalId, DeviceSession>,
     /// One note per listener resource this poll entered, in visit order.
     ///
     /// The note carries that listener's endpoint and the peer it dropped, if
@@ -112,9 +110,7 @@ impl PollCallerStamp {
         generation: Option<u64>,
     ) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
-            principal,
-            generation,
-            device: PollDevice::Absent,
+            caller: PollCaller::capture(principal, generation, Ok(None)),
             listener_notes: Vec::new(),
             dropped_listeners: Vec::new(),
             #[cfg(test)]
@@ -143,17 +139,11 @@ impl PollCallerStamp {
         generation: Option<u64>,
         device: Result<Option<DeviceSession>, ()>,
     ) {
-        let device = match device {
-            Ok(None) => PollDevice::Absent,
-            Ok(Some(session)) => PollDevice::Live(session),
-            Err(()) => PollDevice::Denied,
-        };
+        let caller = PollCaller::capture(principal, generation, device);
         let mut guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.principal = principal;
-        guard.generation = generation;
-        guard.device = device;
+        guard.caller = caller;
         guard.listener_notes.clear();
         guard.dropped_listeners.clear();
     }
@@ -168,12 +158,12 @@ impl PollCallerStamp {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::engine::wasm::host::io::dispatch::poll_caller_admission(
-            &guard.principal,
+            &guard.caller.principal,
             principal,
-            guard.generation,
+            guard.caller.generation,
             generation,
             PartialEq::eq,
-            || match &guard.device {
+            || match &guard.caller.device {
                 PollDevice::Absent => true,
                 PollDevice::Denied | PollDevice::Retired => false,
                 PollDevice::Live(session) => !session.is_retired(),
@@ -237,7 +227,7 @@ impl PollCallerStamp {
         let guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        matches!(guard.device, PollDevice::Live(_))
+        matches!(guard.caller.device, PollDevice::Live(_))
     }
 
     /// Arm the notice [`Self::note_listener_park`] fires. One stamp, so
@@ -261,7 +251,10 @@ impl PollCallerStamp {
         let mut guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.device.retire_if_signalled(DeviceSession::is_retired);
+        guard
+            .caller
+            .device
+            .retire_if_signalled(DeviceSession::is_retired);
     }
 
     /// Retirement watch for the published session, or a future that never fires.
@@ -273,7 +266,7 @@ impl PollCallerStamp {
         let guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match &guard.device {
+        match &guard.caller.device {
             PollDevice::Live(session) => session.watch_retired(),
             PollDevice::Absent | PollDevice::Denied | PollDevice::Retired => {
                 Box::pin(std::future::pending())
@@ -286,7 +279,7 @@ impl PollCallerStamp {
         let guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        matches!(guard.device, PollDevice::Retired)
+        matches!(guard.caller.device, PollDevice::Retired)
     }
 
     /// Record the listener a readiness future is about to wait on.
@@ -479,7 +472,7 @@ impl PollCallerStamp {
         let mut guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.device.release();
+        guard.caller.device.release();
     }
 
     /// Wait after the session is published and before the readiness poll.

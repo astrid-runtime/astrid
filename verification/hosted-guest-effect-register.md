@@ -103,7 +103,9 @@ readiness future may observe or mutate an IPC, network, HTTP or process object.
 In particular, TCP-listener readiness can accept a connection, reserve a stream
 slot, store that connection and emit an audit event before the `poll` import
 returns. Its readiness guard takes one locked observation of the Store's
-published principal and runtime generation. The checked admission requires
+published principal, runtime generation, and device state. The checked
+publication preserves all three together and keeps denied device admission
+distinct from a caller without a device. The checked admission requires
 both to match the watcher before consulting the device session, and the
 watcher checks owner retirement before admission. The Store releases its
 published session on poll return. While the poll is live, the checked

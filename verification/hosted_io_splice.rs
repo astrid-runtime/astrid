@@ -81,6 +81,35 @@ fn watcher_parent_custody<E,F:FnOnce(u64,u32,bool)->Result<u32,E>>(
     crate::io_dispatch::subscribe_owned(table,parent,create)
 }
 
+/// The readiness gate consumes the principal and device result of one publication.
+fn admission_from_published_poll(
+    principal:u64,generation:Option<u64>,device:Result<Option<u64>,()>,
+    expected:u64,expected_generation:Option<u64>,retired:Option<u64>,
+) -> (out:(bool,bool))
+    ensures ({
+        let matches=principal==expected && generation==expected_generation;
+        out==(matches,matches && match device {
+            Ok(None)=>true,Ok(Some(session))=>retired!=Some(session),Err(())=>false,
+        })
+    }),
+{
+    use crate::io_dispatch::{PollCaller,PollDevice,poll_caller_admission};
+    let caller=PollCaller::capture(principal,generation,device);
+    poll_caller_admission(&caller.principal,&expected,caller.generation,expected_generation,
+        |a:&u64,b:&u64| -> (same:bool) ensures same==(*a==*b), {*a==*b},
+        || -> (allowed:bool)
+            ensures allowed==match device {
+                Ok(None)=>true,Ok(Some(session))=>retired!=Some(session),Err(())=>false,
+            },
+        {
+            match caller.device {
+                PollDevice::Absent=>true,
+                PollDevice::Denied|PollDevice::Retired=>false,
+                PollDevice::Live(session)=>retired!=Some(session),
+            }
+        })
+}
+
 /// The retirement observation can release only the exact live session.
 fn retire_poll_session(stamp:&mut crate::io_dispatch::PollDevice<u64>,
     retired_id:Option<u64>)

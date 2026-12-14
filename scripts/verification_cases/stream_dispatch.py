@@ -9,6 +9,11 @@ def defects():
     splice = Path("crates/astrid-capsule/src/engine/wasm/host/io/splice.rs")
     splice_trace = Path("verification/hosted_io_splice.rs")
     yield (
+        "poll caller publication treats denied device admission as absent",
+        Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
+        lambda s: replace_once(s, "            Err(())=>PollDevice::Denied,\n        };", "            Err(())=>PollDevice::Absent,\n        };"),
+    )
+    yield (
         "poll stamp drops its live device without a retirement signal",
         Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
         lambda s: replace_once(s, "if signalled(session) { *self=Self::Retired; }", "*self=Self::Retired;"),
