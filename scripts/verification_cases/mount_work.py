@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart native mount fields may lose their exact bytes",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(bytes) => native_field(field@, bytes@),",
+            "Some(bytes) => true,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart snapshot can return rows unrelated to native table bytes",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_row.rs"),
         lambda source: replace_once(

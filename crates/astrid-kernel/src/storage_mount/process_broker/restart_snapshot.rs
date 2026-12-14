@@ -41,6 +41,39 @@ pub(super) fn field_end(bytes: &[i8]) -> (end: Option<usize>)
     None
 }
 
+pub(super) open spec fn native_field(raw: Seq<i8>, decoded: Seq<u8>) -> bool {
+    &&& decoded.len() < raw.len()
+    &&& raw[decoded.len() as int] == 0
+    &&& forall|i: int| 0 <= i < decoded.len() ==>
+        (#[trigger] raw[i]) != 0 && decoded[i] == raw[i] as u8
+}
+
+/// Copy the exact bytes preceding the first NUL in the native field.
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
+pub(super) fn terminated_mount_bytes(field: &[i8]) -> (out: Option<Vec<u8>>)
+    ensures match out {
+        Some(bytes) => native_field(field@, bytes@),
+        None => forall|i: int| 0 <= i < field.len() ==> #[trigger] field@[i] != 0,
+    },
+{
+    let end = field_end(field)?;
+    let mut bytes = Vec::with_capacity(end);
+    let mut i = 0usize;
+    while i < end
+        invariant i <= end < field.len(), bytes@.len() == i,
+            field@[end as int] == 0,
+            forall|j: int| 0 <= j < end ==> #[trigger] field@[j] != 0,
+            forall|j: int| 0 <= j < i ==> #[trigger] bytes@[j] == field@[j] as u8,
+        decreases end - i,
+    {
+        #[expect(clippy::cast_sign_loss, reason = "the checked contract preserves the native byte bits")]
+        let byte = field[i] as u8;
+        bytes.push(byte);
+        i = i.saturating_add(1);
+    }
+    Some(bytes)
+}
+
 /// Classify the decoded mount row before it can carry an `FSKit` source.
 #[cfg(any(target_os = "macos", verus_keep_ghost))]
 pub(super) fn classify_row(

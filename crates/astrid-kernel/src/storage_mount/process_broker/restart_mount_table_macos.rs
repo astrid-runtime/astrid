@@ -7,7 +7,7 @@ use std::{ffi::c_int, io, mem::MaybeUninit};
 use nix::libc::{MNT_NOWAIT, getfsstat, statfs};
 
 use super::super::restart_snapshot::{
-    classify_row, complete_count, field_end, observe_projected_snapshot,
+    classify_row, complete_count, observe_projected_snapshot, terminated_mount_bytes,
 };
 use super::MountRow;
 
@@ -86,18 +86,22 @@ fn decode_row(entry: &MaybeUninit<statfs>) -> io::Result<MountRow> {
 }
 
 fn terminated_bytes(field: &[std::ffi::c_char]) -> io::Result<Vec<u8>> {
-    let end = field_end(field).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidData, "unterminated macOS mount field")
-    })?;
-    Ok(field[..end]
-        .iter()
-        .map(|unit| unit.to_ne_bytes()[0])
-        .collect())
+    terminated_mount_bytes(field)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unterminated macOS mount field"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_field_extraction_preserves_high_bytes_and_stops_at_nul() {
+        assert_eq!(terminated_bytes(&[47, -1, 0, 90]).unwrap(), [47, 255]);
+        assert_eq!(
+            terminated_bytes(&[47, -1]).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 
     #[test]
     fn malformed_native_row_withholds_the_snapshot() {

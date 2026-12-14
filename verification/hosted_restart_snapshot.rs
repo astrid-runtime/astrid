@@ -14,6 +14,12 @@ fn require_mount_field(bytes: &[i8]) -> (end: Option<usize>)
     restart_snapshot::field_end(bytes)
 }
 
+fn require_exact_native_mount_bytes(raw: &[i8]) -> (out: Option<Vec<u8>>)
+    ensures out matches Some(bytes) ==> restart_snapshot::native_field(raw@, bytes@),
+{
+    restart_snapshot::terminated_mount_bytes(raw)
+}
+
 fn require_exact_fskit_row(
     path: &[u8], source: &[u8], filesystem: &[u8],
 ) -> (out: Option<bool>)
