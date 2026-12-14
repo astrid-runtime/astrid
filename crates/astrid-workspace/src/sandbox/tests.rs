@@ -442,6 +442,25 @@ fn wrapper_retains_prepared_command_payload() {
     );
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn missing_injection_target_keeps_order_after_canonical_ancestor() {
+    let temp = tempfile::tempdir().expect("workspace");
+    let actual = temp.path().join("actual");
+    std::fs::create_dir(&actual).expect("actual directory");
+    let alias = temp.path().join("alias");
+    std::os::unix::fs::symlink(&actual, &alias).expect("directory alias");
+
+    let resolved = resolve_sandbox_path(&alias.join("nested/new-target")).expect("resolved target");
+    assert_eq!(
+        resolved,
+        actual
+            .canonicalize()
+            .expect("actual path")
+            .join("nested/new-target"),
+    );
+}
+
 // --- ProcessSandboxConfig builder tests ---
 
 #[test]

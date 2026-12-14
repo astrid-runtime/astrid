@@ -615,6 +615,13 @@ fn paths_overlap(left: &Path, right: &Path) -> bool {
     left.starts_with(right) || right.starts_with(left)
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl mask_policy::SuffixPath<OsString> for PathBuf {
+    fn append_component(&mut self, component: OsString) {
+        self.push(component);
+    }
+}
+
 /// Resolve symlink aliases before deciding whether a grant reopens a mask.
 /// Injection targets may not exist yet, so preserve their absent suffix after
 /// canonicalizing the nearest existing ancestor.
@@ -625,9 +632,7 @@ fn resolve_sandbox_path(path: &Path) -> io::Result<PathBuf> {
     loop {
         match cursor.canonicalize() {
             Ok(mut resolved) => {
-                for component in missing.into_iter().rev() {
-                    resolved.push(component);
-                }
+                mask_policy::restore_suffix(&mut resolved, missing);
                 return Ok(resolved);
             },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {

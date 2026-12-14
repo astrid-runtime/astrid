@@ -104,4 +104,13 @@ fn require_complete_mask_batch<T, E>(items: &[T], refusal: impl Fn(&T) -> Option
 }
 
 
+fn require_exact_missing_suffix<C, P: crate::mask_policy::SuffixPath<C>>(
+    path: &mut P, missing: Vec<C>,
+)
+    ensures final(path).appended() == old(path).appended() + missing@.reverse(),
+{
+    crate::mask_policy::restore_suffix(path, missing)
+}
+
+
 }

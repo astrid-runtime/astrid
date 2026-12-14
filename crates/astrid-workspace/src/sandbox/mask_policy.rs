@@ -112,6 +112,43 @@ pub(super) fn check_all<T, E>(
 
 }
 
+verus! {
+
+/// Native path reconstruction records every component passed to the path
+/// adapter. The suffix was collected from the target back toward its ancestor.
+pub(super) trait SuffixPath<C> {
+    spec fn appended(&self) -> Seq<C>;
+
+    fn append_component(&mut self, component: C)
+        ensures final(self).appended() == old(self).appended().push(component);
+}
+
+pub(super) fn restore_suffix<C, P: SuffixPath<C>>(path: &mut P, missing: Vec<C>)
+    ensures final(path).appended() == old(path).appended() + missing@.reverse(),
+{
+    let mut suffix = missing;
+    while !suffix.is_empty()
+        invariant
+            suffix@.len() <= missing@.len(),
+            suffix@ == missing@.take(suffix@.len() as int),
+            path.appended() == old(path).appended()
+                + missing@.skip(suffix@.len() as int).reverse(),
+        decreases suffix.len(),
+    {
+        let ghost n = suffix@.len() as int;
+        let Some(component) = suffix.pop() else {
+            proof { assert(false); }
+            return;
+        };
+        path.append_component(component);
+        assert(missing@.skip(n - 1).reverse() =~= missing@.skip(n).reverse().push(component));
+        assert(suffix@ =~= missing@.take(n - 1));
+    }
+    assert(missing@.skip(0) =~= missing@);
+}
+
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import stream_dispatch
+from . import sandbox_native, stream_dispatch
 from . import audit_recovery, device_authority, file_descriptor, file_open, http, identity_snapshot, mcp, mount_consumers, mount_work, persistent_process, retirement, runtime_residency, storage, storage_journal_checkpoint, storage_recovery, tcp, token_consumers, workspace_commit
 from .common import (
     AUTHORITY,
@@ -90,6 +90,7 @@ def consumer_defects():
         ),
         Path("verification/hosted_process_selection.rs"),
     )
+    yield from sandbox_native.defects()
     yield from persistent_process.defects()
     yield from workspace_commit.defects()
     yield from file_descriptor.defects()
