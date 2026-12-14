@@ -43,7 +43,8 @@ fn confirm_consent_profile_publication(path: &std::path::Path) -> ProfileResult<
 
 #[cfg(not(unix))]
 fn confirm_consent_profile_publication(_path: &std::path::Path) -> ProfileResult<()> {
-    // Windows uses its journaled private-file replacement.
+    // This confirmation step is Unix-only. Other targets retain the guarantees
+    // of their profile writer.
     Ok(())
 }
 
@@ -333,7 +334,9 @@ impl PrincipalProfileCache {
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileError`] on load, validation or save failure.
+    /// Returns [`ProfileError`] on load, validation, save or Unix directory sync
+    /// failure. A sync error after rename can leave the new grant visible to
+    /// later requests even though this call reports a persistence error.
     pub fn persist_egress(
         &self,
         principal: &PrincipalId,
@@ -445,7 +448,9 @@ impl PrincipalProfileCache {
     ///
     /// Returns [`ProfileError::Invalid`] if `command` is empty or a present
     /// `workspace_root` is empty. Other [`ProfileError`] variants come from
-    /// load/validate/save. The caller must not report `ApprovedAlways` unless
+    /// loading, validation, saving or Unix directory sync. A sync error after
+    /// rename can leave the grant visible to later requests. The caller must not
+    /// report `ApprovedAlways` unless
     /// this returns `Ok`.
     pub fn persist_command_always(
         &self,
@@ -464,7 +469,8 @@ impl PrincipalProfileCache {
     /// Remember a command in the principal's path-free workspace, not all workspaces.
     ///
     /// # Errors
-    /// Returns profile validation, load, or persistence failures.
+    /// Returns profile validation, load or persistence failures, including Unix
+    /// directory sync. A sync error after rename can leave the grant visible.
     pub fn persist_astrid_command_always(
         &self,
         principal: &PrincipalId,
