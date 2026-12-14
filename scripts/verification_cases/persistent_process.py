@@ -6,6 +6,12 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent registry quota loses the exact live-limit refusal",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/quota.rs"),
+        lambda text: replace_once(text, "else if live >= live_limit { Err(Refusal::Quota) }", "else if live >= live_limit { out }"),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent log readers lose the exact stderr descriptor",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/log_window.rs"),
         lambda text: replace_once(text, "stderr.ensures((core,pipes.1),out.1),", "true,"),

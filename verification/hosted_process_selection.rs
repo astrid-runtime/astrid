@@ -53,6 +53,22 @@ fn persistent_spawn<P,E,M,G:crate::spawn_admission::Gate<P,E,M>>(gate:&mut G,
     out
 }
 
+/// All four observed limits must permit admission, with shutdown taking precedence.
+fn persistent_registry_quota(closed:bool, entries:usize, total_limit:usize,
+    retained:usize, retained_limit:usize, live:usize, live_limit:usize)
+    -> (out:Result<(),crate::persistent_process_quota::Refusal>)
+    ensures ({
+        use crate::persistent_process_quota::Refusal;
+        out == if closed { Err(Refusal::Cancelled) }
+            else if entries >= total_limit || retained >= retained_limit { Err(Refusal::RegistryFull) }
+            else if live >= live_limit { Err(Refusal::Quota) }
+            else { Ok(()) }
+    }),
+{
+    crate::persistent_process_quota::registry(closed,entries,total_limit)?;
+    crate::persistent_process_quota::owner(retained,retained_limit,live,live_limit)
+}
+
 /// A missing exit observation cannot retire the selected row or return a success.
 fn confirmed_persistent_stop<E,T,R,F:FnOnce(u32)->R>(
     key:u32, observation:Result<Option<E>,T>, remove:F,

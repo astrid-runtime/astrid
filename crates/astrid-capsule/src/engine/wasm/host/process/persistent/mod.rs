@@ -51,6 +51,7 @@ mod exit_confirmation;
 mod ids;
 pub(super) mod log_window;
 mod publication;
+mod quota;
 mod reap;
 #[cfg(test)]
 mod registry_tests;
@@ -92,6 +93,16 @@ use stdin_custody::Stdin;
 
 /// Keyed-hash map key derived from a `process-id` token.
 type IdHash = [u8; 32];
+
+impl From<quota::Refusal> for ErrorCode {
+    fn from(refusal: quota::Refusal) -> Self {
+        match refusal {
+            quota::Refusal::Cancelled => Self::Cancelled,
+            quota::Refusal::RegistryFull => Self::RegistryFull,
+            quota::Refusal::Quota => Self::Quota,
+        }
+    }
+}
 
 /// A cancelled write must close the pipe it removed from `ProcessCore` and
 /// publish the closed state. The host's cancellable block-on drops the write
@@ -224,13 +235,11 @@ impl PersistentProcessRegistry {
         p: SpawnParams,
     ) -> Result<String, ErrorCode> {
         let mut map = self.lock();
-        if self.monitors.is_closed() {
+        if let Err(refusal) =
+            quota::registry(self.monitors.is_closed(), map.len(), MAX_REGISTRY_ENTRIES)
+        {
             drop(map);
-            return reject_spawn(p, ErrorCode::Cancelled);
-        }
-        if map.len() >= MAX_REGISTRY_ENTRIES {
-            drop(map);
-            return reject_spawn(p, ErrorCode::RegistryFull);
+            return reject_spawn(p, refusal.into());
         }
         let (mut live, mut retained) = (0usize, 0usize);
         for e in map.values() {
@@ -241,13 +250,11 @@ impl PersistentProcessRegistry {
                 }
             }
         }
-        if retained >= MAX_RETAINED_PER_PRINCIPAL {
+        if let Err(refusal) =
+            quota::owner(retained, MAX_RETAINED_PER_PRINCIPAL, live, p.concurrent_cap)
+        {
             drop(map);
-            return reject_spawn(p, ErrorCode::RegistryFull);
-        }
-        if live >= p.concurrent_cap {
-            drop(map);
-            return reject_spawn(p, ErrorCode::Quota);
+            return reject_spawn(p, refusal.into());
         }
 
         let label = clamp_label(p.label, &p.command);
