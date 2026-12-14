@@ -687,7 +687,7 @@ impl PersistentProcessRegistry {
             }
         };
         // Remove under the lock and let the monitor finish cleanup outside it.
-        let removed = self.lock().remove(&r.key);
+        let removed = self.remove_stopped_entry(&r.key, &r.core);
         if let Some(entry) = removed {
             reap_entry(entry);
         }
@@ -703,6 +703,23 @@ impl PersistentProcessRegistry {
             tracing::warn!("persistent process cleanup outlasted the confirmed exit wait");
         }
         Ok(exit.into())
+    }
+
+    /// Remove only the process that supplied the confirmed exit record.
+    fn remove_stopped_entry(
+        &self,
+        key: &IdHash,
+        core: &Arc<Mutex<ProcessCore>>,
+    ) -> Option<PersistentEntry> {
+        let mut entries = self.lock();
+        if entries
+            .get(key)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.core, core))
+        {
+            entries.remove(key)
+        } else {
+            None
+        }
     }
 
     /// Drop retention of an ALREADY-EXITED process. `invalid-input` if still
