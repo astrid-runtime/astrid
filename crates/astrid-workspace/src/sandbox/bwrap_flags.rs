@@ -23,6 +23,20 @@ pub(super) fn finish<A,F:Fn(&'static str)->A>(args: &mut Vec<A>, network: bool, 
     args.push(encode("--"));
 }
 
+/// Encode a descriptor bind as three separate arguments in parser order.
+pub(super) fn descriptor_args<A, F: Fn(&'static str) -> A>(
+    read_only: bool, fd: A, target: A, encode: F,
+) -> (args: Vec<A>)
+    requires encode.requires(("--ro-bind-fd",)), encode.requires(("--bind-fd",)),
+    ensures args@.len() == 3,
+        args@[1] == fd,
+        args@[2] == target,
+        encode.ensures((if read_only { "--ro-bind-fd" } else { "--bind-fd" },),args@[0]),
+{
+    let option = if read_only { "--ro-bind-fd" } else { "--bind-fd" };
+    vec![encode(option), fd, target]
+}
+
 pub(super) enum LaunchOption<A> {
     ReadOnlyFile { fd: A, target: A },
     ReadOnlyData { mode: A, fd: A, target: A },
@@ -45,7 +59,7 @@ pub(super) fn launch_option_args<A, F: Fn(&'static str) -> A>(
     },
 {
     match option {
-        LaunchOption::ReadOnlyFile { fd, target } => vec![encode("--ro-bind-fd"), fd, target],
+        LaunchOption::ReadOnlyFile { fd, target } => descriptor_args(true, fd, target, encode),
         LaunchOption::ReadOnlyData { mode, fd, target } => vec![
             encode("--perms"), mode, encode("--ro-bind-data"), fd, target,
         ],

@@ -152,4 +152,16 @@ fn require_exact_resolved_mask_pairs<T: Copy,R,E>(
 }
 
 
+fn require_native_bind_argument_order<A>(
+    read_only: bool, fd: A, destination: A, encode: impl Fn(&'static str) -> A,
+) -> (args: Vec<A>)
+    requires encode.requires(("--ro-bind-fd",)), encode.requires(("--bind-fd",)),
+    ensures args@.len() == 3 && args@[1] == fd && args@[2] == destination,
+        read_only ==> encode.ensures(("--ro-bind-fd",),args@[0]),
+        !read_only ==> encode.ensures(("--bind-fd",),args@[0]),
+{
+    crate::bwrap_flags::descriptor_args(read_only,fd,destination,encode)
+}
+
+
 }

@@ -897,8 +897,8 @@ def defects():
     yield (
         "Bubblewrap may mount the native gate as writable",
         linux,
-        lambda text: replace_once(text, 'vec![encode("--ro-bind-fd"), fd, target]',
-                                  'vec![encode("--bind-fd"), fd, target]'),
+        lambda text: replace_once(text, 'LaunchOption::ReadOnlyFile { fd, target } => descriptor_args(true, fd, target, encode)',
+                                  'LaunchOption::ReadOnlyFile { fd, target } => descriptor_args(false, fd, target, encode)'),
         linux,
     )
     macos = Path("crates/astrid-workspace/src/sandbox/seatbelt_profile.rs")

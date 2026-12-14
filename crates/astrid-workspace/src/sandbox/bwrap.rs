@@ -86,14 +86,12 @@ type OpenedGrant<'a> = (super::bwrap_flags::GrantRequest<&'a Path>, (PathBuf, Fi
 
 impl<'a> super::bwrap_flags::BindSink<'a, &'a Path, (PathBuf, File)> for Command {
     fn bind(&mut self, (request, (destination, file)): &'a OpenedGrant<'a>) {
-        let option = if request.read_only {
-            "--ro-bind-fd"
-        } else {
-            "--bind-fd"
-        };
-        self.arg(option)
-            .arg(file.as_raw_fd().to_string())
-            .arg(destination);
+        self.args(super::bwrap_flags::descriptor_args(
+            request.read_only,
+            OsString::from(file.as_raw_fd().to_string()),
+            destination.as_os_str().to_owned(),
+            OsString::from,
+        ));
     }
 }
 

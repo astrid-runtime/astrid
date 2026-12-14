@@ -6,6 +6,14 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native descriptor option may lose the selected destination",
+        Path("crates/astrid-workspace/src/sandbox/bwrap_flags.rs"),
+        lambda text: replace_once(
+            text, "args@[2] == target,\n        encode.ensures", "true,\n        encode.ensures",
+        ),
+        Path("verification/hosted_sandbox_payload.rs"),
+    )
+    yield (
         "Linux native grant acquisition may lose original access modes",
         Path("crates/astrid-workspace/src/sandbox/bwrap_flags.rs"),
         lambda text: replace_once(
