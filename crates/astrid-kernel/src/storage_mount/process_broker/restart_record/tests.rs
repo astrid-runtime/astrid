@@ -120,6 +120,35 @@ fn opening_a_record_requires_both_its_root_and_leaf_to_be_unmounted() {
     ));
 }
 
+/// Each mount the reclaim itself refuses on blocks the retired root's report
+/// on its own, so no condition of that check can be dropped unnoticed.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn retired_root_is_blocked_by_each_mount_its_reclaim_refuses() {
+    let directory = Path::new("/projections");
+    let projection = uuid::Uuid::parse_str("1f2e3d4c-5b6a-4c7d-8e9f-0a1b2c3d4e5f").unwrap();
+    let simple = projection.simple().to_string();
+    let blocked = |rows: &str| {
+        let table =
+            MountTable::parse(format!("24 1 0:2 / / rw - ext4 /dev/root rw\n{rows}").as_bytes())
+                .unwrap();
+        reclaim_is_mount_blocked(directory, &table, projection)
+    };
+    assert!(!blocked(""));
+    for path in [
+        "/projections".to_owned(),
+        format!("/projections/.reclaim-{simple}.json"),
+        format!("/projections/.reclaim-drained-{simple}.json"),
+        format!("/projections/{simple}/workspace"),
+        format!("/projections/.retired-{simple}/workspace"),
+    ] {
+        assert!(
+            blocked(&format!("25 24 0:3 / {path} rw - tmpfs tmpfs rw\n")),
+            "{path}"
+        );
+    }
+}
+
 #[test]
 fn provider_receipt_is_bound_to_the_projection_and_role() {
     let directory = tempfile::tempdir().unwrap();
