@@ -40,27 +40,29 @@ impl uplink::Host for HostState {
         let handle = self.runtime_handle.clone();
         let blocking_semaphore = self.blocking_semaphore.clone();
 
-        if let Some(gate) = &security {
-            let gate = gate.clone();
-            let pid = capsule_id.clone();
-            let cname = name.clone();
-            let plat = platform.clone();
-            let check = util::bounded_block_on(&handle, &blocking_semaphore, async move {
-                gate.check_uplink_register(&pid, &cname, &plat).await
-            });
-            if check.is_err() {
-                return Err(ErrorCode::CapabilityDenied);
-            }
-        }
-
-        let source = astrid_core::UplinkSource::new_wasm(&capsule_id)
-            .map_err(|e| ErrorCode::Unknown(format!("uplink source: {e}")))?;
-
-        let descriptor = astrid_core::UplinkDescriptor::builder(name, platform)
-            .source(source)
-            .capabilities(astrid_core::UplinkCapabilities::receive_only())
-            .profile(profile)
-            .build();
+        let descriptor = crate::engine::wasm::guest_uplink::prepare(
+            capsule_id.as_str(),
+            (name, platform),
+            profile,
+            security.map(|gate| {
+                move |capsule: &str, (name, platform): &(String, String)| {
+                    util::bounded_block_on(&handle, &blocking_semaphore, async {
+                        gate.check_uplink_register(capsule, name, platform).await
+                    })
+                    .is_ok()
+                }
+            }),
+            ErrorCode::CapabilityDenied,
+            |capsule, (name, platform), profile| {
+                let source = astrid_core::UplinkSource::new_wasm(capsule)
+                    .map_err(|e| ErrorCode::Unknown(format!("uplink source: {e}")))?;
+                Ok(astrid_core::UplinkDescriptor::builder(name, platform)
+                    .source(source)
+                    .capabilities(astrid_core::UplinkCapabilities::receive_only())
+                    .profile(profile)
+                    .build())
+            },
+        )?;
 
         // A policy check can wait. Obtain device admission at publication.
         let device_admission = self

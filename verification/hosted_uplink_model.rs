@@ -85,4 +85,17 @@ fn require_registered_uplink_id<D,G,I,E,Identity,Register>(
 }
 
 
+fn require_same_uplink_policy_endpoint<C: Copy,N,P,D,E,Check,Build>(
+    capsule: C, endpoint: (N,N), profile: P, check: Check, denied: E, build: Build,
+) -> (out: Result<D,E>)
+    where Check: FnOnce(C,&(N,N)) -> bool, Build: FnOnce(C,(N,N),P) -> Result<D,E>,
+    requires check.requires((capsule,&endpoint)), build.requires((capsule,endpoint,profile)),
+    ensures forall|descriptor: D| out == Ok(descriptor) ==>
+        check.ensures((capsule,&endpoint),true)
+            && build.ensures((capsule,endpoint,profile),Ok(descriptor)),
+{
+    guest_uplink::prepare(capsule,endpoint,profile,Some(check),denied,build)
+}
+
+
 }

@@ -39,6 +39,28 @@ pub(super) fn register<D,F>(registry: &mut Vec<D>, descriptor: D, limit: usize, 
     Ok(())
 }
 
+/// Prepare a descriptor from the same endpoint observed by the policy gate.
+pub(super) fn prepare<C: Copy, N, P, D, E, Check, Build>(
+    capsule: C, endpoint: (N,N), profile: P, policy: Option<Check>, denied: E, build: Build,
+) -> (out: Result<D,E>)
+    where Check: FnOnce(C,&(N,N)) -> bool, Build: FnOnce(C,(N,N),P) -> Result<D,E>,
+    requires
+        policy matches Some(check) ==> check.requires((capsule,&endpoint)),
+        build.requires((capsule,endpoint,profile)),
+    ensures forall|descriptor: D| out == Ok(descriptor) ==>
+        (policy matches Some(check) ==> check.ensures((capsule,&endpoint),true))
+            && build.ensures((capsule,endpoint,profile),Ok(descriptor)),
+{
+    let allowed = match policy {
+        Some(check) => check(capsule,&endpoint),
+        None => true,
+    };
+    if !allowed {
+        return Err(denied);
+    }
+    build(capsule,endpoint,profile)
+}
+
 /// Publish the selected descriptor only under a fresh device admission.
 pub(super) fn publish<D, G, I, E, Identity, Register>(
     descriptor: D, admission: Result<G,E>, identity: Identity, register: Register,

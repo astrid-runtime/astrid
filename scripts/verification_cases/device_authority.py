@@ -7,6 +7,15 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "guest uplink preparation may lose policy evidence for the exact endpoint",
+        Path("crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"),
+        lambda text: replace_once(
+            text, "(policy matches Some(check) ==> check.ensures((capsule,&endpoint),true))",
+            "true",
+        ),
+        Path("verification/hosted_uplink_model.rs"),
+    )
+    yield (
         "guest uplink may return an unrelated registered id",
         Path("crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"),
         lambda text: replace_once(
