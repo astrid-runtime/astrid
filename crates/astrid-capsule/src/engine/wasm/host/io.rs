@@ -478,12 +478,7 @@ mod astrid_streams_impl {
         }
 
         fn subscribe(&mut self, self_: Resource<InputStream>) -> WResult<Resource<Pollable>> {
-            super::authority::access(
-                self,
-                Resource::new_borrow(self_.rep()),
-                (),
-                |table, stream, ()| wasi_streams::HostInputStream::subscribe(table, stream),
-            )
+            super::authority::subscribe(self, self_)
         }
 
         async fn drop(&mut self, rep: Resource<InputStream>) -> WResult<()> {
@@ -562,12 +557,7 @@ mod astrid_streams_impl {
         }
 
         fn subscribe(&mut self, self_: Resource<OutputStream>) -> WResult<Resource<Pollable>> {
-            super::authority::access(
-                self,
-                Resource::new_borrow(self_.rep()),
-                (),
-                |table, stream, ()| wasi_streams::HostOutputStream::subscribe(table, stream),
-            )
+            super::authority::subscribe(self, self_)
         }
 
         fn write_zeroes(&mut self, self_: Resource<OutputStream>, len: u64) -> StreamResult<()> {

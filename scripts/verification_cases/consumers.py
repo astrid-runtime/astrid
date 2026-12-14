@@ -97,6 +97,11 @@ def consumer_defects():
     )
 
     yield (
+        "stream subscription takes ownership of its parent",
+        Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
+        lambda s: replace_once(s, "    create(table,parent,false)\n", "    create(table,parent,true)\n"),
+    )
+    yield (
         "retired pollable may disclose immediate readiness",
         Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
         lambda s: replace_once(s, "    ensures ready == (!retired && observed == Ok(true)),",

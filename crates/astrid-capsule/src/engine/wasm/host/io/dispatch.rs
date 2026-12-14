@@ -27,6 +27,16 @@ pub(super) fn resolve<T,S,E,F:FnOnce(&T,&S)->Result<(),E>>(
     Ok(stream)
 }
 
+/// A stream subscription creates a child of the selected parent without taking ownership of it.
+pub(super) fn subscribe<T,H,E,F:FnOnce(T,u32,bool)->Result<H,E>>(
+    table:T, parent:u32, create:F,
+) -> (out:Result<H,E>)
+    requires create.requires((table,parent,false)),
+    ensures create.ensures((table,parent,false),out),
+{
+    create(table,parent,false)
+}
+
 /// Release the original native result only while the caller remains live.
 pub(super) fn disclose<R>(cancelled:bool, retired:bool, observed:R) -> (out:Option<R>)
     ensures out == if cancelled || retired { None } else { Some(observed) },

@@ -144,6 +144,27 @@ fn with_resolved_stream<T,S,A,R,E,L:FnOnce(&T,&S)->Result<(),E>,F:FnOnce(T,S,A)-
         })
 }
 
+/// After resolving the typed stream, subscribe with that table and parent in borrowed mode.
+fn subscribe_resolved<H,E,L,F>(
+    alias:&[u8],uid:&[u8;32],forward:Option<&[u8;32]>,reverse:Option<&[u8]>,
+    cancelled:bool,retired:bool,table:u64,parent:u32,lookup:L,create:F,
+) -> (out:Option<Result<Result<H,E>,E>>)
+    where L:FnOnce(&u64,&u32)->Result<(),E>,F:FnOnce(u64,u32,bool)->Result<H,E>,
+    requires lookup.requires((&table,&parent)),create.requires((table,parent,false)),
+    ensures match out {
+        Some(Ok(result)) => lookup.ensures((&table,&parent),Ok(())) && create.ensures((table,parent,false),result),
+        Some(Err(error)) => lookup.ensures((&table,&parent),Err(error)),
+        None => cancelled || retired || !(forward matches Some(f) && f@==uid@)
+            || !(reverse matches Some(r) && r@==alias@),
+    },
+{
+    with_resolved_stream(alias,uid,forward,reverse,cancelled,retired,table,parent,(),lookup,
+        |t:u64,s:u32,():()| -> (out:Result<H,E>)
+            requires t==table && s==parent,
+            ensures create.ensures((t,s,false),out),
+        { crate::io_dispatch::subscribe(t,s,create) })
+}
+
 // The completion snapshot may differ from both opening and start. Preserve the
 // exact observed bytes or error only if the captured UID still owns the alias.
 fn blocking_completion<R>(alias:&[u8],expected:Option<[u8;32]>, opening:[u8;32],

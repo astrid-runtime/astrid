@@ -146,6 +146,23 @@ pub(super) fn access<S: 'static, A, R, E: From<StreamError>>(
     )?
 }
 
+/// A subscription borrows its stream even when the host owns the table entry.
+pub(super) fn subscribe<S: wasmtime_wasi::p2::Pollable>(
+    state: &mut HostState,
+    stream: Resource<S>,
+) -> wasmtime::Result<Resource<wasmtime_wasi::p2::DynPollable>> {
+    access(state, stream, (), |table, stream, ()| {
+        super::dispatch::subscribe(table, stream.rep(), |table, rep, owned| {
+            let parent = if owned {
+                Resource::<S>::new_own(rep)
+            } else {
+                Resource::new_borrow(rep)
+            };
+            wasmtime_wasi::p2::subscribe(table, parent)
+        })
+    })
+}
+
 /// Check the current owner after capacity becomes available, then revalidate
 /// before disclosing the result. The directory lock never spans a WASI wait.
 pub(super) async fn blocking_access<'a, S: 'static, A, R, F>(

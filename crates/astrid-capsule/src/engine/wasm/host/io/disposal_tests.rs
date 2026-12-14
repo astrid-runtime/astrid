@@ -50,6 +50,45 @@ async fn a_live_subscription_keeps_its_stream_until_the_child_is_released() {
 }
 
 #[tokio::test]
+async fn dropping_an_output_subscription_preserves_its_exact_parent() {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let selected = state
+        .resource_table
+        .push::<DynOutputStream>(Box::new(MemoryOutputPipe::new(16)))
+        .unwrap();
+    let peer = state
+        .resource_table
+        .push::<DynOutputStream>(Box::new(MemoryOutputPipe::new(16)))
+        .unwrap();
+    let rep = selected.rep();
+    let child = HostOutputStream::subscribe(&mut state, selected).unwrap();
+    let selected = || Resource::<DynOutputStream>::new_borrow(rep);
+    assert_eq!(
+        state
+            .resource_table
+            .iter_children(&selected())
+            .unwrap()
+            .count(),
+        1
+    );
+    assert_eq!(
+        state.resource_table.iter_children(&peer).unwrap().count(),
+        0
+    );
+    HostPollable::drop(&mut state, child).unwrap();
+    assert!(state.resource_table.get(&selected()).is_ok());
+    assert!(state.resource_table.get(&peer).is_ok());
+    assert_eq!(
+        state
+            .resource_table
+            .iter_children(&selected())
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn owned_placeholder_pollable_releases_its_private_parent() {
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
     let child = super::super::stubs::always_ready_pollable(&mut state.resource_table).unwrap();
