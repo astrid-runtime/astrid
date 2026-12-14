@@ -13,6 +13,19 @@ pub(super) fn matches(principal: &[u8], owner: u128, stamped: Option<&[u8]>, sta
     match stamped_owner { Some(actual) => actual == owner, None => false }
 }
 
+/// Match the responder stamps and exact payload request together.
+pub(super) fn matches_response(principal: &[u8], owner: u128, request: &[u8],
+    stamped: Option<&[u8]>, stamped_owner: Option<u128>, response: Option<&[u8]>,
+) -> (accept: bool)
+    ensures accept == (stamped matches Some(bytes) && bytes@ == principal@
+        && stamped_owner == Some(owner) && (response matches Some(actual) && actual@ == request@)),
+{
+    let Some(actual) = response else { return false; };
+    if actual != request { return false; }
+    assert(actual@ =~= request@);
+    matches(principal, owner, stamped, stamped_owner)
+}
+
 /// Return the exact event whose host stamps match the pending approval.
 pub(super) fn accept_event<'a,E>(
     event: &'a E, principal: &[u8], owner: u128, request: &[u8],
@@ -27,10 +40,7 @@ pub(super) fn accept_event<'a,E>(
     },
 {
     let (stamped,stamped_owner,response) = stamp(event);
-    let response = response?;
-    if response != request { return None; }
-    assert(response@ =~= request@);
-    if matches(principal,owner,stamped,stamped_owner) {
+    if matches_response(principal, owner, request, stamped, stamped_owner, response) {
         Some(event)
     } else {
         None

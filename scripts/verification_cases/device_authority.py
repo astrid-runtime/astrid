@@ -7,6 +7,12 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "approval persistence may lose the payload request correlation",
+        Path("crates/astrid-capsule/src/engine/wasm/host/consent_identity.rs"),
+        lambda text: replace_once(text, "&& actual@ == request@)),", ")),"),
+        Path("verification/hosted_consent_reply.rs"),
+    )
+    yield (
         "approval wait may lose the payload request correlation",
         Path("crates/astrid-capsule/src/engine/wasm/host/consent_identity.rs"),
         lambda text: replace_once(text, "&& response@ == request@,", "&& true,"),

@@ -50,12 +50,13 @@ impl<'a> Writer<&'a [u8],&'a [u8],&'a [u8]> for Profile<'a> {
     }
 }
 
-fn answer<'a>(principal:&'a [u8],owner:u128,stamped:Option<&[u8]>,stamped_owner:Option<u128>,wire:&[u8],
+fn answer<'a>(principal:&'a [u8],owner:u128,stamped:Option<&[u8]>,stamped_owner:Option<u128>,request:&[u8],response:Option<&[u8]>,wire:&[u8],
     owner_guard:Result<(),()>,caller:Result<Option<u128>,()>,responder:Result<Option<u128>,()>,
     action:&'a [u8],target:Result<Destination<&'a [u8]>,Error>,profile:&mut Profile<'a>)
     -> (out:Option<Result<Decision,Error>>)
     ensures ({
-        let matched = stamped matches Some(p) && p@ == principal@ && stamped_owner == Some(owner);
+        let matched = stamped matches Some(p) && p@ == principal@ && stamped_owner == Some(owner)
+            && (response matches Some(actual) && actual@ == request@);
         let decision = consent_reply::scope(wire@);
         &&& final(profile).calls@ == match target {
             Ok(d) if matched && owner_guard.is_ok() && caller.is_ok() && responder.is_ok() && decision == Decision::Always => old(profile).calls@.push((principal,action,d)),
@@ -67,7 +68,7 @@ fn answer<'a>(principal:&'a [u8],owner:u128,stamped:Option<&[u8]>,stamped_owner:
             }})}
     }),
 {
-    if !consent_identity::matches(principal,owner,stamped,stamped_owner) {return None;}
+    if !consent_identity::matches_response(principal,owner,request,stamped,stamped_owner,response) {return None;}
     let Some(held) = consent_reply::admit(owner_guard,
         || -> (r:Result<Option<u128>,()>) ensures r == caller { caller },
         || -> (r:Result<Option<u128>,()>) ensures r == responder { responder }) else {return Some(Err(Error::Retired));};
@@ -79,12 +80,14 @@ fn answer<'a>(principal:&'a [u8],owner:u128,stamped:Option<&[u8]>,stamped_owner:
 /// computes profile eligibility independently for both envelope observations.
 fn signed_answer<'a>(
     principal:&'a [u8], owner:u128, stamped:Option<&[u8]>, stamped_owner:Option<u128>,
+    request:&[u8], response:Option<&[u8]>,
     owner_guard:Result<(),()>,caller:&crate::hosted_device_profile::SignedLookup,
     responder:&crate::hosted_device_profile::SignedLookup, wire:&[u8],
     action:&'a [u8], target:Result<Destination<&'a [u8]>,Error>, profile:&mut Profile<'a>,
 ) -> (out:Option<Result<Decision,Error>>)
     ensures ({
-        let matched = stamped matches Some(p) && p@ == principal@ && stamped_owner == Some(owner);
+        let matched = stamped matches Some(p) && p@ == principal@ && stamped_owner == Some(owner)
+            && (response matches Some(actual) && actual@ == request@);
         let live = owner_guard.is_ok() && caller.permitted() && responder.permitted();
         let decision = consent_reply::scope(wire@);
         &&& final(profile).calls@ == match target {
@@ -101,8 +104,7 @@ fn signed_answer<'a>(
             })}
     }),
 {
-    if !consent_identity::matches(principal,owner,stamped,stamped_owner) {return None;}
-    answer(principal,owner,stamped,stamped_owner,wire,owner_guard,caller.admission(),responder.admission(),
+    answer(principal,owner,stamped,stamped_owner,request,response,wire,owner_guard,caller.admission(),responder.admission(),
         action,target,profile)
 }
 
