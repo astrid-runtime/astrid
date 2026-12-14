@@ -70,8 +70,8 @@ use config::{
     MAX_STDIN_WRITE, MAX_STOP_GRACE, clamp_label, clamp_log_ring, overflow_from_wit, resolve_ttls,
 };
 use entry::{
-    ExitCleanup, HostSignal, PersistentEntry, Phase, ProcessCore, current_exit, map_signal,
-    reap_entry, send_signal, spawn_monitor, spawn_ring_reader, wait_for_exit,
+    ExitCleanup, HostSignal, PersistentEntry, Phase, ProcessCore, current_exit, is_unobserved,
+    map_signal, reap_entry, signal_running, spawn_monitor, spawn_ring_reader, wait_for_exit,
 };
 use ids::mint_id;
 use ring::{LogRing, Stream, decode_cursor, encode_cursor};
@@ -392,7 +392,7 @@ impl PersistentProcessRegistry {
         let mut core = r.core.lock().unwrap_or_else(|e| e.into_inner());
         let stdout = String::from_utf8_lossy(&core.stdout.drain()).into_owned();
         let stderr = String::from_utf8_lossy(&core.stderr.drain()).into_owned();
-        let running = core.phase != Phase::Exited;
+        let running = core.phase == Phase::Running;
         let exit = core.exit.map(Into::into);
         Ok(ReadLogsResult {
             stdout,
@@ -420,6 +420,8 @@ impl PersistentProcessRegistry {
             LogStream::Stdout => &core.stdout,
             LogStream::Stderr => &core.stderr,
         };
+        // An unobserved row is never reported as drained: if its child is
+        // still alive it still holds this pipe open.
         let exited = core.phase == Phase::Exited;
         let (data, next, dropped) = ring.read_since(from, max);
         let drained_eof = exited && next >= ring.end_offset();
@@ -433,6 +435,11 @@ impl PersistentProcessRegistry {
 
     /// Fire-and-forget signal to the child's process group. A signal to an
     /// already-exited (but unreaped) id is an idempotent success.
+    ///
+    /// The signal is sent under the core lock while the row is running, so it
+    /// cannot name a pid after the monitor has published that it lost the
+    /// child. The window before that publication is stated on
+    /// `signal_running`.
     pub(in crate::engine::wasm::host::process) fn signal(
         &self,
         id: &str,
@@ -441,14 +448,7 @@ impl PersistentProcessRegistry {
         sig: ProcessSignal,
     ) -> Result<(), ErrorCode> {
         let r = self.resolve(id, principal, capsule_id)?;
-        if r.core
-            .lock()
-            .map(|c| c.phase == Phase::Exited)
-            .unwrap_or(true)
-        {
-            return Ok(());
-        }
-        send_signal(r.os_pid, map_signal(sig))
+        signal_running(&r.core, r.os_pid, map_signal(sig)).map(|_| ())
     }
 
     /// Write to stdin (requires `keep-stdin-open`).
@@ -516,19 +516,38 @@ impl PersistentProcessRegistry {
         timeout: Duration,
     ) -> Result<ExitInfo, ErrorCode> {
         let r = self.resolve(id, principal, capsule_id)?;
+        if is_unobserved(&r.core) {
+            return Err(lost_monitor());
+        }
         if let Some(e) = current_exit(&r.core) {
             return Ok(e.into());
         }
         let mut rx = r.exit_rx;
-        match tokio::time::timeout(timeout, wait_for_exit(&mut rx)).await {
-            Ok(Some(e)) => Ok(e.into()),
-            Ok(None) => Err(ErrorCode::Unknown("exit channel closed".to_string())),
-            Err(_) => Err(ErrorCode::WaitTimeout),
+        let observed = tokio::time::timeout(timeout, wait_for_exit(&mut rx)).await;
+        // The monitor may have failed while this wait was pending. That is an
+        // error with no exit record, not a closed-channel observation.
+        if is_unobserved(&r.core) {
+            return Err(lost_monitor());
         }
+        confirmed_exit(observed, r.os_pid).map(Into::into)
     }
 
-    /// Graceful terminal stop: SIGTERM → grace → SIGKILL, then REMOVE the id
-    /// (frees the concurrent + retained slot).
+    /// Graceful terminal stop: SIGTERM → grace → SIGKILL, then remove the id
+    /// (frees the concurrent + retained slot) only after the monitor confirms
+    /// an exit.
+    ///
+    /// `wait-timeout` while the monitor is still open but never confirms an
+    /// exit; the entry stays. `unknown` when the monitor lost the child:
+    /// nothing is signalled once the loss is published, no exit is invented,
+    /// and [`release`](Self::release) accepts the row. A signal that takes the
+    /// core lock before that publication can still name the stored pid's
+    /// group; [`signal_running`] states that window. Should a monitor end without
+    /// recording anything, its row stays running: `stop` reports `unknown`
+    /// because its exit channel is closed, `release` refuses it, and the idle
+    /// sweep removes it. After a confirmed exit, `stop` removes the row and
+    /// waits up to `MAX_STOP_GRACE` for the monitor's cleanup before returning
+    /// the confirmed exit. The monitor retains cleanup ownership on timeout.
+    /// Every signal is sent under the core lock while the row is running.
     pub(in crate::engine::wasm::host::process) async fn stop(
         &self,
         id: &str,
@@ -537,17 +556,56 @@ impl PersistentProcessRegistry {
         grace: Option<Duration>,
     ) -> Result<ExitInfo, ErrorCode> {
         let r = self.resolve(id, principal, capsule_id)?;
+        if is_unobserved(&r.core) {
+            return Err(lost_monitor());
+        }
         let grace = grace.unwrap_or(DEFAULT_STOP_GRACE).min(MAX_STOP_GRACE);
 
-        let exit = if let Some(exit) = current_exit(&r.core) {
-            Some(exit)
+        let recorded = current_exit(&r.core).or_else(|| *r.exit_rx.borrow());
+        let exit = if let Some(exit) = recorded {
+            exit
         } else {
-            let _ = send_signal(r.os_pid, HostSignal::Term);
-            let mut exit_rx = r.exit_rx.clone();
-            tokio::time::timeout(grace, wait_for_exit(&mut exit_rx))
-                .await
-                .ok()
-                .flatten()
+            // A clone: the receiver on the row is read again for the cleanup
+            // wait after the removal below.
+            let mut rx = r.exit_rx.clone();
+            // has_changed returns Err when all senders are gone. The pinned
+            // Tokio release does not expose Receiver::is_closed.
+            if rx.has_changed().is_err() {
+                if is_unobserved(&r.core) {
+                    return Err(lost_monitor());
+                }
+                confirmed_exit(Ok(*rx.borrow()), r.os_pid)?
+            } else {
+                if !stop_signal(&r.core, r.os_pid, HostSignal::Term)? {
+                    refuse_if_unobserved(&r.core)?;
+                }
+                match tokio::time::timeout(grace, wait_for_exit(&mut rx)).await {
+                    Err(_) => {
+                        refuse_if_unobserved(&r.core)?;
+                        let monitor_open = rx.has_changed().is_ok();
+                        // Same sources as the check before SIGTERM. The monitor
+                        // may already have stored an exit this wait did not see.
+                        let recorded = current_exit(&r.core).or_else(|| *rx.borrow());
+                        if recorded.is_some() || !monitor_open {
+                            confirmed_exit(Ok(recorded), r.os_pid)?
+                        } else {
+                            if !stop_signal(&r.core, r.os_pid, HostSignal::Kill)? {
+                                refuse_if_unobserved(&r.core)?;
+                            }
+                            let observation =
+                                tokio::time::timeout(MAX_STOP_GRACE, wait_for_exit(&mut rx)).await;
+                            refuse_if_unobserved(&r.core)?;
+                            confirmed_exit(observation, r.os_pid)?
+                        }
+                    },
+                    observation => {
+                        if is_unobserved(&r.core) {
+                            return Err(lost_monitor());
+                        }
+                        confirmed_exit(observation, r.os_pid)?
+                    },
+                }
+            }
         };
         // Remove under the lock and let the monitor finish cleanup outside it.
         let removed = self.lock().remove(&r.key);
@@ -557,14 +615,15 @@ impl PersistentProcessRegistry {
         // The monitor publishes exit before closing the projection, then
         // drops the sole sender when cleanup is finished.
         let mut exit_rx = r.exit_rx;
-        tokio::time::timeout(MAX_STOP_GRACE, async {
+        if tokio::time::timeout(MAX_STOP_GRACE, async {
             while exit_rx.changed().await.is_ok() {}
         })
         .await
-        .map_err(|_| ErrorCode::WaitTimeout)?;
-        exit.or_else(|| *exit_rx.borrow())
-            .map(Into::into)
-            .ok_or_else(|| ErrorCode::Unknown("exit channel closed".to_string()))
+        .is_err()
+        {
+            tracing::warn!("persistent process cleanup outlasted the confirmed exit wait");
+        }
+        Ok(exit.into())
     }
 
     /// Drop retention of an ALREADY-EXITED process. `invalid-input` if still
@@ -611,10 +670,10 @@ impl PersistentProcessRegistry {
                     )
                 };
                 let reap = match phase {
-                    Phase::Exited => exited_at
+                    Phase::Exited | Phase::Unobserved => exited_at
                         .map(|t| now.saturating_duration_since(t) >= e.exit_retention)
                         .unwrap_or(true),
-                    _ => {
+                    Phase::Running => {
                         now.saturating_duration_since(e.spawned_at) >= e.max_lifetime
                             || idle >= e.idle_timeout
                     },
@@ -686,4 +745,40 @@ fn reject_spawn(mut p: SpawnParams, err: ErrorCode) -> Result<String, ErrorCode>
     let _ = p.child.start_kill();
     let _ = p.child.try_wait();
     Err(err)
+}
+
+fn lost_monitor() -> ErrorCode {
+    ErrorCode::Unknown("persistent process monitor lost the child".to_string())
+}
+
+fn refuse_if_unobserved(core: &Arc<Mutex<ProcessCore>>) -> Result<(), ErrorCode> {
+    if is_unobserved(core) {
+        Err(lost_monitor())
+    } else {
+        Ok(())
+    }
+}
+
+/// Send a stop signal under the core lock. `Ok(false)` means the row is no
+/// longer running. A signal the kernel refuses is not an error here: the wait
+/// that follows is what confirms the exit.
+fn stop_signal(
+    core: &Arc<Mutex<ProcessCore>>,
+    os_pid: u32,
+    sig: HostSignal,
+) -> Result<bool, ErrorCode> {
+    signal_running(core, os_pid, sig).or(Ok(true))
+}
+
+fn confirmed_exit(
+    observation: Result<Option<entry::ExitRecord>, tokio::time::error::Elapsed>,
+    os_pid: u32,
+) -> Result<entry::ExitRecord, ErrorCode> {
+    match observation {
+        Ok(Some(exit)) => Ok(exit),
+        Ok(None) => Err(ErrorCode::Unknown(format!(
+            "process {os_pid} exit channel closed"
+        ))),
+        Err(_) => Err(ErrorCode::WaitTimeout),
+    }
 }

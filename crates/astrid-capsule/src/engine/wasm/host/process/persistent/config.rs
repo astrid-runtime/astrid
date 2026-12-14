@@ -34,6 +34,9 @@ const MAX_EXIT_RETENTION: Duration = Duration::from_secs(60 * 60);
 /// SIGTERM→SIGKILL grace when `stop` is called with `grace-ms: none`.
 pub(super) const DEFAULT_STOP_GRACE: Duration = Duration::from_secs(5);
 /// Upper bound the `stop` grace is clamped to so a guest cannot pin a slot.
+/// The same bound covers the wait after SIGKILL and the wait for the monitor's
+/// cleanup after a confirmed exit, so one `stop` can block for the grace plus
+/// twice this bound.
 pub(super) const MAX_STOP_GRACE: Duration = Duration::from_secs(30);
 /// Max bytes a single `read-since` chunk returns (host hard cap).
 pub(super) const MAX_READ_SINCE_BYTES: usize = 4 * 1024 * 1024;
