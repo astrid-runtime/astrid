@@ -542,30 +542,41 @@ impl PrincipalProfileCache {
                 "principal profile changed on disk during consent".into(),
             ));
         }
-        command::on_current_profile(profile, devices, current_consent_device, |mut profile| {
-            let entries = profile
-                .network
-                .capsule_egress
-                .entry(capsule_id.to_string())
-                .or_default();
-
-            if entries.iter().any(|e| e.eq_ignore_ascii_case(endpoint)) {
-                // Already persisted for this capsule — idempotent. The profile was
-                // just loaded from disk while holding the cache write lock, so it
-                // is the current system-of-record value and can refresh the cache
-                // directly without invalidating in-flight loads or another disk read.
-                if expected.is_none() {
+        command::on_current_profile(profile, devices, current_consent_device, |profile| {
+            command::publish_grant(
+                profile,
+                (capsule_id, endpoint),
+                |current, &(capsule_id, endpoint)| {
+                    current
+                        .network
+                        .capsule_egress
+                        .get(capsule_id)
+                        .is_some_and(|entries| {
+                            entries
+                                .iter()
+                                .any(|entry| entry.eq_ignore_ascii_case(endpoint))
+                        })
+                },
+                |profile| Ok(Some(profile)),
+                |mut profile, (capsule_id, endpoint)| {
+                    profile
+                        .network
+                        .capsule_egress
+                        .entry(capsule_id.to_string())
+                        .or_default()
+                        .push(endpoint.to_string());
+                    // Saving validates the amended profile before writing it.
+                    profile.save_to_path(&path)?;
+                    Ok::<_, ProfileError>(None)
+                },
+            )
+            .map(|reused| match reused {
+                Some(profile) if expected.is_none() => {
                     guard.profiles.insert(principal.clone(), Arc::new(profile));
-                }
-                return Ok(());
-            }
-
-            entries.push(endpoint.to_string());
-            // `save_to_path` re-runs `validate()` before writing, so a malformed
-            // profile never reaches disk.
-            profile.save_to_path(&path)?;
-            guard.invalidate(principal);
-            Ok(())
+                },
+                Some(_) => {},
+                None => guard.invalidate(principal),
+            })
         })
         .ok_or_else(|| {
             ProfileError::Invalid("egress approval device registration changed".into())
@@ -710,7 +721,7 @@ impl PrincipalProfileCache {
         let profile = self.load_consent_profile(principal)?;
         // Device removal can have published since the registry guards were acquired.
         command::on_current_profile(profile, devices, current_consent_device, |profile| {
-            command::publish_command(
+            command::publish_grant(
                 profile,
                 (command, location, workspace_root),
                 |current, &(command, location, workspace_root)| {

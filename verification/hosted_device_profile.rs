@@ -202,43 +202,55 @@ fn command_publication<'a>(profile:CommandProfile<'a>, caller:(&str,Option<u128>
 
 /// A duplicate reuses the selected profile; a new grant reaches save unchanged.
 #[derive(PartialEq, Eq)]
-enum CommandPublication<P> {
+enum GrantPublication<P,G> {
     Reuse(P),
-    Save(P,u64,Result<(),u8>),
+    Save(P,G,Result<(),u8>),
 }
 
-fn command_transaction<P:Copy>(profile:P, grant:u64, existing:Option<u64>, saved:Result<(),u8>)
-    -> (out:CommandPublication<P>)
-    ensures out == if existing == Some(grant) { CommandPublication::Reuse(profile) }
-        else { CommandPublication::Save(profile,grant,saved) },
+fn grant_transaction<P:Copy,G:Copy>(profile:P, grant:G, present:bool, saved:Result<(),u8>)
+    -> (out:GrantPublication<P,G>)
+    ensures out == if present { GrantPublication::Reuse(profile) }
+        else { GrantPublication::Save(profile,grant,saved) },
 {
-    crate::profile_command::publish_command(profile,grant,
-        |_:&P, candidate:&u64| -> (r:bool) ensures r == (existing == Some(*candidate)) {
-            existing == Some(*candidate)
+    crate::profile_command::publish_grant(profile,grant,
+        |_:&P, _:&G| -> (r:bool) ensures r == present { present },
+        |selected:P| -> (r:GrantPublication<P,G>) ensures r == GrantPublication::Reuse(selected) {
+            GrantPublication::Reuse(selected)
         },
-        |selected:P| -> (r:CommandPublication<P>) ensures r == CommandPublication::Reuse(selected) {
-            CommandPublication::Reuse(selected)
-        },
-        |selected:P, candidate:u64| -> (r:CommandPublication<P>)
-            ensures r == CommandPublication::Save(selected,candidate,saved),
-        { CommandPublication::Save(selected,candidate,saved) })
+        |selected:P, candidate:G| -> (r:GrantPublication<P,G>)
+            ensures r == GrantPublication::Save(selected,candidate,saved),
+        { GrantPublication::Save(selected,candidate,saved) })
 }
 
 /// The same loaded registration snapshot gates both cache reuse and the save callback.
 fn admitted_command_transaction<'a>(
     profile:CommandProfile<'a>, caller:(&str,Option<u128>), responder:(&str,Option<u128>),
     grant:u64, existing:Option<u64>, saved:Result<(),u8>,
-) -> (out:Option<CommandPublication<&'a [Registration]>>)
+) -> (out:Option<GrantPublication<&'a [Registration],u64>>)
     ensures out == if current(profile,caller) && current(profile,responder) {
-        Some(if existing == Some(grant) { CommandPublication::Reuse(profile.rows) }
-            else { CommandPublication::Save(profile.rows,grant,saved) })
+        Some(if existing == Some(grant) { GrantPublication::Reuse(profile.rows) }
+            else { GrantPublication::Save(profile.rows,grant,saved) })
     } else { None },
 {
     crate::profile_command::on_current_profile(profile,[caller,responder],current_stamp,
-        |loaded:CommandProfile<'a>| -> (result:CommandPublication<&'a [Registration]>)
-            ensures result == if existing == Some(grant) { CommandPublication::Reuse(loaded.rows) }
-                else { CommandPublication::Save(loaded.rows,grant,saved) },
-        { command_transaction(loaded.rows,grant,existing,saved) })
+        |loaded:CommandProfile<'a>| -> (result:GrantPublication<&'a [Registration],u64>)
+            ensures result == if existing == Some(grant) { GrantPublication::Reuse(loaded.rows) }
+                else { GrantPublication::Save(loaded.rows,grant,saved) },
+        { grant_transaction(loaded.rows,grant,existing == Some(grant),saved) })
+}
+
+/// The egress grant is selected as a capsule and endpoint pair, never as a
+/// profile-wide endpoint. The callback models the native endpoint comparison.
+fn egress_transaction(profile:u64, capsule:u64, endpoint:u64, existing:Option<(u64,u64)>, saved:Result<(),u8>)
+    -> (out:GrantPublication<u64,(u64,u64)>)
+    ensures out == if existing == Some((capsule,endpoint)) { GrantPublication::Reuse(profile) }
+        else { GrantPublication::Save(profile,(capsule,endpoint),saved) },
+{
+    let present = match existing {
+        Some((stored_capsule,stored_endpoint)) => stored_capsule == capsule && stored_endpoint == endpoint,
+        None => false,
+    };
+    grant_transaction(profile,(capsule,endpoint),present,saved)
 }
 
 spec fn fenced(owner:&str,key:&str,retire:Option<(&str,&str)>) -> bool {

@@ -28,7 +28,7 @@ pub(super) fn on_current_profile<P, S: Copy, R, Check, Commit>(
 }
 
 /// Reuse the loaded profile on an exact duplicate, otherwise save that profile with the grant.
-pub(super) fn publish_command<P,G,R>(profile: P, grant: G,
+pub(super) fn publish_grant<P,G,R>(profile: P, grant: G,
     contains: impl FnOnce(&P,&G)->bool,
     reuse: impl FnOnce(P)->R,
     save: impl FnOnce(P,G)->R,

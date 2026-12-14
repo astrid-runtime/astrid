@@ -97,7 +97,7 @@ fn command_image_round_trip(
     ensures out == if !parent_synced { Err(Failure::DirectorySync) }
         else if existing == Some(grant) { Ok(None) } else { Ok(Some((profile,grant))) },
 {
-    crate::profile_command::publish_command(profile,grant,
+    crate::profile_command::publish_grant(profile,grant,
         |_:&u64, candidate:&u64| -> (r:bool) ensures r==(existing==Some(*candidate)) {
             existing==Some(*candidate)
         },
