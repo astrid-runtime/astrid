@@ -142,7 +142,13 @@ impl SignedSocket {
         project: impl FnOnce(&ConnectionIdentity) -> T,
     ) -> Option<T> {
         super::super::request_identity::observe(self.socket.upgrade(), |socket| {
-            socket.with_authority(self.authority.principal_uid, || project(&socket.identity))
+            super::super::request_identity::project_live(
+                socket.identity.as_ref(),
+                self.authority.principal_uid,
+                |identity, uid| socket.directory.try_guard_binding(&identity.principal, uid),
+                || socket.session.hold_live(),
+                |identity, _binding, _live| project(identity),
+            )
         })
     }
 

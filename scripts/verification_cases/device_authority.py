@@ -7,6 +7,16 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "signed request identity may omit the reason for refusal",
+        Path("crates/astrid-capsule/src/engine/wasm/request_identity.rs"),
+        lambda text: replace_once(
+            text,
+            "out.is_none() ==> bind.ensures((identity,uid),None)\n            || hold_live.ensures((),None),",
+            "true,",
+        ),
+        Path("verification/hosted_request_identity.rs"),
+    )
+    yield (
         "request context may return the wrong selected identity field",
         Path("crates/astrid-capsule/src/engine/wasm/request_identity.rs"),
         lambda text: replace_once(text, "Field::Owner => owner.ensures((identity,),out),", "Field::Owner => true,"),

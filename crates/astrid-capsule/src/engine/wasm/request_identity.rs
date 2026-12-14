@@ -42,6 +42,32 @@ pub(super) fn observe<S,I,P>(socket:Option<S>, project:P) -> (out:Option<I>)
     project(&socket)
 }
 
+/// Render the selected identity under both its principal binding and the
+/// selected session's retirement guard.
+pub(super) fn project_live<I, U, B, L, T>(
+    identity: &I, uid: U,
+    bind: impl FnOnce(&I,U) -> Option<B>,
+    hold_live: impl FnOnce() -> Option<L>,
+    render: impl FnOnce(&I,&B,&L) -> T,
+) -> (out: Option<T>)
+    requires bind.requires((identity,uid)), hold_live.requires(()),
+        forall|b:B,l:L| #[trigger] bind.ensures((identity,uid),Some(b))
+            && #[trigger] hold_live.ensures((),Some(l)) ==> render.requires((identity,&b,&l)),
+    ensures
+        out.is_none() ==> bind.ensures((identity,uid),None)
+            || hold_live.ensures((),None),
+        forall|value:T| out == Some(value) ==> exists|b:B,l:L|
+            #[trigger] render.ensures((identity,&b,&l),value)
+            && hold_live.ensures((),Some(l))
+            && bind.ensures((identity,uid),Some(b)),
+{
+    let binding = bind(identity,uid)?;
+    let live = hold_live()?;
+    let value = render(identity,&binding,&live);
+    assert(render.ensures((identity,&binding,&live),value));
+    Some(value)
+}
+
 pub(super) enum Source<I> {
     Signed(Option<I>),
     Registered,

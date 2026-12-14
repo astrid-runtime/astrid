@@ -62,6 +62,21 @@ fn read_field(borrowed:u32, typed_slot:u32, signed:bool, acquired:bool, retired:
     )
 }
 
+fn require_signed_identity_refusal<I,U,B,L,T>(
+    identity: &I, uid: U,
+    bind: impl FnOnce(&I,U) -> Option<B>,
+    hold_live: impl FnOnce() -> Option<L>,
+    render: impl FnOnce(&I,&B,&L) -> T,
+) -> (out: Option<T>)
+    requires bind.requires((identity,uid)), hold_live.requires(()),
+        forall|b:B,l:L| #[trigger] bind.ensures((identity,uid),Some(b))
+            && #[trigger] hold_live.ensures((),Some(l)) ==> render.requires((identity,&b,&l)),
+    ensures out.is_none() ==> bind.ensures((identity,uid),None)
+        || hold_live.ensures((),None),
+{
+    crate::request_identity::project_live(identity,uid,bind,hold_live,render)
+}
+
 /// An open receiver retained by a projection bars acknowledgement exactly when
 /// its channel belongs to a matching serving slot in the registry snapshot.
 /// Channel identity and the native watch receiver count are adapter inputs.
