@@ -136,6 +136,8 @@ pub(in crate::engine::wasm::host::process) struct SpawnParams {
 pub struct PersistentProcessRegistry {
     entries: Mutex<HashMap<IdHash, PersistentEntry>>,
     monitors: TaskTracker,
+    #[cfg(all(test, unix))]
+    rejected_exit: Mutex<Option<entry::RejectedExitGate>>,
     /// Per-registry random key for the keyed BLAKE3 id hash, so the stored
     /// map keys are not a precomputable function of the token alone.
     hash_key: [u8; 32],
@@ -165,9 +167,22 @@ impl LaunchReservation<'_> {
     }
 
     pub(super) fn retire(self, child: tokio::process::Child, cleanup: ExitCleanup) {
+        #[cfg(all(test, unix))]
+        let exit_gate = self
+            .registry
+            .rejected_exit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         self.registry.runtime.spawn(async move {
             let _reservation = self.token;
-            entry::retire_rejected(child, cleanup).await;
+            entry::retire_rejected(
+                child,
+                cleanup,
+                #[cfg(all(test, unix))]
+                exit_gate,
+            )
+            .await;
         });
     }
 }
@@ -183,6 +198,8 @@ impl PersistentProcessRegistry {
         Self {
             entries: Mutex::new(HashMap::new()),
             monitors: TaskTracker::new(),
+            #[cfg(all(test, unix))]
+            rejected_exit: Mutex::new(None),
             hash_key,
             runtime,
         }

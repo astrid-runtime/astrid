@@ -500,10 +500,28 @@ pub(super) fn spawn_ring_reader<R>(
     });
 }
 
+#[cfg(all(test, unix))]
+pub(super) struct RejectedExitGate {
+    pub(super) started: tokio::sync::oneshot::Sender<()>,
+    pub(super) release: tokio::sync::oneshot::Receiver<()>,
+}
+
 /// Retain cleanup resources until the rejected child exits or custody is lost.
-pub(super) async fn retire_rejected(mut child: tokio::process::Child, cleanup: ExitCleanup) {
+pub(super) async fn retire_rejected(
+    mut child: tokio::process::Child,
+    cleanup: ExitCleanup,
+    #[cfg(all(test, unix))] mut exit_gate: Option<RejectedExitGate>,
+) {
     loop {
-        match retire_child(&mut child).await {
+        let exit = async {
+            #[cfg(all(test, unix))]
+            if let Some(gate) = exit_gate.take() {
+                let _ = gate.started.send(());
+                let _ = gate.release.await;
+            }
+            retire_child(&mut child).await
+        };
+        match exit.await {
             Ok(_) => break,
             Err(error) if observation_lost(&error) => {
                 release_unobserved(child, true);
