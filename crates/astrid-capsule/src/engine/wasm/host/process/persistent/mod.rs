@@ -57,6 +57,7 @@ mod retirement;
 mod ring;
 mod selection;
 pub(super) mod signal_target;
+mod stdin_custody;
 pub(super) use admission::admit_and_prepare;
 use selection::Selection;
 
@@ -85,6 +86,7 @@ use entry::{
 };
 use ids::mint_id;
 use ring::{LogRing, Stream, decode_cursor, encode_cursor};
+use stdin_custody::Stdin;
 
 /// Keyed-hash map key derived from a `process-id` token.
 type IdHash = [u8; 32];
@@ -103,7 +105,8 @@ impl Drop for CheckedOutStdin {
             self.core
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .stdin_open = false;
+                .stdin
+                .close();
         }
     }
 }
@@ -257,14 +260,9 @@ impl PersistentProcessRegistry {
             exited_at: None,
             stdout: LogRing::new(log_ring, overflow),
             stderr: LogRing::new(log_ring, overflow),
-            stdin: p.stdin,
-            stdin_open: false,
+            stdin: Stdin::new(p.stdin),
             last_touch: Instant::now(),
         }));
-        {
-            let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-            c.stdin_open = c.stdin.is_some();
-        }
         spawn_ring_reader(&self.runtime, p.stdout, Arc::clone(&core), Stream::Out);
         spawn_ring_reader(&self.runtime, p.stderr, Arc::clone(&core), Stream::Err);
         let (exit_tx, exit_rx) = watch::channel::<Option<entry::ExitRecord>>(None);
@@ -470,10 +468,7 @@ impl PersistentProcessRegistry {
         // Take the pipe out under the lock, write outside it, restore it.
         let pipe = {
             let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-            if !c.stdin_open {
-                return Err(ErrorCode::Closed);
-            }
-            c.stdin.take().ok_or(ErrorCode::Closed)?
+            c.stdin.checkout().ok_or(ErrorCode::Closed)?
         };
         let mut checkout = CheckedOutStdin {
             core: Arc::clone(&core),
@@ -482,19 +477,13 @@ impl PersistentProcessRegistry {
         let Some(pipe) = checkout.pipe.as_mut() else {
             return Err(ErrorCode::Closed);
         };
-        let res = pipe.write_all(data).await;
+        let result = pipe.write_all(data).await;
+        let pipe = checkout.pipe.take().ok_or(ErrorCode::Closed)?;
         let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-        match res {
-            Ok(()) if c.stdin_open => {
-                c.stdin = checkout.pipe.take();
-                Ok(data.len() as u32)
-            },
-            Ok(()) => Ok(data.len() as u32), // closed concurrently; drop pipe
-            Err(_) => {
-                c.stdin_open = false;
-                Err(ErrorCode::Closed)
-            },
-        }
+        c.stdin.finish(pipe, result.is_ok());
+        result
+            .map(|()| data.len() as u32)
+            .map_err(|_| ErrorCode::Closed)
     }
 
     /// Close stdin (child sees EOF). Idempotent.
@@ -506,8 +495,7 @@ impl PersistentProcessRegistry {
     ) -> Result<(), ErrorCode> {
         let core = self.resolve(id, principal, capsule_id)?.core;
         let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-        c.stdin = None;
-        c.stdin_open = false;
+        c.stdin.close();
         Ok(())
     }
 

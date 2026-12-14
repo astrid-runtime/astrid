@@ -69,6 +69,32 @@ fn confirmed_persistent_stop<E,T,R,F:FnOnce(u32)->R>(
     Ok(crate::process_exit_confirmation::finish_confirmed(key,exit,remove))
 }
 
+/// A checked-out pipe is exclusive. Retirement or close prevents restoration.
+fn persistent_stdin_custody<P>(pipe: P, close_during_write: bool, written: bool)
+    -> (out: crate::process_stdin_custody::Stdin<P>)
+    ensures out == if written && !close_during_write {
+        crate::process_stdin_custody::Stdin::Idle(pipe)
+    } else {
+        crate::process_stdin_custody::Stdin::Closed
+    },
+{
+    use crate::process_stdin_custody::Stdin;
+    let mut slot = Stdin::new(Some(pipe));
+    let selected = slot.checkout();
+    assert(selected == Some(pipe));
+    let competing = slot.checkout();
+    assert(competing.is_none());
+    if close_during_write {
+        slot.close();
+        let open = slot.is_open();
+        assert(!open);
+    }
+    if let Some(selected) = selected {
+        slot.finish(selected, written);
+    }
+    slot
+}
+
 struct Entry<T> { creator: Vec<u8>, package: Vec<u8>, target: T }
 
 fn resolve<'a,T>(entries: &'a HashMap<[u8;32],Entry<T>>, key: &[u8;32],

@@ -48,6 +48,16 @@ def consumer_defects():
         lambda s: replace_once(s, "!running ==> out == Ok(false),", "true,"),
         Path("verification/hosted_process_selection.rs"),
     )
+    yield (
+        "persistent stdin can be restored after close",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/stdin_custody.rs"),
+        lambda s: replace_once(
+            s,
+            "ensures *final(self) == if written && *old(self) is Writing",
+            "ensures *old(self) is Writing ==> *final(self) == if written",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
     yield from persistent_process.defects()
     yield from workspace_commit.defects()
     yield from file_descriptor.defects()

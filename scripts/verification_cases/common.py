@@ -449,6 +449,7 @@ INPUTS = [
     Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/publication.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/reap.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/signal_target.rs"),
+    Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/stdin_custody.rs"),
     Path("crates/astrid-capsule/src/registry_keys.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/process/tracker_registry.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/cleanup.rs"),

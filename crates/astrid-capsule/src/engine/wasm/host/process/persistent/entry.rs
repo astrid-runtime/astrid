@@ -14,6 +14,7 @@ use crate::engine::wasm::bindings::astrid::process1_1_0::host::{
 };
 
 use super::ring::{LogRing, Stream};
+use super::stdin_custody::Stdin;
 
 /// Terminal state recorded by the monitor task when the child exits.
 #[derive(Clone, Copy)]
@@ -65,8 +66,7 @@ pub(super) struct ProcessCore {
     pub(super) exited_at: Option<Instant>,
     pub(super) stdout: LogRing,
     pub(super) stderr: LogRing,
-    pub(super) stdin: Option<tokio::process::ChildStdin>,
-    pub(super) stdin_open: bool,
+    pub(super) stdin: Stdin<tokio::process::ChildStdin>,
     pub(super) last_touch: Instant,
 }
 
@@ -129,7 +129,7 @@ impl PersistentEntry {
             idle_ms: now.saturating_duration_since(c.last_touch).as_millis() as u64,
             buffered_bytes: (c.stdout.len() + c.stderr.len()) as u64,
             bytes_dropped: c.stdout.overflow_dropped + c.stderr.overflow_dropped,
-            stdin_open: c.stdin_open,
+            stdin_open: c.stdin.is_open(),
             cpu_ms: None,         // (NOT YET POPULATED — see WIT)
             mem_bytes_peak: None, // (NOT YET POPULATED — see WIT)
         }
@@ -403,8 +403,7 @@ pub(super) fn spawn_monitor(
                         state.phase = Phase::Unobserved;
                         state.exit = None;
                         state.exited_at = Some(Instant::now());
-                        state.stdin = None;
-                        state.stdin_open = false;
+                        state.stdin.close();
                         release_unobserved(child, observation_lost(&error));
                     }
                     // Wake existing waiters after publishing the loss. The monitor
@@ -426,8 +425,7 @@ pub(super) fn spawn_monitor(
                 c.phase = Phase::Exited;
                 c.exit = Some(record);
                 c.exited_at = Some(Instant::now());
-                c.stdin = None;
-                c.stdin_open = false;
+                c.stdin.close();
             }
             let _ = exit_tx.send(Some(record));
             if let Some(mount) = cleanup.storage_mount {

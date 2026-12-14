@@ -582,7 +582,7 @@ async fn cancelled_blocked_stdin_write_closes_the_checked_out_pipe() {
 
     let core = reg.resolve(&id, &principal, "cap").unwrap().core;
     assert!(
-        !core.lock().unwrap().stdin_open,
+        !core.lock().unwrap().stdin.is_open(),
         "dropped write must publish a closed stdin"
     );
     assert!(matches!(
@@ -619,7 +619,7 @@ async fn host_stdin_write_unblocks_when_its_principal_is_cancelled() {
 
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if core.lock().unwrap().stdin.is_none() {
+            if matches!(core.lock().unwrap().stdin, super::Stdin::Writing) {
                 break;
             }
             tokio::task::yield_now().await;
@@ -633,7 +633,7 @@ async fn host_stdin_write_unblocks_when_its_principal_is_cancelled() {
         .expect("cancelled host write must not stall retirement")
         .expect("host task joins");
     assert!(matches!(result, Err(ErrorCode::Cancelled)));
-    assert!(!core.lock().unwrap().stdin_open);
+    assert!(!core.lock().unwrap().stdin.is_open());
     registry.shutdown_for(&principal);
 }
 

@@ -179,6 +179,8 @@ mod process_publication;
 mod process_reap;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/signal_target.rs"]
 mod signal_target;
+#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/stdin_custody.rs"]
+mod process_stdin_custody;
 mod hosted_process_selection;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"]
 mod entropy_admission;
