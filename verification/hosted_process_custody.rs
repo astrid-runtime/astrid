@@ -87,7 +87,7 @@ fn require_cancelled_stdin_checkout<Row, Pipe, Close, Dispose>(
     crate::process_stdin_custody::cancel_checkout(row, pipe, close, dispose);
 }
 
-fn require_admitted_stdin_dispatch<G, Input, R, E, Run: FnOnce(&G, Input) -> Option<Result<R, E>>>(
+fn require_admitted_process_dispatch<G, Input, R, E, Run: FnOnce(&G, Input) -> Option<Result<R, E>>>(
     admission: Result<G, E>, input: Input, run: Run, cancelled: E,
 ) -> (out: Result<(G, Result<R, E>), E>)
     requires admission matches Ok(guard) ==> run.requires((&guard, input)),
@@ -98,7 +98,7 @@ fn require_admitted_stdin_dispatch<G, Input, R, E, Run: FnOnce(&G, Input) -> Opt
                 || (run.ensures((&guard, input), None) && result == Err(cancelled))),
     },
 {
-    crate::spawn_admission::run_admitted_stdin(admission, input, run, cancelled)
+    crate::spawn_admission::run_admitted_operation(admission, input, run, cancelled)
 }
 
 fn require_stdin_write_completion<P, E>(

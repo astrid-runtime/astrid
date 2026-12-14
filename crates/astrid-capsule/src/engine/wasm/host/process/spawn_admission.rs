@@ -58,8 +58,8 @@ pub(super) fn observe_child_pid<'a, P: ?Sized, C: ?Sized + 'a, Child, Pid>(
     pid(target)
 }
 
-/// Dispatch a bounded stdin operation with its admitted guard and original request.
-pub(super) fn run_admitted_stdin<G, Input, R, E, Run: FnOnce(&G, Input) -> Option<Result<R, E>>>(
+/// Dispatch a bounded process operation with its admitted guard and original request.
+pub(super) fn run_admitted_operation<G, Input, R, E, Run: FnOnce(&G, Input) -> Option<Result<R, E>>>(
     admission: Result<G, E>, input: Input, run: Run, cancelled: E,
 ) -> (out: Result<(G, Result<R, E>), E>)
     requires admission matches Ok(guard) ==> run.requires((&guard, input)),

@@ -46,7 +46,7 @@ def defects():
         Path("verification/hosted_process_custody.rs"),
     )
     yield (
-        "persistent stdin dispatch may return a different invocation guard",
+        "persistent process dispatch may return a different invocation guard",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(
             text,
