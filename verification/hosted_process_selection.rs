@@ -658,6 +658,29 @@ fn publish_child<T>(entries: &mut HashMap<[u8;32],Entry<(u8,T)>>, keys: &[[u8;32
     result
 }
 
+/// The monitor receives the exact child, cleanup and token before that token
+/// can reach the live registry or its failed-publication cancellation path.
+fn monitor_token_for_publication<C,R,T,Start:FnOnce(C,R,&T)>(
+    child:C, cleanup:R, token:T, start:Start,
+) -> (out:T)
+    requires start.requires((child,cleanup,&token)),
+    ensures out == token, start.ensures((child,cleanup,&out),()),
+{
+    crate::process_publication::start_monitor(child,cleanup,token,start)
+}
+
+/// An exhausted publication can request termination only through the token
+/// belonging to the monitor that received this launch's child and cleanup.
+fn cancel_unpublished_monitor<C,R,T,Start:FnOnce(C,R,&T),Cancel:FnOnce(T)>(
+    child:C, cleanup:R, token:T, start:Start, cancel:Cancel,
+)
+    requires start.requires((child,cleanup,&token)), cancel.requires((token,)),
+    ensures start.ensures((child,cleanup,&token),()), cancel.ensures((token,),()),
+{
+    let token = monitor_token_for_publication(child,cleanup,token,start);
+    crate::process_reap::request_termination(token,cancel);
+}
+
 // Resolve the token just published, allowing the next caller to differ from
 // the creator. The old digest map may already contain other tenants' tokens.
 fn publish_then_lookup<T:Copy>(entries: &mut HashMap<[u8;32],Entry<(u8,T)>>,

@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent monitor startup loses the child, cleanup and token binding",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/publication.rs"),
+        lambda text: replace_once(
+            text,
+            "ensures published_token == token, start.ensures((child, cleanup, &token), ()),",
+            "ensures published_token == token,",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent launch PID can differ from the newly spawned child's observation",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(

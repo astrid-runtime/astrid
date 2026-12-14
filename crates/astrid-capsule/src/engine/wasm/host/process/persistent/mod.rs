@@ -286,17 +286,23 @@ impl PersistentProcessRegistry {
             },
         );
         let (exit_tx, exit_rx) = watch::channel::<Option<entry::ExitRecord>>(None);
-        let terminate = CancellationToken::new();
-        spawn_monitor(
-            &self.monitors,
-            &self.runtime,
+        let terminate = publication::start_monitor(
             p.child,
-            Arc::clone(&core),
-            exit_tx,
-            terminate.clone(),
             ExitCleanup {
                 injection: p.injection_guard,
                 storage_mount: p.process_storage_mount,
+            },
+            CancellationToken::new(),
+            |child, cleanup, terminate| {
+                spawn_monitor(
+                    &self.monitors,
+                    &self.runtime,
+                    child,
+                    Arc::clone(&core),
+                    exit_tx,
+                    terminate.clone(),
+                    cleanup,
+                );
             },
         );
 

@@ -8,6 +8,18 @@ use vstd::{
 };
 
 verus! {
+/// Hand the child and cleanup to its monitor before releasing the same token
+/// for publication. A failed publication uses that token to stop the monitor.
+pub(super) fn start_monitor<C, R, T, Start: FnOnce(C, R, &T)>(
+    child: C, cleanup: R, token: T, start: Start,
+) -> (published_token: T)
+    requires start.requires((child, cleanup, &token)),
+    ensures published_token == token, start.ensures((child, cleanup, &token), ()),
+{
+    start(child, cleanup, &token);
+    token
+}
+
 // One initial token and at most eight retries.
 pub(super) const TOKEN_ATTEMPTS: u8 = 9;
 
