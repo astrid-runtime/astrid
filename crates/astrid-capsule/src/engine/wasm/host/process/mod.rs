@@ -742,74 +742,67 @@ impl process::Host for HostState {
                 return result;
             },
         };
-        // Reject a missing/zero pid: `killpg(0)` / `kill(0)` would target the
-        // daemon's OWN process group. Retire an unsignalable child under
-        // the reserved tracker before releasing its cleanup resources.
-        let Some(os_pid) = spawn_admission::persistent_child_pid(&child, tokio::process::Child::id)
-        else {
-            let result: Result<String, ErrorCode> = Err(ErrorCode::Unknown(
-                "spawn-persistent: child has no usable pid".to_string(),
-            ));
-            audit_process(
-                self,
-                "astrid:process/host.spawn-persistent",
-                &cmd_for_audit,
-                &result,
-            );
-            launch.retire(
-                child,
-                persistent::ExitCleanup {
-                    injection: Some(prepared.guard),
-                    storage_mount: process_mount,
-                },
-            );
-            return result;
-        };
-        let Some((stdout, stderr)) =
-            persistent::log_window::pipe_pair(child.stdout.take(), child.stderr.take())
-        else {
-            launch.retire(
-                child,
-                persistent::ExitCleanup {
-                    injection: Some(prepared.guard),
-                    storage_mount: process_mount,
-                },
-            );
-            return Err(ErrorCode::Unknown(
-                "spawn-persistent: missing stdio pipes".to_string(),
-            ));
-        };
-        let mut stdin = child.stdin.take();
+        let prepublication = (|| {
+            // A zero PID would target the daemon's own process group.
+            let Some(os_pid) =
+                spawn_admission::persistent_child_pid(&child, tokio::process::Child::id)
+            else {
+                let error =
+                    ErrorCode::Unknown("spawn-persistent: child has no usable pid".to_string());
+                audit_process(
+                    self,
+                    "astrid:process/host.spawn-persistent",
+                    &cmd_for_audit,
+                    &Err::<String, _>(error.clone()),
+                );
+                return Err(error);
+            };
+            let Some((stdout, stderr)) =
+                persistent::log_window::pipe_pair(child.stdout.take(), child.stderr.take())
+            else {
+                return Err(ErrorCode::Unknown(
+                    "spawn-persistent: missing stdio pipes".to_string(),
+                ));
+            };
+            let mut stdin = child.stdin.take();
 
-        // Write the optional stdin prelude before registry publication.
-        // The helper kills the whole group on failure or cancellation.
-        if let (Some(prelude), Some(pipe)) = (request.stdin.clone(), stdin.take()) {
-            let cancel = self.effective_cancel_token();
-            match persistent_command::write_prelude(
-                &mut child, pipe, prelude, &handle, &semaphore, &cancel,
-            ) {
-                Ok(pipe) => stdin = Some(pipe),
-                Err(error) => {
-                    let result: Result<String, ErrorCode> = Err(error);
-                    audit_process(
-                        self,
-                        "astrid:process/host.spawn-persistent",
-                        &cmd_for_audit,
-                        &result,
-                    );
-                    launch.retire(
-                        child,
-                        persistent::ExitCleanup {
-                            injection: Some(prepared.guard),
-                            storage_mount: process_mount,
-                        },
-                    );
-                    return result;
-                },
+            // Write the optional stdin prelude before registry publication.
+            // The helper kills the whole group on failure or cancellation.
+            if let (Some(prelude), Some(pipe)) = (request.stdin.clone(), stdin.take()) {
+                let cancel = self.effective_cancel_token();
+                stdin = Some(
+                    persistent_command::write_prelude(
+                        &mut child, pipe, prelude, &handle, &semaphore, &cancel,
+                    )
+                    .inspect_err(|error| {
+                        audit_process(
+                            self,
+                            "astrid:process/host.spawn-persistent",
+                            &cmd_for_audit,
+                            &Err::<String, _>(error.clone()),
+                        );
+                    })?,
+                );
             }
-        }
-        let stdin_for_registry =
-            persistent::stdin_custody::retain_pipe(request.keep_stdin_open, stdin);
+            let stdin = persistent::stdin_custody::retain_pipe(request.keep_stdin_open, stdin);
+            Ok((os_pid, stdout, stderr, stdin))
+        })();
+        let custody = (
+            launch,
+            child,
+            persistent::ExitCleanup {
+                injection: Some(prepared.guard),
+                storage_mount: process_mount,
+            },
+        );
+        let ((launch, child, cleanup), (os_pid, stdout, stderr, stdin)) =
+            spawn_admission::finish_prepublication(
+                custody,
+                prepublication,
+                |(launch, child, cleanup)| {
+                    launch.retire(child, cleanup);
+                },
+            )?;
 
         let command = format!("{} {}", request.cmd, request.args.join(" "));
         let injection_audit = prepared.audit;
@@ -821,7 +814,7 @@ impl process::Host for HostState {
             child,
             stdout,
             stderr,
-            stdin: stdin_for_registry,
+            stdin,
             concurrent_cap: effective_cap,
             label: request.label.clone(),
             overflow: request.overflow,
@@ -829,8 +822,8 @@ impl process::Host for HostState {
             max_lifetime_ms: request.max_lifetime_ms,
             idle_timeout_ms: request.idle_timeout_ms,
             exit_retention_ms: request.exit_retention_ms,
-            injection_guard: Some(prepared.guard),
-            process_storage_mount: process_mount,
+            injection_guard: cleanup.injection,
+            process_storage_mount: cleanup.storage_mount,
         });
         if !injection_audit.is_empty() {
             audit_process_injections(

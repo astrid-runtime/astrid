@@ -719,6 +719,18 @@ fn monitor_token_for_publication<C,R,T,Start:FnOnce(C,R,&T)>(
     crate::process_publication::start_monitor(child,cleanup,token,start)
 }
 
+fn require_prepublication_custody<C, P, E, Retire: FnOnce(C)>(
+    custody: C, prepared: Result<P, E>, retire: Retire,
+) -> (out: Result<(C, P), E>)
+    requires prepared.is_err() ==> retire.requires((custody,)),
+    ensures match prepared {
+        Ok(fields) => out == Ok((custody, fields)),
+        Err(error) => out == Err(error) && retire.ensures((custody,), ()),
+    },
+{
+    crate::spawn_admission::finish_prepublication(custody, prepared, retire)
+}
+
 fn require_reserved_spawn<R, C, P, E, Authorize, Spawn>(
     reservation: Result<R, E>, command: Result<C, E>, authorize: Authorize, spawn: Spawn,
 ) -> (out: Result<(R, P), E>)

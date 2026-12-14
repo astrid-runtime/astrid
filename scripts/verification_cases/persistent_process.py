@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent prepublication refusal may lose the exact custody handed to retirement",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "Err(error) => out == Err(error) && retire.ensures((custody,), ()),",
+            "Err(error) => out == Err(error),",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent spawn may return a different shutdown reservation",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(

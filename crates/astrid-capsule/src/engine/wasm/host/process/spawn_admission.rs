@@ -89,6 +89,25 @@ pub(super) fn spawn_reserved<R, C, P, E, Authorize, Spawn>(
     Ok((original, child))
 }
 
+/// Keep custody on success and hand the exact pending launch to retirement on refusal.
+pub(super) fn finish_prepublication<C, P, E, Retire: FnOnce(C)>(
+    custody: C, prepared: Result<P, E>, retire: Retire,
+) -> (out: Result<(C, P), E>)
+    requires prepared.is_err() ==> retire.requires((custody,)),
+    ensures match prepared {
+        Ok(fields) => out == Ok((custody, fields)),
+        Err(error) => out == Err(error) && retire.ensures((custody,), ()),
+    },
+{
+    match prepared {
+        Ok(fields) => Ok((custody, fields)),
+        Err(error) => {
+            retire(custody);
+            Err(error)
+        },
+    }
+}
+
 /// Read the newly spawned child's PID and reject an unusable value before publication.
 pub(super) fn persistent_child_pid<C, Pid: FnOnce(&C) -> Option<u32>>(
     child: &C, observed_pid: Pid,
