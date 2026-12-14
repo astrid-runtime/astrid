@@ -574,9 +574,10 @@ fn restart_record_retirement_requires_positive_absence<E: Copy>(
     },
 {
     crate::process_restart_identity::retire_after_root_absence(
-        || -> (result: Result<(), E>) ensures result == fence { fence },
-        || -> (result: Result<bool, E>) ensures result == absence { absence },
-        || -> (result: Result<(), E>) ensures result == retirement { retirement },
+        &35u64,
+        |target: &u64| -> (result: Result<(), E>) requires *target == 35 ensures result == fence { fence },
+        |target: &u64| -> (result: Result<bool, E>) requires *target == 35 ensures result == absence { absence },
+        |target: &u64| -> (result: Result<(), E>) requires *target == 35 ensures result == retirement { retirement },
         occupied,
     )
 }
@@ -605,7 +606,8 @@ fn restart_records_retire_after_fenced_absence<E: Copy>(
         },
     },
 {
-    let retire_records = || -> (outcome: Result<(), E>)
+    let retire_records = |target: &u64| -> (outcome: Result<(), E>)
+        requires *target == 35,
         ensures outcome == match intent_removal {
             Err(error) => Err(error),
             Ok(()) => match intent_fence {
@@ -618,7 +620,7 @@ fn restart_records_retire_after_fenced_absence<E: Copy>(
         },
         {
             crate::process_restart_identity::retire_reclaim_records(
-                &35u64,
+                target,
                 &true,
                 &false,
                 |parent: &u64, intent: &bool| -> (outcome: Result<(), E>)
@@ -632,8 +634,9 @@ fn restart_records_retire_after_fenced_absence<E: Copy>(
             )
         };
     crate::process_restart_identity::retire_after_root_absence(
-        || -> (outcome: Result<(), E>) ensures outcome == root_fence { root_fence },
-        || -> (outcome: Result<bool, E>) ensures outcome == absence { absence },
+        &35u64,
+        |target: &u64| -> (outcome: Result<(), E>) requires *target == 35 ensures outcome == root_fence { root_fence },
+        |target: &u64| -> (outcome: Result<bool, E>) requires *target == 35 ensures outcome == absence { absence },
         retire_records,
         occupied,
     )

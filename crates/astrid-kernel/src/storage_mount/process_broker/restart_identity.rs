@@ -952,28 +952,28 @@ pub(super) fn drain_before_reopening_receipts<T: Copy, R, E, Drain, Reopen, Miss
 
 /// Admit terminal record removal only after fencing and rechecking root absence.
 #[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
-pub(super) fn retire_after_root_absence<E, Fence, Observe, Retire>(
-    fence: Fence, observe_absence: Observe, retire: Retire, occupied: E,
+pub(super) fn retire_after_root_absence<T, E, Fence, Observe, Retire>(
+    target: &T, fence: Fence, observe_absence: Observe, retire: Retire, occupied: E,
 ) -> (result: Result<(), E>)
-    where Fence: FnOnce() -> Result<(), E>, Observe: FnOnce() -> Result<bool, E>,
-        Retire: FnOnce() -> Result<(), E>,
-    requires fence.requires(()), observe_absence.requires(()), retire.requires(()),
+    where Fence: FnOnce(&T) -> Result<(), E>, Observe: FnOnce(&T) -> Result<bool, E>,
+        Retire: FnOnce(&T) -> Result<(), E>,
+    requires fence.requires((target,)), observe_absence.requires((target,)), retire.requires((target,)),
     ensures
-        (result.is_err() && fence.ensures((), result))
-        || (fence.ensures((), Ok(())) && (
-            (result matches Err(error) && observe_absence.ensures((), Err(error)))
-            || (observe_absence.ensures((), Ok(false)) && result == Err(occupied))
-            || (observe_absence.ensures((), Ok(true)) && retire.ensures((), result))
+        (result.is_err() && fence.ensures((target,), result))
+        || (fence.ensures((target,), Ok(())) && (
+            (result matches Err(error) && observe_absence.ensures((target,), Err(error)))
+            || (observe_absence.ensures((target,), Ok(false)) && result == Err(occupied))
+            || (observe_absence.ensures((target,), Ok(true)) && retire.ensures((target,), result))
         )),
 {
-    let synced = fence();
-    assert(fence.ensures((), synced));
-    synced?;
-    let observed = observe_absence();
-    assert(observe_absence.ensures((), observed));
+    let root_fenced = fence(target);
+    assert(fence.ensures((target,), root_fenced));
+    root_fenced?;
+    let observed = observe_absence(target);
+    assert(observe_absence.ensures((target,), observed));
     if observed? {
-        let result = retire();
-        assert(retire.ensures((), result));
+        let result = retire(target);
+        assert(retire.ensures((target,), result));
         result
     } else {
         Err(occupied)

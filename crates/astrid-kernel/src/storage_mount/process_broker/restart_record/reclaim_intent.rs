@@ -449,16 +449,18 @@ fn resume_unix_receipts(
         },
     }
 
+    let observed_root_names = (&selected_parent, [original.as_str(), retired.as_str()]);
     retire_after_root_absence(
-        || sync_parent(&selected_parent),
-        || {
+        &observed_root_names,
+        |(parent, _): &(&_, [_; 2])| sync_parent(parent),
+        |&(&(directory, identity), names): &(&_, [_; 2])| {
             verify_mount_boundary()?;
-            platform_fs::private_child_names_absent(directory, parent_id, &[&original, &retired])
+            platform_fs::private_child_names_absent(directory, identity, &names)
         },
-        || {
+        |&(parent, _): &(&_, [_; 2])| {
             let intent_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
             retire_reclaim_records(
-                &selected_parent,
+                parent,
                 &(intent_leaf, intent_bytes.as_slice()),
                 &(checkpoint_leaf, snapshot.as_slice()),
                 |&(directory, identity), (leaf, bytes): &(String, &[u8])| {
@@ -732,16 +734,18 @@ fn resume_receipt_removal(
         },
     }
     let sync_parent = || inspection.open_writer()?.sync();
+    let selected_parent = (directory, parent);
     retire_after_root_absence(
-        sync_parent,
-        || Ok(open_retired()?.is_none()),
-        || {
+        &selected_parent,
+        |_| sync_parent(),
+        |_| Ok(open_retired()?.is_none()),
+        |target| {
             // The checkpoint stays discoverable until intent removal is durable.
             let intent_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
             let intent_target = (intent_leaf, intent_bytes.as_slice());
             let checkpoint_target = (drained_name(projection), snapshot.as_slice());
             retire_reclaim_records(
-                &(directory, parent),
+                target,
                 &intent_target,
                 &checkpoint_target,
                 |&(directory, parent), (leaf, bytes): &(String, &[u8])| {

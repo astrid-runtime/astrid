@@ -74,12 +74,12 @@ def defects():
         (
             "restart deletes recovery records without observing root absence",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
-            lambda text: replace_once(text, "let observed = observe_absence();", "let observed = Ok(true);"),
+            lambda text: replace_once(text, "let observed = observe_absence(target);", "let observed = Ok(true);"),
         ),
         (
             "restart deletes recovery records without a successful root fence",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
-            lambda text: replace_once(text, "let synced = fence();", "let synced = Ok(());"),
+            lambda text: replace_once(text, "let root_fenced = fence(target);", "let root_fenced = Ok(());"),
         ),
         (
             "restart deletes its drain checkpoint without a successful intent fence",

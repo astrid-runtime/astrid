@@ -346,7 +346,7 @@ def defects():
         "restart record retirement loses provenance for a failed absence check",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
-            "(result matches Err(error) && observe_absence.ensures((), Err(error)))",
+            "(result matches Err(error) && observe_absence.ensures((target,), Err(error)))",
             "result.is_err()"),
         Path("verification/hosted_projection_diagnostic.rs"),
     )

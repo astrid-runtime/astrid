@@ -143,15 +143,19 @@ fn terminal_replay_needs_absence_observed_after_successful_root_fence() {
     let calls = RefCell::new(Vec::new());
     let replay = |sync_result, observed| {
         retire_after_root_absence(
-            || {
+            &("parent", "original", "retired"),
+            |target| {
+                assert_eq!(*target, ("parent", "original", "retired"));
                 calls.borrow_mut().push("sync");
                 sync_result
             },
-            || {
+            |target| {
+                assert_eq!(*target, ("parent", "original", "retired"));
                 calls.borrow_mut().push("observe");
                 observed
             },
-            || {
+            |target| {
+                assert_eq!(*target, ("parent", "original", "retired"));
                 calls.borrow_mut().push("retire");
                 Ok(())
             },
