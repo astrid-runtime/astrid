@@ -564,42 +564,6 @@ pub(super) fn reclaim_mutation_boundary_clear(
     parent_clear && projection_clear && checkpoint_clear
 }
 
-/// Acquire one snapshot per check and apply every predicate to that snapshot and target.
-#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
-pub(super) fn check_fresh_reclaim_boundary<T, S, E, Read, Parent, Paths, Checkpoint, Changed>(
-    target: &T, read: Read, parent: Parent, paths: Paths, checkpoint: Checkpoint, changed: Changed,
-) -> (out: Result<(), E>)
-    where Read: FnOnce() -> Result<S, E>, Parent: FnOnce(&S, &T) -> bool,
-        Paths: FnOnce(&S, &T) -> bool, Checkpoint: FnOnce(&S, &T) -> bool,
-        Changed: FnOnce() -> E,
-    requires read.requires(()), changed.requires(()),
-        forall|snapshot: S| #[trigger] read.ensures((), Ok(snapshot)) ==>
-            parent.requires((&snapshot, target))
-            && paths.requires((&snapshot, target))
-            && checkpoint.requires((&snapshot, target)),
-    ensures match out {
-        Ok(()) => exists|snapshot: S| #[trigger] read.ensures((), Ok(snapshot))
-            && parent.ensures((&snapshot, target), true)
-            && paths.ensures((&snapshot, target), true)
-            && checkpoint.ensures((&snapshot, target), true),
-        Err(error) => read.ensures((), Err(error))
-            || (changed.ensures((), error)
-                && exists|snapshot: S| #[trigger] read.ensures((), Ok(snapshot))
-                    && (parent.ensures((&snapshot, target), false)
-                        || paths.ensures((&snapshot, target), false)
-                        || checkpoint.ensures((&snapshot, target), false))),
-    },
-{
-    let snapshot = read()?;
-    if reclaim_mutation_boundary_clear(
-        parent(&snapshot, target), paths(&snapshot, target), checkpoint(&snapshot, target),
-    ) {
-        Ok(())
-    } else {
-        Err(changed())
-    }
-}
-
 /// Run replay for the selected projection after a clear boundary and a fresh claim.
 #[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
 pub(super) fn replay_clear_reclaim<T: Copy, R, Observe, Claim, Replay>(

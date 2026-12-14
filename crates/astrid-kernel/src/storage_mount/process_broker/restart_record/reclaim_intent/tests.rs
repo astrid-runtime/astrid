@@ -9,51 +9,38 @@ use crate::storage_mount::process_broker::restart_record::{
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn fresh_reclaim_boundary_uses_one_snapshot_for_the_selected_projection() {
-    use super::super::super::restart_identity::check_fresh_reclaim_boundary;
+    use super::super::MountTable;
     use std::cell::Cell;
 
-    let target = ("process-storage", uuid::Uuid::new_v4());
-    let calls = Cell::new(0);
-    for outcome in [
-        Err("read failed"),
-        Ok((false, true, true)),
-        Ok((true, false, true)),
-        Ok((true, true, false)),
-        Ok((true, true, true)),
+    let paths = super::super::super::restart_mount_table::ReclaimPaths {
+        parent: Path::new("/projections"),
+        intent: Path::new("/projections/intent"),
+        original: Path::new("/projections/original"),
+        moved: Path::new("/projections/moved"),
+        checkpoint: Path::new("/projections/checkpoint"),
+    };
+    let reads = Cell::new(0);
+    let error = MountTable::check_fresh_reclaim_boundary(&paths, || {
+        reads.set(reads.get() + 1);
+        Err(io::Error::other("read failed"))
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "read failed");
+    for (mounted, clear) in [
+        ("/projections", false),
+        ("/projections/intent", false),
+        ("/projections/original/child", false),
+        ("/projections/moved/child", false),
+        ("/projections/checkpoint", false),
+        ("/elsewhere", true),
     ] {
-        let read = || {
-            calls.set(calls.get() + 1);
-            outcome
-        };
-        let result = check_fresh_reclaim_boundary(
-            &target,
-            read,
-            |snapshot, selected| {
-                assert_eq!(*selected, target);
-                snapshot.0
-            },
-            |snapshot, selected| {
-                assert_eq!(*selected, target);
-                snapshot.1
-            },
-            |snapshot, selected| {
-                assert_eq!(*selected, target);
-                snapshot.2
-            },
-            || "boundary changed",
-        );
-        assert_eq!(
-            result,
-            outcome.and_then(|flags| {
-                if flags == (true, true, true) {
-                    Ok(())
-                } else {
-                    Err("boundary changed")
-                }
-            })
-        );
+        let outcome = MountTable::check_fresh_reclaim_boundary(&paths, || {
+            reads.set(reads.get() + 1);
+            MountTable::parse(format!("25 24 0:3 / {mounted} rw - tmpfs tmpfs rw\n").as_bytes())
+        });
+        assert_eq!(outcome.is_ok(), clear, "{mounted}");
     }
-    assert_eq!(calls.get(), 5);
+    assert_eq!(reads.get(), 7);
 }
 
 #[test]

@@ -233,6 +233,31 @@ fn require_reclaim_mount_boundary<Inside>(
     )
 }
 
+fn require_fresh_reclaim_snapshot<E, Read, Inside, Changed>(
+    paths: &crate::restart_mount_lookup::ReclaimPaths<&[u8]>, read: Read, inside: Inside, changed: Changed,
+) -> (out: Result<(), E>)
+    where Read: FnOnce() -> Result<Vec<crate::restart_mount_lookup::MountRow>, E>,
+        Inside: Copy + Fn(&crate::restart_mount_lookup::MountRow, &[u8]) -> bool,
+        Changed: FnOnce() -> E,
+    requires read.requires(()), changed.requires(()),
+        forall|rows: Vec<crate::restart_mount_lookup::MountRow>| #[trigger] read.ensures((), Ok(rows)) ==>
+            forall|i: int| 0 <= i < rows.len() ==>
+                inside.requires((&(#[trigger] rows@[i]), paths.original))
+                && inside.requires((&rows@[i], paths.moved)),
+    ensures match out {
+        Ok(()) => exists|rows: Vec<crate::restart_mount_lookup::MountRow>| #[trigger] read.ensures((), Ok(rows))
+            && forall|i: int| 0 <= i < rows.len() ==>
+                (#[trigger] rows@[i]).path@ != paths.parent@
+                && rows@[i].path@ != paths.intent@
+                && rows@[i].path@ != paths.checkpoint@
+                && inside.ensures((&rows@[i], paths.original), false)
+                && inside.ensures((&rows@[i], paths.moved), false),
+        Err(error) => read.ensures((), Err(error)) || changed.ensures((), error),
+    },
+{
+    crate::restart_mount_lookup::check_fresh_reclaim_snapshot(paths, read, inside, changed)
+}
+
 fn require_exact_mount_path_observation(
     rows: &[crate::restart_mount_lookup::MountRow], path: &[u8],
 ) -> (out: crate::restart_mount_lookup::MountObservation)

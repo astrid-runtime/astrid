@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart fresh reclaim admission may lose the observed snapshot",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
+        lambda source: replace_once(
+            source,
+            "Ok(()) => exists|rows: Vec<MountRow>| #[trigger] read.ensures((), Ok(rows))\n            &&",
+            "Ok(()) => exists|rows: Vec<MountRow>| (#[trigger] read.ensures((), Ok(rows)) || true)\n            &&",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart reclaim may report a clear checkpoint despite an observed mount",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
         lambda source: replace_once(

@@ -52,11 +52,11 @@ def defects():
         ),
         (
             "restart can clear a reclaim boundary without its drained checkpoint observation",
-            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
             lambda text: replace_once(
                 text,
-                "parent(&snapshot, target), paths(&snapshot, target), checkpoint(&snapshot, target),",
-                "parent(&snapshot, target), paths(&snapshot, target), true,",
+                "reclaim_mutation_boundary_clear(parent, projection, checkpoint)",
+                "reclaim_mutation_boundary_clear(parent, projection, true)",
             ),
         ),
         (

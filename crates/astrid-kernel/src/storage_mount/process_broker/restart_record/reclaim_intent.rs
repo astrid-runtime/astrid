@@ -322,21 +322,19 @@ pub(super) fn reclaim_unmounted_unix(
     canonical_directory: &Path,
     projection: uuid::Uuid,
 ) -> io::Result<ReclaimProgress> {
-    let target = (canonical_directory, projection);
-    let verify_mount_boundary = || {
-        super::super::restart_identity::check_fresh_reclaim_boundary(
-            &target,
-            || {
-                super::MountTable::read().map(|mounts| {
-                    super::reclaim_mount_boundary(canonical_directory, &mounts, projection)
-                })
-            },
-            |boundary, _| boundary.0,
-            |boundary, _| boundary.1,
-            |boundary, _| boundary.2,
-            || io::Error::new(io::ErrorKind::InvalidData, "reclaim mount boundary changed"),
-        )
+    let intent = canonical_directory.join(name(projection));
+    let original = canonical_directory.join(projection.simple().to_string());
+    let moved = canonical_directory.join(moved_name(projection));
+    let checkpoint = canonical_directory.join(drained_name(projection));
+    let paths = super::super::restart_mount_table::ReclaimPaths {
+        parent: canonical_directory,
+        intent: intent.as_path(),
+        original: original.as_path(),
+        moved: moved.as_path(),
+        checkpoint: checkpoint.as_path(),
     };
+    let verify_mount_boundary =
+        || super::MountTable::check_fresh_reclaim_boundary(&paths, super::MountTable::read);
     reclaim_with_boundary(directory, projection, &verify_mount_boundary)
 }
 

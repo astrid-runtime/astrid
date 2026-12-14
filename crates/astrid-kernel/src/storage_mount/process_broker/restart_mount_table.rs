@@ -11,7 +11,7 @@ pub(super) struct MountTable {
     rows: Vec<MountRow>,
 }
 
-pub(super) use super::restart_mount_lookup::MountObservation;
+pub(super) use super::restart_mount_lookup::{MountObservation, ReclaimPaths};
 
 impl MountTable {
     #[cfg(target_os = "linux")]
@@ -78,6 +78,24 @@ impl MountTable {
             moved.as_os_str().as_bytes(),
             checkpoint.as_os_str().as_bytes(),
             in_subtree,
+        )
+    }
+
+    pub(super) fn check_fresh_reclaim_boundary(
+        paths: &ReclaimPaths<&Path>,
+        read: impl FnOnce() -> io::Result<Self>,
+    ) -> io::Result<()> {
+        super::restart_mount_lookup::check_fresh_reclaim_snapshot(
+            &ReclaimPaths {
+                parent: paths.parent.as_os_str().as_bytes(),
+                intent: paths.intent.as_os_str().as_bytes(),
+                original: paths.original.as_os_str().as_bytes(),
+                moved: paths.moved.as_os_str().as_bytes(),
+                checkpoint: paths.checkpoint.as_os_str().as_bytes(),
+            },
+            || read().map(|table| table.rows),
+            in_subtree,
+            || io::Error::new(io::ErrorKind::InvalidData, "reclaim mount boundary changed"),
         )
     }
 

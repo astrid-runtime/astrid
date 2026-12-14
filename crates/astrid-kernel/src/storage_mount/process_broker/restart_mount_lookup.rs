@@ -1,11 +1,13 @@
 //! Exact snapshot lookups used by restart recovery.
 #[cfg(not(verus_keep_ghost))]
 use super::restart_identity::{
-    reclaim_paths_clear as record_reclaim_paths_clear, record_bytes_equal,
+    reclaim_mutation_boundary_clear, reclaim_paths_clear as record_reclaim_paths_clear,
+    record_bytes_equal,
 };
 #[cfg(verus_keep_ghost)]
 use crate::process_restart_identity::{
-    reclaim_paths_clear as record_reclaim_paths_clear, record_bytes_equal,
+    reclaim_mutation_boundary_clear, reclaim_paths_clear as record_reclaim_paths_clear,
+    record_bytes_equal,
 };
 #[cfg(any(target_os = "linux", test, verus_keep_ghost))]
 use std::num::NonZeroU64;
@@ -361,5 +363,60 @@ pub(super) fn reclaim_mount_boundary<Inside>(
         matches!(observe_mount_path(rows, checkpoint), MountObservation::Absent),
     )
 }
+
+pub(super) struct ReclaimPaths<P> {
+    pub(super) parent: P,
+    pub(super) intent: P,
+    pub(super) original: P,
+    pub(super) moved: P,
+    pub(super) checkpoint: P,
+}
+
+/// Read once and use every boundary decision before permitting mutation.
+pub(super) fn check_fresh_reclaim_snapshot<E, Read, Inside, Changed>(
+    paths: &ReclaimPaths<&[u8]>, read: Read, inside: Inside, changed: Changed,
+) -> (out: Result<(), E>)
+    where Read: FnOnce() -> Result<Vec<MountRow>, E>,
+        Inside: Copy + Fn(&MountRow, &[u8]) -> bool,
+        Changed: FnOnce() -> E,
+    requires read.requires(()), changed.requires(()),
+        forall|rows: Vec<MountRow>| #[trigger] read.ensures((), Ok(rows)) ==>
+            forall|i: int| 0 <= i < rows.len() ==>
+                inside.requires((&(#[trigger] rows@[i]), paths.original))
+                && inside.requires((&rows@[i], paths.moved)),
+    ensures match out {
+        Ok(()) => exists|rows: Vec<MountRow>| #[trigger] read.ensures((), Ok(rows))
+            && forall|i: int| 0 <= i < rows.len() ==>
+                (#[trigger] rows@[i]).path@ != paths.parent@
+                && rows@[i].path@ != paths.intent@
+                && rows@[i].path@ != paths.checkpoint@
+                && inside.ensures((&rows@[i], paths.original), false)
+                && inside.ensures((&rows@[i], paths.moved), false),
+        Err(error) => read.ensures((), Err(error)) || changed.ensures((), error),
+    },
+{
+    let snapshot = read();
+    assert(read.ensures((), snapshot));
+    let rows = snapshot?;
+    let (parent, projection, checkpoint) =
+        reclaim_mount_boundary(&rows, paths.parent, paths.intent, paths.original, paths.moved, paths.checkpoint, inside);
+    if !reclaim_mutation_boundary_clear(parent, projection, checkpoint) {
+        return Err(changed());
+    }
+    proof {
+        assert forall|i: int| 0 <= i < rows.len() implies
+            (#[trigger] rows@[i]).path@ != paths.parent@
+            && rows@[i].path@ != paths.intent@
+            && rows@[i].path@ != paths.checkpoint@
+            && inside.ensures((&rows@[i], paths.original), false)
+            && inside.ensures((&rows@[i], paths.moved), false) by {
+            assert(!at_path(rows@, paths.parent@, i));
+            assert(!at_path(rows@, paths.checkpoint@, i));
+        }
+        assert(read.ensures((), Ok(rows)));
+    }
+    Ok(())
+}
+
 
 }

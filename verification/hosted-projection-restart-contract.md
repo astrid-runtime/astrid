@@ -444,9 +444,11 @@ The native read and writer enforce their own filesystem preconditions. The
 checked handoff reopens receipt cleanup for the same projection only after a
 successful drain. It returns the drain or reopen error, or an explicit error
 if the checkpoint is missing. Unix terminal replay uses the shared checked root decision and takes a fresh mount
-snapshot before each removal. The checked mutation decision requires the
-parent, intent, original tree, relocated tree, and checkpoint to be clear in
-that snapshot. Replay then calls the shared checked parent fence, absence
+snapshot before each removal. The checked mutation decision consumes the
+rows returned by that read and succeeds only when the parent, intent,
+original tree, relocated tree, and checkpoint are clear in those rows.
+A read error reaches the caller unchanged. The native mount observation
+and Unix path-component comparison remain adapter premises. Replay then calls the shared checked parent fence, absence
 observation, and ordered record retirement. Terminal intent and checkpoint
 removal pass the captured parent identity, exact name, and exact bytes as one
 target through the mount guard. The Unix adapter checks bytes and identity
