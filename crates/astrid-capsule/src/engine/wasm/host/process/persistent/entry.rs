@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use astrid_core::principal::PrincipalId;
 use tokio::sync::watch;
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::{sync::CancellationToken, task::task_tracker::TaskTrackerToken};
 
 use crate::engine::wasm::bindings::astrid::process1_1_0::host::{
     ErrorCode, ExitInfo, ProcessInfo, ProcessPhase, ProcessSignal,
@@ -374,7 +374,7 @@ pub(in crate::engine::wasm::host::process) struct ExitCleanup {
 
 /// Own the child until its exit is observed, including on retirement.
 pub(super) fn spawn_monitor(
-    tasks: &TaskTracker,
+    reservation: TaskTrackerToken,
     runtime: &tokio::runtime::Handle,
     mut child: tokio::process::Child,
     core: Arc<Mutex<ProcessCore>>,
@@ -382,63 +382,61 @@ pub(super) fn spawn_monitor(
     terminate: CancellationToken,
     cleanup: ExitCleanup,
 ) {
-    tasks.spawn_on(
-        async move {
-            let os_pid = child.id();
-            // A finished wait wins a tie with retirement: an exit that is
-            // already observable is reported, never replaced by a kill. Only
-            // `ECHILD` is a lost child; any other wait error is retired while
-            // this process still owns it.
-            let status = observe_exit(&mut child, &terminate, |child| Box::pin(child.wait())).await;
-            let record = match status {
-                Ok(status) => ExitRecord {
-                    exit_code: status.code(),
-                    signal: exit_signal(&status),
-                },
-                Err(error) => {
-                    {
-                        // Hold the lock from the store through the release of
-                        // the child. A host call signals a stored pid only under
-                        // this lock and only while the phase is `Running`, so no
-                        // signal can land after the loss is published.
-                        let mut state = core
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        state.phase = Phase::Unobserved;
-                        state.exit = None;
-                        state.exited_at = Some(Instant::now());
-                        state.stdin.close();
-                        release_unobserved(child, observation_lost(&error));
-                    }
-                    // Wake existing waiters after publishing the loss. The monitor
-                    // still owns cleanup until the retained row is released.
-                    drop(exit_tx);
-                    tracing::warn!(?os_pid, %error, "Failed to observe persistent child exit");
-                    // Nothing is signalled from here. The row keeps its resources
-                    // until it is released or swept: that cancels `terminate`, and
-                    // this task then finishes the cleanup it owns.
-                    terminate.cancelled().await;
-                    if let Some(mount) = cleanup.storage_mount {
-                        mount.close_async().await;
-                    }
-                    drop(cleanup.injection);
-                    return;
-                },
-            };
-            if let Ok(mut c) = core.lock() {
-                c.phase = Phase::Exited;
-                c.exit = Some(record);
-                c.exited_at = Some(Instant::now());
-                c.stdin.close();
-            }
-            let _ = exit_tx.send(Some(record));
-            if let Some(mount) = cleanup.storage_mount {
-                mount.close_async().await;
-            }
-            drop(cleanup.injection);
-        },
-        runtime,
-    );
+    runtime.spawn(async move {
+        let _reservation = reservation;
+        let os_pid = child.id();
+        // A finished wait wins a tie with retirement: an exit that is
+        // already observable is reported, never replaced by a kill. Only
+        // `ECHILD` is a lost child; any other wait error is retired while
+        // this process still owns it.
+        let status = observe_exit(&mut child, &terminate, |child| Box::pin(child.wait())).await;
+        let record = match status {
+            Ok(status) => ExitRecord {
+                exit_code: status.code(),
+                signal: exit_signal(&status),
+            },
+            Err(error) => {
+                {
+                    // Hold the lock from the store through the release of
+                    // the child. A host call signals a stored pid only under
+                    // this lock and only while the phase is `Running`, so no
+                    // signal can land after the loss is published.
+                    let mut state = core
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    state.phase = Phase::Unobserved;
+                    state.exit = None;
+                    state.exited_at = Some(Instant::now());
+                    state.stdin.close();
+                    release_unobserved(child, observation_lost(&error));
+                }
+                // Wake existing waiters after publishing the loss. The monitor
+                // still owns cleanup until the retained row is released.
+                drop(exit_tx);
+                tracing::warn!(?os_pid, %error, "Failed to observe persistent child exit");
+                // Nothing is signalled from here. The row keeps its resources
+                // until it is released or swept: that cancels `terminate`, and
+                // this task then finishes the cleanup it owns.
+                terminate.cancelled().await;
+                if let Some(mount) = cleanup.storage_mount {
+                    mount.close_async().await;
+                }
+                drop(cleanup.injection);
+                return;
+            },
+        };
+        if let Ok(mut c) = core.lock() {
+            c.phase = Phase::Exited;
+            c.exit = Some(record);
+            c.exited_at = Some(Instant::now());
+            c.stdin.close();
+        }
+        let _ = exit_tx.send(Some(record));
+        if let Some(mount) = cleanup.storage_mount {
+            mount.close_async().await;
+        }
+        drop(cleanup.injection);
+    });
 }
 
 #[cfg(unix)]
@@ -515,9 +513,9 @@ pub(super) struct RejectedExitGate {
 pub(super) async fn retire_rejected(
     mut child: tokio::process::Child,
     cleanup: ExitCleanup,
-    reservation: tokio_util::task::task_tracker::TaskTrackerToken,
+    reservation: TaskTrackerToken,
     #[cfg(all(test, unix))] mut exit_gate: Option<RejectedExitGate>,
-) -> tokio_util::task::task_tracker::TaskTrackerToken {
+) -> TaskTrackerToken {
     use super::exit_confirmation::{RejectedCleanup, admit_rejected_cleanup};
 
     let mut pending = cleanup;

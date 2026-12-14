@@ -96,11 +96,11 @@ def defects():
         Path("verification/hosted_process_selection.rs"),
     )
     yield (
-        "persistent monitor startup loses the child, cleanup and token binding",
+        "persistent monitor startup loses the child, cleanup, reservation and cancellation binding",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/publication.rs"),
         lambda text: replace_once(
             text,
-            "ensures published_token == token, start.ensures((child, cleanup, &token), ()),",
+            "ensures published_token == token, start.ensures((child, cleanup, reservation, &token), ()),",
             "ensures published_token == token,",
         ),
         Path("verification/hosted_process_selection.rs"),

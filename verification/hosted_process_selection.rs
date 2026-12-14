@@ -710,13 +710,13 @@ fn publish_child<T>(entries: &mut HashMap<[u8;32],Entry<(u8,T)>>, keys: &[[u8;32
 
 /// The monitor receives the exact child, cleanup and token before that token
 /// can reach the live registry or its failed-publication cancellation path.
-fn monitor_token_for_publication<C,R,T,Start:FnOnce(C,R,&T)>(
-    child:C, cleanup:R, token:T, start:Start,
-) -> (out:T)
-    requires start.requires((child,cleanup,&token)),
-    ensures out == token, start.ensures((child,cleanup,&out),()),
+fn monitor_token_for_publication<C, R, T, Reservation, Start: FnOnce(C, R, Reservation, &T)>(
+    child: C, cleanup: R, reservation: Reservation, token: T, start: Start,
+) -> (out: T)
+    requires start.requires((child, cleanup, reservation, &token)),
+    ensures out == token, start.ensures((child, cleanup, reservation, &out), ()),
 {
-    crate::process_publication::start_monitor(child,cleanup,token,start)
+    crate::process_publication::start_monitor(child, cleanup, reservation, token, start)
 }
 
 fn require_rejected_completion<I, R, Dispose: FnOnce(I)>(
@@ -809,13 +809,13 @@ fn require_rejected_retirement_custody<T, C, R, Start: FnOnce(T, C, R)>(
 
 /// An exhausted publication can request termination only through the token
 /// belonging to the monitor that received this launch's child and cleanup.
-fn cancel_unpublished_monitor<C,R,T,Start:FnOnce(C,R,&T),Cancel:FnOnce(T)>(
-    child:C, cleanup:R, token:T, start:Start, cancel:Cancel,
+fn cancel_unpublished_monitor<C,R,T,Reservation,Start:FnOnce(C,R,Reservation,&T),Cancel:FnOnce(T)>(
+    child:C, cleanup:R, reservation:Reservation, token:T, start:Start, cancel:Cancel,
 )
-    requires start.requires((child,cleanup,&token)), cancel.requires((token,)),
-    ensures start.ensures((child,cleanup,&token),()), cancel.ensures((token,),()),
+    requires start.requires((child,cleanup,reservation,&token)), cancel.requires((token,)),
+    ensures start.ensures((child,cleanup,reservation,&token),()), cancel.ensures((token,),()),
 {
-    let token = monitor_token_for_publication(child,cleanup,token,start);
+    let token = monitor_token_for_publication(child,cleanup,reservation,token,start);
     crate::process_reap::request_termination(token,cancel);
 }
 

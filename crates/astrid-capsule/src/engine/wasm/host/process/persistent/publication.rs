@@ -10,13 +10,13 @@ use vstd::{
 verus! {
 /// Hand the child and cleanup to its monitor before releasing the same token
 /// for publication. A failed publication uses that token to stop the monitor.
-pub(super) fn start_monitor<C, R, T, Start: FnOnce(C, R, &T)>(
-    child: C, cleanup: R, token: T, start: Start,
+pub(super) fn start_monitor<C, R, T, Reservation, Start: FnOnce(C, R, Reservation, &T)>(
+    child: C, cleanup: R, reservation: Reservation, token: T, start: Start,
 ) -> (published_token: T)
-    requires start.requires((child, cleanup, &token)),
-    ensures published_token == token, start.ensures((child, cleanup, &token), ()),
+    requires start.requires((child, cleanup, reservation, &token)),
+    ensures published_token == token, start.ensures((child, cleanup, reservation, &token), ()),
 {
-    start(child, cleanup, &token);
+    start(child, cleanup, reservation, &token);
     token
 }
 

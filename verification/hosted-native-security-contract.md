@@ -220,6 +220,9 @@ the tracker and obtains a token from the same tracker only on an open
 observation. Shutdown seals it under the same native mutex. The checked spawn
 gate requires that reservation and fresh launch authority, dispatches the
 prepared command, and returns the same reservation with the exact child.
+The checked success handoff gives that reservation to the monitor with its
+child, cleanup, and cancellation token before registry publication. The
+monitor retains the original reservation while running and during cleanup.
 The PID, pipe, and prelude checks use one checked pre-publication handoff.
 Success returns the same reservation, child, and cleanup with the prepared
 fields. A refusal passes that same custody to the retirement task and

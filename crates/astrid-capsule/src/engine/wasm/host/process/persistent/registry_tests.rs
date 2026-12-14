@@ -1063,6 +1063,7 @@ async fn instance_shutdown_joins_removed_process_cleanup_across_a_cancelled_wait
         .unwrap()
         .unwrap();
 
+    assert_eq!(registry.monitors.len(), 1);
     {
         let wait = registry.shutdown_and_wait();
         tokio::pin!(wait);
@@ -1076,6 +1077,7 @@ async fn instance_shutdown_joins_removed_process_cleanup_across_a_cancelled_wait
         .await
         .unwrap();
     assert!(resolved.exit_rx.borrow().is_some());
+    assert!(registry.monitors.is_empty());
 }
 
 #[tokio::test]

@@ -361,10 +361,11 @@ impl PersistentProcessRegistry {
                 injection: p.injection_guard,
                 storage_mount: p.process_storage_mount,
             },
+            token,
             CancellationToken::new(),
-            |child, cleanup, terminate| {
+            |child, cleanup, reservation, terminate| {
                 spawn_monitor(
-                    &self.monitors,
+                    reservation,
                     &self.runtime,
                     child,
                     Arc::clone(&core),
