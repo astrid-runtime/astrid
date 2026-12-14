@@ -272,8 +272,10 @@ uses the lease UUID in the FUSE source. The checked match requires the expected
 source bytes on a single exact mount row. The native decoder only supplies
 source evidence for a FUSE root mount, excluding mounted subdirectories.
 On macOS the same checked comparison uses the exact private lease resource
-path selected when the lease was issued. The native snapshot only supplies
-that path from an `astridfs` row. The native adapters supply the observed source
+path selected when the lease was issued. The snapshot decoder checks the first
+NUL in each fixed-width mount field and rejects a missing terminator. A
+checked row decision requires an absolute mount path and supplies FSKit
+source evidence only for the exact `astridfs` kind and an absolute source. The native adapters supply the observed source
 bytes and identify whether a second exact row exists. The source is a label
 observed in a mount snapshot. It supplies no stable
 handle or proof of custody for detachment. The checked process-set decision requires positive evidence that the original

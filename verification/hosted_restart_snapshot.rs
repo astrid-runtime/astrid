@@ -4,6 +4,26 @@ use vstd::prelude::*;
 
 verus! {
 
+fn require_mount_field(bytes: &[i8]) -> (end: Option<usize>)
+    ensures match end {
+        Some(i) => i < bytes.len() && bytes@[i as int] == 0
+            && forall|j: int| 0 <= j < i ==> #[trigger] bytes@[j] != 0,
+        None => forall|i: int| 0 <= i < bytes.len() ==> #[trigger] bytes@[i] != 0,
+    },
+{
+    restart_snapshot::field_end(bytes)
+}
+
+fn require_exact_fskit_row(
+    path: &[u8], source: &[u8], filesystem: &[u8],
+) -> (out: Option<bool>)
+    ensures out.is_some() <==> path@.len() > 0 && path@[0] == b'/',
+        out == Some(true) ==> filesystem@ == seq![97u8,115u8,116u8,114u8,105u8,100u8,102u8,115u8]
+            && source@.len() > 0 && source@[0] == b'/',
+{
+    restart_snapshot::classify_row(path, source, filesystem)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

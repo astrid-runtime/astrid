@@ -6,6 +6,26 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart mount field may select a later terminator",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
+        lambda source: replace_once(
+            source,
+            "            && forall|j: int| 0 <= j < i ==> #[trigger] bytes@[j] != 0,",
+            "            ,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
+        "restart FSKit row may have a foreign filesystem kind",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
+        lambda source: replace_once(
+            source,
+            "filesystem@ == seq![97u8,115u8,116u8,114u8,105u8,100u8,102u8,115u8]",
+            "true",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart snapshot selection may skip an earlier complete observation",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
         lambda source: replace_once(

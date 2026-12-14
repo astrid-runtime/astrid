@@ -1,6 +1,11 @@
 //! Admit only a complete, bounded mount-table observation for restart recovery.
 use vstd::prelude::*;
 
+#[cfg(not(verus_keep_ghost))]
+use super::restart_identity::record_bytes_equal;
+#[cfg(verus_keep_ghost)]
+use crate::process_restart_identity::record_bytes_equal;
+
 verus! {
 
 pub(super) const SNAPSHOT_ATTEMPTS: u8 = 4;
@@ -9,6 +14,47 @@ pub(super) fn complete_count(written: usize, capacity: usize) -> (complete: bool
     ensures complete == (0 < written && written < capacity),
 {
     written != 0 && written < capacity
+}
+
+/// Return the first terminating byte without reading past the supplied field.
+pub(super) fn field_end(bytes: &[i8]) -> (end: Option<usize>)
+    ensures match end {
+        Some(i) => i < bytes.len() && bytes@[i as int] == 0
+            && forall|j: int| 0 <= j < i ==> #[trigger] bytes@[j] != 0,
+        None => forall|i: int| 0 <= i < bytes.len() ==> #[trigger] bytes@[i] != 0,
+    },
+{
+    let mut index = 0usize;
+    while index < bytes.len()
+        invariant index <= bytes.len(),
+            forall|i: int| 0 <= i < index ==> #[trigger] bytes@[i] != 0,
+        decreases bytes.len() - index,
+    {
+        if bytes[index] == 0 {
+            return Some(index);
+        }
+        index = index.saturating_add(1);
+    }
+    None
+}
+
+/// Classify the decoded mount row before it can carry an `FSKit` source.
+pub(super) fn classify_row(
+    path: &[u8], source: &[u8], filesystem: &[u8],
+) -> (out: Option<bool>)
+    ensures out == if path@.len() > 0 && path@[0] == b'/' {
+        Some(filesystem@ == seq![97u8,115u8,116u8,114u8,105u8,100u8,102u8,115u8]
+            && source@.len() > 0 && source@[0] == b'/')
+    } else {
+        None
+    },
+{
+    if path.first() != Some(&b'/') {
+        return None;
+    }
+    let kind = [b'a', b's', b't', b'r', b'i', b'd', b'f', b's'];
+    assert(kind@ =~= seq![97u8,115u8,116u8,114u8,105u8,100u8,102u8,115u8]);
+    Some(record_bytes_equal(filesystem, &kind) && source.first() == Some(&b'/'))
 }
 
 /// Stop at the first complete observation or observation error.

@@ -218,7 +218,7 @@ pub(super) fn matches_mount_source(
 
 #[cfg(any(unix, test, verus_keep_ghost))]
 #[expect(clippy::arithmetic_side_effects, reason = "Verus proves the cursor is below the slice length")]
-fn record_bytes_equal(value: &[u8], expected: &[u8]) -> (equal: bool)
+pub(super) fn record_bytes_equal(value: &[u8], expected: &[u8]) -> (equal: bool)
     ensures equal == (value@ == expected@),
 {
     if value.len() != expected.len() {

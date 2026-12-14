@@ -6,7 +6,7 @@ use std::{ffi::c_int, io, mem::MaybeUninit};
 
 use nix::libc::{MNT_NOWAIT, getfsstat, statfs};
 
-use super::super::restart_snapshot::{complete_count, observe_snapshot};
+use super::super::restart_snapshot::{classify_row, complete_count, field_end, observe_snapshot};
 use super::MountRow;
 
 pub(super) fn mount_rows() -> io::Result<Vec<MountRow>> {
@@ -56,29 +56,25 @@ fn observed_rows(rows: Vec<MaybeUninit<statfs>>) -> io::Result<Vec<MountRow>> {
             // SAFETY: only initialized rows were included in the vector length.
             let entry = unsafe { entry.assume_init() };
             let path = terminated_bytes(&entry.f_mntonname)?;
-            if !path.starts_with(b"/") {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "invalid macOS mount path",
-                ));
-            }
             let source = terminated_bytes(&entry.f_mntfromname)?;
             let filesystem = terminated_bytes(&entry.f_fstypename)?;
+            let fskit = classify_row(&path, &source, &filesystem).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "invalid macOS mount path")
+            })?;
             Ok(MountRow {
                 path,
                 #[cfg(test)]
                 linux_attachment: None,
                 #[cfg(test)]
                 fuse_source: None,
-                fskit_source: (filesystem == b"astridfs" && source.starts_with(b"/"))
-                    .then_some(source),
+                fskit_source: fskit.then_some(source),
             })
         })
         .collect()
 }
 
 fn terminated_bytes(field: &[std::ffi::c_char]) -> io::Result<Vec<u8>> {
-    let end = field.iter().position(|unit| *unit == 0).ok_or_else(|| {
+    let end = field_end(field).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "unterminated macOS mount field")
     })?;
     Ok(field[..end]
