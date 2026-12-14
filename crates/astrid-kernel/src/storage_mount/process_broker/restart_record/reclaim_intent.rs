@@ -394,8 +394,8 @@ fn resume_unix_receipts(
     verify_mount_boundary: impl Fn() -> io::Result<()>,
 ) -> io::Result<Option<ReclaimProgress>> {
     use super::super::restart_identity::{
-        ReclaimRootAction, classify_reclaim_root, mutate_after_mount_check,
-        retire_after_root_absence, retire_reclaim_records,
+        ReclaimRootAction, classify_reclaim_root, mutate_recorded_child, retire_after_root_absence,
+        retire_reclaim_records,
     };
 
     verify_mount_boundary()?;
@@ -438,12 +438,15 @@ fn resume_unix_receipts(
                 &receipts,
                 &verify_mount_boundary,
             )?;
-            mutate_after_mount_check(
-                (&retired, record.root_identity),
+            mutate_recorded_child(
+                directory,
+                parent_id,
+                retired.as_str(),
+                record.root_identity,
                 &verify_mount_boundary,
-                |(leaf, identity)| {
+                |(directory, parent, leaf, identity)| {
                     platform_fs::remove_recorded_empty_private_child(
-                        directory, parent_id, leaf, identity,
+                        directory, parent, leaf, identity,
                     )
                 },
             )?;
@@ -468,13 +471,16 @@ fn resume_unix_receipts(
             retire_reclaim_records(
                 &(parent_id, intent_leaf, intent_bytes.as_slice()),
                 &(parent_id, checkpoint_leaf, snapshot.as_slice()),
-                |target: &(_, String, &[u8])| {
-                    mutate_after_mount_check(
-                        target,
+                |(parent, leaf, bytes): &(_, String, &[u8])| {
+                    mutate_recorded_child(
+                        directory,
+                        *parent,
+                        leaf.as_str(),
+                        *bytes,
                         &verify_mount_boundary,
-                        |(parent, leaf, bytes)| {
+                        |(directory, parent, leaf, bytes)| {
                             platform_fs::remove_matching_private_file(
-                                directory, *parent, leaf, bytes,
+                                directory, parent, leaf, bytes,
                             )
                         },
                     )
@@ -519,32 +525,30 @@ fn remove_unix_receipt_files(
 ) -> io::Result<()> {
     use super::ProviderRole;
 
-    for (leaf, bytes) in [
+    for (leaf, bytes) in super::super::restart_identity::reclaim_receipt_targets(
         (
             ProviderRole::Workspace.receipt_name(),
-            Some(receipts.workspace.as_slice()),
+            receipts.workspace.as_slice(),
         ),
         (
             ProviderRole::Owner.receipt_name(),
-            Some(receipts.owner.as_slice()),
+            receipts.owner.as_slice(),
         ),
         (
             ProviderRole::Shared.receipt_name(),
             receipts.shared.as_deref(),
         ),
-        (super::RECORD_NAME, Some(receipts.launch.as_slice())),
-    ] {
+        (super::RECORD_NAME, receipts.launch.as_slice()),
+    ) {
         if let Some(bytes) = bytes {
-            super::super::restart_identity::mutate_after_mount_check(
-                (leaf, bytes),
+            super::super::restart_identity::mutate_recorded_child(
+                retired,
+                record.root_identity,
+                leaf,
+                bytes,
                 &verify_mount_boundary,
-                |(name, expected)| {
-                    platform_fs::remove_matching_private_file(
-                        retired,
-                        record.root_identity,
-                        name,
-                        expected,
-                    )
+                |(directory, parent, name, expected)| {
+                    platform_fs::remove_matching_private_file(directory, parent, name, expected)
                 },
             )?;
         }
@@ -600,16 +604,14 @@ fn drain_unix_mountpoints_with_process_check(
         (super::SHARED_MOUNTPOINT, record.mountpoints.fleet_shared),
     ) {
         if let Some(identity) = identity {
-            super::super::restart_identity::mutate_after_mount_check(
-                (leaf, identity),
+            super::super::restart_identity::mutate_recorded_child(
+                retired.as_path(),
+                record.root_identity,
+                leaf,
+                identity,
                 &mut verify_mount_boundary,
-                |(name, child)| {
-                    platform_fs::remove_recorded_empty_private_child(
-                        &retired,
-                        record.root_identity,
-                        name,
-                        child,
-                    )
+                |(directory, parent, name, child)| {
+                    platform_fs::remove_recorded_empty_private_child(directory, parent, name, child)
                 },
             )?;
         }

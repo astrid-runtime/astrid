@@ -378,8 +378,9 @@ def defects():
         "restart removal loses the exact boundary or removal error",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(source,
-            "        result matches Err(error) ==> check.ensures((), Err(error))",
-            "        result matches Err(error) ==> true || check.ensures((), Err(error))"),
+            "        result matches Err(error) ==> check.ensures((), Err(error))"
+            "\n            || check.ensures((), Ok(())) && mutate.ensures((target,), Err(error)),",
+            "        result matches Err(error) ==> true,"),
         Path("verification/hosted_projection_diagnostic.rs"),
     )
     yield (

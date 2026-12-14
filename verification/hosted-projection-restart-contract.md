@@ -290,7 +290,12 @@ checked relocation dispatch forwards the selected parent path and identity,
 source and destination names, and recorded root identity to the native
 directory move. It acknowledges success only after the post-move boundary
 check succeeds. The platform adapter checks identities through open
-descriptors and validates the moved name after the native call.
+descriptors and validates the moved name after the native call. The checked
+deletion dispatch passes the selected directory and recorded identity, leaf,
+and expected child identity or contents together. Receipt deletion keeps
+workspace, owner, optional shared, and launch record bytes paired with their
+own names. The platform adapter checks the recorded identities or contents
+at the native filesystem boundary.
 Before the broker releases the provider
 launch envelope, it persists the provider's process identity and lease UUID.
 Boot runs the checked provider receipt decision on the decoded schema, requested

@@ -807,12 +807,44 @@ pub(super) fn reclaim_child_targets<N, I>(
     [(workspace.0, Some(workspace.1)), (owner.0, Some(owner.1)), shared]
 }
 
+/// Preserve each receipt's name and bytes, including the optional shared role.
+#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
+pub(super) fn reclaim_receipt_targets<N, B>(
+    workspace: (N, B), owner: (N, B), shared: (N, Option<B>), launch: (N, B),
+) -> (targets: [(N, Option<B>); 4])
+    ensures
+        targets@[0] == (workspace.0, Some(workspace.1)),
+        targets@[1] == (owner.0, Some(owner.1)),
+        targets@[2] == shared,
+        targets@[3] == (launch.0, Some(launch.1)),
+{
+    [(workspace.0, Some(workspace.1)), (owner.0, Some(owner.1)),
+        shared, (launch.0, Some(launch.1))]
+}
+
 /// Persist completion only when the moved root contains the exact retained records.
 #[cfg(any(all(windows, test), verus_keep_ghost))]
 pub(super) fn may_record_mountpoints_removed(exact_inventory: bool) -> (permitted: bool)
     ensures permitted == exact_inventory,
 {
     exact_inventory
+}
+
+/// Attach the selected native directory and its recorded identity to the leaf target.
+#[cfg(any(target_os = "linux", target_os = "macos", verus_keep_ghost))]
+pub(super) fn mutate_recorded_child<P, I, N, V, E, Check, Remove>(
+    parent: P, identity: I, leaf: N, expected: V, check: Check, remove: Remove,
+) -> (result: Result<(), E>)
+    where Check: FnOnce() -> Result<(), E>, Remove: FnOnce((P, I, N, V)) -> Result<(), E>,
+    requires check.requires(()), remove.requires(((parent, identity, leaf, expected),)),
+    ensures
+        result.is_ok() ==> check.ensures((), Ok(()))
+            && remove.ensures(((parent, identity, leaf, expected),), result),
+        result matches Err(error) ==> check.ensures((), Err(error))
+            || check.ensures((), Ok(()))
+                && remove.ensures(((parent, identity, leaf, expected),), Err(error)),
+{
+    mutate_after_mount_check((parent, identity, leaf, expected), check, remove)
 }
 
 /// Require fresh mount evidence before mutating the exact selected target.
