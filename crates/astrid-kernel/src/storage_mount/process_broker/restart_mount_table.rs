@@ -52,12 +52,6 @@ impl MountTable {
         )
     }
 
-    #[cfg(target_os = "macos")]
-    fn at_rows(&self, path: &Path) -> impl Iterator<Item = &MountRow> {
-        let bytes = path.as_os_str().as_bytes();
-        self.rows.iter().filter(move |row| row.path == bytes)
-    }
-
     pub(super) fn at(&self, path: &Path) -> MountObservation {
         super::restart_mount_lookup::observe_mount_path(&self.rows, path.as_os_str().as_bytes())
     }
@@ -96,13 +90,12 @@ impl MountTable {
 
     #[cfg(target_os = "macos")]
     pub(super) fn matches_fskit_resource(&self, path: &Path, resource: &Path) -> bool {
-        let mut rows = self.at_rows(path);
-        let source = rows.next().and_then(|row| row.fskit_source.as_deref());
-        super::restart_identity::matches_mount_source(
-            source,
-            rows.next().is_some(),
+        super::restart_mount_lookup::fskit_resource_row(
+            &self.rows,
+            path.as_os_str().as_bytes(),
             resource.as_os_str().as_bytes(),
         )
+        .is_some()
     }
 }
 
@@ -457,6 +450,13 @@ mod tests {
             fskit_source: Some(resource.as_os_str().as_bytes().to_vec()),
         };
         let mut table = MountTable { rows: vec![row()] };
+        table.rows.insert(
+            0,
+            MountRow {
+                path: b"/projection/workspace-copy".to_vec(),
+                ..row()
+            },
+        );
         assert!(table.matches_fskit_resource(workspace, resource));
         assert!(!table.matches_fskit_resource(workspace, Path::new("/private/tmp/other/lease")));
         assert!(!table.matches_fskit_resource(Path::new("/projection/owner"), resource));
@@ -465,7 +465,7 @@ mod tests {
             ..row()
         });
         assert!(!table.matches_fskit_resource(workspace, resource));
-        table.rows.remove(0);
+        table.rows.remove(1);
         assert!(!table.matches_fskit_resource(workspace, resource));
     }
 

@@ -132,8 +132,10 @@ def defects():
         ),
         (
             "restart accepts a projection source obscured by a stacked mount",
-            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
-            lambda text: replace_once(text, "if another_row {\n        return false;\n    }", ""),
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
+            lambda text: replace_once(
+                text, "if match_index.is_some() {\n                return None;\n            }", "",
+            ),
         ),
         (
             "restart accepts a receipt belonging to a different provider role",

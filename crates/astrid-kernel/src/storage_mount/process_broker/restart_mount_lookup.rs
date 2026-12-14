@@ -15,7 +15,7 @@ pub(super) struct MountRow {
     pub(super) path: Vec<u8>,
     #[cfg(any(target_os = "linux", test, verus_keep_ghost))]
     pub(super) fuse_source: Option<Vec<u8>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", verus_keep_ghost))]
     pub(super) fskit_source: Option<Vec<u8>>,
 }
 
@@ -93,7 +93,6 @@ pub(super) open spec fn only_match<T, F: Fn(&T) -> bool>(rows: &[T], test: F, se
             ==> test.ensures((&(#[trigger] rows@[i]),), false)
 }
 
-#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
 fn unique<T, F: Fn(&T) -> bool>(rows: &[T], test: F) -> (out: Option<usize>)
     requires forall|i: int| 0 <= i < rows.len() ==> test.requires((&(#[trigger] rows@[i]),)),
     ensures match out {
@@ -123,6 +122,56 @@ fn unique<T, F: Fn(&T) -> bool>(rows: &[T], test: F) -> (out: Option<usize>)
         cursor = cursor.saturating_add(1);
     }
     match_index
+}
+
+/// Select the sole row at the requested path, regardless of filesystem type.
+fn unique_path(rows: &[MountRow], path: &[u8]) -> (out: Option<usize>)
+    ensures out matches Some(selected) ==> exact_path_row(rows@, path@, selected as int),
+{
+    let test = |row: &MountRow| -> (matched: bool)
+        ensures matched == (row.path@ == path@),
+    {
+        record_bytes_equal(row.path.as_slice(), path)
+    };
+    let out = unique(rows, test);
+    proof {
+        if let Some(selected) = out {
+            assert forall|i: int| 0 <= i < rows.len() && i != selected
+                implies (#[trigger] rows@[i]).path@ != path@ by {
+                assert(test.ensures((&rows@[i],), false));
+            }
+        }
+    }
+    out
+}
+
+pub(super) open spec fn exact_path_row(rows: Seq<MountRow>, path: Seq<u8>, selected: int) -> bool {
+    at_path(rows, path, selected)
+        && forall|i: int| #[trigger] at_path(rows, path, i) ==> i == selected
+}
+
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
+pub(super) open spec fn binds_fskit_source(
+    rows: Seq<MountRow>, path: Seq<u8>, expected: Seq<u8>, selected: int,
+) -> bool {
+    exact_path_row(rows, path, selected)
+        && (rows[selected].fskit_source matches Some(source) && source@ == expected)
+}
+
+/// Attribute an `FSKit` mount only to the matching resource at one unstacked path.
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
+pub(super) fn fskit_resource_row(
+    rows: &[MountRow], path: &[u8], expected: &[u8],
+) -> (out: Option<usize>)
+    ensures out matches Some(selected) ==> binds_fskit_source(rows@, path@, expected@, selected as int),
+{
+    let selected = unique_path(rows, path)?;
+    let source = rows[selected].fskit_source.as_ref()?;
+    if record_bytes_equal(source.as_slice(), expected) {
+        Some(selected)
+    } else {
+        None
+    }
 }
 
 #[cfg(any(target_os = "linux", test, verus_keep_ghost))]
@@ -185,23 +234,15 @@ pub(super) fn has_nonshared_parent(rows: &[MountRow], id: NonZeroU64) -> (allowe
 pub(super) open spec fn binds_source(
     rows: Seq<MountRow>, path: Seq<u8>, source: Seq<u8>, id: u64, selected: int,
 ) -> bool {
-    0 <= selected < rows.len() && rows[selected].path@ == path
-        && row_id(rows[selected]) == Some(id)
+    exact_path_row(rows, path, selected) && row_id(rows[selected]) == Some(id)
         && (rows[selected].fuse_source matches Some(value) && value@ == source)
-        && forall|i: int| 0 <= i < rows.len() && i != selected
-            ==> (#[trigger] rows[i]).path@ != path
 }
 
 #[cfg(any(target_os = "linux", test, verus_keep_ghost))]
 pub(super) fn projection_id(rows: &[MountRow], path: &[u8], source: &[u8]) -> (out: Option<(NonZeroU64, usize)>)
     ensures out matches Some((id, selected)) ==> binds_source(rows@, path@, source@, id.get(), selected as int),
 {
-    let test = |row: &MountRow| -> (matched: bool)
-        ensures matched == (row.path@ == path@),
-    {
-        record_bytes_equal(row.path.as_slice(), path)
-    };
-    let selected = unique(rows, test)?;
+    let selected = unique_path(rows, path)?;
     let row = &rows[selected];
     let attachment = row.linux_attachment.as_ref()?;
     let observed = row.fuse_source.as_ref()?;
@@ -209,13 +250,7 @@ pub(super) fn projection_id(rows: &[MountRow], path: &[u8], source: &[u8]) -> (o
         return None;
     }
     let id = attachment.id;
-    proof {
-        assert forall|i: int| 0 <= i < rows.len() && i != selected
-            implies (#[trigger] rows@[i]).path@ != path@ by {
-            assert(test.ensures((&rows@[i],), false));
-        }
-        assert(binds_source(rows@, path@, source@, id.get(), selected as int));
-    }
+    assert(binds_source(rows@, path@, source@, id.get(), selected as int));
     Some((id, selected))
 }
 

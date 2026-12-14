@@ -200,22 +200,6 @@ pub(super) fn matches_provider(
         && held_root_matches_launch && receipt.mount != 0 && receipt.pid > 1 && valid_start
 }
 
-/// Bind the source of one exact root mount to the expected projection lease.
-#[cfg(any(target_os = "macos", verus_keep_ghost))]
-pub(super) fn matches_mount_source(
-    source: Option<&[u8]>, another_row: bool, expected: &[u8],
-) -> (matches: bool)
-    ensures matches == (!another_row && (source matches Some(value) && value@ == expected@)),
-{
-    if another_row {
-        return false;
-    }
-    match source {
-        Some(value) => record_bytes_equal(value, expected),
-        None => false,
-    }
-}
-
 #[cfg(any(unix, test, verus_keep_ghost))]
 #[expect(clippy::arithmetic_side_effects, reason = "Verus proves the cursor is below the slice length")]
 pub(super) fn record_bytes_equal(value: &[u8], expected: &[u8]) -> (equal: bool)

@@ -191,6 +191,15 @@ fn require_exact_mount_path_observation(
     crate::restart_mount_lookup::observe_mount_path(rows, path)
 }
 
+fn require_unstacked_fskit_resource(
+    rows: &[crate::restart_mount_lookup::MountRow], path: &[u8], resource: &[u8],
+) -> (out: Option<usize>)
+    ensures out matches Some(selected) ==>
+        crate::restart_mount_lookup::binds_fskit_source(rows@, path@, resource@, selected as int),
+{
+    crate::restart_mount_lookup::fskit_resource_row(rows, path, resource)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

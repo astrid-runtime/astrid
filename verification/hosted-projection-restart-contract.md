@@ -263,7 +263,9 @@ applicable role set.
 macOS obtains the snapshot with the nonblocking kernel mount-table API.
 The checked count admits only a nonempty result smaller than the allocated
 capacity. The checked retry selects the first admitted snapshot or preserves
-an observation error. Four incomplete reads withhold the snapshot. Linux
+an observation error. Four incomplete reads withhold the snapshot. The
+checked FSKit lookup attributes ownership only to the unique row at the
+exact mount path whose source equals the recorded resource path. Linux
 frames the process mount table with a checked newline scan. A successful
 read represents every complete row in order and withholds the whole table
 if any row fails to parse. The checked production row decoder binds the mount
