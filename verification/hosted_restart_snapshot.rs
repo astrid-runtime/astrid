@@ -209,6 +209,17 @@ fn require_exact_linux_mount_table(
     crate::restart_mount_row::decode_mount_table(bytes, || ())
 }
 
+fn require_native_linux_snapshot<E, Read, Invalid>(read: Read, invalid: Invalid)
+    -> (out: Result<Vec<crate::restart_mount_lookup::MountRow>, E>)
+    where Read: FnOnce(&str) -> Result<Vec<u8>, E>, Invalid: Copy + Fn() -> E,
+    requires read.requires(("/proc/self/mountinfo",)), invalid.requires(()),
+    ensures out matches Ok(rows) ==> exists|bytes: Vec<u8>, ends: Seq<usize>|
+        #[trigger] read.ensures(("/proc/self/mountinfo",), Ok(bytes))
+        && #[trigger] crate::restart_mount_row::exact_table(bytes@, rows@, ends),
+{
+    crate::restart_mount_row::read_mount_snapshot(read, invalid)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

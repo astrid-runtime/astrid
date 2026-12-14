@@ -213,11 +213,13 @@ pub(super) fn decode_mount_table<E, Invalid: Copy + Fn() -> E>(bytes: &[u8], inv
     -> (out: Result<Vec<MountRow>, E>)
     requires invalid.requires(()),
     ensures out matches Ok(rows) ==> exists|ends: Seq<usize>| #[trigger] exact_table(bytes@, rows@, ends),
+        out matches Err(error) ==> invalid.ensures((), error),
 {
     let row_error = invalid;
     let parse = |table: &[u8], lo: usize, hi: usize| -> (row: Result<MountRow, E>)
         requires lo <= hi <= table.len(), row_error.requires(()),
         ensures row matches Ok(value) ==> parsed_row(table@.subrange(lo as int, hi as int), value),
+            row matches Err(error) ==> row_error.ensures((), error),
     {
         match parse_row(slice_subrange(table, lo, hi)) {
             Some(row) => Ok(row),
@@ -235,6 +237,33 @@ pub(super) fn decode_mount_table<E, Invalid: Copy + Fn() -> E>(bytes: &[u8], inv
             assert(parse.ensures((bytes, start(ends,i) as usize, ends[i]), Ok(rows@[i])));
         }
         assert(exact_table(bytes@, rows@, ends));
+    }
+    Ok(rows)
+}
+
+/// Read the current process mount namespace and decode that exact observation.
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) fn read_mount_snapshot<E, Read, Invalid>(read: Read, invalid: Invalid)
+    -> (out: Result<Vec<MountRow>, E>)
+    where Read: FnOnce(&str) -> Result<Vec<u8>, E>, Invalid: Copy + Fn() -> E,
+    requires read.requires(("/proc/self/mountinfo",)), invalid.requires(()),
+    ensures match out {
+        Ok(rows) => exists|bytes: Vec<u8>, ends: Seq<usize>|
+            #[trigger] read.ensures(("/proc/self/mountinfo",), Ok(bytes))
+            && #[trigger] exact_table(bytes@, rows@, ends),
+        Err(error) => read.ensures(("/proc/self/mountinfo",), Err(error))
+            || (exists|bytes: Vec<u8>|
+                #[trigger] read.ensures(("/proc/self/mountinfo",), Ok(bytes)))
+                && invalid.ensures((), error),
+    },
+{
+    let bytes = read("/proc/self/mountinfo")?;
+    let ghost observed = bytes;
+    let rows = decode_mount_table(&bytes, invalid)?;
+    proof {
+        let ends = choose|ends: Seq<usize>| #[trigger] exact_table(observed@, rows@, ends);
+        assert(read.ensures(("/proc/self/mountinfo",), Ok(observed)));
+        assert(exact_table(observed@, rows@, ends));
     }
     Ok(rows)
 }

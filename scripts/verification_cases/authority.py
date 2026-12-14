@@ -15,6 +15,15 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart decodes a snapshot from a different mount namespace source",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_row.rs"),
+            lambda text: replace_once(
+                text,
+                'let bytes = read("/proc/self/mountinfo")?;',
+                'let bytes = read("/proc/1/mountinfo")?;',
+            ),
+        ),
+        (
             "restart swaps workspace and owner receipt bytes before deletion",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(

@@ -211,7 +211,9 @@ pub(super) fn read_rows<Row, Error, Parse, Invalid>(
             && exists|ends: Seq<usize>| framed(bytes@, ends, bytes.len()) && ends.len() == rows@.len()
                 && forall|j: int| 0 <= j < ends.len() ==>
                     #[trigger] parse.ensures((bytes, start(ends,j) as usize, ends[j]), Ok(rows@[j])),
-        Err(_) => true,
+        Err(error) => invalid.ensures((), error)
+            || exists|lo: usize, hi: usize| lo <= hi < bytes.len()
+                && #[trigger] parse.ensures((bytes, lo, hi), Err(error)),
     },
 {
     if bytes.last() != Some(&b'\n') {

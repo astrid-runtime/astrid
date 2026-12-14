@@ -16,7 +16,13 @@ pub(super) use super::restart_mount_lookup::MountObservation;
 impl MountTable {
     #[cfg(target_os = "linux")]
     pub(super) fn read() -> io::Result<Self> {
-        Self::parse(&std::fs::read("/proc/self/mountinfo")?)
+        Self::read_linux_with(|source| std::fs::read(source))
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    fn read_linux_with(read: impl FnOnce(&str) -> io::Result<Vec<u8>>) -> io::Result<Self> {
+        let rows = super::restart_mount_row::read_mount_snapshot(read, invalid_table)?;
+        Ok(Self { rows })
     }
 
     #[cfg(target_os = "macos")]
@@ -26,7 +32,7 @@ impl MountTable {
         })
     }
 
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(test)]
     pub(super) fn parse(bytes: &[u8]) -> io::Result<Self> {
         let rows = super::restart_mount_row::decode_mount_table(bytes, invalid_table)?;
         Ok(Self { rows })
@@ -568,6 +574,26 @@ mod tests {
         ] {
             assert!(MountTable::parse(row.as_bytes()).is_err(), "{row:?}");
         }
+    }
+
+    #[test]
+    fn linux_snapshot_preserves_native_read_errors_and_rejects_malformed_bytes() {
+        let error = MountTable::read_linux_with(|path| {
+            assert_eq!(path, "/proc/self/mountinfo");
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        })
+        .err()
+        .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+
+        let malformed = MountTable::read_linux_with(|_| Ok(b"partial row".to_vec()));
+        assert_eq!(malformed.err().unwrap().kind(), io::ErrorKind::InvalidData);
+
+        let table = MountTable::read_linux_with(|_| {
+            Ok(b"24 1 0:2 / /observed rw - ext4 source rw\n".to_vec())
+        })
+        .unwrap();
+        assert_eq!(table.at(Path::new("/observed")), MountObservation::Mounted);
     }
 
     #[test]

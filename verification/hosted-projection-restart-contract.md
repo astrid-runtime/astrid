@@ -266,7 +266,9 @@ capacity. The checked retry selects the first admitted snapshot or preserves
 an observation error. Four incomplete reads withhold the snapshot. The
 checked FSKit lookup attributes ownership only to the unique row at the
 exact mount path whose source equals the recorded resource path. Linux
-frames the process mount table with a checked newline scan. A successful
+requests `/proc/self/mountinfo` through the checked snapshot reader and
+frames those exact returned bytes with a checked newline scan. Read
+errors are preserved. The kernel supplies the native bytes. A successful
 read represents every complete row in order and withholds the whole table
 if any row fails to parse. The checked table decoder connects the observed
 rows used by recovery to those exact native byte ranges. The checked production row decoder binds the mount
