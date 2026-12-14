@@ -6,12 +6,22 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart reclaim may report a clear checkpoint despite an observed mount",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
+        lambda source: replace_once(
+            source,
+            "        boundary.2 ==> forall|i: int| !#[trigger] at_path(rows@, checkpoint@, i),",
+            "        true,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart reclaim may ignore a mount under the moved root",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
         lambda source: replace_once(
             source,
-            "        && inside.ensures((&rows@[i], moved), false),",
-            "        ,",
+            "        && inside.ensures((&rows@[i], moved), false),\n{",
+            "        ,\n{",
         ),
         Path("verification/hosted_restart_snapshot.rs"),
     )

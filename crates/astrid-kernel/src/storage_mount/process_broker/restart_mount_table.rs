@@ -47,7 +47,7 @@ impl MountTable {
     pub(super) fn subtree_has_only_owned_mounts(&self, root: &Path, owned: &[&Path]) -> bool {
         super::restart_mount_lookup::subtree_has_only_owned_mounts(
             &self.rows,
-            |row| Path::new(OsStr::from_bytes(&row.path)).starts_with(root),
+            |row| in_subtree(row, root.as_os_str().as_bytes()),
             |row| owned.contains(&Path::new(OsStr::from_bytes(&row.path))),
         )
     }
@@ -58,10 +58,26 @@ impl MountTable {
             intent.as_os_str().as_bytes(),
             original.as_os_str().as_bytes(),
             moved.as_os_str().as_bytes(),
-            |row, root| {
-                Path::new(OsStr::from_bytes(&row.path))
-                    .starts_with(Path::new(OsStr::from_bytes(root)))
-            },
+            in_subtree,
+        )
+    }
+
+    pub(super) fn reclaim_mount_boundary(
+        &self,
+        parent: &Path,
+        intent: &Path,
+        original: &Path,
+        moved: &Path,
+        checkpoint: &Path,
+    ) -> (bool, bool, bool) {
+        super::restart_mount_lookup::reclaim_mount_boundary(
+            &self.rows,
+            parent.as_os_str().as_bytes(),
+            intent.as_os_str().as_bytes(),
+            original.as_os_str().as_bytes(),
+            moved.as_os_str().as_bytes(),
+            checkpoint.as_os_str().as_bytes(),
+            in_subtree,
         )
     }
 
@@ -110,6 +126,10 @@ impl MountTable {
         )
         .is_some()
     }
+}
+
+fn in_subtree(row: &MountRow, root: &[u8]) -> bool {
+    Path::new(OsStr::from_bytes(&row.path)).starts_with(Path::new(OsStr::from_bytes(root)))
 }
 
 #[cfg(test)]
@@ -162,6 +182,27 @@ mod tests {
         assert!(!clear("/projections/root/child"));
         assert!(!clear("/projections/root.moved/child"));
         assert!(clear("/projections/root-sibling/child"));
+    }
+
+    #[test]
+    fn reclaim_mutation_evidence_keeps_parent_and_checkpoint_distinct() {
+        let boundary = |mounted| {
+            let table = MountTable::parse(
+                format!("25 24 0:3 / {mounted} rw - tmpfs tmpfs rw\n").as_bytes(),
+            )
+            .unwrap();
+            table.reclaim_mount_boundary(
+                Path::new("/projections"),
+                Path::new("/projections/reclaim.intent"),
+                Path::new("/projections/root"),
+                Path::new("/projections/root.moved"),
+                Path::new("/projections/drained"),
+            )
+        };
+        assert_eq!(boundary("/projections"), (false, true, true));
+        assert_eq!(boundary("/projections/reclaim.intent"), (true, false, true));
+        assert_eq!(boundary("/projections/drained"), (true, true, false));
+        assert_eq!(boundary("/elsewhere"), (true, true, true));
     }
 
     #[test]

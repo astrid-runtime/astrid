@@ -338,5 +338,28 @@ pub(super) fn reclaim_paths_clear<Inside>(
     clear
 }
 
+/// Classify every boundary for a reclaim mutation from one observation.
+pub(super) fn reclaim_mount_boundary<Inside>(
+    rows: &[MountRow], parent: &[u8], intent: &[u8], original: &[u8], moved: &[u8],
+    checkpoint: &[u8], inside: Inside,
+) -> (boundary: (bool, bool, bool))
+    where Inside: Copy + Fn(&MountRow, &[u8]) -> bool,
+    requires forall|i: int| 0 <= i < rows.len() ==>
+        inside.requires((&(#[trigger] rows@[i]), original))
+        && inside.requires((&rows@[i], moved)),
+    ensures
+        boundary.0 ==> forall|i: int| !#[trigger] at_path(rows@, parent@, i),
+        boundary.1 ==> forall|i: int| 0 <= i < rows.len() ==>
+            (#[trigger] rows@[i]).path@ != intent@
+            && inside.ensures((&rows@[i], original), false)
+            && inside.ensures((&rows@[i], moved), false),
+        boundary.2 ==> forall|i: int| !#[trigger] at_path(rows@, checkpoint@, i),
+{
+    (
+        matches!(observe_mount_path(rows, parent), MountObservation::Absent),
+        reclaim_paths_clear(rows, intent, original, moved, inside),
+        matches!(observe_mount_path(rows, checkpoint), MountObservation::Absent),
+    )
+}
 
 }

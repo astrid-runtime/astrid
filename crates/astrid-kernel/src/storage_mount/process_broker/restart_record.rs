@@ -856,11 +856,12 @@ fn reclaim_mount_boundary(
     mounts: &MountTable,
     projection: uuid::Uuid,
 ) -> (bool, bool, bool) {
-    (
-        mounts.at(directory) == MountObservation::Absent,
-        reclaim_observation_clear(directory, mounts, projection),
-        mounts.at(&directory.join(reclaim_intent::drained_name(projection)))
-            == MountObservation::Absent,
+    mounts.reclaim_mount_boundary(
+        directory,
+        &directory.join(reclaim_intent::name(projection)),
+        &directory.join(projection.simple().to_string()),
+        &directory.join(reclaim_intent::moved_name(projection)),
+        &directory.join(reclaim_intent::drained_name(projection)),
     )
 }
 

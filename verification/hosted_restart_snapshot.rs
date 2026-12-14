@@ -212,6 +212,27 @@ fn require_clear_reclaim_paths<Inside>(
     crate::restart_mount_lookup::reclaim_paths_clear(rows, intent, original, moved, inside)
 }
 
+fn require_reclaim_mount_boundary<Inside>(
+    rows: &[crate::restart_mount_lookup::MountRow],
+    parent: &[u8], intent: &[u8], original: &[u8], moved: &[u8], checkpoint: &[u8], inside: Inside,
+) -> (boundary: (bool, bool, bool))
+    where Inside: Copy + Fn(&crate::restart_mount_lookup::MountRow, &[u8]) -> bool,
+    requires forall|i: int| 0 <= i < rows.len() ==>
+        inside.requires((&(#[trigger] rows@[i]), original))
+        && inside.requires((&rows@[i], moved)),
+    ensures
+        boundary.0 ==> forall|i: int| !#[trigger] crate::restart_mount_lookup::at_path(rows@, parent@, i),
+        boundary.1 ==> forall|i: int| 0 <= i < rows.len() ==>
+            (#[trigger] rows@[i]).path@ != intent@
+            && inside.ensures((&rows@[i], original), false)
+            && inside.ensures((&rows@[i], moved), false),
+        boundary.2 ==> forall|i: int| !#[trigger] crate::restart_mount_lookup::at_path(rows@, checkpoint@, i),
+{
+    crate::restart_mount_lookup::reclaim_mount_boundary(
+        rows, parent, intent, original, moved, checkpoint, inside,
+    )
+}
+
 fn require_exact_mount_path_observation(
     rows: &[crate::restart_mount_lookup::MountRow], path: &[u8],
 ) -> (out: crate::restart_mount_lookup::MountObservation)
