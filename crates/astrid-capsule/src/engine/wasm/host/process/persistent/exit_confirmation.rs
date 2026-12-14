@@ -3,6 +3,44 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Decide what the live monitor may do after its wait returns.
+pub(super) enum MonitorObservation<S, E> {
+    Confirmed(S),
+    Lost(E),
+    Retry,
+    Retire,
+}
+
+pub(super) fn monitor_observation<S, E, Lost: FnOnce(&E) -> bool, Interrupted: FnOnce(&E) -> bool>(
+    observation: Result<S, E>, lost: Lost, interrupted: Interrupted,
+) -> (out: MonitorObservation<S, E>)
+    requires observation matches Err(error) ==>
+        lost.requires((&error,)) && interrupted.requires((&error,)),
+    ensures match (observation, out) {
+        (Ok(status), MonitorObservation::Confirmed(confirmed)) => confirmed == status,
+        (Err(error), MonitorObservation::Lost(reported)) =>
+            reported == error && lost.ensures((&error,), true),
+        (Err(error), MonitorObservation::Retry) =>
+            lost.ensures((&error,), false) && interrupted.ensures((&error,), true),
+        (Err(error), MonitorObservation::Retire) =>
+            lost.ensures((&error,), false) && interrupted.ensures((&error,), false),
+        _ => false,
+    },
+{
+    match observation {
+        Ok(status) => MonitorObservation::Confirmed(status),
+        Err(error) => {
+            if lost(&error) {
+                MonitorObservation::Lost(error)
+            } else if interrupted(&error) {
+                MonitorObservation::Retry
+            } else {
+                MonitorObservation::Retire
+            }
+        },
+    }
+}
+
 pub(super) enum ExitRefusal {
     ChannelClosed,
     Timeout,

@@ -233,11 +233,16 @@ pub(super) async fn observe_exit(
     'observe: loop {
         tokio::select! {
             biased;
-            status = wait(child) => match status {
-                Ok(status) => return Ok(status),
-                Err(error) if observation_lost(&error) => return Err(error),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue 'observe,
-                Err(_) => return retire_child(child).await,
+            status = wait(child) => {
+                use super::exit_confirmation::{MonitorObservation, monitor_observation};
+                match monitor_observation(status, observation_lost, |error| {
+                    error.kind() == std::io::ErrorKind::Interrupted
+                }) {
+                    MonitorObservation::Confirmed(status) => return Ok(status),
+                    MonitorObservation::Lost(error) => return Err(error),
+                    MonitorObservation::Retry => continue 'observe,
+                    MonitorObservation::Retire => return retire_child(child).await,
+                }
             },
             () = terminate.cancelled() => return retire_child(child).await,
         }

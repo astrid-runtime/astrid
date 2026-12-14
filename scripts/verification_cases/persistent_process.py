@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent monitor may retire after an interrupted exit observation",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/exit_confirmation.rs"),
+        lambda text: replace_once(
+            text,
+            "lost.ensures((&error,), false) && interrupted.ensures((&error,), false),",
+            "lost.ensures((&error,), false),",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent monitor startup loses the child, cleanup and token binding",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/publication.rs"),
         lambda text: replace_once(

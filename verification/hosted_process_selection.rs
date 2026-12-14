@@ -537,6 +537,27 @@ fn persistent_launch_pid(child: &Option<u32>) -> (out: Option<u32>)
     )
 }
 
+/// A transient interruption preserves the monitor's custody. Only the
+/// supplied loss observation may return a lost child, with its exact error.
+fn classify_monitor_wait<S>(observation: Result<S,(bool,bool)>)
+    -> (out: crate::process_exit_confirmation::MonitorObservation<S,(bool,bool)>)
+    ensures ({
+        use crate::process_exit_confirmation::MonitorObservation;
+        out == match observation {
+            Ok(status) => MonitorObservation::Confirmed(status),
+            Err((true,interrupted)) => MonitorObservation::Lost((true,interrupted)),
+            Err((false,true)) => MonitorObservation::Retry,
+            Err((false,false)) => MonitorObservation::Retire,
+        }
+    }),
+{
+    crate::process_exit_confirmation::monitor_observation(
+        observation,
+        |error:&(bool,bool)| -> (lost:bool) ensures lost == error.0, { error.0 },
+        |error:&(bool,bool)| -> (interrupted:bool) ensures interrupted == error.1, { error.1 },
+    )
+}
+
 /// The direct signal path only sends to the selected nonzero child PID.
 fn direct_process_signal(entry: Option<(bool, Option<u32>)>, principal: &str, sig: u8)
     -> (out: Option<Result<(), crate::signal_target::DeliveryError<u8>>>)
