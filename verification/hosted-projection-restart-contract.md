@@ -312,8 +312,8 @@ workspace, owner, optional shared, and launch record bytes paired with their
 own names. The platform adapter checks the recorded identities or contents
 at the native filesystem boundary. For terminal retirement the checked sequence
 passes the same selected parent to intent removal, its durability sync,
-checkpoint removal, and the final sync. The native adapter must bind the
-sync descriptor to the recorded directory identity. The checked terminal
+checkpoint removal, and the final sync. On Unix, the native sync adapter validates
+the recorded directory identity on the same open descriptor it flushes. The checked terminal
 gate passes the selected target through the initial parent sync, the
 root-absence observation, and record retirement. On Unix, both the
 original and relocated names are checked under that selected parent.

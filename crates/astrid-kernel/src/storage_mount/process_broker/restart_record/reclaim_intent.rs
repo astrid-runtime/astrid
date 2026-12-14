@@ -440,9 +440,10 @@ fn resume_unix_receipts(
     let intent = read_unix_checkpoint_intent(directory, &intent_leaf, parent_id)?;
     let receipts: DrainedReceipts = serde_json::from_slice(&snapshot).map_err(io::Error::other)?;
     let record = receipts.validate(projection, intent.as_deref())?;
-    let parent = PrivateProjectionInspection::try_open(directory)?;
     let selected_parent = (directory, parent_id);
-    let sync_parent = |_: &(&Path, _)| parent.open_writer()?.sync();
+    let sync_parent = |&(directory, identity): &(&Path, _)| {
+        platform_fs::sync_recorded_private_directory(directory, identity)
+    };
     sync_parent(&selected_parent)?;
     let original = projection.simple().to_string();
     let retired = moved_name(projection);
