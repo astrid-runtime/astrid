@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "deferred process watch may report an installed subscription",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "ensures out == Err(unavailable),",
+            "ensures true,",
+        ),
+        Path("verification/hosted_process_custody.rs"),
+    )
+    yield (
         "persistent stop may remove a row without matching the retained identity",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/selection.rs"),
         lambda text: replace_once(

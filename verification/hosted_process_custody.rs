@@ -6,6 +6,24 @@ use vstd::std_specs::hash::{hash_map_inv, obeys_key_model};
 
 verus! {
 
+fn require_deferred_attach<R, E>(active: bool, denied: E, unavailable: E) -> (out: Result<R, E>)
+    ensures out == if active { Err(unavailable) } else { Err(denied) },
+{
+    crate::spawn_admission::deferred_attach(active, denied, unavailable)
+}
+
+fn require_deferred_watch<E>(unavailable: E) -> (out: Result<(), E>)
+    ensures out == Err(unavailable),
+{
+    crate::spawn_admission::deferred_watch(unavailable)
+}
+
+fn require_deferred_unwatch<E>() -> (out: Result<(), E>)
+    ensures out == Ok(()),
+{
+    crate::spawn_admission::deferred_unwatch()
+}
+
 /// The monitor receives the exact child, cleanup and token before that token
 /// can reach the live registry or its failed-publication cancellation path.
 fn monitor_token_for_publication<C, R, T, Reservation, Start: FnOnce(C, R, Reservation, &T)>(

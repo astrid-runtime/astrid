@@ -1,18 +1,19 @@
 macro_rules! host_ops_methods {
     () => {
         fn attach(&mut self, id: String) -> Result<Resource<ProcessHandle>, ErrorCode> {
-            if !self.invocation_authority_active() {
-                return Err(ErrorCode::CapabilityDenied);
+            // Resource-handle materialization is deferred. Use the ID-keyed operations.
+            let active = self.invocation_authority_active();
+            let result = spawn_admission::deferred_attach(
+                active,
+                ErrorCode::CapabilityDenied,
+                ErrorCode::Unknown(
+                    "attach: resource-handle materialisation pending — use the id-keyed ops"
+                        .to_string(),
+                ),
+            );
+            if active {
+                audit_process_id(self, "astrid:process/host.attach", &id, &result);
             }
-            // Deferred: materialising a `process-handle` resource over a registry
-            // entry needs dual-typed dispatch in the resource table. The id-keyed
-            // free functions below ARE the documented `attach(id)?.method()`
-            // equivalents, so the persistent tier is fully usable without it.
-            let result: Result<Resource<ProcessHandle>, ErrorCode> = Err(ErrorCode::Unknown(
-                "attach: resource-handle materialisation pending — use the id-keyed ops"
-                    .to_string(),
-            ));
-            audit_process_id(self, "astrid:process/host.attach", &id, &result);
             result
         }
 
@@ -212,7 +213,7 @@ macro_rules! host_ops_methods {
             // publish-authority question (manifest `[publish]` vs kernel-authored
             // topic class) tracked in RFC host_abi. `status` + bounded `wait` is
             // the working polling alternative until that resolves.
-            let result: Result<(), ErrorCode> = Err(ErrorCode::Unknown(
+            let result = spawn_admission::deferred_watch(ErrorCode::Unknown(
                 "watch: host lifecycle events deferred (publish-authority — RFC host_abi)"
                     .to_string(),
             ));
@@ -222,7 +223,7 @@ macro_rules! host_ops_methods {
 
         fn unwatch(&mut self, id: String) -> Result<(), ErrorCode> {
             // Idempotent: nothing is armed while `watch` is deferred.
-            let result: Result<(), ErrorCode> = Ok(());
+            let result = spawn_admission::deferred_unwatch();
             audit_process_id(self, "astrid:process/host.unwatch", &id, &result);
             result
         }

@@ -58,6 +58,25 @@ pub(super) fn observe_child_pid<'a, P: ?Sized, C: ?Sized + 'a, Child, Pid>(
     pid(target)
 }
 
+/// Deferred operations accept only guest replies, with no backend or route handle.
+pub(super) fn deferred_attach<R, E>(active: bool, denied: E, unavailable: E) -> (out: Result<R, E>)
+    ensures out == if active { Err(unavailable) } else { Err(denied) },
+{
+    Err(if active { unavailable } else { denied })
+}
+
+pub(super) fn deferred_watch<E>(unavailable: E) -> (out: Result<(), E>)
+    ensures out == Err(unavailable),
+{
+    Err(unavailable)
+}
+
+pub(super) fn deferred_unwatch<E>() -> (out: Result<(), E>)
+    ensures out == Ok(()),
+{
+    Ok(())
+}
+
 /// Dispatch a bounded process operation with its admitted guard and original request.
 pub(super) fn run_admitted_operation<G, Input, R, E, Run: FnOnce(&G, Input) -> Option<Result<R, E>>>(
     admission: Result<G, E>, input: Input, run: Run, cancelled: E,
