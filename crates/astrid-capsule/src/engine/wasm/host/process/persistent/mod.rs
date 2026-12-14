@@ -340,12 +340,13 @@ impl PersistentProcessRegistry {
     ) -> Result<ProcessInfo, ErrorCode> {
         let key = self.key_of(id);
         let map = self.lock();
-        let Selection::Owned(entry) =
-            selection::select(&map, &key, |e| e.owned_by(principal, capsule_id))
-        else {
-            return Err(ErrorCode::NoSuchProcess);
-        };
-        Ok(entry.info())
+        selection::disclose(
+            &map,
+            &key,
+            |e| e.owned_by(principal, capsule_id),
+            PersistentEntry::info,
+        )
+        .ok_or(ErrorCode::NoSuchProcess)
     }
 
     /// `status` for many ids in one pass; unknown / unowned ids are absent.
@@ -358,12 +359,12 @@ impl PersistentProcessRegistry {
         let map = self.lock();
         ids.iter()
             .filter_map(|id| {
-                match selection::select(&map, &self.key_of(id), |e| {
-                    e.owned_by(principal, capsule_id)
-                }) {
-                    Selection::Owned(entry) => Some(entry.info()),
-                    Selection::Foreign | Selection::Absent => None,
-                }
+                selection::disclose(
+                    &map,
+                    &self.key_of(id),
+                    |e| e.owned_by(principal, capsule_id),
+                    PersistentEntry::info,
+                )
             })
             .collect()
     }

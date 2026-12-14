@@ -66,6 +66,12 @@ def consumer_defects():
         ),
         Path("verification/hosted_process_selection.rs"),
     )
+    yield (
+        "persistent status can disclose a different row",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/selection.rs"),
+        lambda s: replace_once(s, "&& project.ensures((&entries@[*key],),info)", "&& true"),
+        Path("verification/hosted_process_selection.rs"),
+    )
     yield from persistent_process.defects()
     yield from workspace_commit.defects()
     yield from file_descriptor.defects()

@@ -127,6 +127,25 @@ fn resolve<'a,T>(entries: &'a HashMap<[u8;32],Entry<T>>, key: &[u8;32],
         ensures yes == (e.creator@ == principal@ && e.package@ == capsule@),
     { process_selection::matches(principal,capsule,e.creator.as_slice(),e.package.as_slice()) })
 }
+/// Status can disclose only the exact snapshot target owned by both caller domains.
+fn persistent_status(
+    entries:&HashMap<[u8;32],Entry<u64>>, key:&[u8;32], principal:&[u8], capsule:&[u8],
+) -> (out:Option<u64>)
+    requires hash_map_inv(entries), obeys_key_model::<[u8;32]>(), obeys_concrete_eq::<[u8;32]>(),
+    ensures out == if entries@.contains_key(*key) && entries@[*key].creator@ == principal@
+            && entries@[*key].package@ == capsule@ {
+        Some(entries@[*key].target)
+    } else { None },
+{
+    process_selection::disclose(entries,key,
+        |entry:&Entry<u64>| -> (owned:bool)
+            ensures owned == (entry.creator@ == principal@ && entry.package@ == capsule@),
+        { process_selection::matches(principal,capsule,entry.creator.as_slice(),entry.package.as_slice()) },
+        |entry:&Entry<u64>| -> (reply:u64) ensures reply == entry.target,
+        { entry.target },
+    )
+}
+
 /// A newly constructed one-shot registry has neither an owned process to
 /// operate on nor a record that release can remove, regardless of the key.
 fn one_shot_registry_refuses_every_target(key: &[u8; 32], principal: &[u8], capsule: &[u8])

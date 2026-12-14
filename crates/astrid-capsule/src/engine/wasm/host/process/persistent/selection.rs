@@ -43,6 +43,27 @@ pub(super) fn select<'a,K: Eq + Hash,T,F: FnOnce(&'a T) -> bool>(
     if owns(entry) { Selection::Owned(entry) } else { Selection::Foreign }
 }
 
+/// Project the selected row without exposing a foreign or absent entry.
+pub(super) fn disclose<'a,K: Eq + Hash,T,R,O: FnOnce(&'a T)->bool,P: FnOnce(&'a T)->R>(
+    entries:&'a HashMap<K,T>, key:&K, owns:O, project:P,
+) -> (out:Option<R>)
+    requires hash_map_inv(entries), obeys_key_model::<K>(), obeys_concrete_eq::<K>(),
+        entries@.contains_key(*key) ==> owns.requires((&entries@[*key],)),
+        entries@.contains_key(*key) && owns.ensures((&entries@[*key],),true)
+            ==> project.requires((&entries@[*key],)),
+    ensures match out {
+        Some(info) => entries@.contains_key(*key)
+            && owns.ensures((&entries@[*key],),true)
+            && project.ensures((&entries@[*key],),info),
+        None => !entries@.contains_key(*key) || owns.ensures((&entries@[*key],),false),
+    },
+{
+    match select(entries,key,owns) {
+        Selection::Owned(entry) => Some(project(entry)),
+        Selection::Absent | Selection::Foreign => None,
+    }
+}
+
 pub(super) enum Release<T> { Absent, Foreign, Live, Removed(T) }
 
 /// Both observations and the removal run under the same registry guard.
