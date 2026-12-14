@@ -39,6 +39,27 @@ pub(super) fn register<D,F>(registry: &mut Vec<D>, descriptor: D, limit: usize, 
     Ok(())
 }
 
+/// Publish the selected descriptor only under a fresh device admission.
+pub(super) fn publish<D, G, I, E, Identity, Register>(
+    descriptor: D, admission: Result<G,E>, identity: Identity, register: Register,
+) -> (out: Result<I,E>)
+    where Identity: FnOnce(&D) -> I, Register: FnOnce(&G,D) -> Result<(),E>,
+    requires identity.requires((&descriptor,)),
+        admission matches Ok(guard) ==> register.requires((&guard,descriptor)),
+    ensures match (admission,out) {
+        (Err(error),Err(returned)) => returned == error,
+        (Ok(guard),Ok(id)) => identity.ensures((&descriptor,),id)
+            && register.ensures((&guard,descriptor),Ok(())),
+        (Ok(guard),Err(error)) => register.ensures((&guard,descriptor),Err(error)),
+        _ => false,
+    },
+{
+    let guard = admission?;
+    let id = identity(&descriptor);
+    register(&guard,descriptor)?;
+    Ok(id)
+}
+
 pub(super) open spec fn skipped<D,I: Fn(&D) -> u128>(identify: I, descriptor: &D, requested: u128) -> bool {
     exists|other:u128| #[trigger] identify.ensures((descriptor,),other) && other != requested
 }

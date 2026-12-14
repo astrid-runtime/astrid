@@ -72,4 +72,17 @@ fn tracked_send<'a>(tracker: &mut PrincipalInvocation, entries: &[Descriptor<'a>
     result
 }
 
+fn require_registered_uplink_id<D,G,I,E,Identity,Register>(
+    descriptor: D, admission: Result<G,E>, identity: Identity, register: Register,
+) -> (out: Result<I,E>)
+    where Identity: FnOnce(&D) -> I, Register: FnOnce(&G,D) -> Result<(),E>,
+    requires identity.requires((&descriptor,)),
+        admission matches Ok(guard) ==> register.requires((&guard,descriptor)),
+    ensures forall|id: I| out == Ok(id) ==> identity.ensures((&descriptor,),id)
+        && (admission matches Ok(g) && register.ensures((&g,descriptor),Ok(()))),
+{
+    guest_uplink::publish(descriptor,admission,identity,register)
+}
+
+
 }

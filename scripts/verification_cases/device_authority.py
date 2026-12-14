@@ -6,6 +6,15 @@ from .common import replace_once
 
 
 def request_identity_defects():
+    yield (
+        "guest uplink may return an unrelated registered id",
+        Path("crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"),
+        lambda text: replace_once(
+            text, "(Ok(guard),Ok(id)) => identity.ensures((&descriptor,),id)",
+            "(Ok(guard),Ok(id)) => true",
+        ),
+        Path("verification/hosted_uplink_model.rs"),
+    )
     for label, clause in [
         ("signed session liveness", "lookup.ensures((rep,),Ok(Source::Signed(identity)))"),
         ("registered identity", "registered.ensures((rep,),identity)"),

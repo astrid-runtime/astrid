@@ -646,8 +646,8 @@ nonblocking enqueue of an inbound message; a full channel returns `false`.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
 | --- | --- | --- | --- |
-| `uplink-register` | Registers a receive-only uplink descriptor for this capsule and returns its ID | `uplink.rs` | Bind capability, checked name/platform, capsule source, descriptor and registered ID under retirement. |
-| `uplink-send` | Enqueues an inbound message through the selected registered uplink, returning whether it was queued | `uplink.rs` | Bind descriptor ID, platform user, content and actual channel enqueue to the admitted call and lifetime. |
+| `uplink-register` | Registers a receive-only uplink descriptor for this capsule and returns its ID | `uplink.rs` | The checked publication forwards the exact prepared descriptor under fresh device admission and the held principal operation guard. Success returns the ID projected from the descriptor accepted by the registry. Name/platform normalization, manifest-policy correspondence and native registration remain adapter obligations. |
+| `uplink-send` | Enqueues an inbound message through the selected registered uplink, returning whether it was queued | `uplink.rs` | The checked send selector binds the exact registered descriptor and unchanged platform user and content to the enqueue callback with both acquired guards. The native message builder and channel enqueue remain adapter obligations. |
 
 ### Guest approval effect register
 

@@ -26,7 +26,7 @@ impl uplink::Host for HostState {
         if !self.has_uplink_capability {
             return Err(ErrorCode::CapabilityDenied);
         }
-        let _admission = self
+        let admission = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
         let platform = platform.trim().to_ascii_lowercase();
@@ -62,22 +62,24 @@ impl uplink::Host for HostState {
             .profile(profile)
             .build();
 
-        let uplink_id = descriptor.id.to_string();
-
-        // The policy check may wait; admit the caller's current device at the
-        // registration effect instead of retaining it across that wait.
-        let _device = self
+        // A policy check can wait. Obtain device admission at publication.
+        let device_admission = self
             .begin_device_operation()
-            .map_err(|()| ErrorCode::CapabilityDenied)?;
-        self.register_uplink(descriptor).map_err(|e| {
-            if e.contains("limit") {
-                ErrorCode::Quota
-            } else {
-                ErrorCode::InvalidInput
-            }
-        })?;
-
-        Ok(uplink_id)
+            .map_err(|()| ErrorCode::CapabilityDenied);
+        crate::engine::wasm::guest_uplink::publish(
+            descriptor,
+            device_admission.map(|device| (admission, device)),
+            |descriptor| descriptor.id.to_string(),
+            |_held, descriptor| {
+                self.register_uplink(descriptor).map_err(|e| {
+                    if e.contains("limit") {
+                        ErrorCode::Quota
+                    } else {
+                        ErrorCode::InvalidInput
+                    }
+                })
+            },
+        )
     }
 
     fn uplink_send(
