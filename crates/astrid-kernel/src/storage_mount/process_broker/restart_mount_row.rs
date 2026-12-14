@@ -186,7 +186,7 @@ pub(super) fn parse_row(line: &[u8]) -> (out: Option<MountRow>)
         linux_attachment: Some(LinuxAttachment { id, parent, shared: decoded.shared }),
         path: decoded.path,
         fuse_source: decoded.fuse_source,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", verus_keep_ghost))]
         fskit_source: None,
     };
     proof {
