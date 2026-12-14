@@ -349,8 +349,7 @@ fn resume_unix_receipts(
     };
     let receipts: DrainedReceipts = serde_json::from_slice(&snapshot).map_err(io::Error::other)?;
     let record = receipts.validate(projection, intent.as_deref())?;
-    let parent = PrivateProjectionInspection::try_open(directory)?;
-    parent.open_writer()?.sync()?;
+    platform_fs::sync_recorded_private_directory(directory, parent_id)?;
     let original = projection.simple().to_string();
     let retired = moved_name(projection);
     if !platform_fs::private_child_names_absent(directory, parent_id, &[&original])? {
@@ -381,7 +380,7 @@ fn resume_unix_receipts(
         )?;
     }
 
-    parent.open_writer()?.sync()?;
+    platform_fs::sync_recorded_private_directory(directory, parent_id)?;
     verify_mount_boundary()?;
     if !platform_fs::private_child_names_absent(directory, parent_id, &[&original, &retired])? {
         return Err(io::Error::new(

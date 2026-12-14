@@ -274,6 +274,22 @@ pub fn remove_recorded_empty_private_child(
     directory.sync_all()
 }
 
+/// Sync the opened private directory only when it matches the recorded identity.
+///
+/// # Errors
+/// Returns an error on redirects, a replacement directory, or an open or sync failure.
+pub fn sync_recorded_private_directory(
+    parent: &Path,
+    expected: DirectoryIdentity,
+) -> io::Result<()> {
+    let directory = open_existing_directory_no_follow(parent)?;
+    validate_open_private_directory_unix(&directory, parent)?;
+    if directory_identity_of_unix(&directory)? != expected {
+        return Err(invalid("sync directory identity changed"));
+    }
+    directory.sync_all()
+}
+
 /// Check that every supplied child name is absent under the exact private parent.
 ///
 /// # Errors
@@ -405,6 +421,22 @@ mod tests {
         probe_at(MutationStep::ReplacementCarried, move || {
             std::fs::rename(&arrived, &target).unwrap();
         })
+    }
+
+    #[test]
+    fn recorded_directory_sync_refuses_replacement() {
+        let scratch = tempfile::tempdir().unwrap();
+        let parent = scratch.path().join("parent");
+        let retained = scratch.path().join("retained");
+        ensure_private_directory(&parent).unwrap();
+        let recorded = private_directory_identity(&parent).unwrap();
+        sync_recorded_private_directory(&parent, recorded).unwrap();
+
+        std::fs::rename(&parent, &retained).unwrap();
+        ensure_private_directory(&parent).unwrap();
+        let error = sync_recorded_private_directory(&parent, recorded).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        sync_recorded_private_directory(&retained, recorded).unwrap();
     }
 
     #[test]
