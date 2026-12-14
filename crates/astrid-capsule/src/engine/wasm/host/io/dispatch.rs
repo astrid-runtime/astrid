@@ -44,6 +44,25 @@ pub(super) fn disclose<R>(cancelled:bool, retired:bool, observed:R) -> (out:Opti
     if cancelled || retired { None } else { Some(observed) }
 }
 
+/// A successful wait discloses only indices into its original nonempty request.
+pub(super) fn ready_indices(indices:Vec<u32>,count:usize) -> (out:Option<Vec<u32>>)
+    ensures out == if indices@.len()>0 && (forall|i:int| 0<=i<indices@.len()
+        ==> #[trigger] indices@[i]<count) {Some(indices)} else {None},
+{
+    if indices.is_empty() {return None;}
+    let mut i=0;
+    while i<indices.len()
+        invariant i<=indices.len(),
+            forall|j:int| 0<=j<i ==> #[trigger] indices@[j]<count,
+        decreases indices.len()-i,
+    {
+        let index=indices[i] as usize;
+        if index>=count {return None;}
+        i+=1;
+    }
+    Some(indices)
+}
+
 /// Preserve a native error and withhold successful readiness after retirement.
 pub(super) fn poll_result<T, E, Cancelled, Retired>(
     observed: Option<Result<T, E>>, retired: bool, cancel: Cancelled, retire: Retired,

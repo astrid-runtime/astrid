@@ -156,7 +156,11 @@ impl astrid_poll::Host for HostState {
             ),
         }
 
-        device_retirement_denial(self, result)
+        device_retirement_denial(self, result).and_then(|ready| {
+            dispatch::ready_indices(ready, count).ok_or_else(|| {
+                ErrorCode::Unknown("invalid native poll readiness indices".to_owned())
+            })
+        })
     }
 }
 

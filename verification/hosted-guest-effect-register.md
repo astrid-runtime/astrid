@@ -106,7 +106,10 @@ returns. PR #2607's cancellable poll and block bridge is on main and is
 integrated here. Both paths use the checked result selector. A cancelled
 wait returns a cancellation error, an existing native error is preserved,
 and a successful result is withheld when listener retirement was observed.
-The final selection preserves ready indices when the caller remains live.
+The final selection preserves a nonempty ready list only when all indices
+refer to positions in the original guest request. A native regression checks
+that a repeated ready handle yields both guest positions. Wasmtime still
+supplies the mapping from typed handles to the actual ready parents.
 The immediate `ready` path uses checked disclosure as well. Only an
 affirmative native result can return true, and an observed retirement
 forces false.

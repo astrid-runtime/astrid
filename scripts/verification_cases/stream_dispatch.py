@@ -9,6 +9,11 @@ def defects():
     splice = Path("crates/astrid-capsule/src/engine/wasm/host/io/splice.rs")
     splice_trace = Path("verification/hosted_io_splice.rs")
     yield (
+        "poll may disclose an index equal to its request length",
+        Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
+        lambda s: replace_once(s, "if index>=count {return None;}", "if index>count {return None;}"),
+    )
+    yield (
         "stream dispatch bypasses typed lookup",
         Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
         lambda s: replace_once(s, "    lookup(table,&stream)?;\n", ""),

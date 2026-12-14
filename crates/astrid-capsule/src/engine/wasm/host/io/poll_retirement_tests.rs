@@ -204,3 +204,15 @@ async fn ready_pollable_completes_on_worker() {
         "immediate poll did not return its index: {result:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn poll_discloses_guest_positions_for_repeated_ready_handles() {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let (pending, _release, _entered) = held_pollable(&mut state);
+    let ready = immediate_pollable(&mut state);
+    let repeated = || Resource::new_borrow(ready.rep());
+
+    let indices = Host::poll(&mut state, vec![repeated(), pending, repeated()])
+        .expect("the ready handle completes both positions");
+    assert_eq!(indices, [0, 2]);
+}

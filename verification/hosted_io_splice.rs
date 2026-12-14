@@ -21,6 +21,20 @@ fn disclose_poll_result<T, E>(
     )
 }
 
+/// Compose cancellation and retirement with bounds on the original request.
+fn disclose_bounded_poll_result(observed:Option<Result<Vec<u32>,u8>>,retired:bool,count:usize)
+    -> (out:Result<Vec<u32>,u8>)
+    ensures out==match observed {
+        None=>Err(1u8),Some(Err(e))=>Err(e),
+        Some(Ok(indices))=>if retired {Err(2u8)} else if indices@.len()>0
+            && (forall|i:int| 0<=i<indices@.len() ==> #[trigger] indices@[i]<count)
+            {Ok(indices)} else {Err(3u8)},
+    },
+{
+    let indices=disclose_poll_result(observed,retired,1u8,2u8)?;
+    crate::io_dispatch::ready_indices(indices,count).ok_or(3u8)
+}
+
 fn disclose_immediate_readiness<E>(observed: Result<bool, E>, retired: bool) -> (ready: bool)
     ensures ready == (!retired && observed == Ok(true)),
 {
