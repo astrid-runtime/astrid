@@ -60,6 +60,59 @@ async fn retire_waits_for_every_matching_session_and_fences_earlier_challenges()
     assert!(sessions.challenge(alice).unwrap().bind(key, None).is_ok());
 }
 
+#[tokio::test]
+async fn retirement_wins_when_already_ready_work_would_return_a_value() {
+    use std::future::poll_fn;
+    use std::task::Poll;
+
+    let sessions = DeviceSessions::default();
+    let owner = PrincipalId::new("alice").unwrap();
+    let key = DeviceKeyId::new("a".repeat(16)).unwrap();
+    let mut session = sessions
+        .challenge(owner.clone())
+        .unwrap()
+        .bind(key.clone(), None)
+        .unwrap();
+
+    let mut retirement = std::pin::pin!(sessions.retire(&owner, &key));
+    tokio::select! {
+        biased;
+        _ = &mut retirement => panic!("retirement acknowledged with a live session"),
+        () = session.retired() => {}
+    }
+
+    let ready_work =
+        poll_fn(|_| -> Poll<u8> { panic!("work polled after retirement was observable") });
+    assert_eq!(session.while_live(ready_work).await, None);
+    drop(session);
+    retirement.await.unwrap();
+}
+
+#[tokio::test]
+async fn live_session_forwards_the_executor_context_and_work_result() {
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    let sessions = DeviceSessions::default();
+    let owner = PrincipalId::new("alice").unwrap();
+    let key = DeviceKeyId::new("a".repeat(16)).unwrap();
+    let session = sessions.challenge(owner).unwrap().bind(key, None).unwrap();
+    let mut pending_once = true;
+    let waker = std::task::Waker::noop();
+    let work = poll_fn(|cx| {
+        assert!(cx.waker().will_wake(waker));
+        if std::mem::take(&mut pending_once) {
+            Poll::Pending
+        } else {
+            Poll::Ready(42)
+        }
+    });
+    let mut operation = std::pin::pin!(session.while_live(work));
+    let mut cx = std::task::Context::from_waker(waker);
+    assert_eq!(operation.as_mut().poll(&mut cx), Poll::Pending);
+    assert_eq!(operation.as_mut().poll(&mut cx), Poll::Ready(Some(42)));
+}
+
 struct ObservedWork {
     channel: watch::Sender<bool>,
     first_poll: Option<tokio::sync::oneshot::Sender<()>>,

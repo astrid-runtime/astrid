@@ -123,7 +123,7 @@ queues an I/O operation, and starts retirement while the mutex is still held.
 It checks that the waiting operation returns without entering its callback
 and that retirement acknowledges after the external test holder drops the
 selected socket. This covers cancellation before lock acquisition.
-The production session poll checks the retirement observer before polling work. A terminal retirement observation suppresses the work poll. A pending observation passes the same task context to work and preserves its poll result. The watch future, async lock, drop semantics and Tokio scheduling remain refinement premises.
+The production session poll checks the retirement observer before polling work. A terminal retirement observation suppresses the work poll. A pending observation passes the same task context to work and preserves its poll result. Native regressions cover an observable retirement before the first work poll and forwarding the executor waker through pending and ready work polls. The watch future, async lock, drop semantics and Tokio scheduling remain refinement premises.
 
 The signed native socket's serving future and its session receiver have a
 single owner. Its field order and the Tokio select scope release the work
