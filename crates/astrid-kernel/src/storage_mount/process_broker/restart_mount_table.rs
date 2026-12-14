@@ -189,30 +189,32 @@ mod tests {
 
     #[test]
     fn probes_only_when_every_expected_mount_is_absent() {
-        use super::super::restart_identity::may_probe_mountpoints;
+        use super::super::restart_identity::with_unmounted_projection;
+
+        let mut probes = 0;
+        let mut probe = |subtree, workspace, owner, shared| {
+            with_unmounted_projection(subtree, workspace, owner, shared, (), |()| probes += 1)
+                .is_some()
+        };
 
         for subtree in [None, Some(true)] {
-            assert!(!may_probe_mountpoints(subtree, true, true, None));
-            assert!(!may_probe_mountpoints(subtree, true, true, Some(true)));
+            assert!(!probe(subtree, true, true, None));
+            assert!(!probe(subtree, true, true, Some(true)));
         }
         for workspace in [false, true] {
             for owner in [false, true] {
                 assert_eq!(
-                    may_probe_mountpoints(Some(false), workspace, owner, None),
+                    probe(Some(false), workspace, owner, None),
                     workspace && owner
                 );
                 assert_eq!(
-                    may_probe_mountpoints(Some(false), workspace, owner, Some(true)),
+                    probe(Some(false), workspace, owner, Some(true)),
                     workspace && owner
                 );
-                assert!(!may_probe_mountpoints(
-                    Some(false),
-                    workspace,
-                    owner,
-                    Some(false)
-                ));
+                assert!(!probe(Some(false), workspace, owner, Some(false)));
             }
         }
+        assert_eq!(probes, 2);
     }
 
     #[test]

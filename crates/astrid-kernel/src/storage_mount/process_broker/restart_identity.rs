@@ -433,16 +433,31 @@ pub(super) fn read_unmounted_record<P: ?Sized, R, Read: FnOnce(&P) -> R>(
     if root_absent && record_absent { Some(read(root)) } else { None }
 }
 
-/// A missing table observation never permits a direct mountpoint probe.
+pub(super) open spec fn clear_mount_snapshot(
+    subtree_mounted: Option<bool>, workspace_absent: bool, owner_absent: bool,
+    shared_absent: Option<bool>,
+) -> bool {
+    subtree_mounted == Some(false) && workspace_absent && owner_absent
+        && (shared_absent.is_none() || shared_absent == Some(true))
+}
+
+/// Run direct probes only under clear observations from the caller's snapshot.
 #[cfg(any(target_os = "linux", target_os = "macos", all(unix, test), verus_keep_ghost))]
-pub(super) fn may_probe_mountpoints(
-    subtree_mounted: Option<bool>, workspace_absent: bool, owner_absent: bool, shared_absent: Option<bool>,
-) -> (permitted: bool)
-    ensures permitted == (
-        subtree_mounted == Some(false) && workspace_absent && owner_absent && (shared_absent.is_none() || shared_absent == Some(true))
-    ),
+pub(super) fn with_unmounted_projection<T, R, Probe: FnOnce(T) -> R>(
+    subtree_mounted: Option<bool>, workspace_absent: bool, owner_absent: bool,
+    shared_absent: Option<bool>, target: T, probe: Probe,
+) -> (out: Option<R>)
+    requires clear_mount_snapshot(subtree_mounted, workspace_absent, owner_absent, shared_absent)
+        ==> probe.requires((target,)),
+    ensures
+        out.is_some() == clear_mount_snapshot(subtree_mounted, workspace_absent, owner_absent, shared_absent),
+        out matches Some(observed) ==> probe.ensures((target,), observed),
 {
-    subtree_mounted == Some(false) && workspace_absent && owner_absent && shared_absent.unwrap_or(true)
+    if subtree_mounted == Some(false) && workspace_absent && owner_absent && shared_absent.unwrap_or(true) {
+        Some(probe(target))
+    } else {
+        None
+    }
 }
 
 /// Recheck the identity returned by the held read after the record matches.

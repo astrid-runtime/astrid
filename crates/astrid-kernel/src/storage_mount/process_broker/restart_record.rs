@@ -88,7 +88,12 @@ impl LaunchRecord {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn report_native_mounts(&self, canonical_root: &Path, table: &MountTable) -> bool {
+    fn with_clear_mount_snapshot(
+        &self,
+        canonical_root: &Path,
+        table: &MountTable,
+        probe: impl FnOnce(&Self),
+    ) {
         // Keep every observation in the pass on the same snapshot and root.
         let observe = |name| table.at(&canonical_root.join(name));
         let workspace = observe(WORKSPACE_MOUNTPOINT);
@@ -106,12 +111,14 @@ impl LaunchRecord {
             ?fleet_shared,
             "Observed retained projection paths in the native mount table"
         );
-        super::restart_identity::may_probe_mountpoints(
+        let _ = super::restart_identity::with_unmounted_projection(
             Some(subtree_mounted),
             workspace == MountObservation::Absent,
             owner_home == MountObservation::Absent,
             fleet_shared.map(|status| status == MountObservation::Absent),
-        )
+            self,
+            probe,
+        );
     }
 
     fn has_original_empty_mountpoints(&self, root: &Path) -> bool {
@@ -676,33 +683,35 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                         #[cfg(any(target_os = "linux", target_os = "macos"))]
                         &canonical_root,
                     );
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
-                    if !record.report_native_mounts(&canonical_root, &mounts) {
-                        continue;
-                    }
-                    if all_processes_gone {
-                        prepare_reclaim(
-                            &directory,
-                            &root,
-                            &record,
-                            all_processes_gone,
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
-                            &canonical_directory,
-                            #[cfg(any(target_os = "linux", target_os = "macos"))]
-                            &mounts,
+                    let probe = |record: &LaunchRecord| {
+                        if all_processes_gone {
+                            prepare_reclaim(
+                                &directory,
+                                &root,
+                                record,
+                                all_processes_gone,
+                                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                &canonical_directory,
+                                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                                &mounts,
+                            );
+                        }
+                        tracing::warn!(
+                            projection = %record.projection,
+                            parent_pid = record.parent_pid,
+                            workspace = ?record.observe_mountpoint(&root, WORKSPACE_MOUNTPOINT, record.mountpoints.workspace),
+                            owner_home = ?record.observe_mountpoint(&root, OWNER_MOUNTPOINT, record.mountpoints.home),
+                            fleet_shared = ?record.mountpoints.fleet_shared.map(|identity| {
+                                record.observe_mountpoint(&root, SHARED_MOUNTPOINT, identity)
+                            }),
+                            parent_observation = ?daemon, all_processes_gone,
+                            "Found a retained process projection launch at startup"
                         );
-                    }
-                    tracing::warn!(
-                    projection = %record.projection,
-                    parent_pid = record.parent_pid,
-                    workspace = ?record.observe_mountpoint(&root, WORKSPACE_MOUNTPOINT, record.mountpoints.workspace),
-                    owner_home = ?record.observe_mountpoint(&root, OWNER_MOUNTPOINT, record.mountpoints.home),
-                    fleet_shared = ?record.mountpoints.fleet_shared.map(|identity| {
-                        record.observe_mountpoint(&root, SHARED_MOUNTPOINT, identity)
-                    }),
-                    parent_observation = ?daemon, all_processes_gone,
-                    "Found a retained process projection launch at startup"
-                    );
+                    };
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    record.with_clear_mount_snapshot(&canonical_root, &mounts, probe);
+                    #[cfg(windows)]
+                    probe(&record);
                 },
                 Err(error) => tracing::warn!(
                     %error,

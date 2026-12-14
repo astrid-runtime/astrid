@@ -256,7 +256,10 @@ the snapshot reports both paths absent. The subsequent checked probe
 decision requires observed absence for workspace, owner home, and the
 optional Fleet shared path when present. It also requires a successful
 observation that no mount is rooted anywhere in the retained projection's
-subtree. Mounted, stacked, and unavailable observations defer direct probes.
+subtree. Mounted, stacked, and unavailable observations withhold the checked
+callback that runs direct directory probes and prepares reclamation.
+The callback receives the same retained launch record that supplied the
+applicable role set.
 macOS obtains the snapshot with the nonblocking kernel mount-table API.
 The checked count admits only a nonempty result smaller than the allocated
 capacity. The checked retry selects the first admitted snapshot or preserves

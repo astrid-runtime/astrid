@@ -15,6 +15,15 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart probes a projection under unclear mount observations",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(
+                text,
+                "if subtree_mounted == Some(false) && workspace_absent && owner_absent && shared_absent.unwrap_or(true) {",
+                "if workspace_absent && owner_absent && shared_absent.unwrap_or(true) {",
+            ),
+        ),
+        (
             "restart accepts an attachment under a shared propagation parent",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
             lambda text: replace_once(text, "let allowed = !parent_attachment.shared;", "let allowed = true;"),
@@ -128,11 +137,7 @@ def defects():
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(text, "if root_absent && record_absent { Some(read(root)) } else { None }", "if root_absent { Some(read(root)) } else { None }"),
         ),
-        (
-            "restart probes a mounted or unobserved projection subtree",
-            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
-            lambda text: replace_once(text, "    subtree_mounted == Some(false) && workspace_absent && owner_absent && shared_absent.unwrap_or(true)", "    workspace_absent && owner_absent && shared_absent.unwrap_or(true)"),
-        ),
+
         (
             "restart directory probe ignores the Fleet shared mount",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
