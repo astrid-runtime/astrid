@@ -94,4 +94,14 @@ fn require_resolved_home_containment<T: Copy>(
 }
 
 
+fn require_complete_mask_batch<T, E>(items: &[T], refusal: impl Fn(&T) -> Option<E>)
+    -> (out: Result<(),E>)
+    requires forall|i: int| 0 <= i < items@.len() ==> #[trigger] refusal.requires((&items@[i],)),
+    ensures out.is_ok() ==> forall|i: int| 0 <= i < items@.len() ==> #[trigger]
+        refusal.ensures((&items@[i],),None),
+{
+    crate::mask_policy::check_all(items, refusal)
+}
+
+
 }

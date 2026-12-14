@@ -400,60 +400,56 @@ impl SandboxCommand {
                 .chain(injections.iter().map(|injection| &injection.target))
                 .map(|granted| resolve_sandbox_path(granted))
                 .collect::<io::Result<Vec<_>>>()?;
-            for (granted, resolved_grant) in extra_read_paths
+            let grants: Vec<_> = extra_read_paths
                 .iter()
                 .chain(extra_write_paths)
                 .chain(injections.iter().map(|injection| &injection.target))
-                .zip(&resolved_grants)
-            {
+                .collect();
+            let grants = pair_mask_paths(&grants, &resolved_grants)?;
+            let extras = pair_mask_paths(
+                &extra_masks.iter().collect::<Vec<_>>(),
+                &resolved_extra_masks,
+            )?;
+            let built_ins =
+                pair_mask_paths(&built_in_masks.iter().collect::<Vec<_>>(), &resolved_masks)?;
+            let home = mask_policy::PathPair {
+                lexical: home_root.as_path(),
+                resolved: resolved_home_root.as_path(),
+            };
+            mask_policy::check_all(&grants, |&(original, resolved)| {
                 let grant = mask_policy::PathPair {
-                    lexical: granted.as_path(),
-                    resolved: resolved_grant.as_path(),
+                    lexical: original.as_path(),
+                    resolved: resolved.as_path(),
                 };
-                let permits = |(masked, resolved_mask): (&PathBuf, &PathBuf), home| {
-                    mask_policy::permits(
+                let check_mask = |&(mask, resolved_mask): &(&PathBuf, &PathBuf), home, kind| {
+                    let allowed = mask_policy::permits(
                         grant,
                         mask_policy::PathPair {
-                            lexical: masked.as_path(),
+                            lexical: mask.as_path(),
                             resolved: resolved_mask.as_path(),
                         },
                         home,
                         paths_overlap,
                         |left, right| left == right,
                         Path::starts_with,
-                    )
+                    );
+                    (!allowed).then(|| {
+                        io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            format!("process path {} overlaps {kind}", original.display()),
+                        )
+                    })
                 };
-                if extra_masks
-                    .iter()
-                    .zip(&resolved_extra_masks)
-                    .any(|mask| !permits(mask, None))
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        format!(
-                            "process path {} overlaps a copy-on-write mask",
-                            granted.display()
-                        ),
-                    ));
-                }
-                let home = mask_policy::PathPair {
-                    lexical: home_root.as_path(),
-                    resolved: resolved_home_root.as_path(),
-                };
-                if built_in_masks
-                    .iter()
-                    .zip(&resolved_masks)
-                    .any(|mask| !permits(mask, Some(home)))
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        format!(
-                            "process path {} overlaps a sensitive runtime path",
-                            granted.display()
-                        ),
-                    ));
-                }
-            }
+                mask_policy::check_all(&extras, |mask| {
+                    check_mask(mask, None, "a copy-on-write mask")
+                })
+                .and_then(|()| {
+                    mask_policy::check_all(&built_ins, |mask| {
+                        check_mask(mask, Some(home), "a sensitive runtime path")
+                    })
+                })
+                .err()
+            })?;
         }
 
         #[cfg(target_os = "linux")]
@@ -598,6 +594,20 @@ impl SandboxCommand {
             ))
         }
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn pair_mask_paths<'a>(
+    original: &[&'a PathBuf],
+    resolved: &'a [PathBuf],
+) -> io::Result<Vec<(&'a PathBuf, &'a PathBuf)>> {
+    let resolved: Vec<_> = resolved.iter().collect();
+    mask_policy::pair_paths(original, &resolved).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "sandbox path observations have different lengths",
+        )
+    })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -6,6 +6,17 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "native mask batch may skip a rejected entry",
+        Path("crates/astrid-workspace/src/sandbox/mask_policy.rs"),
+        lambda text: replace_once(
+            text,
+            """out.is_ok() ==> forall|i: int| 0 <= i < items@.len() ==> #[trigger]
+            refusal.ensures((&items@[i],),None),""",
+            "true,",
+        ),
+        Path("verification/hosted_sandbox_payload.rs"),
+    )
+    yield (
         "native home mask exception may omit resolved containment",
         Path("crates/astrid-workspace/src/sandbox/mask_policy.rs"),
         lambda text: replace_once(

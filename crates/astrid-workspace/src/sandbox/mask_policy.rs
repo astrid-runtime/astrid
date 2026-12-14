@@ -47,6 +47,71 @@ pub(super) fn permits<T: Copy>(
 
 }
 
+verus! {
+
+/// Preserve position and require one resolved observation per original path.
+pub(super) fn pair_paths<L: Copy, R: Copy>(
+    lexical: &[L], resolved: &[R],
+) -> (out: Option<Vec<(L,R)>>)
+    ensures match out {
+        None => lexical@.len() != resolved@.len(),
+        Some(pairs) => pairs@.len() == lexical@.len()
+            && lexical@.len() == resolved@.len()
+            && forall|i: int| 0 <= i < pairs@.len() ==> #[trigger]
+                pairs@[i] == (lexical@[i],resolved@[i]),
+    },
+{
+    if lexical.len() != resolved.len() {
+        return None;
+    }
+    let mut pairs = Vec::with_capacity(lexical.len());
+    let mut i = 0;
+    while i < lexical.len()
+        invariant
+            i <= lexical.len(),
+            lexical.len() == resolved.len(),
+            pairs@.len() == i,
+            forall|j: int| 0 <= j < i ==> #[trigger] pairs@[j] == (lexical@[j],resolved@[j]),
+        decreases lexical.len() - i,
+    {
+        pairs.push((lexical[i],resolved[i]));
+        i = i.wrapping_add(1);
+    }
+    Some(pairs)
+}
+
+/// Success requires an absent refusal at every position in the batch.
+pub(super) fn check_all<T, E>(
+    items: &[T], refusal: impl Fn(&T) -> Option<E>,
+) -> (out: Result<(), E>)
+    requires forall|i: int| 0 <= i < items@.len() ==> #[trigger] refusal.requires((&items@[i],)),
+    ensures
+        out.is_ok() ==> forall|i: int| 0 <= i < items@.len() ==> #[trigger]
+            refusal.ensures((&items@[i],),None),
+        forall|e: E| out == Err(e) ==> exists|i: int| 0 <= i < items@.len()
+            && #[trigger] refusal.ensures((&items@[i],),Some(e)),
+{
+    let mut i = 0;
+    while i < items.len()
+        invariant
+            i <= items.len(),
+            forall|j: int| 0 <= j < items@.len() ==> #[trigger] refusal.requires((&items@[j],)),
+            forall|j: int| 0 <= j < i ==> #[trigger] refusal.ensures((&items@[j],),None),
+        decreases items.len() - i,
+    {
+        let decision = refusal(&items[i]);
+        assert(refusal.ensures((&items@[i as int],),decision));
+        if let Some(error) = decision {
+            return Err(error);
+        }
+        assert(refusal.ensures((&items@[i as int],),None));
+        i = i.wrapping_add(1);
+    }
+    Ok(())
+}
+
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
