@@ -246,6 +246,30 @@ fn require_exact_native_prefix(reported: i32, capacity: usize) -> (out: Option<u
     restart_snapshot::accepted_native_rows(reported, capacity)
 }
 
+fn require_exact_darwin_read<B, R, E, Read, Prefix, Invalid>(
+    reported: i32, row_size: usize, read: Read, prefix: Prefix, invalid: Invalid,
+) -> (out: Result<Option<Vec<R>>, E>)
+    where Read: FnOnce(usize, i32) -> Result<(B, i32), E>,
+        Prefix: FnOnce(B, usize) -> Vec<R>,
+        Invalid: FnOnce() -> E,
+    requires
+        invalid.requires(()),
+        forall|capacity: usize, bytes: i32| 0 < capacity && 0 < bytes
+            ==> read.requires((capacity, bytes)),
+        forall|buffer: B, capacity: usize, bytes: i32, count: i32|
+            #[trigger] read.ensures((capacity, bytes), Ok((buffer, count)))
+                && 0 < count && (count as int) < capacity as int
+            ==> prefix.requires((buffer, count as usize)),
+        forall|buffer: B, len: usize, rows: Vec<R>|
+            #[trigger] prefix.ensures((buffer, len), rows) ==> rows@.len() == len,
+    ensures match out {
+        Ok(Some(rows)) => restart_snapshot::exact_darwin_read(reported, row_size, read, prefix, rows),
+        _ => true,
+    },
+{
+    restart_snapshot::read_darwin_snapshot(reported, row_size, read, prefix, invalid)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

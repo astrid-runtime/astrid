@@ -67,6 +67,67 @@ pub(super) fn accepted_native_rows(reported: i32, capacity: usize) -> (out: Opti
     }
 }
 
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
+pub(super) open spec fn exact_darwin_read<B, R, E, Read, Prefix>(
+    reported: i32, row_size: usize, read: Read, prefix: Prefix, rows: Vec<R>,
+) -> bool
+    where Read: FnOnce(usize, i32) -> Result<(B, i32), E>,
+        Prefix: FnOnce(B, usize) -> Vec<R>,
+{
+    exists|buffer: B, capacity: usize, bytes: i32, count: i32|
+        #[trigger] read.ensures((capacity, bytes), Ok((buffer, count)))
+        && #[trigger] prefix.ensures((buffer, rows@.len() as usize), rows)
+        && capacity as int == reported as int + DARWIN_RESERVED_ROWS as int
+        && bytes as int == capacity as int * row_size as int
+        && rows@.len() == count as int && 0 < rows@.len() < capacity
+}
+
+/// Read into the exact reservation and expose only the admitted native prefix.
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
+pub(super) fn read_darwin_snapshot<B, R, E, Read, Prefix, Invalid>(
+    reported: i32, row_size: usize, read: Read, prefix: Prefix, invalid: Invalid,
+) -> (out: Result<Option<Vec<R>>, E>)
+    where Read: FnOnce(usize, i32) -> Result<(B, i32), E>,
+        Prefix: FnOnce(B, usize) -> Vec<R>,
+        Invalid: FnOnce() -> E,
+    requires
+        invalid.requires(()),
+        forall|capacity: usize, bytes: i32| 0 < capacity && 0 < bytes
+            ==> read.requires((capacity, bytes)),
+        forall|buffer: B, capacity: usize, bytes: i32, count: i32|
+            #[trigger] read.ensures((capacity, bytes), Ok((buffer, count)))
+                && 0 < count && (count as int) < capacity as int
+            ==> prefix.requires((buffer, count as usize)),
+        forall|buffer: B, len: usize, rows: Vec<R>|
+            #[trigger] prefix.ensures((buffer, len), rows) ==> rows@.len() == len,
+    ensures match out {
+        Ok(Some(rows)) => exact_darwin_read(reported, row_size, read, prefix, rows),
+        _ => true,
+    },
+{
+    let Some((capacity, bytes)) = darwin_snapshot_buffer(reported, row_size) else {
+        return Err(invalid());
+    };
+    let observed = read(capacity, bytes);
+    assert(read.ensures((capacity, bytes), observed));
+    let (buffer, count) = observed?;
+    let Some(len) = accepted_native_rows(count, capacity) else {
+        return Ok(None);
+    };
+    let ghost native_buffer = buffer;
+    let rows = prefix(buffer, len);
+    proof {
+        assert(observed == Ok((native_buffer, count)));
+        assert(read.ensures((capacity, bytes), Ok((native_buffer, count))));
+        assert(prefix.ensures((native_buffer, len), rows));
+        assert(rows@.len() == len);
+        assert(exact_darwin_read(reported, row_size, read, prefix, rows)) by {
+            assert(prefix.ensures((native_buffer, rows@.len() as usize), rows));
+        }
+    }
+    Ok(Some(rows))
+}
+
 /// Return the first terminating byte without reading past the supplied field.
 #[cfg(any(target_os = "macos", verus_keep_ghost))]
 pub(super) fn field_end(bytes: &[i8]) -> (end: Option<usize>)

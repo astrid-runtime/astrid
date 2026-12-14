@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart Darwin rows may be detached from the native buffer and count",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
+        lambda source: replace_once(
+            source,
+            "Ok(Some(rows)) => exact_darwin_read(reported, row_size, read, prefix, rows),",
+            "Ok(Some(_)) => true,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart Darwin native byte count may differ from the reserved rows",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
         lambda source: replace_once(

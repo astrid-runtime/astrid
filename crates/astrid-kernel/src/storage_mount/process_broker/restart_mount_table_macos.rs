@@ -7,8 +7,7 @@ use std::{io, mem::MaybeUninit};
 use nix::libc::{MNT_NOWAIT, getfsstat, statfs};
 
 use super::super::restart_snapshot::{
-    MountRowError, accepted_native_rows, darwin_snapshot_buffer, decode_darwin_mount_row,
-    observe_projected_snapshot,
+    MountRowError, decode_darwin_mount_row, observe_projected_snapshot, read_darwin_snapshot,
 };
 use super::MountRow;
 
@@ -45,26 +44,33 @@ fn snapshot() -> io::Result<Option<Vec<MaybeUninit<statfs>>>> {
     if count <= 0 {
         return Err(io::Error::last_os_error());
     }
-    let (capacity, size) = darwin_snapshot_buffer(count, size_of::<statfs>()).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "macOS mount snapshot size is out of range",
-        )
-    })?;
-    let mut rows = Vec::<MaybeUninit<statfs>>::new();
-    rows.try_reserve_exact(capacity).map_err(io::Error::other)?;
-    // SAFETY: the allocated buffer is aligned, writable for size bytes, and
-    // kept alive across the call. The OS initializes only the reported rows.
-    let written = unsafe { getfsstat(rows.as_mut_ptr().cast(), size, MNT_NOWAIT) };
-    if written < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let Some(written) = accepted_native_rows(written, capacity) else {
-        return Ok(None);
-    };
-    // SAFETY: the OS reported fewer initialized rows than the reserved capacity.
-    unsafe { rows.set_len(written) };
-    Ok(Some(rows))
+    read_darwin_snapshot(
+        count,
+        size_of::<statfs>(),
+        |capacity, size| {
+            let mut rows = Vec::<MaybeUninit<statfs>>::new();
+            rows.try_reserve_exact(capacity).map_err(io::Error::other)?;
+            // SAFETY: the checked caller derives size from capacity and statfs.
+            // The allocation is aligned and lives across the native write.
+            let written = unsafe { getfsstat(rows.as_mut_ptr().cast(), size, MNT_NOWAIT) };
+            if written < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok((rows, written))
+        },
+        |mut rows, written| {
+            // SAFETY: the checked caller passes the exact native count only
+            // when it is positive and strictly below the reserved capacity.
+            unsafe { rows.set_len(written) };
+            rows
+        },
+        || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "macOS mount snapshot size is out of range",
+            )
+        },
+    )
 }
 
 fn decode_row(entry: &MaybeUninit<statfs>) -> io::Result<MountRow> {
@@ -86,6 +92,7 @@ fn decode_row(entry: &MaybeUninit<statfs>) -> io::Result<MountRow> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::restart_snapshot::{accepted_native_rows, darwin_snapshot_buffer};
     use super::*;
 
     #[test]
@@ -111,6 +118,25 @@ mod tests {
         ] {
             assert_eq!(accepted_native_rows(reported, capacity), expected);
         }
+    }
+
+    #[test]
+    fn read_admits_only_the_exact_prefix_of_the_buffer_returned_by_native_read() {
+        let observe = |count| {
+            read_darwin_snapshot(
+                3,
+                8,
+                |capacity, size| {
+                    assert_eq!((capacity, size), (5, 40));
+                    Ok(([10, 11, 12, 13, 14], count))
+                },
+                |buffer, len| buffer[..len].to_vec(),
+                || io::Error::from(io::ErrorKind::InvalidData),
+            )
+            .unwrap()
+        };
+        assert_eq!(observe(3).as_deref(), Some(&[10, 11, 12][..]));
+        assert_eq!(observe(5), None);
     }
 
     #[test]

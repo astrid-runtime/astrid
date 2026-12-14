@@ -260,10 +260,14 @@ subtree. Mounted, stacked, and unavailable observations withhold the checked
 callback that runs direct directory probes and prepares reclamation.
 The callback receives the same retained launch record that supplied the
 applicable role set.
-macOS obtains the snapshot with the nonblocking kernel mount-table API. The checked sizing function derives both reserved rows and the native byte count from the same record size, rejecting overflow before allocation.
-The checked count admits only a nonempty result smaller than the allocated
-capacity and passes the exact returned count to the initialized-prefix adapter. The checked retry selects the first admitted snapshot or preserves
-an observation error. Four incomplete reads withhold the snapshot.
+macOS obtains the snapshot with the nonblocking kernel mount-table API.
+The checked read passes the reservation and matching byte count to the same
+native read callback. It gives the prefix adapter that callback's buffer and
+exact returned count only when the count is positive and below capacity.
+The native boundary supplies the kernel's initialized prefix and implements
+the vector length change. The checked retry selects the first admitted
+snapshot or preserves an observation error. Four incomplete reads withhold
+the snapshot.
 The checked projection sends every row of that first accepted snapshot,
 in native order, to the Darwin decoder. One row error withholds the
 entire snapshot. The checked observation preserves the first native read
