@@ -110,6 +110,13 @@ Kernel and registry regressions check that retirement waits for the removed
 registration while leaving a different serving generation of the same key
 untouched.
 
+The shared signed-socket I/O poll passes the actual selected stream to a checked
+dispatch. The dispatch obtains a principal binding for the selected identity and
+UID and a live-session guard before invoking the read, write, flush, or shutdown
+callback. Both guards remain held through one native poll, and the dispatch
+preserves that poll's result. Missing authority returns connection-aborted.
+Native guard and socket semantics remain adapter premises.
+
 The signed native socket's serving future and its session receiver have a
 single owner. Its field order and the Tokio select scope release the work
 before the receiver on completion, retirement or task cancellation. A runtime

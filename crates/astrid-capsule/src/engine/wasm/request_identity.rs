@@ -68,6 +68,31 @@ pub(super) fn project_live<I, U, B, L, T>(
     Some(value)
 }
 
+/// Run the selected native I/O poll under both authority guards.
+pub(super) fn poll_socket<I, U, B, L, S, T>(
+    identity: &I, uid: U, stream: S, refused: T,
+    bind: impl FnOnce(&I,U) -> Option<B>,
+    hold_live: impl FnOnce() -> Option<L>,
+    poll: impl FnOnce(S,&B,&L) -> T,
+) -> (out: T)
+    requires bind.requires((identity,uid)), hold_live.requires(()),
+        forall|b:B,l:L| #[trigger] bind.ensures((identity,uid),Some(b))
+            && #[trigger] hold_live.ensures((),Some(l)) ==> poll.requires((stream,&b,&l)),
+    ensures
+        out == refused || exists|b:B,l:L|
+            #[trigger] poll.ensures((stream,&b,&l),out)
+            && bind.ensures((identity,uid),Some(b))
+            && hold_live.ensures((),Some(l)),
+{
+    let Some(binding) = bind(identity,uid) else {
+        return refused;
+    };
+    let Some(live) = hold_live() else {
+        return refused;
+    };
+    poll(stream,&binding,&live)
+}
+
 pub(super) enum Source<I> {
     Signed(Option<I>),
     Registered,

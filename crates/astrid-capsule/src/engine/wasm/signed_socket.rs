@@ -23,19 +23,6 @@ struct LiveSocket {
     session: Arc<DeviceSession>,
 }
 
-impl LiveSocket {
-    fn with_authority<T>(
-        &self,
-        uid: astrid_core::PrincipalUid,
-        effect: impl FnOnce() -> T,
-    ) -> Option<T> {
-        let _binding = self
-            .directory
-            .try_guard_binding(&self.identity.principal, uid)?;
-        self.session.with_live_poll(effect)
-    }
-}
-
 /// A received frame can outlive its transport without keeping the socket open.
 #[derive(Clone, Debug)]
 pub(crate) struct SocketAuthority {

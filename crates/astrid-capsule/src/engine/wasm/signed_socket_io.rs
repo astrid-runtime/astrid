@@ -20,12 +20,19 @@ impl SignedSocketIo<'_> {
         &mut self,
         operation: impl FnOnce(Pin<&mut LocalStream>) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
-        let refused = || Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()));
-        self.socket
-            .with_authority(self.authority.principal_uid, || {
-                operation(Pin::new(&mut *self.stream))
-            })
-            .unwrap_or_else(refused)
+        crate::engine::wasm::request_identity::poll_socket(
+            self.socket.identity.as_ref(),
+            self.authority.principal_uid,
+            &mut *self.stream,
+            Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
+            |identity, uid| {
+                self.socket
+                    .directory
+                    .try_guard_binding(&identity.principal, uid)
+            },
+            || self.socket.session.hold_live(),
+            |stream, _binding, _live| operation(Pin::new(stream)),
+        )
     }
 }
 
