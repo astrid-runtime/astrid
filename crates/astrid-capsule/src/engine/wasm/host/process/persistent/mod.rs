@@ -241,15 +241,18 @@ impl PersistentProcessRegistry {
             drop(map);
             return reject_spawn(p, refusal.into());
         }
-        let (mut live, mut retained) = (0usize, 0usize);
-        for e in map.values() {
-            if e.creator == p.creator {
-                retained += 1;
-                if e.is_live() {
-                    live += 1;
-                }
+        let (retained, live) = quota::count(&map, |entry| {
+            if !registry_keys::owned_by(
+                p.creator.as_str().as_bytes(),
+                entry.creator.as_str().as_bytes(),
+            ) {
+                quota::Charge::Foreign
+            } else if entry.is_live() {
+                quota::Charge::Live
+            } else {
+                quota::Charge::Retained
             }
-        }
+        });
         if let Err(refusal) =
             quota::owner(retained, MAX_RETAINED_PER_PRINCIPAL, live, p.concurrent_cap)
         {

@@ -6,6 +6,12 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent quota scan loses the exact live count",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/quota.rs"),
+        lambda text: replace_once(text, "&& out.1 == charges.filter(|c:Charge| c is Live).len(),", "&& true,"),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent registry quota loses the exact live-limit refusal",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/quota.rs"),
         lambda text: replace_once(text, "else if live >= live_limit { Err(Refusal::Quota) }", "else if live >= live_limit { out }"),

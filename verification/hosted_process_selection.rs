@@ -53,6 +53,49 @@ fn persistent_spawn<P,E,M,G:crate::spawn_admission::Gate<P,E,M>>(gate:&mut G,
     out
 }
 
+/// The quota scan counts no live rows beyond the selected owner's retained set.
+fn persistent_owner_count(
+    entries:&HashMap<[u8;32],Entry<bool>>, principal:&[u8],
+) -> (out:(usize,usize))
+    requires hash_map_inv(entries), obeys_key_model::<[u8;32]>(),
+    ensures out.1 <= out.0,
+{
+    use crate::persistent_process_quota::Charge;
+    let classify = |entry:&Entry<bool>| -> (out:Charge)
+        ensures out == if entry.creator@ != principal@ { Charge::Foreign }
+            else if entry.target { Charge::Live }
+            else { Charge::Retained },
+    {
+        if !crate::registry_keys::owned_by(principal,entry.creator.as_slice()) { Charge::Foreign }
+        else if entry.target { Charge::Live }
+        else { Charge::Retained }
+    };
+    let out = crate::persistent_process_quota::count(entries,classify);
+    proof {
+        let ghost_charges = choose|charges:Seq<Charge>| #[trigger] charges.len() <= usize::MAX
+            && out.0 == charges.filter(|c:Charge| !(c is Foreign)).len()
+            && out.1 == charges.filter(|c:Charge| c is Live).len();
+        quota_live_subset(ghost_charges);
+    }
+    out
+}
+
+proof fn quota_live_subset(charges:Seq<crate::persistent_process_quota::Charge>)
+    ensures charges.filter(|c:crate::persistent_process_quota::Charge| c is Live).len()
+        <= charges.filter(|c:crate::persistent_process_quota::Charge| !(c is Foreign)).len(),
+    decreases charges.len(),
+{
+    if charges.len() > 0 {
+        use crate::persistent_process_quota::Charge;
+        let prefix = charges.drop_last();
+        let last = charges.last();
+        quota_live_subset(prefix);
+        assert(charges =~= prefix.push(last));
+        prefix.lemma_filter_push(last,|c:Charge| c is Live);
+        prefix.lemma_filter_push(last,|c:Charge| !(c is Foreign));
+    }
+}
+
 /// All four observed limits must permit admission, with shutdown taking precedence.
 fn persistent_registry_quota(closed:bool, entries:usize, total_limit:usize,
     retained:usize, retained_limit:usize, live:usize, live_limit:usize)
