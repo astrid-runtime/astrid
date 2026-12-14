@@ -773,13 +773,17 @@ fn report_unreadable_entry(root: &Path, error: &std::io::Error) {
     );
 }
 
+/// The same mount conditions under which the reclaim itself refuses to run.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn reclaim_is_mount_blocked(
     canonical_directory: &Path,
     mounts: &MountTable,
     projection: uuid::Uuid,
 ) -> bool {
-    !reclaim_observation_clear(canonical_directory, mounts, projection)
+    mounts.at(canonical_directory) != MountObservation::Absent
+        || !reclaim_observation_clear(canonical_directory, mounts, projection)
+        || mounts.at(&canonical_directory.join(reclaim_intent::drained_name(projection)))
+            != MountObservation::Absent
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -809,7 +813,7 @@ fn report_retired_root(directory: &Path, projection: uuid::Uuid, root: &Path, mo
         ),
         Ok(true) => tracing::debug!(
             root = %root.display(),
-            "Retired projection root awaits its reclaim intent"
+            "Retired projection root has a recorded reclaim intent"
         ),
         Ok(false) => tracing::warn!(
             root = %root.display(),

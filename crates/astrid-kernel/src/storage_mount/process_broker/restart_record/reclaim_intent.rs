@@ -54,7 +54,7 @@ pub(super) fn intent_is_recorded(directory: &Path, projection: uuid::Uuid) -> io
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
-fn drained_name(projection: uuid::Uuid) -> String {
+pub(super) fn drained_name(projection: uuid::Uuid) -> String {
     format!("{DRAINED_PREFIX}{}{SUFFIX}", projection.simple())
 }
 

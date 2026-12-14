@@ -13,13 +13,14 @@ const SNAPSHOT_ATTEMPTS: usize = 4;
 
 /// Rows reserved beyond the count reported before a read.
 ///
-/// A read that runs out of buffer reports exactly the buffer's capacity, so a
-/// count below the reserved capacity is never a truncated table. With
-/// `MNT_NOWAIT`, the kernel skips a mount without reporting an error only
-/// once its unmount has completed, and it does not refresh mount statistics
-/// on that flag, so a busy filesystem cannot be omitted. A short count means
-/// mounts were removed during the read. A count that reaches the capacity
-/// means the table grew past the reserve, and the table is read again.
+/// A read that runs out of buffer reports exactly the buffer's capacity, so
+/// only a count that reaches the capacity can hide a mount. With `MNT_NOWAIT`
+/// the kernel skips a mount without reporting an error only once its unmount
+/// has completed, and it does not refresh mount statistics on that flag, so
+/// a busy filesystem cannot be omitted. Every other mount the read reaches
+/// is written, so a count below the capacity is a complete read of the table
+/// it walked: the buffer cut nothing. A count that reaches the capacity means
+/// the table grew to fill the reserve, and the table is read again.
 const RESERVED_ROWS: usize = 2;
 
 pub(super) fn mount_rows() -> io::Result<Vec<MountRow>> {

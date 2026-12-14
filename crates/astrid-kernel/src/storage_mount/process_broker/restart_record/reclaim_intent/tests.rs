@@ -777,7 +777,7 @@ fn retired_root_report_distinguishes_each_state() {
     assert!(events.at(tracing::Level::WARN).is_empty());
     assert_eq!(
         events.at(tracing::Level::DEBUG),
-        ["Retired projection root awaits its reclaim intent"]
+        ["Retired projection root has a recorded reclaim intent"]
     );
 
     // A root an earlier intent already removed draws nothing, even though no
