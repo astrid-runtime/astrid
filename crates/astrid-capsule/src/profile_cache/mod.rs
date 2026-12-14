@@ -30,6 +30,24 @@ use astrid_core::profile::{
     AuthMethod, CommandAlwaysGrant, DeviceKeyId, PrincipalProfile, ProfileError, ProfileResult,
 };
 
+/// A Unix profile rename is visible before its directory entry is durable.
+#[cfg(unix)]
+fn confirm_consent_profile_publication(path: &std::path::Path) -> ProfileResult<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| std::io::Error::other("consent profile has no containing directory"))?;
+    std::fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn confirm_consent_profile_publication(_path: &std::path::Path) -> ProfileResult<()> {
+    // This confirmation step is Unix-only. Other targets retain the guarantees
+    // of their profile writer.
+    Ok(())
+}
+
 /// Outcome of removing a key from an existing principal profile.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DeviceRemoval {
@@ -59,6 +77,8 @@ pub struct PrincipalProfileCache {
     /// one-shot home resolution at boot.
     astrid_home: AstridHome,
     state: RwLock<ProfileCacheState>,
+    #[cfg(all(test, unix))]
+    fail_directory_confirmation: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, Default)]
@@ -102,7 +122,22 @@ impl PrincipalProfileCache {
         Self {
             astrid_home,
             state: RwLock::new(ProfileCacheState::default()),
+            #[cfg(all(test, unix))]
+            fail_directory_confirmation: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    fn confirm_consent_profile_publication(&self, path: &std::path::Path) -> ProfileResult<()> {
+        #[cfg(all(test, unix))]
+        if self
+            .fail_directory_confirmation
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(
+                std::io::Error::other("injected profile directory confirmation failure").into(),
+            );
+        }
+        confirm_consent_profile_publication(path)
     }
 
     /// Profile root captured by this kernel, including for uncached authentication.
@@ -299,7 +334,9 @@ impl PrincipalProfileCache {
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileError`] on load, validation or save failure.
+    /// Returns [`ProfileError`] on load, validation, save or Unix directory sync
+    /// failure. A sync error after rename can leave the new grant visible to
+    /// later requests even though this call reports a persistence error.
     pub fn persist_egress(
         &self,
         principal: &PrincipalId,
@@ -357,6 +394,7 @@ impl PrincipalProfileCache {
             .or_default();
 
         if entries.iter().any(|e| e.eq_ignore_ascii_case(endpoint)) {
+            self.confirm_consent_profile_publication(&path)?;
             // Already persisted for this capsule — idempotent. The profile was
             // just loaded from disk while holding the cache write lock, so it
             // is the current system-of-record value and can refresh the cache
@@ -371,8 +409,10 @@ impl PrincipalProfileCache {
         // `save_to_path` re-runs `validate()` before writing, so a malformed
         // profile never reaches disk.
         profile.save_to_path(&path)?;
+        // A directory sync failure cannot undo the visible rename. Drop the
+        // cached snapshot before reporting that persistence is uncertain.
         guard.invalidate(principal);
-        Ok(())
+        self.confirm_consent_profile_publication(&path)
     }
 
     /// Persist an operator-consented command-family grant to `principal`'s
@@ -408,7 +448,9 @@ impl PrincipalProfileCache {
     ///
     /// Returns [`ProfileError::Invalid`] if `command` is empty or a present
     /// `workspace_root` is empty. Other [`ProfileError`] variants come from
-    /// load/validate/save. The caller must not report `ApprovedAlways` unless
+    /// loading, validation, saving or Unix directory sync. A sync error after
+    /// rename can leave the grant visible to later requests. The caller must not
+    /// report `ApprovedAlways` unless
     /// this returns `Ok`.
     pub fn persist_command_always(
         &self,
@@ -427,7 +469,8 @@ impl PrincipalProfileCache {
     /// Remember a command in the principal's path-free workspace, not all workspaces.
     ///
     /// # Errors
-    /// Returns profile validation, load, or persistence failures.
+    /// Returns profile validation, load or persistence failures, including Unix
+    /// directory sync. A sync error after rename can leave the grant visible.
     pub fn persist_astrid_command_always(
         &self,
         principal: &PrincipalId,
@@ -487,6 +530,7 @@ impl PrincipalProfileCache {
                 && grant.workspace_root.as_deref() == workspace_root
         });
         if already {
+            self.confirm_consent_profile_publication(&path)?;
             guard.profiles.insert(principal.clone(), Arc::new(profile));
             return Ok(());
         }
@@ -498,7 +542,7 @@ impl PrincipalProfileCache {
         });
         profile.save_to_path(&path)?;
         guard.invalidate(principal);
-        Ok(())
+        self.confirm_consent_profile_publication(&path)
     }
 
     /// Number of principals currently cached. Test-only introspection.
