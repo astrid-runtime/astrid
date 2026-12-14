@@ -397,6 +397,51 @@ fn spawn_with_cwd_merged_sees_relative_write_from_fs_host() {
     );
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn wrapper_retains_prepared_command_payload() {
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStringExt;
+
+    let temp = tempfile::tempdir().expect("workspace");
+    let workspace = temp.path().canonicalize().expect("canonical workspace");
+    let cwd = workspace.join("child");
+    std::fs::create_dir(&cwd).expect("child directory");
+    let opaque_arg = OsString::from_vec(vec![b'a', 0xff]);
+    let mut inner = Command::new("/usr/bin/true");
+    inner
+        .arg("")
+        .arg(&opaque_arg)
+        .current_dir(&cwd)
+        .env("ASTRID_TEST_SET", "two words")
+        .env_remove("ASTRID_TEST_UNSET");
+
+    let outer =
+        SandboxCommand::wrap_with_process_paths(&inner, &workspace, &[], &[], &[], &[], false)
+            .expect("wrap prepared command");
+    let args: Vec<_> = outer.get_args().collect();
+    assert!(args.len() > 3, "wrapper must include its own arguments");
+    assert_eq!(
+        &args[args.len() - 3..],
+        &[
+            OsStr::new("/usr/bin/true"),
+            OsStr::new(""),
+            opaque_arg.as_os_str()
+        ],
+    );
+    assert_eq!(outer.get_current_dir(), Some(cwd.as_path()));
+    assert!(
+        outer
+            .get_envs()
+            .any(|(key, value)| key == "ASTRID_TEST_SET" && value == Some(OsStr::new("two words")))
+    );
+    assert!(
+        outer
+            .get_envs()
+            .any(|(key, value)| key == "ASTRID_TEST_UNSET" && value.is_none())
+    );
+}
+
 // --- ProcessSandboxConfig builder tests ---
 
 #[test]

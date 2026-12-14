@@ -193,6 +193,8 @@ INPUTS = [
     Path("crates/astrid-mcp/src/server/catalog_update.rs"),
     Path("crates/astrid-mcp/src/server/peer_selection.rs"),
     Path("crates/astrid-mcp/src/server/tool_call.rs"),
+    Path("crates/astrid-workspace/src/sandbox/command_payload.rs"),
+    Path("verification/hosted_sandbox_payload.rs"),
     Path("crates/astrid-workspace/src/sandbox/prefix_policy.rs"),
     Path("crates/astrid-workspace/src/sandbox/path_literal.rs"),
     Path("crates/astrid-workspace/src/sandbox/seatbelt_profile.rs"),

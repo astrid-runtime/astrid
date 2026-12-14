@@ -6,6 +6,20 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "native sandbox command may lose the prepared working directory",
+        Path("crates/astrid-workspace/src/sandbox/command_payload.rs"),
+        lambda text: replace_once(
+            text,
+            """final(sink).directory() == if payload.directory.is_some() {
+            payload.directory
+        } else {
+            old(sink).directory()
+        },""",
+            "true,",
+        ),
+        Path("verification/hosted_sandbox_payload.rs"),
+    )
+    yield (
         "shared process directory may omit the exact projection grant",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/command.rs"),
         lambda text: replace_once(

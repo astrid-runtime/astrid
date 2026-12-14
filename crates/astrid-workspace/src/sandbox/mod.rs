@@ -9,6 +9,10 @@ use std::{fs::File, os::fd::AsRawFd};
 mod bwrap;
 #[cfg(target_os = "linux")]
 mod bwrap_flags;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod command_payload;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod command_payload_native;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod launch_report;
 mod path_literal;
@@ -513,23 +517,7 @@ impl SandboxCommand {
                 .arg("--share-net")                 // Re-enable network so npm/cargo can fetch
                 .arg("--die-with-parent"); // Prevent orphan processes
 
-            // Extract the original command and args, and append them to bwrap
-            bwrap.arg(inner_cmd.get_program());
-            for arg in inner_cmd.get_args() {
-                bwrap.arg(arg);
-            }
-
-            // Inherit the env and current_dir from the original command
-            for (k, v) in inner_cmd.get_envs() {
-                if let Some(v) = v {
-                    bwrap.env(k, v);
-                } else {
-                    bwrap.env_remove(k);
-                }
-            }
-            if let Some(dir) = inner_cmd.get_current_dir() {
-                bwrap.current_dir(dir);
-            }
+            command_payload_native::append(&mut bwrap, inner_cmd);
 
             Ok(bwrap)
         }
@@ -587,23 +575,7 @@ impl SandboxCommand {
             }
             sb_cmd.args(&prefix.args);
 
-            // Append the original program and its arguments.
-            sb_cmd.arg(inner_cmd.get_program());
-            for arg in inner_cmd.get_args() {
-                sb_cmd.arg(arg);
-            }
-
-            // Inherit env and working directory from the original command.
-            for (k, v) in inner_cmd.get_envs() {
-                if let Some(v) = v {
-                    sb_cmd.env(k, v);
-                } else {
-                    sb_cmd.env_remove(k);
-                }
-            }
-            if let Some(dir) = inner_cmd.get_current_dir() {
-                sb_cmd.current_dir(dir);
-            }
+            command_payload_native::append(&mut sb_cmd, inner_cmd);
 
             Ok(sb_cmd)
         }

@@ -878,6 +878,9 @@ mod path_literal;
 mod seatbelt_profile;
 #[path = "../crates/astrid-workspace/src/sandbox/bwrap_flags.rs"]
 mod bwrap_flags;
+#[path = "../crates/astrid-workspace/src/sandbox/command_payload.rs"]
+mod command_payload;
+mod hosted_sandbox_payload;
 mod hosted_mcp_peer;
 #[path = "../crates/astrid-cli/src/commands/mcp/mrtr_context.rs"]
 mod mrtr_context;
