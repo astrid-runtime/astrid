@@ -68,4 +68,38 @@ pub(super) fn publish_grant<P,G,R>(profile: P, grant: G,
     }
 }
 
+/// Once the profile image is visible, discard the old cache before confirming durability.
+pub(super) fn save_and_confirm<P, T, E>(
+    profile: P,
+    target: &T,
+    save: impl FnOnce(P, &T) -> Result<(), E>,
+    invalidate: impl FnOnce(&T),
+    confirm: impl FnOnce(&T) -> Result<(), E>,
+) -> (result: Result<(), E>)
+    requires
+        save.requires((profile, target)),
+        invalidate.requires((target,)),
+        confirm.requires((target,)),
+    ensures
+        (result matches Err(_) && save.ensures((profile, target), result))
+        || (save.ensures((profile, target), Ok(()))
+            && invalidate.ensures((target,), ())
+            && confirm.ensures((target,), result)),
+{
+    let saved = save(profile, target);
+    assert(save.ensures((profile, target), saved));
+    match saved {
+        Ok(_value) => {
+            assert(_value == ());
+            assert(save.ensures((profile, target), Ok(_value)));
+            invalidate(target);
+            assert(invalidate.ensures((target,), ()));
+            let confirmed = confirm(target);
+            assert(confirm.ensures((target,), confirmed));
+            confirmed
+        },
+        Err(_) => saved,
+    }
+}
+
 }

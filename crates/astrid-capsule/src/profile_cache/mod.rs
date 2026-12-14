@@ -607,19 +607,22 @@ impl PrincipalProfileCache {
                         .or_default()
                         .push(endpoint.to_string());
                     // Saving validates the amended profile before writing it.
-                    profile.save_to_path(&path)?;
-                    // The rename is visible even if directory confirmation fails.
-                    guard.invalidate(principal);
-                    self.confirm_consent_profile_publication(&path)?;
+                    command::save_and_confirm(
+                        profile,
+                        &path,
+                        |profile, target| profile.save_to_path(target),
+                        |_| guard.invalidate(principal),
+                        |target| self.confirm_consent_profile_publication(target),
+                    )?;
                     Ok::<_, ProfileError>(None)
                 },
             )
-            .map(|reused| match reused {
-                Some(profile) if expected.is_none() => {
+            .map(|reused| {
+                if let Some(profile) = reused
+                    && expected.is_none()
+                {
                     guard.profiles.insert(principal.clone(), Arc::new(profile));
-                },
-                Some(_) => {},
-                None => {},
+                }
             })
         })
         .ok_or_else(|| {
@@ -788,10 +791,13 @@ impl PrincipalProfileCache {
                         location,
                         workspace_root: workspace_root.map(str::to_string),
                     });
-                    profile.save_to_path(&path)?;
-                    // The rename is visible even if directory confirmation fails.
-                    guard.invalidate(principal);
-                    self.confirm_consent_profile_publication(&path)?;
+                    command::save_and_confirm(
+                        profile,
+                        &path,
+                        |profile, target| profile.save_to_path(target),
+                        |_| guard.invalidate(principal),
+                        |target| self.confirm_consent_profile_publication(target),
+                    )?;
                     Ok::<_, ProfileError>(None)
                 },
             )
