@@ -13,12 +13,7 @@ pub(super) struct MountTable {
     rows: Vec<MountRow>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum MountObservation {
-    Absent,
-    Mounted,
-    Stacked,
-}
+pub(super) use super::restart_mount_lookup::MountObservation;
 
 impl MountTable {
     #[cfg(target_os = "linux")]
@@ -57,18 +52,14 @@ impl MountTable {
         )
     }
 
+    #[cfg(target_os = "macos")]
     fn at_rows(&self, path: &Path) -> impl Iterator<Item = &MountRow> {
         let bytes = path.as_os_str().as_bytes();
         self.rows.iter().filter(move |row| row.path == bytes)
     }
 
     pub(super) fn at(&self, path: &Path) -> MountObservation {
-        let mut matches = self.at_rows(path);
-        match (matches.next(), matches.next()) {
-            (None, _) => MountObservation::Absent,
-            (Some(_), None) => MountObservation::Mounted,
-            (Some(_), Some(_)) => MountObservation::Stacked,
-        }
+        super::restart_mount_lookup::observe_mount_path(&self.rows, path.as_os_str().as_bytes())
     }
 
     #[cfg(test)]
@@ -183,6 +174,11 @@ mod tests {
         );
         assert_eq!(
             table.at(Path::new("/test root/owner-child")),
+            MountObservation::Absent
+        );
+        assert_eq!(table.at(Path::new("/test root")), MountObservation::Absent);
+        assert_eq!(
+            table.at(Path::new("/test root/owner/")),
             MountObservation::Absent
         );
     }

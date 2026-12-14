@@ -1,5 +1,5 @@
-//! Exact Linux snapshot lookups used by restart recovery.
-#[cfg(all(any(target_os = "linux", test), not(verus_keep_ghost)))]
+//! Exact snapshot lookups used by restart recovery.
+#[cfg(not(verus_keep_ghost))]
 use super::restart_identity::record_bytes_equal;
 #[cfg(verus_keep_ghost)]
 use crate::process_restart_identity::record_bytes_equal;
@@ -31,6 +31,59 @@ pub(super) open spec fn row_id(row: MountRow) -> Option<u64> {
     match row.linux_attachment {
         Some(attachment) => Some(attachment.id.get()),
         None => None,
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum MountObservation {
+    Absent,
+    Mounted,
+    Stacked,
+}
+
+pub(super) open spec fn at_path(rows: Seq<MountRow>, path: Seq<u8>, index: int) -> bool {
+    0 <= index < rows.len() && rows[index].path@ == path
+}
+
+pub(super) open spec fn describes_mount_path(
+    rows: Seq<MountRow>, path: Seq<u8>, observed: MountObservation,
+) -> bool {
+    match observed {
+        MountObservation::Absent => forall|i: int| !#[trigger] at_path(rows, path, i),
+        MountObservation::Mounted => exists|i: int| #[trigger] at_path(rows, path, i)
+            && forall|j: int| #[trigger] at_path(rows, path, j) ==> j == i,
+        MountObservation::Stacked => exists|i: int, j: int|
+            #[trigger] at_path(rows, path, i) && #[trigger] at_path(rows, path, j) && i != j,
+    }
+}
+
+/// Distinguish zero, one and multiple rows at the exact requested path.
+pub(super) fn observe_mount_path(rows: &[MountRow], path: &[u8]) -> (out: MountObservation)
+    ensures describes_mount_path(rows@, path@, out),
+{
+    let mut cursor = 0usize;
+    let mut first: Option<usize> = None;
+    while cursor < rows.len()
+        invariant cursor <= rows.len(),
+            first matches Some(i) ==> i < cursor && at_path(rows@, path@, i as int),
+            forall|i: int| 0 <= i < cursor && #[trigger] at_path(rows@, path@, i)
+                ==> first == Some(i as usize),
+        decreases rows.len() - cursor,
+    {
+        let row = &rows[cursor];
+        if record_bytes_equal(row.path.as_slice(), path) {
+            assert(at_path(rows@, path@, cursor as int));
+            if first.is_some() {
+                return MountObservation::Stacked;
+            }
+            first = Some(cursor);
+        }
+        cursor = cursor.saturating_add(1);
+    }
+    if first.is_some() {
+        MountObservation::Mounted
+    } else {
+        MountObservation::Absent
     }
 }
 

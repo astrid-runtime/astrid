@@ -252,7 +252,7 @@ points, validates its private ACL, and compares the native file ID. Missing
 or failed observations supply no identity match. On Linux and macOS the boot scanner takes a
 mount-table snapshot before opening the retained root or its record. The
 checked read gate invokes the reader on the exact retained root only if
-the snapshot reports both paths absent. The subsequent checked probe
+the snapshot reports both paths absent. The checked exact-path lookup reports absence, one mount, or a stack from the number of rows whose decoded path bytes equal the requested path. The subsequent checked probe
 decision requires observed absence for workspace, owner home, and the
 optional Fleet shared path when present. It also requires a successful
 observation that no mount is rooted anywhere in the retained projection's

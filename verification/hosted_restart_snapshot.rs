@@ -183,6 +183,14 @@ fn require_complete_subtree_ownership(
     accepted
 }
 
+fn require_exact_mount_path_observation(
+    rows: &[crate::restart_mount_lookup::MountRow], path: &[u8],
+) -> (out: crate::restart_mount_lookup::MountObservation)
+    ensures crate::restart_mount_lookup::describes_mount_path(rows@, path@, out),
+{
+    crate::restart_mount_lookup::observe_mount_path(rows, path)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

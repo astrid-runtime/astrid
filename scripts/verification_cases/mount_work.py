@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart mount observation may report absence at an occupied path",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures describes_mount_path(rows@, path@, out),",
+            "ensures true,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart relocation can acknowledge a move without binding the selected target",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
         lambda source: replace_once(
