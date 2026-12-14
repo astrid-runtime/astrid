@@ -1,4 +1,4 @@
-//! Admit the durable command update on the profile selected inside the write lock.
+//! Admit the persistent consent update on the profile selected inside the write lock.
 use vstd::prelude::*;
 
 verus! {

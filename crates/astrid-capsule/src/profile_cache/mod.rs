@@ -535,44 +535,41 @@ impl PrincipalProfileCache {
             ));
         }
         let path = self.astrid_home.profile_path(principal);
-        let mut profile = self.load_consent_profile(principal)?;
+        let profile = self.load_consent_profile(principal)?;
 
         if expected.is_some_and(|admitted| admitted.as_ref() != &profile) {
             return Err(ProfileError::Invalid(
                 "principal profile changed on disk during consent".into(),
             ));
         }
-        if !devices
-            .into_iter()
-            .all(|stamp| current_consent_device(&profile, stamp))
-        {
-            return Err(ProfileError::Invalid(
-                "egress approval device registration changed".into(),
-            ));
-        }
-        let entries = profile
-            .network
-            .capsule_egress
-            .entry(capsule_id.to_string())
-            .or_default();
+        command::on_current_profile(profile, devices, current_consent_device, |mut profile| {
+            let entries = profile
+                .network
+                .capsule_egress
+                .entry(capsule_id.to_string())
+                .or_default();
 
-        if entries.iter().any(|e| e.eq_ignore_ascii_case(endpoint)) {
-            // Already persisted for this capsule — idempotent. The profile was
-            // just loaded from disk while holding the cache write lock, so it
-            // is the current system-of-record value and can refresh the cache
-            // directly without invalidating in-flight loads or another disk read.
-            if expected.is_none() {
-                guard.profiles.insert(principal.clone(), Arc::new(profile));
+            if entries.iter().any(|e| e.eq_ignore_ascii_case(endpoint)) {
+                // Already persisted for this capsule — idempotent. The profile was
+                // just loaded from disk while holding the cache write lock, so it
+                // is the current system-of-record value and can refresh the cache
+                // directly without invalidating in-flight loads or another disk read.
+                if expected.is_none() {
+                    guard.profiles.insert(principal.clone(), Arc::new(profile));
+                }
+                return Ok(());
             }
-            return Ok(());
-        }
 
-        entries.push(endpoint.to_string());
-        // `save_to_path` re-runs `validate()` before writing, so a malformed
-        // profile never reaches disk.
-        profile.save_to_path(&path)?;
-        guard.invalidate(principal);
-        Ok(())
+            entries.push(endpoint.to_string());
+            // `save_to_path` re-runs `validate()` before writing, so a malformed
+            // profile never reaches disk.
+            profile.save_to_path(&path)?;
+            guard.invalidate(principal);
+            Ok(())
+        })
+        .ok_or_else(|| {
+            ProfileError::Invalid("egress approval device registration changed".into())
+        })?
     }
 
     /// Persist an operator-consented command-family grant to `principal`'s
