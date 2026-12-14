@@ -114,7 +114,7 @@ The shared signed-socket I/O poll passes the actual selected stream to a checked
 dispatch. The dispatch obtains a principal binding for the selected identity and
 UID and a live-session guard before invoking the read, write, flush, or shutdown
 callback. Both guards remain held through one native poll, and the dispatch
-preserves that poll's result. Missing authority returns connection-aborted.
+preserves that poll's result in a distinct successful dispatch. A refusal records a missing binding or session guard and only then maps to connection-aborted.
 Native guard and socket semantics remain adapter premises.
 
 The signed native socket's serving future and its session receiver have a

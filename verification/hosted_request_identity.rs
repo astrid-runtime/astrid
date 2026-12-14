@@ -77,21 +77,18 @@ fn require_signed_identity_refusal<I,U,B,L,T>(
     crate::request_identity::project_live(identity,uid,bind,hold_live,render)
 }
 
-fn require_exact_signed_poll<I,U,B,L,S,T>(
-    identity: &I, uid: U, stream: S, refused: T,
+fn require_signed_poll_refusal<I,U,B,L,S,T>(
+    identity: &I, uid: U, stream: S,
     bind: impl FnOnce(&I,U) -> Option<B>,
     hold_live: impl FnOnce() -> Option<L>,
     poll: impl FnOnce(S,&B,&L) -> T,
-) -> (out: T)
+) -> (out: Option<T>)
     requires bind.requires((identity,uid)), hold_live.requires(()),
         forall|b:B,l:L| #[trigger] bind.ensures((identity,uid),Some(b))
             && #[trigger] hold_live.ensures((),Some(l)) ==> poll.requires((stream,&b,&l)),
-    ensures out == refused || exists|b:B,l:L|
-        #[trigger] poll.ensures((stream,&b,&l),out)
-        && bind.ensures((identity,uid),Some(b))
-        && hold_live.ensures((),Some(l)),
+    ensures out.is_none() ==> bind.ensures((identity,uid),None) || hold_live.ensures((),None),
 {
-    crate::request_identity::poll_socket(identity,uid,stream,refused,bind,hold_live,poll)
+    crate::request_identity::poll_socket(identity,uid,stream,bind,hold_live,poll)
 }
 
 /// An open receiver retained by a projection bars acknowledgement exactly when

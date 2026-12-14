@@ -7,10 +7,10 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
-        "signed socket poll may omit the selected stream action",
+        "signed socket poll may refuse without authority evidence",
         Path("crates/astrid-capsule/src/engine/wasm/request_identity.rs"),
         lambda text: replace_once(
-            text, "out == refused || exists|b:B,l:L|", "true || exists|b:B,l:L|",
+            text, "out.is_none() ==> bind.ensures((identity,uid),None) || hold_live.ensures((),None),", "true,",
         ),
         Path("verification/hosted_request_identity.rs"),
     )

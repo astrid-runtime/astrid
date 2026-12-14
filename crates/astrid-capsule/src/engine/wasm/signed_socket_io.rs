@@ -24,7 +24,6 @@ impl SignedSocketIo<'_> {
             self.socket.identity.as_ref(),
             self.authority.principal_uid,
             &mut *self.stream,
-            Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())),
             |identity, uid| {
                 self.socket
                     .directory
@@ -33,6 +32,7 @@ impl SignedSocketIo<'_> {
             || self.socket.session.hold_live(),
             |stream, _binding, _live| operation(Pin::new(stream)),
         )
+        .unwrap_or_else(|| Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into())))
     }
 }
 
