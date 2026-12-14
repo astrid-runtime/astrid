@@ -17,4 +17,17 @@ fn require_native_payload<'a, A: ?Sized, D: ?Sized, S: CommandSink<'a, A, D>>(
     command_payload::append_payload(outer, inner, clear_env)
 }
 
+fn require_read_only_prefix<'a, G, S: crate::bwrap_flags::BindSink<'a, G>>(
+    command: &mut S, grants: &'a [G], read_only_count: usize,
+)
+    ensures
+        final(command).bindings().len() == old(command).bindings().len() + grants@.len(),
+        forall|i: int| 0 <= i < grants@.len() ==> #[trigger]
+            final(command).bindings()[old(command).bindings().len() + i]
+            == (&grants@[i], i < read_only_count as int),
+{
+    crate::bwrap_flags::append_binds(command, grants, read_only_count);
+}
+
+
 }

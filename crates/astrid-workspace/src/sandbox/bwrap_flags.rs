@@ -88,3 +88,42 @@ pub(super) fn insert_before_end<A, F: Fn(&A) -> bool>(
 }
 
 }
+
+verus! {
+
+pub(super) trait BindSink<'a, Grant> {
+    spec fn bindings(&self) -> Seq<(&'a Grant, bool)>;
+
+    fn bind(&mut self, grant: &'a Grant, read_only: bool)
+        ensures final(self).bindings() == old(self).bindings().push((grant,read_only));
+}
+
+/// The leading read-only grants and subsequent writable grants are emitted
+/// from the exact opened resource rows, in their original order.
+pub(super) fn append_binds<'a, Grant, S: BindSink<'a, Grant>>(
+    sink: &mut S, grants: &'a [Grant], read_only_count: usize,
+)
+    ensures final(sink).bindings() == old(sink).bindings() + Seq::new(
+        grants@.len(), |i: int| (&grants@[i], i < read_only_count as int),
+    ),
+{
+    let ghost entries = Seq::new(
+        grants@.len(), |i: int| (&grants@[i], i < read_only_count as int),
+    );
+    let mut i = 0;
+    while i < grants.len()
+        invariant
+            i <= grants.len(),
+            entries == Seq::new(grants@.len(), |j: int| (&grants@[j], j < read_only_count as int)),
+            sink.bindings() == old(sink).bindings() + entries.take(i as int),
+        decreases grants.len() - i,
+    {
+        sink.bind(&grants[i], i < read_only_count);
+        assert(entries[i as int] == (&grants@[i as int], i < read_only_count));
+        assert(entries.take(i as int + 1) =~= entries.take(i as int).push(entries[i as int]));
+        i = i.wrapping_add(1);
+    }
+    assert(entries.take(i as int) =~= entries);
+}
+
+}

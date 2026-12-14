@@ -6,6 +6,18 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "Linux native bind assembly may promote read grants to writable",
+        Path("crates/astrid-workspace/src/sandbox/bwrap_flags.rs"),
+        lambda text: replace_once(
+            text,
+            """ensures final(sink).bindings() == old(sink).bindings() + Seq::new(
+        grants@.len(), |i: int| (&grants@[i], i < read_only_count as int),
+    ),""",
+            "ensures true,",
+        ),
+        Path("verification/hosted_sandbox_payload.rs"),
+    )
+    yield (
         "native sandbox command may retain inherited environment when clear was requested",
         Path("crates/astrid-workspace/src/sandbox/command_payload.rs"),
         lambda text: replace_once(

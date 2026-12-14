@@ -1,9 +1,9 @@
 use std::ffi::OsString;
+#[cfg(target_os = "linux")]
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-#[cfg(target_os = "linux")]
-use std::{fs::File, os::fd::AsRawFd};
 
 #[cfg(target_os = "linux")]
 mod bwrap;
@@ -490,18 +490,7 @@ impl SandboxCommand {
             // cross-principal home container is masked above. Re-bind only the
             // authorized principal path, then punch through its explicitly
             // declared writable subpaths.
-            for (destination, file) in opened_grants.iter().take(extra_read_paths.len()) {
-                bwrap
-                    .arg("--ro-bind-fd")
-                    .arg(file.as_raw_fd().to_string())
-                    .arg(destination);
-            }
-            for (destination, file) in opened_grants.iter().skip(extra_read_paths.len()) {
-                bwrap
-                    .arg("--bind-fd")
-                    .arg(file.as_raw_fd().to_string())
-                    .arg(destination);
-            }
+            bwrap_flags::append_binds(&mut bwrap, &opened_grants, extra_read_paths.len());
 
             let held_grants = opened_grants
                 .into_iter()

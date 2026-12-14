@@ -78,6 +78,19 @@ pub(super) fn open_bind_source(path: &Path) -> io::Result<(PathBuf, File)> {
     Ok((super::resolve_sandbox_path(&source)?, file))
 }
 
+impl<'a> super::bwrap_flags::BindSink<'a, (PathBuf, File)> for Command {
+    fn bind(&mut self, (destination, file): &'a (PathBuf, File), read_only: bool) {
+        let option = if read_only {
+            "--ro-bind-fd"
+        } else {
+            "--bind-fd"
+        };
+        self.arg(option)
+            .arg(file.as_raw_fd().to_string())
+            .arg(destination);
+    }
+}
+
 /// Keep verified bind objects open until bwrap consumes the file descriptors.
 /// The command owns this closure, including its descriptors, if spawn is delayed.
 #[allow(unsafe_code)]
@@ -610,6 +623,36 @@ mod tests {
         assert!(
             hint.contains("bubblewrap"),
             "install hint should mention 'bubblewrap': {hint}"
+        );
+    }
+
+    #[test]
+    fn opened_grants_keep_descriptor_destination_and_access_mode() {
+        let root = tempfile::tempdir().expect("grant root");
+        let read = root.path().join("read");
+        let write = root.path().join("write");
+        std::fs::create_dir(&read).expect("read grant");
+        std::fs::create_dir(&write).expect("write grant");
+        let grants = [
+            open_bind_source(&read).expect("open read grant"),
+            open_bind_source(&write).expect("open write grant"),
+        ];
+        let mut command = Command::new("/usr/bin/bwrap");
+        command.arg("--existing-option");
+        super::super::bwrap_flags::append_binds(&mut command, &grants, 1);
+        let expected = [
+            OsString::from("--existing-option"),
+            OsString::from("--ro-bind-fd"),
+            OsString::from(grants[0].1.as_raw_fd().to_string()),
+            grants[0].0.as_os_str().to_owned(),
+            OsString::from("--bind-fd"),
+            OsString::from(grants[1].1.as_raw_fd().to_string()),
+            grants[1].0.as_os_str().to_owned(),
+        ];
+        assert!(
+            command
+                .get_args()
+                .eq(expected.iter().map(OsString::as_os_str))
         );
     }
 
