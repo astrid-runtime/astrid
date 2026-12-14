@@ -10,6 +10,7 @@
 mod network_match;
 mod pattern;
 mod store;
+mod usage;
 
 pub use pattern::AllowancePattern;
 pub use store::AllowanceStore;
@@ -93,7 +94,7 @@ impl Allowance {
     /// Check if the allowance has uses remaining.
     #[must_use]
     pub fn has_uses_remaining(&self) -> bool {
-        self.uses_remaining.is_none_or(|r| r > 0)
+        usage::available(self.uses_remaining)
     }
 
     /// Check if the allowance is still valid (not expired, has uses).

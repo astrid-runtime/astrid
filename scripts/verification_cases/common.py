@@ -272,6 +272,7 @@ INPUTS = [
     Path("crates/astrid-capsule/src/engine/wasm/host/http/hop.rs"),
     Path("verification/hosted_egress_reply.rs"),
     Path("crates/astrid-approval/src/allowance/network_match.rs"),
+    Path("crates/astrid-approval/src/allowance/usage.rs"),
     Path("crates/astrid-capsule/src/security/endpoint_match.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/egress_reply.rs"),
     Path("crates/astrid-capsule/src/profile_cache/command.rs"),

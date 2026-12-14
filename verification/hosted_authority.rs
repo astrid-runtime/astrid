@@ -736,6 +736,8 @@ mod consent_identity;
 mod consent_reply;
 #[path = "../crates/astrid-approval/src/allowance/network_match.rs"]
 mod allowance_network_match;
+#[path = "../crates/astrid-approval/src/allowance/usage.rs"]
+mod allowance_usage;
 #[path = "../crates/astrid-capsule/src/security/endpoint_match.rs"]
 mod endpoint_match;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/egress_reply.rs"]

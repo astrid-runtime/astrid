@@ -158,11 +158,8 @@ impl AllowanceStore {
             .clone();
         let allowance = principal_map.get(&id)?.clone();
         // Consume use atomically
-        if let Some(remaining) = principal_map
-            .get_mut(&id)
-            .and_then(|a| a.uses_remaining.as_mut())
-        {
-            *remaining = remaining.saturating_sub(1);
+        if let Some(selected) = principal_map.get_mut(&id) {
+            super::usage::consume(&mut selected.uses_remaining);
         }
         Some(allowance)
     }
@@ -199,13 +196,8 @@ impl AllowanceStore {
             ApprovalError::Storage(format!("allowance not found: {allowance_id}"))
         })?;
 
-        if let Some(remaining) = &mut allowance.uses_remaining {
-            *remaining = remaining.saturating_sub(1);
-            Ok(*remaining > 0)
-        } else {
-            // Unlimited — always has uses remaining
-            Ok(true)
-        }
+        super::usage::consume(&mut allowance.uses_remaining);
+        Ok(allowance.has_uses_remaining())
     }
 
     /// Remove all expired allowances from the store, across every principal.

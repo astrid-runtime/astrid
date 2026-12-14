@@ -131,4 +131,22 @@ fn session_network_allowance(
         { selected==owner && available && network_allowance(grant,*action) })
 }
 
+/// A matched, unexpired session grant consumes exactly one finite use.
+fn consume_session_endpoint(
+    principal:u64, request:(u64,u64,u16), owner:u64,
+    grant:(u64,u64,Option<u16>), expired:bool, remaining:&mut Option<u32>,
+) -> (out:bool)
+    ensures
+        out == (principal==owner && !expired && *old(remaining)!=Some(0)
+            && grant.0==request.0 && grant.1==request.1 && (grant.2.is_none() || grant.2==Some(request.2))),
+        *final(remaining) == if out {
+            match *old(remaining) { None => None, Some(count) => Some((count - 1) as u32) }
+        } else { *old(remaining) },
+{
+    let available = !expired && crate::allowance_usage::available(*remaining);
+    if !session_network_allowance(principal,request,owner,grant,available) {return false;}
+    crate::allowance_usage::consume(remaining);
+    true
+}
+
 }

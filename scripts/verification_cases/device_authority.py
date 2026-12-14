@@ -7,6 +7,12 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "finite allowance use may be returned without consumption",
+        Path("crates/astrid-approval/src/allowance/usage.rs"),
+        lambda text: replace_once(text, "*count = count.saturating_sub(1);", "*count = count.saturating_sub(0);"),
+        Path("crates/astrid-approval/src/allowance/usage.rs"),
+    )
+    yield (
         "session egress may use an allowance after availability is lost",
         Path("verification/hosted_egress_reply.rs"),
         lambda text: replace_once(text, "{ selected==owner && available && network_allowance(grant,*action) }", "{ selected==owner && network_allowance(grant,*action) }"),
