@@ -56,7 +56,6 @@ mod registry_tests;
 mod retirement;
 mod ring;
 mod selection;
-#[cfg(unix)]
 pub(super) mod signal_target;
 pub(super) use admission::admit_and_prepare;
 use selection::Selection;

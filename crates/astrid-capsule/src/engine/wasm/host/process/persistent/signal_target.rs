@@ -22,8 +22,10 @@ pub(crate) fn while_running<S, E, F: FnOnce(u32, S) -> Result<(), E>>(
     Ok(true)
 }
 
+#[cfg(unix)]
 pub(crate) enum DeliveryError<E> { Closed, InvalidPid, Send(E) }
 
+#[cfg(unix)]
 pub(crate) fn deliver<S: Copy,E,G: FnOnce(i32,S) -> bool,P: FnOnce(i32,S) -> Result<(),E>>(
     pid: u32, signal: S, group: G, process: P,
 ) -> (out: Result<(),DeliveryError<E>>)
