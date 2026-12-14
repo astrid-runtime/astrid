@@ -25,6 +25,53 @@ fn only_canonical_drain_checkpoint_names_can_trigger_replay() {
 }
 
 #[test]
+fn only_a_canonical_retired_name_is_a_relocated_root() {
+    let projection = uuid::Uuid::new_v4();
+    assert_eq!(
+        projection_from_moved_name(OsStr::new(&moved_name(projection))),
+        Some(projection)
+    );
+    for other in [
+        ".retired-".to_owned(),
+        format!(".retired-{}", projection.hyphenated()),
+        format!(
+            ".retired-{}",
+            projection.simple().to_string().to_uppercase()
+        ),
+        format!(".retired-{}.json", projection.simple()),
+        format!(".reclaim-{}", projection.simple()),
+        projection.simple().to_string(),
+    ] {
+        assert_eq!(
+            projection_from_moved_name(OsStr::new(&other)),
+            None,
+            "{other}"
+        );
+    }
+    // The retired and reclaim name spaces do not overlap.
+    assert_eq!(
+        projection_from_reclaim_name(OsStr::new(&moved_name(projection))),
+        None
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_retired_root_counts_as_awaiting_its_intent_only_while_one_is_recorded() {
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary.path().join("process-storage");
+    platform_fs::ensure_private_directory(&directory).unwrap();
+    let projection = uuid::Uuid::new_v4();
+    assert!(!intent_is_recorded(&directory, projection));
+    platform_fs::ensure_private_directory(&directory.join(moved_name(projection))).unwrap();
+    // The retired root alone does not stand in for the intent.
+    assert!(!intent_is_recorded(&directory, projection));
+    std::fs::write(directory.join(name(projection)), b"{}").unwrap();
+    assert!(intent_is_recorded(&directory, projection));
+    assert!(!intent_is_recorded(&directory, uuid::Uuid::new_v4()));
+}
+
+#[test]
 fn restart_retries_the_fence_only_for_a_validated_moved_root() {
     use std::cell::Cell;
 
@@ -280,7 +327,8 @@ fn assert_unix_receipt_replay(
     assert!(!checkpoint.exists());
 }
 
-/// A relocated root with its recorded mountpoints and provider receipts.
+/// A recorded root with its intent, its mountpoints and provider receipts,
+/// relocated to the retired name.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 struct MovedRoot {
     _temporary: tempfile::TempDir,
@@ -290,7 +338,8 @@ struct MovedRoot {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 impl MovedRoot {
-    fn new() -> Self {
+    /// The same root before anything has moved it.
+    fn recorded() -> Self {
         let temporary = tempfile::tempdir().unwrap();
         let directory = temporary.path().join("process-storage");
         let projection = uuid::Uuid::new_v4();
@@ -301,14 +350,6 @@ impl MovedRoot {
         write_test_receipt(&root, &record, super::super::ProviderRole::Workspace);
         write_test_receipt(&root, &record, super::super::ProviderRole::Owner);
         persist(&directory, &record).unwrap();
-        platform_fs::move_private_child_directory(
-            &directory,
-            platform_fs::private_directory_identity(&directory).unwrap(),
-            &projection.simple().to_string(),
-            &moved_name(projection),
-            record.root_identity,
-        )
-        .unwrap();
         Self {
             _temporary: temporary,
             directory,
@@ -316,8 +357,34 @@ impl MovedRoot {
         }
     }
 
+    fn new() -> Self {
+        let this = Self::recorded();
+        let original = this.original();
+        platform_fs::move_private_child_directory(
+            &this.directory,
+            platform_fs::private_directory_identity(&this.directory).unwrap(),
+            &this.projection.simple().to_string(),
+            &moved_name(this.projection),
+            read_launch(&original).unwrap().root_identity,
+        )
+        .unwrap();
+        this
+    }
+
+    fn original(&self) -> std::path::PathBuf {
+        self.directory.join(self.projection.simple().to_string())
+    }
+
     fn retired(&self) -> std::path::PathBuf {
         self.directory.join(moved_name(self.projection))
+    }
+
+    /// The whole reclaim behind the caller's mount-boundary check.
+    fn reclaim(
+        &self,
+        verify_mount_boundary: &dyn Fn() -> io::Result<()>,
+    ) -> io::Result<ReclaimProgress> {
+        reclaim_with_boundary(&self.directory, self.projection, verify_mount_boundary)
     }
 
     fn mountpoints(&self) -> (bool, bool) {
@@ -335,6 +402,11 @@ impl MovedRoot {
 
     /// Bytes of every record still present in the relocated root.
     fn surviving_receipts(&self) -> Vec<(String, Vec<u8>)> {
+        Self::surviving_receipts_in(&self.retired())
+    }
+
+    /// Bytes of every record still present in `root`.
+    fn surviving_receipts_in(root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
         [
             super::super::RECORD_NAME,
             super::super::ProviderRole::Workspace.receipt_name(),
@@ -343,7 +415,7 @@ impl MovedRoot {
         .into_iter()
         .map(str::to_owned)
         .filter_map(|leaf| {
-            std::fs::read(self.retired().join(&leaf))
+            std::fs::read(root.join(&leaf))
                 .ok()
                 .map(|bytes| (leaf, bytes))
         })
@@ -483,6 +555,67 @@ fn unix_reclaim_resumes_after_a_mount_boundary_loss_before_any_mutation() {
         assert!(!root.checkpoint().exists());
         assert!(!root.retired().exists());
         assert!(!root.directory.join(name(root.projection)).exists());
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn unix_relocation_waits_for_a_clear_mount_boundary() {
+    use std::cell::Cell;
+
+    let root = MovedRoot::recorded();
+    let calls = Cell::new(0_usize);
+    let counting = || {
+        calls.set(calls.get().saturating_add(1));
+        Ok(())
+    };
+    root.reclaim(&counting).unwrap();
+    // One check before the checkpoint read, one before the inspection, one
+    // before the relocation, one after it, five in the mountpoint drain and
+    // nine in the receipt removal.
+    assert_eq!(calls.get(), 18, "reclaim boundary checks");
+    drop(root);
+
+    for attempt in 0..18 {
+        let root = MovedRoot::recorded();
+        let original = root.original();
+        let receipts = MovedRoot::surviving_receipts_in(&original);
+        assert_eq!(receipts.len(), 3);
+        assert!(
+            root.reclaim(&boundary_failing_at(attempt)).is_err(),
+            "attempt {attempt}"
+        );
+        if attempt < 3 {
+            // A loss before the relocation keeps the root where it was recorded,
+            // with every receipt and no checkpoint.
+            assert!(original.is_dir(), "attempt {attempt} relocated the root");
+            assert!(!root.retired().exists(), "attempt {attempt}");
+            assert_eq!(MovedRoot::surviving_receipts_in(&original), receipts);
+            assert!(!root.checkpoint().exists(), "attempt {attempt}");
+        } else {
+            assert!(
+                !original.exists(),
+                "attempt {attempt} kept the original name"
+            );
+            if attempt == 3 {
+                // A loss right after the relocation keeps every receipt in the
+                // retired root, and nothing has been drained yet.
+                assert!(root.retired().is_dir(), "attempt {attempt}");
+                assert_eq!(root.surviving_receipts(), receipts);
+                assert!(!root.checkpoint().exists(), "attempt {attempt}");
+            }
+        }
+        assert_eq!(
+            root.reclaim(&|| Ok(())).unwrap(),
+            ReclaimProgress::RootRemoved,
+            "attempt {attempt} did not complete on the next boot"
+        );
+        assert!(!root.retired().exists(), "attempt {attempt}");
+        assert!(
+            !root.directory.join(name(root.projection)).exists(),
+            "attempt {attempt}"
+        );
+        assert!(!root.checkpoint().exists(), "attempt {attempt}");
     }
 }
 

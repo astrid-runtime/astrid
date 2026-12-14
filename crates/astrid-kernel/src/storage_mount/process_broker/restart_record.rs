@@ -626,6 +626,11 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                 );
                 continue;
             }
+            if let Some(projection) = reclaim_intent::projection_from_moved_name(&entry.file_name())
+            {
+                report_retired_root(&directory, projection, &root);
+                continue;
+            }
             match read_launch(&root) {
                 Ok(record) => {
                     let (daemon, all_processes_gone) = report_process_lifetime(
@@ -663,11 +668,7 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
                     "Found a retained process projection launch at startup"
                     );
                 },
-                Err(error) => tracing::warn!(
-                    %error,
-                    root = %root.display(),
-                    "Preserving an unclassified process projection entry"
-                ),
+                Err(error) => report_unreadable_entry(&root, &error),
             }
         }
         Ok(())
@@ -735,7 +736,7 @@ fn report_reclaim_intent(
             tracing::debug!(%projection, ?progress, "Reopened projection reclaim intent");
         },
         Err(error) => {
-            tracing::warn!(%projection, %error, "Preserving unclassified projection reclaim intent");
+            tracing::warn!(%projection, %error, "Reclaim not completed; preserving projection reclaim intent");
         },
     }
 }
@@ -757,6 +758,34 @@ fn reclaim_observation_clear(
     mounts.at(&directory.join(reclaim_intent::name(projection))) == MountObservation::Absent
         && !mounts.has_mount_in_subtree(&directory.join(projection.simple().to_string()))
         && !mounts.has_mount_in_subtree(&directory.join(reclaim_intent::moved_name(projection)))
+}
+
+/// A directory entry that is not a retired root and has no readable record is
+/// left in place; nothing here classifies or changes it.
+#[cfg(any(unix, test))]
+fn report_unreadable_entry(root: &Path, error: &std::io::Error) {
+    tracing::warn!(
+        %error,
+        root = %root.display(),
+        "Preserving a process projection entry without a readable launch record"
+    );
+}
+
+/// A retired root is removed through its reclaim intent, which this scan may
+/// not have reached yet. One whose intent is gone is preserved and reported.
+#[cfg(any(unix, test))]
+fn report_retired_root(directory: &Path, projection: uuid::Uuid, root: &Path) {
+    if reclaim_intent::intent_is_recorded(directory, projection) {
+        tracing::debug!(
+            root = %root.display(),
+            "Retired projection root awaits its reclaim intent"
+        );
+    } else {
+        tracing::warn!(
+            root = %root.display(),
+            "Preserving a retired projection root without a reclaim intent"
+        );
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

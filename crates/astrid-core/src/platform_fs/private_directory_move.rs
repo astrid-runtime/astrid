@@ -115,9 +115,10 @@ fn directory_flags() -> OFlag {
 
 /// Rename the verified `child` from `source` to the unoccupied `destination`.
 ///
-/// No supported platform renames a directory through its descriptor, so the
-/// leaf is compared with that descriptor immediately before a rename by name.
-/// The destination is then compared again, and a rename that carried another
+/// Linux and macOS rename a directory by name only, so the leaf is compared
+/// with that descriptor immediately before the rename. Windows renames through
+/// its captured handle in `windows/captured_directory.rs` instead. The
+/// destination is then compared again, and a rename that carried another
 /// directory is undone under the conditions [`undo_relocation`] checks.
 fn rename_verified_child(
     directory: &File,
