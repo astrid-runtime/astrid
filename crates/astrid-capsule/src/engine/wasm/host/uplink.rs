@@ -3,6 +3,7 @@
 use crate::engine::wasm::bindings::astrid::uplink::host::{
     self as uplink, ErrorCode, UplinkProfile,
 };
+use crate::engine::wasm::guest_uplink::{self, MessageFields, RegistrationFields};
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
 
@@ -29,10 +30,13 @@ impl uplink::Host for HostState {
         let admission = self
             .begin_host_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
-        let platform = platform.trim().to_ascii_lowercase();
-        if name.trim().is_empty() || platform.is_empty() {
-            return Err(ErrorCode::InvalidInput);
-        }
+        let endpoint = guest_uplink::normalize_endpoint(
+            name,
+            platform,
+            ErrorCode::InvalidInput,
+            astrid_core::identity::normalize_platform,
+            |name| !name.trim().is_empty(),
+        )?;
 
         let profile = map_profile(profile);
         let capsule_id = self.capsule_id.as_str().to_owned();
@@ -40,9 +44,9 @@ impl uplink::Host for HostState {
         let handle = self.runtime_handle.clone();
         let blocking_semaphore = self.blocking_semaphore.clone();
 
-        let descriptor = crate::engine::wasm::guest_uplink::prepare(
+        let descriptor = guest_uplink::prepare(
             capsule_id.as_str(),
-            (name, platform),
+            endpoint,
             profile,
             security.map(|gate| {
                 move |capsule: &str, (name, platform): &(String, String)| {
@@ -53,14 +57,26 @@ impl uplink::Host for HostState {
                 }
             }),
             ErrorCode::CapabilityDenied,
-            |capsule, (name, platform), profile| {
-                let source = astrid_core::UplinkSource::new_wasm(capsule)
-                    .map_err(|e| ErrorCode::Unknown(format!("uplink source: {e}")))?;
-                Ok(astrid_core::UplinkDescriptor::builder(name, platform)
-                    .source(source)
-                    .capabilities(astrid_core::UplinkCapabilities::receive_only())
-                    .profile(profile)
-                    .build())
+            |capsule, endpoint, profile| {
+                let RegistrationFields {
+                    name,
+                    platform,
+                    source,
+                    profile,
+                } = guest_uplink::registration_fields(capsule, endpoint, profile, |capsule| {
+                    astrid_core::UplinkSource::new_wasm(capsule)
+                        .map_err(|e| ErrorCode::Unknown(format!("uplink source: {e}")))
+                })?;
+                Ok(astrid_core::UplinkDescriptor {
+                    id: astrid_core::UplinkId::new(),
+                    name,
+                    platform,
+                    source,
+                    capabilities: astrid_core::UplinkCapabilities::receive_only(),
+                    profile,
+                    registered_at: chrono::Utc::now(),
+                    metadata: std::collections::HashMap::new(),
+                })
             },
         )?;
 
@@ -68,7 +84,7 @@ impl uplink::Host for HostState {
         let device_admission = self
             .begin_device_operation()
             .map_err(|()| ErrorCode::CapabilityDenied);
-        crate::engine::wasm::guest_uplink::publish(
+        guest_uplink::publish(
             descriptor,
             device_admission.map(|device| (admission, device)),
             |descriptor| descriptor.id.to_string(),
@@ -105,28 +121,26 @@ impl uplink::Host for HostState {
             .begin_device_operation()
             .map_err(|()| ErrorCode::CapabilityDenied)?;
         let inbound_tx = self.inbound_tx.as_ref();
-        crate::engine::wasm::guest_uplink::send(
+        guest_uplink::send(
             (admission, device),
             &self.registered_uplinks,
             uplink_uuid.as_u128(),
             (platform_user_id, content),
             |descriptor| descriptor.id.as_uuid().as_u128(),
             |held, descriptor, event| {
-                crate::engine::wasm::guest_uplink::enqueue_message(
+                guest_uplink::enqueue_message(
                     held,
                     descriptor,
                     event,
                     inbound_tx,
                     ErrorCode::Quota,
                     |descriptor, event| {
-                        use crate::engine::wasm::guest_uplink::{MessageFields, message_fields};
-
                         let MessageFields {
                             uplink_id,
                             platform,
                             platform_user_id,
                             content,
-                        } = message_fields(
+                        } = guest_uplink::message_fields(
                             descriptor,
                             event,
                             |descriptor| descriptor.id,

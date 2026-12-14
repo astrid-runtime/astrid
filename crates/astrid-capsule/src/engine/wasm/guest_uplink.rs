@@ -39,6 +39,47 @@ pub(super) fn register<D,F>(registry: &mut Vec<D>, descriptor: D, limit: usize, 
     Ok(())
 }
 
+/// Keep the guest name and hand the normalized platform to policy and build.
+pub(super) fn normalize_endpoint<E>(
+    name: String, platform: String, invalid: E,
+    normalize: impl FnOnce(String) -> String,
+    has_name: impl FnOnce(&String) -> bool,
+) -> (out: Result<(String,String),E>)
+    requires normalize.requires((platform,)), has_name.requires((&name,)),
+    ensures forall|n: String, p: String| out == Ok((n,p)) ==>
+        n == name && has_name.ensures((&name,),true)
+            && normalize.ensures((platform,),p) && p@.len() > 0,
+{
+    let normalized = normalize(platform);
+    if !has_name(&name) || normalized.is_empty() {
+        return Err(invalid);
+    }
+    Ok((name,normalized))
+}
+
+pub(super) struct RegistrationFields<S, P> {
+    pub(super) name: String,
+    pub(super) platform: String,
+    pub(super) source: S,
+    pub(super) profile: P,
+}
+
+pub(super) fn registration_fields<C, S, P, E>(
+    capsule: C, endpoint: (String,String), profile: P,
+    source: impl FnOnce(C) -> Result<S,E>,
+) -> (out: Result<RegistrationFields<S,P>,E>)
+    requires source.requires((capsule,)),
+    ensures match out {
+        Ok(fields) => fields.name == endpoint.0 && fields.platform == endpoint.1
+            && fields.profile == profile && source.ensures((capsule,),Ok(fields.source)),
+        Err(error) => source.ensures((capsule,),Err(error)),
+    },
+{
+    let source = source(capsule)?;
+    let (name, platform) = endpoint;
+    Ok(RegistrationFields { name, platform, source, profile })
+}
+
 /// Prepare a descriptor from the same endpoint observed by the policy gate.
 pub(super) fn prepare<C: Copy, N, P, D, E, Check, Build>(
     capsule: C, endpoint: (N,N), profile: P, policy: Option<Check>, denied: E, build: Build,

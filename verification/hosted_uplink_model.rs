@@ -132,4 +132,19 @@ fn require_exact_uplink_message_fields<D,I>(
 }
 
 
+fn require_uplink_registration_fields<C,S,P,E>(
+    capsule: C, endpoint: (String,String), profile: P,
+    source: impl FnOnce(C) -> Result<S,E>,
+) -> (out: Result<guest_uplink::RegistrationFields<S,P>,E>)
+    requires source.requires((capsule,)),
+    ensures match out {
+        Ok(fields) => fields.name == endpoint.0 && fields.platform == endpoint.1
+            && fields.profile == profile && source.ensures((capsule,),Ok(fields.source)),
+        Err(error) => source.ensures((capsule,),Err(error)),
+    },
+{
+    guest_uplink::registration_fields(capsule,endpoint,profile,source)
+}
+
+
 }
