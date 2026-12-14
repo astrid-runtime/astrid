@@ -720,6 +720,17 @@ impl process::Host for HostState {
             &prepared.env,
             &self.spawn_mask_paths,
         );
+        let launch = self
+            .persistent_processes
+            .reserve_launch()
+            .inspect_err(|error| {
+                audit_process(
+                    self,
+                    "astrid:process/host.spawn-persistent",
+                    &cmd_for_audit,
+                    &Err::<String, _>(error.clone()),
+                );
+            })?;
         let mut child = match command.and_then(|mut command| {
             self.ensure_process_launch_authority()?;
             command
@@ -739,8 +750,8 @@ impl process::Host for HostState {
             },
         };
         // Reject a missing/zero pid: `killpg(0)` / `kill(0)` would target the
-        // daemon's OWN process group. A reaped child surfaces `None`; drop it
-        // (kill_on_drop reaps) and fail rather than store an unsignalable entry.
+        // daemon's OWN process group. Retire an unsignalable child under
+        // the reserved tracker before releasing its cleanup resources.
         let Some(os_pid) = spawn_admission::persistent_child_pid(&child, tokio::process::Child::id)
         else {
             let result: Result<String, ErrorCode> = Err(ErrorCode::Unknown(
@@ -752,11 +763,25 @@ impl process::Host for HostState {
                 &cmd_for_audit,
                 &result,
             );
+            launch.retire(
+                child,
+                persistent::ExitCleanup {
+                    injection: Some(prepared.guard),
+                    storage_mount: process_mount,
+                },
+            );
             return result;
         };
         let Some((stdout, stderr)) =
             persistent::log_window::pipe_pair(child.stdout.take(), child.stderr.take())
         else {
+            launch.retire(
+                child,
+                persistent::ExitCleanup {
+                    injection: Some(prepared.guard),
+                    storage_mount: process_mount,
+                },
+            );
             return Err(ErrorCode::Unknown(
                 "spawn-persistent: missing stdio pipes".to_string(),
             ));
@@ -779,6 +804,13 @@ impl process::Host for HostState {
                         &cmd_for_audit,
                         &result,
                     );
+                    launch.retire(
+                        child,
+                        persistent::ExitCleanup {
+                            injection: Some(prepared.guard),
+                            storage_mount: process_mount,
+                        },
+                    );
                     return result;
                 },
             }
@@ -788,7 +820,7 @@ impl process::Host for HostState {
 
         let command = format!("{} {}", request.cmd, request.args.join(" "));
         let injection_audit = prepared.audit;
-        let result = self.persistent_processes.spawn(persistent::SpawnParams {
+        let result = launch.publish(persistent::SpawnParams {
             creator: principal,
             capsule_id: capsule_id_arc,
             command,
