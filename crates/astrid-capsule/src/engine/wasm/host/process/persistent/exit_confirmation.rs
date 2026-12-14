@@ -55,6 +55,30 @@ pub(super) fn signal_after_probe<C, S, E, Signal: FnOnce(C)>(
     observed
 }
 
+/// Finish retirement only on a confirmed post-kill status or lost custody.
+pub(super) fn finish_retirement_probe<S, E, Lost: FnOnce(&E) -> bool>(
+    observed: Result<Option<S>, E>, lost: Lost,
+) -> (done: Option<Result<S, E>>)
+    requires observed matches Err(error) ==> lost.requires((&error,)),
+    ensures match observed {
+        Ok(Some(status)) => done == Some(Ok(status)),
+        Ok(None) => done.is_none(),
+        Err(error) => if done.is_some() {
+            done == Some(Err(error)) && lost.ensures((&error,), true)
+        } else {
+            lost.ensures((&error,), false)
+        },
+    },
+{
+    match observed {
+        Ok(Some(status)) => Some(Ok(status)),
+        Ok(None) => None,
+        Err(error) => {
+            if lost(&error) { Some(Err(error)) } else { None }
+        },
+    }
+}
+
 pub(super) enum ExitRefusal {
     ChannelClosed,
     Timeout,

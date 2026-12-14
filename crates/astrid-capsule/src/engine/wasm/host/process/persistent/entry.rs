@@ -318,13 +318,14 @@ pub(super) async fn wait_after_kill(
         match wait(child).await {
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) if observation_lost(&error) => return Err(error),
-            Err(_) => match child.try_wait() {
-                Ok(Some(status)) => return Ok(status),
-                Err(reaped) if observation_lost(&reaped) => return Err(reaped),
-                // Interrupted, unobservable, or still running: the child is
-                // still owned, so no loss is published and the monitor keeps
-                // waiting for a confirmed exit.
-                Err(_) | Ok(None) => continue,
+            Err(_) => {
+                if let Some(done) = super::exit_confirmation::finish_retirement_probe(
+                    child.try_wait(),
+                    observation_lost,
+                ) {
+                    return done;
+                }
+                // The monitor still owns the child, so keep waiting.
             },
             status => return status,
         }

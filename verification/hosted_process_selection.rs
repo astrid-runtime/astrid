@@ -570,6 +570,23 @@ fn checked_retirement_probe<C,S,E,Signal:FnOnce(C)>(
     crate::process_exit_confirmation::signal_after_probe(child,observed,signal)
 }
 
+/// A failed blocking wait can finish only with a status from the fresh probe
+/// or when that probe reports loss of custody.
+fn checked_retirement_completion<S,E>(
+    observed:Result<Option<S>,(E,bool)>,
+) -> (done:Option<Result<S,(E,bool)>>)
+    ensures done == match observed {
+        Ok(Some(status)) => Some(Ok(status)),
+        Err((error,true)) => Some(Err((error,true))),
+        _ => None,
+    },
+{
+    crate::process_exit_confirmation::finish_retirement_probe(
+        observed,
+        |error:&(E,bool)| -> (lost:bool) ensures lost == error.1, { error.1 },
+    )
+}
+
 /// The direct signal path only sends to the selected nonzero child PID.
 fn direct_process_signal(entry: Option<(bool, Option<u32>)>, principal: &str, sig: u8)
     -> (out: Option<Result<(), crate::signal_target::DeliveryError<u8>>>)
