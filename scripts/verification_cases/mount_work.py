@@ -6,6 +6,17 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart mount row may report unrelated observations",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_row.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures out matches Some(row) ==> exists|ends: Seq<usize>, sep: int, first: int, second: int|"
+            "\n        #[trigger] binds_row(line@, row, ends, sep, first, second),",
+            "ensures true,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart mount optional fields may omit or duplicate shared evidence",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_optional.rs"),
         lambda source: replace_once(

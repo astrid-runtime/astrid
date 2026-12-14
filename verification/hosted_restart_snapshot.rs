@@ -129,6 +129,13 @@ fn require_complete_optional_mount_evidence(bytes: &[u8]) -> (out: Option<bool>)
     crate::restart_mount_optional::scan_optional_fields(bytes)
 }
 
+fn require_linux_row_binding(bytes: &[u8]) -> (out: Option<crate::restart_mount_row::DecodedMountRow>)
+    ensures out matches Some(row) ==> exists|ends: Seq<usize>, sep: int, first: int, second: int|
+        #[trigger] crate::restart_mount_row::binds_row(bytes@, row, ends, sep, first, second),
+{
+    crate::restart_mount_row::decode_mount_row(bytes)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

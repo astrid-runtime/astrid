@@ -263,17 +263,18 @@ capacity. The checked retry selects the first admitted snapshot or preserves
 an observation error. Four incomplete reads withhold the snapshot. Linux
 frames the process mount table with a checked newline scan. A successful
 read represents every complete row in order and withholds the whole table
-if any row fails to parse. A checked prefix scan binds each of the six fixed fields to its exact nonempty range. After those fields, a checked scan selects
-the first standalone separator before reading the filesystem and source. The checked suffix boundaries require exactly three nonempty fields and bind the filesystem and source to their respective byte ranges. Its checked path decoder preserves every
-ordinary byte, decodes the four kernel mountinfo escapes, and refuses
-relative paths and malformed escapes. Mount, parent, and shared-group
-identities use the checked nonzero decimal conversion, which rejects invalid
-bytes and overflow without changing the value. When optional fields are present,
-the checked scanner visits every space-delimited field and rejects empty
-fields, malformed shared groups, and duplicate shared fields. It reports shared
-propagation only when a field supplies the exact `shared:` prefix and a
-valid group number. The native adapters supply the observations, which can
-change after a read and supply no detachment authority. Before the broker releases the provider
+if any row fails to parse. The checked production row decoder binds the mount
+and parent IDs, decoded mountpoint, sharing flag, and optional FUSE source
+to the same row. It validates the six fixed fields, the decimal device
+pair, the first standalone separator, and exactly three suffix fields.
+Path decoding preserves ordinary bytes and decodes the four kernel escapes,
+while refusing relative paths and malformed escapes. Mount, parent, and
+shared-group IDs use checked nonzero decimal conversion. The optional-field
+scan rejects empty fields, malformed shared groups, and duplicate shared
+fields. The FUSE source is exposed only for an accepted filesystem type
+and a decoded mount root of `/`. The native adapters supply observations
+that can change after a read and supply no detachment authority.
+Before the broker releases the provider
 launch envelope, it persists the provider's process identity and lease UUID.
 Boot runs the checked provider receipt decision on the decoded schema, requested
 role, projection UUID, held directory binding, nonzero lease UUID, and process

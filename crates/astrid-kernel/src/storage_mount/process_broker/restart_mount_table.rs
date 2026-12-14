@@ -160,68 +160,30 @@ impl MountTable {
 
 #[cfg(any(target_os = "linux", test))]
 fn parse_row(line: &[u8]) -> io::Result<MountRow> {
-    let [
-        id_end,
-        parent_end,
-        device_end,
-        root_end,
-        path_end,
-        options_end,
-    ] = super::restart_mount_framing::prefix_boundaries(line).ok_or_else(invalid_table)?;
-    let id = &line[..id_end];
-    let parent = &line[id_end.saturating_add(1)..parent_end];
-    let device = &line[parent_end.saturating_add(1)..device_end];
-    let root = &line[device_end.saturating_add(1)..root_end];
-    let path = &line[root_end.saturating_add(1)..path_end];
-    let tail = &line[options_end.saturating_add(1)..];
-    let separator =
-        super::restart_mount_framing::field_separator(tail).ok_or_else(invalid_table)?;
-    let id = parse_mount_id(id)?;
-    let parent = parse_mount_id(parent)?;
-    if !device_number(device) {
-        return Err(invalid_table());
-    }
-    let root = decode_path(root)?;
-    let shared = separator != 0
-        && super::restart_mount_optional::scan_optional_fields(
-            &tail[..separator.saturating_sub(1)],
-        )
-        .ok_or_else(invalid_table)?;
-    let suffix = &tail[separator.saturating_add(2)..];
-    let (first, second) =
-        super::restart_mount_framing::suffix_boundaries(suffix).ok_or_else(invalid_table)?;
-    let filesystem = &suffix[..first];
-    let source = &suffix[first.saturating_add(1)..second];
+    let decoded = super::restart_mount_row::decode_mount_row(line).ok_or_else(invalid_table)?;
+    let id = std::num::NonZeroU64::new(decoded.id).ok_or_else(invalid_table)?;
+    let parent = std::num::NonZeroU64::new(decoded.parent).ok_or_else(invalid_table)?;
     Ok(MountRow {
-        linux_attachment: Some(LinuxAttachment { id, parent, shared }),
-        path: decode_path(path)?,
-        // Direct kernel and fusermount paths can report different type strings.
-        fuse_source: super::restart_snapshot::linux_fuse_root(&root, filesystem)
-            .then(|| source.to_vec()),
+        linux_attachment: Some(LinuxAttachment {
+            id,
+            parent,
+            shared: decoded.shared,
+        }),
+        path: decoded.path,
+        fuse_source: decoded.fuse_source,
         #[cfg(target_os = "macos")]
         fskit_source: None,
     })
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 fn parse_mount_id(bytes: &[u8]) -> io::Result<std::num::NonZeroU64> {
     super::restart_mount_number::parse_mount_number(bytes, 0, bytes.len())
         .and_then(std::num::NonZeroU64::new)
         .ok_or_else(invalid_table)
 }
 
-#[cfg(any(target_os = "linux", test))]
-fn decimal(field: &[u8]) -> bool {
-    !field.is_empty() && field.iter().all(u8::is_ascii_digit)
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn device_number(field: &[u8]) -> bool {
-    let mut parts = field.split(|byte| *byte == b':');
-    parts.next().is_some_and(decimal) && parts.next().is_some_and(decimal) && parts.next().is_none()
-}
-
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 fn decode_path(encoded: &[u8]) -> io::Result<Vec<u8>> {
     super::restart_mount_path::decode_path(encoded).ok_or_else(invalid_table)
 }
@@ -628,6 +590,24 @@ mod tests {
                 },
                 None => assert!(parse_row(row.as_bytes()).is_err(), "{fields}"),
             }
+        }
+    }
+
+    #[test]
+    fn linux_row_binds_restart_observations_to_their_fields() {
+        let row = parse_row(
+            b"41 37 0:8 / /retained\\040mount rw master:4 shared:9 - fuse.astrid lease-41 rw",
+        )
+        .unwrap();
+        let attachment = row.linux_attachment.unwrap();
+        assert_eq!((attachment.id.get(), attachment.parent.get()), (41, 37));
+        assert!(attachment.shared);
+        assert_eq!(row.path, b"/retained mount");
+        assert_eq!(row.fuse_source.as_deref(), Some(b"lease-41".as_slice()));
+
+        for device in [":8", "0:", "0::8", "0:8:", "0:x", "x:8", "08"] {
+            let row = format!("41 37 {device} / /retained rw - fuse.astrid lease-41 rw");
+            assert!(parse_row(row.as_bytes()).is_err(), "{device}");
         }
     }
 
