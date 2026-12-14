@@ -46,6 +46,24 @@ fn current_consent_device(profile: &PrincipalProfile, stamp: DeviceStamp<'_>) ->
     }
 }
 
+/// A Unix profile rename is visible before its directory entry is durable.
+#[cfg(unix)]
+fn confirm_consent_profile_publication(path: &std::path::Path) -> ProfileResult<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| std::io::Error::other("consent profile has no containing directory"))?;
+    std::fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn confirm_consent_profile_publication(_path: &std::path::Path) -> ProfileResult<()> {
+    // This confirmation step is Unix-only. Other targets retain the guarantees
+    // of their profile writer.
+    Ok(())
+}
+
 /// Outcome of removing a key from an existing principal profile.
 #[derive(Debug, PartialEq, Eq)]
 pub enum DeviceRemoval<P = std::path::PathBuf> {
@@ -76,6 +94,8 @@ pub struct PrincipalProfileCache {
     astrid_home: AstridHome,
     state: RwLock<ProfileCacheState>,
     pair_publication: PairPublicationGate,
+    #[cfg(all(test, unix))]
+    fail_directory_confirmation: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, Default)]
@@ -217,7 +237,22 @@ impl PrincipalProfileCache {
             astrid_home,
             state: RwLock::new(ProfileCacheState::default()),
             pair_publication: PairPublicationGate::default(),
+            #[cfg(all(test, unix))]
+            fail_directory_confirmation: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    fn confirm_consent_profile_publication(&self, path: &std::path::Path) -> ProfileResult<()> {
+        #[cfg(all(test, unix))]
+        if self
+            .fail_directory_confirmation
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(
+                std::io::Error::other("injected profile directory confirmation failure").into(),
+            );
+        }
+        confirm_consent_profile_publication(path)
     }
 
     fn load_profile(&self, principal: &PrincipalId) -> ProfileResult<PrincipalProfile> {
@@ -484,7 +519,9 @@ impl PrincipalProfileCache {
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileError`] on load, validation or save failure.
+    /// Returns [`ProfileError`] on load, validation, save or Unix directory sync
+    /// failure. A sync error after rename can leave the new grant visible to
+    /// later requests even though this call reports a persistence error.
     pub fn persist_egress(
         &self,
         principal: &PrincipalId,
@@ -558,7 +595,10 @@ impl PrincipalProfileCache {
                                 .any(|entry| entry.eq_ignore_ascii_case(endpoint))
                         })
                 },
-                |profile| Ok(Some(profile)),
+                |profile| {
+                    self.confirm_consent_profile_publication(&path)?;
+                    Ok(Some(profile))
+                },
                 |mut profile, (capsule_id, endpoint)| {
                     profile
                         .network
@@ -568,6 +608,9 @@ impl PrincipalProfileCache {
                         .push(endpoint.to_string());
                     // Saving validates the amended profile before writing it.
                     profile.save_to_path(&path)?;
+                    // The rename is visible even if directory confirmation fails.
+                    guard.invalidate(principal);
+                    self.confirm_consent_profile_publication(&path)?;
                     Ok::<_, ProfileError>(None)
                 },
             )
@@ -576,7 +619,7 @@ impl PrincipalProfileCache {
                     guard.profiles.insert(principal.clone(), Arc::new(profile));
                 },
                 Some(_) => {},
-                None => guard.invalidate(principal),
+                None => {},
             })
         })
         .ok_or_else(|| {
@@ -617,7 +660,9 @@ impl PrincipalProfileCache {
     ///
     /// Returns [`ProfileError::Invalid`] if `command` is empty or a present
     /// `workspace_root` is empty. Other [`ProfileError`] variants come from
-    /// load/validate/save. The caller must not report `ApprovedAlways` unless
+    /// loading, validation, saving or Unix directory sync. A sync error after
+    /// rename can leave the grant visible to later requests. The caller must not
+    /// report `ApprovedAlways` unless
     /// this returns `Ok`.
     pub fn persist_command_always(
         &self,
@@ -637,7 +682,8 @@ impl PrincipalProfileCache {
     /// Remember a command in the principal's path-free workspace, not all workspaces.
     ///
     /// # Errors
-    /// Returns profile validation, load, or persistence failures.
+    /// Returns profile validation, load or persistence failures, including Unix
+    /// directory sync. A sync error after rename can leave the grant visible.
     pub fn persist_astrid_command_always(
         &self,
         principal: &PrincipalId,
@@ -732,7 +778,10 @@ impl PrincipalProfileCache {
                             && grant.workspace_root.as_deref() == workspace_root
                     })
                 },
-                |profile| Ok(Some(profile)),
+                |profile| {
+                    self.confirm_consent_profile_publication(&path)?;
+                    Ok(Some(profile))
+                },
                 |mut profile, (command, location, workspace_root)| {
                     profile.approvals.command_always.push(CommandAlwaysGrant {
                         command: command.to_string(),
@@ -740,14 +789,15 @@ impl PrincipalProfileCache {
                         workspace_root: workspace_root.map(str::to_string),
                     });
                     profile.save_to_path(&path)?;
+                    // The rename is visible even if directory confirmation fails.
+                    guard.invalidate(principal);
+                    self.confirm_consent_profile_publication(&path)?;
                     Ok::<_, ProfileError>(None)
                 },
             )
             .map(|published| {
                 if let Some(profile) = published {
                     guard.profiles.insert(principal.clone(), Arc::new(profile));
-                } else {
-                    guard.invalidate(principal);
                 }
             })
         })
