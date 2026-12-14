@@ -58,19 +58,17 @@ impl KvIdentityStore {
                 KvMutationBatch::new(Vec::new(), vec![row, index]).map_err(storage_error)
             },
         )?;
-        if backend
+        let applied = backend
             .apply_batch(&batch)
             .await
-            .map_err(storage_error)?
-            .applied
-        {
-            Ok(())
-        } else {
-            Err(IdentityError::Storage(format!(
+            .map(|outcome| outcome.applied)
+            .map_err(storage_error);
+        super::create_commit::acknowledge(applied, || {
+            IdentityError::Storage(format!(
                 "identity user batch was not committed for user {} in namespace {namespace}",
                 user.id
-            )))
-        }
+            ))
+        })
     }
 
     pub(super) async fn persist_user_record(

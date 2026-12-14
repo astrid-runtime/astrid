@@ -61,6 +61,26 @@ fn rejected_named_user_row(user:u128,name:u64,error:u8) -> (out:Result<(),u8>)
     )
 }
 
+/// A named user's acknowledgement preserves the batch result, including a rejected write.
+fn named_user_acknowledgement(result:Result<bool,u8>,rejected:u8) -> (out:Result<(),u8>)
+    ensures out==match result {Ok(true)=>Ok(()),Ok(false)=>Err(rejected),Err(e)=>Err(e)},
+{
+    crate::identity_create_commit::acknowledge(result,
+        || -> (error:u8) ensures error==rejected, {rejected})
+}
+
+/// A successful user row with a failed index still cannot submit a batch.
+fn rejected_named_index_row(user:u128,name:u64,error:u8) -> (out:Result<(),u8>)
+    ensures out==Err(error),
+{
+    crate::identity_create_commit::named_rows(
+        &user,name,
+        |id:&u128| -> (row:Result<u128,u8>) ensures row==Ok(*id), {Ok(*id)},
+        |_:&u128,_:u64| -> (index:Result<u64,u8>) ensures index==Err(error), {Err(error)},
+        |_:u128,_:u64| -> (result:Result<(),u8>) requires false, {unreached()},
+    )
+}
+
 fn selected_identity_record(expected: u128, decoded: (u128,u64), mismatch: u8)
     -> (out: Result<(u128,u64),u8>)
     ensures out == if decoded.0 == expected { Ok(decoded) } else { Err(mismatch) },

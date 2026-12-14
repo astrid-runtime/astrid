@@ -27,4 +27,18 @@ pub(super) fn named_rows<U, N, Row, Index, R, E, UserRow, NameRow, Commit>(
     commit(row,index)
 }
 
+/// Only an applied atomic batch acknowledges creation of its named user.
+pub(super) fn acknowledge<E, Refuse:FnOnce()->E>(
+    result:Result<bool,E>, refuse:Refuse,
+) -> (out:Result<(),E>)
+    requires result == Ok(false) ==> refuse.requires(()),
+    ensures match result {
+        Ok(true) => out == Ok(()),
+        Ok(false) => out matches Err(error) && refuse.ensures((),error),
+        Err(error) => out == Err(error),
+    },
+{
+    if result? {Ok(())} else {Err(refuse())}
+}
+
 }

@@ -830,8 +830,10 @@ A guest creation regression aborts the caller during a paused storage write
 and observes both principal and device retirement wait for the original
 operation to finish. A separate regression exercises all five imports and
 checks that a denied call leaves records intact. Native named frontend
-creation commits the user and display-name index as one KV batch. The
-compatibility backend uses separate writes, so a failed name-index write on
+creation commits the user and display-name index as one KV batch. The checked
+batch builder stops on either row-construction error before submission. The
+acknowledgement gate accepts only an applied batch and preserves storage
+errors. The compatibility backend uses separate writes, so a failed name-index write on
 that backend can leave a user record. Process-exit regressions exercise
 acknowledged named creation, linking and unlinking on native storage.
 

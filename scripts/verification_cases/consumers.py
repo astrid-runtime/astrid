@@ -94,6 +94,11 @@ def consumer_defects():
         Path("crates/astrid-capsule/src/engine/wasm/invocation_owner/admission.rs"),
         lambda s: replace_once(s, "        Some(owner) => owner == caller,", "        Some(_) => true,"),
     )
+    yield (
+        "named identity acknowledges a rejected atomic batch",
+        Path("crates/astrid-storage/src/identity/create_commit.rs"),
+        lambda s: replace_once(s, "if result? {Ok(())} else {Err(refuse())}", "result?; Ok(())"),
+    )
     yield from stream_dispatch.defects()
     yield from runtime_residency.defects()
     yield from tcp.bind_and_dial_defects()
