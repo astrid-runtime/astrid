@@ -23,6 +23,20 @@ pub(super) fn finish<A,F:Fn(&'static str)->A>(args: &mut Vec<A>, network: bool, 
     args.push(encode("--"));
 }
 
+/// Build the same final option suffix for the direct native process wrapper.
+pub(super) fn native_process_suffix<A,F:Fn(&'static str)->A>(encode: F) -> (out: Vec<A>)
+    requires forall|s:&'static str| #[trigger] encode.requires((s,)),
+    ensures out@.len() == 4,
+        encode.ensures(("--unshare-all",),out@[0]),
+        encode.ensures(("--share-net",),out@[1]),
+        encode.ensures(("--die-with-parent",),out@[2]),
+        encode.ensures(("--",),out@[3]),
+{
+    let mut args = Vec::new();
+    finish(&mut args,true,encode);
+    args
+}
+
 /// Encode a descriptor bind as three separate arguments in parser order.
 pub(super) fn descriptor_args<A, F: Fn(&'static str) -> A>(
     read_only: bool, fd: A, target: A, encode: F,

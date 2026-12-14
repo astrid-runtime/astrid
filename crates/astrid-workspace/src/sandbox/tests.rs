@@ -429,6 +429,11 @@ fn wrapper_retains_prepared_command_payload() {
             opaque_arg.as_os_str()
         ],
     );
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        &args[args.len() - 7..args.len() - 3],
+        &["--unshare-all", "--share-net", "--die-with-parent", "--"].map(OsStr::new),
+    );
     assert_eq!(outer.get_current_dir(), Some(cwd.as_path()));
     assert!(
         outer

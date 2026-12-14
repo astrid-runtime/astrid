@@ -503,10 +503,7 @@ impl SandboxCommand {
                 .collect();
             bwrap::inherit_bind_sources(&mut bwrap, held_grants);
 
-            bwrap
-                .arg("--unshare-all")               // Drop namespaces (network, pid, etc.)
-                .arg("--share-net")                 // Re-enable network so npm/cargo can fetch
-                .arg("--die-with-parent"); // Prevent orphan processes
+            bwrap.args(bwrap_flags::native_process_suffix(OsString::from));
 
             command_payload_native::append(&mut bwrap, inner_cmd, clear_env);
 

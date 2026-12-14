@@ -164,4 +164,12 @@ fn require_native_bind_argument_order<A>(
 }
 
 
+fn require_native_command_boundary<A>(encode: impl Fn(&'static str) -> A) -> (out: Vec<A>)
+    requires forall|s: &'static str| #[trigger] encode.requires((s,)),
+    ensures out@.len() == 4 && encode.ensures(("--",),out@[3]),
+{
+    crate::bwrap_flags::native_process_suffix(encode)
+}
+
+
 }

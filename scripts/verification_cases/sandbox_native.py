@@ -6,6 +6,14 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native Bubblewrap launch may omit the command boundary",
+        Path("crates/astrid-workspace/src/sandbox/bwrap_flags.rs"),
+        lambda text: replace_once(
+            text, 'encode.ensures(("--",),out@[3]),', "true,",
+        ),
+        Path("verification/hosted_sandbox_payload.rs"),
+    )
+    yield (
         "native descriptor option may lose the selected destination",
         Path("crates/astrid-workspace/src/sandbox/bwrap_flags.rs"),
         lambda text: replace_once(
