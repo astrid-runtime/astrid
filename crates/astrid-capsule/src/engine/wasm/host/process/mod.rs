@@ -750,7 +750,9 @@ impl process::Host for HostState {
             );
             return result;
         };
-        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        let Some((stdout, stderr)) =
+            persistent::log_window::pipe_pair(child.stdout.take(), child.stderr.take())
+        else {
             return Err(ErrorCode::Unknown(
                 "spawn-persistent: missing stdio pipes".to_string(),
             ));

@@ -49,7 +49,7 @@ mod config;
 mod entry;
 mod exit_confirmation;
 mod ids;
-mod log_window;
+pub(super) mod log_window;
 mod publication;
 mod reap;
 #[cfg(test)]
@@ -265,8 +265,16 @@ impl PersistentProcessRegistry {
             stdin: Stdin::new(p.stdin),
             last_touch: Instant::now(),
         }));
-        spawn_ring_reader(&self.runtime, p.stdout, Arc::clone(&core), Stream::Out);
-        spawn_ring_reader(&self.runtime, p.stderr, Arc::clone(&core), Stream::Err);
+        log_window::start_readers(
+            &core,
+            (p.stdout, p.stderr),
+            |core, stdout| {
+                spawn_ring_reader(&self.runtime, stdout, Arc::clone(core), Stream::Out);
+            },
+            |core, stderr| {
+                spawn_ring_reader(&self.runtime, stderr, Arc::clone(core), Stream::Err);
+            },
+        );
         let (exit_tx, exit_rx) = watch::channel::<Option<entry::ExitRecord>>(None);
         let terminate = CancellationToken::new();
         spawn_monitor(

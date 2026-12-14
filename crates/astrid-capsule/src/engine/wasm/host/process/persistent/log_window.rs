@@ -6,6 +6,29 @@ use super::spawn_admission;
 
 verus! {
 
+/// Build reader inputs only when both handles were acquired.
+pub(crate) fn pipe_pair<Out,Err>(
+    stdout:Option<Out>, stderr:Option<Err>,
+) -> (out:Option<(Out,Err)>)
+    ensures out == match (stdout,stderr) {
+        (Some(stdout),Some(stderr)) => Some((stdout,stderr)),
+        _ => None,
+    },
+{
+    Some((stdout?,stderr?))
+}
+
+/// Deliver each original typed descriptor to its corresponding reader.
+pub(super) fn start_readers<S,Out,Err,A,B,C,D>(
+    core:&S, pipes:(Out,Err), stdout:A, stderr:B,
+) -> (out:(C,D))
+    where A:FnOnce(&S,Out)->C, B:FnOnce(&S,Err)->D,
+    requires stdout.requires((core,pipes.0)), stderr.requires((core,pipes.1)),
+    ensures stdout.ensures((core,pipes.0),out.0), stderr.ensures((core,pipes.1),out.1),
+{
+    (stdout(core,pipes.0),stderr(core,pipes.1))
+}
+
 /// Borrow the exact initialized prefix reported by the pipe read.
 pub(super) fn read_prefix(chunk:&[u8], count:usize) -> (out:Option<&[u8]>)
     ensures if count <= chunk@.len() {

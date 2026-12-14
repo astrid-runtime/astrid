@@ -111,6 +111,23 @@ fn persistent_log_stream(
     crate::process_log_window::read(selected, 0, None, 8)
 }
 
+/// A partial pipe acquisition starts neither reader. Both complete readers get the same row.
+fn persistent_log_readers(core:u64, stdout:Option<u8>, stderr:Option<u32>)
+    -> (out:Option<((u64,u8),(u64,u32))>)
+    ensures out == match (stdout,stderr) {
+        (Some(stdout),Some(stderr)) => Some(((core,stdout),(core,stderr))),
+        _ => None,
+    },
+{
+    let pipes = crate::process_log_window::pipe_pair(stdout,stderr)?;
+    Some(crate::process_log_window::start_readers(&core,pipes,
+        |core:&u64, descriptor:u8| -> (out:(u64,u8)) ensures out == (*core,descriptor),
+        { (*core,descriptor) },
+        |core:&u64, descriptor:u32| -> (out:(u64,u32)) ensures out == (*core,descriptor),
+        { (*core,descriptor) },
+    ))
+}
+
 /// A native read routes only its reported prefix to the intended ring.
 fn persistent_log_publish<'a>(
     stdout:&'a u8, stderr:&'a u8, want_stdout:bool, chunk:&'a [u8], count:usize,
