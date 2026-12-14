@@ -152,42 +152,8 @@ mod process_storage_cleanup_guard;
 #[path = "../crates/astrid-capsule/src/context/workspace_commit.rs"]
 mod workspace_commit;
 mod hosted_workspace_commit;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"]
-mod spawn_admission;
 #[path = "../crates/astrid-capsule/src/registry_keys.rs"]
 mod registry_keys;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/process_batch.rs"]
-mod process_batch;
-#[path = "../crates/astrid-capsule/src/engine/wasm/one_shot_process.rs"]
-mod one_shot_process;
-mod hosted_ephemeral_process;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/tracker_registry.rs"]
-mod tracker_registry;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/command.rs"]
-mod process_command;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/selection.rs"]
-mod process_selection;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/cleanup.rs"]
-mod process_cleanup;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/retirement.rs"]
-mod process_retirement;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/exit_confirmation.rs"]
-mod process_exit_confirmation;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/publication.rs"]
-mod process_publication;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/reap.rs"]
-mod process_reap;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/signal_target.rs"]
-mod signal_target;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/stdin_custody.rs"]
-mod process_stdin_custody;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/snapshot.rs"]
-mod persistent_process_snapshot;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/quota.rs"]
-mod persistent_process_quota;
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/log_window.rs"]
-mod process_log_window;
-mod hosted_process_selection;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"]
 mod entropy_admission;
 mod hosted_entropy_admission;
