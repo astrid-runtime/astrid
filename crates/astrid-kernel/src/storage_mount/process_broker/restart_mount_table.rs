@@ -160,13 +160,16 @@ impl MountTable {
 
 #[cfg(any(target_os = "linux", test))]
 fn parse_row(line: &[u8]) -> io::Result<MountRow> {
-    let mut fields = line.split(|byte| *byte == b' ');
+    let mut fields = line.splitn(7, |byte| *byte == b' ');
     let id = fields.next().ok_or_else(invalid_table)?;
     let parent = fields.next().ok_or_else(invalid_table)?;
     let device = fields.next().ok_or_else(invalid_table)?;
     let root = fields.next().ok_or_else(invalid_table)?;
     let path = fields.next().ok_or_else(invalid_table)?;
     let options = fields.next().ok_or_else(invalid_table)?;
+    let tail = fields.next().ok_or_else(invalid_table)?;
+    let separator =
+        super::restart_mount_framing::field_separator(tail).ok_or_else(invalid_table)?;
     let id = parse_mount_id(id)?;
     let parent = parse_mount_id(parent)?;
     if !device_number(device) || options.is_empty() {
@@ -174,20 +177,21 @@ fn parse_row(line: &[u8]) -> io::Result<MountRow> {
     }
     let root = decode_path(root)?;
     let mut shared = false;
-    loop {
-        match fields.next() {
-            Some(b"-") => break,
-            Some(field) if field.starts_with(b"shared:") => {
+    if separator > 0 {
+        let optional = &tail[..separator.saturating_sub(1)];
+        for field in optional.split(|byte| *byte == b' ') {
+            if let Some(group) = field.strip_prefix(b"shared:") {
                 if shared {
                     return Err(invalid_table());
                 }
-                parse_mount_id(&field[b"shared:".len()..])?;
+                parse_mount_id(group)?;
                 shared = true;
-            },
-            Some(field) if !field.is_empty() => {},
-            _ => return Err(invalid_table()),
+            } else if field.is_empty() {
+                return Err(invalid_table());
+            }
         }
     }
+    let mut fields = tail[separator.saturating_add(2)..].split(|byte| *byte == b' ');
     let filesystem = fields
         .next()
         .filter(|f| !f.is_empty())
@@ -579,6 +583,20 @@ mod tests {
         ] {
             assert!(parse_mount_id(field).is_err(), "{field:?}");
         }
+    }
+
+    #[test]
+    fn linux_mount_separator_ignores_hyphens_in_fixed_and_optional_fields() {
+        let table =
+            MountTable::parse(b"24 1 0:2 / /- rw shared:2 optional-hyphen - fuse.astrid AOS rw\n")
+                .unwrap();
+        assert_eq!(table.rows[0].path, b"/-");
+        assert_eq!(
+            table.rows[0].fuse_source.as_deref(),
+            Some(b"AOS".as_slice())
+        );
+        assert!(table.rows[0].linux_attachment.as_ref().unwrap().shared);
+        assert!(MountTable::parse(b"24 1 0:2 / / rw  - fuse.astrid AOS rw\n").is_err());
     }
 
     #[test]

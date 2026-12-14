@@ -87,6 +87,13 @@ fn require_complete_mount_rows(bytes: &[u8]) -> (out: Result<Vec<(usize,usize)>,
     out
 }
 
+fn require_first_mount_separator(row: &[u8]) -> (out: Option<usize>)
+    ensures out matches Some(i) ==> crate::restart_mount_framing::separator_at(row@, i as int)
+        && forall|j: int| 0 <= j < i ==> !#[trigger] crate::restart_mount_framing::separator_at(row@, j),
+{
+    crate::restart_mount_framing::field_separator(row)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

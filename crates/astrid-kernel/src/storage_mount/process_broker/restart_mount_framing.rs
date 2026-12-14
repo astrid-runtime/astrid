@@ -58,6 +58,38 @@ proof fn advance_inside_row(bytes: Seq<u8>, ends: Seq<usize>, cursor: usize)
     reveal(framed);
 }
 
+pub(super) open spec fn separator_at(row: Seq<u8>, i: int) -> bool {
+    0 <= i && i + 1 < row.len() && (i == 0 || row[i-1] == b' ') && row[i] == b'-' && row[i+1] == b' '
+}
+
+/// Locate the first standalone mountinfo separator, excluding embedded hyphens.
+pub(super) fn field_separator(row: &[u8]) -> (out: Option<usize>)
+    ensures match out {
+        Some(i) => separator_at(row@, i as int)
+            && forall|j: int| 0 <= j < i ==> !#[trigger] separator_at(row@, j),
+        None => forall|j: int| 0 <= j < row.len() ==> !#[trigger] separator_at(row@, j),
+    },
+{
+    let mut cursor = 0usize;
+    while cursor.saturating_add(1) < row.len()
+        invariant cursor <= row.len(),
+            forall|j: int| 0 <= j < cursor ==> !#[trigger] separator_at(row@, j),
+        decreases row.len() - cursor,
+    {
+        let previous = cursor.saturating_sub(1);
+        let next = cursor.saturating_add(1);
+        if (cursor == 0 || row[previous] == b' ') && row[cursor] == b'-' && row[next] == b' ' {
+            return Some(cursor);
+        }
+        assert(!separator_at(row@, cursor as int));
+        cursor = next;
+    }
+    assert forall|j: int| 0 <= j < row.len() implies !#[trigger] separator_at(row@, j) by {
+        if j < cursor { assert(!separator_at(row@, j)); };
+    }
+    None
+}
+
 /// Expose a table only when every complete row was accepted in order.
 #[verifier::rlimit(30)]
 pub(super) fn read_rows<Row, Error, Parse, Invalid>(
@@ -118,8 +150,11 @@ pub(super) fn read_rows<Row, Error, Parse, Invalid>(
                 }
             }
             lo = next;
-        } else {
-            proof { advance_inside_row(bytes@, ends, cursor); }
+        }
+        proof {
+            if bytes@[cursor as int] != b'\n' {
+                advance_inside_row(bytes@, ends, cursor);
+            }
         }
         cursor = next;
     }
