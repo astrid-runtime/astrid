@@ -82,8 +82,10 @@ pub(super) fn open_bind_source(path: &Path) -> io::Result<(PathBuf, File)> {
     })
 }
 
-impl<'a> super::bwrap_flags::BindSink<'a, (PathBuf, File)> for Command {
-    fn bind(&mut self, (destination, file): &'a (PathBuf, File), read_only: bool) {
+type OpenedGrant<'a> = (&'a Path, (PathBuf, File));
+
+impl<'a> super::bwrap_flags::BindSink<'a, OpenedGrant<'a>> for Command {
+    fn bind(&mut self, (_, (destination, file)): &'a OpenedGrant<'a>, read_only: bool) {
         let option = if read_only {
             "--ro-bind-fd"
         } else {
@@ -666,21 +668,22 @@ mod tests {
         let write = root.path().join("write");
         std::fs::create_dir(&read).expect("read grant");
         std::fs::create_dir(&write).expect("write grant");
-        let grants = [
-            open_bind_source(&read).expect("open read grant"),
-            open_bind_source(&write).expect("open write grant"),
-        ];
+        let requested = [read.as_path(), write.as_path()];
+        let grants = super::super::mask_policy::resolve_pairs(&requested, open_bind_source)
+            .expect("open descriptor grants");
+        assert_eq!(grants[0].0, read);
+        assert_eq!(grants[1].0, write);
         let mut command = Command::new("/usr/bin/bwrap");
         command.arg("--existing-option");
         super::super::bwrap_flags::append_binds(&mut command, &grants, 1);
         let expected = [
             OsString::from("--existing-option"),
             OsString::from("--ro-bind-fd"),
-            OsString::from(grants[0].1.as_raw_fd().to_string()),
-            grants[0].0.as_os_str().to_owned(),
+            OsString::from(grants[0].1.1.as_raw_fd().to_string()),
+            grants[0].1.0.as_os_str().to_owned(),
             OsString::from("--bind-fd"),
-            OsString::from(grants[1].1.as_raw_fd().to_string()),
-            grants[1].0.as_os_str().to_owned(),
+            OsString::from(grants[1].1.1.as_raw_fd().to_string()),
+            grants[1].1.0.as_os_str().to_owned(),
         ];
         assert!(
             command

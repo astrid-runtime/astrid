@@ -364,11 +364,14 @@ impl SandboxCommand {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let built_in_masks = Self::masked_paths()?;
         #[cfg(target_os = "linux")]
-        let opened_grants = extra_read_paths
-            .iter()
-            .chain(extra_write_paths)
-            .map(|path| bwrap::open_bind_source(path))
-            .collect::<io::Result<Vec<_>>>()?;
+        let opened_grants = {
+            let paths: Vec<_> = extra_read_paths
+                .iter()
+                .chain(extra_write_paths)
+                .map(PathBuf::as_path)
+                .collect();
+            mask_policy::resolve_pairs(&paths, bwrap::open_bind_source)?
+        };
         #[cfg(target_os = "linux")]
         if !opened_grants.is_empty() {
             bwrap::require_bind_fd_support()?;
@@ -381,21 +384,9 @@ impl SandboxCommand {
             let built_ins = collect_mask_paths(built_in_masks.iter().map(PathBuf::as_path))?;
             #[cfg(target_os = "linux")]
             let grants = {
-                let originals: Vec<_> = extra_read_paths
+                let mut pairs: Vec<_> = opened_grants
                     .iter()
-                    .chain(extra_write_paths)
-                    .map(PathBuf::as_path)
-                    .collect();
-                let views: Vec<_> = opened_grants.iter().map(|(path, _)| path).collect();
-                let mut pairs: Vec<_> = mask_policy::pair_paths(&originals, &views)
-                    .ok_or_else(|| {
-                        io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "sandbox path observations have different lengths",
-                        )
-                    })?
-                    .into_iter()
-                    .map(|(path, resolved)| (path, resolved.clone()))
+                    .map(|(original, (resolved, _))| (*original, resolved.clone()))
                     .collect();
                 pairs.extend(collect_mask_paths(
                     injections
@@ -510,7 +501,7 @@ impl SandboxCommand {
 
             let held_grants = opened_grants
                 .into_iter()
-                .map(|(_, file)| std::sync::Arc::new(file))
+                .map(|(_, (_, file))| std::sync::Arc::new(file))
                 .collect();
             bwrap::inherit_bind_sources(&mut bwrap, held_grants);
 

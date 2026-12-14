@@ -49,38 +49,6 @@ pub(super) fn permits<T: Copy>(
 
 verus! {
 
-/// Preserve position and require one resolved observation per original path.
-#[cfg(any(target_os = "linux", verus_keep_ghost))]
-pub(super) fn pair_paths<L: Copy, R: Copy>(
-    lexical: &[L], resolved: &[R],
-) -> (out: Option<Vec<(L,R)>>)
-    ensures match out {
-        None => lexical@.len() != resolved@.len(),
-        Some(pairs) => pairs@.len() == lexical@.len()
-            && lexical@.len() == resolved@.len()
-            && forall|i: int| 0 <= i < pairs@.len() ==> #[trigger]
-                pairs@[i] == (lexical@[i],resolved@[i]),
-    },
-{
-    if lexical.len() != resolved.len() {
-        return None;
-    }
-    let mut pairs = Vec::with_capacity(lexical.len());
-    let mut i = 0;
-    while i < lexical.len()
-        invariant
-            i <= lexical.len(),
-            lexical.len() == resolved.len(),
-            pairs@.len() == i,
-            forall|j: int| 0 <= j < i ==> #[trigger] pairs@[j] == (lexical@[j],resolved@[j]),
-        decreases lexical.len() - i,
-    {
-        pairs.push((lexical[i],resolved[i]));
-        i = i.wrapping_add(1);
-    }
-    Some(pairs)
-}
-
 /// Resolve each exact input once in order, keeping it beside its result.
 pub(super) fn resolve_pairs<T: Copy, R, E>(
     paths: &[T], resolve: impl Fn(T) -> Result<R,E>,
