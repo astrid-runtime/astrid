@@ -111,6 +111,18 @@ fn persistent_log_stream(
     crate::process_log_window::read(selected, 0, None, 8)
 }
 
+/// Draining one stream cannot send its bytes to the other stream's reply.
+fn persistent_log_drain(
+    stdout:&mut std::collections::VecDeque<u8>,
+    stderr:&mut std::collections::VecDeque<u8>,
+) -> (out:(Vec<u8>,Vec<u8>))
+    ensures out.0@ == old(stdout)@ && out.1@ == old(stderr)@,
+        final(stdout)@.len() == 0 && final(stderr)@.len() == 0,
+{
+    let (mut stdout_front, mut stderr_front) = (0,0);
+    crate::process_log_window::drain_pair(stdout,&mut stdout_front,stderr,&mut stderr_front)
+}
+
 struct Entry<T> { creator: Vec<u8>, package: Vec<u8>, target: T }
 
 fn resolve<'a,T>(entries: &'a HashMap<[u8;32],Entry<T>>, key: &[u8;32],

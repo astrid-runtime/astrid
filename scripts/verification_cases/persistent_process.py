@@ -6,6 +6,12 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent log drain loses the stderr byte correspondence",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/log_window.rs"),
+        lambda text: replace_once(text, "out.1@ == old(stderr)@,", "true,"),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent status loses its exact last-touch observation",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/snapshot.rs"),
         lambda text: replace_once(text, "        && #[trigger] millis.ensures((now,touched),idle)",

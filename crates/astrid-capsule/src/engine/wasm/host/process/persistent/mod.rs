@@ -41,7 +41,7 @@
 //! Possession of another capsule’s token grants no access. Release is idempotent
 //! for an absent entry and refuses a foreign entry.
 
-use super::{process_batch, registry_keys};
+use super::{process_batch, registry_keys, spawn_admission};
 
 mod admission;
 mod cleanup;
@@ -396,8 +396,10 @@ impl PersistentProcessRegistry {
     ) -> Result<ReadLogsResult, ErrorCode> {
         let r = self.resolve(id, principal, capsule_id)?;
         let mut core = r.core.lock().unwrap_or_else(|e| e.into_inner());
-        let stdout = String::from_utf8_lossy(&core.stdout.drain()).into_owned();
-        let stderr = String::from_utf8_lossy(&core.stderr.drain()).into_owned();
+        let ProcessCore { stdout, stderr, .. } = &mut *core;
+        let (stdout, stderr) = LogRing::drain_pair(stdout, stderr);
+        let stdout = String::from_utf8_lossy(&stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&stderr).into_owned();
         let running = core.phase == Phase::Running;
         let exit = core.exit.map(Into::into);
         Ok(ReadLogsResult {

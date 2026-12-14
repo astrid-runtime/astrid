@@ -2,7 +2,46 @@
 use std::collections::VecDeque;
 use vstd::prelude::*;
 
+use super::spawn_admission;
+
 verus! {
+
+/// Consume the retained bytes and advance their absolute cursor without wrapping.
+pub(super) fn drain(buffer:&mut VecDeque<u8>, front:&mut u64) -> (out:Vec<u8>)
+    ensures out@ == old(buffer)@, final(buffer)@.len() == 0,
+        *final(front) == if *old(front) + out@.len() > u64::MAX {
+            u64::MAX as int
+        } else {
+            *old(front) + out@.len()
+        },
+{
+    let out = spawn_admission::drain_log_bytes(buffer);
+    *front = front.saturating_add(out.len() as u64);
+    out
+}
+
+/// Drain and return the original standard streams in their respective positions.
+pub(super) fn drain_pair(
+    stdout:&mut VecDeque<u8>, stdout_front:&mut u64,
+    stderr:&mut VecDeque<u8>, stderr_front:&mut u64,
+) -> (out:(Vec<u8>,Vec<u8>))
+    ensures out.0@ == old(stdout)@, out.1@ == old(stderr)@,
+        final(stdout)@.len() == 0, final(stderr)@.len() == 0,
+        *final(stdout_front) == if *old(stdout_front) + out.0@.len() > u64::MAX {
+            u64::MAX as int
+        } else {
+            *old(stdout_front) + out.0@.len()
+        },
+        *final(stderr_front) == if *old(stderr_front) + out.1@.len() > u64::MAX {
+            u64::MAX as int
+        } else {
+            *old(stderr_front) + out.1@.len()
+        },
+{
+    let stdout = drain(stdout,stdout_front);
+    let stderr = drain(stderr,stderr_front);
+    (stdout,stderr)
+}
 
 pub(super) fn select<'a, T>(stdout: &'a T, stderr: &'a T, want_stdout: bool) -> (out: &'a T)
     ensures out == if want_stdout { stdout } else { stderr },

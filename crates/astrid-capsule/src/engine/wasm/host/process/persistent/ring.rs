@@ -90,12 +90,14 @@ impl LogRing {
         }
     }
 
-    /// Drain ALL retained bytes (`read-logs` semantics). Advances
-    /// `front_offset` so later `read-since` cursors see the gap.
-    pub(super) fn drain(&mut self) -> Vec<u8> {
-        let out = super::super::spawn_admission::drain_log_bytes(&mut self.buf);
-        self.front_offset = self.front_offset.saturating_add(out.len() as u64);
-        out
+    /// Drain both retained streams while their caller holds the core lock.
+    pub(super) fn drain_pair(stdout: &mut Self, stderr: &mut Self) -> (Vec<u8>, Vec<u8>) {
+        super::log_window::drain_pair(
+            &mut stdout.buf,
+            &mut stdout.front_offset,
+            &mut stderr.buf,
+            &mut stderr.front_offset,
+        )
     }
 
     /// Non-draining cursor read. `cursor` is an absolute offset (`None` =
@@ -155,7 +157,13 @@ mod tests {
     fn drain_advances_front() {
         let mut ring = LogRing::new(100, Overflow::DropOldest);
         ring.push(b"hello");
-        assert_eq!(ring.drain(), b"hello");
+        let mut stderr = LogRing::new(100, Overflow::DropOldest);
+        assert!(stderr.push(b"error"));
+        let (out, err) = LogRing::drain_pair(&mut ring, &mut stderr);
+        assert_eq!(out, b"hello");
+        assert_eq!(err, b"error");
+        assert_eq!(stderr.front_offset, 5);
+        assert_eq!(stderr.len(), 0);
         assert_eq!(ring.front_offset, 5);
         let (data, _next, dropped) = ring.read_since(Some(0), 100);
         assert!(data.is_empty());
