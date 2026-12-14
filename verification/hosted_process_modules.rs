@@ -69,3 +69,4 @@ mod persistent_process_quota;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/log_window.rs"]
 mod process_log_window;
 mod hosted_process_selection;
+mod hosted_process_custody;

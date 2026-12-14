@@ -426,6 +426,7 @@ INPUTS = [
     Path("verification/hosted_registry_lookup.rs"),
     Path("verification/hosted_source_lookup.rs"),
     Path("verification/hosted_process_selection.rs"),
+    Path("verification/hosted_process_custody.rs"),
     Path("crates/astrid-storage/src/content/store/commit_candidate.rs"),
     Path("crates/astrid-storage/src/engine/kv/ready_root.rs"),
     Path("crates/astrid-storage/src/kv/tree/hot_snapshot.rs"),

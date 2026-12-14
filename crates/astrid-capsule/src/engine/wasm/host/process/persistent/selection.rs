@@ -155,6 +155,25 @@ pub(super) fn list<'a,K:Copy + Eq + Hash,T,R,F:Fn(&T)->bool,P:Fn(&'a T)->R>(
     out
 }
 
+/// Revalidate the selected entry under the removal guard after an async wait.
+pub(super) fn remove_if_same<K: Eq + Hash, T, Same: FnOnce(&T) -> bool>(
+    entries: &mut HashMap<K, T>, key: &K, same: Same,
+) -> (out: Option<T>)
+    requires hash_map_inv(old(entries)), obeys_key_model::<K>(), obeys_concrete_eq::<K>(),
+        old(entries)@.contains_key(*key) ==> same.requires((&old(entries)@[*key],)),
+    ensures hash_map_inv(final(entries)),
+        match out {
+            Some(removed) => old(entries)@.contains_key(*key)
+                && removed == old(entries)@[*key]
+                && same.ensures((&old(entries)@[*key],), true)
+                && final(entries)@ == old(entries)@.remove(*key),
+            None => final(entries)@ == old(entries)@,
+        },
+{
+    let entry = entries.get(key)?;
+    if same(entry) { entries.remove(key) } else { None }
+}
+
 pub(super) enum Release<T> { Absent, Foreign, Live, Removed(T) }
 
 /// Both observations and the removal run under the same registry guard.

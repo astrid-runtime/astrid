@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent stop may remove a row without matching the retained identity",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/selection.rs"),
+        lambda text: replace_once(
+            text,
+            "                && same.ensures((&old(entries)@[*key],), true)\n",
+            "",
+        ),
+        Path("verification/hosted_process_custody.rs"),
+    )
+    yield (
         "persistent stop may wait on a substituted cleanup receiver",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/exit_confirmation.rs"),
         lambda text: replace_once(
@@ -13,7 +23,7 @@ def defects():
             "ensures out.0 == exit.observed(), out.1 == receiver,",
             "ensures out.0 == exit.observed(),",
         ),
-        Path("verification/hosted_process_selection.rs"),
+        Path("verification/hosted_process_custody.rs"),
     )
     yield (
         "persistent release may report success without retiring the removed row",
@@ -23,7 +33,7 @@ def defects():
             "Release::Removed(entry) => out == Ok(()) && reap.ensures((entry,), ()),",
             "Release::Removed(_) => out == Ok(()),",
         ),
-        Path("verification/hosted_process_selection.rs"),
+        Path("verification/hosted_process_custody.rs"),
     )
     yield (
         "persistent stdin cancellation may discard the pipe without closing its row",
@@ -33,7 +43,7 @@ def defects():
             "close.ensures((row,), ()) && dispose.ensures((checked_out,), ()),",
             "dispose.ensures((checked_out,), ()),",
         ),
-        Path("verification/hosted_process_selection.rs"),
+        Path("verification/hosted_process_custody.rs"),
     )
     yield (
         "persistent stdin dispatch may return a different invocation guard",
@@ -43,13 +53,13 @@ def defects():
             "Ok(guard) => out matches Ok((retained, result)) && retained == guard",
             "Ok(guard) => out matches Ok((_, result))",
         ),
-        Path("verification/hosted_process_selection.rs"),
+        Path("verification/hosted_process_custody.rs"),
     )
     yield (
         "persistent stdin admission may substitute a payload",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/stdin_custody.rs"),
         lambda text: replace_once(text, "bytes.len() <= limit && payload == bytes", "bytes.len() <= limit && payload.len() == bytes.len()"),
-        Path("verification/hosted_process_selection.rs"),
+        Path("verification/hosted_process_custody.rs"),
     )
     yield (
         "persistent stdin completion may restore a pipe after close",
@@ -64,7 +74,7 @@ def defects():
         },""",
             "},",
         ),
-        Path("verification/hosted_process_selection.rs"),
+        Path("verification/hosted_process_custody.rs"),
     )
     yield (
         "persistent completion may release tracking without disposing injection custody",
@@ -74,7 +84,7 @@ def defects():
             "ensures retained == reservation, dispose.ensures((injection,), ()),",
             "ensures retained == reservation,",
         ),
-        Path("verification/hosted_process_selection.rs"),
+        Path("verification/hosted_process_custody.rs"),
     )
     yield (
         "persistent rejected cleanup may begin without proven custody loss",
@@ -84,7 +94,7 @@ def defects():
             "ready == cleanup && lost.ensures((&error,), true),",
             "ready == cleanup,",
         ),
-        Path("verification/hosted_process_selection.rs"),
+        Path("verification/hosted_process_custody.rs"),
     )
     yield (
         "persistent prepublication refusal may lose the exact custody handed to retirement",
@@ -94,7 +104,7 @@ def defects():
             "Err(error) => out == Err(error) && retire.ensures((custody,), ()),",
             "Err(error) => out == Err(error),",
         ),
-        Path("verification/hosted_process_selection.rs"),
+        Path("verification/hosted_process_custody.rs"),
     )
     yield (
         "persistent spawn may return a different shutdown reservation",
@@ -104,7 +114,7 @@ def defects():
             "Ok((retained, child)) => retained == original && authorize.ensures((), Ok(()))",
             "Ok((_, child)) => authorize.ensures((), Ok(()))",
         ),
-        Path("verification/hosted_process_selection.rs"),
+        Path("verification/hosted_process_custody.rs"),
     )
     yield (
         "persistent launch may reserve without an open tracker observation",
@@ -114,7 +124,7 @@ def defects():
             "Some(reservation) => closed.ensures((&guard, tracker), false)\n            && reserve.ensures((&guard, tracker), reservation),",
             "Some(reservation) => reserve.ensures((&guard, tracker), reservation),",
         ),
-        Path("verification/hosted_process_selection.rs"),
+        Path("verification/hosted_process_custody.rs"),
     )
     yield (
         "persistent rejected retirement loses the shutdown reservation or cleanup",
@@ -124,7 +134,7 @@ def defects():
             "ensures start.ensures((reservation, child, cleanup), ()),",
             "ensures true,",
         ),
-        Path("verification/hosted_process_selection.rs"),
+        Path("verification/hosted_process_custody.rs"),
     )
     yield (
         "persistent post-kill probe may finish without loss of custody",
@@ -164,7 +174,7 @@ def defects():
             "ensures published_token == token, start.ensures((child, cleanup, reservation, &token), ()),",
             "ensures published_token == token,",
         ),
-        Path("verification/hosted_process_selection.rs"),
+        Path("verification/hosted_process_custody.rs"),
     )
     yield (
         "persistent launch PID can differ from the newly spawned child's observation",

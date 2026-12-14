@@ -735,7 +735,7 @@ impl PersistentProcessRegistry {
             r.key,
             exit,
             r.exit_rx,
-            |key| self.lock().remove(&key),
+            |key| self.remove_stopped_entry(&key, &r.core),
             reap_entry,
         );
         // The monitor publishes exit before closing the projection, then
@@ -749,6 +749,17 @@ impl PersistentProcessRegistry {
             tracing::warn!("persistent process cleanup outlasted the confirmed exit wait");
         }
         Ok(exit.into())
+    }
+
+    /// Remove only the process that supplied the confirmed exit record.
+    fn remove_stopped_entry(
+        &self,
+        key: &IdHash,
+        core: &Arc<Mutex<ProcessCore>>,
+    ) -> Option<PersistentEntry> {
+        selection::remove_if_same(&mut self.lock(), key, |entry| {
+            Arc::ptr_eq(&entry.core, core)
+        })
     }
 
     /// Drop retention of an ALREADY-EXITED process. `invalid-input` if still
