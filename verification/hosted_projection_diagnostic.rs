@@ -618,15 +618,17 @@ fn restart_records_retire_after_fenced_absence<E: Copy>(
         },
         {
             crate::process_restart_identity::retire_reclaim_records(
+                &35u64,
                 &true,
                 &false,
-                |intent: &bool| -> (outcome: Result<(), E>)
+                |parent: &u64, intent: &bool| -> (outcome: Result<(), E>)
+                    requires *parent == 35
                     ensures outcome == if *intent { intent_removal } else { checkpoint_removal }
                     {
                         if *intent { intent_removal } else { checkpoint_removal }
                     },
-                || -> (outcome: Result<(), E>) ensures outcome == intent_fence { intent_fence },
-                || -> (outcome: Result<(), E>) ensures outcome == checkpoint_fence { checkpoint_fence },
+                |parent: &u64| -> (outcome: Result<(), E>) requires *parent == 35 ensures outcome == intent_fence { intent_fence },
+                |parent: &u64| -> (outcome: Result<(), E>) requires *parent == 35 ensures outcome == checkpoint_fence { checkpoint_fence },
             )
         };
     crate::process_restart_identity::retire_after_root_absence(

@@ -176,17 +176,21 @@ fn terminal_replay_preserves_checkpoint_when_intent_fence_fails() {
     let calls = RefCell::new(Vec::new());
     let replay = |fence_result| {
         retire_reclaim_records(
+            &35,
             &"intent",
             &"checkpoint",
-            |record: &&str| {
+            |parent, record: &&str| {
+                assert_eq!(*parent, 35);
                 calls.borrow_mut().push(*record);
                 Ok(())
             },
-            || {
+            |parent| {
+                assert_eq!(*parent, 35);
                 calls.borrow_mut().push("intent fence");
                 fence_result
             },
-            || {
+            |parent| {
+                assert_eq!(*parent, 35);
                 calls.borrow_mut().push("checkpoint fence");
                 Ok(())
             },

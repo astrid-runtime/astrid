@@ -982,47 +982,47 @@ pub(super) fn retire_after_root_absence<E, Fence, Observe, Retire>(
 
 /// Keep the drain checkpoint discoverable until removal of the intent is durable.
 #[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
-pub(super) fn retire_reclaim_records<T, E, Remove, FenceIntent, FenceCheckpoint>(
-    intent: &T, checkpoint: &T, remove: Remove, fence_intent: FenceIntent,
+pub(super) fn retire_reclaim_records<P, T, E, Remove, FenceIntent, FenceCheckpoint>(
+    parent: &P, intent: &T, checkpoint: &T, remove: Remove, fence_intent: FenceIntent,
     fence_checkpoint: FenceCheckpoint,
 ) -> (result: Result<(), E>)
-    where Remove: Fn(&T) -> Result<(), E>,
-        FenceIntent: FnOnce() -> Result<(), E>, FenceCheckpoint: FnOnce() -> Result<(), E>,
-    requires remove.requires((intent,)), remove.requires((checkpoint,)),
-        fence_intent.requires(()), fence_checkpoint.requires(()),
+    where Remove: Fn(&P, &T) -> Result<(), E>,
+        FenceIntent: FnOnce(&P) -> Result<(), E>, FenceCheckpoint: FnOnce(&P) -> Result<(), E>,
+    requires remove.requires((parent, intent)), remove.requires((parent, checkpoint)),
+        fence_intent.requires((parent,)), fence_checkpoint.requires((parent,)),
     ensures match result {
-        Ok(()) => (exists|out: Result<(), E>| out.is_ok() && remove.ensures((intent,), out))
-            && (exists|out: Result<(), E>| out.is_ok() && fence_intent.ensures((), out))
-            && (exists|out: Result<(), E>| out.is_ok() && remove.ensures((checkpoint,), out))
-            && fence_checkpoint.ensures((), result),
-        Err(error) => remove.ensures((intent,), Err(error))
-            || ((exists|out: Result<(), E>| out.is_ok() && remove.ensures((intent,), out)) && (
-                fence_intent.ensures((), Err(error))
-                || ((exists|out: Result<(), E>| out.is_ok() && fence_intent.ensures((), out)) && (
-                    remove.ensures((checkpoint,), Err(error))
-                    || ((exists|out: Result<(), E>| out.is_ok() && remove.ensures((checkpoint,), out))
-                        && fence_checkpoint.ensures((), Err(error)))
+        Ok(()) => (exists|out: Result<(), E>| out.is_ok() && remove.ensures((parent, intent), out))
+            && (exists|out: Result<(), E>| out.is_ok() && fence_intent.ensures((parent,), out))
+            && (exists|out: Result<(), E>| out.is_ok() && remove.ensures((parent, checkpoint), out))
+            && fence_checkpoint.ensures((parent,), result),
+        Err(error) => remove.ensures((parent, intent), Err(error))
+            || ((exists|out: Result<(), E>| out.is_ok() && remove.ensures((parent, intent), out)) && (
+                fence_intent.ensures((parent,), Err(error))
+                || ((exists|out: Result<(), E>| out.is_ok() && fence_intent.ensures((parent,), out)) && (
+                    remove.ensures((parent, checkpoint), Err(error))
+                    || ((exists|out: Result<(), E>| out.is_ok() && remove.ensures((parent, checkpoint), out))
+                        && fence_checkpoint.ensures((parent,), Err(error)))
                 ))
             )),
     },
 {
-    let removed_intent = remove(intent);
-    assert(remove.ensures((intent,), removed_intent));
+    let removed_intent = remove(parent, intent);
+    assert(remove.ensures((parent, intent), removed_intent));
     let ghost outcome = removed_intent;
     removed_intent?;
     assert(outcome.is_ok());
-    let intent_sync_result = fence_intent();
-    assert(fence_intent.ensures((), intent_sync_result));
+    let intent_sync_result = fence_intent(parent);
+    assert(fence_intent.ensures((parent,), intent_sync_result));
     let ghost outcome = intent_sync_result;
     intent_sync_result?;
     assert(outcome.is_ok());
-    let removed_checkpoint = remove(checkpoint);
-    assert(remove.ensures((checkpoint,), removed_checkpoint));
+    let removed_checkpoint = remove(parent, checkpoint);
+    assert(remove.ensures((parent, checkpoint), removed_checkpoint));
     let ghost outcome = removed_checkpoint;
     removed_checkpoint?;
     assert(outcome.is_ok());
-    let result = fence_checkpoint();
-    assert(fence_checkpoint.ensures((), result));
+    let result = fence_checkpoint(parent);
+    assert(fence_checkpoint.ensures((parent,), result));
     result
 }
 

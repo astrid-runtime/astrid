@@ -84,7 +84,7 @@ def defects():
         (
             "restart deletes its drain checkpoint without a successful intent fence",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
-            lambda text: replace_once(text, "let intent_sync_result = fence_intent();", "let intent_sync_result = Ok(());"),
+            lambda text: replace_once(text, "let intent_sync_result = fence_intent(parent);", "let intent_sync_result = Ok(());"),
         ),
         (
             "restart treats a checkpoint without intent as authority to remove a present root",

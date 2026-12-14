@@ -413,23 +413,12 @@ fn resume_unix_receipts(
     let receipts: DrainedReceipts = serde_json::from_slice(&snapshot).map_err(io::Error::other)?;
     let record = receipts.validate(projection, intent.as_deref())?;
     let parent = PrivateProjectionInspection::try_open(directory)?;
-    parent.open_writer()?.sync()?;
+    let selected_parent = (directory, parent_id);
+    let sync_parent = |_: &(&Path, _)| parent.open_writer()?.sync();
+    sync_parent(&selected_parent)?;
     let original = projection.simple().to_string();
     let retired = moved_name(projection);
-    let retired_present = super::super::restart_identity::inspect_reclaim_names(
-        &parent_id,
-        |parent| platform_fs::private_child_names_absent(directory, *parent, &[&original]),
-        |parent| {
-            platform_fs::private_child_names_absent(directory, *parent, &[&retired])
-                .map(|absent| !absent)
-        },
-        || {
-            io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "original projection name is occupied",
-            )
-        },
-    )?;
+    let retired_present = inspect_unix_reclaim_names(directory, parent_id, &original, &retired)?;
     match classify_reclaim_root(retired_present, intent.is_some()) {
         ReclaimRootAction::RemoveRecordedRoot => {
             remove_unix_receipt_files(
@@ -461,7 +450,7 @@ fn resume_unix_receipts(
     }
 
     retire_after_root_absence(
-        || parent.open_writer()?.sync(),
+        || sync_parent(&selected_parent),
         || {
             verify_mount_boundary()?;
             platform_fs::private_child_names_absent(directory, parent_id, &[&original, &retired])
@@ -469,12 +458,13 @@ fn resume_unix_receipts(
         || {
             let intent_bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
             retire_reclaim_records(
-                &(parent_id, intent_leaf, intent_bytes.as_slice()),
-                &(parent_id, checkpoint_leaf, snapshot.as_slice()),
-                |(parent, leaf, bytes): &(_, String, &[u8])| {
+                &selected_parent,
+                &(intent_leaf, intent_bytes.as_slice()),
+                &(checkpoint_leaf, snapshot.as_slice()),
+                |&(directory, identity), (leaf, bytes): &(String, &[u8])| {
                     mutate_recorded_child(
                         directory,
-                        *parent,
+                        identity,
                         leaf.as_str(),
                         *bytes,
                         &verify_mount_boundary,
@@ -485,8 +475,8 @@ fn resume_unix_receipts(
                         },
                     )
                 },
-                || parent.open_writer()?.sync(),
-                || parent.open_writer()?.sync(),
+                sync_parent,
+                sync_parent,
             )
         },
         io::Error::new(
@@ -495,6 +485,29 @@ fn resume_unix_receipts(
         ),
     )?;
     Ok(Some(ReclaimProgress::RootRemoved))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn inspect_unix_reclaim_names(
+    directory: &Path,
+    parent_id: platform_fs::DirectoryIdentity,
+    original: &str,
+    retired: &str,
+) -> io::Result<bool> {
+    super::super::restart_identity::inspect_reclaim_names(
+        &parent_id,
+        |parent| platform_fs::private_child_names_absent(directory, *parent, &[original]),
+        |parent| {
+            platform_fs::private_child_names_absent(directory, *parent, &[retired])
+                .map(|absent| !absent)
+        },
+        || {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "original projection name is occupied",
+            )
+        },
+    )
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -728,9 +741,10 @@ fn resume_receipt_removal(
             let intent_target = (intent_leaf, intent_bytes.as_slice());
             let checkpoint_target = (drained_name(projection), snapshot.as_slice());
             retire_reclaim_records(
+                &(directory, parent),
                 &intent_target,
                 &checkpoint_target,
-                |(leaf, bytes): &(String, &[u8])| {
+                |&(directory, parent), (leaf, bytes): &(String, &[u8])| {
                     platform_fs::CapturedDirectory::remove_matching_private_file_under(
                         directory,
                         parent,
@@ -738,8 +752,8 @@ fn resume_receipt_removal(
                         bytes,
                     )
                 },
-                sync_parent,
-                sync_parent,
+                |_| sync_parent(),
+                |_| sync_parent(),
             )
         },
         io::Error::other("retired name appeared after removal"),

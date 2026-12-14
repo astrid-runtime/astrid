@@ -295,7 +295,10 @@ deletion dispatch passes the selected directory and recorded identity, leaf,
 and expected child identity or contents together. Receipt deletion keeps
 workspace, owner, optional shared, and launch record bytes paired with their
 own names. The platform adapter checks the recorded identities or contents
-at the native filesystem boundary.
+at the native filesystem boundary. For terminal retirement the checked sequence
+passes the same selected parent to intent removal, its durability sync,
+checkpoint removal, and the final sync. The native adapter must bind the
+sync descriptor to the recorded directory identity.
 Before the broker releases the provider
 launch envelope, it persists the provider's process identity and lease UUID.
 Boot runs the checked provider receipt decision on the decoded schema, requested
