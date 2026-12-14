@@ -442,16 +442,14 @@ impl CapsuleSecurityGate for ManifestSecurityGate {
 /// `[security.capsule_local_egress]` allowlist use identical `host:port`
 /// matching semantics.
 pub(crate) fn net_connect_pattern_matches(pattern: &str, host: &str, port: u16) -> bool {
-    let Some((pat_host, pat_port)) = pattern.rsplit_once(':') else {
-        return false;
-    };
-    if !pat_host.eq_ignore_ascii_case(host) {
-        return false;
-    }
-    match pat_port {
-        "*" => true,
-        p => p.parse::<u16>().is_ok_and(|n| n == port),
-    }
+    super::endpoint_match::matches(
+        pattern.rsplit_once(':'),
+        host,
+        port,
+        str::eq_ignore_ascii_case,
+        |suffix| suffix == "*",
+        |suffix| suffix.parse::<u16>().ok(),
+    )
 }
 
 #[cfg(test)]

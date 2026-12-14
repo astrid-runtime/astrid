@@ -62,4 +62,14 @@ fn remembered_grant(stored:&(u64,u64,u16), capsule:u64, host:u64, port:u16) -> (
         { selected.1==h && selected.2==p })
 }
 
+/// Even a wildcard port requires matching the selected literal host.
+fn endpoint_rule(pattern:Option<(u64,(bool,Option<u16>))>,host:u64,port:u16)->(out:bool)
+    ensures out == (pattern matches Some((name,(any,number))) && name==host && (any || number==Some(port))),
+{
+    crate::endpoint_match::matches(pattern,host,port,
+        |pattern:u64, actual:u64| -> (r:bool) ensures r==(pattern==actual) { pattern==actual },
+        |suffix:(bool,Option<u16>)| -> (r:bool) ensures r==suffix.0 { suffix.0 },
+        |suffix:(bool,Option<u16>)| -> (r:Option<u16>) ensures r==suffix.1 { suffix.1 })
+}
+
 }

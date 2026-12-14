@@ -7,6 +7,7 @@
 
 use async_trait::async_trait;
 
+mod endpoint_match;
 mod manifest_gate;
 #[cfg(test)]
 mod test_gates;

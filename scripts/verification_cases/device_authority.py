@@ -7,6 +7,12 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "endpoint wildcard may bypass the literal host match",
+        Path("crates/astrid-capsule/src/security/endpoint_match.rs"),
+        lambda text: replace_once(text, "    if !same_host(name,host) {return false;}", "    if !same_host(name,host) {return true;}"),
+        Path("crates/astrid-capsule/src/security/endpoint_match.rs"),
+    )
+    yield (
         "remembered egress may substitute an unrelated endpoint decision",
         Path("crates/astrid-capsule/src/engine/wasm/host/egress_reply.rs"),
         lambda text: replace_once(text, "&& matches.ensures((entries,host,port),out),", ","),
