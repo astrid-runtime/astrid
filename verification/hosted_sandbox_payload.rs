@@ -129,4 +129,17 @@ fn require_exact_native_ancestor<P: Copy,A,C,E,O: crate::sandbox_ancestor::Pathf
 }
 
 
+fn require_exact_resolved_mask_pairs<T: Copy,R,E>(
+    paths: &[T], resolve: impl Fn(T) -> Result<R,E>,
+) -> (out: Result<Vec<(T,R)>,E>)
+    requires forall|i: int| 0 <= i < paths@.len() ==> #[trigger] resolve.requires((paths@[i],)),
+    ensures forall|pairs: Vec<(T,R)>| out == Ok(pairs) ==>
+        pairs@.len() == paths@.len()
+            && forall|i: int| 0 <= i < pairs@.len() ==> #[trigger] pairs@[i].0 == paths@[i]
+                && resolve.ensures((paths@[i],),Ok(pairs@[i].1)),
+{
+    crate::mask_policy::resolve_pairs(paths,resolve)
+}
+
+
 }

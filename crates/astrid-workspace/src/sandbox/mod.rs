@@ -377,57 +377,59 @@ impl SandboxCommand {
         {
             let home_root = astrid_core::dirs::AstridHome::resolve()?.home_dir();
             let resolved_home_root = resolve_sandbox_path(&home_root)?;
-            let resolved_masks = built_in_masks
-                .iter()
-                .map(|masked| resolve_sandbox_path(masked))
-                .collect::<io::Result<Vec<_>>>()?;
-            let resolved_extra_masks = extra_masks
-                .iter()
-                .map(|masked| resolve_sandbox_path(masked))
-                .collect::<io::Result<Vec<_>>>()?;
+            let extras = collect_mask_paths(extra_masks.iter().map(PathBuf::as_path))?;
+            let built_ins = collect_mask_paths(built_in_masks.iter().map(PathBuf::as_path))?;
             #[cfg(target_os = "linux")]
-            let resolved_grants = opened_grants
-                .iter()
-                .map(|(resolved, _)| Ok(resolved.clone()))
-                .chain(
+            let grants = {
+                let originals: Vec<_> = extra_read_paths
+                    .iter()
+                    .chain(extra_write_paths)
+                    .map(PathBuf::as_path)
+                    .collect();
+                let views: Vec<_> = opened_grants.iter().map(|(path, _)| path).collect();
+                let mut pairs: Vec<_> = mask_policy::pair_paths(&originals, &views)
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "sandbox path observations have different lengths",
+                        )
+                    })?
+                    .into_iter()
+                    .map(|(path, resolved)| (path, resolved.clone()))
+                    .collect();
+                pairs.extend(collect_mask_paths(
                     injections
                         .iter()
-                        .map(|injection| resolve_sandbox_path(&injection.target)),
-                )
-                .collect::<io::Result<Vec<_>>>()?;
+                        .map(|injection| injection.target.as_path()),
+                )?);
+                pairs
+            };
             #[cfg(target_os = "macos")]
-            let resolved_grants = extra_read_paths
-                .iter()
-                .chain(extra_write_paths)
-                .chain(injections.iter().map(|injection| &injection.target))
-                .map(|granted| resolve_sandbox_path(granted))
-                .collect::<io::Result<Vec<_>>>()?;
-            let grants: Vec<_> = extra_read_paths
-                .iter()
-                .chain(extra_write_paths)
-                .chain(injections.iter().map(|injection| &injection.target))
-                .collect();
-            let grants = pair_mask_paths(&grants, &resolved_grants)?;
-            let extras = pair_mask_paths(
-                &extra_masks.iter().collect::<Vec<_>>(),
-                &resolved_extra_masks,
+            let grants = collect_mask_paths(
+                extra_read_paths
+                    .iter()
+                    .chain(extra_write_paths)
+                    .map(PathBuf::as_path)
+                    .chain(
+                        injections
+                            .iter()
+                            .map(|injection| injection.target.as_path()),
+                    ),
             )?;
-            let built_ins =
-                pair_mask_paths(&built_in_masks.iter().collect::<Vec<_>>(), &resolved_masks)?;
             let home = mask_policy::PathPair {
                 lexical: home_root.as_path(),
                 resolved: resolved_home_root.as_path(),
             };
-            mask_policy::check_all(&grants, |&(original, resolved)| {
+            mask_policy::check_all(&grants, |&(original, ref resolved)| {
                 let grant = mask_policy::PathPair {
-                    lexical: original.as_path(),
+                    lexical: original,
                     resolved: resolved.as_path(),
                 };
-                let check_mask = |&(mask, resolved_mask): &(&PathBuf, &PathBuf), home, kind| {
+                let check_mask = |&(mask, ref resolved_mask): &(&Path, PathBuf), home, kind| {
                     let allowed = mask_policy::permits(
                         grant,
                         mask_policy::PathPair {
-                            lexical: mask.as_path(),
+                            lexical: mask,
                             resolved: resolved_mask.as_path(),
                         },
                         home,
@@ -599,17 +601,11 @@ impl SandboxCommand {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn pair_mask_paths<'a>(
-    original: &[&'a PathBuf],
-    resolved: &'a [PathBuf],
-) -> io::Result<Vec<(&'a PathBuf, &'a PathBuf)>> {
-    let resolved: Vec<_> = resolved.iter().collect();
-    mask_policy::pair_paths(original, &resolved).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "sandbox path observations have different lengths",
-        )
-    })
+fn collect_mask_paths<'a>(
+    paths: impl Iterator<Item = &'a Path>,
+) -> io::Result<Vec<(&'a Path, PathBuf)>> {
+    let paths: Vec<_> = paths.collect();
+    mask_policy::resolve_pairs(&paths, resolve_sandbox_path)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

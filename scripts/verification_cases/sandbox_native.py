@@ -6,6 +6,14 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native sandbox path batch may attach an unrelated observation",
+        Path("crates/astrid-workspace/src/sandbox/mask_policy.rs"),
+        lambda text: replace_once(
+            text, "&& resolve.ensures((paths@[i],),Ok(pairs@[i].1)),", ",",
+        ),
+        Path("verification/hosted_sandbox_payload.rs"),
+    )
+    yield (
         "native ancestor walk may start at an unrelated path",
         Path("crates/astrid-workspace/src/sandbox/ancestor.rs"),
         lambda text: replace_once(text, "&& visited[0] == request", "&& true"),

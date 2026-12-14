@@ -50,6 +50,7 @@ pub(super) fn permits<T: Copy>(
 verus! {
 
 /// Preserve position and require one resolved observation per original path.
+#[cfg(any(target_os = "linux", verus_keep_ghost))]
 pub(super) fn pair_paths<L: Copy, R: Copy>(
     lexical: &[L], resolved: &[R],
 ) -> (out: Option<Vec<(L,R)>>)
@@ -78,6 +79,36 @@ pub(super) fn pair_paths<L: Copy, R: Copy>(
         i = i.wrapping_add(1);
     }
     Some(pairs)
+}
+
+/// Resolve each exact input once in order, keeping it beside its result.
+pub(super) fn resolve_pairs<T: Copy, R, E>(
+    paths: &[T], resolve: impl Fn(T) -> Result<R,E>,
+) -> (out: Result<Vec<(T,R)>,E>)
+    requires forall|i: int| 0 <= i < paths@.len() ==> #[trigger] resolve.requires((paths@[i],)),
+    ensures forall|pairs: Vec<(T,R)>| out == Ok(pairs) ==>
+        pairs@.len() == paths@.len()
+            && forall|i: int| 0 <= i < pairs@.len() ==> #[trigger] pairs@[i].0 == paths@[i]
+                && resolve.ensures((paths@[i],),Ok(pairs@[i].1)),
+{
+    let mut pairs: Vec<(T,R)> = Vec::with_capacity(paths.len());
+    let mut i = 0;
+    while i < paths.len()
+        invariant
+            i <= paths.len(),
+            pairs@.len() == i,
+            forall|j: int| 0 <= j < paths@.len() ==> #[trigger] resolve.requires((paths@[j],)),
+            forall|j: int| 0 <= j < i ==> #[trigger] pairs@[j].0 == paths@[j]
+                && resolve.ensures((paths@[j],),Ok(pairs@[j].1)),
+        decreases paths.len() - i,
+    {
+        let path = paths[i];
+        let value = resolve(path)?;
+        assert(resolve.ensures((path,),Ok(value)));
+        pairs.push((path,value));
+        i = i.wrapping_add(1);
+    }
+    Ok(pairs)
 }
 
 /// Success requires an absent refusal at every position in the batch.
