@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "process sandbox wrapping may use unrelated command preparation",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/command.rs"),
+        lambda text: replace_once(
+            text,
+            "ensures exists|builder: B| #[trigger] builder.steps()\n        == command_steps(program, args, cwd, environment, injections)\n        && #[trigger] wrap.ensures((&builder, paths), out),",
+            "ensures exists|builder: B| #[trigger] wrap.ensures((&builder, paths), out),",
+        ),
+        Path("verification/hosted_process_command.rs"),
+    )
+    yield (
         "native process spawn may omit its final authority observation",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(

@@ -173,17 +173,24 @@ pub(super) fn prepare_sandboxed_command(
     extra_masks: &[std::path::PathBuf],
 ) -> Result<Command, String> {
     // The host has confined cwd to the workspace or an authorized home:// or shared:// root.
-    let inner_cmd =
-        super::command::build(cmd, args, context.cwd.as_path(), &context.env, inject_env);
-
-    SandboxCommand::wrap_with_process_paths(
-        &inner_cmd,
-        workspace_root,
-        injections,
-        extra_masks,
-        &context.read_paths,
-        &context.write_paths,
-        true,
+    super::command::build_and_wrap(
+        cmd,
+        args,
+        context.cwd.as_path(),
+        &context.env,
+        inject_env,
+        (
+            workspace_root,
+            injections,
+            extra_masks,
+            &context.read_paths,
+            &context.write_paths,
+        ),
+        |inner_cmd: &Command, (workspace, injections, masks, read, write)| {
+            SandboxCommand::wrap_with_process_paths(
+                inner_cmd, workspace, injections, masks, read, write, true,
+            )
+        },
     )
     .map_err(|e| format!("failed to wrap command in sandbox: {e}"))
 }

@@ -55,6 +55,34 @@ fn apply_environment<'a, D, B: Builder<'a, D>>(builder: &mut B, env: &'a [(Strin
     assert(assignments::<D>(env).take(i as int) =~= assignments::<D>(env));
 }
 
+pub(super) open spec fn command_steps<'a, D>(
+    program: &'a str, args: &'a [String], cwd: D,
+    environment: &'a [(String, String)], injections: &'a [(String, String)],
+) -> Seq<Step<'a, D>> {
+    seq![Step::Program(program), Step::Arguments(args), Step::Directory(cwd), Step::Clear]
+        + assignments(environment) + assignments(injections)
+}
+
+/// Wrap the exact prepared command with the selected sandbox inputs.
+pub(super) fn build_and_wrap<'a, D, B, Paths, Output, Wrap>(
+    program: &'a str, args: &'a [String], cwd: D, environment: &'a [(String, String)],
+    injections: &'a [(String, String)], paths: Paths, wrap: Wrap,
+) -> (out: Output)
+    where B: Builder<'a, D>, Wrap: FnOnce(&B, Paths) -> Output,
+    requires forall|builder: B| #[trigger] builder.steps()
+        == command_steps(program, args, cwd, environment, injections)
+        ==> wrap.requires((&builder, paths)),
+    ensures exists|builder: B| #[trigger] builder.steps()
+        == command_steps(program, args, cwd, environment, injections)
+        && #[trigger] wrap.ensures((&builder, paths), out),
+{
+    let builder: B = build(program, args, cwd, environment, injections);
+    assert(builder.steps() == command_steps(program, args, cwd, environment, injections));
+    let out = wrap(&builder, paths);
+    assert(wrap.ensures((&builder, paths), out));
+    out
+}
+
 pub(super) fn build<'a, D, B: Builder<'a, D>>(
     program: &'a str, args: &'a [String], cwd: D,
     environment: &'a [(String, String)], injections: &'a [(String, String)],

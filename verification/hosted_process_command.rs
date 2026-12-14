@@ -21,4 +21,20 @@ fn overlapping_setting<'a, D, B: Builder<'a, D>>(
     process_command::build(program, args, cwd, request, host)
 }
 
+fn require_exact_sandbox_command<'a, D, B, Paths, Output, Wrap>(
+    program: &'a str, args: &'a [String], cwd: D, environment: &'a [(String, String)],
+    injections: &'a [(String, String)], paths: Paths, wrap: Wrap,
+) -> (out: Output)
+    where B: crate::process_command::Builder<'a, D>, Wrap: FnOnce(&B, Paths) -> Output,
+    requires forall|builder: B| #[trigger] builder.steps()
+        == crate::process_command::command_steps(program, args, cwd, environment, injections)
+        ==> wrap.requires((&builder, paths)),
+    ensures exists|builder: B| #[trigger] builder.steps()
+        == crate::process_command::command_steps(program, args, cwd, environment, injections)
+        && #[trigger] wrap.ensures((&builder, paths), out),
+{
+    crate::process_command::build_and_wrap(program, args, cwd, environment, injections, paths, wrap)
+}
+
+
 }
