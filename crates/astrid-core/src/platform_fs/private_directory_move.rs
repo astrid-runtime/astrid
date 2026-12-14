@@ -151,9 +151,11 @@ fn rename_verified_child(
 
 /// Return the directory a rejected rename carried back to `source`.
 ///
-/// The return rename is issued only while the destination still names the
-/// directory the first rename carried and the source stays absent, so it
-/// cannot overwrite an entry and cannot move a directory that arrived later.
+/// The return rename is issued only after the destination is observed to name
+/// the directory the first rename carried and the source is observed to be
+/// absent, so it cannot overwrite an entry. The directory moved is the one
+/// observed at the destination: one that arrives there after that observation
+/// is moved as well, and the identity check after the rename reports it.
 fn undo_relocation(
     directory: &File,
     carried: DirectoryIdentity,

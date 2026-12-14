@@ -405,6 +405,9 @@ fn unix_reclaim_resumes_after_a_mount_boundary_loss_before_any_mutation() {
         root.drain(verify).unwrap();
     });
     drop(root);
+    // One check before reading, one before each of the two mountpoint
+    // removals, one before the inventory, and one before the checkpoint.
+    assert_eq!(checks, 5, "mountpoint drain boundary checks");
     for attempt in 0..checks {
         let root = MovedRoot::new();
         let receipts = root.surviving_receipts();
@@ -435,7 +438,11 @@ fn unix_reclaim_resumes_after_a_mount_boundary_loss_before_any_mutation() {
         root.resume(verify).unwrap();
     });
     drop(root);
-    assert!(checks > 1);
+    // One check before reading the checkpoint, one before each of the three
+    // receipt removals, one before the inventory, one before the root removal,
+    // one before the occupancy check, and one before each of the intent and
+    // checkpoint removals.
+    assert_eq!(checks, 9, "receipt removal boundary checks");
     for attempt in 0..checks {
         let root = MovedRoot::new();
         root.drain(|| Ok(())).unwrap();
