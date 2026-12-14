@@ -284,7 +284,7 @@ def document_io_defects():
         staged,
     )
     yield (
-        "command recovery loses the exact updated image",
+        "grant recovery loses the exact updated image",
         publish,
         lambda source: replace_once(
             replace_once(source, "ensures out.is_ok() ==> out == Ok(*profile),", "ensures true,"),

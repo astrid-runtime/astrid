@@ -77,13 +77,13 @@ fn publish_and_reopen<T,O,W,S,R,C,L,D,B>(
 
 /// The new-grant branch forwards the exact updated image to the production save
 /// adapter. The persisted bytes must decode to that image on a successful read.
-fn command_image_round_trip(
-    profile:u64, grant:u64, existing:Option<u64>, target:&u64, stage:u64, handle:u64, parent_synced:bool,
-    encode:impl FnOnce(&(u64,u64))->Result<String,Failure>,
+fn grant_image_round_trip<G:Copy>(
+    profile:u64, grant:G, already_present:bool, target:&u64, stage:u64, handle:u64, parent_synced:bool,
+    encode:impl FnOnce(&(u64,G))->Result<String,Failure>,
     read:impl FnOnce(&u64)->Result<String,Failure>,
-    decode:impl FnOnce(&str)->Result<(u64,u64),Failure>,
+    decode:impl FnOnce(&str)->Result<(u64,G),Failure>,
     Ghost(bytes):Ghost<Seq<u8>>,
-) -> (out:Result<Option<(u64,u64)>,Failure>)
+) -> (out:Result<Option<(u64,G)>,Failure>)
     requires
         encode.requires((&(profile,grant),)),
         forall|r:Result<String,Failure>| #[trigger] encode.ensures((&(profile,grant),),r)
@@ -92,19 +92,17 @@ fn command_image_round_trip(
         forall|r:Result<String,Failure>| #[trigger] read.ensures((target,),r)
             ==> (r matches Ok(text) && vstd::utf8::encode_utf8(text@) == bytes),
         forall|s:&str| vstd::utf8::encode_utf8(s@)==bytes ==> #[trigger] decode.requires((s,)),
-        forall|s:&str,r:Result<(u64,u64),Failure>| vstd::utf8::encode_utf8(s@)==bytes
+        forall|s:&str,r:Result<(u64,G),Failure>| vstd::utf8::encode_utf8(s@)==bytes
             && #[trigger] decode.ensures((s,),r) ==> r==Ok((profile,grant)),
     ensures out == if !parent_synced { Err(Failure::DirectorySync) }
-        else if existing == Some(grant) { Ok(None) } else { Ok(Some((profile,grant))) },
+        else if already_present { Ok(None) } else { Ok(Some((profile,grant))) },
 {
     crate::profile_command::publish_grant(profile,grant,
-        |_:&u64, candidate:&u64| -> (r:bool) ensures r==(existing==Some(*candidate)) {
-            existing==Some(*candidate)
-        },
-        |_:u64| -> (r:Result<Option<(u64,u64)>,Failure>)
+        |_:&u64, _:&G| -> (r:bool) ensures r==already_present { already_present },
+        |_:u64| -> (r:Result<Option<(u64,G)>,Failure>)
             ensures r == if parent_synced { Ok(None) } else { Err(Failure::DirectorySync) },
         { if parent_synced { Ok(None) } else { Err(Failure::DirectorySync) } },
-        |selected:u64,candidate:u64| -> (r:Result<Option<(u64,u64)>,Failure>)
+        |selected:u64,candidate:G| -> (r:Result<Option<(u64,G)>,Failure>)
             requires selected==profile, candidate==grant,
             ensures r == if parent_synced { Ok(Some((selected,candidate))) } else { Err(Failure::DirectorySync) },
         {
@@ -121,6 +119,37 @@ fn command_image_round_trip(
                 read,decode,parent_synced,(true,true,true,true,true,true,true))?;
             Ok(Some(reopened))
         })
+}
+
+/// Recover the exact capsule and endpoint from a freshly saved egress grant.
+fn egress_image_round_trip(
+    profile:u64, capsule:u64, endpoint:u64, existing:Option<(u64,u64)>,
+    target:&u64, stage:u64, handle:u64, parent_synced:bool,
+    encode:impl FnOnce(&(u64,(u64,u64)))->Result<String,Failure>,
+    read:impl FnOnce(&u64)->Result<String,Failure>,
+    decode:impl FnOnce(&str)->Result<(u64,(u64,u64)),Failure>,
+    Ghost(bytes):Ghost<Seq<u8>>,
+) -> (out:Result<Option<(u64,(u64,u64))>,Failure>)
+    requires
+        encode.requires((&(profile,(capsule,endpoint)),)),
+        forall|r:Result<String,Failure>| #[trigger] encode.ensures((&(profile,(capsule,endpoint)),),r)
+            ==> (r matches Ok(text) && vstd::utf8::encode_utf8(text@) == bytes),
+        read.requires((target,)),
+        forall|r:Result<String,Failure>| #[trigger] read.ensures((target,),r)
+            ==> (r matches Ok(text) && vstd::utf8::encode_utf8(text@) == bytes),
+        forall|s:&str| vstd::utf8::encode_utf8(s@)==bytes ==> #[trigger] decode.requires((s,)),
+        forall|s:&str,r:Result<(u64,(u64,u64)),Failure>| vstd::utf8::encode_utf8(s@)==bytes
+            && #[trigger] decode.ensures((s,),r) ==> r==Ok((profile,(capsule,endpoint))),
+    ensures out == if !parent_synced { Err(Failure::DirectorySync) }
+        else if existing == Some((capsule,endpoint)) { Ok(None) }
+        else { Ok(Some((profile,(capsule,endpoint)))) },
+{
+    let already_present = match existing {
+        Some((stored_capsule,stored_endpoint)) => stored_capsule == capsule && stored_endpoint == endpoint,
+        None => false,
+    };
+    grant_image_round_trip(profile,(capsule,endpoint),already_present,target,stage,handle,
+        parent_synced,encode,read,decode,Ghost(bytes))
 }
 
 }
