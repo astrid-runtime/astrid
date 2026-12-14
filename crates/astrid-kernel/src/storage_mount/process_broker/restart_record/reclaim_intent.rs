@@ -346,15 +346,23 @@ pub(super) fn reclaim_unmounted_unix(
             "original projection no longer matches reclaim intent",
         ));
     }
+    let relocation = (
+        directory,
+        parent_id,
+        source.as_str(),
+        destination.as_str(),
+        record.root_identity,
+    );
     super::super::restart_identity::move_under_rechecked_boundary(
+        relocation,
         verify_mount_boundary,
-        || {
+        |(parent, parent_id, source, destination, root_id)| {
             platform_fs::move_private_child_directory(
-                directory,
+                parent,
                 parent_id,
-                &source,
-                &destination,
-                record.root_identity,
+                source,
+                destination,
+                root_id,
             )
         },
         verify_mount_boundary,

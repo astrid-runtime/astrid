@@ -84,13 +84,16 @@ fn relocation_completes_only_with_a_clear_boundary_on_both_sides() {
     use std::cell::RefCell;
 
     let calls = RefCell::new(Vec::new());
+    let target = ("original", "retired", 35);
     let replay = |before, movement, after| {
         move_under_rechecked_boundary(
+            target,
             || {
                 calls.borrow_mut().push("before");
                 before
             },
-            || {
+            |selected| {
+                assert_eq!(selected, target);
                 calls.borrow_mut().push("move");
                 movement
             },

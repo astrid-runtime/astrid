@@ -285,7 +285,12 @@ set uses that same scan to establish subtree absence. The native adapters
 supply observations that can change after a read and supply no detachment
 authority. Each Unix reclaim mutation boundary check invokes the native
 table reader again and passes the one returned snapshot and the same selected
-projection to the parent, reclaim-path, and drained-checkpoint predicates.
+projection to the parent, reclaim-path, and drained-checkpoint predicates. The
+checked relocation dispatch forwards the selected parent path and identity,
+source and destination names, and recorded root identity to the native
+directory move. It acknowledges success only after the post-move boundary
+check succeeds. The platform adapter checks identities through open
+descriptors and validates the moved name after the native call.
 Before the broker releases the provider
 launch envelope, it persists the provider's process identity and lease UUID.
 Boot runs the checked provider receipt decision on the decoded schema, requested

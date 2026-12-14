@@ -699,17 +699,21 @@ fn restart_removal_preserves_the_first_error<T: Copy, E: Copy, Remove>(
     )
 }
 
-fn restart_move_preserves_the_first_error<E: Copy>(
-    before: Result<(), E>, moved: Result<(), E>, after: Result<(), E>,
+fn restart_move_preserves_target_and_first_error<T, E: Copy, Move: FnOnce(T) -> Result<(), E>>(
+    target: T, before: Result<(), E>, moved: Result<(), E>, after: Result<(), E>, relocate: Move,
 ) -> (result: Result<(), E>)
+    requires relocate.requires((target,)),
+        forall |receipt: Result<(), E>| relocate.ensures((target,), receipt) ==> receipt == moved,
     ensures result == match before {
         Err(error) => Err(error),
         Ok(()) => match moved { Err(error) => Err(error), Ok(()) => after },
     },
+    before.is_ok() ==> relocate.ensures((target,), moved),
 {
     crate::process_restart_identity::move_under_rechecked_boundary(
+        target,
         || -> (result: Result<(), E>) ensures result == before { before },
-        || -> (result: Result<(), E>) ensures result == moved { moved },
+        relocate,
         || -> (result: Result<(), E>) ensures result == after { after },
     )
 }

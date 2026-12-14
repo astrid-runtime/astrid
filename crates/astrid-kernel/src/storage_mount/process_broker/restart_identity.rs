@@ -837,18 +837,18 @@ pub(super) fn mutate_after_mount_check<T, E, Check, Mutate>(
 
 /// Check the mount boundary before relocation and recheck before acknowledgement.
 #[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
-pub(super) fn move_under_rechecked_boundary<E, Before, Move, After>(
-    before: Before, move_root: Move, after: After,
+pub(super) fn move_under_rechecked_boundary<T, E, Before, Move, After>(
+    target: T, before: Before, move_root: Move, after: After,
 ) -> (result: Result<(), E>)
-    where Before: FnOnce() -> Result<(), E>, Move: FnOnce() -> Result<(), E>,
+    where Before: FnOnce() -> Result<(), E>, Move: FnOnce(T) -> Result<(), E>,
         After: FnOnce() -> Result<(), E>,
-    requires before.requires(()), move_root.requires(()), after.requires(()),
+    requires before.requires(()), move_root.requires((target,)), after.requires(()),
     ensures
-        result.is_ok() ==> before.ensures((), Ok(())) && move_root.ensures((), Ok(()))
+        result.is_ok() ==> before.ensures((), Ok(())) && move_root.ensures((target,), Ok(()))
             && after.ensures((), result),
         result matches Err(error) ==> before.ensures((), Err(error))
-            || before.ensures((), Ok(())) && move_root.ensures((), Err(error))
-            || before.ensures((), Ok(())) && move_root.ensures((), Ok(()))
+            || before.ensures((), Ok(())) && move_root.ensures((target,), Err(error))
+            || before.ensures((), Ok(())) && move_root.ensures((target,), Ok(()))
                 && after.ensures((), Err(error)),
 {
     let before_result = before();
@@ -856,8 +856,8 @@ pub(super) fn move_under_rechecked_boundary<E, Before, Move, After>(
     let ghost observation = before_result;
     before_result?;
     assert(observation.is_ok());
-    let move_result = move_root();
-    assert(move_root.ensures((), move_result));
+    let move_result = move_root(target);
+    assert(move_root.ensures((target,), move_result));
     let ghost relocation = move_result;
     move_result?;
     assert(relocation.is_ok());

@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart relocation can acknowledge a move without binding the selected target",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+        lambda source: replace_once(
+            source,
+            "result.is_ok() ==> before.ensures((), Ok(())) && move_root.ensures((target,), Ok(()))",
+            "result.is_ok() ==> before.ensures((), Ok(()))",
+        ),
+        Path("verification/hosted_projection_diagnostic.rs"),
+    )
+    yield (
         "restart lookup may authorize a stacked projection path",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
         lambda source: replace_once(
