@@ -4,18 +4,18 @@ use vstd::prelude::*;
 verus! {
 
 #[derive(PartialEq, Eq)]
-enum Failure { Encode, Open, Write, Sync, Rename, Read, Decode }
+enum Failure { Encode, Open, Write, Sync, Rename, DirectorySync, Read, Decode }
 
 /// The native filesystem and encoder are adapters. Require the primitive callbacks
 /// to accept only the expected paths, handle and encoded bytes, and propagate each
 /// primitive's outcome. The handle is an opaque identifier in this composition.
-fn publish_and_reopen<T,O,W,S,R,C,L,D>(
+fn publish_and_reopen<T,O,W,S,R,C,L,D,B>(
     profile: &T, stage: u64, target: u64, handle: u64, Ghost(image): Ghost<Seq<u8>>,
-    encode: C, open: O, write: W, sync: S, rename: R, read: L, decode: D, ok: (bool,bool,bool,bool,bool,bool,bool),
+    encode: C, open: O, write: W, sync: S, rename: R, barrier: B, read: L, decode: D, parent_synced: bool, ok: (bool,bool,bool,bool,bool,bool,bool),
 ) -> (out: Result<T, Failure>)
     where C: FnOnce(&T) -> Result<String,Failure>, O: FnOnce(&u64) -> Result<u64,Failure>,
           W: FnOnce(&u64,&[u8]) -> Result<(),Failure>, S: FnOnce(u64) -> Result<(),Failure>,
-          R: FnOnce(&u64,&u64) -> Result<(),Failure>, L: FnOnce(&u64) -> Result<String,Failure>,
+          R: FnOnce(&u64,&u64) -> Result<(),Failure>, B: FnOnce(&u64) -> Result<(),Failure>, L: FnOnce(&u64) -> Result<String,Failure>,
           D: FnOnce(&str) -> Result<T,Failure>,
     requires
         encode.requires((profile,)),
@@ -34,6 +34,9 @@ fn publish_and_reopen<T,O,W,S,R,C,L,D>(
         rename.requires((&stage,&target)),
         forall|r: Result<(),Failure>| #[trigger] rename.ensures((&stage,&target),r) ==>
             r == (if ok.4 {Ok(())} else {Err(Failure::Rename)}),
+        barrier.requires((&target,)),
+        forall|r: Result<(),Failure>| #[trigger] barrier.ensures((&target,),r) ==>
+            r == (if parent_synced { Ok(()) } else { Err(Failure::DirectorySync) }),
         read.requires((&target,)),
         forall|r: Result<String,Failure>| #[trigger] read.ensures((&target,),r) ==>
             if ok.5 { r matches Ok(text) && vstd::utf8::encode_utf8(text@) == image }
@@ -44,12 +47,14 @@ fn publish_and_reopen<T,O,W,S,R,C,L,D>(
     ensures out.is_ok() ==> out == Ok(*profile),
         out.err() == (if !ok.0 {Some(Failure::Encode)} else if !ok.1 {Some(Failure::Open)}
         else if !ok.2 {Some(Failure::Write)} else if !ok.3 {Some(Failure::Sync)}
-        else if !ok.4 {Some(Failure::Rename)} else if !ok.5 {Some(Failure::Read)}
+        else if !ok.4 {Some(Failure::Rename)} else if !parent_synced {Some(Failure::DirectorySync)}
+        else if !ok.5 {Some(Failure::Read)}
         else if !ok.6 {Some(Failure::Decode)} else {None}),
         out.is_ok() ==> {
             &&& open.ensures((&stage,),Ok(handle))
             &&& sync.ensures((handle,),Ok(()))
             &&& rename.ensures((&stage,&target),Ok(()))
+            &&& barrier.ensures((&target,),Ok(()))
             &&& exists|text: String, data: &[u8]| #[trigger] encode.ensures((profile,),Ok(text))
                 && vstd::utf8::encode_utf8(text@) == data@ && data@ == image && #[trigger] write.ensures((&handle,data),Ok(()))
             &&& exists|text: String, input: &str| #[trigger] read.ensures((&target,),Ok(text))
@@ -66,13 +71,14 @@ fn publish_and_reopen<T,O,W,S,R,C,L,D>(
         crate::staged_replace::replace(&stage,at,bytes,open,write,sync,rename)
     };
     crate::document_io::save(&target, profile, encode, persist)?;
+    barrier(&target)?;
     crate::document_io::load(&target, read, decode)
 }
 
 /// The new-grant branch forwards the exact updated image to the production save
 /// adapter. The persisted bytes must decode to that image on a successful read.
 fn command_image_round_trip(
-    profile:u64, grant:u64, existing:Option<u64>, target:&u64, stage:u64, handle:u64,
+    profile:u64, grant:u64, existing:Option<u64>, target:&u64, stage:u64, handle:u64, parent_synced:bool,
     encode:impl FnOnce(&(u64,u64))->Result<String,Failure>,
     read:impl FnOnce(&u64)->Result<String,Failure>,
     decode:impl FnOnce(&str)->Result<(u64,u64),Failure>,
@@ -88,16 +94,19 @@ fn command_image_round_trip(
         forall|s:&str| vstd::utf8::encode_utf8(s@)==bytes ==> #[trigger] decode.requires((s,)),
         forall|s:&str,r:Result<(u64,u64),Failure>| vstd::utf8::encode_utf8(s@)==bytes
             && #[trigger] decode.ensures((s,),r) ==> r==Ok((profile,grant)),
-    ensures out == if existing == Some(grant) { Ok(None) } else { Ok(Some((profile,grant))) },
+    ensures out == if !parent_synced { Err(Failure::DirectorySync) }
+        else if existing == Some(grant) { Ok(None) } else { Ok(Some((profile,grant))) },
 {
     crate::profile_command::publish_command(profile,grant,
         |_:&u64, candidate:&u64| -> (r:bool) ensures r==(existing==Some(*candidate)) {
             existing==Some(*candidate)
         },
-        |_:u64| -> (r:Result<Option<(u64,u64)>,Failure>) ensures r==Ok(None) { Ok(None) },
+        |_:u64| -> (r:Result<Option<(u64,u64)>,Failure>)
+            ensures r == if parent_synced { Ok(None) } else { Err(Failure::DirectorySync) },
+        { if parent_synced { Ok(None) } else { Err(Failure::DirectorySync) } },
         |selected:u64,candidate:u64| -> (r:Result<Option<(u64,u64)>,Failure>)
             requires selected==profile, candidate==grant,
-            ensures r==Ok(Some((selected,candidate))),
+            ensures r == if parent_synced { Ok(Some((selected,candidate))) } else { Err(Failure::DirectorySync) },
         {
             let image=(selected,candidate);
             let reopened=publish_and_reopen(&image, stage,*target,handle,Ghost(bytes),
@@ -106,7 +115,10 @@ fn command_image_round_trip(
                 |_:&u64,_:&[u8]| -> (r:Result<(),Failure>) ensures r==Ok(()) { Ok(()) },
                 |_:u64| -> (r:Result<(),Failure>) ensures r==Ok(()) { Ok(()) },
                 |_:&u64,_:&u64| -> (r:Result<(),Failure>) ensures r==Ok(()) { Ok(()) },
-                read,decode,(true,true,true,true,true,true,true))?;
+                |_:&u64| -> (r:Result<(),Failure>)
+                    ensures r == if parent_synced { Ok(()) } else { Err(Failure::DirectorySync) },
+                { if parent_synced { Ok(()) } else { Err(Failure::DirectorySync) } },
+                read,decode,parent_synced,(true,true,true,true,true,true,true))?;
             Ok(Some(reopened))
         })
 }
