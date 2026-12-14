@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent launch PID can differ from the newly spawned child's observation",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "&& out == match observed { Some(pid) if pid != 0 => Some(pid), _ => None },",
+            "&& true,",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent prelude can publish stdin without retention opt-in",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/stdin_custody.rs"),
         lambda text: replace_once(text, "ensures out == if keep == Some(true) { pipe } else { None },", "ensures true,"),

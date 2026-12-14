@@ -741,7 +741,8 @@ impl process::Host for HostState {
         // Reject a missing/zero pid: `killpg(0)` / `kill(0)` would target the
         // daemon's OWN process group. A reaped child surfaces `None`; drop it
         // (kill_on_drop reaps) and fail rather than store an unsignalable entry.
-        let Some(os_pid) = child.id().filter(|&p| p != 0) else {
+        let Some(os_pid) = spawn_admission::persistent_child_pid(&child, tokio::process::Child::id)
+        else {
             let result: Result<String, ErrorCode> = Err(ErrorCode::Unknown(
                 "spawn-persistent: child has no usable pid".to_string(),
             ));

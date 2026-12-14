@@ -527,6 +527,16 @@ fn disclosed_process_pid(
     )
 }
 
+/// Publication can receive only the new child's observed, nonzero PID.
+fn persistent_launch_pid(child: &Option<u32>) -> (out: Option<u32>)
+    ensures out == match *child { Some(pid) if pid != 0 => Some(pid), _ => None },
+{
+    crate::spawn_admission::persistent_child_pid(
+        child,
+        |observed: &Option<u32>| -> (pid: Option<u32>) ensures pid == *observed, { *observed },
+    )
+}
+
 /// The direct signal path only sends to the selected nonzero child PID.
 fn direct_process_signal(entry: Option<(bool, Option<u32>)>, principal: &str, sig: u8)
     -> (out: Option<Result<(), crate::signal_target::DeliveryError<u8>>>)

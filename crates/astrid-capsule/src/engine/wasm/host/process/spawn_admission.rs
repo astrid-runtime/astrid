@@ -58,6 +58,18 @@ pub(super) fn observe_child_pid<'a, P: ?Sized, C: ?Sized + 'a, Child, Pid>(
     pid(target)
 }
 
+/// Read the newly spawned child's PID and reject an unusable value before publication.
+pub(super) fn persistent_child_pid<C, Pid: FnOnce(&C) -> Option<u32>>(
+    child: &C, observed_pid: Pid,
+) -> (out: Option<u32>)
+    requires observed_pid.requires((child,)),
+    ensures exists|observed: Option<u32>| #[trigger] observed_pid.ensures((child,), observed)
+        && out == match observed { Some(pid) if pid != 0 => Some(pid), _ => None },
+{
+    let pid = observed_pid(child)?;
+    if pid == 0 { None } else { Some(pid) }
+}
+
 /// Build a tracked reaper with the same child, mount and injection guard.
 pub(super) fn reaper_work<C, M, I, W, Build: FnOnce(C, Option<M>, Option<I>) -> W>(
     child: C, mount: Option<M>, injection: Option<I>, build: Build,
