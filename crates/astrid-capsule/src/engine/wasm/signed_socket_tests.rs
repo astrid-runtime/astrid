@@ -81,6 +81,43 @@ async fn retirement_drains_pending_io_without_closing_a_sibling() {
 }
 
 #[tokio::test]
+async fn retirement_cancels_io_queued_for_the_stream_lock() {
+    use std::future::{poll_fn, ready};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::Poll;
+    use std::time::Duration;
+
+    let registry = DeviceSessions::default();
+    let owner = PrincipalId::new("alice").unwrap();
+    let key = DeviceKeyId::new("1".repeat(16)).unwrap();
+    let (socket, _peer) = connection(&registry, &owner, &key);
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let live = socket.socket.upgrade().expect("live socket");
+        let held = live.stream.lock().await;
+        let entered = AtomicBool::new(false);
+        let mut operation = std::pin::pin!(socket.io(async |_| {
+            entered.store(true, Ordering::Relaxed);
+        }));
+        assert!(poll_fn(|cx| Poll::Ready(operation.as_mut().poll(cx).is_pending())).await);
+
+        let mut retirement = std::pin::pin!(registry.retire(&owner, &key));
+        tokio::select! {
+            biased;
+            _ = &mut retirement => panic!("retirement acknowledged while the socket is held"),
+            () = ready(()) => {}
+        }
+        assert_eq!(operation.await, None);
+        assert!(!entered.load(Ordering::Relaxed));
+        drop(held);
+        drop(live);
+        retirement.await.unwrap();
+    })
+    .await
+    .expect("retirement drains the operation without releasing the stream lock");
+}
+
+#[tokio::test]
 async fn request_context_keeps_retired_socket_distinct_from_new_grant_and_slot_binding() {
     use crate::engine::wasm::bindings::astrid::request_context::host::Host;
     use crate::engine::wasm::host_state::NetStream;

@@ -117,6 +117,14 @@ callback. Both guards remain held through one native poll, and the dispatch
 preserves that poll's result in a distinct successful dispatch. A refusal records a missing binding or session guard and only then maps to connection-aborted.
 Native guard and socket semantics remain adapter premises.
 
+The signed I/O adapter acquires the selected stream mutex inside the same
+session's retirement-aware future. A native regression holds that mutex,
+queues an I/O operation, and starts retirement while the mutex is still held.
+It checks that the waiting operation returns without entering its callback
+and that retirement acknowledges after the external test holder drops the
+selected socket. This covers cancellation before lock acquisition.
+The asynchronous lock and Tokio scheduling remain refinement premises.
+
 The signed native socket's serving future and its session receiver have a
 single owner. Its field order and the Tokio select scope release the work
 before the receiver on completion, retirement or task cancellation. A runtime
