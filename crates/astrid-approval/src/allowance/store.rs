@@ -102,11 +102,9 @@ impl AllowanceStore {
         action: &SensitiveAction,
         workspace_root: Option<&Path>,
     ) -> Option<Allowance> {
-        if self
-            .retiring_principals
-            .read()
-            .map_or(true, |retiring| retiring.contains(principal))
-        {
+        // Keep retirement excluded through selection and any use mutation.
+        let retiring = self.retiring_principals.read().ok()?;
+        if retiring.contains(principal) {
             return None;
         }
         let store = self.allowances.read().unwrap_or_else(|e| {
@@ -137,11 +135,9 @@ impl AllowanceStore {
         action: &SensitiveAction,
         workspace_root: Option<&Path>,
     ) -> Option<Allowance> {
-        if self
-            .retiring_principals
-            .read()
-            .map_or(true, |retiring| retiring.contains(principal))
-        {
+        // Keep retirement excluded through selection and any use mutation.
+        let retiring = self.retiring_principals.read().ok()?;
+        if retiring.contains(principal) {
             return None;
         }
         let mut store = self.allowances.write().unwrap_or_else(|e| {

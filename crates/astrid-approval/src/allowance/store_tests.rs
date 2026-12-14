@@ -510,6 +510,11 @@ fn retirement_fences_allowance_creation_and_authorization_until_finished() {
 
     store.begin_principal_retirement(&alice()).unwrap();
     assert!(store.find_matching(&alice(), &action, None).is_none());
+    assert!(
+        store
+            .find_matching_and_consume(&alice(), &action, None)
+            .is_none()
+    );
     assert!(store.add_allowance(allowance.clone()).is_err());
 
     store.finish_principal_retirement(&alice());
