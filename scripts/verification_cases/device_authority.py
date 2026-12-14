@@ -7,6 +7,16 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "async session poll may omit the observed retirement",
+        Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
+        lambda text: replace_once(
+            text,
+            "out.is_none() ==> exists|next: C|\n            #[trigger] retirement_ready.ensures((context,),(next,true)),",
+            "true,",
+        ),
+        Path("verification/hosted_request_identity.rs"),
+    )
+    yield (
         "signed socket poll may refuse without authority evidence",
         Path("crates/astrid-capsule/src/engine/wasm/request_identity.rs"),
         lambda text: replace_once(

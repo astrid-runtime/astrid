@@ -526,11 +526,20 @@ impl DeviceSession {
     /// and the receiver stays live until its future has been dropped.
     pub async fn while_live<F: Future>(&self, operation: F) -> Option<F::Output> {
         let mut signal = self.signal.retirement.clone();
-        tokio::select! {
-            biased;
-            _ = signal.wait_for(|retired| *retired) => None,
-            value = operation => Some(value),
-        }
+        let mut retirement = std::pin::pin!(signal.wait_for(|retired| *retired));
+        let mut operation = std::pin::pin!(operation);
+        std::future::poll_fn(|cx| {
+            phase::poll_retirement_first(
+                cx,
+                |cx| {
+                    let ready = retirement.as_mut().poll(cx).is_ready();
+                    (cx, ready)
+                },
+                |cx| operation.as_mut().poll(cx),
+            )
+            .map_or(std::task::Poll::Ready(None), |work| work.map(Some))
+        })
+        .await
     }
 
     /// Resolves on retirement, including retirement before the first poll.

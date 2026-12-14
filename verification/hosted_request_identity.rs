@@ -91,6 +91,20 @@ fn require_signed_poll_refusal<I,U,B,L,S,T>(
     crate::request_identity::poll_socket(identity,uid,stream,bind,hold_live,poll)
 }
 
+fn require_retirement_priority<C,T>(
+    context: C,
+    retirement: impl FnOnce(C) -> (C,bool),
+    work: impl FnOnce(C) -> T,
+) -> (out: Option<T>)
+    requires retirement.requires((context,)),
+        forall|next: C| #[trigger] retirement.ensures((context,),(next,false))
+            ==> work.requires((next,)),
+    ensures out.is_none() ==> exists|next: C|
+        #[trigger] retirement.ensures((context,),(next,true)),
+{
+    crate::device_session_phase::poll_retirement_first(context,retirement,work)
+}
+
 /// An open receiver retained by a projection bars acknowledgement exactly when
 /// its channel belongs to a matching serving slot in the registry snapshot.
 /// Channel identity and the native watch receiver count are adapter inputs.

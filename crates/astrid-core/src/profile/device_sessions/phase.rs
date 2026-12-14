@@ -16,6 +16,30 @@ pub(super) fn poll_live<T, F: FnOnce() -> T>(retired: bool, effect: F) -> (resul
 }
 
 
+/// Select one asynchronous poll. A ready retirement observation takes
+/// precedence over the work future, which is polled only when retirement waits.
+pub(super) fn poll_retirement_first<C, T>(
+    context: C,
+    retirement_ready: impl FnOnce(C) -> (C, bool),
+    poll_work: impl FnOnce(C) -> T,
+) -> (out: Option<T>)
+    requires retirement_ready.requires((context,)),
+        forall|next: C| #[trigger] retirement_ready.ensures((context,),(next,false))
+            ==> poll_work.requires((next,)),
+    ensures
+        out.is_none() ==> exists|next: C|
+            #[trigger] retirement_ready.ensures((context,),(next,true)),
+        forall|value: T| out == Some(value) ==> exists|next: C|
+            #[trigger] retirement_ready.ensures((context,),(next,false))
+            && poll_work.ensures((next,),value),
+{
+    let (context, ready) = retirement_ready(context);
+    if ready {
+        return None;
+    }
+    Some(poll_work(context))
+}
+
 /// Claim this exact connection's drain receipt only before close or retirement.
 pub(super) fn poll_deferred_live<T, F: FnOnce() -> T>(
     closed: bool,
