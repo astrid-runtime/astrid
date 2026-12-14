@@ -820,10 +820,10 @@ fn reclaim_observation_clear(
     mounts: &MountTable,
     projection: uuid::Uuid,
 ) -> bool {
-    super::restart_identity::reclaim_paths_clear(
-        mounts.at(&directory.join(reclaim_intent::name(projection))) == MountObservation::Absent,
-        !mounts.has_mount_in_subtree(&directory.join(projection.simple().to_string())),
-        !mounts.has_mount_in_subtree(&directory.join(reclaim_intent::moved_name(projection))),
+    mounts.reclaim_paths_clear(
+        &directory.join(reclaim_intent::name(projection)),
+        &directory.join(projection.simple().to_string()),
+        &directory.join(reclaim_intent::moved_name(projection)),
     )
 }
 

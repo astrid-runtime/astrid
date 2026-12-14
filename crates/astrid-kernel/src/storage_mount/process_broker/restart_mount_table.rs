@@ -52,6 +52,19 @@ impl MountTable {
         )
     }
 
+    pub(super) fn reclaim_paths_clear(&self, intent: &Path, original: &Path, moved: &Path) -> bool {
+        super::restart_mount_lookup::reclaim_paths_clear(
+            &self.rows,
+            intent.as_os_str().as_bytes(),
+            original.as_os_str().as_bytes(),
+            moved.as_os_str().as_bytes(),
+            |row, root| {
+                Path::new(OsStr::from_bytes(&row.path))
+                    .starts_with(Path::new(OsStr::from_bytes(root)))
+            },
+        )
+    }
+
     pub(super) fn at(&self, path: &Path) -> MountObservation {
         super::restart_mount_lookup::observe_mount_path(&self.rows, path.as_os_str().as_bytes())
     }
@@ -130,6 +143,25 @@ mod tests {
     fn native_snapshot_includes_the_root_mount() {
         let snapshot = MountTable::read().unwrap();
         assert_ne!(snapshot.at(Path::new("/")), MountObservation::Absent);
+    }
+
+    #[test]
+    fn reclaim_requires_both_trees_and_the_intent_path_to_be_clear() {
+        let clear = |mounted| {
+            let table = MountTable::parse(
+                format!("25 24 0:3 / {mounted} rw - tmpfs tmpfs rw\n").as_bytes(),
+            )
+            .unwrap();
+            table.reclaim_paths_clear(
+                Path::new("/projections/reclaim.intent"),
+                Path::new("/projections/root"),
+                Path::new("/projections/root.moved"),
+            )
+        };
+        assert!(!clear("/projections/reclaim.intent"));
+        assert!(!clear("/projections/root/child"));
+        assert!(!clear("/projections/root.moved/child"));
+        assert!(clear("/projections/root-sibling/child"));
     }
 
     #[test]

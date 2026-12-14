@@ -492,6 +492,9 @@ processes exit while the workspace is still mounted. It checks that the
 launch record remains and that no reclaim intent is written. The verifier
 checks the production predicate that requires a clear intent path and no
 mount in either the original or moved tree before persisting an intent.
+The checked predicate takes one snapshot and binds all three observations
+to their supplied paths. It checks every snapshot row against both trees
+using the native Unix path-component comparison.
 The checked startup handoff replays a newly prepared projection only
 after its intent write succeeds. It propagates an intent-write error
 without starting replay. Replaying an existing intent also requires a new

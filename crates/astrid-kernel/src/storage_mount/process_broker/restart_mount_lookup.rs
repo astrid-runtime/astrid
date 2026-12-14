@@ -1,8 +1,12 @@
 //! Exact snapshot lookups used by restart recovery.
 #[cfg(not(verus_keep_ghost))]
-use super::restart_identity::record_bytes_equal;
+use super::restart_identity::{
+    reclaim_paths_clear as record_reclaim_paths_clear, record_bytes_equal,
+};
 #[cfg(verus_keep_ghost)]
-use crate::process_restart_identity::record_bytes_equal;
+use crate::process_restart_identity::{
+    reclaim_paths_clear as record_reclaim_paths_clear, record_bytes_equal,
+};
 #[cfg(any(target_os = "linux", test, verus_keep_ghost))]
 use std::num::NonZeroU64;
 use vstd::prelude::*;
@@ -287,5 +291,52 @@ pub(super) fn subtree_has_only_owned_mounts<Inside, Owns>(
     }
     true
 }
+
+/// Use the same snapshot for the intent and both possible projection trees.
+pub(super) fn reclaim_paths_clear<Inside>(
+    rows: &[MountRow], intent: &[u8], original: &[u8], moved: &[u8], inside: Inside,
+) -> (clear: bool)
+    where Inside: Copy + Fn(&MountRow, &[u8]) -> bool,
+    requires forall|i: int| 0 <= i < rows.len() ==>
+        inside.requires((&(#[trigger] rows@[i]), original))
+        && inside.requires((&rows@[i], moved)),
+    ensures clear ==> forall|i: int| 0 <= i < rows.len() ==>
+        (#[trigger] rows@[i]).path@ != intent@
+        && inside.ensures((&rows@[i], original), false)
+        && inside.ensures((&rows@[i], moved), false),
+{
+    let intent_clear = matches!(observe_mount_path(rows, intent), MountObservation::Absent);
+    let within_original = |row: &MountRow| -> (inside_tree: bool)
+        requires inside.requires((row, original)),
+        ensures inside.ensures((row, original), inside_tree),
+    {
+        inside(row, original)
+    };
+    let within_moved = |row: &MountRow| -> (inside_tree: bool)
+        requires inside.requires((row, moved)),
+        ensures inside.ensures((row, moved), inside_tree),
+    {
+        inside(row, moved)
+    };
+    let no_owner = |_row: &MountRow| -> (owned: bool) ensures !owned { false };
+    let original_clear = subtree_has_only_owned_mounts(rows, within_original, no_owner);
+    let moved_clear = subtree_has_only_owned_mounts(rows, within_moved, no_owner);
+    let clear = record_reclaim_paths_clear(intent_clear, original_clear, moved_clear);
+    proof {
+        if clear {
+            assert forall|i: int| 0 <= i < rows.len() implies
+                (#[trigger] rows@[i]).path@ != intent@
+                && inside.ensures((&rows@[i], original), false)
+                && inside.ensures((&rows@[i], moved), false) by {
+                assert(!at_path(rows@, intent@, i));
+                assert(no_owner.ensures((&rows@[i],), true) == false);
+                assert(within_original.ensures((&rows@[i],), false));
+                assert(within_moved.ensures((&rows@[i],), false));
+            }
+        }
+    }
+    clear
+}
+
 
 }

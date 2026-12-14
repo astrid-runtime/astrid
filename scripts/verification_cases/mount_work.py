@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart reclaim may ignore a mount under the moved root",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
+        lambda source: replace_once(
+            source,
+            "        && inside.ensures((&rows@[i], moved), false),",
+            "        ,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart Darwin rows may be detached from the native buffer and count",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
         lambda source: replace_once(

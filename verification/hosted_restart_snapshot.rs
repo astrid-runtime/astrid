@@ -196,6 +196,22 @@ fn require_complete_subtree_ownership(
     accepted
 }
 
+fn require_clear_reclaim_paths<Inside>(
+    rows: &[crate::restart_mount_lookup::MountRow], intent: &[u8],
+    original: &[u8], moved: &[u8], inside: Inside,
+) -> (clear: bool)
+    where Inside: Copy + Fn(&crate::restart_mount_lookup::MountRow, &[u8]) -> bool,
+    requires forall|i: int| 0 <= i < rows.len() ==>
+        inside.requires((&(#[trigger] rows@[i]), original))
+        && inside.requires((&rows@[i], moved)),
+    ensures clear ==> forall|i: int| 0 <= i < rows.len() ==>
+        (#[trigger] rows@[i]).path@ != intent@
+        && inside.ensures((&rows@[i], original), false)
+        && inside.ensures((&rows@[i], moved), false),
+{
+    crate::restart_mount_lookup::reclaim_paths_clear(rows, intent, original, moved, inside)
+}
+
 fn require_exact_mount_path_observation(
     rows: &[crate::restart_mount_lookup::MountRow], path: &[u8],
 ) -> (out: crate::restart_mount_lookup::MountObservation)
