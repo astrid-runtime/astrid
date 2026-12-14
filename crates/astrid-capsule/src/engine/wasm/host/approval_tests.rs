@@ -1,5 +1,13 @@
 use super::*;
 
+fn response_identity_matches(
+    principal: &str,
+    owner: astrid_events::ipc::RequestOwnerId,
+    event: &AstridEvent,
+) -> bool {
+    checked_response(principal, owner, event).is_some()
+}
+
 pub(super) fn persistent_test_state(home: &std::path::Path) -> HostState {
     let mut state =
         crate::engine::wasm::test_fixtures::minimal_host_state(tokio::runtime::Handle::current());
@@ -642,7 +650,8 @@ fn approval_response_identity_match_is_exact() {
     );
     let none = approval_response_event(request_id, Some("agent-alice"), None, "approve");
 
-    assert!(response_identity_matches("agent-alice", owner, &same));
+    let accepted = checked_response("agent-alice", owner, &same).expect("matching reply");
+    assert!(std::ptr::eq(accepted, &same));
     assert!(!response_identity_matches(
         "agent-alice",
         owner,

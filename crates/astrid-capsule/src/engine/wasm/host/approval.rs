@@ -433,16 +433,21 @@ fn event_request_owner(event: &AstridEvent) -> Option<astrid_events::ipc::Reques
     }
 }
 
-fn response_identity_matches(
+fn checked_response<'a>(
     expected_principal: &str,
     expected_owner: astrid_events::ipc::RequestOwnerId,
-    event: &AstridEvent,
-) -> bool {
-    super::consent_identity::matches(
+    event: &'a AstridEvent,
+) -> Option<&'a AstridEvent> {
+    super::consent_identity::accept_event(
+        event,
         expected_principal.as_bytes(),
         expected_owner.as_u128(),
-        event_principal(event).map(str::as_bytes),
-        event_request_owner(event).map(astrid_events::ipc::RequestOwnerId::as_u128),
+        |event| {
+            (
+                event_principal(event).map(str::as_bytes),
+                event_request_owner(event).map(astrid_events::ipc::RequestOwnerId::as_u128),
+            )
+        },
     )
 }
 
@@ -463,7 +468,7 @@ async fn await_matching_approval_response(
         let Ok(Some(event)) = tokio::time::timeout(remaining, receiver.recv()).await else {
             return None;
         };
-        if response_identity_matches(expected_principal, expected_owner, &event) {
+        if checked_response(expected_principal, expected_owner, &event).is_some() {
             return Some(event);
         }
         let got = event_principal(&event);

@@ -657,7 +657,7 @@ session or persisted allowance. Those are distinct effects of one import.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
 | --- | --- | --- | --- |
-| `request-approval` | Reads existing allowances, publishes an approval request, waits for an owner-matched response, and may persist or create an allowance with audit records | `approval.rs` | Bind sanitized action, exact resource, principal, request owner, responder, grant destination and persisted effect through wait, re-admission, cancellation and restart. |
+| `request-approval` | Reads existing allowances, publishes an approval request, waits for an owner-matched response, and may persist or create an allowance with audit records | `approval.rs` | The checked wait decision accepts the same event whose host principal and request owner match the prompt. The live wait retains that event through responder re-admission. Full composition of the sanitized action, target, wire payload, grant destination and persisted effect through cancellation and restart remains open. |
 
 ### Guest elicitation effect register
 

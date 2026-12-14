@@ -7,6 +7,12 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "approval wait may lose the matched event identity",
+        Path("crates/astrid-capsule/src/engine/wasm/host/consent_identity.rs"),
+        lambda text: replace_once(text, "Some(selected) => selected == event && exists", "Some(_) => exists"),
+        Path("verification/hosted_consent_reply.rs"),
+    )
+    yield (
         "async session poll may omit the observed retirement",
         Path("crates/astrid-core/src/profile/device_sessions/phase.rs"),
         lambda text: replace_once(

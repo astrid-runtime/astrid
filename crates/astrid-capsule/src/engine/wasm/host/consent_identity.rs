@@ -13,4 +13,26 @@ pub(super) fn matches(principal: &[u8], owner: u128, stamped: Option<&[u8]>, sta
     match stamped_owner { Some(actual) => actual == owner, None => false }
 }
 
+/// Return the exact event whose host stamps match the pending approval.
+pub(super) fn accept_event<'a,E>(
+    event: &'a E, principal: &[u8], owner: u128,
+    stamp: impl FnOnce(&'a E) -> (Option<&'a [u8]>,Option<u128>),
+) -> (out: Option<&'a E>)
+    requires stamp.requires((event,)),
+    ensures match out {
+        Some(selected) => selected == event && exists|bytes: &[u8]|
+            #[trigger] stamp.ensures((event,),(Some(bytes),Some(owner)))
+            && bytes@ == principal@,
+        None => true,
+    },
+{
+    let (stamped,stamped_owner) = stamp(event);
+    if matches(principal,owner,stamped,stamped_owner) {
+        Some(event)
+    } else {
+        None
+    }
+}
+
+
 }
