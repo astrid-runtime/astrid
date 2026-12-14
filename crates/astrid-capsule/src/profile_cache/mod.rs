@@ -76,6 +76,8 @@ pub struct PrincipalProfileCache {
     /// one-shot home resolution at boot.
     astrid_home: AstridHome,
     state: RwLock<ProfileCacheState>,
+    #[cfg(all(test, unix))]
+    fail_directory_confirmation: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, Default)]
@@ -119,7 +121,22 @@ impl PrincipalProfileCache {
         Self {
             astrid_home,
             state: RwLock::new(ProfileCacheState::default()),
+            #[cfg(all(test, unix))]
+            fail_directory_confirmation: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    fn confirm_consent_profile_publication(&self, path: &std::path::Path) -> ProfileResult<()> {
+        #[cfg(all(test, unix))]
+        if self
+            .fail_directory_confirmation
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(
+                std::io::Error::other("injected profile directory confirmation failure").into(),
+            );
+        }
+        confirm_consent_profile_publication(path)
     }
 
     /// Profile root captured by this kernel, including for uncached authentication.
@@ -374,7 +391,7 @@ impl PrincipalProfileCache {
             .or_default();
 
         if entries.iter().any(|e| e.eq_ignore_ascii_case(endpoint)) {
-            confirm_consent_profile_publication(&path)?;
+            self.confirm_consent_profile_publication(&path)?;
             // Already persisted for this capsule — idempotent. The profile was
             // just loaded from disk while holding the cache write lock, so it
             // is the current system-of-record value and can refresh the cache
@@ -392,7 +409,7 @@ impl PrincipalProfileCache {
         // A directory sync failure cannot undo the visible rename. Drop the
         // cached snapshot before reporting that persistence is uncertain.
         guard.invalidate(principal);
-        confirm_consent_profile_publication(&path)
+        self.confirm_consent_profile_publication(&path)
     }
 
     /// Persist an operator-consented command-family grant to `principal`'s
@@ -507,7 +524,7 @@ impl PrincipalProfileCache {
                 && grant.workspace_root.as_deref() == workspace_root
         });
         if already {
-            confirm_consent_profile_publication(&path)?;
+            self.confirm_consent_profile_publication(&path)?;
             guard.profiles.insert(principal.clone(), Arc::new(profile));
             return Ok(());
         }
@@ -519,7 +536,7 @@ impl PrincipalProfileCache {
         });
         profile.save_to_path(&path)?;
         guard.invalidate(principal);
-        confirm_consent_profile_publication(&path)
+        self.confirm_consent_profile_publication(&path)
     }
 
     /// Number of principals currently cached. Test-only introspection.

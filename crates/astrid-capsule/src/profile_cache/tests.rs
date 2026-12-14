@@ -415,6 +415,68 @@ fn persist_egress_is_idempotent() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn persistent_consent_retries_visible_grant_after_directory_sync_failure() {
+    use std::sync::atomic::Ordering;
+
+    for egress in [false, true] {
+        let (_dir, cache) = provisioned_fixture();
+        let p = principal("alice");
+        let path = cache.astrid_home.profile_path(&p);
+        let persist = || {
+            if egress {
+                cache.persist_egress(&p, "react", "localhost:443")
+            } else {
+                cache.persist_command_always(&p, "git push", Some("/tmp"))
+            }
+        };
+        let assert_one_grant = |profile: &PrincipalProfile| {
+            if egress {
+                assert_eq!(profile.network.capsule_egress["react"], ["localhost:443"]);
+            } else {
+                let grants = &profile.approvals.command_always;
+                assert_eq!(grants.len(), 1);
+                assert_eq!(grants[0].command, "git push");
+                assert_eq!(grants[0].workspace_root.as_deref(), Some("/tmp"));
+            }
+        };
+
+        cache.resolve(&p).expect("prime old profile");
+        let pending = cache.begin_load(&p);
+        cache
+            .fail_directory_confirmation
+            .store(true, Ordering::Relaxed);
+        let error = persist().expect_err("first write must report failed directory confirmation");
+        assert!(
+            error
+                .to_string()
+                .contains("injected profile directory confirmation failure")
+        );
+        {
+            let state = cache.state.read().unwrap();
+            assert!(!state.profiles.contains_key(&p));
+            assert!(!pending.is_current(&state));
+        }
+        assert_one_grant(&PrincipalProfile::load_from_path(&path).expect("visible after rename"));
+
+        let visible = fs::read(&path).expect("visible profile bytes");
+        persist().expect_err("already visible grant still requires directory confirmation");
+        assert_eq!(fs::read(&path).expect("unchanged profile"), visible);
+        assert_eq!(cache.len(), 0);
+
+        cache
+            .fail_directory_confirmation
+            .store(false, Ordering::Relaxed);
+        persist().expect("retry directory confirmation");
+        assert_eq!(
+            fs::read(&path).expect("unchanged profile after retry"),
+            visible
+        );
+        assert_one_grant(&cache.resolve(&p).expect("resolve confirmed grant"));
+    }
+}
+
 #[test]
 fn persist_command_always_appends_and_invalidates() {
     let (dir, cache) = fixture();
