@@ -191,6 +191,30 @@ pub(super) fn authorize_tcp_delivery<S, D, E, Refuse>(
     }
 }
 
+/// Resolve the selected listener and retain its admission through publication.
+pub(super) fn subscribe_listener<T,L,G,C,E,Lookup,Admit,Publish>(
+    table:T, requested:u32, lookup:Lookup, admit:Admit, publish:Publish,
+) -> (out:Result<C,E>)
+    where Lookup:FnOnce(&T,u32)->Result<L,E>,Admit:FnOnce(&T,&L)->Result<G,E>,
+        Publish:FnOnce(T,L,&G)->Result<C,E>,
+    requires lookup.requires((&table,requested)),
+        forall|listener:&L| #[trigger] lookup.ensures((&table,requested),Ok(*listener))
+            ==> admit.requires((&table,listener)),
+        forall|listener:L,guard:&G| lookup.ensures((&table,requested),Ok(listener))
+            && admit.ensures((&table,&listener),Ok(*guard)) ==> #[trigger] publish.requires((table,listener,guard)),
+    ensures
+        (out matches Err(error) && lookup.ensures((&table,requested),Err(error))) ||
+        exists|listener:L| #[trigger] lookup.ensures((&table,requested),Ok(listener)) && (
+            (out matches Err(error) && admit.ensures((&table,&listener),Err(error))) ||
+            exists|guard:G| #[trigger] admit.ensures((&table,&listener),Ok(guard))
+                && publish.ensures((table,listener,&guard),out)
+        ),
+{
+    let listener=lookup(&table,requested)?;
+    let guard=admit(&table,&listener)?;
+    publish(table,listener,&guard)
+}
+
 /// A readiness watcher is published only through a child of that exact entry.
 pub(super) trait ReadinessTable<W, P, C, E> {
     spec fn readiness_events(&self) -> Seq<ReadinessEvent<W, P, C, E>>;

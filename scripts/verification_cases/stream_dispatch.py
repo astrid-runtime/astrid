@@ -9,6 +9,11 @@ def defects():
     splice = Path("crates/astrid-capsule/src/engine/wasm/host/io/splice.rs")
     splice_trace = Path("verification/hosted_io_splice.rs")
     yield (
+        "TCP readiness subscription may resolve a different listener",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/reservation.rs"),
+        lambda s: replace_once(s, "let listener=lookup(&table,requested)?;", "let listener=lookup(&table,0)?;"),
+    )
+    yield (
         "poll caller admission ignores the runtime generation",
         Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
         lambda s: replace_once(s, "same(observed,expected) && observed_generation==expected_generation", "same(observed,expected)"),

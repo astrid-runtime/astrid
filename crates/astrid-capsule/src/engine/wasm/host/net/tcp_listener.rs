@@ -561,29 +561,35 @@ impl HostTcpListener for HostState {
         &mut self,
         self_: Resource<TcpListener>,
     ) -> wasmtime::Result<Resource<DynPollable>> {
-        let (listener, pending, cancel_token, binding) = self
-            .tcp_listener_slot(self_.rep())
-            .expect("component model supplied a valid TCP listener resource");
-        // Held until this subscription returns. The later accept is admitted
-        // from the session `astrid:io/poll` stores on the poll stamp.
-        let _device = admit_listener_device(
+        reservation::subscribe_listener(
             self,
-            &binding,
-            &listener_endpoint(&listener),
-            UNACCEPTED_PEER,
-        )
-        .map_err(|_| wasmtime::Error::msg("TCP listener readiness denied"))?;
-        // Capture these before the table borrow. A method argument cannot
-        // mutably borrow the table and immutably borrow the host together.
-        let audit_sink = self.audit_sink.clone();
-        allocate_tcp_readiness(
-            &mut self.resource_table,
-            TcpListenerReadiness {
-                listener: Arc::downgrade(&listener),
-                pending: Arc::downgrade(&pending),
-                cancel_token,
-                audit_sink,
-                binding,
+            self_.rep(),
+            |state, rep| {
+                state
+                    .tcp_listener_slot(rep)
+                    .map_err(|_| wasmtime::Error::msg("invalid TCP listener resource"))
+            },
+            |state, (listener, _, _, binding)| {
+                admit_listener_device(
+                    state,
+                    binding,
+                    &listener_endpoint(listener),
+                    UNACCEPTED_PEER,
+                )
+                .map_err(|_| wasmtime::Error::msg("TCP listener readiness denied"))
+            },
+            |state, (listener, pending, cancel_token, binding), _device| {
+                let audit_sink = state.audit_sink.clone();
+                allocate_tcp_readiness(
+                    &mut state.resource_table,
+                    TcpListenerReadiness {
+                        listener: Arc::downgrade(&listener),
+                        pending: Arc::downgrade(&pending),
+                        cancel_token,
+                        audit_sink,
+                        binding,
+                    },
+                )
             },
         )
     }

@@ -105,7 +105,11 @@ slot, store that connection and emit an audit event before the `poll` import
 returns. Its readiness guard takes one locked observation of the Store's
 published principal and runtime generation. The checked admission requires
 both to match the watcher before consulting the device session, and the
-watcher checks owner retirement before admission. PR #2607's cancellable poll
+watcher checks owner retirement before admission. The subscription path
+resolves the requested listener, holds its device admission through watcher
+publication, and passes that listener's weak handles and binding into the
+watcher constructor. Wasmtime links the resulting pollable to the watcher’s
+table entry. PR #2607's cancellable poll
 and block bridge is on main and is integrated here. Both paths use the checked result selector. A cancelled
 wait returns a cancellation error, an existing native error is preserved,
 and a successful result is withheld when listener retirement was observed.

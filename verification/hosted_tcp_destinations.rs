@@ -262,6 +262,24 @@ fn readiness_accept_requires_both_admissions(
         && admit_readiness(after.0, after.1, || -> (retired: bool) ensures retired == after.2 { after.2 })
 }
 
+/// The readiness publisher receives the exact slot resolved and admitted.
+fn subscribe_selected_listener(table:u64,requested:u32,live:bool,admitted:bool)
+    -> (out:Result<(u64,u32,u32),u8>)
+    ensures out==if !live {Err(1u8)} else if !admitted {Err(2u8)}
+        else {Ok((table,requested,requested))},
+{
+    crate::net_reservation::subscribe_listener(
+        table,requested,
+        |_:&u64,rep:u32| -> (r:Result<u32,u8>) ensures r==if live {Ok(rep)} else {Err(1u8)},
+        {if live {Ok(rep)} else {Err(1u8)}},
+        |_:&u64,rep:&u32| -> (r:Result<u32,u8>) ensures r==if admitted {Ok(*rep)} else {Err(2u8)},
+        {if admitted {Ok(*rep)} else {Err(2u8)}},
+        |table:u64,rep:u32,guard:&u32| -> (r:Result<(u64,u32,u32),u8>)
+            ensures r==Ok((table,rep,*guard)),
+        {Ok((table,rep,*guard))},
+    )
+}
+
 /// The watcher may enter its readiness effect only under its actual published scope.
 fn watcher_readiness_admission(
     published:u64,owner:u64,published_generation:Option<u64>,generation:Option<u64>,
