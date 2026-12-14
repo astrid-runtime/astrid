@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent launch may reserve without an open tracker observation",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/cleanup.rs"),
+        lambda text: replace_once(
+            text,
+            "Some(reservation) => closed.ensures((&guard, tracker), false)\n            && reserve.ensures((&guard, tracker), reservation),",
+            "Some(reservation) => reserve.ensures((&guard, tracker), reservation),",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent rejected retirement loses the shutdown reservation or cleanup",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/publication.rs"),
         lambda text: replace_once(

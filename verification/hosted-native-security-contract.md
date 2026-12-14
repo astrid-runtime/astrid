@@ -215,7 +215,9 @@ After unlocking the registry, principal retirement invokes the cleanup callback 
 During Wasm unload the process service and Store-owning workers are joined before finalization. The process sweep borrows the retained registry. The native drain then closes monitor registration under the registry mutex, sweeps any entries still present, and waits for the monitor tracker to empty. It includes monitors whose entries were removed earlier by principal or idle retirement. The engine keeps that registry until the await returns so a cancelled unload can repeat the drain. The native regression cancels an unload during a held child cleanup, confirms the same registry remains reachable, and completes a retry only after releasing that cleanup. The proof independently checks the join gate and preservation of the registry across consecutive finalization attempts. The tracker making progress and OS termination semantics remain native assumptions. Both unload and quiescence construct the waits from the exact retained ephemeral tracker and persistent registry. Cancellation during either wait leaves their slots available for a retry.
 
 Persistent launch reserves tracker membership under the registry mutex before
-native spawn. A post-spawn refusal hands the exact reservation, child and
+native spawn. The checked reservation gate keeps that guard while it observes
+the tracker and obtains a token from the same tracker only on an open
+observation. Shutdown seals it under the same native mutex. A post-spawn refusal hands the exact reservation, child and
 cleanup to one retirement task through a checked dispatch. The task holds
 the reservation while it waits for confirmed exit or the platform custody-loss
 result, closes the mount, and drops the injection guard. The checked exit

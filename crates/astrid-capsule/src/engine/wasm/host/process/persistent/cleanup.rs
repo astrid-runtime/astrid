@@ -11,6 +11,26 @@ use vstd::std_specs::{
 verus! {
 broadcast use {vstd::std_specs::hash::group_hash_axioms, vstd::seq_lib::group_seq_properties};
 
+/// Observe and reserve the same tracker while retaining the registry guard.
+pub(super) fn reserve_while_open<G, T, R, Closed, Reserve>(
+    guard: G, tracker: &T, closed: Closed, reserve: Reserve,
+) -> (out: Option<R>)
+    where Closed: FnOnce(&G, &T) -> bool, Reserve: FnOnce(&G, &T) -> R,
+    requires closed.requires((&guard, tracker)),
+        closed.ensures((&guard, tracker), false) ==> reserve.requires((&guard, tracker)),
+    ensures match out {
+        Some(reservation) => closed.ensures((&guard, tracker), false)
+            && reserve.ensures((&guard, tracker), reservation),
+        None => closed.ensures((&guard, tracker), true),
+    },
+{
+    if closed(&guard, tracker) {
+        None
+    } else {
+        Some(reserve(&guard, tracker))
+    }
+}
+
 /// Start the monitor wait only after the registry has been sealed and swept.
 pub(super) fn seal_sweep_wait<I,T,Seal,Sweep,Wait>(
     registry:I, seal:Seal, sweep:Sweep, wait:Wait,

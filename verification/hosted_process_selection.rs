@@ -719,6 +719,21 @@ fn monitor_token_for_publication<C,R,T,Start:FnOnce(C,R,&T)>(
     crate::process_publication::start_monitor(child,cleanup,token,start)
 }
 
+fn require_open_tracker_reservation<G, T, R, Closed, Reserve>(
+    guard: G, tracker: &T, closed: Closed, reserve: Reserve,
+) -> (out: Option<R>)
+    where Closed: FnOnce(&G, &T) -> bool, Reserve: FnOnce(&G, &T) -> R,
+    requires closed.requires((&guard, tracker)),
+        closed.ensures((&guard, tracker), false) ==> reserve.requires((&guard, tracker)),
+    ensures match out {
+        Some(reservation) => closed.ensures((&guard, tracker), false)
+            && reserve.ensures((&guard, tracker), reservation),
+        None => closed.ensures((&guard, tracker), true),
+    },
+{
+    crate::process_cleanup::reserve_while_open(guard, tracker, closed, reserve)
+}
+
 fn require_rejected_retirement_custody<T, C, R, Start: FnOnce(T, C, R)>(
     reservation: T, child: C, cleanup: R, start: Start,
 )

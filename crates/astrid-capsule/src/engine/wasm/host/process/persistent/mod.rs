@@ -275,13 +275,16 @@ impl PersistentProcessRegistry {
     /// Reserve membership before creating a child. Shutdown seals this gate
     /// under the same lock and waits for every reservation to finish.
     pub(super) fn reserve_launch(&self) -> Result<LaunchReservation<'_>, ErrorCode> {
-        let _entries = self.lock();
-        if self.monitors.is_closed() {
-            return Err(ErrorCode::Cancelled);
-        }
+        let token = cleanup::reserve_while_open(
+            self.lock(),
+            &self.monitors,
+            |_, tracker| tracker.is_closed(),
+            |_, tracker| tracker.token(),
+        )
+        .ok_or(ErrorCode::Cancelled)?;
         Ok(LaunchReservation {
             registry: self,
-            token: self.monitors.token(),
+            token,
         })
     }
 
