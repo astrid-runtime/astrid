@@ -6,19 +6,24 @@ use std::{ffi::c_int, io, mem::MaybeUninit};
 
 use nix::libc::{MNT_NOWAIT, getfsstat, statfs};
 
-use super::super::restart_snapshot::{classify_row, complete_count, field_end, observe_snapshot};
+use super::super::restart_snapshot::{
+    classify_row, complete_count, field_end, observe_projected_snapshot,
+};
 use super::MountRow;
 
 pub(super) fn mount_rows() -> io::Result<Vec<MountRow>> {
     // A full buffer can be a truncated table. Retry the native observation
     // before exposing rows as evidence to restart recovery.
-    let rows = observe_snapshot(|_| snapshot())?.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "macOS mount snapshot is empty or kept growing during enumeration",
-        )
-    })?;
-    observed_rows(rows)
+    observe_projected_snapshot(
+        |_| snapshot(),
+        decode_row,
+        || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "macOS mount snapshot is empty or kept growing during enumeration",
+            )
+        },
+    )
 }
 
 /// Rows of one complete table read, or `None` when the table changed size.
@@ -50,27 +55,22 @@ fn snapshot() -> io::Result<Option<Vec<MaybeUninit<statfs>>>> {
     Ok(Some(rows))
 }
 
-fn observed_rows(rows: Vec<MaybeUninit<statfs>>) -> io::Result<Vec<MountRow>> {
-    rows.into_iter()
-        .map(|entry| {
-            // SAFETY: only initialized rows were included in the vector length.
-            let entry = unsafe { entry.assume_init() };
-            let path = terminated_bytes(&entry.f_mntonname)?;
-            let source = terminated_bytes(&entry.f_mntfromname)?;
-            let filesystem = terminated_bytes(&entry.f_fstypename)?;
-            let fskit = classify_row(&path, &source, &filesystem).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "invalid macOS mount path")
-            })?;
-            Ok(MountRow {
-                path,
-                #[cfg(test)]
-                linux_attachment: None,
-                #[cfg(test)]
-                fuse_source: None,
-                fskit_source: fskit.then_some(source),
-            })
-        })
-        .collect()
+fn decode_row(entry: &MaybeUninit<statfs>) -> io::Result<MountRow> {
+    // SAFETY: snapshot includes only rows initialized by getfsstat.
+    let entry = unsafe { entry.assume_init_ref() };
+    let path = terminated_bytes(&entry.f_mntonname)?;
+    let source = terminated_bytes(&entry.f_mntfromname)?;
+    let filesystem = terminated_bytes(&entry.f_fstypename)?;
+    let fskit = classify_row(&path, &source, &filesystem)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid macOS mount path"))?;
+    Ok(MountRow {
+        path,
+        #[cfg(test)]
+        linux_attachment: None,
+        #[cfg(test)]
+        fuse_source: None,
+        fskit_source: fskit.then_some(source),
+    })
 }
 
 fn terminated_bytes(field: &[std::ffi::c_char]) -> io::Result<Vec<u8>> {
@@ -81,4 +81,25 @@ fn terminated_bytes(field: &[std::ffi::c_char]) -> io::Result<Vec<u8>> {
         .iter()
         .map(|unit| unit.to_ne_bytes()[0])
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_native_row_withholds_the_snapshot() {
+        let read = |attempt| {
+            // SAFETY: statfs consists of integer fields and fixed-size integer arrays.
+            let mut first: statfs = unsafe { std::mem::zeroed() };
+            // The zeroed path field is terminated but lacks the required root slash.
+            let invalid = first;
+            first.f_mntonname[0] = b'/'.cast_signed();
+            Ok((attempt == 1).then(|| vec![MaybeUninit::new(first), MaybeUninit::new(invalid)]))
+        };
+        let error = observe_projected_snapshot(read, decode_row, || io::Error::other("incomplete"))
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
 }

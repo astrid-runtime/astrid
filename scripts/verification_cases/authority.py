@@ -15,6 +15,15 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart Darwin row projection skips an observed native row",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
+            lambda text: replace_once(
+                text,
+                "        projected.push(row);",
+                "        if index != 0 { projected.push(row); }",
+            ),
+        ),
+        (
             "restart decodes a snapshot from a different mount namespace source",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_row.rs"),
             lambda text: replace_once(
