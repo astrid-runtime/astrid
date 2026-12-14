@@ -1,6 +1,6 @@
 //! Compose the production checkout decision with its cleanup handoff.
 use crate::pool_return::{finish, policy, Returned};
-use std::collections::HashMap;
+use std::collections::{HashMap,VecDeque};
 use vstd::prelude::*;
 
 verus! {
@@ -14,6 +14,24 @@ fn checkout(healthy: bool, free: bool, empty: bool, responses: &HashMap<u64, u64
     let decision = policy(healthy, free, responses, || -> (r: bool) ensures r == empty, { empty });
     finish(decision, (store, false), |value: (u64, bool), reset: bool| -> (r: (u64, bool))
         ensures r == (value.0, reset), { (value.0, reset) })
+}
+
+/// The next warm checkout receives the exact cleaned return, or the previous
+/// warm tail when the just-completed lease was discarded.
+fn next_warm(healthy:bool,free:bool,empty:bool,responses:&HashMap<u64,u64>,
+    store:u64,queue:&mut VecDeque<(u64,bool)>) -> (out:Option<(u64,bool)>)
+    requires vstd::std_specs::hash::hash_map_inv(responses),
+    ensures ({
+        let reusable=healthy && (!free || (empty && responses@.len()==0));
+        &&& out == if reusable {Some((store,free))}
+            else if old(queue)@.len()>0 {Some(old(queue)@.last())} else {None}
+        &&& final(queue)@ == if reusable || old(queue)@.len()==0 {old(queue)@}
+            else {old(queue)@.drop_last()}
+    }),
+{
+    let returned=checkout(healthy,free,empty,responses,store);
+    crate::pool_return::enqueue(queue,returned);
+    crate::pool_return::checkout_warm(queue)
 }
 
 /// A cancelled or failed guest call cannot return either checkout kind to the pool.

@@ -285,11 +285,9 @@ impl CapsuleInstancePool {
         // memory residency. Idle instances sink toward the front, where
         // `drain_excess` reclaims them. Pop under the lock; never hold it
         // across the build `.await` below.
-        let warm = self
-            .available
-            .lock()
-            .expect("instance pool mutex poisoned")
-            .pop_back();
+        let warm = return_policy::checkout_warm(
+            &mut self.available.lock().expect("instance pool mutex poisoned"),
+        );
         let pooled = match warm {
             Some(pooled) => pooled,
             None => match self.builder.build().await {
@@ -455,11 +453,11 @@ impl Drop for PoolCheckout {
                 clear_on_return(instance.store.data_mut(), reset);
                 instance
             });
-            if let return_policy::Returned::Warm(pooled) = returned {
-                self.available
-                    .lock()
-                    .expect("instance pool mutex poisoned")
-                    .push_back(pooled);
+            if let return_policy::Returned::Warm(_) = returned {
+                return_policy::enqueue(
+                    &mut self.available.lock().expect("instance pool mutex poisoned"),
+                    returned,
+                );
             }
         }
     }

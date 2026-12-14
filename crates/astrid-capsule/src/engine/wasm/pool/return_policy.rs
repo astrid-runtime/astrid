@@ -1,5 +1,5 @@
 //! Dispose of the same leased instance that passed through invocation cleanup.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use vstd::prelude::*;
 
 verus! {
@@ -66,6 +66,29 @@ pub(super) fn finish<T, F: FnOnce(T, bool) -> T>(decision: Policy, instance: T, 
         Policy::Discard => Returned::Retired(clean),
         _ => Returned::Warm(clean),
     }
+}
+
+/// Only a cleaned warm instance can enter the queue.
+pub(super) fn enqueue<T>(queue: &mut VecDeque<T>, returned: Returned<T>)
+    ensures final(queue)@ == match returned {
+        Returned::Warm(instance) => old(queue)@.push(instance),
+        Returned::Retired(_) => old(queue)@,
+    },
+{
+    if let Returned::Warm(instance) = returned {
+        queue.push_back(instance);
+    }
+}
+
+/// Select and remove the newest warm return from the same queue.
+pub(super) fn checkout_warm<T>(queue: &mut VecDeque<T>) -> (out: Option<T>)
+    ensures match out {
+        Some(instance) => old(queue)@.len() > 0 && instance == old(queue)@.last()
+            && final(queue)@ == old(queue)@.drop_last(),
+        None => old(queue)@.len() == 0 && final(queue)@ == old(queue)@,
+    },
+{
+    queue.pop_back()
 }
 
 /// Store-local bindings indexed by the Wasmtime resource representation.
