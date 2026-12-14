@@ -776,9 +776,9 @@ async fn retire_lease(
         kernel,
         state,
         MountDrain {
-            callbacks,
             #[cfg(windows)]
             endpoint,
+            callbacks,
             #[cfg(any(unix, windows))]
             listener,
             #[cfg(any(unix, windows))]
