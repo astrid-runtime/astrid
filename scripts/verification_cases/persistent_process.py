@@ -6,6 +6,14 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "native home mask exception may omit resolved containment",
+        Path("crates/astrid-workspace/src/sandbox/mask_policy.rs"),
+        lambda text: replace_once(
+            text, "&& contains.ensures((grant.resolved,home.resolved),true)),", "),",
+        ),
+        Path("verification/hosted_sandbox_payload.rs"),
+    )
+    yield (
         "Linux pre-exec success may omit an owned bind descriptor",
         Path("crates/astrid-workspace/src/sandbox/bind_source.rs"),
         lambda text: replace_once(

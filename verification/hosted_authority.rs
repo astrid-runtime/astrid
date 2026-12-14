@@ -883,6 +883,8 @@ mod bind_source;
 #[path = "../crates/astrid-workspace/src/sandbox/command_payload.rs"]
 mod command_payload;
 mod hosted_sandbox_payload;
+#[path = "../crates/astrid-workspace/src/sandbox/mask_policy.rs"]
+mod mask_policy;
 mod hosted_mcp_peer;
 #[path = "../crates/astrid-cli/src/commands/mcp/mrtr_context.rs"]
 mod mrtr_context;

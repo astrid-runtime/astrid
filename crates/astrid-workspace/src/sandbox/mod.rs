@@ -17,6 +17,8 @@ mod command_payload;
 mod command_payload_native;
 #[cfg(any(target_os = "linux", all(test, unix)))]
 mod launch_report;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod mask_policy;
 mod path_literal;
 mod prefix_policy;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -404,13 +406,27 @@ impl SandboxCommand {
                 .chain(injections.iter().map(|injection| &injection.target))
                 .zip(&resolved_grants)
             {
+                let grant = mask_policy::PathPair {
+                    lexical: granted.as_path(),
+                    resolved: resolved_grant.as_path(),
+                };
+                let permits = |(masked, resolved_mask): (&PathBuf, &PathBuf), home| {
+                    mask_policy::permits(
+                        grant,
+                        mask_policy::PathPair {
+                            lexical: masked.as_path(),
+                            resolved: resolved_mask.as_path(),
+                        },
+                        home,
+                        paths_overlap,
+                        |left, right| left == right,
+                        Path::starts_with,
+                    )
+                };
                 if extra_masks
                     .iter()
                     .zip(&resolved_extra_masks)
-                    .any(|(masked, resolved_mask)| {
-                        paths_overlap(granted, masked)
-                            || paths_overlap(resolved_grant, resolved_mask)
-                    })
+                    .any(|mask| !permits(mask, None))
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
@@ -420,16 +436,14 @@ impl SandboxCommand {
                         ),
                     ));
                 }
+                let home = mask_policy::PathPair {
+                    lexical: home_root.as_path(),
+                    resolved: resolved_home_root.as_path(),
+                };
                 if built_in_masks
                     .iter()
                     .zip(&resolved_masks)
-                    .any(|(masked, resolved_mask)| {
-                        (paths_overlap(granted, masked)
-                            || paths_overlap(resolved_grant, resolved_mask))
-                            && !(masked == &home_root
-                                && granted.starts_with(masked)
-                                && resolved_grant.starts_with(&resolved_home_root))
-                    })
+                    .any(|mask| !permits(mask, Some(home)))
                 {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,

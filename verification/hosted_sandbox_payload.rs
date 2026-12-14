@@ -65,4 +65,33 @@ fn require_complete_descriptor_inheritance<F, E, H: crate::bind_source::ExecDesc
 }
 
 
+fn require_no_copy_on_write_overlap<T: Copy>(
+    grant: crate::mask_policy::PathPair<T>, mask: crate::mask_policy::PathPair<T>,
+    overlap: impl Fn(T,T) -> bool,
+) -> (allowed: bool)
+    requires overlap.requires((grant.lexical,mask.lexical)),
+        overlap.requires((grant.resolved,mask.resolved)),
+    ensures allowed ==> overlap.ensures((grant.lexical,mask.lexical),false)
+        && overlap.ensures((grant.resolved,mask.resolved),false),
+{
+    crate::mask_policy::permits(grant, mask, None, overlap, |_,_| false, |_,_| false)
+}
+
+fn require_resolved_home_containment<T: Copy>(
+    grant: crate::mask_policy::PathPair<T>, mask: crate::mask_policy::PathPair<T>,
+    home: crate::mask_policy::PathPair<T>, overlap: impl Fn(T,T) -> bool,
+    same: impl Fn(T,T) -> bool, contains: impl Fn(T,T) -> bool,
+) -> (allowed: bool)
+    requires overlap.requires((grant.lexical,mask.lexical)),
+        overlap.requires((grant.resolved,mask.resolved)),
+        same.requires((mask.lexical,home.lexical)),
+        contains.requires((grant.lexical,mask.lexical)),
+        contains.requires((grant.resolved,home.resolved)),
+    ensures allowed && !overlap.ensures((grant.resolved,mask.resolved),false)
+        ==> contains.ensures((grant.resolved,home.resolved),true),
+{
+    crate::mask_policy::permits(grant, mask, Some(home), overlap, same, contains)
+}
+
+
 }
