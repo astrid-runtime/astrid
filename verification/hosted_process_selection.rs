@@ -719,6 +719,15 @@ fn monitor_token_for_publication<C,R,T,Start:FnOnce(C,R,&T)>(
     crate::process_publication::start_monitor(child,cleanup,token,start)
 }
 
+fn require_rejected_completion<I, R, Dispose: FnOnce(I)>(
+    injection: I, reservation: R, dispose: Dispose,
+) -> (retained: R)
+    requires dispose.requires((injection,)),
+    ensures retained == reservation, dispose.ensures((injection,), ()),
+{
+    crate::process_cleanup::finish_rejected_cleanup(injection, reservation, dispose)
+}
+
 fn require_rejected_cleanup_evidence<C, S, E, Lost: FnOnce(&E) -> bool>(
     cleanup: C, observation: Result<S, E>, lost: Lost,
 ) -> (out: Result<crate::process_exit_confirmation::RejectedCleanup<C>, (C, E)>)

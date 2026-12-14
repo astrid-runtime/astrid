@@ -206,14 +206,15 @@ impl LaunchReservation<'_> {
             cleanup,
             |reservation, child, cleanup| {
                 self.registry.runtime.spawn(async move {
-                    let _reservation = reservation;
-                    entry::retire_rejected(
+                    let finished = entry::retire_rejected(
                         child,
                         cleanup,
+                        reservation,
                         #[cfg(all(test, unix))]
                         exit_gate,
                     )
                     .await;
+                    drop(finished);
                 });
             },
         );

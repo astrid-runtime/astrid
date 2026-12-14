@@ -515,8 +515,9 @@ pub(super) struct RejectedExitGate {
 pub(super) async fn retire_rejected(
     mut child: tokio::process::Child,
     cleanup: ExitCleanup,
+    reservation: tokio_util::task::task_tracker::TaskTrackerToken,
     #[cfg(all(test, unix))] mut exit_gate: Option<RejectedExitGate>,
-) {
+) -> tokio_util::task::task_tracker::TaskTrackerToken {
     use super::exit_confirmation::{RejectedCleanup, admit_rejected_cleanup};
 
     let mut pending = cleanup;
@@ -542,7 +543,7 @@ pub(super) async fn retire_rejected(
     if let Some(mount) = cleanup.storage_mount {
         mount.close_async().await;
     }
-    drop(cleanup.injection);
+    super::cleanup::finish_rejected_cleanup(cleanup.injection, reservation, drop)
 }
 
 /// Request termination while the monitor retains the child through exit.

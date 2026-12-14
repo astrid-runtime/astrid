@@ -223,9 +223,11 @@ prepared command, and returns the same reservation with the exact child.
 The PID, pipe, and prelude checks use one checked pre-publication handoff.
 Success returns the same reservation, child, and cleanup with the prepared
 fields. A refusal passes that same custody to the retirement task and
-returns the original error. The task holds
-the reservation while it waits for confirmed exit or the platform custody-loss
-result, closes the mount, and drops the injection guard. The checked cleanup gate releases the original mount and injection custody
+returns the original error. The task passes
+the reservation into retirement and awaits its return. Retirement waits for
+confirmed exit or the platform custody-loss result and awaits mount closure.
+The checked finalizer disposes of the injection guard and returns the exact
+reservation. The task then releases it. The checked cleanup gate releases the original mount and injection custody
 on a confirmed exit or classified custody loss. Other native errors return
 that same custody and the exact error to the retry loop. The regression seals
 the registry before publication and observes that shutdown waits through

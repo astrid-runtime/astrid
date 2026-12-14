@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent rejected completion may release tracking without disposing injection custody",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/cleanup.rs"),
+        lambda text: replace_once(
+            text,
+            "ensures retained == reservation, dispose.ensures((injection,), ()),",
+            "ensures retained == reservation,",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent rejected cleanup may begin without proven custody loss",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/exit_confirmation.rs"),
         lambda text: replace_once(

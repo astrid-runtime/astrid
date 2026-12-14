@@ -11,6 +11,17 @@ use vstd::std_specs::{
 verus! {
 broadcast use {vstd::std_specs::hash::group_hash_axioms, vstd::seq_lib::group_seq_properties};
 
+/// Return the exact tracker reservation after disposing of injection custody.
+pub(super) fn finish_rejected_cleanup<I, R, Dispose: FnOnce(I)>(
+    injection: I, reservation: R, dispose: Dispose,
+) -> (retained: R)
+    requires dispose.requires((injection,)),
+    ensures retained == reservation, dispose.ensures((injection,), ()),
+{
+    dispose(injection);
+    reservation
+}
+
 /// Observe and reserve the same tracker while retaining the registry guard.
 pub(super) fn reserve_while_open<G, T, R, Closed, Reserve>(
     guard: G, tracker: &T, closed: Closed, reserve: Reserve,
