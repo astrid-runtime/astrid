@@ -6,6 +6,19 @@ use vstd::std_specs::hash::{hash_map_inv, obeys_key_model};
 
 verus! {
 
+fn require_background_publication<P, Child, Handle, E, Publish, Charge>(
+    creator: P, child: Child, publish: Publish, charge: Charge,
+) -> (out: Result<Handle, E>)
+    where Publish: FnOnce(Child) -> Result<Handle, E>, Charge: FnOnce(P),
+    requires publish.requires((child,)),
+        forall|handle: Handle| #[trigger] publish.ensures((child,), Ok(handle))
+            ==> charge.requires((creator,)),
+    ensures publish.ensures((child,), out),
+        out.is_ok() ==> charge.ensures((creator,), ()),
+{
+    crate::spawn_admission::publish_background(creator, child, publish, charge)
+}
+
 fn require_deferred_attach<R, E>(active: bool, denied: E, unavailable: E) -> (out: Result<R, E>)
     ensures out == if active { Err(unavailable) } else { Err(denied) },
 {

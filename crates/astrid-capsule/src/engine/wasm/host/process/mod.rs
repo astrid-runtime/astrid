@@ -561,29 +561,23 @@ impl process::Host for HostState {
         self.process_tracker
             .register_for_principal(pid, principal.clone(), None);
 
-        let res = match self.resource_table.push(managed) {
-            Ok(res) => res,
-            Err(e) => {
-                // ManagedProcess already transferred the child to the
-                // reaper. The fork occurred, so the audit records failure.
-                let result: Result<Resource<ProcessHandle>, ErrorCode> =
-                    Err(ErrorCode::Unknown(format!("resource table: {e}")));
-                audit_spawn_result(
-                    self,
-                    "astrid:process/host.spawn-background",
-                    &cmd_for_audit,
-                    &injection_audit,
-                    &result,
-                );
-                return result;
+        let result = spawn_admission::publish_background(
+            principal,
+            managed,
+            |managed| {
+                self.resource_table
+                    .push(managed)
+                    .map(|handle| Resource::new_own(handle.rep()))
+                    .map_err(|error| ErrorCode::Unknown(format!("resource table: {error}")))
             },
-        };
-        self.process_count_total += 1;
-        *self
-            .process_count_by_principal
-            .entry(principal)
-            .or_insert(0) += 1;
-        let result: Result<Resource<ProcessHandle>, ErrorCode> = Ok(Resource::new_own(res.rep()));
+            |principal| {
+                self.process_count_total += 1;
+                *self
+                    .process_count_by_principal
+                    .entry(principal)
+                    .or_insert(0) += 1;
+            },
+        );
         audit_spawn_result(
             self,
             "astrid:process/host.spawn-background",

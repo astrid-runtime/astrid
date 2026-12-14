@@ -58,6 +58,22 @@ pub(super) fn observe_child_pid<'a, P: ?Sized, C: ?Sized + 'a, Child, Pid>(
     pid(target)
 }
 
+/// Publish the managed child and charge its creator only after a successful insertion.
+pub(super) fn publish_background<P, Child, Handle, E, Publish, Charge>(
+    creator: P, child: Child, publish: Publish, charge: Charge,
+) -> (out: Result<Handle, E>)
+    where Publish: FnOnce(Child) -> Result<Handle, E>, Charge: FnOnce(P),
+    requires publish.requires((child,)),
+        forall|handle: Handle| #[trigger] publish.ensures((child,), Ok(handle))
+            ==> charge.requires((creator,)),
+    ensures publish.ensures((child,), out),
+        out.is_ok() ==> charge.ensures((creator,), ()),
+{
+    let handle = publish(child)?;
+    charge(creator);
+    Ok(handle)
+}
+
 /// Deferred operations accept only guest replies, with no backend or route handle.
 pub(super) fn deferred_attach<R, E>(active: bool, denied: E, unavailable: E) -> (out: Result<R, E>)
     ensures out == if active { Err(unavailable) } else { Err(denied) },

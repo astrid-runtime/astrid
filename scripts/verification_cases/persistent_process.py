@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "background process publication may omit charging the selected creator",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "out.is_ok() ==> charge.ensures((creator,), ()),",
+            "true,",
+        ),
+        Path("verification/hosted_process_custody.rs"),
+    )
+    yield (
         "deferred process watch may report an installed subscription",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(
