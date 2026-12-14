@@ -101,6 +101,12 @@ fn require_mount_source_bounds(suffix: &[u8]) -> (out: Option<(usize,usize)>)
     crate::restart_mount_framing::suffix_boundaries(suffix)
 }
 
+fn require_linux_mount_prefix(row: &[u8]) -> (out: Option<[usize;6]>)
+    ensures out matches Some(ends) ==> crate::restart_mount_framing::fixed_fields(row@, ends@),
+{
+    crate::restart_mount_framing::prefix_boundaries(row)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

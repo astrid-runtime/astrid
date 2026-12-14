@@ -160,19 +160,25 @@ impl MountTable {
 
 #[cfg(any(target_os = "linux", test))]
 fn parse_row(line: &[u8]) -> io::Result<MountRow> {
-    let mut fields = line.splitn(7, |byte| *byte == b' ');
-    let id = fields.next().ok_or_else(invalid_table)?;
-    let parent = fields.next().ok_or_else(invalid_table)?;
-    let device = fields.next().ok_or_else(invalid_table)?;
-    let root = fields.next().ok_or_else(invalid_table)?;
-    let path = fields.next().ok_or_else(invalid_table)?;
-    let options = fields.next().ok_or_else(invalid_table)?;
-    let tail = fields.next().ok_or_else(invalid_table)?;
+    let [
+        id_end,
+        parent_end,
+        device_end,
+        root_end,
+        path_end,
+        options_end,
+    ] = super::restart_mount_framing::prefix_boundaries(line).ok_or_else(invalid_table)?;
+    let id = &line[..id_end];
+    let parent = &line[id_end.saturating_add(1)..parent_end];
+    let device = &line[parent_end.saturating_add(1)..device_end];
+    let root = &line[device_end.saturating_add(1)..root_end];
+    let path = &line[root_end.saturating_add(1)..path_end];
+    let tail = &line[options_end.saturating_add(1)..];
     let separator =
         super::restart_mount_framing::field_separator(tail).ok_or_else(invalid_table)?;
     let id = parse_mount_id(id)?;
     let parent = parse_mount_id(parent)?;
-    if !device_number(device) || options.is_empty() {
+    if !device_number(device) {
         return Err(invalid_table());
     }
     let root = decode_path(root)?;
@@ -607,6 +613,18 @@ mod tests {
         ] {
             let row = format!("24 1 0:2 / / rw - {suffix}\n");
             assert!(MountTable::parse(row.as_bytes()).is_err(), "{suffix:?}");
+        }
+    }
+
+    #[test]
+    fn linux_mount_prefix_refuses_a_missing_or_empty_fixed_field() {
+        for row in [
+            "24 1 0:2 / /  - fuse.astrid AOS rw\n",
+            "24 1 0:2  / rw - fuse.astrid AOS rw\n",
+            "24 1 0:2 / / rw \n",
+            "24 1 0:2 / / - fuse.astrid AOS rw\n",
+        ] {
+            assert!(MountTable::parse(row.as_bytes()).is_err(), "{row:?}");
         }
     }
 

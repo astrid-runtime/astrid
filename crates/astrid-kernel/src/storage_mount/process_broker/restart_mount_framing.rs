@@ -97,6 +97,58 @@ pub(super) open spec fn suffix_fields(bytes: Seq<u8>, first: int, second: int) -
             ==> #[trigger] bytes[i] != b' '
 }
 
+pub(super) open spec fn fixed_fields(row: Seq<u8>, ends: Seq<usize>) -> bool {
+    &&& ends.len() == 6
+    &&& forall|j: int| 0 <= j < ends.len() ==>
+        start(ends,j) < (#[trigger] ends[j]) < row.len() && row[ends[j] as int] == b' '
+        && (forall|k: int| start(ends,j) <= k < ends[j] ==> #[trigger] row[k] != b' ')
+    &&& ends[5] as int + 1 < row.len()
+}
+
+/// Locate the six required prefix fields without shifting an empty field.
+pub(super) fn prefix_boundaries(row: &[u8]) -> (out: Option<[usize;6]>)
+    ensures out matches Some(ends) ==> fixed_fields(row@, ends@),
+{
+    let mut ends = [0usize; 6];
+    let mut field = 0usize;
+    let mut lo = 0usize;
+    let mut cursor = 0usize;
+    while cursor < row.len()
+        invariant field < 6, lo <= cursor <= row.len(),
+            lo as int == start(ends@, field as int),
+            forall|j: int| 0 <= j < field ==>
+                start(ends@,j) < (#[trigger] ends@[j]) < row.len() && row@[ends@[j] as int] == b' '
+                && (forall|k: int| start(ends@,j) <= k < ends@[j] ==> #[trigger] row@[k] != b' '),
+            forall|k: int| lo <= k < cursor ==> #[trigger] row@[k] != b' ',
+        decreases row.len() - cursor,
+    {
+        let next = cursor.saturating_add(1);
+        if row[cursor] == b' ' {
+            if lo == cursor {
+                return None;
+            }
+            let ghost before = ends@;
+            ends[field] = cursor;
+            assert forall|j: int| 0 <= j <= field implies
+                start(ends@,j) < (#[trigger] ends@[j]) < row.len() && row@[ends@[j] as int] == b' '
+                && (forall|k: int| start(ends@,j) <= k < ends@[j] ==> #[trigger] row@[k] != b' ') by {
+                assert(start(ends@,j) == start(before,j));
+            }
+            if field == 5 {
+                if next == row.len() {
+                    return None;
+                }
+                assert(fixed_fields(row@, ends@));
+                return Some(ends);
+            }
+            field = field.saturating_add(1);
+            lo = next;
+        }
+        cursor = next;
+    }
+    None
+}
+
 /// Locate the exact boundaries of the filesystem kind, source and super options.
 pub(super) fn suffix_boundaries(bytes: &[u8]) -> (out: Option<(usize,usize)>)
     ensures out matches Some((first,second)) ==> suffix_fields(bytes@, first as int, second as int),
