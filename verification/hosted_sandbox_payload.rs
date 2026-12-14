@@ -113,4 +113,20 @@ fn require_exact_missing_suffix<C, P: crate::mask_policy::SuffixPath<C>>(
 }
 
 
+fn require_exact_native_ancestor<P: Copy,A,C,E,O: crate::sandbox_ancestor::Pathfinder<P,A,C,E>>(
+    request: P, resolver: &O,
+) -> (out: Result<(A,Vec<C>),E>)
+    ensures forall|ancestor: A, suffix: Vec<C>| out == Ok((ancestor,suffix)) ==>
+        exists|visited: Seq<P>| visited.len() == suffix@.len() + 1
+            && visited[0] == request
+            && #[trigger] resolver.observed(visited.last(),crate::sandbox_ancestor::Observation::Resolved(ancestor))
+            && forall|i: int| 0 <= i < suffix@.len() ==> #[trigger]
+                resolver.observed(visited[i],crate::sandbox_ancestor::Observation::Missing {
+                    parent: visited[i+1], component: suffix@[i],
+                }),
+{
+    crate::sandbox_ancestor::find(request,resolver)
+}
+
+
 }

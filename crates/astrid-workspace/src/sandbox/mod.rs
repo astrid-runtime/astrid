@@ -5,6 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod ancestor;
 #[cfg(target_os = "linux")]
 mod bind_source;
 #[cfg(target_os = "linux")]
@@ -627,20 +629,33 @@ impl mask_policy::SuffixPath<OsString> for PathBuf {
 /// canonicalizing the nearest existing ancestor.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn resolve_sandbox_path(path: &Path) -> io::Result<PathBuf> {
-    let mut cursor = path;
-    let mut missing = Vec::new();
-    loop {
-        match cursor.canonicalize() {
-            Ok(mut resolved) => {
-                mask_policy::restore_suffix(&mut resolved, missing);
-                return Ok(resolved);
-            },
+    let (mut resolved, missing) = ancestor::find(path, &NativeAncestor)?;
+    mask_policy::restore_suffix(&mut resolved, missing);
+    Ok(resolved)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct NativeAncestor;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl<'a> ancestor::Pathfinder<&'a Path, PathBuf, OsString, io::Error> for NativeAncestor {
+    fn observe(
+        &self,
+        path: &'a Path,
+    ) -> ancestor::Observation<&'a Path, PathBuf, OsString, io::Error> {
+        use ancestor::Observation;
+        match path.canonicalize() {
+            Ok(resolved) => Observation::Resolved(resolved),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let name = cursor.file_name().ok_or(error.kind())?;
-                missing.push(name.to_os_string());
-                cursor = cursor.parent().ok_or(error.kind())?;
+                match (path.file_name(), path.parent()) {
+                    (Some(name), Some(parent)) => Observation::Missing {
+                        parent,
+                        component: name.to_os_string(),
+                    },
+                    _ => Observation::Refused(error.kind().into()),
+                }
             },
-            Err(error) => return Err(error),
+            Err(error) => Observation::Refused(error),
         }
     }
 }

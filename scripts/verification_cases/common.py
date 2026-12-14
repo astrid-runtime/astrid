@@ -201,6 +201,7 @@ INPUTS = [
     Path("crates/astrid-workspace/src/sandbox/bwrap_flags.rs"),
     Path("crates/astrid-workspace/src/sandbox/bind_source.rs"),
     Path("crates/astrid-workspace/src/sandbox/mask_policy.rs"),
+    Path("crates/astrid-workspace/src/sandbox/ancestor.rs"),
     Path("verification/hosted_mcp_peer.rs"),
     Path("crates/astrid-capsule/src/engine/mcp/network.rs"),
     Path("crates/astrid-mcp/src/server/stdio_policy.rs"),

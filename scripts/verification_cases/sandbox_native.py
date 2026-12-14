@@ -6,6 +6,12 @@ from .common import replace_once
 
 def defects():
     yield (
+        "native ancestor walk may start at an unrelated path",
+        Path("crates/astrid-workspace/src/sandbox/ancestor.rs"),
+        lambda text: replace_once(text, "&& visited[0] == request", "&& true"),
+        Path("verification/hosted_sandbox_payload.rs"),
+    )
+    yield (
         "native injection target may lose its unresolved suffix",
         Path("crates/astrid-workspace/src/sandbox/mask_policy.rs"),
         lambda text: replace_once(
