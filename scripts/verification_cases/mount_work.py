@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart Darwin snapshot may expose an uninitialized record",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(written) => written as int == reported as int && 0 < written < capacity,",
+            "Some(written) => 0 < written < capacity,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart Darwin row can carry unrelated raw field bytes",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
         lambda source: replace_once(

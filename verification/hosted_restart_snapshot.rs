@@ -233,6 +233,12 @@ fn require_native_linux_snapshot<E, Read, Invalid>(read: Read, invalid: Invalid)
     crate::restart_mount_row::read_mount_snapshot(read, invalid)
 }
 
+fn require_exact_native_prefix(reported: i32, capacity: usize) -> (out: Option<usize>)
+    ensures out matches Some(written) ==> written as int == reported as int && 0 < written < capacity,
+{
+    restart_snapshot::accepted_native_rows(reported, capacity)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

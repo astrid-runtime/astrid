@@ -20,6 +20,26 @@ pub(super) fn complete_count(written: usize, capacity: usize) -> (complete: bool
     written != 0 && written < capacity
 }
 
+/// Admit only the exact nonempty native prefix that fits below the supplied capacity.
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
+pub(super) fn accepted_native_rows(reported: i32, capacity: usize) -> (out: Option<usize>)
+    ensures match out {
+        Some(written) => written as int == reported as int && 0 < written < capacity,
+        None => reported <= 0 || reported as int >= capacity as int,
+    },
+{
+    if reported <= 0 {
+        return None;
+    }
+    #[expect(clippy::cast_sign_loss, reason = "only positive native row counts reach conversion")]
+    let written = reported as usize;
+    if complete_count(written, capacity) {
+        Some(written)
+    } else {
+        None
+    }
+}
+
 /// Return the first terminating byte without reading past the supplied field.
 #[cfg(any(target_os = "macos", verus_keep_ghost))]
 pub(super) fn field_end(bytes: &[i8]) -> (end: Option<usize>)

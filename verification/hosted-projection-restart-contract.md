@@ -262,7 +262,7 @@ The callback receives the same retained launch record that supplied the
 applicable role set.
 macOS obtains the snapshot with the nonblocking kernel mount-table API.
 The checked count admits only a nonempty result smaller than the allocated
-capacity. The checked retry selects the first admitted snapshot or preserves
+capacity and passes the exact returned count to the initialized-prefix adapter. The checked retry selects the first admitted snapshot or preserves
 an observation error. Four incomplete reads withhold the snapshot.
 The checked projection sends every row of that first accepted snapshot,
 in native order, to the Darwin decoder. One row error withholds the

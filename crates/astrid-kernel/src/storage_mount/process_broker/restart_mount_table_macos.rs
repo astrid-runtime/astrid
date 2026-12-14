@@ -7,7 +7,7 @@ use std::{ffi::c_int, io, mem::MaybeUninit};
 use nix::libc::{MNT_NOWAIT, getfsstat, statfs};
 
 use super::super::restart_snapshot::{
-    MountRowError, complete_count, decode_darwin_mount_row, observe_projected_snapshot,
+    MountRowError, accepted_native_rows, decode_darwin_mount_row, observe_projected_snapshot,
 };
 use super::MountRow;
 
@@ -58,10 +58,9 @@ fn snapshot() -> io::Result<Option<Vec<MaybeUninit<statfs>>>> {
     if written < 0 {
         return Err(io::Error::last_os_error());
     }
-    let written = usize::try_from(written).map_err(io::Error::other)?;
-    if !complete_count(written, capacity) {
+    let Some(written) = accepted_native_rows(written, capacity) else {
         return Ok(None);
-    }
+    };
     // SAFETY: the OS reported fewer initialized rows than the reserved capacity.
     unsafe { rows.set_len(written) };
     Ok(Some(rows))
@@ -87,6 +86,21 @@ fn decode_row(entry: &MaybeUninit<statfs>) -> io::Result<MountRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_exact_fitting_native_prefix_is_admitted() {
+        for (reported, capacity, expected) in [
+            (-1, 4, None),
+            (0, 4, None),
+            (1, 4, Some(1)),
+            (3, 4, Some(3)),
+            (4, 4, None),
+            (5, 4, None),
+            (i32::MAX, 4, None),
+        ] {
+            assert_eq!(accepted_native_rows(reported, capacity), expected);
+        }
+    }
 
     #[test]
     fn raw_darwin_fields_bind_the_recovery_row() {
