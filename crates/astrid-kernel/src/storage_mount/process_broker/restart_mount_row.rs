@@ -1,6 +1,7 @@
 //! Decode one Linux mountinfo row into restart observations.
 use super::{
-    restart_mount_framing::{field_separator, prefix_boundaries, suffix_boundaries},
+    restart_mount_framing::{field_separator, prefix_boundaries, read_rows, suffix_boundaries},
+    restart_mount_lookup::{LinuxAttachment, MountRow},
     restart_mount_number::parse_mount_number,
     restart_mount_optional::scan_optional_fields,
     restart_mount_path::decode_path,
@@ -8,11 +9,12 @@ use super::{
 };
 #[cfg(verus_keep_ghost)]
 use super::{
-    restart_mount_framing::{fixed_fields, separator_at, suffix_fields},
+    restart_mount_framing::{fixed_fields, framed, row_bounds, separator_at, start, suffix_fields},
     restart_mount_number::decimal,
     restart_mount_optional::optional_evidence,
     restart_mount_path::decode,
 };
+use std::num::NonZeroU64;
 use vstd::{
     prelude::*,
     slice::{slice_subrange, slice_to_vec},
@@ -157,6 +159,84 @@ pub(super) fn decode_mount_row(line: &[u8]) -> (out: Option<DecodedMountRow>)
     assert(line@.take(id_end as int) =~= line@.subrange(0, id_end as int));
     assert(binds_row(line@, decoded, ends@, sep as int, first as int, second as int));
     Some(decoded)
+}
+
+pub(super) open spec fn row_observations(
+    bytes: Seq<u8>, row: MountRow, ends: Seq<usize>, sep: int, first: int, second: int,
+) -> bool {
+    row.linux_attachment matches Some(attachment) && binds_row(bytes, DecodedMountRow {
+        id: attachment.id.get(), parent: attachment.parent.get(), shared: attachment.shared,
+        path: row.path, fuse_source: row.fuse_source,
+    }, ends, sep, first, second)
+}
+
+pub(super) open spec fn parsed_row(bytes: Seq<u8>, row: MountRow) -> bool {
+    exists|ends: Seq<usize>, sep: int, first: int, second: int|
+        #[trigger] row_observations(bytes, row, ends, sep, first, second)
+}
+
+pub(super) fn parse_row(line: &[u8]) -> (out: Option<MountRow>)
+    ensures out matches Some(row) ==> parsed_row(line@, row),
+{
+    let decoded = decode_mount_row(line)?;
+    let id = NonZeroU64::new(decoded.id)?;
+    let parent = NonZeroU64::new(decoded.parent)?;
+    let ghost original = decoded;
+    let row = MountRow {
+        linux_attachment: Some(LinuxAttachment { id, parent, shared: decoded.shared }),
+        path: decoded.path,
+        fuse_source: decoded.fuse_source,
+        #[cfg(target_os = "macos")]
+        fskit_source: None,
+    };
+    proof {
+        let (ends, sep, first, second) = choose|ends: Seq<usize>, sep: int, first: int, second: int|
+            #[trigger] binds_row(line@, original, ends, sep, first, second);
+        assert(row_observations(line@, row, ends, sep, first, second));
+        assert(parsed_row(line@, row));
+    }
+    Some(row)
+}
+
+pub(super) open spec fn exact_table(
+    bytes: Seq<u8>, rows: Seq<MountRow>, ends: Seq<usize>,
+) -> bool {
+    &&& bytes.len() > 0 && bytes.last() == b'\n'
+    &&& framed(bytes, ends, bytes.len() as usize)
+    &&& rows.len() == ends.len()
+    &&& forall|i: int| 0 <= i < ends.len() ==>
+        #[trigger] parsed_row(bytes.subrange(start(ends, i), ends[i] as int), rows[i])
+}
+
+/// Decode all rows from the same complete native table read.
+pub(super) fn decode_mount_table<E, Invalid: Copy + Fn() -> E>(bytes: &[u8], invalid: Invalid)
+    -> (out: Result<Vec<MountRow>, E>)
+    requires invalid.requires(()),
+    ensures out matches Ok(rows) ==> exists|ends: Seq<usize>| #[trigger] exact_table(bytes@, rows@, ends),
+{
+    let row_error = invalid;
+    let parse = |table: &[u8], lo: usize, hi: usize| -> (row: Result<MountRow, E>)
+        requires lo <= hi <= table.len(), row_error.requires(()),
+        ensures row matches Ok(value) ==> parsed_row(table@.subrange(lo as int, hi as int), value),
+    {
+        match parse_row(slice_subrange(table, lo, hi)) {
+            Some(row) => Ok(row),
+            None => Err(row_error()),
+        }
+    };
+    let rows = read_rows(bytes, parse, invalid)?;
+    proof {
+        let ends = choose|ends: Seq<usize>| framed(bytes@, ends, bytes.len()) && ends.len() == rows@.len()
+            && forall|i: int| 0 <= i < ends.len() ==>
+                #[trigger] parse.ensures((bytes, start(ends,i) as usize, ends[i]), Ok(rows@[i]));
+        assert forall|i: int| 0 <= i < ends.len() implies
+            #[trigger] parsed_row(bytes@.subrange(start(ends, i), ends[i] as int), rows@[i]) by {
+            row_bounds(bytes@, ends, bytes.len(), i);
+            assert(parse.ensures((bytes, start(ends,i) as usize, ends[i]), Ok(rows@[i])));
+        }
+        assert(exact_table(bytes@, rows@, ends));
+    }
+    Ok(rows)
 }
 
 }

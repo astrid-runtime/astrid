@@ -1,7 +1,5 @@
 //! Read-only native mount-table evidence for restart diagnostics.
 
-#[cfg(any(target_os = "linux", test))]
-use super::restart_mount_lookup::LinuxAttachment;
 use super::restart_mount_lookup::MountRow;
 use std::{ffi::OsStr, io, os::unix::ffi::OsStrExt as _, path::Path};
 
@@ -30,11 +28,7 @@ impl MountTable {
 
     #[cfg(any(target_os = "linux", test))]
     pub(super) fn parse(bytes: &[u8]) -> io::Result<Self> {
-        let rows = super::restart_mount_framing::read_rows(
-            bytes,
-            |table, lo, hi| parse_row(&table[lo..hi]),
-            invalid_table,
-        )?;
+        let rows = super::restart_mount_row::decode_mount_table(bytes, invalid_table)?;
         Ok(Self { rows })
     }
 
@@ -99,22 +93,9 @@ impl MountTable {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 fn parse_row(line: &[u8]) -> io::Result<MountRow> {
-    let decoded = super::restart_mount_row::decode_mount_row(line).ok_or_else(invalid_table)?;
-    let id = std::num::NonZeroU64::new(decoded.id).ok_or_else(invalid_table)?;
-    let parent = std::num::NonZeroU64::new(decoded.parent).ok_or_else(invalid_table)?;
-    Ok(MountRow {
-        linux_attachment: Some(LinuxAttachment {
-            id,
-            parent,
-            shared: decoded.shared,
-        }),
-        path: decoded.path,
-        fuse_source: decoded.fuse_source,
-        #[cfg(target_os = "macos")]
-        fskit_source: None,
-    })
+    super::restart_mount_row::parse_row(line).ok_or_else(invalid_table)
 }
 
 #[cfg(test)]
@@ -587,6 +568,47 @@ mod tests {
         ] {
             assert!(MountTable::parse(row.as_bytes()).is_err(), "{row:?}");
         }
+    }
+
+    #[test]
+    fn parsed_snapshot_retains_rows_in_native_order() {
+        let table = MountTable::parse(
+            concat!(
+                "26 24 0:3 / /last rw - ext4 /dev/last rw\n",
+                "24 1 0:2 / /first rw shared:7 - ext4 /dev/root rw\n",
+                "25 24 0:4 / /middle rw - fuse.astrid lease-25 rw\n",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let rows: Vec<_> = table
+            .rows
+            .iter()
+            .map(|row| {
+                let attachment = row.linux_attachment.as_ref().unwrap();
+                (
+                    attachment.id.get(),
+                    attachment.parent.get(),
+                    attachment.shared,
+                    row.path.as_slice(),
+                    row.fuse_source.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (26, 24, false, b"/last".as_slice(), None),
+                (24, 1, true, b"/first".as_slice(), None),
+                (
+                    25,
+                    24,
+                    false,
+                    b"/middle".as_slice(),
+                    Some(b"lease-25".as_slice())
+                ),
+            ]
+        );
     }
 
     #[test]

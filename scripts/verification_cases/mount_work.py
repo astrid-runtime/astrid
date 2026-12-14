@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart snapshot can return rows unrelated to native table bytes",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_row.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures out matches Ok(rows) ==> exists|ends: Seq<usize>| #[trigger] exact_table(bytes@, rows@, ends),",
+            "ensures true,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart mount observation may report absence at an occupied path",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
         lambda source: replace_once(

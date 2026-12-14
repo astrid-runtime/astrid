@@ -268,7 +268,8 @@ checked FSKit lookup attributes ownership only to the unique row at the
 exact mount path whose source equals the recorded resource path. Linux
 frames the process mount table with a checked newline scan. A successful
 read represents every complete row in order and withholds the whole table
-if any row fails to parse. The checked production row decoder binds the mount
+if any row fails to parse. The checked table decoder connects the observed
+rows used by recovery to those exact native byte ranges. The checked production row decoder binds the mount
 and parent IDs, decoded mountpoint, sharing flag, and optional FUSE source
 to the same row. It validates the six fixed fields, the decimal device
 pair, the first standalone separator, and exactly three suffix fields.

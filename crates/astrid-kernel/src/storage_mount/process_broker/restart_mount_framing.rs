@@ -22,6 +22,13 @@ pub(super) open spec fn start(ends: Seq<usize>, j: int) -> int {
     if j == 0 { 0 } else { ends[j-1] as int + 1 }
 }
 
+pub(super) proof fn row_bounds(bytes: Seq<u8>, ends: Seq<usize>, limit: usize, i: int)
+    requires framed(bytes, ends, limit), 0 <= i < ends.len(),
+    ensures 0 <= start(ends, i) <= ends[i] < limit,
+{
+    reveal(framed);
+}
+
 proof fn extend_frames(bytes: Seq<u8>, prior: Seq<usize>, cursor: usize)
     requires bytes.len() <= usize::MAX, cursor < bytes.len(), framed(bytes, prior, cursor), bytes[cursor as int] == b'\n',
     ensures framed(bytes, prior.push(cursor), cursor.saturating_add(1)),

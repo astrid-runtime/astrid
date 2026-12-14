@@ -200,6 +200,15 @@ fn require_unstacked_fskit_resource(
     crate::restart_mount_lookup::fskit_resource_row(rows, path, resource)
 }
 
+fn require_exact_linux_mount_table(
+    bytes: &[u8],
+) -> (out: Result<Vec<crate::restart_mount_lookup::MountRow>, ()>)
+    ensures out matches Ok(rows) ==> exists|ends: Seq<usize>|
+        #[trigger] crate::restart_mount_row::exact_table(bytes@, rows@, ends),
+{
+    crate::restart_mount_row::decode_mount_table(bytes, || ())
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)
