@@ -1,5 +1,6 @@
-//! Startup must reclaim one exited projection and leave a live parent in place.
-//! The test records both through the production helpers and does not relocate.
+//! Startup must reclaim one exited projection and leave a complete projection
+//! whose parent is alive in place. The test records both through the
+//! production helpers and does not relocate.
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +26,8 @@ struct RetainedProjection {
     root: PathBuf,
     name: String,
     parent: RecordedProcess,
+    /// Recorded and reaped, so only the live parent keeps this projection.
+    providers: [RecordedProcess; 2],
 }
 
 #[cfg(unix)]
@@ -36,13 +39,13 @@ async fn startup_reclaims_an_exited_projection_and_keeps_a_live_parent() {
     astrid_core::platform_fs::ensure_private_directory(&storage).expect("process storage");
 
     let exited = record_exited_projection(&storage).await;
-    let retained = record_live_projection(&storage);
+    let retained = record_live_projection(&storage).await;
     assert_recorded_outcomes(&exited, &retained);
 
     let retained_record =
         std::fs::read(retained.root.join(super::RECORD_NAME)).expect("live launch record");
+    let retained_receipts = retained_receipt_bytes(&retained);
     let retained_listing = entry_names(&retained.root);
-    assert_eq!(retained_listing, layout_listing());
     assert_eq!(entry_names(&exited.root), receipt_listing());
     let mut storage_before = vec![exited.name.clone(), retained.name.clone()];
     storage_before.sort();
@@ -54,13 +57,14 @@ async fn startup_reclaims_an_exited_projection_and_keeps_a_live_parent() {
         !exited.root.exists(),
         "exited projection root was not removed"
     );
-    assert_eq!(entry_names(&storage), vec![retained.name]);
+    assert_eq!(entry_names(&storage), vec![retained.name.clone()]);
     assert!(retained.root.is_dir(), "live projection root was removed");
     assert_eq!(
         std::fs::read(retained.root.join(super::RECORD_NAME)).expect("retained launch record"),
         retained_record
     );
     assert_eq!(entry_names(&retained.root), retained_listing);
+    assert_eq!(retained_receipt_bytes(&retained), retained_receipts);
 }
 
 fn assert_recorded_outcomes(exited: &ExitedProjection, retained: &RetainedProjection) {
@@ -78,6 +82,12 @@ fn assert_recorded_outcomes(exited: &ExitedProjection, retained: &RetainedProjec
         super::observe_process(retained.parent.pid, &retained.parent.start),
         super::ProcessObservation::SameInstance
     );
+    for provider in &retained.providers {
+        assert!(
+            super::observe_process(provider.pid, &provider.start).original_instance_is_gone(),
+            "retained provider is still the recorded instance"
+        );
+    }
 }
 
 async fn record_exited_projection(storage: &Path) -> ExitedProjection {
@@ -115,18 +125,46 @@ async fn record_exited_projection(storage: &Path) -> ExitedProjection {
     recorded
 }
 
-fn record_live_projection(storage: &Path) -> RetainedProjection {
+async fn record_live_projection(storage: &Path) -> RetainedProjection {
     let projection = uuid::Uuid::new_v4();
     let root = private_root(storage, projection);
     let layout = prepare_process_mount_layout(&root, StateOwner::System).expect("live layout");
     let pid = std::process::id();
     let start = live_start(pid);
     super::record_launch(&root, projection, pid, &start, &layout).expect("record live launch");
+    // A complete projection whose providers have exited: only the live parent
+    // separates it from the exited one.
+    let (mut workspace, mut owner) = (
+        record_provider_process(&layout.workspace, pid, &start),
+        record_provider_process(&layout.home, pid, &start),
+    );
+    let providers = [
+        RecordedProcess {
+            pid: workspace.pid,
+            start: workspace.start,
+        },
+        RecordedProcess {
+            pid: owner.pid,
+            start: owner.start,
+        },
+    ];
+    reap(&mut workspace.child).await;
+    reap(&mut owner.child).await;
     RetainedProjection {
         root,
         name: projection.simple().to_string(),
         parent: RecordedProcess { pid, start },
+        providers,
     }
+}
+
+fn retained_receipt_bytes(retained: &RetainedProjection) -> Vec<Vec<u8>> {
+    [
+        super::ProviderRole::Workspace.receipt_name(),
+        super::ProviderRole::Owner.receipt_name(),
+    ]
+    .map(|leaf| std::fs::read(retained.root.join(leaf)).expect("live provider receipt"))
+    .to_vec()
 }
 
 struct ProviderChild {
@@ -218,14 +256,6 @@ fn entry_names(directory: &Path) -> Vec<String> {
         .collect::<Vec<_>>();
     names.sort();
     names
-}
-
-fn layout_listing() -> Vec<String> {
-    sorted_names([
-        super::RECORD_NAME,
-        super::WORKSPACE_MOUNTPOINT,
-        super::OWNER_MOUNTPOINT,
-    ])
 }
 
 fn receipt_listing() -> Vec<String> {
