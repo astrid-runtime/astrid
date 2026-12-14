@@ -15,6 +15,15 @@ def defects():
     sleep = Path("crates/astrid-capsule/src/engine/wasm/host/sys/sleep_admission.rs")
     return [
         (
+            "restart can clear a reclaim boundary without its drained checkpoint observation",
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+            lambda text: replace_once(
+                text,
+                "parent(&snapshot, target), paths(&snapshot, target), checkpoint(&snapshot, target),",
+                "parent(&snapshot, target), paths(&snapshot, target), true,",
+            ),
+        ),
+        (
             "restart probes a projection under unclear mount observations",
             Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
             lambda text: replace_once(

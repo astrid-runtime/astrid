@@ -303,20 +303,21 @@ pub(super) fn reclaim_unmounted_unix(
     canonical_directory: &Path,
     projection: uuid::Uuid,
 ) -> io::Result<ReclaimProgress> {
+    let target = (canonical_directory, projection);
     let verify_mount_boundary = || {
-        let mounts = super::MountTable::read()?;
-        if !super::super::restart_identity::reclaim_mutation_boundary_clear(
-            mounts.at(canonical_directory) == super::MountObservation::Absent,
-            super::reclaim_observation_clear(canonical_directory, &mounts, projection),
-            mounts.at(&canonical_directory.join(drained_name(projection)))
-                == super::MountObservation::Absent,
-        ) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "reclaim mount boundary changed",
-            ));
-        }
-        Ok(())
+        super::super::restart_identity::check_fresh_reclaim_boundary(
+            &target,
+            super::MountTable::read,
+            |mounts, &(directory, _)| mounts.at(directory) == super::MountObservation::Absent,
+            |mounts, &(directory, projection)| {
+                super::reclaim_observation_clear(directory, mounts, projection)
+            },
+            |mounts, &(directory, projection)| {
+                mounts.at(&directory.join(drained_name(projection)))
+                    == super::MountObservation::Absent
+            },
+            || io::Error::new(io::ErrorKind::InvalidData, "reclaim mount boundary changed"),
+        )
     };
     if let Some(progress) = resume_unix_receipts(directory, projection, verify_mount_boundary)? {
         return Ok(progress);

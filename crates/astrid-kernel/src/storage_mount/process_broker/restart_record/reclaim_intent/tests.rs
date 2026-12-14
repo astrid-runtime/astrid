@@ -6,6 +6,56 @@ use crate::storage_mount::process_broker::restart_record::{
     read_launch, record_launch, tests::prepare_test_layout,
 };
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn fresh_reclaim_boundary_uses_one_snapshot_for_the_selected_projection() {
+    use super::super::super::restart_identity::check_fresh_reclaim_boundary;
+    use std::cell::Cell;
+
+    let target = ("process-storage", uuid::Uuid::new_v4());
+    let calls = Cell::new(0);
+    for outcome in [
+        Err("read failed"),
+        Ok((false, true, true)),
+        Ok((true, false, true)),
+        Ok((true, true, false)),
+        Ok((true, true, true)),
+    ] {
+        let read = || {
+            calls.set(calls.get() + 1);
+            outcome
+        };
+        let result = check_fresh_reclaim_boundary(
+            &target,
+            read,
+            |snapshot, selected| {
+                assert_eq!(*selected, target);
+                snapshot.0
+            },
+            |snapshot, selected| {
+                assert_eq!(*selected, target);
+                snapshot.1
+            },
+            |snapshot, selected| {
+                assert_eq!(*selected, target);
+                snapshot.2
+            },
+            || "boundary changed",
+        );
+        assert_eq!(
+            result,
+            outcome.and_then(|flags| {
+                if flags == (true, true, true) {
+                    Ok(())
+                } else {
+                    Err("boundary changed")
+                }
+            })
+        );
+    }
+    assert_eq!(calls.get(), 5);
+}
+
 #[test]
 fn failed_mount_check_prevents_removal_of_the_recorded_target() {
     use super::super::super::restart_identity::mutate_after_mount_check;
