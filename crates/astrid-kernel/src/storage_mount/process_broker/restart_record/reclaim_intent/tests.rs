@@ -1,4 +1,7 @@
 use super::*;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "tests/boundary_replay.rs"]
+mod boundary_replay;
 use crate::storage_mount::process_broker::restart_record::{
     read_launch, record_launch, tests::prepare_test_layout,
 };
