@@ -535,13 +535,14 @@ impl PrincipalProfileCache {
             ));
         }
         let path = self.astrid_home.profile_path(principal);
-        let profile = self.load_consent_profile(principal)?;
-
-        if expected.is_some_and(|admitted| admitted.as_ref() != &profile) {
-            return Err(ProfileError::Invalid(
-                "principal profile changed on disk during consent".into(),
-            ));
-        }
+        let profile = command::admit_loaded(
+            self.load_consent_profile(principal)?,
+            expected.map(Arc::as_ref),
+            PartialEq::eq,
+        )
+        .ok_or_else(|| {
+            ProfileError::Invalid("principal profile changed on disk during consent".into())
+        })?;
         command::on_current_profile(profile, devices, current_consent_device, |profile| {
             command::publish_grant(
                 profile,

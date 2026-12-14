@@ -3,6 +3,23 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Validate a newly loaded snapshot against the profile pinned at consent.
+pub(super) fn admit_loaded<P>(loaded: P, expected: Option<&P>,
+    equivalent: impl FnOnce(&P,&P)->bool,
+) -> (out: Option<P>)
+    requires expected matches Some(pinned) ==> equivalent.requires((pinned,&loaded)),
+    ensures match expected {
+        None => out == Some(loaded),
+        Some(pinned) => (out == Some(loaded) && equivalent.ensures((pinned,&loaded),true))
+            || (out.is_none() && equivalent.ensures((pinned,&loaded),false)),
+    },
+{
+    match expected {
+        Some(pinned) if !equivalent(pinned,&loaded) => None,
+        _ => Some(loaded),
+    }
+}
+
 pub(super) fn on_current_profile<P, S: Copy, R, Check, Commit>(
     profile: P, devices: [S; 2], current: Check, commit: Commit,
 ) -> (result: Option<R>)

@@ -7,6 +7,12 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "egress persistence may admit a different disk-loaded profile",
+        Path("crates/astrid-capsule/src/profile_cache/command.rs"),
+        lambda text: replace_once(text, "Some(pinned) if !equivalent(pinned,&loaded) => None,", "Some(_) => Some(loaded),"),
+        Path("crates/astrid-capsule/src/profile_cache/command.rs"),
+    )
+    yield (
         "command transaction may ignore a retired responder on the loaded profile",
         Path("crates/astrid-capsule/src/profile_cache/command.rs"),
         lambda text: replace_once(text, "&& current(&profile, devices[1])", ""),

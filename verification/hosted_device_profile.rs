@@ -253,6 +253,16 @@ fn egress_transaction(profile:u64, capsule:u64, endpoint:u64, existing:Option<(u
     grant_transaction(profile,(capsule,endpoint),present,saved)
 }
 
+/// The selected egress snapshot must still equal the pinned snapshot's value.
+fn pinned_egress_profile(loaded:u64,pinned:Option<&u64>) -> (out:Option<u64>)
+    ensures out == if pinned matches Some(expected) && *expected != loaded { None } else { Some(loaded) },
+{
+    crate::profile_command::admit_loaded(loaded,pinned,
+        |expected:&u64,current:&u64| -> (r:bool) ensures r == (*expected == *current) {
+            *expected == *current
+        })
+}
+
 spec fn fenced(owner:&str,key:&str,retire:Option<(&str,&str)>) -> bool {
     retire matches Some((who,which)) && who@ == owner@ && which@ == key@
 }
