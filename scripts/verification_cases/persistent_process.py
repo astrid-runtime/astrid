@@ -6,6 +6,12 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent log backpressure loses the original buffer",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/log_window.rs"),
+        lambda text: replace_once(text, "out.is_none() && final(buffer)@ == old(buffer)@", "out.is_none()"),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent log producer loses its stream direction",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/log_window.rs"),
         lambda text: replace_once(text, " && direction == stdout &&", " &&"),

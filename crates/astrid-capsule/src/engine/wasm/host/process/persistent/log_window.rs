@@ -32,6 +32,26 @@ pub(super) fn route_prefix(chunk:&[u8], count:usize, stdout:bool)
     Some((stdout,bytes))
 }
 
+/// A backpressured chunk leaves the ring unchanged. Otherwise retain the newest bytes.
+pub(super) fn append(buffer:&mut VecDeque<u8>, incoming:&[u8], capacity:usize, backpressure:bool)
+    -> (out:Option<usize>)
+    ensures ({
+        let joined = old(buffer)@ + incoming@;
+        if backpressure && joined.len() > capacity {
+            out.is_none() && final(buffer)@ == old(buffer)@
+        } else {
+            let evicted = if joined.len() > capacity { (joined.len() - capacity) as int } else { 0 };
+            out matches Some(count) && count == evicted && final(buffer)@ == joined.skip(evicted)
+        }
+    }),
+{
+    let before = buffer.len();
+    if backpressure && (before > capacity || incoming.len() > capacity - before) {
+        return None;
+    }
+    Some(spawn_admission::append_log_bytes(buffer,incoming,capacity))
+}
+
 /// Consume the retained bytes and advance their absolute cursor without wrapping.
 pub(super) fn drain(buffer:&mut VecDeque<u8>, front:&mut u64) -> (out:Vec<u8>)
     ensures out@ == old(buffer)@, final(buffer)@.len() == 0,

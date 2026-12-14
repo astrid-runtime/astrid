@@ -127,6 +127,22 @@ fn persistent_log_publish<'a>(
     Some((crate::process_log_window::select(stdout,stderr,direction),bytes))
 }
 
+/// Backpressure commits all of the reported bytes or leaves the original buffer intact.
+fn persistent_log_backpressure(
+    ring:&mut std::collections::VecDeque<u8>, chunk:&[u8], count:usize, capacity:usize,
+) -> (out:Option<usize>)
+    ensures ({
+        if count <= chunk@.len() && old(ring)@.len() + count <= capacity {
+            out == Some(0) && final(ring)@ == old(ring)@ + chunk@.take(count as int)
+        } else {
+            out.is_none() && final(ring)@ == old(ring)@
+        }
+    }),
+{
+    let (_,bytes) = crate::process_log_window::route_prefix(chunk,count,true)?;
+    crate::process_log_window::append(ring,bytes,capacity,true)
+}
+
 /// Draining one stream cannot send its bytes to the other stream's reply.
 fn persistent_log_drain(
     stdout:&mut std::collections::VecDeque<u8>,

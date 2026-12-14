@@ -69,25 +69,17 @@ impl LogRing {
     /// always fit in an empty ring (otherwise backpressure would never accept
     /// it); see `entry::READER_CHUNK_BYTES`.
     pub(super) fn push(&mut self, bytes: &[u8]) -> bool {
-        match self.overflow {
-            Overflow::Backpressure => {
-                if self.buf.len() + bytes.len() > self.cap {
-                    return false;
-                }
-                self.buf.extend(bytes);
-                true
-            },
-            Overflow::DropOldest => {
-                self.buf.extend(bytes);
-                if self.buf.len() > self.cap {
-                    let excess = self.buf.len() - self.cap;
-                    self.buf.drain(..excess);
-                    self.front_offset = self.front_offset.saturating_add(excess as u64);
-                    self.overflow_dropped = self.overflow_dropped.saturating_add(excess as u64);
-                }
-                true
-            },
-        }
+        let Some(evicted) = super::log_window::append(
+            &mut self.buf,
+            bytes,
+            self.cap,
+            matches!(self.overflow, Overflow::Backpressure),
+        ) else {
+            return false;
+        };
+        self.front_offset = self.front_offset.saturating_add(evicted as u64);
+        self.overflow_dropped = self.overflow_dropped.saturating_add(evicted as u64);
+        true
     }
 
     /// Drain both retained streams while their caller holds the core lock.

@@ -120,9 +120,11 @@ pub(super) fn drain_log_bytes(buffer: &mut VecDeque<u8>) -> (out: Vec<u8>)
 
 /// Keep the newest bytes of the stream, in production arrival order.
 pub(super) fn append_log_bytes(buffer: &mut VecDeque<u8>, incoming: &[u8], capacity: usize)
+    -> (evicted: usize)
     ensures ({
         let joined = old(buffer)@ + incoming@;
-        final(buffer)@ == joined.skip(if joined.len() > capacity { (joined.len() - capacity) as int } else { 0 })
+        evicted == if joined.len() > capacity { (joined.len() - capacity) as int } else { 0 }
+            && final(buffer)@ == joined.skip(evicted as int)
     }),
 {
     let ghost old_bytes = buffer@;
@@ -148,6 +150,7 @@ pub(super) fn append_log_bytes(buffer: &mut VecDeque<u8>, incoming: &[u8], capac
         removed += 1;
         assert(buffer@ =~= joined.skip(removed as int));
     }
+    excess
 }
 
 #[cfg(verus_keep_ghost)]
