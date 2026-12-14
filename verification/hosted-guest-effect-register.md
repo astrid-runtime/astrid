@@ -108,8 +108,10 @@ both to match the watcher before consulting the device session, and the
 watcher checks owner retirement before admission. The subscription path
 resolves the requested listener, holds its device admission through watcher
 publication, and passes that listener's weak handles and binding into the
-watcher constructor. Wasmtime links the resulting pollable to the watcher’s
-table entry. The watcher resolves both weak resources before proceeding,
+watcher constructor. The native adapter passes the exact inserted watcher
+representation in owned mode to Wasmtime. On successful publication the
+pollable owns that private parent. On allocation failure the registration
+path requests cleanup of that same watcher. The watcher resolves both weak resources before proceeding,
 then decides whether to start a fresh accept from its current admission and
 the locked pending slot. The proof connects both selectors and excludes
 another accept while a reserved connection remains in that slot. PR #2607's cancellable poll

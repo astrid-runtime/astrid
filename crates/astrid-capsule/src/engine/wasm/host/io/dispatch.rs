@@ -37,6 +37,16 @@ pub(super) fn subscribe<T,H,E,F:FnOnce(T,u32,bool)->Result<H,E>>(
     create(table,parent,false)
 }
 
+/// A published watcher is the private parent owned by its pollable.
+pub(crate) fn subscribe_owned<T,H,E,F:FnOnce(T,u32,bool)->Result<H,E>>(
+    table:T, parent:u32, create:F,
+) -> (out:Result<H,E>)
+    requires create.requires((table,parent,true)),
+    ensures create.ensures((table,parent,true),out),
+{
+    create(table,parent,true)
+}
+
 /// Release the original native result only while the caller remains live.
 pub(super) fn disclose<R>(cancelled:bool, retired:bool, observed:R) -> (out:Option<R>)
     ensures out == if cancelled || retired { None } else { Some(observed) },

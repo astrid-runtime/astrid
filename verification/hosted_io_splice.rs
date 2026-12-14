@@ -71,6 +71,16 @@ fn resolve_poll_request<L:Fn(&u64,&u32)->Result<(),u32>>(
     out
 }
 
+/// Native watcher publication transfers the exact private parent to its child.
+fn watcher_parent_custody<E,F:FnOnce(u64,u32,bool)->Result<u32,E>>(
+    table:u64, parent:u32, create:F,
+) -> (out:Result<u32,E>)
+    requires create.requires((table,parent,true)),
+    ensures create.ensures((table,parent,true),out),
+{
+    crate::io_dispatch::subscribe_owned(table,parent,create)
+}
+
 fn disclose_immediate_readiness<E>(observed: Result<bool, E>, retired: bool) -> (ready: bool)
     ensures ready == (!retired && observed == Ok(true)),
 {

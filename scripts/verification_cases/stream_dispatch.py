@@ -9,6 +9,11 @@ def defects():
     splice = Path("crates/astrid-capsule/src/engine/wasm/host/io/splice.rs")
     splice_trace = Path("verification/hosted_io_splice.rs")
     yield (
+        "private watcher is published as a borrowed parent",
+        Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
+        lambda s: replace_once(s, "{\n    create(table,parent,true)\n}", "{\n    create(table,parent,false)\n}"),
+    )
+    yield (
         "TCP watcher starts a fresh accept despite a pending connection",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/reservation.rs"),
         lambda s: replace_once(s, "else if reserved {ReadinessStart::Reserved}", "else if false {ReadinessStart::Reserved}"),

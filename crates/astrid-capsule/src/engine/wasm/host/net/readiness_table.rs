@@ -3,6 +3,7 @@
 use wasmtime::component::{Resource, ResourceTable};
 use wasmtime_wasi::p2::{DynPollable, Pollable};
 
+use super::super::io::dispatch;
 use super::reservation::{ReadinessTable, register_readiness};
 
 impl<W: Pollable> ReadinessTable<W, u32, Resource<DynPollable>, wasmtime::Error> for ResourceTable {
@@ -11,7 +12,14 @@ impl<W: Pollable> ReadinessTable<W, u32, Resource<DynPollable>, wasmtime::Error>
     }
 
     fn subscribe_watcher(&mut self, parent: u32) -> wasmtime::Result<Resource<DynPollable>> {
-        wasmtime_wasi::p2::subscribe(self, Resource::<W>::new_own(parent))
+        dispatch::subscribe_owned(self, parent, |table, rep, owned| {
+            let parent = if owned {
+                Resource::<W>::new_own(rep)
+            } else {
+                Resource::new_borrow(rep)
+            };
+            wasmtime_wasi::p2::subscribe(table, parent)
+        })
     }
 
     fn discard_watcher(&mut self, parent: u32) {
