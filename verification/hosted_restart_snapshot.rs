@@ -24,6 +24,14 @@ fn require_exact_fskit_row(
     restart_snapshot::classify_row(path, source, filesystem)
 }
 
+fn require_native_fuse_root(root: &[u8], filesystem: &[u8]) -> (out: bool)
+    ensures out ==> root@ == seq![47u8],
+        out ==> filesystem@ == seq![102u8,117u8,115u8,101u8]
+            || filesystem@ == seq![102u8,117u8,115u8,101u8,46u8,97u8,115u8,116u8,114u8,105u8,100u8],
+{
+    restart_snapshot::linux_fuse_root(root, filesystem)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

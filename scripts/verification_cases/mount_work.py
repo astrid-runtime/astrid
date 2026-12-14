@@ -6,6 +6,14 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart Linux FUSE evidence may come from a mounted subdirectory",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
+        lambda source: replace_once(
+            source, "root@ == seq![47u8] && (", "true && (",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart mount field may select a later terminator",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
         lambda source: replace_once(

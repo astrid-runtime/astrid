@@ -34,7 +34,7 @@ mod restart_identity;
 mod restart_mount_table;
 #[cfg(any(unix, windows))]
 mod restart_record;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos", all(unix, test)))]
 mod restart_snapshot;
 #[cfg(any(unix, windows))]
 mod stop_confirmation;

@@ -95,7 +95,7 @@ impl MountTable {
                 linux_attachment: Some(LinuxAttachment { id, parent, shared }),
                 path: decode_path(path)?,
                 // Direct kernel and fusermount paths can report different type strings.
-                fuse_source: (root == b"/" && matches!(filesystem, b"fuse" | b"fuse.astrid"))
+                fuse_source: super::restart_snapshot::linux_fuse_root(&root, filesystem)
                     .then(|| source.to_vec()),
                 #[cfg(target_os = "macos")]
                 fskit_source: None,

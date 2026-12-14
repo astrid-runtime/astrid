@@ -8,8 +8,10 @@ use crate::process_restart_identity::record_bytes_equal;
 
 verus! {
 
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
 pub(super) const SNAPSHOT_ATTEMPTS: u8 = 4;
 
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
 pub(super) fn complete_count(written: usize, capacity: usize) -> (complete: bool)
     ensures complete == (0 < written && written < capacity),
 {
@@ -17,6 +19,7 @@ pub(super) fn complete_count(written: usize, capacity: usize) -> (complete: bool
 }
 
 /// Return the first terminating byte without reading past the supplied field.
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
 pub(super) fn field_end(bytes: &[i8]) -> (end: Option<usize>)
     ensures match end {
         Some(i) => i < bytes.len() && bytes@[i as int] == 0
@@ -39,6 +42,7 @@ pub(super) fn field_end(bytes: &[i8]) -> (end: Option<usize>)
 }
 
 /// Classify the decoded mount row before it can carry an `FSKit` source.
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
 pub(super) fn classify_row(
     path: &[u8], source: &[u8], filesystem: &[u8],
 ) -> (out: Option<bool>)
@@ -57,7 +61,25 @@ pub(super) fn classify_row(
     Some(record_bytes_equal(filesystem, &kind) && source.first() == Some(&b'/'))
 }
 
+/// Only the mount namespace root of an exact FUSE kind carries source evidence.
+#[cfg(any(target_os = "linux", test, verus_keep_ghost))]
+pub(super) fn linux_fuse_root(root: &[u8], filesystem: &[u8]) -> (out: bool)
+    ensures out == (root@ == seq![47u8] && (
+        filesystem@ == seq![102u8,117u8,115u8,101u8]
+        || filesystem@ == seq![102u8,117u8,115u8,101u8,46u8,97u8,115u8,116u8,114u8,105u8,100u8])),
+{
+    let slash = [b'/'];
+    let fuse = [b'f', b'u', b's', b'e'];
+    let astrid = [b'f', b'u', b's', b'e', b'.', b'a', b's', b't', b'r', b'i', b'd'];
+    assert(slash@ =~= seq![47u8]);
+    assert(fuse@ =~= seq![102u8,117u8,115u8,101u8]);
+    assert(astrid@ =~= seq![102u8,117u8,115u8,101u8,46u8,97u8,115u8,116u8,114u8,105u8,100u8]);
+    record_bytes_equal(root, &slash) &&
+        (record_bytes_equal(filesystem, &fuse) || record_bytes_equal(filesystem, &astrid))
+}
+
 /// Stop at the first complete observation or observation error.
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
 pub(super) fn observe_snapshot<T, E, Read: Fn(u8) -> Result<Option<T>, E>>(
     read: Read,
 ) -> (out: Result<Option<T>, E>)

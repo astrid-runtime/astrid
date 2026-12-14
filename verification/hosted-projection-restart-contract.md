@@ -269,8 +269,9 @@ role, projection UUID, held directory binding, nonzero lease UUID, and process
 identity shape. Only a validated receipt reaches the same checked process
 classifier used for the daemon. For brokered Linux projections the provider
 uses the lease UUID in the FUSE source. The checked match requires the expected
-source bytes on a single exact mount row. The native decoder only supplies
-source evidence for a FUSE root mount, excluding mounted subdirectories.
+source bytes on a single exact mount row. The native decoder uses a checked
+decision that supplies source evidence only for root mounts of the exact
+`fuse` and `fuse.astrid` filesystem kinds.
 On macOS the same checked comparison uses the exact private lease resource
 path selected when the lease was issued. The snapshot decoder checks the first
 NUL in each fixed-width mount field and rejects a missing terminator. A
