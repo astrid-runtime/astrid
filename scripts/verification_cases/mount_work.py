@@ -6,6 +6,24 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart snapshot selection may skip an earlier complete observation",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
+        lambda source: replace_once(
+            source,
+            "            && forall|j: u8| j < i ==> #[trigger] read.ensures((j,), Ok(None)),",
+            "            ,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
+        "restart snapshot may accept a full or empty mount table",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
+        lambda source: replace_once(
+            source, "ensures complete == (0 < written && written < capacity),", "ensures true,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "HTTP writer shutdown may ignore the detached gate identity",
         Path("verification/hosted_runtime_work.rs"),
         lambda source: replace_once(source,

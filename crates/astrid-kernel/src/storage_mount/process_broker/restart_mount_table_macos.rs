@@ -6,21 +6,13 @@ use std::{ffi::c_int, io, mem::MaybeUninit};
 
 use nix::libc::{MNT_NOWAIT, getfsstat, statfs};
 
+use super::super::restart_snapshot::{complete_count, observe_snapshot};
 use super::MountRow;
 
-/// Reads attempted before a mount table that keeps changing size is refused.
-const SNAPSHOT_ATTEMPTS: usize = 4;
-
 pub(super) fn mount_rows() -> io::Result<Vec<MountRow>> {
-    // A mount that appears between the size query and the enumeration fills
-    // the reserved row. Read the table again instead of reporting a boundary
-    // from a snapshot the OS could not return in full.
-    for _ in 1..SNAPSHOT_ATTEMPTS {
-        if let Some(rows) = snapshot()? {
-            return observed_rows(rows);
-        }
-    }
-    let rows = snapshot()?.ok_or_else(|| {
+    // A full buffer can be a truncated table. Retry the native observation
+    // before exposing rows as evidence to restart recovery.
+    let rows = observe_snapshot(|_| snapshot())?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             "macOS mount snapshot is empty or kept growing during enumeration",
@@ -50,7 +42,7 @@ fn snapshot() -> io::Result<Option<Vec<MaybeUninit<statfs>>>> {
         return Err(io::Error::last_os_error());
     }
     let written = usize::try_from(written).map_err(io::Error::other)?;
-    if written == 0 || written >= capacity {
+    if !complete_count(written, capacity) {
         return Ok(None);
     }
     // SAFETY: the OS reported fewer initialized rows than the reserved capacity.

@@ -257,9 +257,12 @@ decision requires observed absence for workspace, owner home, and the
 optional Fleet shared path when present. It also requires a successful
 observation that no mount is rooted anywhere in the retained projection's
 subtree. Mounted, stacked, and unavailable observations defer direct probes.
-macOS obtains the snapshot with the nonblocking kernel mount-table API and
-rejects empty and saturated results. Linux parses the process mount table. The snapshot can change after it is
-read and supplies no detachment authority. Before the broker releases the provider
+macOS obtains the snapshot with the nonblocking kernel mount-table API.
+The checked count admits only a nonempty result smaller than the allocated
+capacity. The checked retry selects the first admitted snapshot or preserves
+an observation error. Four incomplete reads withhold the snapshot. Linux
+parses the process mount table. The native adapters supply the observations,
+which can change after a read and supply no detachment authority. Before the broker releases the provider
 launch envelope, it persists the provider's process identity and lease UUID.
 Boot runs the checked provider receipt decision on the decoded schema, requested
 role, projection UUID, held directory binding, nonzero lease UUID, and process

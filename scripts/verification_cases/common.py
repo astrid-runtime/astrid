@@ -52,6 +52,7 @@ ACTIVATION_ENV_OWNER = Path("crates/astrid-capsule/src/engine/env_owner.rs")
 ROUTE_HANDOFF = Path("crates/astrid-kernel/src/capsule_restart/route_handoff.rs")
 INPUTS = [
     Path("verification/hosted_process_modules.rs"),
+    Path("verification/hosted_restart_snapshot.rs"),
     Path("crates/astrid-audit/src/log/batch_commit.rs"),
     Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),
     Path("crates/astrid-audit/src/entry/http_binding.rs"),
@@ -60,6 +61,7 @@ INPUTS = [
     Path("crates/astrid-kernel/src/storage_mount/process_broker/stop_confirmation.rs"),
     Path("crates/astrid-kernel/src/storage_mount/process_broker/ready_identity.rs"),
     Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
+    Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
     Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/sys/entropy_admission.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/guest_effect_admission.rs"),

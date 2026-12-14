@@ -17,6 +17,10 @@ mod process_ready_identity;
 
 #[path = "../crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"]
 mod process_restart_identity;
+#[path = "../crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"]
+mod restart_snapshot;
+#[path = "hosted_restart_snapshot.rs"]
+mod hosted_restart_snapshot;
 
 // Persistent and ephemeral capsule process admission, publication and retirement.
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"]
