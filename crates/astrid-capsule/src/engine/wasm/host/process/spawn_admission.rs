@@ -58,6 +58,23 @@ pub(super) fn observe_child_pid<'a, P: ?Sized, C: ?Sized + 'a, Child, Pid>(
     pid(target)
 }
 
+/// Dispatch a bounded stdin operation with its admitted guard and original request.
+pub(super) fn run_admitted_stdin<G, Input, R, E, Run: FnOnce(&G, Input) -> Option<Result<R, E>>>(
+    admission: Result<G, E>, input: Input, run: Run, cancelled: E,
+) -> (out: Result<(G, Result<R, E>), E>)
+    requires admission matches Ok(guard) ==> run.requires((&guard, input)),
+    ensures match admission {
+        Err(error) => out == Err(error),
+        Ok(guard) => out matches Ok((retained, result)) && retained == guard
+            && (run.ensures((&guard, input), Some(result))
+                || (run.ensures((&guard, input), None) && result == Err(cancelled))),
+    },
+{
+    let guard = admission?;
+    let result = run(&guard, input).unwrap_or(Err(cancelled));
+    Ok((guard, result))
+}
+
 /// Spawn only after tracking and the final authority check, then retain the reservation.
 pub(super) fn spawn_reserved<R, C, P, E, Authorize, Spawn>(
     reservation: Result<R, E>, command: Result<C, E>, authorize: Authorize, spawn: Spawn,

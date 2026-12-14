@@ -719,6 +719,20 @@ fn monitor_token_for_publication<C, R, T, Reservation, Start: FnOnce(C, R, Reser
     crate::process_publication::start_monitor(child, cleanup, reservation, token, start)
 }
 
+fn require_admitted_stdin_dispatch<G, Input, R, E, Run: FnOnce(&G, Input) -> Option<Result<R, E>>>(
+    admission: Result<G, E>, input: Input, run: Run, cancelled: E,
+) -> (out: Result<(G, Result<R, E>), E>)
+    requires admission matches Ok(guard) ==> run.requires((&guard, input)),
+    ensures match admission {
+        Err(error) => out == Err(error),
+        Ok(guard) => out matches Ok((retained, result)) && retained == guard
+            && (run.ensures((&guard, input), Some(result))
+                || (run.ensures((&guard, input), None) && result == Err(cancelled))),
+    },
+{
+    crate::spawn_admission::run_admitted_stdin(admission, input, run, cancelled)
+}
+
 fn require_stdin_write_completion<P, E>(
     slot: &mut crate::process_stdin_custody::Stdin<P>, pipe: P, written: Result<(), E>, bytes: &[u8],
 ) -> (out: Result<usize, E>)

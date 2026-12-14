@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent stdin dispatch may return a different invocation guard",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "Ok(guard) => out matches Ok((retained, result)) && retained == guard",
+            "Ok(guard) => out matches Ok((_, result))",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent stdin admission may substitute a payload",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/stdin_custody.rs"),
         lambda text: replace_once(text, "bytes.len() <= limit && payload == bytes", "bytes.len() <= limit && payload.len() == bytes.len()"),

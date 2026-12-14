@@ -99,20 +99,24 @@ macro_rules! host_ops_methods {
         }
 
         fn write_stdin(&mut self, id: String, data: Vec<u8>) -> Result<u32, ErrorCode> {
-            let _authority = self.begin_process_operation()?;
-            let principal = self.effective_principal();
-            let capsule_id = self.capsule_id.as_str().to_owned();
-            let handle = self.runtime_handle.clone();
-            let semaphore = self.io_semaphore.clone();
-            let cancel = self.effective_cancel_token();
-            let registry = self.persistent_processes.clone();
             let id_for_audit = id.clone();
-            let result = util::bounded_block_on_cancellable(&handle, &semaphore, &cancel, async move {
-                registry
-                    .write_stdin(&id, &principal, &capsule_id, &data)
-                    .await
-            })
-            .unwrap_or(Err(ErrorCode::Cancelled));
+            let (_authority, result) = spawn_admission::run_admitted_stdin(
+                self.begin_process_operation(),
+                (id, data),
+                |_, (id, data)| {
+                    let principal = self.effective_principal();
+                    let capsule_id = self.capsule_id.as_str().to_owned();
+                    let cancel = self.effective_cancel_token();
+                    let registry = &self.persistent_processes;
+                    util::bounded_block_on_cancellable(
+                        &self.runtime_handle,
+                        &self.io_semaphore,
+                        &cancel,
+                        registry.write_stdin(&id, &principal, &capsule_id, &data),
+                    )
+                },
+                ErrorCode::Cancelled,
+            )?;
             audit_process_id(
                 self,
                 "astrid:process/host.write-stdin",
