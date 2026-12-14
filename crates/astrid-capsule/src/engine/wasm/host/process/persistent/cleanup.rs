@@ -12,7 +12,7 @@ verus! {
 broadcast use {vstd::std_specs::hash::group_hash_axioms, vstd::seq_lib::group_seq_properties};
 
 /// Return the exact tracker reservation after disposing of injection custody.
-pub(super) fn finish_rejected_cleanup<I, R, Dispose: FnOnce(I)>(
+pub(super) fn finish_tracked_cleanup<I, R, Dispose: FnOnce(I)>(
     injection: I, reservation: R, dispose: Dispose,
 ) -> (retained: R)
     requires dispose.requires((injection,)),

@@ -719,13 +719,13 @@ fn monitor_token_for_publication<C, R, T, Reservation, Start: FnOnce(C, R, Reser
     crate::process_publication::start_monitor(child, cleanup, reservation, token, start)
 }
 
-fn require_rejected_completion<I, R, Dispose: FnOnce(I)>(
+fn require_tracked_cleanup_completion<I, R, Dispose: FnOnce(I)>(
     injection: I, reservation: R, dispose: Dispose,
 ) -> (retained: R)
     requires dispose.requires((injection,)),
     ensures retained == reservation, dispose.ensures((injection,), ()),
 {
-    crate::process_cleanup::finish_rejected_cleanup(injection, reservation, dispose)
+    crate::process_cleanup::finish_tracked_cleanup(injection, reservation, dispose)
 }
 
 fn require_rejected_cleanup_evidence<C, S, E, Lost: FnOnce(&E) -> bool>(

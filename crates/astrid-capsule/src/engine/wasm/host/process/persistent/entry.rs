@@ -383,7 +383,6 @@ pub(super) fn spawn_monitor(
     cleanup: ExitCleanup,
 ) {
     runtime.spawn(async move {
-        let _reservation = reservation;
         let os_pid = child.id();
         // A finished wait wins a tie with retirement: an exit that is
         // already observable is reported, never replaced by a kill. Only
@@ -418,10 +417,7 @@ pub(super) fn spawn_monitor(
                 // until it is released or swept: that cancels `terminate`, and
                 // this task then finishes the cleanup it owns.
                 terminate.cancelled().await;
-                if let Some(mount) = cleanup.storage_mount {
-                    mount.close_async().await;
-                }
-                drop(cleanup.injection);
+                drop(finish_tracked_cleanup(cleanup, reservation).await);
                 return;
             },
         };
@@ -432,10 +428,7 @@ pub(super) fn spawn_monitor(
             c.stdin.close();
         }
         let _ = exit_tx.send(Some(record));
-        if let Some(mount) = cleanup.storage_mount {
-            mount.close_async().await;
-        }
-        drop(cleanup.injection);
+        drop(finish_tracked_cleanup(cleanup, reservation).await);
     });
 }
 
@@ -538,10 +531,18 @@ pub(super) async fn retire_rejected(
             },
         }
     };
+    finish_tracked_cleanup(cleanup, reservation).await
+}
+
+/// Keep the original reservation through native mount and injection cleanup.
+async fn finish_tracked_cleanup(
+    cleanup: ExitCleanup,
+    reservation: TaskTrackerToken,
+) -> TaskTrackerToken {
     if let Some(mount) = cleanup.storage_mount {
         mount.close_async().await;
     }
-    super::cleanup::finish_rejected_cleanup(cleanup.injection, reservation, drop)
+    super::cleanup::finish_tracked_cleanup(cleanup.injection, reservation, drop)
 }
 
 /// Request termination while the monitor retains the child through exit.

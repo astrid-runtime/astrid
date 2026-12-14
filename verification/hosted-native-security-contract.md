@@ -223,6 +223,11 @@ prepared command, and returns the same reservation with the exact child.
 The checked success handoff gives that reservation to the monitor with its
 child, cleanup, and cancellation token before registry publication. The
 monitor retains the original reservation while running and during cleanup.
+After confirmed exit, or after an unobserved row is retired, the monitor uses
+the same completion as rejected-launch retirement. It awaits closure of the
+selected mount, disposes of that launch's injection guard, then releases the
+original reservation. The checked finalizer binds the returned reservation
+and injection disposal to the inputs.
 The PID, pipe, and prelude checks use one checked pre-publication handoff.
 Success returns the same reservation, child, and cleanup with the prepared
 fields. A refusal passes that same custody to the retirement task and

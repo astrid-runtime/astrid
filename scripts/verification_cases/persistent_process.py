@@ -6,7 +6,7 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
-        "persistent rejected completion may release tracking without disposing injection custody",
+        "persistent completion may release tracking without disposing injection custody",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/cleanup.rs"),
         lambda text: replace_once(
             text,
