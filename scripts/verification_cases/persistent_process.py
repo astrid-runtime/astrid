@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "native process spawn may omit its final authority observation",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "Ok(observation) => authorize.ensures((), Ok(()))\n            && spawn.ensures((command,), observation),",
+            "Ok(observation) => spawn.ensures((command,), observation),",
+        ),
+        Path("verification/hosted_process_custody.rs"),
+    )
+    yield (
         "background process quota may ignore the principal's persistent processes",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(

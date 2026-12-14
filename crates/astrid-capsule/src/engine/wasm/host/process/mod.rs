@@ -294,13 +294,16 @@ impl process::Host for HostState {
             Stdio::null()
         });
 
-        self.ensure_audited_process_launch("astrid:process/host.spawn", &cmd_for_audit)?;
-        let mut sandboxed_cmd = tokio::process::Command::from(sandboxed_cmd);
-        sandboxed_cmd.kill_on_drop(true);
-        let spawned = {
-            let _runtime = handle.enter();
-            sandboxed_cmd.spawn()
-        };
+        let spawned = spawn_admission::spawn_authorized(
+            sandboxed_cmd,
+            || self.ensure_audited_process_launch("astrid:process/host.spawn", &cmd_for_audit),
+            |sandboxed_cmd| {
+                let mut command = TokioCommand::from(sandboxed_cmd);
+                command.kill_on_drop(true);
+                let _runtime = handle.enter();
+                command.spawn()
+            },
+        )?;
         let child = match spawned {
             Ok(child) => child,
             Err(e) => {
@@ -516,8 +519,17 @@ impl process::Host for HostState {
         tokio_cmd.kill_on_drop(true);
 
         let command_str = format!("{} {}", request.cmd, request.args.join(" "));
-        self.ensure_audited_process_launch("astrid:process/host.spawn-background", &cmd_for_audit)?;
-        let child = match tokio_cmd.spawn() {
+        let spawned = spawn_admission::spawn_authorized(
+            tokio_cmd,
+            || {
+                self.ensure_audited_process_launch(
+                    "astrid:process/host.spawn-background",
+                    &cmd_for_audit,
+                )
+            },
+            |mut command| command.spawn(),
+        )?;
+        let child = match spawned {
             Ok(child) => child,
             Err(e) => {
                 // Fork/exec failed — audit the attempt as Failed before

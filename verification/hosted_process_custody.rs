@@ -6,6 +6,21 @@ use vstd::std_specs::hash::{hash_map_inv, obeys_key_model};
 
 verus! {
 
+fn require_authorized_native_spawn<C, P, E, SpawnError, Authorize, Spawn>(
+    command: C, authorize: Authorize, spawn: Spawn,
+) -> (out: Result<Result<P, SpawnError>, E>)
+    where Authorize: FnOnce() -> Result<(), E>, Spawn: FnOnce(C) -> Result<P, SpawnError>,
+    requires authorize.requires(()),
+        authorize.ensures((), Ok(())) ==> spawn.requires((command,)),
+    ensures match out {
+        Ok(observation) => authorize.ensures((), Ok(()))
+            && spawn.ensures((command,), observation),
+        Err(error) => authorize.ensures((), Err(error)),
+    },
+{
+    crate::spawn_admission::spawn_authorized(command, authorize, spawn)
+}
+
 fn require_background_quota<P, Live: FnOnce(&P) -> usize>(
     creator: &P, background_live: usize, total: usize, principal_limit: usize,
     total_limit: usize, persistent_live: Live,

@@ -127,6 +127,23 @@ pub(super) fn run_admitted_operation<G, Input, R, E, Run: FnOnce(&G, Input) -> O
     Ok((guard, result))
 }
 
+/// Dispatch a prepared command only after the final live authority observation.
+pub(super) fn spawn_authorized<C, P, E, SpawnError, Authorize, Spawn>(
+    command: C, authorize: Authorize, spawn: Spawn,
+) -> (out: Result<Result<P, SpawnError>, E>)
+    where Authorize: FnOnce() -> Result<(), E>, Spawn: FnOnce(C) -> Result<P, SpawnError>,
+    requires authorize.requires(()),
+        authorize.ensures((), Ok(())) ==> spawn.requires((command,)),
+    ensures match out {
+        Ok(observation) => authorize.ensures((), Ok(()))
+            && spawn.ensures((command,), observation),
+        Err(error) => authorize.ensures((), Err(error)),
+    },
+{
+    authorize()?;
+    Ok(spawn(command))
+}
+
 /// Spawn only after tracking and the final authority check, then retain the reservation.
 pub(super) fn spawn_reserved<R, C, P, E, Authorize, Spawn>(
     reservation: Result<R, E>, command: Result<C, E>, authorize: Authorize, spawn: Spawn,
