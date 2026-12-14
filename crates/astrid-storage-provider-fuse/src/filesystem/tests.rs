@@ -28,7 +28,10 @@ use astrid_core::storage_provider::{
 use base64::Engine as _;
 use uuid::Uuid;
 
-use super::{AstridFuseFilesystem, CALLBACK_CHUNK_BYTES, InodeTable, join_path, start_session};
+use super::{
+    AstridFuseFilesystem, CALLBACK_CHUNK_BYTES, InodeTable, join_path, start_process_projection,
+    start_session,
+};
 use crate::callback::{CallbackClient, CallbackError, callback_errno};
 
 const TOKEN: &str = "fuse-test-lease-token";
@@ -563,8 +566,24 @@ fn linux_native_fuse_mount_supports_all_required_operations() {
     std::fs::set_permissions(&readonly_mountpoint, std::fs::Permissions::from_mode(0o700))
         .unwrap();
     let readonly_lease = test_lease(&callback_path, StorageProviderAccessV1::ReadOnly);
-    let readonly_session = start_session(readonly_lease, &readonly_mountpoint)
-        .expect("mount read-only Linux FUSE filesystem");
+    let source = format!("astrid-projection:{}", readonly_lease.mount_id);
+    let readonly_session = start_process_projection(readonly_lease, &readonly_mountpoint)
+        .expect("mount read-only Linux process projection");
+    let canonical_readonly = readonly_mountpoint.canonicalize().unwrap();
+    let expected = canonical_readonly.to_str().unwrap().as_bytes();
+    let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+    assert!(
+        table.lines().any(|line| {
+            line.split_whitespace().nth(4).is_some_and(|path| {
+                crate::mountpoint::unescape_mountinfo(path.as_bytes()) == expected
+            }) && line.split_once(" - ").is_some_and(|(_, details)| {
+                let mut fields = details.split_whitespace();
+                matches!(fields.next(), Some("fuse" | "fuse.astrid"))
+                    && fields.next() == Some(source.as_str())
+            })
+        }),
+        "native process projection source missing from mount table"
+    );
     let denied = std::fs::write(readonly_mountpoint.join("denied.txt"), b"denied")
         .expect_err("read-only mount must reject writes");
     assert_eq!(

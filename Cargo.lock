@@ -580,6 +580,7 @@ dependencies = [
  "hex",
  "nix 0.31.3",
  "rand 0.10.2",
+ "rustix",
  "serde",
  "serde_json",
  "subtle",

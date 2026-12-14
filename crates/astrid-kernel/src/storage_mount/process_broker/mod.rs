@@ -22,13 +22,21 @@ mod pending_mount;
 mod process_cleanup;
 #[cfg(any(unix, windows))]
 mod process_stop;
+#[cfg(any(target_os = "linux", target_os = "macos", all(unix, test)))]
+mod restart_mount_table;
 #[cfg(any(unix, windows))]
-use mount_layout::{ArmedMountRoot, pre_lease_failure, prepare_process_mount_layout};
+mod restart_record;
+#[cfg(any(unix, windows))]
+use mount_layout::{
+    ArmedMountRoot, PreparedProcessMount, pre_lease_failure, prepare_process_mount_layout,
+};
 use mount_layout::{ensure_fleet_shared, ensure_owner_home};
 #[cfg(any(unix, windows))]
 use pending_mount::PendingMount;
 #[cfg(any(unix, windows))]
 use process_cleanup::{ProjectionCleanupState, RunningProvider, cleanup_projection_state};
+#[cfg(unix)]
+pub(crate) use restart_record::inspect_previous_launches;
 #[cfg(all(test, any(unix, windows)))]
 mod process_cache_tests;
 #[cfg(any(unix, windows))]
@@ -266,7 +274,8 @@ impl KernelProcessStorageMountBroker {
         let process_root = kernel.astrid_home.run_dir().join("process-storage");
         astrid_core::platform_fs::ensure_private_directory(&process_root)
             .map_err(|error| format!("create process storage root: {error}"))?;
-        let mount_root = process_root.join(uuid::Uuid::new_v4().simple().to_string());
+        let projection_id = uuid::Uuid::new_v4();
+        let mount_root = process_root.join(projection_id.simple().to_string());
         astrid_core::platform_fs::ensure_private_directory(&mount_root)
             .map_err(|error| format!("validate process storage mount root: {error}"))?;
         // Armed until the branch lease exists. Pre-lease returns drop the
@@ -276,9 +285,6 @@ impl KernelProcessStorageMountBroker {
             Ok(layout) => layout,
             Err(error) => return pre_lease_failure(projections, error),
         };
-        let workspace_mountpoint = layout.workspace;
-        let home_mountpoint = layout.home;
-        let fleet_shared_mountpoint = layout.fleet_shared;
         let parent_pid = std::process::id();
         let Some(parent_start) = parent_start_identity(parent_pid) else {
             return pre_lease_failure(
@@ -287,6 +293,24 @@ impl KernelProcessStorageMountBroker {
             );
         };
 
+        if let Err(error) = restart_record::record_launch(
+            &mount_root,
+            projection_id,
+            parent_pid,
+            &parent_start,
+            &layout,
+        ) {
+            return pre_lease_failure(
+                projections,
+                format!("record process storage projection launch: {error}"),
+            );
+        }
+
+        let PreparedProcessMount {
+            workspace: workspace_mountpoint,
+            home: home_mountpoint,
+            fleet_shared: fleet_shared_mountpoint,
+        } = layout;
         let provider = self.projection_provider_name();
         let paths = process_launch::ProjectionPaths {
             mount_root: mount_root.clone(),

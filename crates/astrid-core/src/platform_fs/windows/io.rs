@@ -869,7 +869,7 @@ impl Drop for DeleteCreatedFileOnDrop {
     }
 }
 
-fn open_guarded_child_with_options(
+pub(super) fn open_guarded_child_with_options(
     parent: HANDLE,
     name: &OsStr,
     desired_access: u32,

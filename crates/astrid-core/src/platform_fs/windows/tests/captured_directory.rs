@@ -4,6 +4,110 @@ use super::super::captured_directory::{child_name_absent, query_directory_identi
 use super::*;
 use crate::platform_fs::{CapturedDirectory, DirectoryIdentity};
 
+#[test]
+fn observes_empty_directory_only_for_the_recorded_child() {
+    use crate::platform_fs::{
+        create_private_directory, observe_empty_private_child_directory, private_directory_identity,
+    };
+
+    let temporary = tempfile::tempdir().unwrap();
+    let parent = temporary.path().join("parent");
+    create_private_directory(&parent).unwrap();
+    let child = parent.join("workspace");
+    create_private_directory(&child).unwrap();
+    let parent_id = private_directory_identity(&parent).unwrap();
+    let child_id = private_directory_identity(&child).unwrap();
+    let empty = || observe_empty_private_child_directory(&parent, parent_id, "workspace", child_id);
+
+    assert!(empty().unwrap());
+    write_child(&child, "payload", b"preserve");
+    assert!(!empty().unwrap());
+    let original = parent.join("original");
+    std::fs::rename(&child, &original).unwrap();
+    assert!(empty().is_err());
+    create_private_directory(&child).unwrap();
+    assert!(!empty().unwrap());
+    assert_eq!(
+        std::fs::read(original.join("payload")).unwrap(),
+        b"preserve"
+    );
+}
+
+#[test]
+fn removal_uses_the_recorded_child_and_accepts_an_absent_retry() {
+    use crate::platform_fs::{create_private_directory, private_directory_identity};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let parent = temporary.path().join("reclaim");
+    let child = parent.join("workspace");
+    create_private_directory(&parent).unwrap();
+    create_private_directory(&child).unwrap();
+    let expected = private_directory_identity(&child).unwrap();
+    let root = CapturedDirectory::open(&parent).unwrap();
+    let leaf = OsStr::new("workspace");
+    let payload = child.join("unexpected");
+    std::fs::write(&payload, b"preserve").unwrap();
+    assert!(root.remove_recorded_empty_child(leaf, expected).is_err());
+    assert_eq!(std::fs::read(&payload).unwrap(), b"preserve");
+    std::fs::remove_file(payload).unwrap();
+    root.remove_recorded_empty_child(leaf, expected).unwrap();
+    root.remove_recorded_empty_child(leaf, expected).unwrap();
+    assert!(!child.exists());
+}
+
+#[test]
+fn removal_preserves_a_changed_private_receipt_and_accepts_an_absent_retry() {
+    use crate::platform_fs::{atomic_write_private_file, create_private_directory};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let parent = temporary.path().join("reclaim");
+    create_private_directory(&parent).unwrap();
+    let receipt = parent.join("receipt.json");
+    atomic_write_private_file(&receipt, b"changed").unwrap();
+
+    let root = CapturedDirectory::open(&parent).unwrap();
+    let leaf = OsStr::new("receipt.json");
+    assert_eq!(
+        root.remove_matching_private_file(leaf, b"initial")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidData,
+    );
+    assert_eq!(std::fs::read(&receipt).unwrap(), b"changed");
+
+    root.remove_matching_private_file(leaf, b"changed").unwrap();
+    root.remove_matching_private_file(leaf, b"changed").unwrap();
+    assert!(!receipt.exists());
+}
+
+#[test]
+fn retired_open_checks_both_names_under_the_exact_private_parent() {
+    use crate::platform_fs::{create_private_directory, private_directory_identity};
+
+    let temporary = tempfile::tempdir().unwrap();
+    let parent = temporary.path().join("parent");
+    let retired = parent.join("retired");
+    let original = parent.join("original");
+    create_private_directory(&parent).unwrap();
+    create_private_directory(&retired).unwrap();
+    let parent_identity = private_directory_identity(&parent).unwrap();
+    let retired_identity = private_directory_identity(&retired).unwrap();
+    let open = |id| {
+        CapturedDirectory::open_retired(&parent, id, OsStr::new("original"), OsStr::new("retired"))
+    };
+    assert!(open(retired_identity).is_err());
+    assert_eq!(
+        open(parent_identity).unwrap().unwrap().identity(),
+        retired_identity
+    );
+    create_private_directory(&original).unwrap();
+    assert!(open(parent_identity).is_err());
+    assert!(original.is_dir());
+    std::fs::remove_dir(original).unwrap();
+    std::fs::remove_dir(retired).unwrap();
+    assert!(open(parent_identity).unwrap().is_none());
+}
+
 fn write_child(dir: &Path, name: &str, bytes: &[u8]) {
     std::fs::write(dir.join(name), bytes).unwrap();
 }

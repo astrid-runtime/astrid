@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context as _, Result, bail};
 use astrid_core::storage_filesystem::{
     StorageFilesystemEntryKindV1, StorageFilesystemEntryV1, StorageFilesystemOperationV1,
-    StorageFilesystemSuccessV1, StorageMountLeaseV1,
+    StorageFilesystemSuccessV1, StorageMountLeaseV1, process_projection_fuse_source,
 };
 use astrid_core::storage_provider::StorageProviderAccessV1;
 use fuser::{
@@ -37,6 +37,23 @@ pub(crate) fn start_session(
     lease: StorageMountLeaseV1,
     mountpoint: &Path,
 ) -> Result<FuseBackgroundSession> {
+    start_session_with_source(lease, mountpoint, None)
+}
+
+/// Mount a brokered projection with a source identifying its issued lease.
+pub(crate) fn start_process_projection(
+    lease: StorageMountLeaseV1,
+    mountpoint: &Path,
+) -> Result<FuseBackgroundSession> {
+    let source = process_projection_fuse_source(lease.mount_id);
+    start_session_with_source(lease, mountpoint, Some(source))
+}
+
+fn start_session_with_source(
+    lease: StorageMountLeaseV1,
+    mountpoint: &Path,
+    source: Option<String>,
+) -> Result<FuseBackgroundSession> {
     let access = lease.access;
     let filesystem = AstridFuseFilesystem::new(lease);
     let info = VolumeInfo::read(&filesystem.callback)
@@ -47,7 +64,7 @@ pub(crate) fn start_session(
     };
     let mut config = Config::default();
     config.mount_options = vec![
-        MountOption::FSName(info.volume_name),
+        MountOption::FSName(source.unwrap_or(info.volume_name)),
         MountOption::Subtype("astrid".to_owned()),
         mount_option,
         MountOption::DefaultPermissions,
