@@ -50,6 +50,9 @@ fn publish_and_reopen<T,O,W,S,R,C,L,D,B>(
         else if !ok.4 {Some(Failure::Rename)} else if !parent_synced {Some(Failure::DirectorySync)}
         else if !ok.5 {Some(Failure::Read)}
         else if !ok.6 {Some(Failure::Decode)} else {None}),
+        out == Err(Failure::DirectorySync) ==> (
+            rename.ensures((&stage,&target),Ok(()))
+            && barrier.ensures((&parent,),Err(Failure::DirectorySync))),
         out.is_ok() ==> {
             &&& open.ensures((&stage,),Ok(handle))
             &&& sync.ensures((handle,),Ok(()))
@@ -71,7 +74,9 @@ fn publish_and_reopen<T,O,W,S,R,C,L,D,B>(
         crate::staged_replace::replace(&stage,at,bytes,open,write,sync,rename)
     };
     crate::document_io::save(&target, profile, encode, persist)?;
-    barrier(&parent)?;
+    let confirmation = barrier(&parent);
+    assert(barrier.ensures((&parent,),confirmation));
+    confirmation?;
     crate::document_io::load(&target, read, decode)
 }
 
