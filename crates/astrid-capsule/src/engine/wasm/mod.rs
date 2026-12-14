@@ -3172,12 +3172,11 @@ impl ExecutionEngine for WasmEngine {
             caller_principal.as_ref(),
             self.owner_principal.as_ref(),
         );
-        if !self.system_runtime
-            && self
-                .owner_principal
-                .as_ref()
-                .is_some_and(|owner| owner != &invoking_principal)
-        {
+        if !invocation_owner::allows_caller(
+            self.system_runtime,
+            self.owner_principal.as_ref(),
+            &invoking_principal,
+        ) {
             return Ok(crate::capsule::InterceptResult::Deny {
                 reason: format!(
                     "principal '{invoking_principal}' cannot invoke runtime owned by '{}'",

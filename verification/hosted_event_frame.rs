@@ -380,6 +380,29 @@ fn callerless_restart_invocation_keeps_its_runtime_owner(owner: Option<&u64>, de
     }
 }
 
+/// A caller selection and principal check admit the same principal to tracking.
+fn admit_hook_caller(caller:Option<&u64>,owner:Option<&u64>,system:bool,default:u64,retired:bool)
+    -> (out:Option<u64>)
+    ensures ({
+        let selected=if caller.is_some() {caller} else {owner};
+        let principal=match selected {Some(p)=>*p,None=>default};
+        out==if !retired && (system || !(owner matches Some(p) && *p!=principal)) {
+            Some(principal)
+        } else {None}
+    }),
+{
+    use crate::invocation_owner_admission as admission;
+    let principal=match admission::select_principal(caller,owner) {
+        Some(p)=>*p,None=>default,
+    };
+    if !admission::allows_caller(system,owner,&principal) {return None;}
+    let guard=admission::begin_tracked(Some(&()),&principal,
+        |_:&(),p:&u64| -> (out:Option<u64>)
+            ensures out==if retired {None} else {Some(*p)},
+        {if retired {None} else {Some(*p)}})?;
+    guard
+}
+
 fn restart_hook_admits_its_owner_on_the_selected_tracker(
     owner: Option<&u64>, default: u64, tracker: Option<&u64>, retired: bool,
 ) -> (out: Option<Option<(u64, u64)>>)

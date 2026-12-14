@@ -1,4 +1,6 @@
 //! Owner check shared by hosted load, run-loop initialization and interception.
+#[cfg(verus_keep_ghost)]
+use vstd::laws_eq::obeys_concrete_eq;
 use vstd::prelude::*;
 
 verus! {
@@ -12,6 +14,18 @@ pub(super) fn select_principal<'a, P>(
     match caller {
         Some(caller) => Some(caller),
         None => owner,
+    }
+}
+
+/// Only a system runtime may accept a caller distinct from its reserved owner.
+pub(crate) fn allows_caller<P:Eq>(system:bool, owner:Option<&P>, caller:&P) -> (allowed:bool)
+    requires obeys_concrete_eq::<P>(),
+    ensures allowed == (system || !(owner matches Some(p) && *p != *caller)),
+{
+    proof { reveal(obeys_concrete_eq); }
+    system || match owner {
+        Some(owner) => owner == caller,
+        None => true,
     }
 }
 

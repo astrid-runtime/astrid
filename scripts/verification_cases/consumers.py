@@ -89,6 +89,11 @@ def consumer_defects():
             lambda s, a=before, b=after: replace_once(s, a, b),
             Path("verification/hosted_physical_path.rs"),
         )
+    yield (
+        "principal-owned interceptor accepts a different caller",
+        Path("crates/astrid-capsule/src/engine/wasm/invocation_owner/admission.rs"),
+        lambda s: replace_once(s, "        Some(owner) => owner == caller,", "        Some(_) => true,"),
+    )
     yield from stream_dispatch.defects()
     yield from runtime_residency.defects()
     yield from tcp.bind_and_dial_defects()

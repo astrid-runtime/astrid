@@ -490,8 +490,12 @@ caller reaches the optional restart hook, the checked handoff passes the
 exact installed handle returned by route publication to the hook constructor.
 The native invocation applies its own runtime admission. Its checked
 principal selector uses the loaded owner for this callerless hook and
-defaults only when there is no reserved owner. The same selected principal
-flows into invocation tracking and the profile checks. The checked tracker
+defaults only when there is no reserved owner. For an interceptor with a
+caller, the checked gate rejects a different principal on a non-system
+runtime with a reserved owner. The invocation tracker and profile checks
+receive the same selected principal. The composed proof covers a tracker
+refusal as well as the runtime's caller decision. The native adapter still
+establishes the system-runtime flag and the authenticated caller identity. The checked tracker
 handoff binds the original tracker and principal. A tracked refusal stops
 the invocation, while an absent tracker permits the existing untracked path.
 When a profile cache is present, the checked profile gate resolves and tests
