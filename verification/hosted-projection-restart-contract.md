@@ -263,7 +263,9 @@ capacity. The checked retry selects the first admitted snapshot or preserves
 an observation error. Four incomplete reads withhold the snapshot. Linux
 parses the process mount table. Its checked path decoder preserves every
 ordinary byte, decodes the four kernel mountinfo escapes, and refuses
-relative paths and malformed escapes. The native adapters supply the observations,
+relative paths and malformed escapes. Mount, parent, and shared-group
+identities use the checked nonzero decimal conversion, which rejects invalid
+bytes and overflow without changing the value. The native adapters supply the observations,
 which can change after a read and supply no detachment authority. Before the broker releases the provider
 launch envelope, it persists the provider's process identity and lease UUID.
 Boot runs the checked provider receipt decision on the decoded schema, requested

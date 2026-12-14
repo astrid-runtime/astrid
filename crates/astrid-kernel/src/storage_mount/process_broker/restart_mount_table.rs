@@ -210,12 +210,8 @@ impl MountTable {
 
 #[cfg(any(target_os = "linux", test))]
 fn parse_mount_id(bytes: &[u8]) -> io::Result<std::num::NonZeroU64> {
-    if !decimal(bytes) {
-        return Err(invalid_table());
-    }
-    std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|value| value.parse().ok())
+    super::restart_mount_number::parse_mount_number(bytes)
+        .and_then(std::num::NonZeroU64::new)
         .ok_or_else(invalid_table)
 }
 
@@ -562,6 +558,24 @@ mod tests {
             b"/unknown\\000",
         ] {
             assert!(decode_path(malformed).is_err(), "{malformed:?}");
+        }
+    }
+
+    #[test]
+    fn mount_ids_preserve_decimal_values_and_refuse_invalid_fields() {
+        assert_eq!(parse_mount_id(b"00042").unwrap().get(), 42);
+        assert_eq!(
+            parse_mount_id(b"18446744073709551615").unwrap().get(),
+            u64::MAX
+        );
+        for field in [
+            b"".as_slice(),
+            b"0",
+            b"18446744073709551616",
+            b"+42",
+            b"42x",
+        ] {
+            assert!(parse_mount_id(field).is_err(), "{field:?}");
         }
     }
 

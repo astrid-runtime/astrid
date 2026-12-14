@@ -6,6 +6,14 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart mount number loses the decoded identity",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_number.rs"),
+        lambda source: replace_once(
+            source, "value > 0 && decimal(bytes@) == Some(value as nat),", "value > 0,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart mount path loses the exact decoded bytes",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_path.rs"),
         lambda source: replace_once(

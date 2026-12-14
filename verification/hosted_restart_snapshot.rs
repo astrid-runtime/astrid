@@ -43,6 +43,18 @@ fn require_decoded_mount_path(encoded: &[u8]) -> (out: Option<Vec<u8>>)
     crate::restart_mount_path::decode_path(encoded)
 }
 
+fn require_exact_mount_number(bytes: &[u8]) -> (out: Option<u64>)
+    ensures match out {
+        Some(value) => value > 0 && crate::restart_mount_number::decimal(bytes@) == Some(value as nat),
+        None => match crate::restart_mount_number::decimal(bytes@) {
+            Some(value) => value == 0 || value > u64::MAX,
+            None => true,
+        },
+    },
+{
+    crate::restart_mount_number::parse_mount_number(bytes)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)
