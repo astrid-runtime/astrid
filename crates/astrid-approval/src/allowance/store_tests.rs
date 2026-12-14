@@ -493,6 +493,47 @@ fn clear_for_principal_removes_every_scope_without_touching_peers() {
 }
 
 #[test]
+fn allowance_lookup_holds_retirement_guard_when_it_enters_the_map() {
+    let mut store = AllowanceStore::new();
+    store.before_allowance_lookup = Some(|store| {
+        assert!(matches!(
+            store.retiring_principals.try_write(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+    });
+    let owner = alice();
+    let action = SensitiveAction::McpToolCall {
+        server: "scoped".to_string(),
+        tool: "run".to_string(),
+    };
+    let mut allowance = make_allowance_for(
+        owner.clone(),
+        AllowancePattern::ServerTools {
+            server: "scoped".to_string(),
+        },
+        false,
+    );
+    allowance.uses_remaining = Some(1);
+    store
+        .add_allowance(allowance)
+        .expect("add one-use allowance");
+
+    assert!(store.find_matching(&owner, &action, None).is_some());
+    assert_eq!(
+        store
+            .find_matching_and_consume(&owner, &action, None)
+            .expect("consume first use")
+            .uses_remaining,
+        Some(1),
+    );
+    assert!(
+        store
+            .find_matching_and_consume(&owner, &action, None)
+            .is_none()
+    );
+}
+
+#[test]
 fn retirement_fences_allowance_creation_and_authorization_until_finished() {
     let store = AllowanceStore::new();
     let action = SensitiveAction::McpToolCall {
