@@ -15,6 +15,7 @@ use astrid_core::principal::PrincipalId;
 use super::{PersistentProcessRegistry, SpawnParams};
 
 mod log_eof;
+mod rejected_launch;
 
 /// Spawn a real child running `sh -c <script>`, in its own process group
 /// (mirroring the production sandboxed path), with stdout/stderr piped.

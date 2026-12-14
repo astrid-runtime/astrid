@@ -357,9 +357,11 @@ pub(super) async fn wait_for_exit(
     }
 }
 
-pub(super) struct ExitCleanup {
-    pub(super) injection: Option<super::super::inject::InjectionGuard>,
-    pub(super) storage_mount: Option<crate::context::ProcessStorageMount>,
+pub(in crate::engine::wasm::host::process) struct ExitCleanup {
+    pub(in crate::engine::wasm::host::process) injection:
+        Option<super::super::inject::InjectionGuard>,
+    pub(in crate::engine::wasm::host::process) storage_mount:
+        Option<crate::context::ProcessStorageMount>,
 }
 
 /// Own the child until its exit is observed, including on retirement.
@@ -496,6 +498,27 @@ pub(super) fn spawn_ring_reader<R>(
             }
         }
     });
+}
+
+/// Retain cleanup resources until the rejected child exits or custody is lost.
+pub(super) async fn retire_rejected(mut child: tokio::process::Child, cleanup: ExitCleanup) {
+    loop {
+        match retire_child(&mut child).await {
+            Ok(_) => break,
+            Err(error) if observation_lost(&error) => {
+                release_unobserved(child, true);
+                break;
+            },
+            Err(error) => {
+                tracing::warn!(%error, "Failed to observe rejected persistent child exit");
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            },
+        }
+    }
+    if let Some(mount) = cleanup.storage_mount {
+        mount.close_async().await;
+    }
+    drop(cleanup.injection);
 }
 
 /// Request termination while the monitor retains the child through exit.
