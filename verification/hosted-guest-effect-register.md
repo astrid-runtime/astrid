@@ -123,15 +123,19 @@ per-principal cap below 256; the current adapter only applies the hard cap.
 
 ### IO stream effect register
 
-These rows exhaust `astrid:io/streams@1.0.0`. Immediate methods use a typed
-table lookup and the current principal-directory binding; blocking methods
-also acquire I/O capacity and retain an invocation and device admission while
-polling the WASI future. The dynamic stream's creation-time owner and native
-backend are not encoded in its table entry. A successful admission for the
-current caller therefore does not yet prove that the selected stream belongs
-to that caller or that bytes reach only the stated native endpoint. Returned
-byte counts, closed/error conversion, partial writes and disposal need the same
-production correspondence.
+These rows exhaust `astrid:io/streams@1.0.0`. The hosted linker
+registers only Astrid interfaces. Its generated bindings use WASI's Rust
+dynamic stream types internally. The guest-reachable producers for these types
+are HTTP and TCP placeholders that insert closed sentinels. The sentinels
+have no byte source or native destination. A component-linker regression
+checks that WASI stream-producing interfaces cannot be linked.
+Immediate methods use a typed table lookup and current principal-directory
+binding. Blocking methods also acquire I/O capacity and retain invocation and
+device admission while polling the WASI future. The rows below record the
+adapter obligations for dynamic streams, including typed resource custody,
+cancellation, and disposal. Native-source and destination claims for live
+streams would require binding each producer to its creator and endpoint when
+such streams are enabled.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
 | --- | --- | --- | --- |
