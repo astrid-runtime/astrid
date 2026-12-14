@@ -9,6 +9,11 @@ def defects():
     splice = Path("crates/astrid-capsule/src/engine/wasm/host/io/splice.rs")
     splice_trace = Path("verification/hosted_io_splice.rs")
     yield (
+        "poll caller admission ignores the runtime generation",
+        Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
+        lambda s: replace_once(s, "same(observed,expected) && observed_generation==expected_generation", "same(observed,expected)"),
+    )
+    yield (
         "poll accepts a request before validating its final handle",
         Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
         lambda s: replace_once(s, "        let observed=lookup(table,handle);", "        if i + 1 == requested.len() { return Ok(()); }\n        let observed=lookup(table,handle);"),

@@ -92,6 +92,22 @@ pub(super) fn ready_indices(indices:Vec<u32>,count:usize) -> (out:Option<Vec<u32
     Some(indices)
 }
 
+/// Sample device admission only for the exact caller and generation.
+pub(crate) fn poll_caller_admission<P,EqPrincipal:FnOnce(&P,&P)->bool,Device:FnOnce()->bool>(
+    observed:&P,expected:&P,observed_generation:Option<u64>,expected_generation:Option<u64>,
+    same:EqPrincipal,device:Device,
+) -> (out:(bool,bool))
+    requires same.requires((observed,expected)),
+        forall|matched:bool| #[trigger] same.ensures((observed,expected),matched)
+            && matched && observed_generation==expected_generation ==> device.requires(()),
+    ensures exists|matched:bool| #[trigger] same.ensures((observed,expected),matched)
+        && out.0==(matched && observed_generation==expected_generation)
+        && (if out.0 {device.ensures((),out.1)} else {!out.1}),
+{
+    let matched=same(observed,expected) && observed_generation==expected_generation;
+    (matched,matched && device())
+}
+
 /// Preserve a native error and withhold successful readiness after retirement.
 pub(super) fn poll_result<T, E, Cancelled, Retired>(
     observed: Option<Result<T, E>>, retired: bool, cancel: Cancelled, retire: Retired,

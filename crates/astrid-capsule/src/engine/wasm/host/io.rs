@@ -11,7 +11,7 @@
 //! the underlying mechanism.
 
 mod authority;
-mod dispatch;
+pub(in crate::engine::wasm) mod dispatch;
 mod disposal;
 pub(super) mod release;
 mod splice;

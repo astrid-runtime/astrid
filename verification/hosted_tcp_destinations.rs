@@ -262,6 +262,22 @@ fn readiness_accept_requires_both_admissions(
         && admit_readiness(after.0, after.1, || -> (retired: bool) ensures retired == after.2 { after.2 })
 }
 
+/// The watcher may enter its readiness effect only under its actual published scope.
+fn watcher_readiness_admission(
+    published:u64,owner:u64,published_generation:Option<u64>,generation:Option<u64>,
+    device_current:bool,owner_retired:bool,
+) -> (allowed:bool)
+    ensures allowed==(published==owner && published_generation==generation && device_current && !owner_retired),
+{
+    let (matched,device)=crate::io_dispatch::poll_caller_admission(
+        &published,&owner,published_generation,generation,
+        |a:&u64,b:&u64| -> (same:bool) ensures same==(*a==*b), {*a==*b},
+        || -> (current:bool) ensures current==device_current, {device_current},
+    );
+    crate::net_reservation::admit_readiness(matched,device,
+        || -> (retired:bool) ensures retired==owner_retired, {owner_retired})
+}
+
 fn readiness_preserves_the_accepted_pair<S, P, E, Close>(
     accepted: Result<(S, P), E>, cancelled: bool, allowed: bool, close: Close,
 ) -> (outcome: crate::net_reservation::ReadinessAccept<S, P>)

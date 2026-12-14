@@ -179,14 +179,18 @@ impl PollCallerStamp {
         let guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let matches = &guard.principal == principal && guard.generation == generation;
-        let device_admitted = matches
-            && match &guard.device {
+        crate::engine::wasm::host::io::dispatch::poll_caller_admission(
+            &guard.principal,
+            principal,
+            guard.generation,
+            generation,
+            PartialEq::eq,
+            || match &guard.device {
                 PollDevice::Absent => true,
                 PollDevice::Denied | PollDevice::Retired => false,
                 PollDevice::Live(session) => !session.is_retired(),
-            };
-        (matches, device_admitted)
+            },
+        )
     }
 
     /// Tell a test that this listener poll is parked before accept.
