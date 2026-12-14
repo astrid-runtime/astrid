@@ -268,7 +268,9 @@ The checked projection sends every row of that first accepted snapshot,
 in native order, to the Darwin decoder. One row error withholds the
 entire snapshot. The native adapter supplies the initialized records. The
 decoder copies the exact mount path, resource and filesystem bytes before
-each field's first NUL and refuses unterminated fields. The
+each field's first NUL and refuses unterminated fields. The checked row
+decoder then binds the observed path and optional FSKit resource to those
+same fields and only emits a resource for the recognized filesystem type. The
 checked FSKit lookup attributes ownership only to the unique row at the
 exact mount path whose source equals the recorded resource path. Linux
 requests `/proc/self/mountinfo` through the checked snapshot reader and

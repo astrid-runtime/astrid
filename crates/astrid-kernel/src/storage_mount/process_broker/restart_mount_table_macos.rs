@@ -7,7 +7,7 @@ use std::{ffi::c_int, io, mem::MaybeUninit};
 use nix::libc::{MNT_NOWAIT, getfsstat, statfs};
 
 use super::super::restart_snapshot::{
-    classify_row, complete_count, observe_projected_snapshot, terminated_mount_bytes,
+    MountRowError, complete_count, decode_darwin_mount_row, observe_projected_snapshot,
 };
 use super::MountRow;
 
@@ -70,24 +70,18 @@ fn snapshot() -> io::Result<Option<Vec<MaybeUninit<statfs>>>> {
 fn decode_row(entry: &MaybeUninit<statfs>) -> io::Result<MountRow> {
     // SAFETY: snapshot includes only rows initialized by getfsstat.
     let entry = unsafe { entry.assume_init_ref() };
-    let path = terminated_bytes(&entry.f_mntonname)?;
-    let source = terminated_bytes(&entry.f_mntfromname)?;
-    let filesystem = terminated_bytes(&entry.f_fstypename)?;
-    let fskit = classify_row(&path, &source, &filesystem)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid macOS mount path"))?;
-    Ok(MountRow {
-        path,
-        #[cfg(test)]
-        linux_attachment: None,
-        #[cfg(test)]
-        fuse_source: None,
-        fskit_source: fskit.then_some(source),
+    decode_darwin_mount_row(
+        &entry.f_mntonname,
+        &entry.f_mntfromname,
+        &entry.f_fstypename,
+    )
+    .map_err(|error| {
+        let message = match error {
+            MountRowError::UnterminatedField => "unterminated macOS mount field",
+            MountRowError::InvalidPath => "invalid macOS mount path",
+        };
+        io::Error::new(io::ErrorKind::InvalidData, message)
     })
-}
-
-fn terminated_bytes(field: &[std::ffi::c_char]) -> io::Result<Vec<u8>> {
-    terminated_mount_bytes(field)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unterminated macOS mount field"))
 }
 
 #[cfg(test)]
@@ -95,12 +89,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_field_extraction_preserves_high_bytes_and_stops_at_nul() {
-        assert_eq!(terminated_bytes(&[47, -1, 0, 90]).unwrap(), [47, 255]);
-        assert_eq!(
-            terminated_bytes(&[47, -1]).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
+    fn raw_darwin_fields_bind_the_recovery_row() {
+        // SAFETY: statfs consists of integer fields and fixed-size integer arrays.
+        let mut entry: statfs = unsafe { std::mem::zeroed() };
+        entry.f_mntonname[..4].copy_from_slice(&[47, -1, 0, 90]);
+        entry.f_mntfromname[..3].copy_from_slice(&[47, 82, 0]);
+        entry.f_fstypename[..8].copy_from_slice(&[97, 115, 116, 114, 105, 100, 102, 115]);
+        let row = decode_row(&MaybeUninit::new(entry)).unwrap();
+        assert_eq!(row.path, [47, 255]);
+        assert_eq!(row.fskit_source.as_deref(), Some(b"/R".as_slice()));
+
+        entry.f_mntfromname.fill(-1);
+        let error = decode_row(&MaybeUninit::new(entry)).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "unterminated macOS mount field");
     }
 
     #[test]

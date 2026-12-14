@@ -1,4 +1,6 @@
 //! Admit only a complete, bounded mount-table observation for restart recovery.
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
+use super::restart_mount_lookup::MountRow;
 use vstd::prelude::*;
 
 #[cfg(not(verus_keep_ghost))]
@@ -92,6 +94,62 @@ pub(super) fn classify_row(
     let kind = [b'a', b's', b't', b'r', b'i', b'd', b'f', b's'];
     assert(kind@ =~= seq![97u8,115u8,116u8,114u8,105u8,100u8,102u8,115u8]);
     Some(record_bytes_equal(filesystem, &kind) && source.first() == Some(&b'/'))
+}
+
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
+pub(super) enum MountRowError {
+    UnterminatedField,
+    InvalidPath,
+}
+
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
+pub(super) open spec fn darwin_row(
+    path: Seq<i8>, source: Seq<i8>, filesystem: Seq<i8>, observed: MountRow,
+) -> bool {
+    native_field(path, observed.path@)
+        && observed.path@.len() > 0 && observed.path@[0] == b'/'
+        && exists|source_bytes: Seq<u8>, kind: Seq<u8>|
+            #[trigger] native_field(source, source_bytes)
+            && #[trigger] native_field(filesystem, kind)
+            && match observed.fskit_source {
+                Some(exact) => exact@ == source_bytes && fskit_resource(source_bytes, kind),
+                None => !fskit_resource(source_bytes, kind),
+            }
+}
+
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
+pub(super) open spec fn fskit_resource(source: Seq<u8>, filesystem: Seq<u8>) -> bool {
+    filesystem == seq![97u8,115u8,116u8,114u8,105u8,100u8,102u8,115u8]
+        && source.len() > 0 && source[0] == b'/'
+}
+
+/// Project the three native fields into one recovery observation.
+#[cfg(any(target_os = "macos", verus_keep_ghost))]
+pub(super) fn decode_darwin_mount_row(path: &[i8], source: &[i8], filesystem: &[i8])
+    -> (out: Result<MountRow, MountRowError>)
+    ensures out matches Ok(row) ==> darwin_row(path@, source@, filesystem@, row),
+{
+    let decoded_path = terminated_mount_bytes(path).ok_or(MountRowError::UnterminatedField)?;
+    let decoded_source = terminated_mount_bytes(source).ok_or(MountRowError::UnterminatedField)?;
+    let decoded_kind = terminated_mount_bytes(filesystem).ok_or(MountRowError::UnterminatedField)?;
+    let fskit = classify_row(&decoded_path, &decoded_source, &decoded_kind)
+        .ok_or(MountRowError::InvalidPath)?;
+    let ghost source_bytes = decoded_source@;
+    let row = MountRow {
+        path: decoded_path,
+        #[cfg(any(test, verus_keep_ghost))]
+        linux_attachment: None,
+        #[cfg(any(test, verus_keep_ghost))]
+        fuse_source: None,
+        fskit_source: if fskit { Some(decoded_source) } else { None },
+    };
+    proof {
+        assert(native_field(source@, source_bytes));
+        assert(native_field(filesystem@, decoded_kind@));
+        assert(fskit == fskit_resource(source_bytes, decoded_kind@));
+        assert(darwin_row(path@, source@, filesystem@, row));
+    }
+    Ok(row)
 }
 
 /// Only the mount namespace root of an exact FUSE kind carries source evidence.

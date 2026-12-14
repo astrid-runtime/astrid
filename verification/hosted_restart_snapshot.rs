@@ -20,6 +20,13 @@ fn require_exact_native_mount_bytes(raw: &[i8]) -> (out: Option<Vec<u8>>)
     restart_snapshot::terminated_mount_bytes(raw)
 }
 
+fn require_darwin_mount_row(path: &[i8], source: &[i8], filesystem: &[i8])
+    -> (out: Result<crate::restart_mount_lookup::MountRow, restart_snapshot::MountRowError>)
+    ensures out matches Ok(row) ==> restart_snapshot::darwin_row(path@, source@, filesystem@, row),
+{
+    restart_snapshot::decode_darwin_mount_row(path, source, filesystem)
+}
+
 fn require_exact_fskit_row(
     path: &[u8], source: &[u8], filesystem: &[u8],
 ) -> (out: Option<bool>)
