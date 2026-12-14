@@ -57,7 +57,7 @@ impl LogRing {
 
     /// Absolute offset one past the newest byte.
     pub(super) fn end_offset(&self) -> u64 {
-        self.front_offset + self.buf.len() as u64
+        self.front_offset.saturating_add(self.buf.len() as u64)
     }
 
     /// Append reader-task bytes. `drop-oldest` always accepts (evicting the
@@ -82,8 +82,8 @@ impl LogRing {
                 if self.buf.len() > self.cap {
                     let excess = self.buf.len() - self.cap;
                     self.buf.drain(..excess);
-                    self.front_offset += excess as u64;
-                    self.overflow_dropped += excess as u64;
+                    self.front_offset = self.front_offset.saturating_add(excess as u64);
+                    self.overflow_dropped = self.overflow_dropped.saturating_add(excess as u64);
                 }
                 true
             },
@@ -93,8 +93,8 @@ impl LogRing {
     /// Drain ALL retained bytes (`read-logs` semantics). Advances
     /// `front_offset` so later `read-since` cursors see the gap.
     pub(super) fn drain(&mut self) -> Vec<u8> {
-        let out: Vec<u8> = self.buf.drain(..).collect();
-        self.front_offset += out.len() as u64;
+        let out = super::super::spawn_admission::drain_log_bytes(&mut self.buf);
+        self.front_offset = self.front_offset.saturating_add(out.len() as u64);
         out
     }
 
@@ -102,13 +102,7 @@ impl LogRing {
     /// from the oldest retained byte). Returns `(data, next_offset,
     /// dropped_for_this_cursor)`.
     pub(super) fn read_since(&self, cursor: Option<u64>, max: usize) -> (Vec<u8>, u64, u64) {
-        let requested = cursor.unwrap_or(self.front_offset);
-        let dropped = self.front_offset.saturating_sub(requested);
-        let start = requested.max(self.front_offset).min(self.end_offset());
-        let rel = (start - self.front_offset) as usize;
-        let take = (self.buf.len() - rel).min(max);
-        let data: Vec<u8> = self.buf.iter().skip(rel).take(take).copied().collect();
-        (data, start + take as u64, dropped)
+        super::log_window::read(&self.buf, self.front_offset, cursor, max)
     }
 }
 
@@ -178,6 +172,20 @@ mod tests {
         let (data2, next2, _) = ring.read_since(Some(next), 100);
         assert_eq!(data2, b"efghij");
         assert_eq!(next2, 10);
+    }
+
+    #[test]
+    fn read_window_stops_at_the_maximum_cursor() {
+        let mut ring = LogRing::new(4, Overflow::DropOldest);
+        ring.front_offset = u64::MAX - 2;
+        assert!(ring.push(b"abcd"));
+
+        let (data, next, dropped) = ring.read_since(None, 4);
+        assert_eq!(data, b"ab");
+        assert_eq!(next, ring.end_offset());
+        assert_eq!(next, u64::MAX);
+        assert_eq!(dropped, 0);
+        assert!(ring.read_since(Some(next), 4).0.is_empty());
     }
 
     #[test]

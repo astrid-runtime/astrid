@@ -95,6 +95,22 @@ fn persistent_stdin_custody<P>(pipe: P, close_during_write: bool, written: bool)
     slot
 }
 
+/// Two distinct retained streams cannot be interchanged at the read boundary.
+fn persistent_log_stream(
+    stdout: &std::collections::VecDeque<u8>,
+    stderr: &std::collections::VecDeque<u8>,
+    want_stdout: bool,
+) -> (out: (Vec<u8>, u64, u64))
+    ensures ({
+        let stream = if want_stdout { stdout@ } else { stderr@ };
+        let count = if stream.len() < 8 { stream.len() as int } else { 8 };
+        out.0@ == stream.subrange(0,count) && out.1 == count && out.2 == 0
+    }),
+{
+    let selected = crate::process_log_window::select(stdout, stderr, want_stdout);
+    crate::process_log_window::read(selected, 0, None, 8)
+}
+
 struct Entry<T> { creator: Vec<u8>, package: Vec<u8>, target: T }
 
 fn resolve<'a,T>(entries: &'a HashMap<[u8;32],Entry<T>>, key: &[u8;32],

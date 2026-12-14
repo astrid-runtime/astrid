@@ -58,6 +58,14 @@ def consumer_defects():
         ),
         Path("verification/hosted_process_selection.rs"),
     )
+    yield (
+        "persistent log window loses selected bytes",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/log_window.rs"),
+        lambda s: replace_once(
+            s, "out.0@ == buffer@.subrange(relative as int, (relative + count) as int)", "true",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
     yield from persistent_process.defects()
     yield from workspace_commit.defects()
     yield from file_descriptor.defects()

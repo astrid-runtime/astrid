@@ -49,6 +49,7 @@ mod config;
 mod entry;
 mod exit_confirmation;
 mod ids;
+mod log_window;
 mod publication;
 mod reap;
 #[cfg(test)]
@@ -418,10 +419,11 @@ impl PersistentProcessRegistry {
         let max = (max_bytes as usize).min(MAX_READ_SINCE_BYTES);
         let from = decode_cursor(cursor)?;
         let core = r.core.lock().unwrap_or_else(|e| e.into_inner());
-        let ring = match which {
-            LogStream::Stdout => &core.stdout,
-            LogStream::Stderr => &core.stderr,
-        };
+        let ring = log_window::select(
+            &core.stdout,
+            &core.stderr,
+            matches!(which, LogStream::Stdout),
+        );
         // An unobserved row is never reported as drained: if its child is
         // still alive it still holds this pipe open.
         let exited = core.phase == Phase::Exited;
