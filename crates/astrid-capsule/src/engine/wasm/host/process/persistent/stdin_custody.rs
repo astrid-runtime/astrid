@@ -17,6 +17,43 @@ pub(crate) fn retain_pipe<P>(keep:Option<bool>, pipe:Option<P>) -> (out:Option<P
     if matches!(keep, Some(true)) { pipe } else { None }
 }
 
+/// Resolve the exact caller-owned row only for a payload within the write limit.
+pub(super) fn admit_write<'a, Principal, Row, E, Resolve, TooLarge>(
+    id: &str, principal: &Principal, capsule: &str, bytes: &'a [u8], limit: usize,
+    resolve: Resolve, too_large: TooLarge,
+) -> (out: Result<(Row, &'a [u8]), E>)
+    where Resolve: FnOnce(&str, &Principal, &str) -> Result<Row, E>, TooLarge: FnOnce() -> E,
+    requires bytes.len() <= limit ==> resolve.requires((id, principal, capsule)),
+        bytes.len() > limit ==> too_large.requires(()),
+    ensures match out {
+        Ok((row, payload)) => bytes.len() <= limit && payload == bytes
+            && resolve.ensures((id, principal, capsule), Ok(row)),
+        Err(error) => if bytes.len() > limit { too_large.ensures((), error) }
+            else { resolve.ensures((id, principal, capsule), Err(error)) },
+    },
+{
+    if bytes.len() > limit {
+        return Err(too_large());
+    }
+    let row = resolve(id, principal, capsule)?;
+    Ok((row, bytes))
+}
+
+/// Restore the exact checked-out pipe only on successful native write completion.
+pub(super) fn complete_write<P, E>(
+    slot: &mut Stdin<P>, pipe: P, written: Result<(), E>, bytes: &[u8],
+) -> (out: Result<usize, E>)
+    ensures out == match written { Ok(()) => Ok(bytes.len()), Err(error) => Err(error) },
+        *final(slot) == if written.is_ok() && *old(slot) is Writing {
+            Stdin::Idle(pipe)
+        } else {
+            Stdin::Closed
+        },
+{
+    slot.finish(pipe, written.is_ok());
+    match written { Ok(()) => Ok(bytes.len()), Err(error) => Err(error) }
+}
+
 pub(super) enum Stdin<P> {
     Closed,
     Idle(P),

@@ -719,6 +719,36 @@ fn monitor_token_for_publication<C, R, T, Reservation, Start: FnOnce(C, R, Reser
     crate::process_publication::start_monitor(child, cleanup, reservation, token, start)
 }
 
+fn require_stdin_write_completion<P, E>(
+    slot: &mut crate::process_stdin_custody::Stdin<P>, pipe: P, written: Result<(), E>, bytes: &[u8],
+) -> (out: Result<usize, E>)
+    ensures out == match written { Ok(()) => Ok(bytes.len()), Err(error) => Err(error) },
+        *final(slot) == if written.is_ok() && *old(slot) is Writing {
+            crate::process_stdin_custody::Stdin::Idle(pipe)
+        } else {
+            crate::process_stdin_custody::Stdin::Closed
+        },
+{
+    crate::process_stdin_custody::complete_write(slot, pipe, written, bytes)
+}
+
+fn require_stdin_write_admission<'a, Principal, Row, E, Resolve, TooLarge>(
+    id: &str, principal: &Principal, capsule: &str, bytes: &'a [u8], limit: usize,
+    resolve: Resolve, too_large: TooLarge,
+) -> (out: Result<(Row, &'a [u8]), E>)
+    where Resolve: FnOnce(&str, &Principal, &str) -> Result<Row, E>, TooLarge: FnOnce() -> E,
+    requires bytes.len() <= limit ==> resolve.requires((id, principal, capsule)),
+        bytes.len() > limit ==> too_large.requires(()),
+    ensures match out {
+        Ok((row, payload)) => bytes.len() <= limit && payload == bytes
+            && resolve.ensures((id, principal, capsule), Ok(row)),
+        Err(error) => if bytes.len() > limit { too_large.ensures((), error) }
+            else { resolve.ensures((id, principal, capsule), Err(error)) },
+    },
+{
+    crate::process_stdin_custody::admit_write(id, principal, capsule, bytes, limit, resolve, too_large)
+}
+
 fn require_tracked_cleanup_completion<I, R, Dispose: FnOnce(I)>(
     injection: I, reservation: R, dispose: Dispose,
 ) -> (retained: R)

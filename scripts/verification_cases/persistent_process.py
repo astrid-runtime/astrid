@@ -6,6 +6,27 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent stdin admission may substitute a payload",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/stdin_custody.rs"),
+        lambda text: replace_once(text, "bytes.len() <= limit && payload == bytes", "bytes.len() <= limit && payload.len() == bytes.len()"),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
+        "persistent stdin completion may restore a pipe after close",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/stdin_custody.rs"),
+        lambda text: replace_once(
+            text,
+            """},
+        *final(slot) == if written.is_ok() && *old(slot) is Writing {
+            Stdin::Idle(pipe)
+        } else {
+            Stdin::Closed
+        },""",
+            "},",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent completion may release tracking without disposing injection custody",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/cleanup.rs"),
         lambda text: replace_once(

@@ -583,10 +583,16 @@ impl PersistentProcessRegistry {
         capsule_id: &str,
         data: &[u8],
     ) -> Result<u32, ErrorCode> {
-        if data.len() > MAX_STDIN_WRITE {
-            return Err(ErrorCode::TooLarge);
-        }
-        let core = self.resolve(id, principal, capsule_id)?.core;
+        let (selected, data) = stdin_custody::admit_write(
+            id,
+            principal,
+            capsule_id,
+            data,
+            MAX_STDIN_WRITE,
+            |id, principal, capsule| self.resolve(id, principal, capsule),
+            || ErrorCode::TooLarge,
+        )?;
+        let core = selected.core;
         // Take the pipe out under the lock, write outside it, restore it.
         let pipe = {
             let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
@@ -602,9 +608,8 @@ impl PersistentProcessRegistry {
         let result = pipe.write_all(data).await;
         let pipe = checkout.pipe.take().ok_or(ErrorCode::Closed)?;
         let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-        c.stdin.finish(pipe, result.is_ok());
-        result
-            .map(|()| data.len() as u32)
+        stdin_custody::complete_write(&mut c.stdin, pipe, result, data)
+            .map(|written| written as u32)
             .map_err(|_| ErrorCode::Closed)
     }
 
