@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent rejected cleanup may begin without proven custody loss",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/exit_confirmation.rs"),
+        lambda text: replace_once(
+            text,
+            "ready == cleanup && lost.ensures((&error,), true),",
+            "ready == cleanup,",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent prepublication refusal may lose the exact custody handed to retirement",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(

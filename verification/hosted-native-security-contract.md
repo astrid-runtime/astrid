@@ -225,8 +225,9 @@ Success returns the same reservation, child, and cleanup with the prepared
 fields. A refusal passes that same custody to the retirement task and
 returns the original error. The task holds
 the reservation while it waits for confirmed exit or the platform custody-loss
-result, closes the mount, and drops the injection guard. The checked exit
-classifier keeps other native errors on the retry path. The regression seals
+result, closes the mount, and drops the injection guard. The checked cleanup gate releases the original mount and injection custody
+on a confirmed exit or classified custody loss. Other native errors return
+that same custody and the exact error to the retry loop. The regression seals
 the registry before publication and observes that shutdown waits through
 child exit and cleanup. Tokio task and tracker lifetime, native wait semantics,
 and progress when exit cannot be observed remain boundary assumptions.

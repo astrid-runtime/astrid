@@ -719,6 +719,22 @@ fn monitor_token_for_publication<C,R,T,Start:FnOnce(C,R,&T)>(
     crate::process_publication::start_monitor(child,cleanup,token,start)
 }
 
+fn require_rejected_cleanup_evidence<C, S, E, Lost: FnOnce(&E) -> bool>(
+    cleanup: C, observation: Result<S, E>, lost: Lost,
+) -> (out: Result<crate::process_exit_confirmation::RejectedCleanup<C>, (C, E)>)
+    requires observation matches Err(error) ==> lost.requires((&error,)),
+    ensures match (observation, out) {
+        (Ok(_), Ok(crate::process_exit_confirmation::RejectedCleanup::Exited(ready))) => ready == cleanup,
+        (Err(error), Ok(crate::process_exit_confirmation::RejectedCleanup::Lost(ready))) =>
+            ready == cleanup && lost.ensures((&error,), true),
+        (Err(error), Err((retained, reported))) =>
+            retained == cleanup && reported == error && lost.ensures((&error,), false),
+        _ => false,
+    },
+{
+    crate::process_exit_confirmation::admit_rejected_cleanup(cleanup, observation, lost)
+}
+
 fn require_prepublication_custody<C, P, E, Retire: FnOnce(C)>(
     custody: C, prepared: Result<P, E>, retire: Retire,
 ) -> (out: Result<(C, P), E>)

@@ -517,33 +517,28 @@ pub(super) async fn retire_rejected(
     cleanup: ExitCleanup,
     #[cfg(all(test, unix))] mut exit_gate: Option<RejectedExitGate>,
 ) {
-    loop {
-        let exit = async {
-            #[cfg(all(test, unix))]
-            if let Some(gate) = exit_gate.take() {
-                let _ = gate.started.send(());
-                let _ = gate.release.await;
-            }
-            retire_child(&mut child).await
-        };
-        let observation = exit.await;
-        match super::exit_confirmation::finish_retirement_probe(
-            observation.as_ref().map(Some),
-            |error| observation_lost(error),
-        ) {
-            Some(Ok(_)) => break,
-            Some(Err(_)) => {
+    use super::exit_confirmation::{RejectedCleanup, admit_rejected_cleanup};
+
+    let mut pending = cleanup;
+    let cleanup = loop {
+        #[cfg(all(test, unix))]
+        if let Some(gate) = exit_gate.take() {
+            let _ = gate.started.send(());
+            let _ = gate.release.await;
+        }
+        match admit_rejected_cleanup(pending, retire_child(&mut child).await, observation_lost) {
+            Ok(RejectedCleanup::Exited(cleanup)) => break cleanup,
+            Ok(RejectedCleanup::Lost(cleanup)) => {
                 release_unobserved(child, true);
-                break;
+                break cleanup;
             },
-            None => {
-                if let Err(error) = observation {
-                    tracing::warn!(%error, "Failed to observe rejected persistent child exit");
-                }
+            Err((retained, error)) => {
+                pending = retained;
+                tracing::warn!(%error, "Failed to observe rejected persistent child exit");
                 tokio::time::sleep(Duration::from_millis(25)).await;
             },
         }
-    }
+    };
     if let Some(mount) = cleanup.storage_mount {
         mount.close_async().await;
     }

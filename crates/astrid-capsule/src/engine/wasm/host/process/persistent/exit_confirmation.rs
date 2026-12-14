@@ -79,6 +79,38 @@ pub(super) fn finish_retirement_probe<S, E, Lost: FnOnce(&E) -> bool>(
     }
 }
 
+/// Cleanup custody after a confirmed exit or a classified loss of custody.
+pub(super) enum RejectedCleanup<C> {
+    Exited(C),
+    Lost(C),
+}
+
+/// Return cleanup custody only when the native observation permits retirement.
+pub(super) fn admit_rejected_cleanup<C, S, E, Lost: FnOnce(&E) -> bool>(
+    cleanup: C, observation: Result<S, E>, lost: Lost,
+) -> (out: Result<RejectedCleanup<C>, (C, E)>)
+    requires observation matches Err(error) ==> lost.requires((&error,)),
+    ensures match (observation, out) {
+        (Ok(_), Ok(RejectedCleanup::Exited(ready))) => ready == cleanup,
+        (Err(error), Ok(RejectedCleanup::Lost(ready))) =>
+            ready == cleanup && lost.ensures((&error,), true),
+        (Err(error), Err((retained, reported))) =>
+            retained == cleanup && reported == error && lost.ensures((&error,), false),
+        _ => false,
+    },
+{
+    match observation {
+        Ok(_) => Ok(RejectedCleanup::Exited(cleanup)),
+        Err(error) => {
+            if lost(&error) {
+                Ok(RejectedCleanup::Lost(cleanup))
+            } else {
+                Err((cleanup, error))
+            }
+        },
+    }
+}
+
 pub(super) enum ExitRefusal {
     ChannelClosed,
     Timeout,
