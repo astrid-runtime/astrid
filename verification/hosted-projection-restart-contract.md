@@ -261,7 +261,9 @@ macOS obtains the snapshot with the nonblocking kernel mount-table API.
 The checked count admits only a nonempty result smaller than the allocated
 capacity. The checked retry selects the first admitted snapshot or preserves
 an observation error. Four incomplete reads withhold the snapshot. Linux
-parses the process mount table. Its checked path decoder preserves every
+frames the process mount table with a checked newline scan. A successful
+read represents every complete row in order and withholds the whole table
+if any row fails to parse. Its checked path decoder preserves every
 ordinary byte, decodes the four kernel mountinfo escapes, and refuses
 relative paths and malformed escapes. Mount, parent, and shared-group
 identities use the checked nonzero decimal conversion, which rejects invalid

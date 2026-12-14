@@ -55,6 +55,38 @@ fn require_exact_mount_number(bytes: &[u8]) -> (out: Option<u64>)
     crate::restart_mount_number::parse_mount_number(bytes)
 }
 
+fn require_complete_mount_rows(bytes: &[u8]) -> (out: Result<Vec<(usize,usize)>,()>)
+    ensures out matches Ok(rows) ==> bytes@.len() > 0 && bytes@.last() == b'\n'
+        && exists|ends: Seq<usize>| crate::restart_mount_framing::framed(bytes@, ends, bytes.len())
+            && ends.len() == rows@.len()
+            && (forall|i: int| 0 <= i < bytes.len() && #[trigger] bytes@[i] == b'\n' ==> ends.contains(i as usize))
+            && forall|j: int| 0 <= j < ends.len() ==>
+                (#[trigger] rows@[j]) == (crate::restart_mount_framing::start(ends,j) as usize, ends[j]),
+{
+    use crate::restart_mount_framing;
+    let parse = |_: &[u8], lo: usize, hi: usize| -> (out: Result<(usize,usize),()>)
+        ensures out == Ok((lo,hi)),
+    { Ok((lo,hi)) };
+    let out = restart_mount_framing::read_rows(bytes, parse, || ());
+    proof {
+        if let Ok(rows) = &out {
+            let ends = choose|ends: Seq<usize>| restart_mount_framing::framed(bytes@,ends,bytes.len())
+                && ends.len() == rows@.len()
+                && forall|j: int| 0 <= j < ends.len() ==>
+                    #[trigger] parse.ensures((bytes,restart_mount_framing::start(ends,j) as usize,ends[j]),Ok(rows@[j]));
+            assert forall|i: int| 0 <= i < bytes.len() && #[trigger] bytes@[i] == b'\n'
+                implies ends.contains(i as usize) by {
+                restart_mount_framing::covers_newline(bytes@, ends, bytes.len(), i);
+            }
+            assert forall|j: int| 0 <= j < ends.len() implies
+                (#[trigger] rows@[j]) == (restart_mount_framing::start(ends,j) as usize,ends[j]) by {
+                assert(parse.ensures((bytes,restart_mount_framing::start(ends,j) as usize,ends[j]),Ok(rows@[j])));
+            }
+        }
+    }
+    out
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

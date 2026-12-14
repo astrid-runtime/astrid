@@ -1,0 +1,129 @@
+//! Frame a complete mount-table read before exposing rows to restart recovery.
+use vstd::prelude::*;
+
+verus! {
+
+pub(super) closed spec fn framed(bytes: Seq<u8>, ends: Seq<usize>, limit: usize) -> bool {
+    &&& forall|j: int| 0 <= j < ends.len() ==> (#[trigger] ends[j]) < limit
+        && bytes[ends[j] as int] == b'\n'
+        && (j > 0 ==> ends[j-1] < ends[j])
+    &&& forall|i: int| 0 <= i < limit && #[trigger] bytes[i] == b'\n'
+        ==> ends.contains(i as usize)
+}
+
+pub(super) proof fn covers_newline(bytes: Seq<u8>, ends: Seq<usize>, limit: usize, i: int)
+    requires framed(bytes, ends, limit), 0 <= i < limit, bytes[i] == b'\n',
+    ensures ends.contains(i as usize),
+{
+    reveal(framed);
+}
+
+pub(super) open spec fn start(ends: Seq<usize>, j: int) -> int {
+    if j == 0 { 0 } else { ends[j-1] as int + 1 }
+}
+
+proof fn extend_frames(bytes: Seq<u8>, prior: Seq<usize>, cursor: usize)
+    requires bytes.len() <= usize::MAX, cursor < bytes.len(), framed(bytes, prior, cursor), bytes[cursor as int] == b'\n',
+    ensures framed(bytes, prior.push(cursor), cursor.saturating_add(1)),
+{
+    reveal(framed);
+    let ends = prior.push(cursor);
+    let next = cursor.saturating_add(1);
+    assert(next > cursor);
+    assert forall|j: int| 0 <= j < ends.len() implies
+        (#[trigger] ends[j]) < next && bytes[ends[j] as int] == b'\n'
+            && (j > 0 ==> ends[j-1] < ends[j]) by {
+        if j == prior.len() {
+            assert(ends[j] == cursor);
+        } else {
+            assert(ends[j] == prior[j]);
+        }
+    }
+    assert forall|i: int| 0 <= i < next && #[trigger] bytes[i] == b'\n'
+        implies ends.contains(i as usize) by {
+        if i == cursor {
+            assert(ends[prior.len() as int] == cursor);
+        } else {
+            assert(prior.contains(i as usize));
+            let j = choose|j: int| 0 <= j < prior.len() && prior[j] == i as usize;
+            assert(ends[j] == prior[j]);
+        }
+    }
+}
+
+proof fn advance_inside_row(bytes: Seq<u8>, ends: Seq<usize>, cursor: usize)
+    requires bytes.len() <= usize::MAX, cursor < bytes.len(), framed(bytes, ends, cursor), bytes[cursor as int] != b'\n',
+    ensures framed(bytes, ends, cursor.saturating_add(1)),
+{
+    reveal(framed);
+}
+
+/// Expose a table only when every complete row was accepted in order.
+#[verifier::rlimit(30)]
+pub(super) fn read_rows<Row, Error, Parse, Invalid>(
+    bytes: &[u8], parse: Parse, invalid: Invalid,
+) -> (out: Result<Vec<Row>, Error>)
+    where Parse: Fn(&[u8], usize, usize) -> Result<Row, Error>,
+        Invalid: FnOnce() -> Error,
+    requires invalid.requires(()),
+        forall|lo: usize, hi: usize| lo <= hi < bytes.len() ==>
+            #[trigger] parse.requires((bytes, lo, hi)),
+    ensures match out {
+        Ok(rows) => bytes@.len() > 0 && bytes@.last() == b'\n'
+            && exists|ends: Seq<usize>| framed(bytes@, ends, bytes.len()) && ends.len() == rows@.len()
+                && forall|j: int| 0 <= j < ends.len() ==>
+                    #[trigger] parse.ensures((bytes, start(ends,j) as usize, ends[j]), Ok(rows@[j])),
+        Err(_) => true,
+    },
+{
+    if bytes.last() != Some(&b'\n') {
+        return Err(invalid());
+    }
+    let mut rows = Vec::new();
+    let mut lo = 0usize;
+    let mut cursor = 0usize;
+    let ghost mut ends = Seq::<usize>::empty();
+    proof { assert(framed(bytes@, ends, 0)) by { reveal(framed); }; }
+    while cursor < bytes.len()
+        invariant
+            cursor <= bytes.len(), lo <= cursor,
+            bytes@.len() > 0 && bytes@.last() == b'\n',
+            lo as int == start(ends, ends.len() as int),
+            framed(bytes@, ends, cursor), ends.len() == rows@.len(),
+            forall|l: usize, h: usize| l <= h < bytes.len() ==>
+                #[trigger] parse.requires((bytes,l,h)),
+            forall|j: int| 0 <= j < ends.len() ==>
+                #[trigger] parse.ensures((bytes, start(ends,j) as usize, ends[j]), Ok(rows@[j])),
+        decreases bytes.len() - cursor,
+    {
+        let next = cursor.saturating_add(1);
+        if bytes[cursor] == b'\n' {
+            let row = parse(bytes, lo, cursor)?;
+            let ghost before = rows@;
+            let ghost prior = ends;
+            let ghost lower = lo;
+            rows.push(row);
+            proof {
+                ends = prior.push(cursor);
+                extend_frames(bytes@, prior, cursor);
+                assert forall|j: int| 0 <= j < ends.len() implies
+                    #[trigger] parse.ensures((bytes, start(ends,j) as usize, ends[j]), Ok(rows@[j])) by {
+                    if j == prior.len() {
+                        assert(start(ends,j) == lower);
+                        assert(rows@[j] == row);
+                    } else {
+                        assert(start(ends,j) == start(prior,j));
+                        assert(rows@[j] == before[j]);
+                    }
+                }
+            }
+            lo = next;
+        } else {
+            proof { advance_inside_row(bytes@, ends, cursor); }
+        }
+        cursor = next;
+    }
+    Ok(rows)
+}
+
+}

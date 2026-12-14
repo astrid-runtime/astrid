@@ -49,61 +49,11 @@ impl MountTable {
 
     #[cfg(any(target_os = "linux", test))]
     pub(super) fn parse(bytes: &[u8]) -> io::Result<Self> {
-        let mut rows = Vec::new();
-        let complete = bytes.strip_suffix(b"\n").ok_or_else(invalid_table)?;
-        for line in complete.split(|byte| *byte == b'\n') {
-            let mut fields = line.split(|byte| *byte == b' ');
-            let id = fields.next().ok_or_else(invalid_table)?;
-            let parent = fields.next().ok_or_else(invalid_table)?;
-            let device = fields.next().ok_or_else(invalid_table)?;
-            let root = fields.next().ok_or_else(invalid_table)?;
-            let path = fields.next().ok_or_else(invalid_table)?;
-            let options = fields.next().ok_or_else(invalid_table)?;
-            let id = parse_mount_id(id)?;
-            let parent = parse_mount_id(parent)?;
-            if !device_number(device) || options.is_empty() {
-                return Err(invalid_table());
-            }
-            let root = decode_path(root)?;
-            let mut shared = false;
-            loop {
-                match fields.next() {
-                    Some(b"-") => break,
-                    Some(field) if field.starts_with(b"shared:") => {
-                        if shared {
-                            return Err(invalid_table());
-                        }
-                        parse_mount_id(&field[b"shared:".len()..])?;
-                        shared = true;
-                    },
-                    Some(field) if !field.is_empty() => {},
-                    _ => return Err(invalid_table()),
-                }
-            }
-            let filesystem = fields
-                .next()
-                .filter(|f| !f.is_empty())
-                .ok_or_else(invalid_table)?;
-            let source = fields
-                .next()
-                .filter(|f| !f.is_empty())
-                .ok_or_else(invalid_table)?;
-            if fields.next().is_none_or(<[u8]>::is_empty) || fields.next().is_some() {
-                return Err(invalid_table());
-            }
-            rows.push(MountRow {
-                linux_attachment: Some(LinuxAttachment { id, parent, shared }),
-                path: decode_path(path)?,
-                // Direct kernel and fusermount paths can report different type strings.
-                fuse_source: super::restart_snapshot::linux_fuse_root(&root, filesystem)
-                    .then(|| source.to_vec()),
-                #[cfg(target_os = "macos")]
-                fskit_source: None,
-            });
-        }
-        if rows.is_empty() {
-            return Err(invalid_table());
-        }
+        let rows = super::restart_mount_framing::read_rows(
+            bytes,
+            |table, lo, hi| parse_row(&table[lo..hi]),
+            invalid_table,
+        )?;
         Ok(Self { rows })
     }
 
@@ -206,6 +156,58 @@ impl MountTable {
             resource.as_os_str().as_bytes(),
         )
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_row(line: &[u8]) -> io::Result<MountRow> {
+    let mut fields = line.split(|byte| *byte == b' ');
+    let id = fields.next().ok_or_else(invalid_table)?;
+    let parent = fields.next().ok_or_else(invalid_table)?;
+    let device = fields.next().ok_or_else(invalid_table)?;
+    let root = fields.next().ok_or_else(invalid_table)?;
+    let path = fields.next().ok_or_else(invalid_table)?;
+    let options = fields.next().ok_or_else(invalid_table)?;
+    let id = parse_mount_id(id)?;
+    let parent = parse_mount_id(parent)?;
+    if !device_number(device) || options.is_empty() {
+        return Err(invalid_table());
+    }
+    let root = decode_path(root)?;
+    let mut shared = false;
+    loop {
+        match fields.next() {
+            Some(b"-") => break,
+            Some(field) if field.starts_with(b"shared:") => {
+                if shared {
+                    return Err(invalid_table());
+                }
+                parse_mount_id(&field[b"shared:".len()..])?;
+                shared = true;
+            },
+            Some(field) if !field.is_empty() => {},
+            _ => return Err(invalid_table()),
+        }
+    }
+    let filesystem = fields
+        .next()
+        .filter(|f| !f.is_empty())
+        .ok_or_else(invalid_table)?;
+    let source = fields
+        .next()
+        .filter(|f| !f.is_empty())
+        .ok_or_else(invalid_table)?;
+    if fields.next().is_none_or(<[u8]>::is_empty) || fields.next().is_some() {
+        return Err(invalid_table());
+    }
+    Ok(MountRow {
+        linux_attachment: Some(LinuxAttachment { id, parent, shared }),
+        path: decode_path(path)?,
+        // Direct kernel and fusermount paths can report different type strings.
+        fuse_source: super::restart_snapshot::linux_fuse_root(&root, filesystem)
+            .then(|| source.to_vec()),
+        #[cfg(target_os = "macos")]
+        fskit_source: None,
+    })
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -596,6 +598,12 @@ mod tests {
                 "{malformed:?}"
             );
         }
+        assert!(
+            MountTable::parse(
+                b"24 1 0:2 / / rw - ext4 source rw\n\n25 24 0:3 / /later rw - ext4 source rw\n"
+            )
+            .is_err()
+        );
         assert!(MountTable::parse(b"").is_err());
     }
 }

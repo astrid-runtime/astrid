@@ -31,6 +31,8 @@ mod ready_identity;
 #[cfg(any(unix, windows))]
 mod restart_identity;
 #[cfg(any(target_os = "linux", all(unix, test)))]
+mod restart_mount_framing;
+#[cfg(any(target_os = "linux", all(unix, test)))]
 mod restart_mount_number;
 #[cfg(any(target_os = "linux", all(unix, test)))]
 mod restart_mount_path;
