@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent retirement loses the exact child selected for signaling",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/exit_confirmation.rs"),
+        lambda text: replace_once(
+            text,
+            "observed == Ok(None) ==> signal.ensures((child,), ()),",
+            "true,",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent monitor may retire after an interrupted exit observation",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/exit_confirmation.rs"),
         lambda text: replace_once(

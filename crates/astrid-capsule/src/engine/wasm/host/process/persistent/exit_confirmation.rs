@@ -41,6 +41,20 @@ pub(super) fn monitor_observation<S, E, Lost: FnOnce(&E) -> bool, Interrupted: F
     }
 }
 
+/// Act on a successful nonblocking wait only when the child was still running.
+pub(super) fn signal_after_probe<C, S, E, Signal: FnOnce(C)>(
+    child: C, observed: Result<Option<S>, E>, signal: Signal,
+) -> (result: Result<Option<S>, E>)
+    requires observed == Ok(None) ==> signal.requires((child,)),
+    ensures result == observed,
+        observed == Ok(None) ==> signal.ensures((child,), ()),
+{
+    if let Ok(None) = observed {
+        signal(child);
+    }
+    observed
+}
+
 pub(super) enum ExitRefusal {
     ChannelClosed,
     Timeout,

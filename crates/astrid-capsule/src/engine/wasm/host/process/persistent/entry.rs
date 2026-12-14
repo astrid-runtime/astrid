@@ -277,23 +277,21 @@ pub(super) async fn retire_child_with(
     ) -> std::io::Result<Option<std::process::ExitStatus>>,
 ) -> std::io::Result<std::process::ExitStatus> {
     loop {
-        match try_wait(child) {
+        let observed = try_wait(child);
+        match super::exit_confirmation::signal_after_probe(&mut *child, observed, |child| {
+            if let Some(pid) = child.id() {
+                let signalled = send_signal(pid, HostSignal::Kill).is_ok();
+                let killed = child.start_kill().is_ok();
+                if !signalled && !killed {
+                    // Keep the monitor until exit is confirmed or custody is lost.
+                    tracing::warn!(pid, "retirement could not signal a running child");
+                }
+            }
+        }) {
             Ok(Some(status)) => return Ok(status),
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
-            Ok(None) => {
-                if let Some(pid) = child.id() {
-                    let signalled = send_signal(pid, HostSignal::Kill).is_ok();
-                    let killed = child.start_kill().is_ok();
-                    if !signalled && !killed {
-                        // The child is still owned. The wait below keeps this
-                        // monitor until the exit is confirmed or the kernel
-                        // says the child is lost.
-                        tracing::warn!(pid, "retirement could not signal a running child");
-                    }
-                }
-                return wait_after_kill(child, |child| Box::pin(child.wait())).await;
-            },
+            Ok(None) => return wait_after_kill(child, |child| Box::pin(child.wait())).await,
         }
     }
 }

@@ -558,6 +558,18 @@ fn classify_monitor_wait<S>(observation: Result<S,(bool,bool)>)
     )
 }
 
+/// The nonblocking probe preserves its exact result and binds the signal to
+/// the child selected for retirement.
+fn checked_retirement_probe<C,S,E,Signal:FnOnce(C)>(
+    child:C, observed:Result<Option<S>,E>, signal:Signal,
+) -> (result:Result<Option<S>,E>)
+    requires observed == Ok(None) ==> signal.requires((child,)),
+    ensures result == observed,
+        result == Ok(None) ==> signal.ensures((child,),()),
+{
+    crate::process_exit_confirmation::signal_after_probe(child,observed,signal)
+}
+
 /// The direct signal path only sends to the selected nonzero child PID.
 fn direct_process_signal(entry: Option<(bool, Option<u32>)>, principal: &str, sig: u8)
     -> (out: Option<Result<(), crate::signal_target::DeliveryError<u8>>>)
