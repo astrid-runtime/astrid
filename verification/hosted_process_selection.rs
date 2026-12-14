@@ -112,6 +112,16 @@ fn persistent_registry_quota(closed:bool, entries:usize, total_limit:usize,
     crate::persistent_process_quota::owner(retained,retained_limit,live,live_limit)
 }
 
+/// A quota refusal hands off the exact rejected candidate and reports the original refusal.
+fn persistent_quota_cleanup<C,F:FnOnce(C)>(
+    candidate:C, error:crate::persistent_process_quota::Refusal, cleanup:F,
+) -> (out:Result<(),crate::persistent_process_quota::Refusal>)
+    requires cleanup.requires((candidate,)),
+    ensures cleanup.ensures((candidate,),()), out == Err(error),
+{
+    crate::persistent_process_quota::reject(candidate,error,cleanup)
+}
+
 /// A missing exit observation cannot retire the selected row or return a success.
 fn confirmed_persistent_stop<E,T,R,F:FnOnce(u32)->R>(
     key:u32, observation:Result<Option<E>,T>, remove:F,

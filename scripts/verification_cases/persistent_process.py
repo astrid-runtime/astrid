@@ -6,6 +6,12 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent quota cleanup loses the rejected candidate",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/quota.rs"),
+        lambda text: replace_once(text, "ensures cleanup.ensures((candidate,),()), out == Err(reason),", "ensures out == Err(reason),"),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent quota scan loses the exact live count",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/quota.rs"),
         lambda text: replace_once(text, "&& out.1 == charges.filter(|c:Charge| c is Live).len(),", "&& true,"),

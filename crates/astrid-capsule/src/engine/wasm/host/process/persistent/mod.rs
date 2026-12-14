@@ -754,11 +754,12 @@ impl process_batch::Reaper<PersistentEntry> for NativeReaper {
     }
 }
 
-fn reject_spawn(mut p: SpawnParams, err: ErrorCode) -> Result<String, ErrorCode> {
-    let _ = entry::send_signal(p.os_pid, HostSignal::Kill);
-    let _ = p.child.start_kill();
-    let _ = p.child.try_wait();
-    Err(err)
+fn reject_spawn(p: SpawnParams, err: ErrorCode) -> Result<String, ErrorCode> {
+    quota::reject(p, err, |mut rejected| {
+        let _ = entry::send_signal(rejected.os_pid, HostSignal::Kill);
+        let _ = rejected.child.start_kill();
+        let _ = rejected.child.try_wait();
+    })
 }
 
 fn lost_monitor() -> ErrorCode {

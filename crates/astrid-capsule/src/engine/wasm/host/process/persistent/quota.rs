@@ -88,6 +88,16 @@ pub(super) fn count<K:Eq + Hash,V,F:Fn(&V)->Charge>(entries:&HashMap<K,V>, class
 
 pub(super) enum Refusal { Cancelled, RegistryFull, Quota }
 
+/// Hand the exact rejected candidate to cleanup and preserve the admission refusal.
+pub(super) fn reject<T,E,R,F:FnOnce(T)>(candidate:T, reason:E, cleanup:F)
+    -> (out:Result<R,E>)
+    requires cleanup.requires((candidate,)),
+    ensures cleanup.ensures((candidate,),()), out == Err(reason),
+{
+    cleanup(candidate);
+    Err(reason)
+}
+
 /// Reject global shutdown or exhaustion before inspecting the selected owner's rows.
 pub(super) fn registry(closed:bool, entries:usize, limit:usize) -> (out:Result<(),Refusal>)
     ensures out == if closed { Err(Refusal::Cancelled) }
