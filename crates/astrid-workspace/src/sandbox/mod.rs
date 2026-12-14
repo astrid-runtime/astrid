@@ -365,12 +365,10 @@ impl SandboxCommand {
         let built_in_masks = Self::masked_paths()?;
         #[cfg(target_os = "linux")]
         let opened_grants = {
-            let paths: Vec<_> = extra_read_paths
-                .iter()
-                .chain(extra_write_paths)
-                .map(PathBuf::as_path)
-                .collect();
-            mask_policy::resolve_pairs(&paths, bwrap::open_bind_source)?
+            let read: Vec<_> = extra_read_paths.iter().map(PathBuf::as_path).collect();
+            let write: Vec<_> = extra_write_paths.iter().map(PathBuf::as_path).collect();
+            let requests = bwrap_flags::grant_requests(&read, &write);
+            mask_policy::resolve_pairs(&requests, |request| bwrap::open_bind_source(request.path))?
         };
         #[cfg(target_os = "linux")]
         if !opened_grants.is_empty() {
@@ -386,7 +384,7 @@ impl SandboxCommand {
             let grants = {
                 let mut pairs: Vec<_> = opened_grants
                     .iter()
-                    .map(|(original, (resolved, _))| (*original, resolved.clone()))
+                    .map(|(request, (resolved, _))| (request.path, resolved.clone()))
                     .collect();
                 pairs.extend(collect_mask_paths(
                     injections
@@ -497,7 +495,7 @@ impl SandboxCommand {
             // cross-principal home container is masked above. Re-bind only the
             // authorized principal path, then punch through its explicitly
             // declared writable subpaths.
-            bwrap_flags::append_binds(&mut bwrap, &opened_grants, extra_read_paths.len());
+            bwrap_flags::append_binds(&mut bwrap, &opened_grants);
 
             let held_grants = opened_grants
                 .into_iter()

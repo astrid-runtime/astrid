@@ -17,18 +17,28 @@ fn require_native_payload<'a, A: ?Sized, D: ?Sized, S: CommandSink<'a, A, D>>(
     command_payload::append_payload(outer, inner, clear_env)
 }
 
-fn require_read_only_prefix<'a, G, S: crate::bwrap_flags::BindSink<'a, G>>(
-    command: &mut S, grants: &'a [G], read_only_count: usize,
+fn require_bind_modes<P: Copy>(read: &[P], write: &[P])
+    -> (out: Vec<crate::bwrap_flags::GrantRequest<P>>)
+    ensures
+        out@.len() == read@.len() + write@.len(),
+        forall|i: int| 0 <= i < read@.len() ==> #[trigger] out@[i]
+            == (crate::bwrap_flags::GrantRequest { path: read@[i], read_only: true }),
+        forall|i: int| 0 <= i < write@.len() ==> #[trigger] out@[read@.len() + i]
+            == (crate::bwrap_flags::GrantRequest { path: write@[i], read_only: false }),
+{
+    crate::bwrap_flags::grant_requests(read,write)
+}
+
+fn require_exact_grant_rows<'a,P,G,S: crate::bwrap_flags::BindSink<'a,P,G>>(
+    command: &mut S, grants: &'a [(crate::bwrap_flags::GrantRequest<P>,G)],
 )
     ensures
         final(command).bindings().len() == old(command).bindings().len() + grants@.len(),
         forall|i: int| 0 <= i < grants@.len() ==> #[trigger]
-            final(command).bindings()[old(command).bindings().len() + i]
-            == (&grants@[i], i < read_only_count as int),
+            final(command).bindings()[old(command).bindings().len() + i] == &grants@[i],
 {
-    crate::bwrap_flags::append_binds(command, grants, read_only_count);
+    crate::bwrap_flags::append_binds(command,grants)
 }
-
 
 fn require_matching_bind_identity<Request, F, P, E>(
     request: Request,

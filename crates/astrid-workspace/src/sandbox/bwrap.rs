@@ -82,11 +82,11 @@ pub(super) fn open_bind_source(path: &Path) -> io::Result<(PathBuf, File)> {
     })
 }
 
-type OpenedGrant<'a> = (&'a Path, (PathBuf, File));
+type OpenedGrant<'a> = (super::bwrap_flags::GrantRequest<&'a Path>, (PathBuf, File));
 
-impl<'a> super::bwrap_flags::BindSink<'a, OpenedGrant<'a>> for Command {
-    fn bind(&mut self, (_, (destination, file)): &'a OpenedGrant<'a>, read_only: bool) {
-        let option = if read_only {
+impl<'a> super::bwrap_flags::BindSink<'a, &'a Path, (PathBuf, File)> for Command {
+    fn bind(&mut self, (request, (destination, file)): &'a OpenedGrant<'a>) {
+        let option = if request.read_only {
             "--ro-bind-fd"
         } else {
             "--bind-fd"
@@ -668,14 +668,17 @@ mod tests {
         let write = root.path().join("write");
         std::fs::create_dir(&read).expect("read grant");
         std::fs::create_dir(&write).expect("write grant");
-        let requested = [read.as_path(), write.as_path()];
-        let grants = super::super::mask_policy::resolve_pairs(&requested, open_bind_source)
-            .expect("open descriptor grants");
-        assert_eq!(grants[0].0, read);
-        assert_eq!(grants[1].0, write);
+        let requested =
+            super::super::bwrap_flags::grant_requests(&[read.as_path()], &[write.as_path()]);
+        let grants = super::super::mask_policy::resolve_pairs(&requested, |request| {
+            open_bind_source(request.path)
+        })
+        .expect("open descriptor grants");
+        assert_eq!(grants[0].0.path, read);
+        assert_eq!(grants[1].0.path, write);
         let mut command = Command::new("/usr/bin/bwrap");
         command.arg("--existing-option");
-        super::super::bwrap_flags::append_binds(&mut command, &grants, 1);
+        super::super::bwrap_flags::append_binds(&mut command, &grants);
         let expected = [
             OsString::from("--existing-option"),
             OsString::from("--ro-bind-fd"),

@@ -91,35 +91,73 @@ pub(super) fn insert_before_end<A, F: Fn(&A) -> bool>(
 
 verus! {
 
-pub(super) trait BindSink<'a, Grant> {
-    spec fn bindings(&self) -> Seq<(&'a Grant, bool)>;
-
-    fn bind(&mut self, grant: &'a Grant, read_only: bool)
-        ensures final(self).bindings() == old(self).bindings().push((grant,read_only));
+#[derive(Clone, Copy)]
+pub(super) struct GrantRequest<P> {
+    pub(super) path: P,
+    pub(super) read_only: bool,
 }
 
-/// The leading read-only grants and subsequent writable grants are emitted
-/// from the exact opened resource rows, in their original order.
-pub(super) fn append_binds<'a, Grant, S: BindSink<'a, Grant>>(
-    sink: &mut S, grants: &'a [Grant], read_only_count: usize,
+pub(super) open spec fn requests<P>(paths: Seq<P>, read_only: bool) -> Seq<GrantRequest<P>> {
+    Seq::new(paths.len(), |i: int| GrantRequest { path: paths[i], read_only })
+}
+
+fn tag<P: Copy>(out: &mut Vec<GrantRequest<P>>, paths: &[P], read_only: bool)
+    ensures final(out)@ == old(out)@ + requests(paths@,read_only),
+{
+    let mut i = 0;
+    while i < paths.len()
+        invariant
+            i <= paths.len(),
+            out@ == old(out)@ + requests(paths@,read_only).take(i as int),
+        decreases paths.len() - i,
+    {
+        let request = GrantRequest { path: paths[i], read_only };
+        out.push(request);
+        assert(requests(paths@,read_only)[i as int] == request);
+        assert(requests(paths@,read_only).take(i as int + 1) =~=
+            requests(paths@,read_only).take(i as int).push(request));
+        i = i.wrapping_add(1);
+    }
+    assert(requests(paths@,read_only).take(i as int) =~= requests(paths@,read_only));
+}
+
+pub(super) fn grant_requests<P: Copy>(read: &[P], write: &[P]) -> (out: Vec<GrantRequest<P>>)
+    ensures out@ == requests(read@,true) + requests(write@,false),
+{
+    let mut out = Vec::new();
+    tag(&mut out, read, true);
+    tag(&mut out, write, false);
+    out
+}
+
+pub(super) trait BindSink<'a, P, G> {
+    spec fn bindings(&self) -> Seq<&'a (GrantRequest<P>,G)>;
+
+    fn bind(&mut self, grant: &'a (GrantRequest<P>,G))
+        ensures final(self).bindings() == old(self).bindings().push(grant);
+}
+
+/// Emit the exact acquired grant rows, including their original access tags.
+pub(super) fn append_binds<'a, P, G, S: BindSink<'a, P, G>>(
+    sink: &mut S, grants: &'a [(GrantRequest<P>,G)],
 )
     ensures final(sink).bindings() == old(sink).bindings() + Seq::new(
-        grants@.len(), |i: int| (&grants@[i], i < read_only_count as int),
+        grants@.len(), |i: int| &grants@[i],
     ),
 {
     let ghost entries = Seq::new(
-        grants@.len(), |i: int| (&grants@[i], i < read_only_count as int),
+        grants@.len(), |i: int| &grants@[i],
     );
     let mut i = 0;
     while i < grants.len()
         invariant
             i <= grants.len(),
-            entries == Seq::new(grants@.len(), |j: int| (&grants@[j], j < read_only_count as int)),
+            entries == Seq::new(grants@.len(), |j: int| &grants@[j]),
             sink.bindings() == old(sink).bindings() + entries.take(i as int),
         decreases grants.len() - i,
     {
-        sink.bind(&grants[i], i < read_only_count);
-        assert(entries[i as int] == (&grants@[i as int], i < read_only_count));
+        sink.bind(&grants[i]);
+        assert(entries[i as int] == &grants@[i as int]);
         assert(entries.take(i as int + 1) =~= entries.take(i as int).push(entries[i as int]));
         i = i.wrapping_add(1);
     }

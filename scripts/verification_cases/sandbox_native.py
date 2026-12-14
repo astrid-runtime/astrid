@@ -6,6 +6,14 @@ from .common import replace_once
 
 def defects():
     yield (
+        "Linux native grant acquisition may lose original access modes",
+        Path("crates/astrid-workspace/src/sandbox/bwrap_flags.rs"),
+        lambda text: replace_once(
+            text, "ensures out@ == requests(read@,true) + requests(write@,false),", "ensures true,",
+        ),
+        Path("verification/hosted_sandbox_payload.rs"),
+    )
+    yield (
         "native sandbox path batch may attach an unrelated observation",
         Path("crates/astrid-workspace/src/sandbox/mask_policy.rs"),
         lambda text: replace_once(
@@ -63,12 +71,12 @@ def defects():
         Path("verification/hosted_sandbox_payload.rs"),
     )
     yield (
-        "Linux native bind assembly may promote read grants to writable",
+        "Linux native bind assembly may omit an acquired row",
         Path("crates/astrid-workspace/src/sandbox/bwrap_flags.rs"),
         lambda text: replace_once(
             text,
             """ensures final(sink).bindings() == old(sink).bindings() + Seq::new(
-        grants@.len(), |i: int| (&grants@[i], i < read_only_count as int),
+        grants@.len(), |i: int| &grants@[i],
     ),""",
             "ensures true,",
         ),
