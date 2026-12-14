@@ -7,6 +7,12 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "network session allowance may accept a different capsule",
+        Path("crates/astrid-approval/src/allowance/network_match.rs"),
+        lambda text: replace_once(text, "if !same_capsule(grant.0,request.0) || !same_host(grant.1,request.1)", "if !same_host(grant.1,request.1)"),
+        Path("crates/astrid-approval/src/allowance/network_match.rs"),
+    )
+    yield (
         "session egress lookup may lose the selected owner or action",
         Path("crates/astrid-capsule/src/engine/wasm/host/egress_reply.rs"),
         lambda text: replace_once(text, "&& lookup.ensures((principal,&action),out),", ","),

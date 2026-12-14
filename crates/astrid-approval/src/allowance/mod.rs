@@ -7,6 +7,7 @@
 //! The [`AllowanceStore`] holds active allowances in memory, supporting
 //! pattern-based matching, use tracking, expiration cleanup, and session clearing.
 
+mod network_match;
 mod pattern;
 mod store;
 

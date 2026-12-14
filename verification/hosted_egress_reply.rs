@@ -103,4 +103,14 @@ fn session_endpoint_lookup(principal:u64, endpoint:(u64,u64,u16), stored:(u64,(u
         { owner==stored.0 && action.0==stored.1.0 && action.1==stored.1.1 && action.2==stored.1.2 })
 }
 
+/// Network allowance rules keep capsule and host scope even for all-port grants.
+fn network_allowance(grant:(u64,u64,Option<u16>),request:(u64,u64,u16))->(out:bool)
+    ensures out == (grant.0==request.0 && grant.1==request.1 && (grant.2.is_none() || grant.2==Some(request.2))),
+{
+    crate::allowance_network_match::network_matches(grant,request,
+        |left:u64,right:u64| -> (r:bool) ensures r==(left==right) {left==right},
+        |left:u64,right:u64| -> (r:bool) ensures r==(left==right) {left==right},
+        |allowed:u16,actual:u16| -> (r:bool) ensures r==(allowed==actual) {allowed==actual})
+}
+
 }
