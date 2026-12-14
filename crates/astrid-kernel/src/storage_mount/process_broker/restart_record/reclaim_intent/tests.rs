@@ -1,7 +1,72 @@
 use super::*;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::storage_mount::process_broker::restart_record::inspect_previous_launches;
 use crate::storage_mount::process_broker::restart_record::{
     read_launch, record_launch, tests::prepare_test_layout,
 };
+
+/// The level and message of every event one run of the startup scan emits.
+#[derive(Clone, Default, Debug)]
+struct Events(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+
+impl tracing::Subscriber for Events {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Message(Option<String>);
+        impl tracing::field::Visit for Message {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "message" {
+                    self.0 = Some(value.to_owned());
+                }
+            }
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0 = Some(format!("{value:?}"));
+                }
+            }
+        }
+        let mut message = Message(None);
+        event.record(&mut message);
+        if let Some(message) = message.0 {
+            self.0
+                .lock()
+                .unwrap()
+                .push((*event.metadata().level(), message));
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+impl Events {
+    /// Run `run` with this collector installed for its thread.
+    fn capture(run: impl FnOnce()) -> Self {
+        let events = Self::default();
+        tracing::subscriber::with_default(events.clone(), run);
+        events
+    }
+
+    fn at(&self, level: tracing::Level) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(seen, _)| *seen == level)
+            .map(|(_, message)| message.clone())
+            .collect()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.lock().unwrap().is_empty()
+    }
+}
 
 #[test]
 fn only_canonical_drain_checkpoint_names_can_trigger_replay() {
@@ -26,7 +91,9 @@ fn only_canonical_drain_checkpoint_names_can_trigger_replay() {
 
 #[test]
 fn only_a_canonical_retired_name_is_a_relocated_root() {
-    let projection = uuid::Uuid::new_v4();
+    // Fixed with letters in it: the uppercase case below is rejected only
+    // when the canonical form differs from it.
+    let projection = uuid::Uuid::parse_str("1f2e3d4c-5b6a-4c7d-8e9f-0a1b2c3d4e5f").unwrap();
     assert_eq!(
         projection_from_moved_name(OsStr::new(&moved_name(projection))),
         Some(projection)
@@ -62,13 +129,17 @@ fn a_retired_root_counts_as_awaiting_its_intent_only_while_one_is_recorded() {
     let directory = temporary.path().join("process-storage");
     platform_fs::ensure_private_directory(&directory).unwrap();
     let projection = uuid::Uuid::new_v4();
-    assert!(!intent_is_recorded(&directory, projection));
+    assert!(!intent_is_recorded(&directory, projection).unwrap());
     platform_fs::ensure_private_directory(&directory.join(moved_name(projection))).unwrap();
     // The retired root alone does not stand in for the intent.
-    assert!(!intent_is_recorded(&directory, projection));
+    assert!(!intent_is_recorded(&directory, projection).unwrap());
     std::fs::write(directory.join(name(projection)), b"{}").unwrap();
-    assert!(intent_is_recorded(&directory, projection));
-    assert!(!intent_is_recorded(&directory, uuid::Uuid::new_v4()));
+    assert!(intent_is_recorded(&directory, projection).unwrap());
+    assert!(!intent_is_recorded(&directory, uuid::Uuid::new_v4()).unwrap());
+    // A directory named like an intent is not one.
+    let other = uuid::Uuid::new_v4();
+    platform_fs::ensure_private_directory(&directory.join(name(other))).unwrap();
+    assert!(!intent_is_recorded(&directory, other).unwrap());
 }
 
 #[test]
@@ -371,6 +442,38 @@ impl MovedRoot {
         this
     }
 
+    /// A recorded root already at the retired name, its intent beside it.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn already_retired() -> Self {
+        let temporary = tempfile::tempdir().unwrap();
+        let directory = temporary.path().join("process-storage");
+        let projection = uuid::Uuid::new_v4();
+        let retired = directory.join(moved_name(projection));
+        platform_fs::ensure_private_directory(&retired).unwrap();
+        record_launch(
+            &retired,
+            projection,
+            42,
+            "daemon",
+            &prepare_test_layout(&retired),
+        )
+        .unwrap();
+        let record = super::super::read_launch_at(&retired, projection).unwrap();
+        write_test_receipt(&retired, &record, super::super::ProviderRole::Workspace);
+        write_test_receipt(&retired, &record, super::super::ProviderRole::Owner);
+        persist(&directory, &record).unwrap();
+        Self {
+            _temporary: temporary,
+            directory,
+            projection,
+        }
+    }
+
+    /// The run directory the startup scan is given.
+    fn run(&self) -> std::path::PathBuf {
+        self.directory.parent().unwrap().to_path_buf()
+    }
+
     fn original(&self) -> std::path::PathBuf {
         self.directory.join(self.projection.simple().to_string())
     }
@@ -617,6 +720,72 @@ fn unix_relocation_waits_for_a_clear_mount_boundary() {
         );
         assert!(!root.checkpoint().exists(), "attempt {attempt}");
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn startup_scan_finishes_a_retired_root_through_its_intent_without_a_warning() {
+    let root = MovedRoot::already_retired();
+    let run = root.run();
+    let events = Events::capture(|| inspect_previous_launches(&run));
+    assert!(events.at(tracing::Level::WARN).is_empty(), "{events:?}");
+    assert!(!root.retired().exists());
+    assert!(!root.directory.join(name(root.projection)).exists());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn startup_scan_reports_a_retired_root_that_no_intent_names() {
+    let root = MovedRoot::already_retired();
+    std::fs::remove_file(root.directory.join(name(root.projection))).unwrap();
+    let run = root.run();
+    let events = Events::capture(|| inspect_previous_launches(&run));
+    assert_eq!(
+        events.at(tracing::Level::WARN),
+        ["Preserving a retired projection root without a reclaim intent"]
+    );
+    assert!(root.retired().is_dir());
+    assert_eq!(root.surviving_receipts().len(), 3);
+}
+
+#[test]
+fn retired_root_report_distinguishes_each_state() {
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary.path().join("process-storage");
+    platform_fs::ensure_private_directory(&directory).unwrap();
+    let projection = uuid::Uuid::new_v4();
+    let retired = directory.join(moved_name(projection));
+    platform_fs::ensure_private_directory(&retired).unwrap();
+    std::fs::write(directory.join(name(projection)), b"{}").unwrap();
+    let report = |mount_blocked| {
+        Events::capture(|| {
+            super::super::report_retired_root(&directory, projection, &retired, mount_blocked);
+        })
+    };
+
+    // A mount that keeps this pass from reclaiming is reported, and nothing
+    // else is said about the root.
+    let events = report(true);
+    assert_eq!(
+        events.at(tracing::Level::WARN),
+        ["Retired projection root awaits a clear mount boundary"]
+    );
+    assert_eq!(events.0.lock().unwrap().len(), 1);
+
+    // With a clear boundary it is a relocation in progress.
+    let events = report(false);
+    assert!(events.at(tracing::Level::WARN).is_empty());
+    assert_eq!(
+        events.at(tracing::Level::DEBUG),
+        ["Retired projection root awaits its reclaim intent"]
+    );
+
+    // A root an earlier intent already removed draws nothing, even though no
+    // intent remains beside it.
+    std::fs::remove_dir(&retired).unwrap();
+    std::fs::remove_file(directory.join(name(projection))).unwrap();
+    assert!(report(true).is_empty());
+    assert!(report(false).is_empty());
 }
 
 #[cfg(windows)]

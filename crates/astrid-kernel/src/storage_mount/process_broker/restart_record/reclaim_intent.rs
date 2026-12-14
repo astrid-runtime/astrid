@@ -44,8 +44,13 @@ pub(super) fn projection_from_moved_name(name: &OsStr) -> Option<uuid::Uuid> {
 }
 
 /// Whether a projection's reclaim intent is still recorded beside its root.
-pub(super) fn intent_is_recorded(directory: &Path, projection: uuid::Uuid) -> bool {
-    std::fs::symlink_metadata(directory.join(name(projection))).is_ok()
+/// An intent is a regular file; an error reading the directory is reported.
+pub(super) fn intent_is_recorded(directory: &Path, projection: uuid::Uuid) -> io::Result<bool> {
+    match std::fs::symlink_metadata(directory.join(name(projection))) {
+        Ok(metadata) => Ok(metadata.file_type().is_file()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos", test))]

@@ -620,15 +620,17 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
             let canonical_root = canonical_directory.join(entry.file_name());
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if !may_read_launch_record(&mounts, &canonical_root) {
-                tracing::warn!(
-                    root = %root.display(),
-                    "Deferring retained projection record read across a mount boundary"
-                );
+                report_deferred_record_read(&root);
                 continue;
             }
             if let Some(projection) = reclaim_intent::projection_from_moved_name(&entry.file_name())
             {
-                report_retired_root(&directory, projection, &root);
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                let mount_blocked =
+                    reclaim_is_mount_blocked(&canonical_directory, &mounts, projection);
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                let mount_blocked = false;
+                report_retired_root(&directory, projection, &root, mount_blocked);
                 continue;
             }
             match read_launch(&root) {
@@ -771,20 +773,53 @@ fn report_unreadable_entry(root: &Path, error: &std::io::Error) {
     );
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn reclaim_is_mount_blocked(
+    canonical_directory: &Path,
+    mounts: &MountTable,
+    projection: uuid::Uuid,
+) -> bool {
+    !reclaim_observation_clear(canonical_directory, mounts, projection)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn report_deferred_record_read(root: &Path) {
+    tracing::warn!(
+        root = %root.display(),
+        "Deferring retained projection record read across a mount boundary"
+    );
+}
+
 /// A retired root is removed through its reclaim intent, which this scan may
-/// not have reached yet. One whose intent is gone is preserved and reported.
+/// not have reached yet. One that an intent seen earlier in this scan has
+/// already removed draws nothing. One without an intent, and one that a mount
+/// keeps this pass from reclaiming, is preserved and reported.
 #[cfg(any(unix, test))]
-fn report_retired_root(directory: &Path, projection: uuid::Uuid, root: &Path) {
-    if reclaim_intent::intent_is_recorded(directory, projection) {
-        tracing::debug!(
+fn report_retired_root(directory: &Path, projection: uuid::Uuid, root: &Path, mount_blocked: bool) {
+    if matches!(
+        std::fs::symlink_metadata(root),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    ) {
+        return;
+    }
+    match reclaim_intent::intent_is_recorded(directory, projection) {
+        Ok(true) if mount_blocked => tracing::warn!(
+            root = %root.display(),
+            "Retired projection root awaits a clear mount boundary"
+        ),
+        Ok(true) => tracing::debug!(
             root = %root.display(),
             "Retired projection root awaits its reclaim intent"
-        );
-    } else {
-        tracing::warn!(
+        ),
+        Ok(false) => tracing::warn!(
             root = %root.display(),
             "Preserving a retired projection root without a reclaim intent"
-        );
+        ),
+        Err(error) => tracing::warn!(
+            %error,
+            root = %root.display(),
+            "Preserving a retired projection root whose reclaim intent cannot be read"
+        ),
     }
 }
 

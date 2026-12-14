@@ -23,8 +23,8 @@ const SNAPSHOT_ATTEMPTS: usize = 4;
 const RESERVED_ROWS: usize = 2;
 
 pub(super) fn mount_rows() -> io::Result<Vec<MountRow>> {
-    // A mount that appears between the size query and the enumeration fills
-    // the reserved row. Read the table again instead of reporting a boundary
+    // Mounts that appear between the size query and the enumeration can fill
+    // the reserved rows. Read the table again instead of reporting a boundary
     // from a snapshot the OS could not return in full.
     for _ in 1..SNAPSHOT_ATTEMPTS {
         if let Some(rows) = snapshot()? {
