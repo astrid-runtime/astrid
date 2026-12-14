@@ -7,6 +7,16 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "approval writer may lose the selected message decision",
+        Path("crates/astrid-capsule/src/engine/wasm/host/consent_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "#[trigger] decision.ensures((event,),wire) && {\n        let scope = scope(wire@);",
+            "{\n        let scope = #[trigger] scope(wire@);",
+        ),
+        Path("verification/hosted_consent_reply.rs"),
+    )
+    yield (
         "approval persistence may lose the payload request correlation",
         Path("crates/astrid-capsule/src/engine/wasm/host/consent_identity.rs"),
         lambda text: replace_once(text, "&& actual@ == request@)),", ")),"),
@@ -146,6 +156,14 @@ def request_identity_defects():
         )
 
 
+def edit_reply_before_projection(text, old, new):
+    """Keep low-level reply mutations out of the composed projection contract."""
+    before, boundary, projection = text.partition("pub(super) fn apply_from<")
+    if not boundary:
+        raise ValueError("missing approval reply projection")
+    return replace_once(before, old, new) + boundary + projection
+
+
 def consent_and_profile_defects():
     reply = Path("crates/astrid-capsule/src/engine/wasm/host/consent_reply.rs")
     trace = Path("verification/hosted_consent_reply.rs")
@@ -171,7 +189,7 @@ def consent_and_profile_defects():
     ]:
         yield (
             f"approval reply {name}", reply,
-            lambda s, a=original, b=changed: replace_once(s, a, b), target,
+            lambda s, a=original, b=changed: edit_reply_before_projection(s, a, b), target,
         )
     registration = Path("crates/astrid-core/src/profile/device_registration.rs")
     profile_trace = Path("verification/hosted_device_profile.rs")

@@ -73,7 +73,9 @@ fn answer<'a>(principal:&'a [u8],owner:u128,stamped:Option<&[u8]>,stamped_owner:
         || -> (r:Result<Option<u128>,()>) ensures r == caller { caller },
         || -> (r:Result<Option<u128>,()>) ensures r == responder { responder }) else {return Some(Err(Error::Retired));};
     assert(held.guards() == (owner_guard.unwrap(),caller.unwrap(),responder.unwrap()));
-    Some(held.apply(wire,principal,action,target,profile))
+    Some(held.apply_from(&wire,
+        |selected: &&[u8]| -> (projected: &[u8]) ensures projected == *selected { *selected },
+        principal,action,target,profile))
 }
 
 /// Persistent write trace for two signed envelopes. The model executes registry transitions and

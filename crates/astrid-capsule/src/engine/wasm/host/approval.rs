@@ -677,8 +677,14 @@ impl approval::Host for HostState {
                                 responder: message,
                             };
                             let outcome = authority
-                                .apply(
-                                    decision.as_bytes(),
+                                .apply_from(
+                                    message,
+                                    |selected| match &selected.payload {
+                                        IpcPayload::ApprovalResponse { decision, .. } => {
+                                            decision.as_bytes()
+                                        },
+                                        _ => b"",
+                                    },
                                     &principal,
                                     request.action.as_str(),
                                     destination,

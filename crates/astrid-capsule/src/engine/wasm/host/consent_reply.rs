@@ -129,6 +129,33 @@ pub(super) fn apply<P:Copy,A:Copy,W:Copy,R:Writer<P,A,W>>(&self,bytes:&[u8],p:P,
     }
     Ok(decision)
 }
+
+/// Apply the decision projected from the admitted response itself.
+pub(super) fn apply_from<'a,E,P:Copy,A:Copy,W:Copy,R:Writer<P,A,W>>(&self,event:&'a E,
+    decision:impl FnOnce(&'a E)->&'a [u8],p:P,a:A,
+    target:Result<Destination<W>,R::Error>,writer:&mut R) -> (out:Result<Decision,R::Error>)
+    requires decision.requires((event,)),
+    ensures exists|wire:&[u8]| #[trigger] decision.ensures((event,),wire) && {
+        let scope = scope(wire@);
+        &&& final(writer).attempts() == match target {
+            Ok(d) if scope == Decision::Always => old(writer).attempts().push((p,a,d)),
+            _ => old(writer).attempts(),
+        }
+        &&& (scope != Decision::Always ==> out == Ok(scope))
+        &&& (scope == Decision::Always ==> match target {
+            Err(e) => out == Err(e),
+            Ok(d) => match out {
+                Ok(value) => value == Decision::Always && old(writer).permits(p,a,d,Ok(())),
+                Err(error) => old(writer).permits(p,a,d,Err(error)),
+            },
+        })
+    },
+{
+    let wire = decision(event);
+    assert(decision.ensures((event,),wire));
+    self.apply(wire,p,a,target,writer)
+}
+
 }
 
 }
