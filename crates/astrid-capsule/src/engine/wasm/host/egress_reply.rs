@@ -76,4 +76,21 @@ pub(super) fn remembered<'a,P,E:'a,H:Copy,Q:Copy,K:Copy>(profile:&'a P, capsule:
     allowed
 }
 
+/// A session lookup applies the exact endpoint to the selected principal's allowance store.
+pub(super) fn session_lookup<P:Copy,C:Copy,H:Copy,A>(principal:P, endpoint:(C,H,u16),
+    build:impl FnOnce(C,H,u16)->A,
+    lookup:impl FnOnce(P,&A)->bool,
+) -> (out:bool)
+    requires build.requires((endpoint.0,endpoint.1,endpoint.2)),
+        forall|action:A| #[trigger] build.ensures((endpoint.0,endpoint.1,endpoint.2),action)
+            ==> lookup.requires((principal,&action)),
+    ensures exists|action:A| #[trigger] build.ensures((endpoint.0,endpoint.1,endpoint.2),action)
+        && lookup.ensures((principal,&action),out),
+{
+    let action=build(endpoint.0,endpoint.1,endpoint.2);
+    let allowed=lookup(principal,&action);
+    assert(lookup.ensures((principal,&action),allowed));
+    allowed
+}
+
 }

@@ -90,4 +90,17 @@ fn remembered_endpoint_rule(
         { endpoint_rule(*entry,h,p) })
 }
 
+/// Session allowance lookup uses the requested owner and all endpoint fields.
+fn session_endpoint_lookup(principal:u64, endpoint:(u64,u64,u16), stored:(u64,(u64,u64,u16))) -> (out:bool)
+    ensures out == (principal==stored.0 && endpoint==stored.1),
+{
+    egress_reply::session_lookup(principal,endpoint,
+        |capsule:u64, host:u64, port:u16| -> (a:(u64,u64,u16))
+            ensures a==(capsule,host,port),
+        { (capsule,host,port) },
+        |owner:u64, action:&(u64,u64,u16)| -> (r:bool)
+            ensures r==(owner==stored.0 && *action==stored.1),
+        { owner==stored.0 && action.0==stored.1.0 && action.1==stored.1.1 && action.2==stored.1.2 })
+}
+
 }

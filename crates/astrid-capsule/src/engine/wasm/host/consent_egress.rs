@@ -122,9 +122,16 @@ fn has_runtime_grant(
     // grants are unlimited (`uses_remaining: None`), so this is a pure lookup
     // with no side effect on them. Workspace scoping is irrelevant to a network
     // grant, so pass `None`.
-    store
-        .find_matching_and_consume(principal, &egress_action(capsule_id, host, port), None)
-        .is_some()
+    super::egress_reply::session_lookup(
+        principal,
+        (capsule_id, host, port),
+        egress_action,
+        |owner, action| {
+            store
+                .find_matching_and_consume(owner, action, None)
+                .is_some()
+        },
+    )
 }
 
 /// `true` if `principal`'s on-disk profile remembers an `approve_always` grant
