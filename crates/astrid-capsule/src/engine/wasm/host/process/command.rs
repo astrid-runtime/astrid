@@ -3,6 +3,80 @@ use vstd::prelude::*;
 
 verus! {
 
+pub(super) enum DirectoryRequest<T> {
+    Default,
+    Workspace(T),
+    Home(T),
+    Shared(T),
+}
+
+pub(super) struct DirectoryRoots<R> {
+    pub(super) workspace: R,
+    pub(super) shared: Option<R>,
+}
+
+/// Select the resolver using the classified request and return the shared
+/// grant root only when the exact shared resolution succeeds.
+pub(super) fn select_directory<T, R, P, E>(
+    request: DirectoryRequest<T>, roots: DirectoryRoots<R>, denied: E,
+    default: impl FnOnce(R) -> P,
+    relative: impl FnOnce(R, T) -> Result<P, E>,
+    home: impl FnOnce(T) -> Result<P, E>,
+    fleet: impl FnOnce(R, T) -> Result<P, E>,
+) -> (out: Result<(P, Option<R>), E>)
+    where R: Copy,
+    requires match request {
+        DirectoryRequest::Default => default.requires((roots.workspace,)),
+        DirectoryRequest::Workspace(path) => relative.requires((roots.workspace,path)),
+        DirectoryRequest::Home(path) => home.requires((path,)),
+        DirectoryRequest::Shared(path) => match roots.shared {
+            Some(root) => fleet.requires((root,path)),
+            None => true,
+        },
+    },
+    ensures match request {
+        DirectoryRequest::Default => exists|p: P| #[trigger] default.ensures((roots.workspace,),p)
+            && out == Ok((p,None)),
+        DirectoryRequest::Workspace(path) => exists|r: Result<P,E>|
+            #[trigger] relative.ensures((roots.workspace,path),r) && match r {
+                Ok(p) => out == Ok((p,None)),
+                Err(e) => out == Err(e),
+            },
+        DirectoryRequest::Home(path) => exists|r: Result<P,E>|
+            #[trigger] home.ensures((path,),r) && match r {
+                Ok(p) => out == Ok((p,None)),
+                Err(e) => out == Err(e),
+            },
+        DirectoryRequest::Shared(path) => match roots.shared {
+            None => out == Err(denied),
+            Some(root) => exists|r: Result<P,E>| #[trigger] fleet.ensures((root,path),r)
+                && match r {
+                    Ok(p) => out == Ok((p,Some(root))),
+                    Err(e) => out == Err(e),
+                },
+        },
+    },
+{
+    match request {
+        DirectoryRequest::Default => Ok((default(roots.workspace),None)),
+        DirectoryRequest::Workspace(path) => match relative(roots.workspace,path) {
+            Ok(p) => Ok((p,None)),
+            Err(e) => Err(e),
+        },
+        DirectoryRequest::Home(path) => match home(path) {
+            Ok(p) => Ok((p,None)),
+            Err(e) => Err(e),
+        },
+        DirectoryRequest::Shared(path) => match roots.shared {
+            None => Err(denied),
+            Some(root) => match fleet(root,path) {
+                Ok(p) => Ok((p,Some(root))),
+                Err(e) => Err(e),
+            },
+        },
+    }
+}
+
 /// Resolve against the selected root and require containment of the exact native candidate.
 pub(super) fn contained_directory<Root, Request, P, E>(
     root: Root, request: Request, errors: (E, E),

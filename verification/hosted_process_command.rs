@@ -4,6 +4,40 @@ use vstd::prelude::*;
 
 verus! {
 
+fn shared_directory_requires_projection<T, R: Copy, P, E>(
+    path: T, workspace: R, denied: E,
+    default: impl FnOnce(R) -> P,
+    relative: impl FnOnce(R, T) -> Result<P, E>,
+    home: impl FnOnce(T) -> Result<P, E>,
+    fleet: impl FnOnce(R, T) -> Result<P, E>,
+) -> (out: Result<(P, Option<R>), E>)
+    ensures out == Err(denied),
+{
+    process_command::select_directory(
+        process_command::DirectoryRequest::Shared(path),
+        process_command::DirectoryRoots { workspace, shared: None }, denied,
+        default, relative, home, fleet,
+    )
+}
+
+fn shared_directory_carries_exact_grant<T, R: Copy, P, E>(
+    path: T, workspace: R, root: R, denied: E,
+    default: impl FnOnce(R) -> P,
+    relative: impl FnOnce(R, T) -> Result<P, E>,
+    home: impl FnOnce(T) -> Result<P, E>,
+    fleet: impl FnOnce(R, T) -> Result<P, E>,
+) -> (out: Result<(P, Option<R>), E>)
+    requires fleet.requires((root,path)),
+    ensures forall|p: P, grant: Option<R>| out == Ok((p,grant))
+        ==> grant == Some(root) && fleet.ensures((root,path),Ok(p)),
+{
+    process_command::select_directory(
+        process_command::DirectoryRequest::Shared(path),
+        process_command::DirectoryRoots { workspace, shared: Some(root) }, denied,
+        default, relative, home, fleet,
+    )
+}
+
 fn require_contained_directory<Root, Request, P, E>(
     root: Root, request: Request, errors: (E, E),
     relative: impl FnOnce(Request) -> bool,

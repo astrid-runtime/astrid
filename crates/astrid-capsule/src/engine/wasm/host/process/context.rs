@@ -6,6 +6,8 @@ use std::path::{Component, Path, PathBuf};
 use crate::engine::wasm::bindings::astrid::process1_1_0::host::{ErrorCode, SpawnRequest};
 use crate::engine::wasm::host_state::HostState;
 
+use super::command::{DirectoryRequest, DirectoryRoots, select_directory};
+
 pub(super) struct PreparedSpawnContext {
     pub(super) cwd: PathBuf,
     pub(super) env: Vec<(String, String)>,
@@ -70,8 +72,22 @@ pub(super) fn prepare_spawn_context_with_roots(
         env.insert(key.to_string(), value);
     }
 
-    let cwd = match request.cwd.as_deref() {
-        Some(path) if path.starts_with("home://") => {
+    let directory_request = match request.cwd.as_deref() {
+        Some(path) if path.starts_with("home://") => DirectoryRequest::Home(path),
+        Some(path) if path.starts_with("shared://") => DirectoryRequest::Shared(path),
+        Some(path) => DirectoryRequest::Workspace(path),
+        None => DirectoryRequest::Default,
+    };
+    let (cwd, shared_grant) = select_directory(
+        directory_request,
+        DirectoryRoots {
+            workspace: workspace_root_override.unwrap_or(&state.workspace_root),
+            shared: shared_root_override,
+        },
+        ErrorCode::CapabilityDenied,
+        Path::to_path_buf,
+        resolve_workspace_cwd,
+        |path| {
             let physical = resolve_home_path(state, path, home_root_override)?;
             add_home_process_paths(
                 state,
@@ -80,25 +96,14 @@ pub(super) fn prepare_spawn_context_with_roots(
                 &mut read_paths,
                 &mut write_paths,
             )?;
-            physical
+            Ok(physical)
         },
-        Some(path) if path.starts_with("shared://") => {
-            let Some(shared_root) = shared_root_override else {
-                return Err(ErrorCode::CapabilityDenied);
-            };
-            let physical = resolve_shared_override(shared_root, path)?;
-            read_paths.push(shared_root.to_path_buf());
-            write_paths.push(shared_root.to_path_buf());
-            physical
-        },
-        Some(path) => resolve_workspace_cwd(
-            workspace_root_override.unwrap_or(&state.workspace_root),
-            path,
-        )?,
-        None => workspace_root_override
-            .unwrap_or(&state.workspace_root)
-            .to_path_buf(),
-    };
+        resolve_shared_override,
+    )?;
+    if let Some(root) = shared_grant {
+        read_paths.push(root.to_path_buf());
+        write_paths.push(root.to_path_buf());
+    }
 
     read_paths.sort();
     read_paths.dedup();

@@ -6,6 +6,15 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "shared process directory may omit the exact projection grant",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/command.rs"),
+        lambda text: replace_once(
+            text, "Ok(p) => out == Ok((p,Some(root))),",
+            "Ok(p) => exists|grant: Option<R>| out == Ok((p,grant)),",
+        ),
+        Path("verification/hosted_process_command.rs"),
+    )
+    yield (
         "process working directory may lack containment evidence",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/command.rs"),
         lambda text: replace_once(text, "&& contains.ensures((&p,&child),true),", "&& true,"),
