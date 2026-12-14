@@ -526,14 +526,20 @@ pub(super) async fn retire_rejected(
             }
             retire_child(&mut child).await
         };
-        match exit.await {
-            Ok(_) => break,
-            Err(error) if observation_lost(&error) => {
+        let observation = exit.await;
+        match super::exit_confirmation::finish_retirement_probe(
+            observation.as_ref().map(Some),
+            |error| observation_lost(error),
+        ) {
+            Some(Ok(_)) => break,
+            Some(Err(_)) => {
                 release_unobserved(child, true);
                 break;
             },
-            Err(error) => {
-                tracing::warn!(%error, "Failed to observe rejected persistent child exit");
+            None => {
+                if let Err(error) = observation {
+                    tracing::warn!(%error, "Failed to observe rejected persistent child exit");
+                }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             },
         }

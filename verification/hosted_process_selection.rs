@@ -719,6 +719,16 @@ fn monitor_token_for_publication<C,R,T,Start:FnOnce(C,R,&T)>(
     crate::process_publication::start_monitor(child,cleanup,token,start)
 }
 
+fn require_rejected_retirement_custody<T, C, R, Start: FnOnce(T, C, R)>(
+    reservation: T, child: C, cleanup: R, start: Start,
+)
+    requires start.requires((reservation, child, cleanup)),
+    ensures start.ensures((reservation, child, cleanup), ()),
+{
+    crate::process_publication::start_rejected_retirement(reservation, child, cleanup, start);
+}
+
+
 /// An exhausted publication can request termination only through the token
 /// belonging to the monitor that received this launch's child and cleanup.
 fn cancel_unpublished_monitor<C,R,T,Start:FnOnce(C,R,&T),Cancel:FnOnce(T)>(

@@ -214,6 +214,16 @@ After unlocking the registry, principal retirement invokes the cleanup callback 
 
 During Wasm unload the process service and Store-owning workers are joined before finalization. The process sweep borrows the retained registry. The native drain then closes monitor registration under the registry mutex, sweeps any entries still present, and waits for the monitor tracker to empty. It includes monitors whose entries were removed earlier by principal or idle retirement. The engine keeps that registry until the await returns so a cancelled unload can repeat the drain. The native regression cancels an unload during a held child cleanup, confirms the same registry remains reachable, and completes a retry only after releasing that cleanup. The proof independently checks the join gate and preservation of the registry across consecutive finalization attempts. The tracker making progress and OS termination semantics remain native assumptions. Both unload and quiescence construct the waits from the exact retained ephemeral tracker and persistent registry. Cancellation during either wait leaves their slots available for a retry.
 
+Persistent launch reserves tracker membership under the registry mutex before
+native spawn. A post-spawn refusal hands the exact reservation, child and
+cleanup to one retirement task through a checked dispatch. The task holds
+the reservation while it waits for confirmed exit or the platform custody-loss
+result, closes the mount, and drops the injection guard. The checked exit
+classifier keeps other native errors on the retry path. The regression seals
+the registry before publication and observes that shutdown waits through
+child exit and cleanup. Tokio task and tracker lifetime, native wait semantics,
+and progress when exit cannot be observed remain boundary assumptions.
+
 A token lookup hashes the presented token under the registry key and checks the entry at that digest under the registry lock. The checked selector returns that exact entry only when both the creator principal and capsule spelling match. Status reads and handle resolution use this selector. Batched status omits missing and foreign entries. Release preserves its existing distinction between an absent token (idempotent success) and a foreign entry (refusal). List filters by the same owner comparison. Token generation, keyed hashing and extraction of the two native owner fields remain trusted inputs to this selection proof.
 
 On Unix the signal adapter rejects zero and out-of-range PIDs. It submits the selected positive PID and signal to the process-group callback first. A failed group call permits a direct-process call with the same PID and signal. Native tests check callback order and operands. The composed consumer uses a modeled entry carrying its PID. The native mutex, phase observation, signal mapping, PID reuse, OS delivery and continuing owner rights during waits remain outside this proof. A numeric PID alone cannot establish child identity across exit and reuse. Linux's bubblewrap launcher requests parent-death cleanup. The opted-in macOS persistent child can survive a hard daemon crash inside its Seatbelt sandbox. Reconstructing the in-memory registry does not demonstrate that the old child lost its OS authority.

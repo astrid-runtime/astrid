@@ -20,6 +20,16 @@ pub(super) fn start_monitor<C, R, T, Start: FnOnce(C, R, &T)>(
     token
 }
 
+/// Transfer the reservation, rejected child and cleanup to one retirement task.
+pub(super) fn start_rejected_retirement<C, R, T, Start: FnOnce(T, C, R)>(
+    reservation: T, child: C, cleanup: R, start: Start,
+)
+    requires start.requires((reservation, child, cleanup)),
+    ensures start.ensures((reservation, child, cleanup), ()),
+{
+    start(reservation, child, cleanup);
+}
+
 // One initial token and at most eight retries.
 pub(super) const TOKEN_ATTEMPTS: u8 = 9;
 

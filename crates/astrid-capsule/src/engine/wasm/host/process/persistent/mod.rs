@@ -200,16 +200,23 @@ impl LaunchReservation<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
-        self.registry.runtime.spawn(async move {
-            let _reservation = self.token;
-            entry::retire_rejected(
-                child,
-                cleanup,
-                #[cfg(all(test, unix))]
-                exit_gate,
-            )
-            .await;
-        });
+        publication::start_rejected_retirement(
+            self.token,
+            child,
+            cleanup,
+            |reservation, child, cleanup| {
+                self.registry.runtime.spawn(async move {
+                    let _reservation = reservation;
+                    entry::retire_rejected(
+                        child,
+                        cleanup,
+                        #[cfg(all(test, unix))]
+                        exit_gate,
+                    )
+                    .await;
+                });
+            },
+        );
     }
 }
 

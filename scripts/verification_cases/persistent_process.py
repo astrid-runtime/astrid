@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent rejected retirement loses the shutdown reservation or cleanup",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/publication.rs"),
+        lambda text: replace_once(
+            text,
+            "ensures start.ensures((reservation, child, cleanup), ()),",
+            "ensures true,",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent post-kill probe may finish without loss of custody",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/exit_confirmation.rs"),
         lambda text: replace_once(
