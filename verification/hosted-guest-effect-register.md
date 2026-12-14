@@ -109,7 +109,10 @@ watcher checks owner retirement before admission. The subscription path
 resolves the requested listener, holds its device admission through watcher
 publication, and passes that listener's weak handles and binding into the
 watcher constructor. Wasmtime links the resulting pollable to the watcher’s
-table entry. PR #2607's cancellable poll
+table entry. The watcher resolves both weak resources before proceeding,
+then decides whether to start a fresh accept from its current admission and
+the locked pending slot. The proof connects both selectors and excludes
+another accept while a reserved connection remains in that slot. PR #2607's cancellable poll
 and block bridge is on main and is integrated here. Both paths use the checked result selector. A cancelled
 wait returns a cancellation error, an existing native error is preserved,
 and a successful result is withheld when listener retirement was observed.

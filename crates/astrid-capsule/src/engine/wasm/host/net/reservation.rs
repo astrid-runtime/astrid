@@ -117,6 +117,36 @@ pub(super) fn admit_readiness<Retired: FnOnce() -> bool>(
     caller_matches && device_admitted && !retired()
 }
 
+/// The watcher may lock only the pending slot that accompanies its live listener.
+pub(super) fn live_watcher<L,P,Listener:FnOnce()->Option<L>,Pending:FnOnce()->Option<P>>(
+    listener:Listener,pending:Pending,
+) -> (out:Option<(L,P)>)
+    requires listener.requires(()),
+        (exists|l:L| #[trigger] listener.ensures((),Some(l))) ==> pending.requires(()),
+    ensures match out {
+        Some((l,p))=>listener.ensures((),Some(l)) && pending.ensures((),Some(p)),
+        None=>listener.ensures((),None) ||
+            (exists|l:L| #[trigger] listener.ensures((),Some(l)) && pending.ensures((),None)),
+    },
+{
+    let listener=listener()?;
+    let pending=pending()?;
+    Some((listener,pending))
+}
+
+/// Decide whether the admitted watcher needs a fresh native accept.
+pub(super) enum ReadinessStart { Refused, Reserved, Accept }
+
+pub(super) fn readiness_start(admitted:bool,reserved:bool) -> (out:ReadinessStart)
+    ensures (out is Refused)==!admitted,
+        (out is Reserved)==(admitted && reserved),
+        (out is Accept)==(admitted && !reserved),
+{
+    if !admitted {ReadinessStart::Refused}
+    else if reserved {ReadinessStart::Reserved}
+    else {ReadinessStart::Accept}
+}
+
 /// An accepted socket and peer stay together until reservation or refusal.
 pub(super) enum ReadinessAccept<S, P> {
     Stream(S, P),

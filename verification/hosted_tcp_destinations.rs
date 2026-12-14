@@ -296,6 +296,24 @@ fn watcher_readiness_admission(
         || -> (retired:bool) ensures retired==owner_retired, {owner_retired})
 }
 
+/// A watcher starts a fresh accept only with its own live pair and current admission.
+fn watcher_accept_target(listener:Option<u32>,pending:Option<u32>,cancelled:bool,
+    admitted:bool,reserved:bool) -> (out:Option<(u32,u32)>)
+    ensures out==if !cancelled && admitted && !reserved && listener.is_some() && pending.is_some() {
+        Some((listener.unwrap(),pending.unwrap()))
+    } else {None},
+{
+    let pair=crate::net_reservation::live_watcher(
+        || -> (out:Option<u32>) ensures out==listener, {listener},
+        || -> (out:Option<u32>) ensures out==pending, {pending},
+    )?;
+    if cancelled {return None;}
+    match crate::net_reservation::readiness_start(admitted,reserved) {
+        crate::net_reservation::ReadinessStart::Accept=>Some(pair),
+        _=>None,
+    }
+}
+
 fn readiness_preserves_the_accepted_pair<S, P, E, Close>(
     accepted: Result<(S, P), E>, cancelled: bool, allowed: bool, close: Close,
 ) -> (outcome: crate::net_reservation::ReadinessAccept<S, P>)

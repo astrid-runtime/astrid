@@ -9,6 +9,11 @@ def defects():
     splice = Path("crates/astrid-capsule/src/engine/wasm/host/io/splice.rs")
     splice_trace = Path("verification/hosted_io_splice.rs")
     yield (
+        "TCP watcher starts a fresh accept despite a pending connection",
+        Path("crates/astrid-capsule/src/engine/wasm/host/net/reservation.rs"),
+        lambda s: replace_once(s, "else if reserved {ReadinessStart::Reserved}", "else if false {ReadinessStart::Reserved}"),
+    )
+    yield (
         "TCP readiness subscription may resolve a different listener",
         Path("crates/astrid-capsule/src/engine/wasm/host/net/reservation.rs"),
         lambda s: replace_once(s, "let listener=lookup(&table,requested)?;", "let listener=lookup(&table,0)?;"),

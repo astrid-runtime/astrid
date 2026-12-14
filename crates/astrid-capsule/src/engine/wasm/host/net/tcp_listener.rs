@@ -220,7 +220,8 @@ impl TcpListenerReadiness {
 #[async_trait]
 impl Pollable for TcpListenerReadiness {
     async fn ready(&mut self) {
-        let (Some(listener), Some(pending)) = (self.listener.upgrade(), self.pending.upgrade())
+        let Some((listener, pending)) =
+            reservation::live_watcher(|| self.listener.upgrade(), || self.pending.upgrade())
         else {
             return;
         };
@@ -233,22 +234,23 @@ impl Pollable for TcpListenerReadiness {
         // A dropped poll releases the lock. Quota is charged only after the
         // post-accept admission check.
         let mut slot = pending.connection.lock().await;
-        if !self.binding.admits_poll() {
-            // An earlier subscription, or an earlier poll, already accepted for
-            // this listener. Retirement must not audit that peer as
-            // `unaccepted`. The refusal itself is handled as for any other.
-            let reserved = slot.is_some();
-            drop(slot);
-            // Retirement completes the watch. Any other refusal stays pending
-            // so a later admitted poll can still take a queued socket.
-            if retirement_stopped_unadmitted_poll(&self.binding, listener.as_ref(), reserved) {
+        match reservation::readiness_start(self.binding.admits_poll(), slot.is_some()) {
+            reservation::ReadinessStart::Reserved => return,
+            reservation::ReadinessStart::Accept => {},
+            reservation::ReadinessStart::Refused => {
+                // An earlier subscription, or an earlier poll, already accepted for
+                // this listener. Retirement must not audit that peer as
+                // `unaccepted`. The refusal itself is handled as for any other.
+                let reserved = slot.is_some();
+                drop(slot);
+                // Retirement completes the watch. Any other refusal stays pending
+                // so a later admitted poll can still take a queued socket.
+                if retirement_stopped_unadmitted_poll(&self.binding, listener.as_ref(), reserved) {
+                    return;
+                }
+                self.cancel_token.cancelled().await;
                 return;
-            }
-            self.cancel_token.cancelled().await;
-            return;
-        }
-        if slot.is_some() {
-            return;
+            },
         }
         // Retirement ends the wait and drops the stamp session. A caller
         // change still drops the socket and does not publish it.
