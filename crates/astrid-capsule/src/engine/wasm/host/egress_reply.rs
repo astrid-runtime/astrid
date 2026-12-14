@@ -58,4 +58,22 @@ pub(super) fn apply<P,C,S,T:Copy, W:Writer<T>>(_authority:&consent_reply::ReplyA
     Ok(decision)
 }
 
+/// Look for the requested endpoint only in the bucket selected for its capsule.
+pub(super) fn remembered<'a,P,E:'a,H:Copy,Q:Copy,K:Copy>(profile:&'a P, capsule:K, host:H, port:Q,
+    bucket:impl FnOnce(&'a P,K)->Option<&'a E>,
+    matches:impl FnOnce(&'a E,H,Q)->bool,
+) -> (out:bool)
+    requires bucket.requires((profile,capsule)),
+        forall|entries:&'a E| #[trigger] bucket.ensures((profile,capsule),Some(entries))
+            ==> matches.requires((entries,host,port)),
+    ensures (bucket.ensures((profile,capsule),None) && !out)
+        || exists|entries:&'a E| #[trigger] bucket.ensures((profile,capsule),Some(entries))
+            && matches.ensures((entries,host,port),out),
+{
+    let Some(entries)=bucket(profile,capsule) else { return false; };
+    let allowed=matches(entries,host,port);
+    assert(matches.ensures((entries,host,port),allowed));
+    allowed
+}
+
 }

@@ -152,12 +152,18 @@ fn has_persisted_grant(
     host: &str,
     port: u16,
 ) -> bool {
-    let Some(entries) = profile.network.capsule_egress.get(capsule_id) else {
-        return false;
-    };
-    entries
-        .iter()
-        .any(|entry| net_connect_pattern_matches(entry, host, port))
+    super::egress_reply::remembered(
+        profile,
+        capsule_id,
+        host,
+        port,
+        |profile, capsule| profile.network.capsule_egress.get(capsule),
+        |entries, host, port| {
+            entries
+                .iter()
+                .any(|entry| net_connect_pattern_matches(entry, host, port))
+        },
+    )
 }
 
 /// Add an unlimited runtime egress grant for `principal` + `capsule_id` to

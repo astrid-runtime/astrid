@@ -7,6 +7,12 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "remembered egress may substitute an unrelated endpoint decision",
+        Path("crates/astrid-capsule/src/engine/wasm/host/egress_reply.rs"),
+        lambda text: replace_once(text, "&& matches.ensures((entries,host,port),out),", ","),
+        Path("verification/hosted_egress_reply.rs"),
+    )
+    yield (
         "egress persistence may admit a different disk-loaded profile",
         Path("crates/astrid-capsule/src/profile_cache/command.rs"),
         lambda text: replace_once(text, "Some(pinned) if !equivalent(pinned,&loaded) => None,", "Some(_) => Some(loaded),"),

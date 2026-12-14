@@ -49,4 +49,17 @@ fn receipt<'a,P,C,S>(authority:&consent_reply::ReplyAuthority<P,C,S>,wire:&[u8],
 {
     egress_reply::apply(authority,wire,profile,Target {principal,capsule,host,port},grants)
 }
+/// A remembered grant matches only the selected capsule, host and port.
+fn remembered_grant(stored:&(u64,u64,u16), capsule:u64, host:u64, port:u16) -> (out:bool)
+    ensures out == (stored.0 == capsule && stored.1 == host && stored.2 == port),
+{
+    egress_reply::remembered(stored,capsule,host,port,
+        |profile:&(u64,u64,u16), key:u64| -> (r:Option<&(u64,u64,u16)>)
+            ensures r == if profile.0==key {Some(profile)} else {None},
+        { if profile.0==key {Some(profile)} else {None} },
+        |selected:&(u64,u64,u16), h:u64, p:u16| -> (r:bool)
+            ensures r == (selected.1==h && selected.2==p),
+        { selected.1==h && selected.2==p })
+}
+
 }
