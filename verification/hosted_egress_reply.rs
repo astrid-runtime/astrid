@@ -72,4 +72,22 @@ fn endpoint_rule(pattern:Option<(u64,(bool,Option<u16>))>,host:u64,port:u16)->(o
         |suffix:(bool,Option<u16>)| -> (r:Option<u16>) ensures r==suffix.1 { suffix.1 })
 }
 
+/// The restored capsule bucket must contain a rule that admits the same endpoint.
+fn remembered_endpoint_rule(
+    stored:&(u64,Option<(u64,(bool,Option<u16>))>), capsule:u64, host:u64, port:u16,
+) -> (out:bool)
+    ensures out == (stored.0 == capsule && (stored.1 matches Some((name,(any,number)))
+        && name == host && (any || number == Some(port)))),
+{
+    egress_reply::remembered(stored,capsule,host,port,
+        |profile:&(u64,Option<(u64,(bool,Option<u16>))>), key:u64|
+            -> (r:Option<&Option<(u64,(bool,Option<u16>))>>)
+            ensures r == if profile.0==key {Some(&profile.1)} else {None},
+        { if profile.0==key {Some(&profile.1)} else {None} },
+        |entry:&Option<(u64,(bool,Option<u16>))>, h:u64, p:u16| -> (r:bool)
+            ensures r == (*entry matches Some((name,(any,number))) && name==h
+                && (any || number==Some(p))),
+        { endpoint_rule(*entry,h,p) })
+}
+
 }
