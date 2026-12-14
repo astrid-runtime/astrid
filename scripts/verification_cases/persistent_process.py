@@ -6,6 +6,14 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "Linux pre-exec success may omit an owned bind descriptor",
+        Path("crates/astrid-workspace/src/sandbox/bind_source.rs"),
+        lambda text: replace_once(
+            text, "Ok(()) => final(hook).inherited() == old(hook).inherited() + files@,", "Ok(()) => true,",
+        ),
+        Path("verification/hosted_sandbox_payload.rs"),
+    )
+    yield (
         "Linux descriptor grant may omit matching pathname identity",
         Path("crates/astrid-workspace/src/sandbox/bind_source.rs"),
         lambda text: replace_once(

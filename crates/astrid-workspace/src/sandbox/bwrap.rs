@@ -95,6 +95,20 @@ impl<'a> super::bwrap_flags::BindSink<'a, (PathBuf, File)> for Command {
     }
 }
 
+struct InheritOnExec;
+
+impl super::bind_source::ExecDescriptors<Arc<File>, io::Error> for InheritOnExec {
+    #[allow(unsafe_code)]
+    fn inherit(&mut self, file: &Arc<File>) -> io::Result<()> {
+        // SAFETY: the live File owns this descriptor and fcntl is
+        // async-signal-safe in the child-side hook.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
 /// Keep verified bind objects open until bwrap consumes the file descriptors.
 /// The command owns this closure, including its descriptors, if spawn is delayed.
 #[allow(unsafe_code)]
@@ -105,14 +119,7 @@ pub(super) fn inherit_bind_sources(command: &mut Command, files: Vec<Arc<File>>)
     // SAFETY: the child hook performs only async-signal-safe fcntl calls. The
     // owned descriptors stay alive in this closure until bwrap has started.
     unsafe {
-        command.pre_exec(move || {
-            for file in &files {
-                if libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-            Ok(())
-        });
+        command.pre_exec(move || super::bind_source::prepare_exec(&mut InheritOnExec, &files));
     }
 }
 
@@ -628,6 +635,28 @@ mod tests {
             hint.contains("bubblewrap"),
             "install hint should mention 'bubblewrap': {hint}"
         );
+    }
+
+    #[test]
+    fn bind_descriptors_survive_exec_with_only_command_ownership() {
+        let root = tempfile::tempdir().expect("bind root");
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        std::fs::write(&first, b"first").expect("first fixture");
+        std::fs::write(&second, b"second").expect("second fixture");
+        let (_, first) = open_bind_source(&first).expect("open first");
+        let (_, second) = open_bind_source(&second).expect("open second");
+
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", r#"cat -- "$1" "$2""#, "descriptor-fixture"])
+            .arg(format!("/proc/self/fd/{}", first.as_raw_fd()))
+            .arg(format!("/proc/self/fd/{}", second.as_raw_fd()));
+        inherit_bind_sources(&mut command, vec![Arc::new(first), Arc::new(second)]);
+
+        let output = command.output().expect("exec fixture");
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert_eq!(output.stdout, b"firstsecond");
     }
 
     #[test]

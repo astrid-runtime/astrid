@@ -71,3 +71,50 @@ pub(super) fn validate<Request, F, P, E>(
 }
 
 }
+
+verus! {
+
+pub(super) trait ExecDescriptors<F, E> {
+    spec fn inherited(&self) -> Seq<F>;
+
+    fn inherit(&mut self, file: &F) -> (out: Result<(), E>)
+        ensures match out {
+            Ok(()) => final(self).inherited() == old(self).inherited().push(*file),
+            Err(_) => final(self).inherited() == old(self).inherited(),
+        };
+}
+
+/// Allow exec only after inheriting the complete ordered descriptor set.
+/// The first failed operation aborts the hook with its original error.
+pub(super) fn prepare_exec<F, E, H: ExecDescriptors<F, E>>(
+    hook: &mut H, files: &[F],
+) -> (out: Result<(), E>)
+    ensures match out {
+        Ok(()) => final(hook).inherited() == old(hook).inherited() + files@,
+        Err(_) => exists|i: int| 0 <= i < files@.len()
+            && final(hook).inherited() == old(hook).inherited() + files@.take(i),
+    },
+{
+    let mut i = 0;
+    while i < files.len()
+        invariant
+            i <= files.len(),
+            hook.inherited() == old(hook).inherited() + files@.take(i as int),
+        decreases files.len() - i,
+    {
+        match hook.inherit(&files[i]) {
+            Ok(()) => {},
+            Err(error) => {
+                assert(exists|n: int| 0 <= n < files@.len()
+                    && hook.inherited() == old(hook).inherited() + files@.take(n));
+                return Err(error);
+            },
+        }
+        assert(files@.take(i as int + 1) =~= files@.take(i as int).push(files@[i as int]));
+        i = i.wrapping_add(1);
+    }
+    assert(files@.take(i as int) =~= files@);
+    Ok(())
+}
+
+}

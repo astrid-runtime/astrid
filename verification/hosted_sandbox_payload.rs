@@ -56,4 +56,13 @@ fn require_matching_bind_identity<Request, F, P, E>(
 }
 
 
+fn require_complete_descriptor_inheritance<F, E, H: crate::bind_source::ExecDescriptors<F,E>>(
+    hook: &mut H, files: &[F],
+) -> (out: Result<(), E>)
+    ensures out.is_ok() ==> final(hook).inherited() == old(hook).inherited() + files@,
+{
+    crate::bind_source::prepare_exec(hook, files)
+}
+
+
 }
