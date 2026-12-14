@@ -10,7 +10,7 @@ enum Failure { Encode, Open, Write, Sync, Rename, DirectorySync, Read, Decode }
 /// to accept only the expected paths, handle and encoded bytes, and propagate each
 /// primitive's outcome. The handle is an opaque identifier in this composition.
 fn publish_and_reopen<T,O,W,S,R,C,L,D,B>(
-    profile: &T, stage: u64, target: u64, handle: u64, Ghost(image): Ghost<Seq<u8>>,
+    profile: &T, stage: u64, target: u64, parent: u64, handle: u64, Ghost(image): Ghost<Seq<u8>>,
     encode: C, open: O, write: W, sync: S, rename: R, barrier: B, read: L, decode: D, parent_synced: bool, ok: (bool,bool,bool,bool,bool,bool,bool),
 ) -> (out: Result<T, Failure>)
     where C: FnOnce(&T) -> Result<String,Failure>, O: FnOnce(&u64) -> Result<u64,Failure>,
@@ -34,8 +34,8 @@ fn publish_and_reopen<T,O,W,S,R,C,L,D,B>(
         rename.requires((&stage,&target)),
         forall|r: Result<(),Failure>| #[trigger] rename.ensures((&stage,&target),r) ==>
             r == (if ok.4 {Ok(())} else {Err(Failure::Rename)}),
-        barrier.requires((&target,)),
-        forall|r: Result<(),Failure>| #[trigger] barrier.ensures((&target,),r) ==>
+        barrier.requires((&parent,)),
+        forall|r: Result<(),Failure>| #[trigger] barrier.ensures((&parent,),r) ==>
             r == (if parent_synced { Ok(()) } else { Err(Failure::DirectorySync) }),
         read.requires((&target,)),
         forall|r: Result<String,Failure>| #[trigger] read.ensures((&target,),r) ==>
@@ -54,7 +54,7 @@ fn publish_and_reopen<T,O,W,S,R,C,L,D,B>(
             &&& open.ensures((&stage,),Ok(handle))
             &&& sync.ensures((handle,),Ok(()))
             &&& rename.ensures((&stage,&target),Ok(()))
-            &&& barrier.ensures((&target,),Ok(()))
+            &&& barrier.ensures((&parent,),Ok(()))
             &&& exists|text: String, data: &[u8]| #[trigger] encode.ensures((profile,),Ok(text))
                 && vstd::utf8::encode_utf8(text@) == data@ && data@ == image && #[trigger] write.ensures((&handle,data),Ok(()))
             &&& exists|text: String, input: &str| #[trigger] read.ensures((&target,),Ok(text))
@@ -71,14 +71,14 @@ fn publish_and_reopen<T,O,W,S,R,C,L,D,B>(
         crate::staged_replace::replace(&stage,at,bytes,open,write,sync,rename)
     };
     crate::document_io::save(&target, profile, encode, persist)?;
-    barrier(&target)?;
+    barrier(&parent)?;
     crate::document_io::load(&target, read, decode)
 }
 
 /// The new-grant branch forwards the exact updated image to the production save
 /// adapter. The persisted bytes must decode to that image on a successful read.
 fn grant_image_round_trip<G:Copy>(
-    profile:u64, grant:G, already_present:bool, target:&u64, stage:u64, handle:u64, parent_synced:bool,
+    profile:u64, grant:G, already_present:bool, target:&u64, stage:u64, parent:u64, handle:u64, parent_synced:bool,
     encode:impl FnOnce(&(u64,G))->Result<String,Failure>,
     read:impl FnOnce(&u64)->Result<String,Failure>,
     decode:impl FnOnce(&str)->Result<(u64,G),Failure>,
@@ -107,13 +107,14 @@ fn grant_image_round_trip<G:Copy>(
             ensures r == if parent_synced { Ok(Some((selected,candidate))) } else { Err(Failure::DirectorySync) },
         {
             let image=(selected,candidate);
-            let reopened=publish_and_reopen(&image, stage,*target,handle,Ghost(bytes),
+            let reopened=publish_and_reopen(&image, stage,*target,parent,handle,Ghost(bytes),
                 encode,
                 |_:&u64| -> (r:Result<u64,Failure>) ensures r==Ok(handle) { Ok(handle) },
                 |_:&u64,_:&[u8]| -> (r:Result<(),Failure>) ensures r==Ok(()) { Ok(()) },
                 |_:u64| -> (r:Result<(),Failure>) ensures r==Ok(()) { Ok(()) },
                 |_:&u64,_:&u64| -> (r:Result<(),Failure>) ensures r==Ok(()) { Ok(()) },
-                |_:&u64| -> (r:Result<(),Failure>)
+                |directory:&u64| -> (r:Result<(),Failure>)
+                    requires *directory == parent,
                     ensures r == if parent_synced { Ok(()) } else { Err(Failure::DirectorySync) },
                 { if parent_synced { Ok(()) } else { Err(Failure::DirectorySync) } },
                 read,decode,parent_synced,(true,true,true,true,true,true,true))?;
@@ -124,7 +125,7 @@ fn grant_image_round_trip<G:Copy>(
 /// Recover the exact capsule and endpoint from a freshly saved egress grant.
 fn egress_image_round_trip(
     profile:u64, capsule:u64, endpoint:u64, existing:Option<(u64,u64)>,
-    target:&u64, stage:u64, handle:u64, parent_synced:bool,
+    target:&u64, stage:u64, parent:u64, handle:u64, parent_synced:bool,
     encode:impl FnOnce(&(u64,(u64,u64)))->Result<String,Failure>,
     read:impl FnOnce(&u64)->Result<String,Failure>,
     decode:impl FnOnce(&str)->Result<(u64,(u64,u64)),Failure>,
@@ -148,7 +149,7 @@ fn egress_image_round_trip(
         Some((stored_capsule,stored_endpoint)) => stored_capsule == capsule && stored_endpoint == endpoint,
         None => false,
     };
-    grant_image_round_trip(profile,(capsule,endpoint),already_present,target,stage,handle,
+    grant_image_round_trip(profile,(capsule,endpoint),already_present,target,stage,parent,handle,
         parent_synced,encode,read,decode,Ghost(bytes))
 }
 

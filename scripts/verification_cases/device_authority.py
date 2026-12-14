@@ -298,7 +298,13 @@ def document_io_defects():
     yield (
         "profile recovery ignores a failed directory sync",
         publish,
-        lambda source: replace_once(source, "    barrier(&target)?;", "    let _ = barrier(&target);"),
+        lambda source: replace_once(source, "    barrier(&parent)?;", "    let _ = barrier(&parent);"),
+        publish,
+    )
+    yield (
+        "profile recovery confirms the target instead of its directory",
+        publish,
+        lambda source: replace_once(source, "    barrier(&parent)?;", "    barrier(&target)?;"),
         publish,
     )
     for label, original, changed in [
