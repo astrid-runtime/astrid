@@ -264,7 +264,7 @@ an observation error. Four incomplete reads withhold the snapshot. Linux
 frames the process mount table with a checked newline scan. A successful
 read represents every complete row in order and withholds the whole table
 if any row fails to parse. After the six fixed fields, a checked scan selects
-the first standalone separator before reading the filesystem and source. Its checked path decoder preserves every
+the first standalone separator before reading the filesystem and source. The checked suffix boundaries require exactly three nonempty fields and bind the filesystem and source to their respective byte ranges. Its checked path decoder preserves every
 ordinary byte, decodes the four kernel mountinfo escapes, and refuses
 relative paths and malformed escapes. Mount, parent, and shared-group
 identities use the checked nonzero decimal conversion, which rejects invalid

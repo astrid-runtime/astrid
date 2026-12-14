@@ -191,18 +191,11 @@ fn parse_row(line: &[u8]) -> io::Result<MountRow> {
             }
         }
     }
-    let mut fields = tail[separator.saturating_add(2)..].split(|byte| *byte == b' ');
-    let filesystem = fields
-        .next()
-        .filter(|f| !f.is_empty())
-        .ok_or_else(invalid_table)?;
-    let source = fields
-        .next()
-        .filter(|f| !f.is_empty())
-        .ok_or_else(invalid_table)?;
-    if fields.next().is_none_or(<[u8]>::is_empty) || fields.next().is_some() {
-        return Err(invalid_table());
-    }
+    let suffix = &tail[separator.saturating_add(2)..];
+    let (first, second) =
+        super::restart_mount_framing::suffix_boundaries(suffix).ok_or_else(invalid_table)?;
+    let filesystem = &suffix[..first];
+    let source = &suffix[first.saturating_add(1)..second];
     Ok(MountRow {
         linux_attachment: Some(LinuxAttachment { id, parent, shared }),
         path: decode_path(path)?,
@@ -597,6 +590,24 @@ mod tests {
         );
         assert!(table.rows[0].linux_attachment.as_ref().unwrap().shared);
         assert!(MountTable::parse(b"24 1 0:2 / / rw  - fuse.astrid AOS rw\n").is_err());
+    }
+
+    #[test]
+    fn mount_source_requires_exactly_three_nonempty_suffix_fields() {
+        let table = MountTable::parse(b"24 1 0:2 / / rw - fuse.astrid source rw\n").unwrap();
+        assert_eq!(
+            table.rows[0].fuse_source.as_deref(),
+            Some(b"source".as_slice())
+        );
+        for suffix in [
+            " fuse.astrid source rw",
+            "fuse.astrid  rw",
+            "fuse.astrid source ",
+            "fuse.astrid source rw extra",
+        ] {
+            let row = format!("24 1 0:2 / / rw - {suffix}\n");
+            assert!(MountTable::parse(row.as_bytes()).is_err(), "{suffix:?}");
+        }
     }
 
     #[test]

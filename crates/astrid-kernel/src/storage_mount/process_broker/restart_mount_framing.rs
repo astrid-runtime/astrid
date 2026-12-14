@@ -90,6 +90,53 @@ pub(super) fn field_separator(row: &[u8]) -> (out: Option<usize>)
     None
 }
 
+pub(super) open spec fn suffix_fields(bytes: Seq<u8>, first: int, second: int) -> bool {
+    0 < first && first + 1 < second && second + 1 < bytes.len()
+        && bytes[first] == b' ' && bytes[second] == b' '
+        && forall|i: int| 0 <= i < bytes.len() && i != first && i != second
+            ==> #[trigger] bytes[i] != b' '
+}
+
+/// Locate the exact boundaries of the filesystem kind, source and super options.
+pub(super) fn suffix_boundaries(bytes: &[u8]) -> (out: Option<(usize,usize)>)
+    ensures out matches Some((first,second)) ==> suffix_fields(bytes@, first as int, second as int),
+{
+    let mut cursor = 0usize;
+    let mut first: Option<usize> = None;
+    let mut second: Option<usize> = None;
+    while cursor < bytes.len()
+        invariant cursor <= bytes.len(),
+            first matches Some(i) ==> 0 < i < cursor && bytes@[i as int] == b' ',
+            second matches Some(j) ==> j < cursor && bytes@[j as int] == b' '
+                && (first matches Some(i) && i as int + 1 < j),
+            forall|i: int| 0 <= i < cursor && first != Some(i as usize)
+                && second != Some(i as usize) ==> #[trigger] bytes@[i] != b' ',
+        decreases bytes.len() - cursor,
+    {
+        if bytes[cursor] == b' ' {
+            if let Some(i) = first {
+                if second.is_some() || i.saturating_add(1) == cursor {
+                    return None;
+                }
+                second = Some(cursor);
+            } else {
+                if cursor == 0 {
+                    return None;
+                }
+                first = Some(cursor);
+            }
+        }
+        cursor = cursor.saturating_add(1);
+    }
+    let first = first?;
+    let second = second?;
+    if second.saturating_add(1) == bytes.len() {
+        return None;
+    }
+    assert(suffix_fields(bytes@, first as int, second as int));
+    Some((first,second))
+}
+
 /// Expose a table only when every complete row was accepted in order.
 #[verifier::rlimit(30)]
 pub(super) fn read_rows<Row, Error, Parse, Invalid>(

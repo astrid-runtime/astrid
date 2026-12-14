@@ -94,6 +94,13 @@ fn require_first_mount_separator(row: &[u8]) -> (out: Option<usize>)
     crate::restart_mount_framing::field_separator(row)
 }
 
+fn require_mount_source_bounds(suffix: &[u8]) -> (out: Option<(usize,usize)>)
+    ensures out matches Some((first,second)) ==>
+        crate::restart_mount_framing::suffix_fields(suffix@, first as int, second as int),
+{
+    crate::restart_mount_framing::suffix_boundaries(suffix)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

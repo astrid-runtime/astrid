@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart mount source may have ambiguous field boundaries",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_framing.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures out matches Some((first,second)) ==> suffix_fields(bytes@, first as int, second as int),",
+            "ensures true,",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart mount row may use a later separator",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_framing.rs"),
         lambda source: replace_once(
