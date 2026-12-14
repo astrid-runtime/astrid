@@ -30,6 +30,8 @@ mod projection_release;
 mod ready_identity;
 #[cfg(any(unix, windows))]
 mod restart_identity;
+#[cfg(any(target_os = "linux", all(unix, test)))]
+mod restart_mount_path;
 #[cfg(any(target_os = "linux", target_os = "macos", all(unix, test)))]
 mod restart_mount_table;
 #[cfg(any(unix, windows))]

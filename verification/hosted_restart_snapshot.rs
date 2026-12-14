@@ -32,6 +32,17 @@ fn require_native_fuse_root(root: &[u8], filesystem: &[u8]) -> (out: bool)
     restart_snapshot::linux_fuse_root(root, filesystem)
 }
 
+fn require_decoded_mount_path(encoded: &[u8]) -> (out: Option<Vec<u8>>)
+    ensures match out {
+        Some(path) => encoded@.len() > 0 && encoded@[0] == b'/'
+            && crate::restart_mount_path::decode(encoded@) == Some(path@),
+        None => encoded@.len() == 0 || encoded@[0] != b'/'
+            || crate::restart_mount_path::decode(encoded@).is_none(),
+    },
+{
+    crate::restart_mount_path::decode_path(encoded)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

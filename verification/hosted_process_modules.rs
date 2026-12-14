@@ -19,6 +19,8 @@ mod process_ready_identity;
 mod process_restart_identity;
 #[path = "../crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"]
 mod restart_snapshot;
+#[path = "../crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_path.rs"]
+mod restart_mount_path;
 #[path = "hosted_restart_snapshot.rs"]
 mod hosted_restart_snapshot;
 

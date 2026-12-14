@@ -231,28 +231,8 @@ fn device_number(field: &[u8]) -> bool {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn decode_path(mut encoded: &[u8]) -> io::Result<Vec<u8>> {
-    if !encoded.starts_with(b"/") {
-        return Err(invalid_table());
-    }
-    let mut path = Vec::with_capacity(encoded.len());
-    while let Some((&first, rest)) = encoded.split_first() {
-        if first == b'\\' {
-            let escaped = match rest.get(..3) {
-                Some(b"040") => b' ',
-                Some(b"011") => b'\t',
-                Some(b"012") => b'\n',
-                Some(b"134") => b'\\',
-                _ => return Err(invalid_table()),
-            };
-            path.push(escaped);
-            encoded = &rest[3..];
-        } else {
-            path.push(first);
-            encoded = rest;
-        }
-    }
-    Ok(path)
+fn decode_path(encoded: &[u8]) -> io::Result<Vec<u8>> {
+    super::restart_mount_path::decode_path(encoded).ok_or_else(invalid_table)
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -568,6 +548,21 @@ mod tests {
         assert!(!table.matches_fskit_resource(workspace, resource));
         table.rows.remove(0);
         assert!(!table.matches_fskit_resource(workspace, resource));
+    }
+
+    #[test]
+    fn decodes_mount_paths_as_bytes_and_refuses_incomplete_escapes() {
+        assert_eq!(
+            decode_path(b"/mount\\040point\\011tab\\012line\\134\xff").unwrap(),
+            b"/mount point\ttab\nline\\\xff"
+        );
+        for malformed in [
+            b"/truncated\\".as_slice(),
+            b"/truncated\\01",
+            b"/unknown\\000",
+        ] {
+            assert!(decode_path(malformed).is_err(), "{malformed:?}");
+        }
     }
 
     #[test]

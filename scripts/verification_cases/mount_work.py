@@ -6,6 +6,14 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "restart mount path loses the exact decoded bytes",
+        Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_path.rs"),
+        lambda source: replace_once(
+            source, "&& decode(encoded@) == Some(path@),", ",",
+        ),
+        Path("verification/hosted_restart_snapshot.rs"),
+    )
+    yield (
         "restart Linux FUSE evidence may come from a mounted subdirectory",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_snapshot.rs"),
         lambda source: replace_once(
