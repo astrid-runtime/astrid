@@ -263,6 +263,33 @@ fn pinned_egress_profile(loaded:u64,pinned:Option<&u64>) -> (out:Option<u64>)
         })
 }
 
+/// Follow the disk snapshot through pinned consent, both device checks, and
+/// dispatch of the exact egress grant to either the reuse or save callback.
+fn admitted_egress_transaction<'a>(
+    profile:CommandProfile<'a>, loaded_id:u64, pinned:Option<&(CommandProfile<'a>,u64)>,
+    caller:(&str,Option<u128>), responder:(&str,Option<u128>),
+    grant:(u64,u64), existing:Option<(u64,u64)>, saved:Result<(),u8>,
+) -> (out:Option<GrantPublication<&'a [Registration],(u64,u64)>>)
+    ensures out == if (pinned matches Some(expected) && expected.1 != loaded_id)
+        || !current(profile,caller) || !current(profile,responder) { None }
+        else if existing == Some(grant) { Some(GrantPublication::Reuse(profile.rows)) }
+        else { Some(GrantPublication::Save(profile.rows,grant,saved)) },
+{
+    let admitted = crate::profile_command::admit_loaded((profile,loaded_id),pinned,
+        |expected:&(CommandProfile<'a>,u64), loaded:&(CommandProfile<'a>,u64)| -> (r:bool)
+            ensures r == (expected.1 == loaded.1),
+        { expected.1 == loaded.1 })?;
+    let present = match existing {
+        Some((capsule,endpoint)) => capsule == grant.0 && endpoint == grant.1,
+        None => false,
+    };
+    crate::profile_command::on_current_profile(admitted.0,[caller,responder],current_stamp,
+        |selected:CommandProfile<'a>| -> (r:GrantPublication<&'a [Registration],(u64,u64)>)
+            ensures r == if present { GrantPublication::Reuse(selected.rows) }
+                else { GrantPublication::Save(selected.rows,grant,saved) },
+        { grant_transaction(selected.rows,grant,present,saved) })
+}
+
 spec fn fenced(owner:&str,key:&str,retire:Option<(&str,&str)>) -> bool {
     retire matches Some((who,which)) && who@ == owner@ && which@ == key@
 }
