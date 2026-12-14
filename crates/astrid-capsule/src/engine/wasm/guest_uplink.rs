@@ -82,6 +82,35 @@ pub(super) fn publish<D, G, I, E, Identity, Register>(
     Ok(id)
 }
 
+/// Construct the message from the selected descriptor and exact inbound
+/// fields, then enqueue it on the selected channel while holding admission.
+pub(super) fn enqueue_message<G, D, C, M, E, Build, Enqueue>(
+    guard: &G, descriptor: &D, event: (String,String), channel: Option<C>,
+    unavailable: E, build: Build, enqueue: Enqueue,
+) -> (out: Result<bool,E>)
+    where Build: FnOnce(&D,(String,String)) -> M, Enqueue: FnOnce(&G,C,M) -> bool,
+    requires
+        channel.is_some() ==> build.requires((descriptor,event)),
+        channel matches Some(c) ==> forall|m: M|
+            #[trigger] build.ensures((descriptor,event),m) ==> enqueue.requires((guard,c,m)),
+    ensures match channel {
+        None => out == Err(unavailable),
+        Some(c) => exists|m: M, queued: bool|
+            #[trigger] build.ensures((descriptor,event),m)
+            && #[trigger] enqueue.ensures((guard,c,m),queued)
+            && out == Ok(queued),
+    },
+{
+    let Some(channel) = channel else {
+        return Err(unavailable);
+    };
+    let message = build(descriptor,event);
+    let queued = enqueue(guard,channel,message);
+    assert(build.ensures((descriptor,event),message));
+    assert(enqueue.ensures((guard,channel,message),queued));
+    Ok(queued)
+}
+
 pub(super) open spec fn skipped<D,I: Fn(&D) -> u128>(identify: I, descriptor: &D, requested: u128) -> bool {
     exists|other:u128| #[trigger] identify.ensures((descriptor,),other) && other != requested
 }

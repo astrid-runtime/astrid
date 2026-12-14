@@ -98,4 +98,24 @@ fn require_same_uplink_policy_endpoint<C: Copy,N,P,D,E,Check,Build>(
 }
 
 
+fn require_exact_uplink_queue_message<G,D,C,M,E,Build,Enqueue>(
+    guard: &G, descriptor: &D, event: (String,String), channel: Option<C>,
+    unavailable: E, build: Build, enqueue: Enqueue,
+) -> (out: Result<bool,E>)
+    where Build: FnOnce(&D,(String,String)) -> M, Enqueue: FnOnce(&G,C,M) -> bool,
+    requires
+        channel.is_some() ==> build.requires((descriptor,event)),
+        channel matches Some(c) ==> forall|m: M|
+            #[trigger] build.ensures((descriptor,event),m) ==> enqueue.requires((guard,c,m)),
+    ensures match channel {
+        None => out == Err(unavailable),
+        Some(c) => exists|m: M, queued: bool|
+            #[trigger] build.ensures((descriptor,event),m)
+            && #[trigger] enqueue.ensures((guard,c,m),queued) && out == Ok(queued),
+    },
+{
+    guest_uplink::enqueue_message(guard,descriptor,event,channel,unavailable,build,enqueue)
+}
+
+
 }

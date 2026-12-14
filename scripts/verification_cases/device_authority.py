@@ -7,6 +7,16 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "guest uplink enqueue may lose the exact constructed message",
+        Path("crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"),
+        lambda text: replace_once(
+            replace_once(text, "Some(c) => exists|m: M, queued: bool|", "Some(_) => exists|m: M|"),
+            "&& #[trigger] enqueue.ensures((guard,c,m),queued)\n            && out == Ok(queued),",
+            ",",
+        ),
+        Path("verification/hosted_uplink_model.rs"),
+    )
+    yield (
         "guest uplink preparation may lose policy evidence for the exact endpoint",
         Path("crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"),
         lambda text: replace_once(

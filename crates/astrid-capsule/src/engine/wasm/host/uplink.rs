@@ -111,17 +111,25 @@ impl uplink::Host for HostState {
             uplink_uuid.as_u128(),
             (platform_user_id, content),
             |descriptor| descriptor.id.as_uuid().as_u128(),
-            |_held, descriptor, (platform_user_id, content)| {
-                let tx = inbound_tx.ok_or(ErrorCode::Quota)?;
-                let message = astrid_core::InboundMessage::builder(
-                    descriptor.id,
-                    descriptor.platform.clone(),
-                    platform_user_id,
-                    content,
+            |held, descriptor, event| {
+                crate::engine::wasm::guest_uplink::enqueue_message(
+                    held,
+                    descriptor,
+                    event,
+                    inbound_tx,
+                    ErrorCode::Quota,
+                    |descriptor, (platform_user_id, content)| {
+                        astrid_core::InboundMessage::builder(
+                            descriptor.id,
+                            descriptor.platform.clone(),
+                            platform_user_id,
+                            content,
+                        )
+                        .build()
+                    },
+                    // The WIT represents an undeliverable message as an intentional drop.
+                    |_held, tx, message| tx.try_send(message).is_ok(),
                 )
-                .build();
-                // The WIT represents an undeliverable message as an intentional drop.
-                Ok(tx.try_send(message).is_ok())
             },
         )
         .ok_or(ErrorCode::UnknownUplink)?
