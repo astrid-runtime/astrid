@@ -54,6 +54,22 @@ pub(super) fn complete_write<P, E>(
     match written { Ok(()) => Ok(bytes.len()), Err(error) => Err(error) }
 }
 
+/// Close the selected slot before disposing of the cancelled writer's pipe.
+pub(super) fn cancel_checkout<Row, Pipe, Close, Dispose>(
+    row: &Row, pipe: Option<Pipe>, close: Close, dispose: Dispose,
+)
+    where Close: FnOnce(&Row), Dispose: FnOnce(Pipe),
+    requires pipe.is_some() ==> close.requires((row,)),
+        pipe matches Some(checked_out) ==> dispose.requires((checked_out,)),
+    ensures pipe matches Some(checked_out) ==>
+        close.ensures((row,), ()) && dispose.ensures((checked_out,), ()),
+{
+    if let Some(checked_out) = pipe {
+        close(row);
+        dispose(checked_out);
+    }
+}
+
 pub(super) enum Stdin<P> {
     Closed,
     Idle(P),

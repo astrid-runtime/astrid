@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent stdin cancellation may discard the pipe without closing its row",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/stdin_custody.rs"),
+        lambda text: replace_once(
+            text,
+            "close.ensures((row,), ()) && dispose.ensures((checked_out,), ()),",
+            "dispose.ensures((checked_out,), ()),",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent stdin dispatch may return a different invocation guard",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
         lambda text: replace_once(

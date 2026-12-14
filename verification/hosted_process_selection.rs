@@ -719,6 +719,18 @@ fn monitor_token_for_publication<C, R, T, Reservation, Start: FnOnce(C, R, Reser
     crate::process_publication::start_monitor(child, cleanup, reservation, token, start)
 }
 
+fn require_cancelled_stdin_checkout<Row, Pipe, Close, Dispose>(
+    row: &Row, pipe: Option<Pipe>, close: Close, dispose: Dispose,
+)
+    where Close: FnOnce(&Row), Dispose: FnOnce(Pipe),
+    requires pipe.is_some() ==> close.requires((row,)),
+        pipe matches Some(checked_out) ==> dispose.requires((checked_out,)),
+    ensures pipe matches Some(checked_out) ==>
+        close.ensures((row,), ()) && dispose.ensures((checked_out,), ()),
+{
+    crate::process_stdin_custody::cancel_checkout(row, pipe, close, dispose);
+}
+
 fn require_admitted_stdin_dispatch<G, Input, R, E, Run: FnOnce(&G, Input) -> Option<Result<R, E>>>(
     admission: Result<G, E>, input: Input, run: Run, cancelled: E,
 ) -> (out: Result<(G, Result<R, E>), E>)

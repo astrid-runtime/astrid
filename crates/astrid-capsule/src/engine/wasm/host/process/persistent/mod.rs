@@ -115,13 +115,17 @@ struct CheckedOutStdin {
 
 impl Drop for CheckedOutStdin {
     fn drop(&mut self) {
-        if self.pipe.is_some() {
-            self.core
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .stdin
-                .close();
-        }
+        stdin_custody::cancel_checkout(
+            &self.core,
+            self.pipe.take(),
+            |core| {
+                core.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .stdin
+                    .close();
+            },
+            drop,
+        );
     }
 }
 
