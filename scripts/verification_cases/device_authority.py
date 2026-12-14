@@ -307,6 +307,12 @@ def document_io_defects():
         lambda source: replace_once(source, "    barrier(&parent)?;", "    barrier(&target)?;"),
         publish,
     )
+    yield (
+        "profile duplicate grant ignores failed parent confirmation",
+        publish,
+        lambda source: replace_once(source, "    sync_parent(parent)?;", "    let _ = sync_parent(parent);"),
+        publish,
+    )
     for label, original, changed in [
         ("reopens the staging path", "load(&target, read, decode)", "load(&stage, read, decode)"),
         ("reopens after failed publication", "crate::document_io::save(&target, profile, encode, persist)?;", "let _ = crate::document_io::save(&target, profile, encode, persist);"),

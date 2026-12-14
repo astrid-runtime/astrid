@@ -75,6 +75,21 @@ fn publish_and_reopen<T,O,W,S,R,C,L,D,B>(
     crate::document_io::load(&target, read, decode)
 }
 
+/// An already-visible grant is confirmed in the same parent directory as a new grant.
+fn confirm_existing_grant<G:Copy>(parent:&u64,
+    sync_parent:impl FnOnce(&u64)->Result<(),Failure>,
+) -> (out:Result<Option<(u64,G)>,Failure>)
+    requires sync_parent.requires((parent,)),
+    ensures match out {
+        Ok(None) => sync_parent.ensures((parent,),Ok(())),
+        Ok(Some(_)) => false,
+        Err(error) => sync_parent.ensures((parent,),Err(error)),
+    },
+{
+    sync_parent(parent)?;
+    Ok(None)
+}
+
 /// The new-grant branch forwards the exact updated image to the production save
 /// adapter. The persisted bytes must decode to that image on a successful read.
 fn grant_image_round_trip<G:Copy>(
@@ -101,7 +116,13 @@ fn grant_image_round_trip<G:Copy>(
         |_:&u64, _:&G| -> (r:bool) ensures r==already_present { already_present },
         |_:u64| -> (r:Result<Option<(u64,G)>,Failure>)
             ensures r == if parent_synced { Ok(None) } else { Err(Failure::DirectorySync) },
-        { if parent_synced { Ok(None) } else { Err(Failure::DirectorySync) } },
+        {
+            confirm_existing_grant(&parent,
+                |directory:&u64| -> (r:Result<(),Failure>)
+                    requires *directory == parent,
+                    ensures r == if parent_synced { Ok(()) } else { Err(Failure::DirectorySync) },
+                { if parent_synced { Ok(()) } else { Err(Failure::DirectorySync) } })
+        },
         |selected:u64,candidate:G| -> (r:Result<Option<(u64,G)>,Failure>)
             requires selected==profile, candidate==grant,
             ensures r == if parent_synced { Ok(Some((selected,candidate))) } else { Err(Failure::DirectorySync) },
