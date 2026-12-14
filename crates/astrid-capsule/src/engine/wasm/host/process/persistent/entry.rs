@@ -469,15 +469,17 @@ pub(super) fn spawn_ring_reader<R>(
             match pipe.read(&mut chunk).await {
                 Ok(0) => break,
                 Ok(n) => {
+                    let Some((stdout, bytes)) =
+                        super::log_window::route_prefix(&chunk, n, matches!(which, Stream::Out))
+                    else {
+                        break;
+                    };
                     let mut accepted = false;
                     while !accepted {
                         {
                             let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-                            let ring = match which {
-                                Stream::Out => &mut c.stdout,
-                                Stream::Err => &mut c.stderr,
-                            };
-                            accepted = ring.push(&chunk[..n]);
+                            let ring = if stdout { &mut c.stdout } else { &mut c.stderr };
+                            accepted = ring.push(bytes);
                         }
                         if !accepted {
                             tokio::time::sleep(Duration::from_millis(25)).await;

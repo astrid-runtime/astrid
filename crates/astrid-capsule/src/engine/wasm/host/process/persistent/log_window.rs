@@ -6,6 +6,32 @@ use super::spawn_admission;
 
 verus! {
 
+/// Borrow the exact initialized prefix reported by the pipe read.
+pub(super) fn read_prefix(chunk:&[u8], count:usize) -> (out:Option<&[u8]>)
+    ensures if count <= chunk@.len() {
+        out matches Some(bytes) && bytes@ == chunk@.take(count as int)
+    } else {
+        out.is_none()
+    },
+{
+    let (bytes, _) = chunk.split_at_checked(count)?;
+    assert(bytes@ =~= chunk@.take(count as int));
+    Some(bytes)
+}
+
+/// Carry the selected stream and its initialized bytes together through publication.
+pub(super) fn route_prefix(chunk:&[u8], count:usize, stdout:bool)
+    -> (out:Option<(bool,&[u8])>)
+    ensures if count <= chunk@.len() {
+        out matches Some((direction,bytes)) && direction == stdout && bytes@ == chunk@.take(count as int)
+    } else {
+        out.is_none()
+    },
+{
+    let bytes = read_prefix(chunk,count)?;
+    Some((stdout,bytes))
+}
+
 /// Consume the retained bytes and advance their absolute cursor without wrapping.
 pub(super) fn drain(buffer:&mut VecDeque<u8>, front:&mut u64) -> (out:Vec<u8>)
     ensures out@ == old(buffer)@, final(buffer)@.len() == 0,

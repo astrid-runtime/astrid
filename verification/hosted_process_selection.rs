@@ -111,6 +111,22 @@ fn persistent_log_stream(
     crate::process_log_window::read(selected, 0, None, 8)
 }
 
+/// A native read routes only its reported prefix to the intended ring.
+fn persistent_log_publish<'a>(
+    stdout:&'a u8, stderr:&'a u8, want_stdout:bool, chunk:&'a [u8], count:usize,
+) -> (out:Option<(&'a u8,&'a [u8])>)
+    ensures if count <= chunk@.len() {
+        out matches Some((target,bytes))
+            && target == (if want_stdout { stdout } else { stderr })
+            && bytes@ == chunk@.take(count as int)
+    } else {
+        out.is_none()
+    },
+{
+    let (direction,bytes) = crate::process_log_window::route_prefix(chunk,count,want_stdout)?;
+    Some((crate::process_log_window::select(stdout,stderr,direction),bytes))
+}
+
 /// Draining one stream cannot send its bytes to the other stream's reply.
 fn persistent_log_drain(
     stdout:&mut std::collections::VecDeque<u8>,
