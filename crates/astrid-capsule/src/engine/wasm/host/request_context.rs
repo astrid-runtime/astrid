@@ -6,13 +6,17 @@ use crate::engine::wasm::bindings::astrid::net::host::{ErrorCode, TcpStream};
 use crate::engine::wasm::bindings::astrid::request_context::host as request_context;
 use crate::engine::wasm::host_state::{ConnectionIdentity, HostState, NetStream};
 
-use super::super::request_identity::{Source, resolve};
+use super::super::request_identity::{Field, Source, project, resolve};
 
-fn resource_field(
-    state: &HostState,
-    rep: u32,
-    project: impl Fn(&ConnectionIdentity) -> String + Copy,
-) -> Result<Option<String>, ErrorCode> {
+fn resource_field(state: &HostState, rep: u32, field: Field) -> Result<Option<String>, ErrorCode> {
+    let render = |identity: &ConnectionIdentity| {
+        project(
+            field,
+            identity,
+            |identity| identity.request_owner.to_string(),
+            |identity| identity.principal.to_string(),
+        )
+    };
     resolve(
         rep,
         |slot| {
@@ -21,7 +25,7 @@ fn resource_field(
                 .get::<NetStream>(&Resource::new_borrow(slot))
                 .map_err(|_| ErrorCode::InvalidHandle)?;
             Ok(match stream {
-                NetStream::Signed(socket) => Source::Signed(socket.read_identity(project)),
+                NetStream::Signed(socket) => Source::Signed(socket.read_identity(render)),
                 NetStream::Unix(_) | NetStream::Tcp(_) => Source::Registered,
             })
         },
@@ -29,7 +33,7 @@ fn resource_field(
             state
                 .connection_principals
                 .get(&slot)
-                .map(|entry| project(&entry))
+                .map(|entry| render(&entry))
         },
     )
 }
@@ -39,18 +43,14 @@ impl request_context::Host for HostState {
         &mut self,
         connection: Resource<TcpStream>,
     ) -> Result<Option<String>, ErrorCode> {
-        resource_field(self, connection.rep(), |identity| {
-            identity.request_owner.to_string()
-        })
+        resource_field(self, connection.rep(), Field::Owner)
     }
 
     fn connection_principal(
         &mut self,
         connection: Resource<TcpStream>,
     ) -> Result<Option<String>, ErrorCode> {
-        resource_field(self, connection.rep(), |identity| {
-            identity.principal.to_string()
-        })
+        resource_field(self, connection.rep(), Field::Principal)
     }
 }
 

@@ -7,6 +7,12 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "request context may return the wrong selected identity field",
+        Path("crates/astrid-capsule/src/engine/wasm/request_identity.rs"),
+        lambda text: replace_once(text, "Field::Owner => owner.ensures((identity,),out),", "Field::Owner => true,"),
+        Path("verification/hosted_request_identity.rs"),
+    )
+    yield (
         "guest uplink registration may substitute the platform",
         Path("crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"),
         lambda text: replace_once(text, "&& fields.platform == endpoint.1", "&& true"),

@@ -3,6 +3,32 @@ use vstd::prelude::*;
 
 verus! {
 
+#[derive(Clone, Copy)]
+pub(super) enum Field {
+    Owner,
+    Principal,
+}
+
+/// Render only the requested field of the identity selected by the caller.
+pub(super) fn project<I, T>(
+    field: Field, identity: &I,
+    owner: impl FnOnce(&I) -> T, principal: impl FnOnce(&I) -> T,
+) -> (out: T)
+    requires match field {
+        Field::Owner => owner.requires((identity,)),
+        Field::Principal => principal.requires((identity,)),
+    },
+    ensures match field {
+        Field::Owner => owner.ensures((identity,),out),
+        Field::Principal => principal.ensures((identity,),out),
+    },
+{
+    match field {
+        Field::Owner => owner(identity),
+        Field::Principal => principal(identity),
+    }
+}
+
 /// Keep the acquired socket alive through the guarded identity projection.
 pub(super) fn observe<S,I,P>(socket:Option<S>, project:P) -> (out:Option<I>)
     where P:FnOnce(&S)->Option<I>,

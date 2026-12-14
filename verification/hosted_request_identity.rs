@@ -1,7 +1,7 @@
 //! Disclosure for a borrowed slot in a fixed store and socket-liveness observation.
 use crate::device_session_phase::poll_live;
 use crate::principal_binding::matches_pair;
-use crate::request_identity::{resolve, observe, Source};
+use crate::request_identity::{resolve, observe, project, Field, Source};
 use vstd::prelude::*;
 
 verus! {
@@ -21,9 +21,14 @@ fn read_field(borrowed:u32, typed_slot:u32, signed:bool, acquired:bool, retired:
         Ok(match identity {Some(pair)=>Some(if owner {pair.0} else {pair.1}),None=>None})
     },
 {
-    let project=|pair:(u128,u128)| -> (v:u128)
+    let field=if owner {Field::Owner} else {Field::Principal};
+    let render=|pair:(u128,u128)| -> (v:u128)
         ensures v == if owner {pair.0} else {pair.1},
-        { if owner {pair.0} else {pair.1} };
+        {
+            project(field,&pair,
+                |p:&(u128,u128)| -> (v:u128) ensures v==p.0 {p.0},
+                |p:&(u128,u128)| -> (v:u128) ensures v==p.1 {p.1})
+        };
     let bound=matches_pair(alias,uid,forward,reverse);
     resolve(borrowed,
         |slot:u32| -> (r:Result<Source<u128>,()>)
@@ -42,7 +47,7 @@ fn read_field(borrowed:u32, typed_slot:u32, signed:bool, acquired:bool, retired:
                     if !bound { return None; }
                     poll_live(s.0, || -> (field:u128)
                         ensures field == if owner {s.1.0} else {s.1.1}
-                        { project(s.1) })
+                        { render(s.1) })
                 });
             Ok(Source::Signed(value))
         },
@@ -52,7 +57,7 @@ fn read_field(borrowed:u32, typed_slot:u32, signed:bool, acquired:bool, retired:
             },
         {
             if slot!=registered_slot {return None;}
-            match registered {Some(pair)=>Some(project(pair)),None=>None}
+            match registered {Some(pair)=>Some(render(pair)),None=>None}
         },
     )
 }

@@ -635,8 +635,8 @@ uses its live socket binding while Unix/TCP streams use Store registration.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |
 | --- | --- | --- | --- |
-| `connection-owner` | Discloses the selected stream's host-bound request owner, if present | `request_context.rs` | Bind representation, live socket or registration, owner and returned string through retirement. |
-| `connection-principal` | Discloses the selected stream's host-bound principal, if present | `request_context.rs` | Bind representation, live socket or registration, principal and returned string through retirement. |
+| `connection-owner` | Discloses the selected stream's host-bound request owner, if present | `request_context.rs` | The checked adapter selects the exact resource slot and renders only its owner field. A signed socket whose authority is gone yields no identity and does not consult the ordinary registration table. The native binding, lifetime and serialization are adapter premises. |
+| `connection-principal` | Discloses the selected stream's host-bound principal, if present | `request_context.rs` | The same checked flow renders only the principal field. Ordinary streams consult the same Store slot; signed streams use their live authority observation. Native table and socket correspondence remain adapter premises. |
 
 ### Guest uplink effect register
 
