@@ -5,7 +5,13 @@ fn response_identity_matches(
     owner: astrid_events::ipc::RequestOwnerId,
     event: &AstridEvent,
 ) -> bool {
-    checked_response(principal, owner, event).is_some()
+    let AstridEvent::Ipc { message, .. } = event else {
+        return false;
+    };
+    let IpcPayload::ApprovalResponse { request_id, .. } = &message.payload else {
+        return false;
+    };
+    checked_response(principal, owner, request_id, event).is_some()
 }
 
 pub(super) fn persistent_test_state(home: &std::path::Path) -> HostState {
@@ -650,8 +656,10 @@ fn approval_response_identity_match_is_exact() {
     );
     let none = approval_response_event(request_id, Some("agent-alice"), None, "approve");
 
-    let accepted = checked_response("agent-alice", owner, &same).expect("matching reply");
+    let accepted =
+        checked_response("agent-alice", owner, request_id, &same).expect("matching reply");
     assert!(std::ptr::eq(accepted, &same));
+    assert!(checked_response("agent-alice", owner, "different-request", &same).is_none());
     assert!(!response_identity_matches(
         "agent-alice",
         owner,

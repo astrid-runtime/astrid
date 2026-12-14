@@ -436,16 +436,26 @@ fn event_request_owner(event: &AstridEvent) -> Option<astrid_events::ipc::Reques
 fn checked_response<'a>(
     expected_principal: &str,
     expected_owner: astrid_events::ipc::RequestOwnerId,
+    request_id: &str,
     event: &'a AstridEvent,
 ) -> Option<&'a AstridEvent> {
     super::consent_identity::accept_event(
         event,
         expected_principal.as_bytes(),
         expected_owner.as_u128(),
+        request_id.as_bytes(),
         |event| {
+            let response = match event {
+                AstridEvent::Ipc { message, .. } => match &message.payload {
+                    IpcPayload::ApprovalResponse { request_id, .. } => Some(request_id.as_bytes()),
+                    _ => None,
+                },
+                _ => None,
+            };
             (
                 event_principal(event).map(str::as_bytes),
                 event_request_owner(event).map(astrid_events::ipc::RequestOwnerId::as_u128),
+                response,
             )
         },
     )
@@ -468,7 +478,7 @@ async fn await_matching_approval_response(
         let Ok(Some(event)) = tokio::time::timeout(remaining, receiver.recv()).await else {
             return None;
         };
-        if checked_response(expected_principal, expected_owner, &event).is_some() {
+        if checked_response(expected_principal, expected_owner, request_id, &event).is_some() {
             return Some(event);
         }
         let got = event_principal(&event);
@@ -482,7 +492,7 @@ async fn await_matching_approval_response(
             got_principal = got.unwrap_or("<none>"),
             expected_request_owner = %expected_owner,
             got_request_owner = got_owner.as_deref().unwrap_or("<none>"),
-            "approval: rejected response from the wrong principal or authenticated request owner",
+            "approval: rejected response with mismatched request or responder",
         );
     }
 }
