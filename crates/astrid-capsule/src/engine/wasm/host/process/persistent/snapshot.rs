@@ -25,6 +25,21 @@ pub(super) fn identity(id: &str, label: &str, command: &str)
     (id.to_owned(), label.to_owned(), command.to_owned())
 }
 
+/// Measure both elapsed fields from the same captured clock observation.
+pub(super) fn elapsed<T,F:Fn(&T,&T)->u128>(
+    now:&T, spawned:&T, touched:&T, millis:F,
+) -> (out:(u64,u64))
+    requires millis.requires((now,spawned)), millis.requires((now,touched)),
+    ensures exists|age:u128,idle:u128|
+        #[trigger] millis.ensures((now,spawned),age)
+        && #[trigger] millis.ensures((now,touched),idle)
+        && out.0 == age as u64 && out.1 == idle as u64,
+{
+    let age = millis(now,spawned);
+    let idle = millis(now,touched);
+    (age as u64,idle as u64)
+}
+
 pub(super) struct Snapshot<E> {
     pub(super) pid: Option<u32>,
     pub(super) phase: Phase,

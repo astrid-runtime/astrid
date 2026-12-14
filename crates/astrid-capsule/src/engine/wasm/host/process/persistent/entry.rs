@@ -112,6 +112,10 @@ impl PersistentEntry {
             c.stderr.overflow_dropped,
         );
         let (id, label, command) = super::snapshot::identity(&self.id, &self.label, &self.command);
+        let (age_ms, idle_ms) =
+            super::snapshot::elapsed(&now, &self.spawned_at, &c.last_touch, |observed, since| {
+                observed.saturating_duration_since(*since).as_millis()
+            });
         ProcessInfo {
             id,
             label,
@@ -119,8 +123,8 @@ impl PersistentEntry {
             os_pid: snapshot.pid,
             phase: snapshot.phase.into(),
             exit: snapshot.exit.map(Into::into),
-            age_ms: now.saturating_duration_since(self.spawned_at).as_millis() as u64,
-            idle_ms: now.saturating_duration_since(c.last_touch).as_millis() as u64,
+            age_ms,
+            idle_ms,
             buffered_bytes: (c.stdout.len() + c.stderr.len()) as u64,
             bytes_dropped: snapshot.bytes_dropped,
             stdin_open: c.stdin.is_open(),

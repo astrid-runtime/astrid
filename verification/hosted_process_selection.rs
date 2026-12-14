@@ -246,6 +246,41 @@ fn persistent_status_identity(
     )
 }
 
+/// Status uses the owned row's spawn and last-touch observations with one clock sample.
+fn persistent_status_elapsed(
+    entries:&HashMap<[u8;32],Entry<(u64,u64)>>, key:&[u8;32], principal:&[u8], capsule:&[u8], now:u64,
+) -> (out:Option<(u64,u64)>)
+    requires hash_map_inv(entries), obeys_key_model::<[u8;32]>(), obeys_concrete_eq::<[u8;32]>(),
+    ensures ({
+        if entries@.contains_key(*key) && entries@[*key].creator@ == principal@
+            && entries@[*key].package@ == capsule@ {
+            let (spawned,touched) = entries@[*key].target;
+            out == Some((
+                if now > spawned { (now-spawned) as u64 } else { 0 },
+                if now > touched { (now-touched) as u64 } else { 0 },
+            ))
+        } else { out.is_none() }
+    }),
+{
+    process_selection::disclose(entries,key,
+        |entry:&Entry<(u64,u64)>| -> (owned:bool)
+            ensures owned == (entry.creator@ == principal@ && entry.package@ == capsule@),
+        { process_selection::matches(principal,capsule,entry.creator.as_slice(),entry.package.as_slice()) },
+        |entry:&Entry<(u64,u64)>| -> (elapsed:(u64,u64))
+            ensures elapsed == (
+                if now > entry.target.0 { (now-entry.target.0) as u64 } else { 0 },
+                if now > entry.target.1 { (now-entry.target.1) as u64 } else { 0 },
+            ),
+        {
+            crate::persistent_process_snapshot::elapsed(&now,&entry.target.0,&entry.target.1,
+                |current:&u64,origin:&u64| -> (delta:u128)
+                    ensures delta == if *current > *origin { (*current-*origin) as u128 } else { 0 },
+                { current.saturating_sub(*origin) as u128 },
+            )
+        },
+    )
+}
+
 /// The scan discloses exactly the rows passing both ownership and label admission.
 fn persistent_list(
     entries:&HashMap<[u8;32],Entry<(bool,u64)>>, principal:&[u8], capsule:&[u8],
