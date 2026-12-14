@@ -154,6 +154,35 @@ fn require_unique_nonshared_parent(
     crate::restart_mount_lookup::has_nonshared_parent(rows, id)
 }
 
+fn require_complete_subtree_ownership(
+    rows: &[crate::restart_mount_lookup::MountRow], shared_path: &[u8],
+) -> (accepted: bool)
+    ensures accepted ==> forall|i: int| 0 <= i < rows.len()
+        ==> (#[trigger] rows@[i]).path@ != shared_path@,
+{
+    use crate::process_restart_identity::record_bytes_equal;
+    let inside = |row: &crate::restart_mount_lookup::MountRow| -> (matched: bool)
+        ensures matched == (row.path@ == shared_path@),
+    {
+        record_bytes_equal(row.path.as_slice(), shared_path)
+    };
+    let no_owner = |_row: &crate::restart_mount_lookup::MountRow| -> (owned: bool)
+        ensures !owned,
+    {
+        false
+    };
+    let accepted = crate::restart_mount_lookup::subtree_has_only_owned_mounts(rows, inside, no_owner);
+    proof {
+        if accepted {
+            assert forall|i: int| 0 <= i < rows.len()
+                implies (#[trigger] rows@[i]).path@ != shared_path@ by {
+                assert(inside.ensures((&rows@[i],), false) || no_owner.ensures((&rows@[i],), true));
+            }
+        }
+    }
+    accepted
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)

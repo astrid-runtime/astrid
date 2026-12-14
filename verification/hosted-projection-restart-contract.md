@@ -275,8 +275,12 @@ fields. The FUSE source is exposed only for an accepted filesystem type
 and a decoded mount root of `/`. The checked Linux lookup returns a mount
 ID only from the unique row at the requested path and with the requested
 FUSE source. The separate attachment lookup requires one child row and
-one distinct, nonshared parent row with its recorded ID. The native adapters supply observations
-that can change after a read and supply no detachment authority.
+one distinct, nonshared parent row with its recorded ID. A checked scan
+also visits every observed row for subtree ownership and rejects whenever
+the native path predicates report an unowned descendant. An empty owner
+set uses that same scan to establish subtree absence. The native adapters
+supply observations that can change after a read and supply no detachment
+authority.
 Before the broker releases the provider
 launch envelope, it persists the provider's process identity and lease UUID.
 Boot runs the checked provider receipt decision on the decoded schema, requested

@@ -359,14 +359,6 @@ pub(super) fn confirms_retained_mount<D, E, Read>(
     }).unwrap_or_default()
 }
 
-/// An unrelated row is harmless. Every row inside the tree needs an exact owner.
-#[cfg(any(target_os = "linux", target_os = "macos", test, verus_keep_ghost))]
-pub(super) fn may_keep_mount_row(in_subtree: bool, exact_owner: bool) -> (accepted: bool)
-    ensures accepted == (!in_subtree || exact_owner),
-{
-    !in_subtree || exact_owner
-}
-
 /// Attach identities in the same order as the prepared mountpoints.
 pub(super) fn mountpoint_identities<I>(
     workspace: I, owner: I, shared: Option<I>,

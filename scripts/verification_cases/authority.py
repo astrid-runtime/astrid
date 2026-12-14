@@ -41,8 +41,8 @@ def defects():
         ),
         (
             "restart classifies an unowned descendant mount as owned",
-            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_identity.rs"),
-            lambda text: replace_once(text, "    !in_subtree || exact_owner\n}", "    true\n}"),
+            Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
+            lambda text: replace_once(text, "if inside(row) && !owns(row) {", "if false {"),
         ),
         (
             "restart deletes recovery records without observing root absence",

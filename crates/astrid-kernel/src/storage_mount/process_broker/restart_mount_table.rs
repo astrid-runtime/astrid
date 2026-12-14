@@ -44,21 +44,17 @@ impl MountTable {
     }
 
     pub(super) fn has_mount_in_subtree(&self, root: &Path) -> bool {
-        self.rows
-            .iter()
-            .any(|row| Path::new(OsStr::from_bytes(&row.path)).starts_with(root))
+        !self.subtree_has_only_owned_mounts(root, &[])
     }
 
     /// Return whether every mounted path under the root has an exact owner.
     /// An empty owned set permits only a fully unmounted subtree.
     pub(super) fn subtree_has_only_owned_mounts(&self, root: &Path, owned: &[&Path]) -> bool {
-        self.rows.iter().all(|row| {
-            let path = Path::new(OsStr::from_bytes(&row.path));
-            super::restart_identity::may_keep_mount_row(
-                path.starts_with(root),
-                owned.contains(&path),
-            )
-        })
+        super::restart_mount_lookup::subtree_has_only_owned_mounts(
+            &self.rows,
+            |row| Path::new(OsStr::from_bytes(&row.path)).starts_with(root),
+            |row| owned.contains(&Path::new(OsStr::from_bytes(&row.path))),
+        )
     }
 
     fn at_rows(&self, path: &Path) -> impl Iterator<Item = &MountRow> {
@@ -399,6 +395,11 @@ mod tests {
         let table = MountTable::parse(rows.as_bytes()).unwrap();
         assert!(table.subtree_has_only_owned_mounts(root, &[workspace]));
         assert!(!table.subtree_has_only_owned_mounts(root, &[]));
+        let sibling =
+            MountTable::parse(b"27 24 0:4 / /projection-copy/workspace rw - tmpfs tmpfs rw\n")
+                .unwrap();
+        assert!(!sibling.has_mount_in_subtree(root));
+        assert!(sibling.subtree_has_only_owned_mounts(root, &[]));
         for other in [
             "/projection",
             "/projection/workspace/nested",

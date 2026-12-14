@@ -166,4 +166,38 @@ pub(super) fn projection_id(rows: &[MountRow], path: &[u8], source: &[u8]) -> (o
     Some((id, selected))
 }
 
+/// Quantify over the whole observed snapshot, preserving the native path predicate.
+pub(super) fn subtree_has_only_owned_mounts<Inside, Owns>(
+    rows: &[MountRow], inside: Inside, owns: Owns,
+) -> (accepted: bool)
+    where Inside: Fn(&MountRow) -> bool, Owns: Fn(&MountRow) -> bool,
+    requires
+        forall|i: int| 0 <= i < rows.len() ==> inside.requires((&(#[trigger] rows@[i]),)),
+        forall|i: int| 0 <= i < rows.len() && inside.ensures((&(#[trigger] rows@[i]),), true)
+            ==> owns.requires((&rows@[i],)),
+    ensures
+        accepted ==> forall|i: int| 0 <= i < rows.len() ==>
+            inside.ensures((&(#[trigger] rows@[i]),), false) || owns.ensures((&rows@[i],), true),
+        !accepted ==> exists|i: int| 0 <= i < rows.len() &&
+            inside.ensures((&(#[trigger] rows@[i]),), true) && owns.ensures((&rows@[i],), false),
+{
+    let mut index = 0usize;
+    while index < rows.len()
+        invariant index <= rows.len(),
+            forall|i: int| 0 <= i < rows.len() ==> inside.requires((&(#[trigger] rows@[i]),)),
+            forall|i: int| 0 <= i < rows.len() && inside.ensures((&(#[trigger] rows@[i]),), true)
+                ==> owns.requires((&rows@[i],)),
+            forall|i: int| 0 <= i < index ==>
+                inside.ensures((&(#[trigger] rows@[i]),), false) || owns.ensures((&rows@[i],), true),
+        decreases rows.len() - index,
+    {
+        let row = &rows[index];
+        if inside(row) && !owns(row) {
+            return false;
+        }
+        index = index.saturating_add(1);
+    }
+    true
+}
+
 }
