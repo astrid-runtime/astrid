@@ -271,6 +271,18 @@ def document_io_defects():
         lambda source: replace_once(source, "    rename(stage, target)", "    rename(target, stage)"),
         staged,
     )
+    yield (
+        "command recovery loses the exact updated image",
+        publish,
+        lambda source: replace_once(
+            replace_once(source, "ensures out.is_ok() ==> out == Ok(*profile),", "ensures true,"),
+            "exists|text: String, input: &str| #[trigger] read.ensures((&target,),Ok(text))\n"
+            "                && input@ == text@ && vstd::utf8::encode_utf8(text@) == image && #[trigger] decode.ensures((input,),out)",
+            "exists|text: String| #[trigger] read.ensures((&target,),Ok(text))\n"
+            "                && vstd::utf8::encode_utf8(text@) == image",
+        ),
+        publish,
+    )
     for label, original, changed in [
         ("reopens the staging path", "load(&target, read, decode)", "load(&stage, read, decode)"),
         ("reopens after failed publication", "crate::document_io::save(&target, profile, encode, persist)?;", "let _ = crate::document_io::save(&target, profile, encode, persist);"),

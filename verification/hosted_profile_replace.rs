@@ -40,8 +40,9 @@ fn publish_and_reopen<T,O,W,S,R,C,L,D>(
             else { r == Err(Failure::Read) },
         forall|input: &str| vstd::utf8::encode_utf8(input@) == image ==> #[trigger] decode.requires((input,)),
         forall|input: &str, r: Result<T,Failure>| vstd::utf8::encode_utf8(input@) == image
-            && #[trigger] decode.ensures((input,),r) ==> if ok.6 { r.is_ok() } else { r == Err(Failure::Decode) },
-    ensures out.err() == (if !ok.0 {Some(Failure::Encode)} else if !ok.1 {Some(Failure::Open)}
+            && #[trigger] decode.ensures((input,),r) ==> if ok.6 { r == Ok(*profile) } else { r == Err(Failure::Decode) },
+    ensures out.is_ok() ==> out == Ok(*profile),
+        out.err() == (if !ok.0 {Some(Failure::Encode)} else if !ok.1 {Some(Failure::Open)}
         else if !ok.2 {Some(Failure::Write)} else if !ok.3 {Some(Failure::Sync)}
         else if !ok.4 {Some(Failure::Rename)} else if !ok.5 {Some(Failure::Read)}
         else if !ok.6 {Some(Failure::Decode)} else {None}),
@@ -66,6 +67,48 @@ fn publish_and_reopen<T,O,W,S,R,C,L,D>(
     };
     crate::document_io::save(&target, profile, encode, persist)?;
     crate::document_io::load(&target, read, decode)
+}
+
+/// The new-grant branch forwards the exact updated image to the production save
+/// adapter. The persisted bytes must decode to that image on a successful read.
+fn command_image_round_trip(
+    profile:u64, grant:u64, existing:Option<u64>, target:&u64, stage:u64, handle:u64,
+    encode:impl FnOnce(&(u64,u64))->Result<String,Failure>,
+    read:impl FnOnce(&u64)->Result<String,Failure>,
+    decode:impl FnOnce(&str)->Result<(u64,u64),Failure>,
+    Ghost(bytes):Ghost<Seq<u8>>,
+) -> (out:Result<Option<(u64,u64)>,Failure>)
+    requires
+        encode.requires((&(profile,grant),)),
+        forall|r:Result<String,Failure>| #[trigger] encode.ensures((&(profile,grant),),r)
+            ==> (r matches Ok(text) && vstd::utf8::encode_utf8(text@) == bytes),
+        read.requires((target,)),
+        forall|r:Result<String,Failure>| #[trigger] read.ensures((target,),r)
+            ==> (r matches Ok(text) && vstd::utf8::encode_utf8(text@) == bytes),
+        forall|s:&str| vstd::utf8::encode_utf8(s@)==bytes ==> #[trigger] decode.requires((s,)),
+        forall|s:&str,r:Result<(u64,u64),Failure>| vstd::utf8::encode_utf8(s@)==bytes
+            && #[trigger] decode.ensures((s,),r) ==> r==Ok((profile,grant)),
+    ensures out == if existing == Some(grant) { Ok(None) } else { Ok(Some((profile,grant))) },
+{
+    crate::profile_command::publish_command(profile,grant,
+        |_:&u64, candidate:&u64| -> (r:bool) ensures r==(existing==Some(*candidate)) {
+            existing==Some(*candidate)
+        },
+        |_:u64| -> (r:Result<Option<(u64,u64)>,Failure>) ensures r==Ok(None) { Ok(None) },
+        |selected:u64,candidate:u64| -> (r:Result<Option<(u64,u64)>,Failure>)
+            requires selected==profile, candidate==grant,
+            ensures r==Ok(Some((selected,candidate))),
+        {
+            let image=(selected,candidate);
+            let reopened=publish_and_reopen(&image, stage,*target,handle,Ghost(bytes),
+                encode,
+                |_:&u64| -> (r:Result<u64,Failure>) ensures r==Ok(handle) { Ok(handle) },
+                |_:&u64,_:&[u8]| -> (r:Result<(),Failure>) ensures r==Ok(()) { Ok(()) },
+                |_:u64| -> (r:Result<(),Failure>) ensures r==Ok(()) { Ok(()) },
+                |_:&u64,_:&u64| -> (r:Result<(),Failure>) ensures r==Ok(()) { Ok(()) },
+                read,decode,(true,true,true,true,true,true,true))?;
+            Ok(Some(reopened))
+        })
 }
 
 }
