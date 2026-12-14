@@ -5,6 +5,14 @@ from .common import edit_function, replace_once
 
 
 def defects():
+    yield (
+        "persistent process status loses the phase-bound PID observation",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/snapshot.rs"),
+        lambda text: replace_once(
+            text, "out.pid == if phase is Running { Some(pid) } else { None },", "true,",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
     projection_release = Path("crates/astrid-kernel/src/storage_mount/process_broker/projection_release.rs")
     yield (
         "A weakened cleanup guard contract may lose the shutdown interruption",

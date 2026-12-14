@@ -181,6 +181,8 @@ mod process_reap;
 mod signal_target;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/stdin_custody.rs"]
 mod process_stdin_custody;
+#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/snapshot.rs"]
+mod persistent_process_snapshot;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/log_window.rs"]
 mod process_log_window;
 mod hosted_process_selection;

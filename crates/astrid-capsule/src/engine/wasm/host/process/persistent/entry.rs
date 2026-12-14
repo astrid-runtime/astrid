@@ -14,6 +14,7 @@ use crate::engine::wasm::bindings::astrid::process1_1_0::host::{
 };
 
 use super::ring::{LogRing, Stream};
+pub(super) use super::snapshot::Phase;
 use super::stdin_custody::Stdin;
 
 /// Terminal state recorded by the monitor task when the child exits.
@@ -30,20 +31,6 @@ impl From<ExitRecord> for ExitInfo {
             signal: e.signal,
         }
     }
-}
-
-/// Lifecycle phase. Maps to the WIT `process-phase`, which deliberately has
-/// no `reaped` — a reaped id resolves to `no-such-process` instead. The host
-/// spawns synchronously, so it never reports the WIT's transient `starting`.
-///
-/// `Unobserved` is terminal and is not an exit. The monitor's wait failed, so
-/// there is no exit record, and the stored pid must not be signalled once
-/// this phase is stored: the kernel may already have recycled it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Phase {
-    Running,
-    Exited,
-    Unobserved,
 }
 
 impl From<Phase> for ProcessPhase {
@@ -117,18 +104,24 @@ impl PersistentEntry {
     pub(super) fn info(&self) -> ProcessInfo {
         let c = self.core.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        let running = c.phase == Phase::Running;
+        let snapshot = super::snapshot::observe(
+            c.phase,
+            self.os_pid,
+            c.exit,
+            c.stdout.overflow_dropped,
+            c.stderr.overflow_dropped,
+        );
         ProcessInfo {
             id: self.id.clone(),
             label: self.label.clone(),
             command: self.command.clone(),
-            os_pid: running.then_some(self.os_pid),
-            phase: c.phase.into(),
-            exit: c.exit.map(Into::into),
+            os_pid: snapshot.pid,
+            phase: snapshot.phase.into(),
+            exit: snapshot.exit.map(Into::into),
             age_ms: now.saturating_duration_since(self.spawned_at).as_millis() as u64,
             idle_ms: now.saturating_duration_since(c.last_touch).as_millis() as u64,
             buffered_bytes: (c.stdout.len() + c.stderr.len()) as u64,
-            bytes_dropped: c.stdout.overflow_dropped + c.stderr.overflow_dropped,
+            bytes_dropped: snapshot.bytes_dropped,
             stdin_open: c.stdin.is_open(),
             cpu_ms: None,         // (NOT YET POPULATED — see WIT)
             mem_bytes_peak: None, // (NOT YET POPULATED — see WIT)

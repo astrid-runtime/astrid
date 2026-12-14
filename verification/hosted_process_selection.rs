@@ -186,6 +186,42 @@ fn persistent_status_batch(
     out
 }
 
+/// The selected owned process exposes its PID only during the running phase.
+fn persistent_status_snapshot(
+    entries:&HashMap<[u8;32],Entry<(crate::persistent_process_snapshot::Phase,u32,Option<u8>)>>,
+    key:&[u8;32], principal:&[u8], capsule:&[u8],
+) -> (out:Option<crate::persistent_process_snapshot::Snapshot<u8>>)
+    requires hash_map_inv(entries), obeys_key_model::<[u8;32]>(), obeys_concrete_eq::<[u8;32]>(),
+    ensures ({
+        if entries@.contains_key(*key) && entries@[*key].creator@ == principal@
+            && entries@[*key].package@ == capsule@ {
+            let (phase,pid,exit) = entries@[*key].target;
+            out matches Some(snapshot)
+                && snapshot.phase == phase
+                && snapshot.pid == if phase is Running { Some(pid) } else { None }
+                && snapshot.exit == if phase is Exited { exit } else { None }
+        } else { out.is_none() }
+    }),
+{
+    use crate::persistent_process_snapshot::{Phase,Snapshot};
+    process_selection::disclose(entries,key,
+        |entry:&Entry<(Phase,u32,Option<u8>)>| -> (owned:bool)
+            ensures owned == (entry.creator@ == principal@ && entry.package@ == capsule@),
+        { process_selection::matches(principal,capsule,entry.creator.as_slice(),entry.package.as_slice()) },
+        |entry:&Entry<(Phase,u32,Option<u8>)>| -> (snapshot:Snapshot<u8>)
+            ensures ({
+                let (phase,pid,exit) = entry.target;
+                snapshot.phase == phase
+                    && snapshot.pid == if phase is Running { Some(pid) } else { None }
+                    && snapshot.exit == if phase is Exited { exit } else { None }
+            }),
+        {
+            let (phase,pid,exit) = entry.target;
+            crate::persistent_process_snapshot::observe(phase,pid,exit,0,0)
+        },
+    )
+}
+
 /// The scan discloses exactly the rows passing both ownership and label admission.
 fn persistent_list(
     entries:&HashMap<[u8;32],Entry<(bool,u64)>>, principal:&[u8], capsule:&[u8],
