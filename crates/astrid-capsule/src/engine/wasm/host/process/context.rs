@@ -222,28 +222,23 @@ pub(super) fn reserved_process_env(key: &str) -> bool {
 fn resolve_workspace_cwd(workspace_root: &Path, requested: &str) -> Result<PathBuf, ErrorCode> {
     let requested = requested.strip_prefix("cwd://").unwrap_or(requested);
     let path = Path::new(requested);
-    if path.is_absolute()
-        || path.components().any(|component| {
-            matches!(
-                component,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
-        return Err(ErrorCode::BoundaryEscape);
-    }
-
-    let root = workspace_root
-        .canonicalize()
-        .unwrap_or_else(|_| workspace_root.to_path_buf());
-    let cwd = root
-        .join(path)
-        .canonicalize()
-        .map_err(|_| ErrorCode::InvalidInput)?;
-    if !cwd.starts_with(&root) {
-        return Err(ErrorCode::BoundaryEscape);
-    }
-    Ok(cwd)
+    super::command::contained_directory(
+        workspace_root,
+        path,
+        (ErrorCode::BoundaryEscape, ErrorCode::InvalidInput),
+        |requested| {
+            !requested.is_absolute()
+                && !requested.components().any(|component| {
+                    matches!(
+                        component,
+                        Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                    )
+                })
+        },
+        |root| root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
+        |root, requested| root.join(requested).canonicalize().ok(),
+        |root, child| child.starts_with(root),
+    )
 }
 
 #[cfg(test)]

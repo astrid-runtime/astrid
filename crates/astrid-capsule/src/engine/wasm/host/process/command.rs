@@ -3,6 +3,54 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Resolve against the selected root and require containment of the exact native candidate.
+pub(super) fn contained_directory<Root, Request, P, E>(
+    root: Root, request: Request, errors: (E, E),
+    relative: impl FnOnce(Request) -> bool,
+    resolve_root: impl FnOnce(Root) -> P,
+    resolve_child: impl FnOnce(&P, Request) -> Option<P>,
+    contains: impl FnOnce(&P, &P) -> bool,
+) -> (out: Result<P, E>)
+    where Request: Copy,
+    requires
+        relative.requires((request,)),
+        resolve_root.requires((root,)),
+        forall|p: P| #[trigger] resolve_root.ensures((root,),p)
+            ==> resolve_child.requires((&p,request)),
+        forall|p: P, child: P| #[trigger] resolve_root.ensures((root,),p)
+            && #[trigger] resolve_child.ensures((&p,request),Some(child))
+            ==> contains.requires((&p,&child)),
+    ensures
+        forall|child: P| out == Ok(child) ==> relative.ensures((request,),true)
+            && exists|p: P| #[trigger] resolve_root.ensures((root,),p)
+            && #[trigger] resolve_child.ensures((&p,request),Some(child))
+            && contains.ensures((&p,&child),true),
+        forall|e: E| out == Err(e) ==> e == errors.0 || e == errors.1,
+{
+    let (boundary, invalid) = errors;
+    if !relative(request) {
+        return Err(boundary);
+    }
+    assert(relative.ensures((request,), true));
+    let resolved_root = resolve_root(root);
+    assert(resolve_root.ensures((root,), resolved_root));
+    let candidate = resolve_child(&resolved_root, request);
+    assert(resolve_child.ensures((&resolved_root, request), candidate));
+    let Some(child) = candidate else {
+        return Err(invalid);
+    };
+    assert(resolve_child.ensures((&resolved_root, request), Some(child)));
+    let inside = contains(&resolved_root, &child);
+    if !inside {
+        return Err(boundary);
+    }
+    assert(contains.ensures((&resolved_root, &child),true));
+    assert(exists|p: P| #[trigger] resolve_root.ensures((root,),p)
+        && #[trigger] resolve_child.ensures((&p,request),Some(child))
+        && contains.ensures((&p,&child),true));
+    Ok(child)
+}
+
 /// Proof-only history of calls to the native command builder.
 #[allow(dead_code)]
 pub(super) ghost enum Step<'a, D> {

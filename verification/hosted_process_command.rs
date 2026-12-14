@@ -4,6 +4,32 @@ use vstd::prelude::*;
 
 verus! {
 
+fn require_contained_directory<Root, Request, P, E>(
+    root: Root, request: Request, errors: (E, E),
+    relative: impl FnOnce(Request) -> bool,
+    resolve_root: impl FnOnce(Root) -> P,
+    resolve_child: impl FnOnce(&P, Request) -> Option<P>,
+    contains: impl FnOnce(&P, &P) -> bool,
+) -> (out: Result<P, E>)
+    where Request: Copy,
+    requires
+        relative.requires((request,)),
+        resolve_root.requires((root,)),
+        forall|p: P| #[trigger] resolve_root.ensures((root,),p)
+            ==> resolve_child.requires((&p,request)),
+        forall|p: P, child: P| #[trigger] resolve_root.ensures((root,),p)
+            && #[trigger] resolve_child.ensures((&p,request),Some(child))
+            ==> contains.requires((&p,&child)),
+    ensures forall|child: P| out == Ok(child) ==> relative.ensures((request,),true)
+        && exists|p: P| #[trigger] resolve_root.ensures((root,),p)
+        && #[trigger] resolve_child.ensures((&p,request),Some(child))
+        && contains.ensures((&p,&child),true),
+{
+    process_command::contained_directory(
+        root, request, errors, relative, resolve_root, resolve_child, contains,
+    )
+}
+
 fn overlapping_setting<'a, D, B: Builder<'a, D>>(
     program: &'a str, args: &'a [String], cwd: D,
     request: &'a [(String, String)], host: &'a [(String, String)],
