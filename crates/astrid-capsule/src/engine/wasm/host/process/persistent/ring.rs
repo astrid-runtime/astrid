@@ -37,6 +37,7 @@ pub(super) struct LogRing {
     pub(super) overflow_dropped: u64,
     cap: usize,
     overflow: Overflow,
+    clean_eof: bool,
 }
 
 impl LogRing {
@@ -47,12 +48,21 @@ impl LogRing {
             overflow_dropped: 0,
             cap,
             overflow,
+            clean_eof: false,
         }
     }
 
     /// Bytes currently retained (drainable).
     pub(super) fn len(&self) -> usize {
         self.buf.len()
+    }
+
+    pub(super) fn mark_eof(&mut self) {
+        self.clean_eof = true;
+    }
+
+    pub(super) fn drained_eof(&self, next: u64) -> bool {
+        self.clean_eof && next >= self.end_offset()
     }
 
     /// Absolute offset one past the newest byte.

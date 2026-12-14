@@ -14,6 +14,8 @@ use astrid_core::principal::PrincipalId;
 
 use super::{ErrorCode, PersistentProcessRegistry, SpawnParams};
 
+mod log_eof;
+
 /// Spawn a real child running `sh -c <script>`, in its own process group
 /// (mirroring the production sandboxed path), with stdout/stderr piped.
 fn spawn_raw(
@@ -344,7 +346,26 @@ async fn read_since_is_non_draining_with_cursor() {
     reg.wait(&id, &p, "cap", Duration::from_secs(5))
         .await
         .expect("wait");
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let chunk = reg
+                .read_since(
+                    &id,
+                    &p,
+                    "cap",
+                    LogStream::Stdout,
+                    &LogCursor { token: None },
+                    100,
+                )
+                .expect("read-since while waiting for EOF");
+            if chunk.drained_eof {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("stdout reaches EOF");
 
     // First non-draining read from the start.
     let chunk = reg

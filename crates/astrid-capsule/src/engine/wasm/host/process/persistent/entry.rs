@@ -467,7 +467,17 @@ pub(super) fn spawn_ring_reader<R>(
         let mut chunk = vec![0u8; READER_CHUNK_BYTES];
         loop {
             match pipe.read(&mut chunk).await {
-                Ok(0) => break,
+                Ok(0) => {
+                    let mut state = core
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let ring = match which {
+                        Stream::Out => &mut state.stdout,
+                        Stream::Err => &mut state.stderr,
+                    };
+                    ring.mark_eof();
+                    break;
+                },
                 Ok(n) => {
                     let Some((stdout, bytes)) =
                         super::log_window::route_prefix(&chunk, n, matches!(which, Stream::Out))
