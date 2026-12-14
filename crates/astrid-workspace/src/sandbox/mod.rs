@@ -449,9 +449,6 @@ impl SandboxCommand {
             // absolute path when the package is absent.
             let path = bwrap::packaged_bwrap_path().unwrap_or("/usr/bin/bwrap");
             let mut bwrap = Command::new(path);
-            if clear_env {
-                bwrap.env_clear();
-            }
             bwrap
                 .arg("--ro-bind").arg("/").arg("/") // Read-only access to host OS (for binaries like /usr/bin/node)
                 .arg("--dev").arg("/dev")           // Standard dev mounts
@@ -517,7 +514,7 @@ impl SandboxCommand {
                 .arg("--share-net")                 // Re-enable network so npm/cargo can fetch
                 .arg("--die-with-parent"); // Prevent orphan processes
 
-            command_payload_native::append(&mut bwrap, inner_cmd);
+            command_payload_native::append(&mut bwrap, inner_cmd, clear_env);
 
             Ok(bwrap)
         }
@@ -570,12 +567,9 @@ impl SandboxCommand {
             let prefix = config.build_seatbelt_prefix()?;
 
             let mut sb_cmd = Command::new(&prefix.program);
-            if clear_env {
-                sb_cmd.env_clear();
-            }
             sb_cmd.args(&prefix.args);
 
-            command_payload_native::append(&mut sb_cmd, inner_cmd);
+            command_payload_native::append(&mut sb_cmd, inner_cmd, clear_env);
 
             Ok(sb_cmd)
         }

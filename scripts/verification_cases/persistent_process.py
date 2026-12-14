@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "native sandbox command may retain inherited environment when clear was requested",
+        Path("crates/astrid-workspace/src/sandbox/command_payload.rs"),
+        lambda text: replace_once(
+            text,
+            "final(sink).inherits_environment() == (!clear_env && old(sink).inherits_environment()),",
+            "true,",
+        ),
+        Path("verification/hosted_sandbox_payload.rs"),
+    )
+    yield (
         "native sandbox command may lose the prepared working directory",
         Path("crates/astrid-workspace/src/sandbox/command_payload.rs"),
         lambda text: replace_once(
