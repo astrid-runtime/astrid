@@ -171,6 +171,8 @@ mod process_selection;
 mod process_cleanup;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/retirement.rs"]
 mod process_retirement;
+#[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/exit_confirmation.rs"]
+mod process_exit_confirmation;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/publication.rs"]
 mod process_publication;
 #[path = "../crates/astrid-capsule/src/engine/wasm/host/process/persistent/reap.rs"]

@@ -53,6 +53,22 @@ fn persistent_spawn<P,E,M,G:crate::spawn_admission::Gate<P,E,M>>(gate:&mut G,
     out
 }
 
+/// A missing exit observation cannot retire the selected row or return a success.
+fn confirmed_persistent_stop<E,T,R,F:FnOnce(u32)->R>(
+    key:u32, observation:Result<Option<E>,T>, remove:F,
+) -> (out:Result<(E,R),crate::process_exit_confirmation::ExitRefusal>)
+    requires observation matches Ok(Some(_)) ==> remove.requires((key,)),
+    ensures match observation {
+        Ok(Some(exit))=>out matches Ok((record,removed)) && record==exit
+            && remove.ensures((key,),removed),
+        Ok(None)=>out==Err(crate::process_exit_confirmation::ExitRefusal::ChannelClosed),
+        Err(_)=>out==Err(crate::process_exit_confirmation::ExitRefusal::Timeout),
+    },
+{
+    let exit=crate::process_exit_confirmation::confirm(observation)?;
+    Ok(crate::process_exit_confirmation::finish_confirmed(key,exit,remove))
+}
+
 struct Entry<T> { creator: Vec<u8>, package: Vec<u8>, target: T }
 
 fn resolve<'a,T>(entries: &'a HashMap<[u8;32],Entry<T>>, key: &[u8;32],

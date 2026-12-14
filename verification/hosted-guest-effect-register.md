@@ -799,8 +799,8 @@ call-path exclusion and registry/resource-table emptiness remains open.
 | `write-stdin` | Writes supplied bytes to an ID-keyed persistent child | `process/host_ops_methods.rs` | Bind actual child stdin, bytes and write count to admission across cancellation. |
 | `close-stdin` | Closes stdin for an ID-keyed persistent child | `process/host_ops_methods.rs` | Bind actual child and close result to admission. |
 | `signal` | Signals an ID-keyed persistent child | `process/host_ops_methods.rs` | Bind signal and actual child/PID under reuse and retirement. |
-| `wait` | Waits on an ID-keyed persistent child | `process/host_ops_methods.rs` | Bind timeout, cancellation, exit and reap to the selected registry entry. |
-| `stop` | Requests stop for an ID-keyed persistent child with optional grace | `process/host_ops_methods.rs` | Bind target, grace, signal escalation, exit and cleanup. |
+| `wait` | Waits on an ID-keyed persistent child | `process/host_ops_methods.rs` | The live wait path preserves a monitor exit record and distinguishes a closed exit channel from a timeout. Native monitor ownership and cancellation still need refinement. |
+| `stop` | Requests stop for an ID-keyed persistent child with optional grace | `process/host_ops_methods.rs` | Registry removal requires a confirmed monitor record. The checked transition preserves that exact record for the return and invokes removal with the selected registry key. Native signal targeting, escalation, cleanup custody and cancellation still need refinement. |
 | `release-process` | Releases an ID-keyed persistent registry entry | `process/host_ops_methods.rs` | Bind registry removal and child lifecycle to the exact owner and ID. |
 | `watch` | Refuses; no lifecycle event subscription is armed | `process/host_ops_methods.rs` | Prove no route or native effect is installed. |
 | `unwatch` | Returns success without changing a route while watch is deferred | `process/host_ops_methods.rs` | Prove no hidden route or event effect. |

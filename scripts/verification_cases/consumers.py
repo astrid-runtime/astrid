@@ -36,6 +36,12 @@ def consumer_defects():
             lambda s, clause=clause: replace_once(s, clause, "true"), MODEL,
         )
     yield from token_consumers.marker_batch_consumers()
+    yield (
+        "persistent stop removes an unrelated selected row",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/exit_confirmation.rs"),
+        lambda s: replace_once(s, "remove.ensures((key,),out.1)", "true"),
+        Path("verification/hosted_process_selection.rs"),
+    )
     yield from persistent_process.defects()
     yield from workspace_commit.defects()
     yield from file_descriptor.defects()

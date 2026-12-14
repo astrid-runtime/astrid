@@ -47,6 +47,7 @@ mod admission;
 mod cleanup;
 mod config;
 mod entry;
+mod exit_confirmation;
 mod ids;
 mod publication;
 mod reap;
@@ -533,7 +534,7 @@ impl PersistentProcessRegistry {
         if is_unobserved(&r.core) {
             return Err(lost_monitor());
         }
-        confirmed_exit(observed, r.os_pid).map(Into::into)
+        confirmed_exit(observed, r.os_pid).map(|exit| exit.into_record().into())
     }
 
     /// Graceful terminal stop: SIGTERM → grace → SIGKILL, then remove the id
@@ -566,8 +567,8 @@ impl PersistentProcessRegistry {
         let grace = grace.unwrap_or(DEFAULT_STOP_GRACE).min(MAX_STOP_GRACE);
 
         let recorded = current_exit(&r.core).or_else(|| *r.exit_rx.borrow());
-        let exit = if let Some(exit) = recorded {
-            exit
+        let exit = if recorded.is_some() {
+            confirmed_exit(Ok(recorded), r.os_pid)?
         } else {
             // A clone: the receiver on the row is read again for the cleanup
             // wait after the removal below.
@@ -612,7 +613,8 @@ impl PersistentProcessRegistry {
             }
         };
         // Remove under the lock and let the monitor finish cleanup outside it.
-        let removed = self.lock().remove(&r.key);
+        let (exit, removed) =
+            exit_confirmation::finish_confirmed(r.key, exit, |key| self.lock().remove(&key));
         if let Some(entry) = removed {
             reap_entry(entry);
         }
@@ -773,12 +775,11 @@ fn stop_signal(
 fn confirmed_exit(
     observation: Result<Option<entry::ExitRecord>, tokio::time::error::Elapsed>,
     os_pid: u32,
-) -> Result<entry::ExitRecord, ErrorCode> {
-    match observation {
-        Ok(Some(exit)) => Ok(exit),
-        Ok(None) => Err(ErrorCode::Unknown(format!(
-            "process {os_pid} exit channel closed"
-        ))),
-        Err(_) => Err(ErrorCode::WaitTimeout),
-    }
+) -> Result<exit_confirmation::ConfirmedExit<entry::ExitRecord>, ErrorCode> {
+    exit_confirmation::confirm(observation).map_err(|error| match error {
+        exit_confirmation::ExitRefusal::ChannelClosed => {
+            ErrorCode::Unknown(format!("process {os_pid} exit channel closed"))
+        },
+        exit_confirmation::ExitRefusal::Timeout => ErrorCode::WaitTimeout,
+    })
 }
