@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 
 use astrid_core::profile::device_sessions::DeviceSession;
 
+use crate::engine::wasm::host::io::dispatch::PollDevice;
+
 /// One listener this poll entered. The endpoint is what the record names.
 struct ListenerReadinessNote {
     listener: u32,
@@ -31,7 +33,7 @@ type PostAcceptHook = std::sync::Arc<dyn Fn() + Send + Sync>;
 pub(crate) struct PollCallerStamp {
     principal: astrid_core::principal::PrincipalId,
     generation: Option<u64>,
-    device: PollDevice,
+    device: PollDevice<DeviceSession>,
     /// One note per listener resource this poll entered, in visit order.
     ///
     /// The note carries that listener's endpoint and the peer it dropped, if
@@ -97,20 +99,6 @@ impl ReadyPause {
             release: tokio::sync::Notify::new(),
         })
     }
-}
-
-/// Device half of a published poll caller.
-///
-/// `Absent` is a caller with neither fingerprint nor registration, so it is
-/// not a device effect. `Denied` is a captured registration that is not the
-/// active one. A refused park keeps a `Live` session until the call returns.
-/// `Live` is the session `retire` waits on. `Retired` means that session was
-/// dropped because retirement won the wait.
-enum PollDevice {
-    Absent,
-    Denied,
-    Live(DeviceSession),
-    Retired,
 }
 
 impl PollCallerStamp {
@@ -273,13 +261,7 @@ impl PollCallerStamp {
         let mut guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let retired = match &guard.device {
-            PollDevice::Live(session) => session.is_retired(),
-            PollDevice::Absent | PollDevice::Denied | PollDevice::Retired => false,
-        };
-        if retired {
-            guard.device = PollDevice::Retired;
-        }
+        guard.device.retire_if_signalled(DeviceSession::is_retired);
     }
 
     /// Retirement watch for the published session, or a future that never fires.
@@ -497,7 +479,7 @@ impl PollCallerStamp {
         let mut guard = stamp
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.device = PollDevice::Absent;
+        guard.device.release();
     }
 
     /// Wait after the session is published and before the readiness poll.

@@ -102,6 +102,32 @@ pub(super) fn ready_indices(indices:Vec<u32>,count:usize) -> (out:Option<Vec<u32
     Some(indices)
 }
 
+/// Device custody kept by one Store's published poll caller.
+/// A live session stays held until the poll returns or retirement is signalled.
+pub(crate) enum PollDevice<D> { Absent, Denied, Live(D), Retired }
+
+impl<D> PollDevice<D> {
+    /// Release only the session whose retirement has been observed.
+    pub(crate) fn retire_if_signalled<F:FnOnce(&D)->bool>(&mut self,signalled:F)
+        requires *old(self) matches Self::Live(ref d) ==> signalled.requires((d,)),
+        ensures match *old(self) {
+            Self::Live(ref d) => (*final(self)==Self::Retired && signalled.ensures((d,),true))
+                || (*final(self)==*old(self) && signalled.ensures((d,),false)),
+            _ => *final(self)==*old(self),
+        },
+    {
+        let Self::Live(session)=self else {return;};
+        if signalled(session) { *self=Self::Retired; }
+    }
+
+    /// The Store releases the previous session when its poll returns.
+    pub(crate) fn release(&mut self)
+        ensures *final(self)==Self::Absent,
+    {
+        *self=Self::Absent;
+    }
+}
+
 /// Sample device admission only for the exact caller and generation.
 pub(crate) fn poll_caller_admission<P,EqPrincipal:FnOnce(&P,&P)->bool,Device:FnOnce()->bool>(
     observed:&P,expected:&P,observed_generation:Option<u64>,expected_generation:Option<u64>,

@@ -81,6 +81,21 @@ fn watcher_parent_custody<E,F:FnOnce(u64,u32,bool)->Result<u32,E>>(
     crate::io_dispatch::subscribe_owned(table,parent,create)
 }
 
+/// The retirement observation can release only the exact live session.
+fn retire_poll_session(stamp:&mut crate::io_dispatch::PollDevice<u64>,
+    retired_id:Option<u64>)
+    ensures *final(stamp)==match *old(stamp) {
+        crate::io_dispatch::PollDevice::Live(id) if retired_id==Some(id) =>
+            crate::io_dispatch::PollDevice::Retired,
+        prior=>prior,
+    },
+{
+    stamp.retire_if_signalled(
+        |session:&u64| -> (retired:bool) ensures retired==(retired_id==Some(*session)),
+        {retired_id==Some(*session)},
+    );
+}
+
 fn disclose_immediate_readiness<E>(observed: Result<bool, E>, retired: bool) -> (ready: bool)
     ensures ready == (!retired && observed == Ok(true)),
 {
