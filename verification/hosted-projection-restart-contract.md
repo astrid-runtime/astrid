@@ -266,7 +266,10 @@ capacity. The checked retry selects the first admitted snapshot or preserves
 an observation error. Four incomplete reads withhold the snapshot.
 The checked projection sends every row of that first accepted snapshot,
 in native order, to the Darwin decoder. One row error withholds the
-entire snapshot. The native adapter supplies the initialized records. The
+entire snapshot. The checked observation preserves the first native read
+error or a decoder error from the selected complete snapshot. Exhausting
+all four attempts with incomplete reads yields a distinct error. The native
+adapter supplies the initialized records. The
 decoder copies the exact mount path, resource and filesystem bytes before
 each field's first NUL and refuses unterminated fields. The checked row
 decoder then binds the observed path and optional FSKit resource to those

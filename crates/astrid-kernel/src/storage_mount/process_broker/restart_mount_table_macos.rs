@@ -106,6 +106,21 @@ mod tests {
     }
 
     #[test]
+    fn native_snapshot_read_error_is_preserved_without_retry() {
+        let read = |attempt| -> io::Result<Option<Vec<MaybeUninit<statfs>>>> {
+            match attempt {
+                0 => Ok(None),
+                1 => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+                _ => panic!("snapshot read retried after a native read error"),
+            }
+        };
+        let error = observe_projected_snapshot(read, decode_row, || io::Error::other("incomplete"))
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
     fn malformed_native_row_withholds_the_snapshot() {
         let read = |attempt| {
             // SAFETY: statfs consists of integer fields and fixed-size integer arrays.

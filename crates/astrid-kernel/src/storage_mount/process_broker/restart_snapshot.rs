@@ -199,6 +199,14 @@ pub(super) fn observe_snapshot<T, E, Read: Fn(u8) -> Result<Option<T>, E>>(
     Ok(None)
 }
 
+/// Identify the first native read that was not an incomplete observation.
+pub(super) open spec fn first_snapshot_result<T, E, Read: Fn(u8) -> Result<Option<T>, E>>(
+    read: Read, attempt: u8, outcome: Result<Option<T>, E>,
+) -> bool {
+    attempt < SNAPSHOT_ATTEMPTS && read.ensures((attempt,), outcome)
+        && forall|j: u8| j < attempt ==> #[trigger] read.ensures((j,), Ok(None))
+}
+
 /// Project every native row in order, withholding the snapshot on a decode error.
 #[cfg(any(target_os = "macos", verus_keep_ghost))]
 pub(super) fn project_snapshot<T, R, E, Decode: Fn(&T) -> Result<R, E>>(
@@ -242,15 +250,35 @@ pub(super) fn observe_projected_snapshot<T, R, E, Read, Decode, Incomplete>(
         forall|attempt: u8, rows: Vec<T>|
             attempt < SNAPSHOT_ATTEMPTS && #[trigger] read.ensures((attempt,), Ok(Some(rows))) ==>
                 forall|i: int| 0 <= i < rows.len() ==> decode.requires((&(#[trigger] rows@[i]),)),
-    ensures out matches Ok(projected) ==> exists|attempt: u8, rows: Vec<T>|
-        attempt < SNAPSHOT_ATTEMPTS && #[trigger] read.ensures((attempt,), Ok(Some(rows)))
-        && (forall|j: u8| j < attempt ==> #[trigger] read.ensures((j,), Ok(None)))
-        && projected.len() == rows.len()
-        && forall|i: int| 0 <= i < rows.len() ==>
-            #[trigger] decode.ensures((&rows@[i],), Ok(projected@[i])),
+    ensures match out {
+        Ok(projected) => exists|attempt: u8, rows: Vec<T>|
+            #[trigger] first_snapshot_result(read, attempt, Ok(Some(rows)))
+            && projected.len() == rows.len()
+            && forall|i: int| 0 <= i < rows.len() ==>
+                #[trigger] decode.ensures((&rows@[i],), Ok(projected@[i])),
+        Err(error) => (exists|attempt: u8|
+                #[trigger] first_snapshot_result(read, attempt, Err(error)))
+            || (incomplete.ensures((), error)
+                && forall|i: u8| i < SNAPSHOT_ATTEMPTS ==>
+                    #[trigger] read.ensures((i,), Ok(None)))
+            || (exists|attempt: u8, rows: Vec<T>|
+                #[trigger] first_snapshot_result(read, attempt, Ok(Some(rows)))
+                && exists|i: int| 0 <= i < rows.len() &&
+                    #[trigger] decode.ensures((&rows@[i],), Err(error))),
+    },
 {
-    let Some(rows) = observe_snapshot(read)? else {
-        return Err(incomplete());
+    let rows = match observe_snapshot(read) {
+        Ok(Some(rows)) => rows,
+        Ok(None) => return Err(incomplete()),
+        Err(error) => {
+            proof {
+                let attempt = choose|i: u8| i < SNAPSHOT_ATTEMPTS
+                    && #[trigger] read.ensures((i,), Err(error))
+                    && forall|j: u8| j < i ==> #[trigger] read.ensures((j,), Ok(None));
+                assert(first_snapshot_result(read, attempt, Err(error)));
+            }
+            return Err(error);
+        }
     };
     let ghost attempt = choose|attempt: u8|
         attempt < SNAPSHOT_ATTEMPTS && #[trigger] read.ensures((attempt,), Ok(Some(rows)))
@@ -259,8 +287,8 @@ pub(super) fn observe_projected_snapshot<T, R, E, Read, Decode, Incomplete>(
         decode.requires((&(#[trigger] rows@[i]),)) by {
         assert(read.ensures((attempt,), Ok(Some(rows))));
     }
-    let projected = project_snapshot(rows.as_slice(), decode)?;
-    Ok(projected)
+    assert(first_snapshot_result(read, attempt, Ok(Some(rows))));
+    project_snapshot(rows.as_slice(), decode)
 }
 
 }
