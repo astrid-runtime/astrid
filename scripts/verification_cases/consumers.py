@@ -81,6 +81,15 @@ def consumer_defects():
         ),
         Path("verification/hosted_process_selection.rs"),
     )
+    yield (
+        "persistent list loses exact ownership membership",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/selection.rs"),
+        lambda s: replace_once(
+            s, "&& (forall|k:K| entries@.contains_key(k) ==> matches.ensures((&entries@[k],),keys.contains(k)))",
+            "&& true",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
     yield from persistent_process.defects()
     yield from workspace_commit.defects()
     yield from file_descriptor.defects()

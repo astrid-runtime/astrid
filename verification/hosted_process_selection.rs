@@ -186,6 +186,43 @@ fn persistent_status_batch(
     out
 }
 
+/// The scan discloses exactly the rows passing both ownership and label admission.
+fn persistent_list(
+    entries:&HashMap<[u8;32],Entry<(bool,u64)>>, principal:&[u8], capsule:&[u8],
+) -> (out:Vec<u64>)
+    requires hash_map_inv(entries), obeys_key_model::<[u8;32]>(), obeys_concrete_eq::<[u8;32]>(),
+    ensures exists|keys:Seq<[u8;32]>| #[trigger] keys.len() == out@.len()
+        && keys.no_duplicates()
+        && (forall|k:[u8;32]| #[trigger] entries@.contains_key(k)
+            ==> keys.contains(k) == (entries@[k].creator@ == principal@
+                && entries@[k].package@ == capsule@ && entries@[k].target.0))
+        && (forall|i:int| 0 <= i < keys.len() ==> entries@.contains_key(#[trigger] keys[i])
+            && out@[i] == entries@[keys[i]].target.1),
+{
+    let admits = |entry:&Entry<(bool,u64)>| -> (yes:bool)
+        ensures yes == (entry.creator@ == principal@ && entry.package@ == capsule@ && entry.target.0),
+    { process_selection::matches(principal,capsule,entry.creator.as_slice(),entry.package.as_slice()) && entry.target.0 };
+    let project = |entry:&Entry<(bool,u64)>| -> (info:u64) ensures info == entry.target.1, { entry.target.1 };
+    let out = process_selection::list(entries,admits,project);
+    proof {
+        let keys = choose|keys:Seq<[u8;32]>| #[trigger] keys.len() == out@.len()
+            && keys.no_duplicates()
+            && (forall|k:[u8;32]| entries@.contains_key(k) ==> admits.ensures((&entries@[k],),keys.contains(k)))
+            && (forall|i:int| 0 <= i < keys.len() ==> entries@.contains_key(#[trigger] keys[i])
+                && project.ensures((&entries@[keys[i]],),out@[i]));
+        assert forall|k:[u8;32]| #[trigger] entries@.contains_key(k) implies
+            keys.contains(k) == (entries@[k].creator@ == principal@
+                && entries@[k].package@ == capsule@ && entries@[k].target.0) by {
+            assert(admits.ensures((&entries@[k],),keys.contains(k)));
+        }
+        assert forall|i:int| 0 <= i < keys.len() implies entries@.contains_key(#[trigger] keys[i])
+            && out@[i] == entries@[keys[i]].target.1 by {
+            assert(project.ensures((&entries@[keys[i]],),out@[i]));
+        }
+    }
+    out
+}
+
 /// A newly constructed one-shot registry has neither an owned process to
 /// operate on nor a record that release can remove, regardless of the key.
 fn one_shot_registry_refuses_every_target(key: &[u8; 32], principal: &[u8], capsule: &[u8])

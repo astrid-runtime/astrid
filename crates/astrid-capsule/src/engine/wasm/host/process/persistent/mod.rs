@@ -376,11 +376,14 @@ impl PersistentProcessRegistry {
         label_filter: Option<&str>,
     ) -> Vec<ProcessInfo> {
         let map = self.lock();
-        map.values()
-            .filter(|e| e.owned_by(principal, capsule_id))
-            .filter(|e| label_filter.is_none_or(|f| e.label.contains(f)))
-            .map(PersistentEntry::info)
-            .collect()
+        selection::list(
+            &map,
+            |entry| {
+                entry.owned_by(principal, capsule_id)
+                    && label_filter.is_none_or(|filter| entry.label.contains(filter))
+            },
+            PersistentEntry::info,
+        )
     }
 
     /// Drain both rings (the `read-logs` semantics).

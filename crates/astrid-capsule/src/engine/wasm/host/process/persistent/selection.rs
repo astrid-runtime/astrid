@@ -1,6 +1,8 @@
 //! Selection of one persistent process while the caller holds its registry lock.
 use std::{collections::HashMap, hash::Hash};
 use vstd::prelude::*;
+
+use super::registry_keys;
 #[cfg(verus_keep_ghost)]
 use vstd::{
     laws_eq::obeys_concrete_eq,
@@ -102,6 +104,53 @@ pub(super) fn disclose_many<Q,R,F:Fn(&Q)->Option<R>>(requests:&[Q], disclose:F)
             assert(out@ =~= observed.filter(keep).map_values(unwrap));
         }
         i += 1;
+    }
+    out
+}
+
+/// Project each matching entry once, in the registry scan order.
+pub(super) fn list<'a,K:Copy + Eq + Hash,T,R,F:Fn(&T)->bool,P:Fn(&'a T)->R>(
+    entries:&'a HashMap<K,T>, matches:F, project:P,
+) -> (out:Vec<R>)
+    requires hash_map_inv(entries), obeys_key_model::<K>(), obeys_concrete_eq::<K>(),
+        forall|k:K| entries@.contains_key(k) ==> matches.requires((&entries@[k],)),
+        forall|k:K| entries@.contains_key(k) && matches.ensures((&entries@[k],),true)
+            ==> project.requires((&entries@[k],)),
+    ensures exists|keys:Seq<K>| #[trigger] keys.len() == out@.len()
+        && keys.no_duplicates()
+        && (forall|k:K| entries@.contains_key(k) ==> matches.ensures((&entries@[k],),keys.contains(k)))
+        && (forall|i:int| 0 <= i < keys.len() ==> entries@.contains_key(#[trigger] keys[i])
+            && project.ensures((&entries@[keys[i]],),out@[i])),
+{
+    let keys = registry_keys::keys_for(entries,matches,|key:&K| -> (out:K) ensures out == *key, { *key });
+    let mut out = Vec::with_capacity(keys.len());
+    let mut i = 0;
+    while i < keys.len()
+        invariant i <= keys@.len(), i == out@.len(), keys@.no_duplicates(),
+            hash_map_inv(entries), obeys_key_model::<K>(), obeys_concrete_eq::<K>(),
+            forall|k:K| entries@.contains_key(k) ==> matches.ensures((&entries@[k],),keys@.contains(k)),
+            forall|k:K| keys@.contains(k) ==> entries@.contains_key(k),
+            forall|k:K| entries@.contains_key(k) && matches.ensures((&entries@[k],),true)
+                ==> project.requires((&entries@[k],)),
+            forall|j:int| 0 <= j < i ==> entries@.contains_key(#[trigger] keys@[j])
+                && project.ensures((&entries@[keys@[j]],),out@[j]),
+        decreases keys@.len() - i,
+    {
+        let key = keys[i];
+        assert(keys@.contains(key));
+        assert(entries@.contains_key(key));
+        assert(matches.ensures((&entries@[key],),true));
+        if let Some(entry) = entries.get(&key) {
+            assert(*entry == entries@[key]);
+            out.push(project(entry));
+        } else {
+            assert(false);
+        }
+        i += 1;
+    }
+    assert forall|i:int| 0 <= i < keys@.len() implies entries@.contains_key(#[trigger] keys@[i])
+        && project.ensures((&entries@[keys@[i]],),out@[i]) by {
+        assert(keys@.contains(keys@[i]));
     }
     out
 }
