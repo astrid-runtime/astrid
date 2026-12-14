@@ -29,6 +29,26 @@ pub(super) fn start_readers<S,Out,Err,A,B,C,D>(
     (stdout(core,pipes.0),stderr(core,pipes.1))
 }
 
+/// Publish clean EOF only for the selected stream and only on a successful zero-byte read.
+pub(super) fn observe_eof<E>(
+    stdout:&mut bool, stderr:&mut bool, want_stdout:bool, observation:Result<usize,E>,
+)
+    ensures *final(stdout) == (*old(stdout) || (want_stdout && observation == Ok(0))),
+        *final(stderr) == (*old(stderr) || (!want_stdout && observation == Ok(0))),
+{
+    if matches!(observation, Ok(0)) {
+        if want_stdout { *stdout = true; }
+        else { *stderr = true; }
+    }
+}
+
+/// A clean end requires confirmed exit, the selected pipe's EOF, and cursor completion.
+pub(super) fn drained(exited:bool, clean_eof:bool, next:u64, end:u64) -> (out:bool)
+    ensures out == (exited && clean_eof && next >= end),
+{
+    exited && clean_eof && next >= end
+}
+
 /// Borrow the exact initialized prefix reported by the pipe read.
 pub(super) fn read_prefix(chunk:&[u8], count:usize) -> (out:Option<&[u8]>)
     ensures if count <= chunk@.len() {

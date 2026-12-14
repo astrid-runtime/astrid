@@ -57,12 +57,17 @@ impl LogRing {
         self.buf.len()
     }
 
-    pub(super) fn mark_eof(&mut self) {
-        self.clean_eof = true;
+    pub(super) fn mark_eof(stdout: &mut Self, stderr: &mut Self, which: Stream) {
+        super::log_window::observe_eof::<()>(
+            &mut stdout.clean_eof,
+            &mut stderr.clean_eof,
+            matches!(which, Stream::Out),
+            Ok(0),
+        );
     }
 
-    pub(super) fn drained_eof(&self, next: u64) -> bool {
-        self.clean_eof && next >= self.end_offset()
+    pub(super) fn drained_eof(&self, exited: bool, next: u64) -> bool {
+        super::log_window::drained(exited, self.clean_eof, next, self.end_offset())
     }
 
     /// Absolute offset one past the newest byte.

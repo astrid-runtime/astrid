@@ -6,6 +6,12 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent clean EOF loses the selected pipe observation",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/log_window.rs"),
+        lambda text: replace_once(text, "ensures out == (exited && clean_eof && next >= end),", "ensures out ==> exited,"),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent quota cleanup loses the rejected candidate",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/quota.rs"),
         lambda text: replace_once(text, "ensures cleanup.ensures((candidate,),()), out == Err(reason),", "ensures out == Err(reason),"),

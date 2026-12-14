@@ -451,7 +451,7 @@ impl PersistentProcessRegistry {
         // still alive it still holds this pipe open.
         let exited = core.phase == Phase::Exited;
         let (data, next, dropped) = ring.read_since(from, max);
-        let drained_eof = exited && ring.drained_eof(next);
+        let drained_eof = ring.drained_eof(exited, next);
         Ok(LogChunk {
             data,
             next: encode_cursor(next),

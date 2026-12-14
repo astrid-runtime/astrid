@@ -229,6 +229,17 @@ fn persistent_log_backpressure(
     crate::process_log_window::append(ring,bytes,capacity,true)
 }
 
+/// A pipe's EOF cannot complete the other stream or bypass confirmation and cursor checks.
+fn persistent_clean_eof<E>(stdout:bool, reader_stdout:bool,
+    observation:Result<usize,E>, exited:bool, next:u64, end:u64) -> (out:bool)
+    ensures out == (exited && stdout == reader_stdout && observation == Ok(0) && next >= end),
+{
+    let (mut out_eof,mut err_eof) = (false,false);
+    crate::process_log_window::observe_eof(&mut out_eof,&mut err_eof,reader_stdout,observation);
+    let eof = *crate::process_log_window::select(&out_eof,&err_eof,stdout);
+    crate::process_log_window::drained(exited,eof,next,end)
+}
+
 /// Draining one stream cannot send its bytes to the other stream's reply.
 fn persistent_log_drain(
     stdout:&mut std::collections::VecDeque<u8>,

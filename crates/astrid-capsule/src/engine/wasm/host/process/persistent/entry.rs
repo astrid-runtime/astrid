@@ -471,11 +471,8 @@ pub(super) fn spawn_ring_reader<R>(
                     let mut state = core
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let ring = match which {
-                        Stream::Out => &mut state.stdout,
-                        Stream::Err => &mut state.stderr,
-                    };
-                    ring.mark_eof();
+                    let ProcessCore { stdout, stderr, .. } = &mut *state;
+                    LogRing::mark_eof(stdout, stderr, which);
                     break;
                 },
                 Ok(n) => {
