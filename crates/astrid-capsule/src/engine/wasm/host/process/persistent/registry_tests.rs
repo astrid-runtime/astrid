@@ -915,6 +915,45 @@ async fn instance_shutdown_joins_removed_process_cleanup_across_a_cancelled_wait
 }
 
 #[tokio::test]
+async fn stale_stop_cannot_remove_a_replacement_under_the_same_key() {
+    let registry = PersistentProcessRegistry::new(tokio::runtime::Handle::current());
+    let principal = PrincipalId::new("stop-same-key").unwrap();
+    let spawn = || {
+        let (child, stdout, stderr, pid) = spawn_raw("sleep 30");
+        registry
+            .spawn(params(&principal, "cap", child, stdout, stderr, pid, 2))
+            .unwrap()
+    };
+
+    let original_id = spawn();
+    let original = registry.resolve(&original_id, &principal, "cap").unwrap();
+    let replacement_id = spawn();
+    let replacement = registry
+        .resolve(&replacement_id, &principal, "cap")
+        .unwrap();
+
+    // Deliberately reuse the map key while the old stop still holds its core.
+    let removed = {
+        let mut entries = registry.lock();
+        let entry = entries.remove(&replacement.key).unwrap();
+        entries.insert(original.key, entry).unwrap()
+    };
+    super::reap_entry(removed);
+
+    assert!(
+        registry
+            .remove_stopped_entry(&original.key, &original.core)
+            .is_none()
+    );
+    assert!(registry.lock().contains_key(&original.key));
+    let removed = registry
+        .remove_stopped_entry(&original.key, &replacement.core)
+        .unwrap();
+    super::reap_entry(removed);
+    registry.shutdown_and_wait().await;
+}
+
+#[tokio::test]
 async fn stop_waits_for_the_monitor_cleanup_after_a_confirmed_exit() {
     assert_confirmed_stop_retains_exit(false).await;
 }
