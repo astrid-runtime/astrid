@@ -352,13 +352,13 @@ def document_io_defects():
     yield (
         "profile recovery ignores a failed directory sync",
         publish,
-        lambda source: replace_once(source, "    confirmation?;", "    let _ = confirmation;"),
+        lambda source: replace_once(source, "            r\n        },\n    );", "            Ok(())\n        },\n    );"),
         publish,
     )
     yield (
         "profile recovery confirms the target instead of its directory",
         publish,
-        lambda source: replace_once(source, "    let confirmation = barrier(&parent);", "    let confirmation = barrier(&target);"),
+        lambda source: replace_once(source, "let r = barrier(&parent);", "let r = barrier(&target);"),
         publish,
     )
     yield (
@@ -369,7 +369,7 @@ def document_io_defects():
     )
     for label, original, changed in [
         ("reopens the staging path", "load(&target, read, decode)", "load(&stage, read, decode)"),
-        ("reopens after failed publication", "crate::document_io::save(&target, profile, encode, persist)?;", "let _ = crate::document_io::save(&target, profile, encode, persist);"),
+        ("reopens after failed publication", "    publication?;", "    let _ = publication;"),
     ]:
         yield (
             f"profile recovery {label}", publish,

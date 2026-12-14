@@ -73,10 +73,36 @@ fn publish_and_reopen<T,O,W,S,R,C,L,D,B>(
     {
         crate::staged_replace::replace(&stage,at,bytes,open,write,sync,rename)
     };
-    crate::document_io::save(&target, profile, encode, persist)?;
-    let confirmation = barrier(&parent);
-    assert(barrier.ensures((&parent,),confirmation));
-    confirmation?;
+    let publication = crate::profile_command::save_and_confirm(
+        profile,
+        &target,
+        |selected: &T, at: &u64| -> (r: Result<(), Failure>)
+            requires selected == profile, *at == target,
+            ensures r == (if !ok.0 { Err(Failure::Encode) } else if !ok.1 { Err(Failure::Open) }
+                else if !ok.2 { Err(Failure::Write) } else if !ok.3 { Err(Failure::Sync) }
+                else if !ok.4 { Err(Failure::Rename) } else { Ok(()) }),
+                r.is_ok() ==> {
+                    &&& open.ensures((&stage,), Ok(handle))
+                    &&& sync.ensures((handle,), Ok(()))
+                    &&& rename.ensures((&stage, at), Ok(()))
+                    &&& exists|text: String, data: &[u8]| #[trigger] encode.ensures((profile,), Ok(text))
+                        && vstd::utf8::encode_utf8(text@) == data@ && data@ == image
+                        && #[trigger] write.ensures((&handle, data), Ok(()))
+                },
+        {
+            crate::document_io::save(at, selected, encode, persist)
+        },
+        |at: &u64| requires *at == target { },
+        |at: &u64| -> (r: Result<(), Failure>)
+            requires *at == target,
+            ensures barrier.ensures((&parent,), r),
+        {
+            let r = barrier(&parent);
+            assert(barrier.ensures((&parent,), r));
+            r
+        },
+    );
+    publication?;
     crate::document_io::load(&target, read, decode)
 }
 
