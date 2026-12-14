@@ -41,11 +41,23 @@ fn new_named_user_rows(user: u128, name: u64) -> (out: (u128, (u128, u64)))
 {
     crate::identity_create_commit::named_rows(
         &user, name,
-        |id: &u128| -> (row: u128) ensures row == *id, { *id },
-        |id: &u128, key: u64| -> (index: (u128, u64))
-            ensures index == (*id, key), { (*id, key) },
-        |row: u128, index: (u128,u64)| -> (batch: (u128,(u128,u64)))
-            ensures batch == (row,index), { (row,index) },
+        |id: &u128| -> (row: Result<u128,()>) ensures row == Ok(*id), { Ok(*id) },
+        |id: &u128, key: u64| -> (index: Result<(u128, u64),()>)
+            ensures index == Ok((*id, key)), { Ok((*id, key)) },
+        |row: u128, index: (u128,u64)| -> (batch: Result<(u128,(u128,u64)),()>)
+            ensures batch == Ok((row,index)), { Ok((row,index)) },
+    ).unwrap()
+}
+
+/// When constructing the user row fails, reporting the error requires no index or commit.
+fn rejected_named_user_row(user:u128,name:u64,error:u8) -> (out:Result<(),u8>)
+    ensures out==Err(error),
+{
+    crate::identity_create_commit::named_rows(
+        &user,name,
+        |_:&u128| -> (row:Result<u128,u8>) ensures row==Err(error), {Err(error)},
+        |_:&u128,_:u64| -> (index:Result<u64,u8>) requires false, {unreached()},
+        |_:u128,_:u64| -> (result:Result<(),u8>) requires false, {unreached()},
     )
 }
 

@@ -3,26 +3,28 @@ use vstd::prelude::*;
 
 verus! {
 
-pub(super) fn named_rows<U, N, Row, Index, R, UserRow, NameRow, Commit>(
+pub(super) fn named_rows<U, N, Row, Index, R, E, UserRow, NameRow, Commit>(
     user: &U, name: N, user_row: UserRow, name_row: NameRow, commit: Commit,
-) -> (out: R)
-    where UserRow: FnOnce(&U) -> Row,
-        NameRow: FnOnce(&U, N) -> Index,
-        Commit: FnOnce(Row, Index) -> R,
+) -> (out: Result<R,E>)
+    where UserRow: FnOnce(&U) -> Result<Row,E>,
+        NameRow: FnOnce(&U, N) -> Result<Index,E>,
+        Commit: FnOnce(Row, Index) -> Result<R,E>,
     requires
         user_row.requires((user,)),
-        name_row.requires((user, name)),
-        forall|row: Row, index: Index| user_row.ensures((user,), row)
-            && name_row.ensures((user, name), index) ==> commit.requires((row, index)),
-    ensures exists|row: Row, index: Index|
-        user_row.ensures((user,), row) && name_row.ensures((user, name), index)
-            && #[trigger] commit.ensures((row, index), out),
+        forall|row:Row| #[trigger] user_row.ensures((user,),Ok(row)) ==> name_row.requires((user,name)),
+        forall|row:Row,index:Index| user_row.ensures((user,),Ok(row))
+            && name_row.ensures((user,name),Ok(index)) ==> #[trigger] commit.requires((row,index)),
+    ensures
+        (out matches Err(e) && user_row.ensures((user,),Err(e))) ||
+        exists|row:Row| #[trigger] user_row.ensures((user,),Ok(row)) && (
+            (out matches Err(e) && name_row.ensures((user,name),Err(e))) ||
+            exists|index:Index| #[trigger] name_row.ensures((user,name),Ok(index))
+                && commit.ensures((row,index),out)
+        ),
 {
-    let row = user_row(user);
-    let index = name_row(user, name);
-    assert(user_row.ensures((user,), row));
-    assert(name_row.ensures((user, name), index));
-    commit(row, index)
+    let row = user_row(user)?;
+    let index = name_row(user,name)?;
+    commit(row,index)
 }
 
 }

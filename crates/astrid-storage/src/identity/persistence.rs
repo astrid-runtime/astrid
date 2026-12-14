@@ -55,7 +55,7 @@ impl KvIdentityStore {
                 })
             },
             |row, index| -> Result<KvMutationBatch, IdentityError> {
-                KvMutationBatch::new(Vec::new(), vec![row?, index?]).map_err(storage_error)
+                KvMutationBatch::new(Vec::new(), vec![row, index]).map_err(storage_error)
             },
         )?;
         if backend
@@ -66,9 +66,10 @@ impl KvIdentityStore {
         {
             Ok(())
         } else {
-            Err(IdentityError::Storage(
-                "identity user batch was not committed".into(),
-            ))
+            Err(IdentityError::Storage(format!(
+                "identity user batch was not committed for user {} in namespace {namespace}",
+                user.id
+            )))
         }
     }
 

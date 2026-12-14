@@ -212,19 +212,44 @@ async fn checkpoint_reuses_unchanged_chunked_values() {
 #[cfg(not(target_family = "wasm"))]
 #[test]
 fn named_identity_creation_survives_abrupt_exit_as_one_batch() {
-    use crate::IdentityStore;
+    use crate::{IdentityStore, KvIdentityStore, ScopedKvStore};
 
-    const CHILD: &str = "ASTRID_NAMED_IDENTITY_BATCH_FIXTURE";
-    const TEST: &str = "kv::tree_tests::chunked_value_tests::named_identity_creation_survives_abrupt_exit_as_one_batch";
+    /// Where the child run opens its store. Named so it cannot be mistaken
+    /// for an operator setting.
+    const CHILD_ROOT: &str = "ASTRID_NAMED_IDENTITY_BATCH_FIXTURE";
+    /// Set only on the child run. A shell that carries `CHILD_ROOT` alone must
+    /// not make a developer's test binary exit.
+    const CHILD_RUN: &str = "ASTRID_NAMED_IDENTITY_BATCH_FIXTURE_RUN";
+    /// A filter, not an exact name, so a move of this module does not make the
+    /// child run zero tests.
+    const TEST: &str = "named_identity_creation_survives_abrupt_exit_as_one_batch";
     const COMMITTED: i32 = 76;
 
+    let open = |root: &std::path::Path| {
+        let engine = Arc::new(
+            DurableEngine::open(
+                root,
+                TestIdentity,
+                Utf8Codec,
+                RecoveryLimits::process_addressable(),
+            )
+            .unwrap(),
+        );
+        let backend: Arc<dyn crate::KvStore> =
+            Arc::new(
+                TreeKvStore::<String, TestIdentity, Resolver, _>::from_engine(engine, Resolver),
+            );
+        let scope = ScopedKvStore::new(Arc::clone(&backend), "alice:capsule:identity").unwrap();
+        (KvIdentityStore::new(scope), backend)
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    if let Some(path) = std::env::var_os(CHILD) {
+    if std::env::var_os(CHILD_RUN).is_some() {
+        let path = std::env::var_os(CHILD_ROOT).expect("child root");
         runtime.block_on(async {
-            let store = open_durable_identity(std::path::Path::new(&path));
+            let (store, _backend) = open(std::path::Path::new(&path));
             store.create_user(Some("named fixture")).await.unwrap();
             // Do not run destructors, checkpoint, or close the store.
             std::process::exit(COMMITTED);
@@ -232,8 +257,9 @@ fn named_identity_creation_survives_abrupt_exit_as_one_batch() {
     }
     let temp = tempfile::tempdir().unwrap();
     let child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", TEST])
-        .env(CHILD, temp.path())
+        .args([TEST])
+        .env(CHILD_ROOT, temp.path())
+        .env(CHILD_RUN, "1")
         .output()
         .unwrap();
     assert_eq!(
@@ -244,7 +270,7 @@ fn named_identity_creation_survives_abrupt_exit_as_one_batch() {
     );
 
     runtime.block_on(async {
-        let store = open_durable_identity(temp.path());
+        let (store, backend) = open(temp.path());
         let from_name = store
             .get_user_by_name("named fixture")
             .await
@@ -253,6 +279,7 @@ fn named_identity_creation_survives_abrupt_exit_as_one_batch() {
         let from_id = store.get_user(from_name.id).await.unwrap().unwrap();
         assert_eq!(from_name.id, from_id.id);
         assert_eq!(from_id.display_name.as_deref(), Some("named fixture"));
+        backend.close().await.unwrap();
     });
 }
 
