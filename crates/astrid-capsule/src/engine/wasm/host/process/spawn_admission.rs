@@ -58,6 +58,37 @@ pub(super) fn observe_child_pid<'a, P: ?Sized, C: ?Sized + 'a, Child, Pid>(
     pid(target)
 }
 
+/// Spawn only after tracking and the final authority check, then retain the reservation.
+pub(super) fn spawn_reserved<R, C, P, E, Authorize, Spawn>(
+    reservation: Result<R, E>, command: Result<C, E>, authorize: Authorize, spawn: Spawn,
+) -> (out: Result<(R, P), E>)
+    where Authorize: FnOnce() -> Result<(), E>, Spawn: FnOnce(C) -> Result<P, E>,
+    requires reservation.is_ok() && command.is_ok() ==> authorize.requires(()),
+        match command {
+            Ok(prepared) => reservation.is_ok() && authorize.ensures((), Ok(()))
+                ==> spawn.requires((prepared,)),
+            Err(_) => true,
+        },
+    ensures match reservation {
+        Err(error) => out == Err(error),
+        Ok(original) => match command {
+            Err(error) => out == Err(error),
+            Ok(prepared) => match out {
+                Ok((retained, child)) => retained == original && authorize.ensures((), Ok(()))
+                    && spawn.ensures((prepared,), Ok(child)),
+                Err(error) => authorize.ensures((), Err(error))
+                    || (authorize.ensures((), Ok(())) && spawn.ensures((prepared,), Err(error))),
+            },
+        },
+    },
+{
+    let original = reservation?;
+    let prepared = command?;
+    authorize()?;
+    let child = spawn(prepared)?;
+    Ok((original, child))
+}
+
 /// Read the newly spawned child's PID and reject an unusable value before publication.
 pub(super) fn persistent_child_pid<C, Pid: FnOnce(&C) -> Option<u32>>(
     child: &C, observed_pid: Pid,

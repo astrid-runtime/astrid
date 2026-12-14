@@ -217,7 +217,10 @@ During Wasm unload the process service and Store-owning workers are joined befor
 Persistent launch reserves tracker membership under the registry mutex before
 native spawn. The checked reservation gate keeps that guard while it observes
 the tracker and obtains a token from the same tracker only on an open
-observation. Shutdown seals it under the same native mutex. A post-spawn refusal hands the exact reservation, child and
+observation. Shutdown seals it under the same native mutex. The checked spawn
+gate requires that reservation and fresh launch authority, dispatches the
+prepared command, and returns the same reservation with the exact child.
+A post-spawn refusal hands the exact reservation, child and
 cleanup to one retirement task through a checked dispatch. The task holds
 the reservation while it waits for confirmed exit or the platform custody-loss
 result, closes the mount, and drops the injection guard. The checked exit

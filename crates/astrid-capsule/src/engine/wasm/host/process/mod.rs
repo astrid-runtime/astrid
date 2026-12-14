@@ -720,24 +720,17 @@ impl process::Host for HostState {
             &prepared.env,
             &self.spawn_mask_paths,
         );
-        let launch = self
-            .persistent_processes
-            .reserve_launch()
-            .inspect_err(|error| {
-                audit_process(
-                    self,
-                    "astrid:process/host.spawn-persistent",
-                    &cmd_for_audit,
-                    &Err::<String, _>(error.clone()),
-                );
-            })?;
-        let mut child = match command.and_then(|mut command| {
-            self.ensure_process_launch_authority()?;
-            command
-                .spawn()
-                .map_err(|e| ErrorCode::Unknown(format!("spawn-persistent failed: {e}")))
-        }) {
-            Ok(c) => c,
+        let (launch, mut child) = match spawn_admission::spawn_reserved(
+            self.persistent_processes.reserve_launch(),
+            command,
+            || self.ensure_process_launch_authority(),
+            |mut command| {
+                command
+                    .spawn()
+                    .map_err(|e| ErrorCode::Unknown(format!("spawn-persistent failed: {e}")))
+            },
+        ) {
+            Ok(launched) => launched,
             Err(e) => {
                 let result: Result<String, ErrorCode> = Err(e);
                 audit_process(

@@ -6,6 +6,16 @@ from .common import edit_function, replace_once
 
 def defects():
     yield (
+        "persistent spawn may return a different shutdown reservation",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/spawn_admission.rs"),
+        lambda text: replace_once(
+            text,
+            "Ok((retained, child)) => retained == original && authorize.ensures((), Ok(()))",
+            "Ok((_, child)) => authorize.ensures((), Ok(()))",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
+    yield (
         "persistent launch may reserve without an open tracker observation",
         Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/cleanup.rs"),
         lambda text: replace_once(

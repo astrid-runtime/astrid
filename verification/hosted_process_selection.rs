@@ -719,6 +719,32 @@ fn monitor_token_for_publication<C,R,T,Start:FnOnce(C,R,&T)>(
     crate::process_publication::start_monitor(child,cleanup,token,start)
 }
 
+fn require_reserved_spawn<R, C, P, E, Authorize, Spawn>(
+    reservation: Result<R, E>, command: Result<C, E>, authorize: Authorize, spawn: Spawn,
+) -> (out: Result<(R, P), E>)
+    where Authorize: FnOnce() -> Result<(), E>, Spawn: FnOnce(C) -> Result<P, E>,
+    requires reservation.is_ok() && command.is_ok() ==> authorize.requires(()),
+        match command {
+            Ok(prepared) => reservation.is_ok() && authorize.ensures((), Ok(()))
+                ==> spawn.requires((prepared,)),
+            Err(_) => true,
+        },
+    ensures match reservation {
+        Err(error) => out == Err(error),
+        Ok(original) => match command {
+            Err(error) => out == Err(error),
+            Ok(prepared) => match out {
+                Ok((retained, child)) => retained == original && authorize.ensures((), Ok(()))
+                    && spawn.ensures((prepared,), Ok(child)),
+                Err(error) => authorize.ensures((), Err(error))
+                    || (authorize.ensures((), Ok(())) && spawn.ensures((prepared,), Err(error))),
+            },
+        },
+    },
+{
+    crate::spawn_admission::spawn_reserved(reservation, command, authorize, spawn)
+}
+
 fn require_open_tracker_reservation<G, T, R, Closed, Reserve>(
     guard: G, tracker: &T, closed: Closed, reserve: Reserve,
 ) -> (out: Option<R>)
