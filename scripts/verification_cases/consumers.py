@@ -42,6 +42,12 @@ def consumer_defects():
         lambda s: replace_once(s, "remove.ensures((key,),out.1)", "true"),
         Path("verification/hosted_process_selection.rs"),
     )
+    yield (
+        "terminal persistent process signal loses its refusal",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/signal_target.rs"),
+        lambda s: replace_once(s, "!running ==> out == Ok(false),", "true,"),
+        Path("verification/hosted_process_selection.rs"),
+    )
     yield from persistent_process.defects()
     yield from workspace_commit.defects()
     yield from file_descriptor.defects()

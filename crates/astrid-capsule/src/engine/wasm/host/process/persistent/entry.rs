@@ -192,10 +192,7 @@ pub(super) fn signal_running_with(
     let state = core
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if state.phase != Phase::Running {
-        return Ok(false);
-    }
-    signal(os_pid, sig).map(|()| true)
+    super::signal_target::while_running(state.phase == Phase::Running, os_pid, sig, signal)
 }
 
 /// Whether a failed exit observation means the child is no longer this

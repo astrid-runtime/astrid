@@ -1,7 +1,27 @@
-//! Unix signal delivery to a child group with a direct-child fallback.
+//! Signal admission and Unix delivery to a child group with a direct-child fallback.
 use vstd::prelude::*;
 
 verus! {
+/// Deliver only while the registry's locked row is running.
+pub(crate) fn while_running<S, E, F: FnOnce(u32, S) -> Result<(), E>>(
+    running: bool, pid: u32, signal: S, send: F,
+) -> (out: Result<bool, E>)
+    requires running ==> send.requires((pid, signal)),
+    ensures
+        !running ==> out == Ok(false),
+        running ==> match out {
+            Ok(true) => send.ensures((pid, signal), Ok(())),
+            Err(error) => send.ensures((pid, signal), Err(error)),
+            Ok(false) => false,
+        },
+{
+    if !running {
+        return Ok(false);
+    }
+    send(pid, signal)?;
+    Ok(true)
+}
+
 pub(crate) enum DeliveryError<E> { Closed, InvalidPid, Send(E) }
 
 pub(crate) fn deliver<S: Copy,E,G: FnOnce(i32,S) -> bool,P: FnOnce(i32,S) -> Result<(),E>>(

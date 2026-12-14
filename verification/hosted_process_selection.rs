@@ -161,6 +161,28 @@ fn direct_process_signal(entry: Option<(bool, Option<u32>)>, principal: &str, si
     ))
 }
 
+// A selected entry with a terminal phase cannot invoke native delivery.
+fn signal_running_entry(entries: &HashMap<[u8;32],Entry<(bool,u32)>>, key: &[u8;32],
+    principal: &[u8], capsule: &[u8], signal:u8, delivery:Result<(),u8>)
+    -> (out:Option<Result<bool,u8>>)
+    requires hash_map_inv(entries), obeys_key_model::<[u8;32]>(), obeys_concrete_eq::<[u8;32]>(),
+    ensures if entries@.contains_key(*key) && entries@[*key].creator@ == principal@
+            && entries@[*key].package@ == capsule@ {
+        out == Some(if entries@[*key].target.0 {
+            match delivery { Ok(()) => Ok(true), Err(error) => Err(error) }
+        } else { Ok(false) })
+    } else { out.is_none() },
+{
+    let Selection::Owned(entry) = resolve(entries,key,principal,capsule) else { return None; };
+    let (running,pid) = entry.target;
+    Some(crate::signal_target::while_running(running,pid,signal,
+        |target:u32,requested:u8| -> (result:Result<(),u8>)
+            requires target == pid && requested == signal,
+            ensures result == delivery,
+        { delivery },
+    ))
+}
+
 // The observed group and fallback outcomes are defined only for the selected
 // entry's PID and requested signal. Foreign or absent entries return early.
 fn signal(entries: &HashMap<[u8;32],Entry<u32>>, key: &[u8;32], principal: &[u8], capsule: &[u8],
