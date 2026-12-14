@@ -44,6 +44,35 @@ pub(super) fn disclose<R>(cancelled:bool, retired:bool, observed:R) -> (out:Opti
     if cancelled || retired { None } else { Some(observed) }
 }
 
+/// Validate every operand before any readiness callback may run.
+pub(super) fn resolve_all<T,S,E,F:Fn(&T,&S)->Result<(),E>>(
+    table:&T, requested:&[S], lookup:F,
+) -> (out:Result<(),E>)
+    requires forall|i:int| 0<=i<requested.len() ==> #[trigger] lookup.requires((table,&requested@[i])),
+    ensures match out {
+        Ok(()) => forall|i:int| 0<=i<requested.len() ==> #[trigger] lookup.ensures((table,&requested@[i]),Ok(())),
+        Err(error) => exists|i:int| 0<=i<requested.len() && #[trigger] lookup.ensures((table,&requested@[i]),Err(error))
+            && forall|j:int| 0<=j<i ==> #[trigger] lookup.ensures((table,&requested@[j]),Ok(())),
+    },
+{
+    let mut i=0;
+    while i<requested.len()
+        invariant i<=requested.len(),
+            forall|j:int| 0<=j<requested.len() ==> #[trigger] lookup.requires((table,&requested@[j])),
+            forall|j:int| 0<=j<i ==> #[trigger] lookup.ensures((table,&requested@[j]),Ok(())),
+        decreases requested.len()-i,
+    {
+        let handle=&requested[i];
+        assert(*handle==requested@[i as int]);
+        let observed=lookup(table,handle);
+        assert(lookup.ensures((table,handle),observed));
+        assert(lookup.ensures((table,&requested@[i as int]),observed));
+        observed?;
+        i+=1;
+    }
+    Ok(())
+}
+
 /// A successful wait discloses only indices into its original nonempty request.
 pub(super) fn ready_indices(indices:Vec<u32>,count:usize) -> (out:Option<Vec<u32>>)
     ensures out == if indices@.len()>0 && (forall|i:int| 0<=i<indices@.len()

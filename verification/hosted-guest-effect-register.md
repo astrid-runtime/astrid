@@ -113,8 +113,12 @@ supplies the mapping from typed handles to the actual ready parents.
 The immediate `ready` path uses checked disclosure as well. Only an
 affirmative native result can return true, and an observed retirement
 forces false.
-Resource creation-time principal and generation, the exact underlying object,
-and Wasmtime table lookup correspondence remain open. The WIT also promises a possible
+Before the native readiness adapter runs, the checked gate resolves every
+requested handle in the same Store's typed table. It refuses the first
+lookup failure before entering any readiness callback. The proof composes
+the scan with the supplied table membership contract. Resource creation-time
+principal and generation, the exact underlying object, and the native typed
+lookup itself remain refinement obligations. The WIT also promises a possible
 per-principal cap below 256; the current adapter only applies the hard cap.
 
 | WIT function or destructor | Source-observed effect or target | Adapter | Open proof obligation |

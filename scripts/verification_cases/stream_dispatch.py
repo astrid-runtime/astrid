@@ -9,6 +9,11 @@ def defects():
     splice = Path("crates/astrid-capsule/src/engine/wasm/host/io/splice.rs")
     splice_trace = Path("verification/hosted_io_splice.rs")
     yield (
+        "poll accepts a request before validating its final handle",
+        Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
+        lambda s: replace_once(s, "        let observed=lookup(table,handle);", "        if i + 1 == requested.len() { return Ok(()); }\n        let observed=lookup(table,handle);"),
+    )
+    yield (
         "poll may disclose an index equal to its request length",
         Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),
         lambda s: replace_once(s, "if index>=count {return None;}", "if index>count {return None;}"),

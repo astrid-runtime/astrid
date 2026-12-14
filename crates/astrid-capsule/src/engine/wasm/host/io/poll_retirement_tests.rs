@@ -216,3 +216,18 @@ async fn poll_discloses_guest_positions_for_repeated_ready_handles() {
         .expect("the ready handle completes both positions");
     assert_eq!(indices, [0, 2]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn poll_resolves_the_whole_request_before_entering_readiness() {
+    let mut state = minimal_host_state(tokio::runtime::Handle::current());
+    let (first, _release, mut entered) = held_pollable(&mut state);
+    let non_pollable = state.resource_table.push("not a pollable").unwrap();
+    let invalid = Resource::<Pollable>::new_borrow(non_pollable.rep());
+
+    let result = Host::poll(&mut state, vec![first, invalid]);
+    assert!(matches!(result, Err(ErrorCode::Unknown(_))));
+    assert!(matches!(
+        entered.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+}

@@ -35,6 +35,42 @@ fn disclose_bounded_poll_result(observed:Option<Result<Vec<u32>,u8>>,retired:boo
     crate::io_dispatch::ready_indices(indices,count).ok_or(3u8)
 }
 
+/// Invalid poll operands are refused in order before the readiness adapter is called.
+fn resolve_poll_request<L:Fn(&u64,&u32)->Result<(),u32>>(
+    table:u64, operands:&[u32], Ghost(live):Ghost<Set<u32>>,lookup:L,
+) -> (out:Result<(),u32>)
+    requires forall|p:&u32| #[trigger] lookup.requires((&table,p)),
+        forall|p:&u32,r:Result<(),u32>| #[trigger] lookup.ensures((&table,p),r)
+            ==> r==if live.contains(*p) {Ok(())} else {Err(*p)},
+    ensures match out {
+        Ok(())=>forall|i:int| 0<=i<operands.len() ==> #[trigger] live.contains(operands@[i]),
+        Err(rep)=>exists|i:int| 0<=i<operands.len() && operands@[i]==rep
+            && !live.contains(rep)
+            && forall|j:int| 0<=j<i ==> #[trigger] live.contains(operands@[j]),
+    },
+{
+    let out=crate::io_dispatch::resolve_all(&table,operands,lookup);
+    proof {
+        match out {
+            Ok(()) => {
+                assert forall|i:int| 0<=i<operands.len() implies #[trigger] live.contains(operands@[i]) by {
+                    assert(lookup.ensures((&table,&operands@[i]),Ok(())));
+                }
+            },
+            Err(rep) => {
+                let i=choose|i:int| 0<=i<operands.len() && #[trigger] lookup.ensures((&table,&operands@[i]),Err(rep))
+                    && forall|j:int| 0<=j<i ==> #[trigger] lookup.ensures((&table,&operands@[j]),Ok(()));
+                assert(lookup.ensures((&table,&operands@[i]),Err(rep)));
+                assert(operands@[i]==rep && !live.contains(rep));
+                assert forall|j:int| 0<=j<i implies #[trigger] live.contains(operands@[j]) by {
+                    assert(lookup.ensures((&table,&operands@[j]),Ok(())));
+                }
+            },
+        }
+    }
+    out
+}
+
 fn disclose_immediate_readiness<E>(observed: Result<bool, E>, retired: bool) -> (ready: bool)
     ensures ready == (!retired && observed == Ok(true)),
 {

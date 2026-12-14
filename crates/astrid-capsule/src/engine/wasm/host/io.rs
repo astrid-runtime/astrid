@@ -79,6 +79,16 @@ fn map_inner_err(err: wasmtime::Error) -> ErrorCode {
     ErrorCode::Unknown(err.to_string())
 }
 
+fn resolve_pollables(
+    table: &wasmtime::component::ResourceTable,
+    requested: &[Resource<Pollable>],
+) -> WResult<()> {
+    dispatch::resolve_all(table, requested, |table, handle| {
+        table.get(handle).map(|_| ())
+    })
+    .map_err(Into::into)
+}
+
 impl astrid_poll::Host for HostState {
     fn poll(&mut self, pollables: Vec<Resource<Pollable>>) -> Result<Vec<u32>, ErrorCode> {
         if pollables.is_empty() {
@@ -123,7 +133,10 @@ impl astrid_poll::Host for HostState {
             &runtime_handle,
             &permit,
             &cancel,
-            wait_until_ready_or_retired(stamp, wasi_async_poll::Host::poll(table, pollables)),
+            wait_until_ready_or_retired(stamp, async {
+                resolve_pollables(table, &pollables)?;
+                wasi_async_poll::Host::poll(table, pollables).await
+            }),
         );
         let result = dispatch::poll_result(
             observed,
@@ -236,6 +249,7 @@ impl astrid_poll::HostPollable for HostState {
         let stamp = std::sync::Arc::clone(&self.poll_caller);
         let observed = util::block_on_with_permit(&runtime_handle, &permit, async {
             PollCallerStamp::pause_ready_gate(&stamp).await;
+            resolve_pollables(&self.resource_table, std::slice::from_ref(&self_))?;
             wasi_async_poll::HostPollable::ready(&mut self.resource_table, self_).await
         });
         dispatch::poll_ready(observed, ended_listener_retirement(self))
@@ -269,7 +283,10 @@ impl astrid_poll::HostPollable for HostState {
             &runtime_handle,
             &permit,
             &cancel,
-            wait_until_ready_or_retired(stamp, wasi_async_poll::HostPollable::block(table, self_)),
+            wait_until_ready_or_retired(stamp, async {
+                resolve_pollables(table, std::slice::from_ref(&self_))?;
+                wasi_async_poll::HostPollable::block(table, self_).await
+            }),
         );
         let result = dispatch::poll_result(
             observed,
