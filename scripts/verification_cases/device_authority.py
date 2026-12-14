@@ -7,6 +7,12 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "guest uplink message may substitute its platform user",
+        Path("crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"),
+        lambda text: replace_once(text, "out.platform_user_id == event.0,", "true,"),
+        Path("verification/hosted_uplink_model.rs"),
+    )
+    yield (
         "guest uplink enqueue may lose the exact constructed message",
         Path("crates/astrid-capsule/src/engine/wasm/guest_uplink.rs"),
         lambda text: replace_once(

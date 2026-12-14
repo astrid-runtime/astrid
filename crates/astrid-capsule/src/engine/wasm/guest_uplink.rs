@@ -82,6 +82,34 @@ pub(super) fn publish<D, G, I, E, Identity, Register>(
     Ok(id)
 }
 
+pub(super) struct MessageFields<I> {
+    pub(super) uplink_id: I,
+    pub(super) platform: String,
+    pub(super) platform_user_id: String,
+    pub(super) content: String,
+}
+
+/// Build the guest-controlled and descriptor-bound fields before native
+/// metadata is added.
+pub(super) fn message_fields<D, I>(
+    descriptor: &D, event: (String,String),
+    identify: impl FnOnce(&D) -> I, platform: impl FnOnce(&D) -> String,
+) -> (out: MessageFields<I>)
+    requires identify.requires((descriptor,)), platform.requires((descriptor,)),
+    ensures identify.ensures((descriptor,),out.uplink_id),
+        platform.ensures((descriptor,),out.platform),
+        out.platform_user_id == event.0,
+        out.content == event.1,
+{
+    let (platform_user_id, content) = event;
+    MessageFields {
+        uplink_id: identify(descriptor),
+        platform: platform(descriptor),
+        platform_user_id,
+        content,
+    }
+}
+
 /// Construct the message from the selected descriptor and exact inbound
 /// fields, then enqueue it on the selected channel while holding admission.
 pub(super) fn enqueue_message<G, D, C, M, E, Build, Enqueue>(

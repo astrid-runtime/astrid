@@ -118,14 +118,31 @@ impl uplink::Host for HostState {
                     event,
                     inbound_tx,
                     ErrorCode::Quota,
-                    |descriptor, (platform_user_id, content)| {
-                        astrid_core::InboundMessage::builder(
-                            descriptor.id,
-                            descriptor.platform.clone(),
+                    |descriptor, event| {
+                        use crate::engine::wasm::guest_uplink::{MessageFields, message_fields};
+
+                        let MessageFields {
+                            uplink_id,
+                            platform,
                             platform_user_id,
                             content,
-                        )
-                        .build()
+                        } = message_fields(
+                            descriptor,
+                            event,
+                            |descriptor| descriptor.id,
+                            |descriptor| {
+                                astrid_core::identity::normalize_platform(&descriptor.platform)
+                            },
+                        );
+                        astrid_core::InboundMessage {
+                            uplink_id,
+                            platform,
+                            platform_user_id,
+                            content,
+                            context: serde_json::Value::Null,
+                            thread_id: None,
+                            timestamp: chrono::Utc::now(),
+                        }
                     },
                     // The WIT represents an undeliverable message as an intentional drop.
                     |_held, tx, message| tx.try_send(message).is_ok(),

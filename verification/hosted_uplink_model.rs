@@ -118,4 +118,18 @@ fn require_exact_uplink_queue_message<G,D,C,M,E,Build,Enqueue>(
 }
 
 
+fn require_exact_uplink_message_fields<D,I>(
+    descriptor: &D, event: (String,String),
+    identify: impl FnOnce(&D) -> I, platform: impl FnOnce(&D) -> String,
+) -> (out: guest_uplink::MessageFields<I>)
+    requires identify.requires((descriptor,)), platform.requires((descriptor,)),
+    ensures identify.ensures((descriptor,),out.uplink_id),
+        platform.ensures((descriptor,),out.platform),
+        out.platform_user_id == event.0,
+        out.content == event.1,
+{
+    guest_uplink::message_fields(descriptor,event,identify,platform)
+}
+
+
 }
