@@ -182,23 +182,11 @@ fn parse_row(line: &[u8]) -> io::Result<MountRow> {
         return Err(invalid_table());
     }
     let root = decode_path(root)?;
-    let mut shared = false;
-    if separator > 0 {
-        let optional = &tail[..separator.saturating_sub(1)];
-        let mut start = 0usize;
-        for field in optional.split(|byte| *byte == b' ') {
-            let end = start.saturating_add(field.len());
-            if super::restart_mount_optional::shared_field(optional, start, end)
-                .ok_or_else(invalid_table)?
-            {
-                if shared {
-                    return Err(invalid_table());
-                }
-                shared = true;
-            }
-            start = end.saturating_add(1);
-        }
-    }
+    let shared = separator != 0
+        && super::restart_mount_optional::scan_optional_fields(
+            &tail[..separator.saturating_sub(1)],
+        )
+        .ok_or_else(invalid_table)?;
     let suffix = &tail[separator.saturating_add(2)..];
     let (first, second) =
         super::restart_mount_framing::suffix_boundaries(suffix).ok_or_else(invalid_table)?;
@@ -623,7 +611,11 @@ mod tests {
         for (fields, expected) in [
             ("xshared:7 master:4", Some(false)),
             ("master:4 shared:7", Some(true)),
-            ("shared:7 shared:8", None),
+            ("shared:7 master:4 shared:8", None),
+            ("shared:7  master:4", None),
+            ("master:4 ", None),
+            (" master:4", None),
+            (" ", None),
             ("shared:0", None),
             ("shared:", None),
             ("shared:18446744073709551616", None),

@@ -120,6 +120,15 @@ fn require_exact_shared_field(bytes: &[u8], lo: usize, hi: usize) -> (out: Optio
     crate::restart_mount_optional::shared_field(bytes,lo,hi)
 }
 
+fn require_complete_optional_mount_evidence(bytes: &[u8]) -> (out: Option<bool>)
+    ensures match out {
+        Some(shared) => crate::restart_mount_optional::optional_evidence(bytes@, shared),
+        None => crate::restart_mount_optional::invalid_optional_evidence(bytes@),
+    },
+{
+    crate::restart_mount_optional::scan_optional_fields(bytes)
+}
+
 fn read_first_complete(
     counts: &[(usize, usize); 4],
 ) -> (out: Result<Option<u8>, u8>)
