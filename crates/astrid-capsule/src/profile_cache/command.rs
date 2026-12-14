@@ -27,4 +27,28 @@ pub(super) fn on_current_profile<P, S: Copy, R, Check, Commit>(
     }
 }
 
+/// Reuse the loaded profile on an exact duplicate, otherwise save that profile with the grant.
+pub(super) fn publish_command<P,G,R>(profile: P, grant: G,
+    contains: impl FnOnce(&P,&G)->bool,
+    reuse: impl FnOnce(P)->R,
+    save: impl FnOnce(P,G)->R,
+) -> (result:R)
+    requires contains.requires((&profile,&grant)), reuse.requires((profile,)), save.requires((profile,grant)),
+    ensures
+        (contains.ensures((&profile,&grant),true) && reuse.ensures((profile,),result))
+        || (contains.ensures((&profile,&grant),false) && save.ensures((profile,grant),result)),
+{
+    let present = contains(&profile,&grant);
+    assert(contains.ensures((&profile,&grant),present));
+    if present {
+        let out = reuse(profile);
+        assert(reuse.ensures((profile,),out));
+        out
+    } else {
+        let out = save(profile,grant);
+        assert(save.ensures((profile,grant),out));
+        out
+    }
+}
+
 }

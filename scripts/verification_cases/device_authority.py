@@ -7,6 +7,12 @@ from .common import replace_once
 
 def request_identity_defects():
     yield (
+        "command grant save may lose the exact profile and grant",
+        Path("crates/astrid-capsule/src/profile_cache/command.rs"),
+        lambda text: replace_once(text, "&& save.ensures((profile,grant),result)", "&& true"),
+        Path("verification/hosted_device_profile.rs"),
+    )
+    yield (
         "approval writer may lose the selected message decision",
         Path("crates/astrid-capsule/src/engine/wasm/host/consent_reply.rs"),
         lambda text: replace_once(

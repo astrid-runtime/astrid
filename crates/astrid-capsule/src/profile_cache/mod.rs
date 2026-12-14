@@ -712,25 +712,35 @@ impl PrincipalProfileCache {
         // Approval cannot resurrect a principal removed while the prompt was open.
         let profile = self.load_consent_profile(principal)?;
         // Device removal can have published since the registry guards were acquired.
-        command::on_current_profile(profile, devices, current_consent_device, |mut profile| {
-            let already = profile.approvals.command_always.iter().any(|grant| {
-                grant.command == command
-                    && grant.location == location
-                    && grant.workspace_root.as_deref() == workspace_root
-            });
-            if already {
-                guard.profiles.insert(principal.clone(), Arc::new(profile));
-                return Ok(());
-            }
-
-            profile.approvals.command_always.push(CommandAlwaysGrant {
-                command: command.to_string(),
-                location,
-                workspace_root: workspace_root.map(str::to_string),
-            });
-            profile.save_to_path(&path)?;
-            guard.invalidate(principal);
-            Ok(())
+        command::on_current_profile(profile, devices, current_consent_device, |profile| {
+            command::publish_command(
+                profile,
+                (command, location, workspace_root),
+                |current, &(command, location, workspace_root)| {
+                    current.approvals.command_always.iter().any(|grant| {
+                        grant.command == command
+                            && grant.location == location
+                            && grant.workspace_root.as_deref() == workspace_root
+                    })
+                },
+                |profile| Ok(Some(profile)),
+                |mut profile, (command, location, workspace_root)| {
+                    profile.approvals.command_always.push(CommandAlwaysGrant {
+                        command: command.to_string(),
+                        location,
+                        workspace_root: workspace_root.map(str::to_string),
+                    });
+                    profile.save_to_path(&path)?;
+                    Ok::<_, ProfileError>(None)
+                },
+            )
+            .map(|published| {
+                if let Some(profile) = published {
+                    guard.profiles.insert(principal.clone(), Arc::new(profile));
+                } else {
+                    guard.invalidate(principal);
+                }
+            })
         })
         .ok_or_else(|| ProfileError::Invalid("approval device registration changed".into()))?
     }
