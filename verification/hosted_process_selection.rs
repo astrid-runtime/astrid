@@ -146,6 +146,46 @@ fn persistent_status(
     )
 }
 
+/// Every request independently contributes its selected row or no response.
+fn persistent_status_batch(
+    entries:&HashMap<[u8;32],Entry<u64>>, keys:&[[u8;32]], principal:&[u8], capsule:&[u8],
+) -> (out:Vec<u64>)
+    requires hash_map_inv(entries), obeys_key_model::<[u8;32]>(), obeys_concrete_eq::<[u8;32]>(),
+    ensures ({
+        let selected = keys@.map_values(|key:[u8;32]| if entries@.contains_key(key)
+            && entries@[key].creator@ == principal@ && entries@[key].package@ == capsule@ {
+            Some(entries@[key].target)
+        } else { None });
+        out@ == selected.filter(|reply:Option<u64>| reply.is_some())
+            .map_values(|reply:Option<u64>| reply.unwrap())
+    }),
+{
+    let lookup = |key:&[u8;32]| -> (reply:Option<u64>)
+        ensures reply == if entries@.contains_key(*key) && entries@[*key].creator@ == principal@
+            && entries@[*key].package@ == capsule@ { Some(entries@[*key].target) } else { None },
+    { persistent_status(entries,key,principal,capsule) };
+    let out = process_selection::disclose_many(keys,lookup);
+    proof {
+        let selected = keys@.map_values(|key:[u8;32]| if entries@.contains_key(key)
+            && entries@[key].creator@ == principal@ && entries@[key].package@ == capsule@ {
+            Some(entries@[key].target)
+        } else { None });
+        let observed = choose|observed:Seq<Option<u64>>| #[trigger] observed.len() == keys@.len()
+            && (forall|i:int| 0 <= i < observed.len() ==> #[trigger] lookup.ensures((&keys@[i],),observed[i]))
+            && out@ == observed.filter(|reply:Option<u64>| reply.is_some())
+                .map_values(|reply:Option<u64>| reply.unwrap());
+        assert forall|i:int| 0 <= i < keys@.len() implies observed[i] == selected[i] by {
+            assert(lookup.ensures((&keys@[i],),observed[i]));
+            assert(selected[i] == if entries@.contains_key(keys@[i])
+                && entries@[keys@[i]].creator@ == principal@ && entries@[keys@[i]].package@ == capsule@ {
+                Some(entries@[keys@[i]].target)
+            } else { None });
+        }
+        assert(observed =~= selected);
+    }
+    out
+}
+
 /// A newly constructed one-shot registry has neither an owned process to
 /// operate on nor a record that release can remove, regardless of the key.
 fn one_shot_registry_refuses_every_target(key: &[u8; 32], principal: &[u8], capsule: &[u8])

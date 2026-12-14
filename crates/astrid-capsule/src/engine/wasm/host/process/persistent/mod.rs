@@ -357,16 +357,14 @@ impl PersistentProcessRegistry {
         capsule_id: &str,
     ) -> Vec<ProcessInfo> {
         let map = self.lock();
-        ids.iter()
-            .filter_map(|id| {
-                selection::disclose(
-                    &map,
-                    &self.key_of(id),
-                    |e| e.owned_by(principal, capsule_id),
-                    PersistentEntry::info,
-                )
-            })
-            .collect()
+        selection::disclose_many(ids, |id| {
+            selection::disclose(
+                &map,
+                &self.key_of(id),
+                |e| e.owned_by(principal, capsule_id),
+                PersistentEntry::info,
+            )
+        })
     }
 
     /// List the caller `(capsule, principal)`'s processes, optional label

@@ -64,6 +64,48 @@ pub(super) fn disclose<'a,K: Eq + Hash,T,R,O: FnOnce(&'a T)->bool,P: FnOnce(&'a 
     }
 }
 
+/// Keep successful observations in input order, including repeated requests.
+pub(super) fn disclose_many<Q,R,F:Fn(&Q)->Option<R>>(requests:&[Q], disclose:F)
+    -> (out:Vec<R>)
+    requires forall|i:int| 0 <= i < requests@.len() ==> disclose.requires((&requests@[i],)),
+    ensures exists|observed:Seq<Option<R>>| #[trigger] observed.len() == requests@.len()
+        && (forall|i:int| 0 <= i < observed.len()
+            ==> #[trigger] disclose.ensures((&requests@[i],), observed[i]))
+        && out@ == observed.filter(|reply:Option<R>| reply.is_some()).map_values(|reply:Option<R>| reply.unwrap()),
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    let ghost mut observed = Seq::<Option<R>>::empty();
+    while i < requests.len()
+        invariant i <= requests@.len(), observed.len() == i,
+            forall|j:int| 0 <= j < requests@.len() ==> disclose.requires((&requests@[j],)),
+            forall|j:int| 0 <= j < i ==> #[trigger] disclose.ensures((&requests@[j],), observed[j]),
+            out@ == observed.filter(|reply:Option<R>| reply.is_some()).map_values(|reply:Option<R>| reply.unwrap()),
+        decreases requests@.len() - i,
+    {
+        let reply = disclose(&requests[i]);
+        let ghost previous = observed;
+        let ghost saved = reply;
+        if let Some(info) = reply {
+            out.push(info);
+        }
+        proof {
+            observed = observed.push(saved);
+            assert forall|j:int| 0 <= j < i+1 implies
+                #[trigger] disclose.ensures((&requests@[j],),observed[j]) by {
+                if j < i { assert(observed[j] == previous[j]); }
+                else { assert(observed[j] == saved); }
+            }
+            let keep = |item:Option<R>| item.is_some();
+            let unwrap = |item:Option<R>| item.unwrap();
+            previous.lemma_filter_push(saved,keep);
+            assert(out@ =~= observed.filter(keep).map_values(unwrap));
+        }
+        i += 1;
+    }
+    out
+}
+
 pub(super) enum Release<T> { Absent, Foreign, Live, Removed(T) }
 
 /// Both observations and the removal run under the same registry guard.

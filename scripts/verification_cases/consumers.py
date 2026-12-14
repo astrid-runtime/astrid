@@ -72,6 +72,15 @@ def consumer_defects():
         lambda s: replace_once(s, "&& project.ensures((&entries@[*key],),info)", "&& true"),
         Path("verification/hosted_process_selection.rs"),
     )
+    yield (
+        "persistent status batch loses output order",
+        Path("crates/astrid-capsule/src/engine/wasm/host/process/persistent/selection.rs"),
+        lambda s: replace_once(
+            s, "        && out@ == observed.filter(|reply:Option<R>| reply.is_some()).map_values(|reply:Option<R>| reply.unwrap()),",
+            "        && true,",
+        ),
+        Path("verification/hosted_process_selection.rs"),
+    )
     yield from persistent_process.defects()
     yield from workspace_commit.defects()
     yield from file_descriptor.defects()
