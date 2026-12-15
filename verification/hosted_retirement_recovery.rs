@@ -531,8 +531,15 @@ fn fresh_boot_refuses_session_egress(
 {
     let result = replay_keeps_fresh_session_grants_empty(rows,directory,private);
     assert(result.is_ok());
-    let grants = &private.grants;
-    let closed = &private.allowances;
+    lookup_empty_session_egress(&private.allowances,&private.grants,owner,endpoint)
+}
+
+fn lookup_empty_session_egress(
+    closed:&HashSet<u64>, grants:&HashMap<u64,u64>, owner:u64, endpoint:(u64,u64,u16),
+) -> (allowed:bool)
+    requires hash_set_inv(closed), hash_map_inv(grants), grants@.dom().is_empty(),
+    ensures !allowed,
+{
     crate::egress_reply::session_lookup(owner,endpoint,
         |capsule:u64,host:u64,port:u16| -> (action:(u64,u64,u16))
             ensures action == (capsule,host,port),
@@ -554,6 +561,34 @@ fn fresh_boot_refuses_session_egress(
             );
             result.is_some()
         })
+}
+
+// Lookup observes the published allowance handle, issued only after
+// successful ownership read and replay of the private startup stores.
+fn published_fresh_boot_refuses_session_egress(
+    read:Result<BTreeMap<u64,Reservation>,()>, directory:&HashMap<u64,u64>, private:Stores,
+    owner:u64, endpoint:(u64,u64,u16),
+) -> (out:Result<bool,()>)
+    requires hash_map_inv(directory), private.valid(), private.grants@.dom().is_empty(),
+        read matches Ok(rows) ==> btree_map_wf(&rows),
+    ensures out == match read { Ok(_) => Ok(false), Err(error) => Err(error) },
+{
+    let result = crate::retirement_publication::publish(read,private,
+        |rows:BTreeMap<u64,Reservation>, stores:Stores| ->
+            (restored:Result<(HashSet<u64>,PublishedAllowances,HashSet<u64>),()>)
+            requires btree_map_wf(&rows), stores.valid(), stores.grants@.dom().is_empty(),
+            ensures restored matches Ok((_,allowances,_))
+                && hash_set_inv(&allowances.0) && hash_map_inv(&allowances.1)
+                && allowances.1@.dom().is_empty(),
+        {
+            let mut stores = stores;
+            replay_keeps_fresh_session_grants_empty(&rows,directory,&mut stores)?;
+            Ok((stores.capabilities,(stores.allowances,stores.grants),stores.devices))
+        });
+    match result {
+        Ok((_,allowances,_)) => Ok(lookup_empty_session_egress(&allowances.0,&allowances.1,owner,endpoint)),
+        Err(error) => Err(error),
+    }
 }
 
 }
