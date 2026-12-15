@@ -98,6 +98,27 @@ pub(super) fn child_summaries_match(
     expected_left.matches(actual_left) && expected_right.matches(actual_right)
 }
 
+/// Decode the three consecutive accounting words at a catalog summary offset.
+pub(super) fn decode_summary(bytes:&[u8],offset:usize) -> (out:Option<CatalogSummary>)
+    ensures out.is_some() == (offset as int + 24 <= bytes.len()),
+        out matches Some(summary) ==> {
+            let at = offset as int;
+            &&& summary.logical_bytes == vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(at,at+8))
+            &&& summary.quota_bytes == vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(at+8,at+16))
+            &&& summary.entries == vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(at+16,at+24))
+        },
+{
+    let mut cursor = offset;
+    let logical = crate::storage_fields::fixed::<8>(bytes,&mut cursor).ok()?;
+    let quota = crate::storage_fields::fixed::<8>(bytes,&mut cursor).ok()?;
+    let entries = crate::storage_fields::fixed::<8>(bytes,&mut cursor).ok()?;
+    Some(CatalogSummary {
+        logical_bytes: u64::from_le_bytes(logical),
+        quota_bytes: u64::from_le_bytes(quota),
+        entries: u64::from_le_bytes(entries),
+    })
+}
+
 /// Bind a cached validation to the exact catalog object being decoded.
 pub(crate) fn matches_root(expected: crate::storage_model::ObjectId, observed: Option<crate::storage_model::ObjectId>) -> (out: bool)
     ensures out == (observed == Some(expected)),

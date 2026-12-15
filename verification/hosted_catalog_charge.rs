@@ -573,4 +573,307 @@ fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
     Some((file,range))
 }
 
+closed spec fn step_result<T,E>(result:Result<T,E>) -> Result<Option<T>,E> {
+    match result { Ok(value) => Ok(Some(value)), Err(error) => Err(error) }
+}
+
+/// A popped validation visit preserves the scheduled phase, identity and error.
+fn check_catalog_step<S,R,N,T,E,F,G>(
+    stack:&mut Vec<crate::catalog_leaf_reference::ValidationVisit<R,N>>,
+    state:S,enter:F,exit:G,
+) -> (out:Result<Option<T>,E>)
+    where F:FnOnce(S,R,Option<u64>)->Result<T,E>,
+        G:FnOnce(S,crate::ObjectId,N)->Result<T,E>,
+    requires old(stack)@.len() > 0 ==> match old(stack)@.last() {
+        crate::catalog_leaf_reference::ValidationVisit::Enter(root,bit) => enter.requires((state,root,bit)),
+        crate::catalog_leaf_reference::ValidationVisit::Exit(id,node) => exit.requires((state,id,node)),
+    },
+    ensures if old(stack)@.len() == 0 {
+        out == Ok(None) && final(stack)@ == old(stack)@
+    } else {
+        &&& final(stack)@ == old(stack)@.drop_last()
+        &&& exists|result:Result<T,E>|
+            out == #[trigger] step_result(result)
+            && match old(stack)@.last() {
+                crate::catalog_leaf_reference::ValidationVisit::Enter(root,bit) => enter.ensures((state,root,bit),result),
+                crate::catalog_leaf_reference::ValidationVisit::Exit(id,node) => exit.ensures((state,id,node),result),
+            }
+    },
+{
+    let Some(visit) = crate::catalog_leaf_reference::next_validation(stack) else { return Ok(None) };
+    let result = visit.dispatch(state,enter,exit);
+    let out = match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) => Err(error),
+    };
+    assert(out == step_result(result));
+    out
+}
+
+/// A validation can finish only after exhausting all scheduled visits.
+fn finish_after_visits<R,N,T>(
+    stack:&mut Vec<crate::catalog_leaf_reference::ValidationVisit<R,N>>,
+    results:&mut std::collections::BTreeMap<crate::ObjectId,crate::catalog_summary::ValidatedRange<T>>,
+    root:crate::catalog_summary::CatalogRoot,
+) -> (out:Option<crate::catalog_summary::CatalogValidation>)
+    requires vstd::std_specs::btree::btree_map_inv(old(results)),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+    ensures vstd::std_specs::btree::btree_map_inv(final(results)),
+        out.is_some() ==> old(stack)@.len() == 0 && old(results)@.dom() == Set::empty().insert(root.object)
+            && old(results)@[root.object].summary == root.summary,
+        old(stack)@.len() > 0 ==> out.is_none() && final(results)@ == old(results)@,
+{
+    if crate::catalog_leaf_reference::next_validation(stack).is_some() { return None; }
+    finish_catalog_range(results,root)
+}
+
+/// Successful postorder events preserve the exact pending stack at each step.
+ghost enum WalkEvent<R,N> {
+    Leaf(R,Option<u64>),
+    Branch(R,Option<u64>,R,R,crate::ObjectId,N,u64),
+    Exit(crate::ObjectId,N),
+}
+
+spec fn walk_transition<R,N>(
+    before:Seq<crate::catalog_leaf_reference::ValidationVisit<R,N>>,
+    event:WalkEvent<R,N>,
+    after:Seq<crate::catalog_leaf_reference::ValidationVisit<R,N>>,
+) -> bool {
+    &&& before.len() > 0
+    &&& match event {
+        WalkEvent::Leaf(root,parent_bit) =>
+            before.last() == crate::catalog_leaf_reference::ValidationVisit::Enter(root,parent_bit)
+                && after == before.drop_last(),
+        WalkEvent::Branch(root,parent_bit,left,right,id,node,bit) =>
+            before.last() == crate::catalog_leaf_reference::ValidationVisit::Enter(root,parent_bit)
+                && after == before.drop_last()
+                    .push(crate::catalog_leaf_reference::ValidationVisit::Exit(id,node))
+                    .push(crate::catalog_leaf_reference::ValidationVisit::Enter(right,Some(bit)))
+                    .push(crate::catalog_leaf_reference::ValidationVisit::Enter(left,Some(bit))),
+        WalkEvent::Exit(id,node) =>
+            before.last() == crate::catalog_leaf_reference::ValidationVisit::Exit(id,node)
+                && after == before.drop_last(),
+    }
+}
+
+spec fn catalog_visit_trace<R,N>(
+    root:R,events:Seq<WalkEvent<R,N>>,
+    states:Seq<Seq<crate::catalog_leaf_reference::ValidationVisit<R,N>>>,
+) -> bool {
+    &&& states.len() == events.len() + 1
+    &&& states[0] == seq![crate::catalog_leaf_reference::ValidationVisit::Enter(root,None)]
+    &&& forall|i:int| 0 <= i < events.len() ==>
+        #[trigger] walk_transition(states[i],events[i],states[i+1])
+}
+
+/// A successful scheduling step uses the same pop and push as the native loop.
+fn schedule_catalog_branch<R,N>(
+    stack:&mut Vec<crate::catalog_leaf_reference::ValidationVisit<R,N>>,
+    left:R,right:R,id:crate::ObjectId,node:N,bit:u64,
+)
+    requires old(stack)@.len() > 0,
+        old(stack)@.last() is Enter,
+    ensures exists|root:R,parent:Option<u64>|
+        #[trigger] walk_transition(old(stack)@,WalkEvent::Branch(root,parent,left,right,id,node,bit),final(stack)@),
+{
+    let Some(visit) = crate::catalog_leaf_reference::next_validation(stack) else { unreachable!() };
+    let crate::catalog_leaf_reference::ValidationVisit::Enter(root,parent) = visit else { unreachable!() };
+    crate::catalog_leaf_reference::push_branch(
+        stack,
+        crate::catalog_leaf_reference::ValidationVisit::Enter(left,Some(bit)),
+        crate::catalog_leaf_reference::ValidationVisit::Enter(right,Some(bit)),
+        crate::catalog_leaf_reference::ValidationVisit::Exit(id,node),
+    );
+    assert(walk_transition(old(stack)@,WalkEvent::Branch(root,parent,left,right,id,node,bit),stack@));
+}
+
+proof fn append_catalog_visit<R,N>(
+    root:R,events:Seq<WalkEvent<R,N>>,
+    states:Seq<Seq<crate::catalog_leaf_reference::ValidationVisit<R,N>>>,
+    event:WalkEvent<R,N>,after:Seq<crate::catalog_leaf_reference::ValidationVisit<R,N>>,
+)
+    requires catalog_visit_trace(root,events,states),walk_transition(states.last(),event,after),
+    ensures catalog_visit_trace(root,events.push(event),states.push(after)),
+{
+    assert forall|i:int| 0 <= i < events.push(event).len() implies
+        #[trigger] walk_transition(states.push(after)[i],events.push(event)[i],states.push(after)[i+1]) by {
+        if i < events.len() { assert(walk_transition(states[i],events[i],states[i+1])); }
+    };
+}
+
+type CatalogVisit<N> = crate::catalog_leaf_reference::ValidationVisit<crate::catalog_summary::CatalogRoot,N>;
+
+/// A branch visit enrolls its own object before adding the child work.
+fn enter_catalog_branch<N>(
+    stack:&mut Vec<CatalogVisit<N>>, seen:&mut std::collections::BTreeSet<crate::ObjectId>,
+    left:crate::catalog_summary::CatalogRoot,right:crate::catalog_summary::CatalogRoot,node:N,bit:u64,
+) -> (out:bool)
+    requires old(stack)@.len() > 0, old(stack)@.last() is Enter,
+        vstd::std_specs::btree::btree_set_inv(old(seen)),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+    ensures vstd::std_specs::btree::btree_set_inv(final(seen)),
+        match old(stack)@.last() {
+            crate::catalog_leaf_reference::ValidationVisit::Enter(root,parent) => {
+                &&& final(seen)@ == old(seen)@.insert(root.object)
+                &&& out == (!old(seen)@.contains(root.object) && (parent matches Some(p) ==> p < bit))
+                &&& if out {
+                    walk_transition(old(stack)@,WalkEvent::Branch(root,parent,left,right,root.object,node,bit),final(stack)@)
+                } else { final(stack)@ == old(stack)@.drop_last() }
+            },
+            _ => false,
+        },
+{
+    let Some(visit) = crate::catalog_leaf_reference::next_validation(stack) else { unreachable!() };
+    let crate::catalog_leaf_reference::ValidationVisit::Enter(root,parent) = visit else { unreachable!() };
+    if !crate::catalog_leaf_reference::enter_node(seen,root.object) { return false; }
+    if !crate::catalog_leaf_reference::advances_bit(parent,bit) { return false; }
+    crate::catalog_leaf_reference::push_branch(
+        stack,
+        crate::catalog_leaf_reference::ValidationVisit::Enter(left,Some(bit)),
+        crate::catalog_leaf_reference::ValidationVisit::Enter(right,Some(bit)),
+        crate::catalog_leaf_reference::ValidationVisit::Exit(root.object,node),
+    );
+    assert(walk_transition(old(stack)@,WalkEvent::Branch(root,parent,left,right,root.object,node,bit),stack@));
+    true
+}
+
+/// One accepted leaf visit records its checked range under the in-flight object.
+fn enter_catalog_leaf<N,Check,E,T>(
+    stack:&mut Vec<CatalogVisit<N>>,seen:&mut std::collections::BTreeSet<crate::ObjectId>,
+    results:&mut std::collections::BTreeMap<crate::ObjectId,crate::catalog_summary::ValidatedRange<T>>,
+    check:Check,
+) -> (out:Result<bool,E>)
+    where Check:FnOnce(crate::catalog_summary::CatalogRoot,Option<u64>)
+        ->Result<crate::catalog_summary::ValidatedRange<T>,E>,
+    requires old(stack)@.len() > 0, old(stack)@.last() is Enter,
+        vstd::std_specs::btree::btree_set_inv(old(seen)),
+        vstd::std_specs::btree::btree_map_inv(old(results)),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        match old(stack)@.last() {
+            crate::catalog_leaf_reference::ValidationVisit::Enter(root,bit) =>
+                !old(seen)@.contains(root.object) ==> check.requires((root,bit)),
+            _ => false,
+        },
+    ensures vstd::std_specs::btree::btree_set_inv(final(seen)),
+        vstd::std_specs::btree::btree_map_inv(final(results)),
+        final(stack)@ == old(stack)@.drop_last(),
+        match old(stack)@.last() {
+            crate::catalog_leaf_reference::ValidationVisit::Enter(root,bit) => {
+                &&& final(seen)@ == old(seen)@.insert(root.object)
+                &&& match out {
+                    Ok(false) => old(seen)@.contains(root.object) && final(results)@ == old(results)@,
+                    Err(error) => !old(seen)@.contains(root.object)
+                        && check.ensures((root,bit),Err(error)) && final(results)@ == old(results)@,
+                    Ok(true) => !old(seen)@.contains(root.object)
+                        && walk_transition(old(stack)@,WalkEvent::Leaf(root,bit),final(stack)@)
+                        && exists|row:crate::catalog_summary::ValidatedRange<T>|
+                            #[trigger] check.ensures((root,bit),Ok(row))
+                            && final(results)@ == old(results)@.insert(root.object,row),
+                }
+            },
+            _ => false,
+        },
+{
+    let Some(visit) = crate::catalog_leaf_reference::next_validation(stack) else { unreachable!() };
+    let crate::catalog_leaf_reference::ValidationVisit::Enter(root,bit) = visit else { unreachable!() };
+    if !crate::catalog_leaf_reference::enter_node(seen,root.object) { return Ok(false); }
+    let range = check(root,bit)?;
+    crate::catalog_leaf_reference::record_validation(results,root.object,range);
+    assert(walk_transition(old(stack)@,WalkEvent::Leaf(root,bit),stack@));
+    Ok(true)
+}
+
+/// Finish the exact scheduled parent using its two completed child slots.
+fn exit_catalog_branch<T>(
+    stack:&mut Vec<CatalogVisit<(crate::ObjectId,crate::ObjectId)>>,
+    results:&mut std::collections::BTreeMap<crate::ObjectId,crate::catalog_summary::ValidatedRange<T>>,
+) -> (out:bool)
+    requires old(stack)@.len() > 0,
+        match old(stack)@.last() {
+            crate::catalog_leaf_reference::ValidationVisit::Exit(_,children) => children.0 != children.1,
+            _ => false,
+        },
+        vstd::std_specs::btree::btree_map_inv(old(results)),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+    ensures vstd::std_specs::btree::btree_map_inv(final(results)),
+        final(stack)@ == old(stack)@.drop_last(),
+        out ==> match old(stack)@.last() {
+            crate::catalog_leaf_reference::ValidationVisit::Exit(parent,children) => {
+                let before = old(results)@;
+                let l = before[children.0];
+                let r = before[children.1];
+                let joined = final(results)@[parent];
+                &&& walk_transition(old(stack)@,WalkEvent::Exit(parent,children),final(stack)@)
+                &&& before.contains_key(children.0) && before.contains_key(children.1)
+                &&& final(results)@ == before.remove(children.1).remove(children.0).insert(parent,joined)
+                &&& joined.min == l.min && joined.max == r.max
+                &&& joined.summary.logical_bytes == l.summary.logical_bytes + r.summary.logical_bytes
+                &&& joined.summary.quota_bytes == l.summary.quota_bytes + r.summary.quota_bytes
+                &&& joined.summary.entries == l.summary.entries + r.summary.entries
+            },
+            _ => false,
+        },
+{
+    let Some(visit) = crate::catalog_leaf_reference::next_validation(stack) else { unreachable!() };
+    let crate::catalog_leaf_reference::ValidationVisit::Exit(parent,children) = visit else { unreachable!() };
+    let out = fold_catalog_ranges(results,children.0,children.1,parent);
+    assert(walk_transition(old(stack)@,WalkEvent::Exit(parent,children),stack@));
+    out
+}
+
+/// Decode the split and children from the record loaded for this exact visit.
+fn enter_recorded_catalog_branch<Load>(
+    stack:&mut Vec<CatalogVisit<(crate::ObjectId,crate::ObjectId)>>,seen:&mut std::collections::BTreeSet<crate::ObjectId>,
+    load:Load,version:crate::ObjectFormatVersion,
+) -> (out:bool)
+    where Load:FnOnce(crate::ObjectId)->Option<crate::ObjectRecord>,
+    requires old(stack)@.len() > 0,
+        match old(stack)@.last() {
+            crate::catalog_leaf_reference::ValidationVisit::Enter(root,_) => load.requires((root.object,)),
+            _ => false,
+        },
+        vstd::std_specs::btree::btree_set_inv(old(seen)),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+    ensures vstd::std_specs::btree::btree_set_inv(final(seen)),
+        out ==> match old(stack)@.last() {
+            crate::catalog_leaf_reference::ValidationVisit::Enter(root,parent) =>
+                !old(seen)@.contains(root.object) && final(seen)@ == old(seen)@.insert(root.object)
+                && exists|row:crate::ObjectRecord,left:crate::ObjectId,right:crate::ObjectId,bit:u64,left_summary:CatalogSummary,right_summary:CatalogSummary|
+                    #![trigger load.ensures((root.object,),Some(row)), walk_transition(old(stack)@,
+                        WalkEvent::Branch(root,parent,crate::catalog_summary::CatalogRoot {object:left,summary:left_summary},
+                            crate::catalog_summary::CatalogRoot {object:right,summary:right_summary},root.object,(left,right),bit),final(stack)@)]
+                    load.ensures((root.object,),Some(row))
+                    && row.contents().0 is Directory && row.contents().1 == version.number()
+                    && row.contents().5 is Metadata && row.contents().4 == 0
+                    && row.contents().2.len() == 57 && row.contents().2[0] == 1
+                    && bit == vstd::bytes::spec_u64_from_le_bytes(row.contents().2.subrange(1,9))
+                    && left_summary.logical_bytes == vstd::bytes::spec_u64_from_le_bytes(row.contents().2.subrange(9,17))
+                    && left_summary.quota_bytes == vstd::bytes::spec_u64_from_le_bytes(row.contents().2.subrange(17,25))
+                    && left_summary.entries == vstd::bytes::spec_u64_from_le_bytes(row.contents().2.subrange(25,33))
+                    && right_summary.logical_bytes == vstd::bytes::spec_u64_from_le_bytes(row.contents().2.subrange(33,41))
+                    && right_summary.quota_bytes == vstd::bytes::spec_u64_from_le_bytes(row.contents().2.subrange(41,49))
+                    && right_summary.entries == vstd::bytes::spec_u64_from_le_bytes(row.contents().2.subrange(49,57))
+                    && row.contents().3.len() == 2
+                    && row.contents().3[0].fields() == (b"left"@,left,crate::ReferenceKind::Owns)
+                    && row.contents().3[1].fields() == (b"right"@,right,crate::ReferenceKind::Owns)
+                    && walk_transition(old(stack)@,WalkEvent::Branch(root,parent,
+                        crate::catalog_summary::CatalogRoot {object:left,summary:left_summary},
+                        crate::catalog_summary::CatalogRoot {object:right,summary:right_summary},
+                        root.object,(left,right),bit),final(stack)@),
+            _ => false,
+        },
+{
+    let crate::catalog_leaf_reference::ValidationVisit::Enter(root,_) = &stack[stack.len()-1] else { unreachable!() };
+    let Some(record) = load(root.object) else { return false; };
+    if !crate::catalog_leaf_reference::catalog_node_type(&record,version) || record.logical_bytes() != 0 { return false; }
+    let bytes = record.canonical_bytes();
+    if bytes.len() != 57 || bytes[0] != 1 { return false; }
+    let Some(bit) = crate::catalog_leaf_reference::branch_bit(bytes) else { return false; };
+    let Some((left,right)) = crate::catalog_leaf_reference::branch_targets(&record) else { return false; };
+    let Some(left_summary) = crate::catalog_summary::decode_summary(bytes,9) else { return false; };
+    let Some(right_summary) = crate::catalog_summary::decode_summary(bytes,33) else { return false; };
+    enter_catalog_branch(stack,seen,crate::catalog_summary::CatalogRoot::from_summary(left,left_summary),
+        crate::catalog_summary::CatalogRoot::from_summary(right,right_summary),(left,right),bit)
+}
+
 }

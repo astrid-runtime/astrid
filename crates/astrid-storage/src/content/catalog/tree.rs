@@ -690,10 +690,7 @@ fn intern(
 }
 
 fn decode_node(object: ObjectId, record: &ObjectRecord) -> Result<Node, PrincipalContentError> {
-    if record.kind() != ObjectKind::Directory
-        || record.format_version() != CATALOG_VERSION
-        || record.class() != ObjectClass::Metadata
-    {
+    if !super::leaf_reference::catalog_node_type(record, CATALOG_VERSION) {
         return Err(invalid(object, "invalid content catalog node type"));
     }
     match record.canonical_bytes().first().copied() {
@@ -784,21 +781,7 @@ fn encode_summary(bytes: &mut Vec<u8>, summary: CatalogSummary) {
 }
 
 fn decode_summary(bytes: &[u8], offset: usize) -> Result<CatalogSummary, PrincipalContentError> {
-    Ok(CatalogSummary {
-        logical_bytes: read_u64(bytes, offset)?,
-        quota_bytes: read_u64(bytes, offset.saturating_add(8))?,
-        entries: read_u64(bytes, offset.saturating_add(16))?,
-    })
-}
-
-fn read_u64(bytes: &[u8], offset: usize) -> Result<u64, PrincipalContentError> {
-    Ok(u64::from_le_bytes(
-        bytes
-            .get(offset..offset.saturating_add(8))
-            .ok_or(PrincipalContentError::AccountingOverflow)?
-            .try_into()
-            .map_err(|_| PrincipalContentError::AccountingOverflow)?,
-    ))
+    super::summary::decode_summary(bytes, offset).ok_or(PrincipalContentError::AccountingOverflow)
 }
 
 fn first_differing_bit(

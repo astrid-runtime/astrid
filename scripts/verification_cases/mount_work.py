@@ -6,6 +6,78 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "recorded catalog branch schedules unrelated exit children",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "from_summary(right,right_summary),(left,right),bit)",
+            "from_summary(right,right_summary),(right,right),bit)",
+        ),
+    )
+    yield (
+        "catalog node decode ignores the recorded format version",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "        && record.format_version().get() == version.get()\n",
+            "",
+        ),
+    )
+    yield (
+        "catalog summary decodes entry count from the quota word",
+        Path("crates/astrid-storage/src/content/catalog/summary.rs"),
+        lambda source: replace_once(
+            source,
+            "        entries: u64::from_le_bytes(entries),",
+            "        entries: u64::from_le_bytes(quota),",
+        ),
+    )
+    yield (
+        "catalog branch visit loads a different owning record",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "    let Some(record) = load(root.object) else { return false; };",
+            "    let Some(record) = load(crate::ObjectId::new([0;32])) else { return false; };",
+        ),
+    )
+    yield (
+        "catalog branch exit records a different parent",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "    let out = fold_catalog_ranges(results,children.0,children.1,parent);",
+            "    let out = fold_catalog_ranges(results,children.0,children.1,crate::ObjectId::new([0;32]));",
+        ),
+    )
+    yield (
+        "catalog leaf trace records the checked range under a different node",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "    crate::catalog_leaf_reference::record_validation(results,root.object,range);",
+            "    crate::catalog_leaf_reference::record_validation(results,crate::ObjectId::new([0;32]),range);",
+        ),
+    )
+    yield (
+        "catalog branch trace enrolls a different node",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "    if !crate::catalog_leaf_reference::enter_node(seen,root.object) { return false; }",
+            "    if !crate::catalog_leaf_reference::enter_node(seen,crate::ObjectId::new([0;32])) { return false; }",
+        ),
+    )
+    yield (
+        "catalog traversal treats a failed visit as completion",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "        Ok(value) => Ok(Some(value)),\n        Err(error) => Err(error),",
+            "        Ok(value) => Ok(Some(value)),\n        Err(_) => Ok(None),",
+        ),
+    )
+    yield (
         "catalog traversal dispatch changes the exit object",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(

@@ -4,6 +4,20 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Admit only the directory metadata representation of a catalog node.
+pub(super) fn catalog_node_type(
+    record:&ObjectRecord,version:crate::storage_model::ObjectFormatVersion,
+) -> (out:bool)
+    ensures out == (record.contents().0 is Directory && record.contents().1 == version.number()
+        && record.contents().5 is Metadata),
+{
+    let kind = record.kind();
+    let class = record.class();
+    matches!(kind,crate::storage_model::ObjectKind::Directory)
+        && record.format_version().get() == version.get()
+        && matches!(class,crate::storage_model::ObjectClass::Metadata)
+}
+
 pub(super) fn file_target(record: &ObjectRecord) -> (target: Option<ObjectId>)
     ensures target == if record.contents().3.len() == 1
         && record.contents().3[0].fields().0 == b"file"@
