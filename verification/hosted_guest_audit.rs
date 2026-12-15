@@ -246,6 +246,41 @@ fn audit_index_after_recovery(
         || -> (error:u8) ensures error == unsupported, { unsupported })
 }
 
+/// Only a missing version followed by a successful rebuild publishes a version.
+fn publish_audit_index_after_recovery(
+    observed:Result<(bool,Option<&[u8]>),u8>, intended:&[u8],
+    version:Result<Option<Vec<u8>>,u8>, rebuilt:Result<(),u8>,
+) -> (out:Result<Option<(&'static str,&'static str,u8)>,u8>)
+    ensures out == match observed {
+        Err(error) => Err(error),
+        Ok((swapped,current)) => {
+            if !swapped && !(current matches Some(bytes) && bytes@ == intended@) {
+                Err(7u8)
+            } else {
+                match version {
+                    Err(error) => Err(error),
+                    Ok(Some(bytes)) => if bytes@ == seq![b'1'] { Ok(None) } else { Err(8u8) },
+                    Ok(None) => match rebuilt {
+                        Err(error) => Err(error),
+                        Ok(()) => Ok(Some(("audit:http_pending_meta","version",b'1'))),
+                    },
+                }
+            }
+        },
+    },
+{
+    if audit_index_after_recovery(observed,intended,version,b'1',7,8)? {
+        return Ok(None);
+    }
+    let write = crate::audit_binding::publish_pending_version(
+        rebuilt,"audit:http_pending_meta","version",b'1',
+        |namespace:&'static str, key:&'static str, version:u8|
+            -> (selected:(&'static str,&'static str,u8))
+            ensures selected == (namespace,key,version), { (namespace,key,version) },
+    )?;
+    Ok(Some(write))
+}
+
 /// Restart advances to the selected page cursor only after a complete append.
 fn reconciled_audit_page(results:Vec<Result<(),u8>>,count:usize,last:u64)
     -> (out:Result<Option<u64>,u8>)
