@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog parent range uses the inner child endpoints",
+        Path("crates/astrid-storage/src/content/catalog/summary.rs"),
+        lambda source: replace_once(
+            source,
+            "            min: left.min,\n            max: right.max,",
+            "            min: right.min,\n            max: left.max,",
+        ),
+    )
+    yield (
         "catalog validation records a result under a different node",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(

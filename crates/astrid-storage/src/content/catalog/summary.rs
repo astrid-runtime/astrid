@@ -45,6 +45,32 @@ impl CatalogRoot {
     }
 }
 
+/// A validated range carries exact accounting and its extreme keys.
+pub(super) struct ValidatedRange<T> {
+    pub(super) summary: CatalogSummary,
+    pub(super) min: T,
+    pub(super) max: T,
+}
+
+impl<T> ValidatedRange<T> {
+    /// Join the child totals and preserve the outer bounds in branch order.
+    pub(super) fn join(left:Self,right:Self) -> (out:Option<Self>)
+        ensures out.is_some() == (left.summary.logical_bytes + right.summary.logical_bytes <= u64::MAX
+            && left.summary.quota_bytes + right.summary.quota_bytes <= u64::MAX
+            && left.summary.entries + right.summary.entries <= u64::MAX),
+            out matches Some(r) ==> r.min == left.min && r.max == right.max
+                && r.summary.logical_bytes == left.summary.logical_bytes + right.summary.logical_bytes
+                && r.summary.quota_bytes == left.summary.quota_bytes + right.summary.quota_bytes
+                && r.summary.entries == left.summary.entries + right.summary.entries,
+    {
+        Some(Self {
+            summary: CatalogSummary::join(left.summary,right.summary)?,
+            min: left.min,
+            max: right.max,
+        })
+    }
+}
+
 /// Compare the summaries taken from both completed child slots.
 pub(super) fn child_summaries_match(
     expected_left: CatalogSummary, expected_right: CatalogSummary,

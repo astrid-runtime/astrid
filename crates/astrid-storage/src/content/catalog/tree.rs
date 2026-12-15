@@ -95,11 +95,7 @@ enum ValidationVisit {
     Exit(ObjectId, Node),
 }
 
-struct ValidatedRange {
-    summary: CatalogSummary,
-    min: ContentName,
-    max: ContentName,
-}
+type ValidatedRange = super::summary::ValidatedRange<ContentName>;
 
 pub(crate) fn root_from_record(
     object: ObjectId,
@@ -523,12 +519,8 @@ fn validate_exit(
     super::leaf_reference::record_validation(
         values,
         object,
-        ValidatedRange {
-            summary: CatalogSummary::join(left_value.summary, right_value.summary)
-                .ok_or(PrincipalContentError::AccountingOverflow)?,
-            min: left_value.min,
-            max: right_value.max,
-        },
+        ValidatedRange::join(left_value, right_value)
+            .ok_or(PrincipalContentError::AccountingOverflow)?,
     );
     Ok(())
 }
