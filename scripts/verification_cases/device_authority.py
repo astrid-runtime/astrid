@@ -13,6 +13,18 @@ def request_identity_defects():
         Path("crates/astrid-approval/src/allowance/usage.rs"),
     )
     yield (
+        "fresh session egress may suppress a startup publication failure",
+        Path("verification/hosted_retirement_recovery.rs"),
+        lambda text: replace_once(
+            text,
+            "Ok(lookup_empty_session_egress(&allowances.0,&allowances.1,owner,endpoint)),\n"
+            "        Err(error) => Err(error),",
+            "Ok(lookup_empty_session_egress(&allowances.0,&allowances.1,owner,endpoint)),\n"
+            "        Err(_) => Ok(false),",
+        ),
+        Path("verification/hosted_retirement_recovery.rs"),
+    )
+    yield (
         "session cleanup may replace the disconnecting owner",
         Path("verification/hosted_egress_reply.rs"),
         lambda text: replace_once(
