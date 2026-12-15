@@ -75,4 +75,26 @@ fn promotion(components:u64,catalog:u64,branch:u64,merged:u64,limit:u64) -> (out
 {
     quota_transition::promote(components,catalog,branch,merged,limit)
 }
+/// Bind the branch bit and both child identities to the same stored record.
+fn catalog_branch_route(record: &crate::ObjectRecord, name: &crate::ContentName)
+    -> (out: Option<crate::ObjectId>)
+    ensures out matches Some(child) ==> {
+        let r = record.contents();
+        let bit = vstd::bytes::spec_u64_from_le_bytes(r.2.subrange(1,9));
+        let key = vstd::utf8::encode_utf8(name.spelling());
+        let byte = if bit / 8 < key.len() { key[(bit / 8) as int] } else { 0u8 };
+        &&& r.2.len() >= 9
+        &&& r.3.len() == 2
+        &&& r.3[0].fields().0 == b"left"@ && r.3[0].fields().2 is Owns
+        &&& r.3[1].fields().0 == b"right"@ && r.3[1].fields().2 is Owns
+        &&& child == if byte & (0x80u8 >> (bit % 8) as u8) != 0 {
+            r.3[1].fields().1
+        } else { r.3[0].fields().1 }
+    },
+{
+    let bit = crate::catalog_leaf_reference::branch_bit(record.canonical_bytes())?;
+    let (left,right) = crate::catalog_leaf_reference::branch_targets(record)?;
+    name.catalog_child(bit,left,right)
+}
+
 }

@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog branch witness routes using a different bit than stored",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "name.catalog_child(bit,left,right)",
+            "name.catalog_child(0,left,right)",
+        ),
+    )
+    yield (
         "catalog lookup follows the child opposite the requested bit",
         Path("crates/astrid-storage/src/content/name.rs"),
         lambda source: replace_once(
