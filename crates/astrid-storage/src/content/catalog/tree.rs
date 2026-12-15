@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::content_dag::{ChunkingProfile, FORMAT_VERSION, file_wire};
 use crate::storage_model::{
     ObjectClass, ObjectFormatVersion, ObjectId, ObjectKind, ObjectRecord, ObjectReference,
-    ReferenceKind, ReferenceLabel,
+    ReferenceLabel,
 };
 
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
