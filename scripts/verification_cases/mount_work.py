@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog walk loses a hop from the observed path",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "hops = extended;",
+            "hops = Seq::empty();",
+        ),
+    )
+    yield (
         "catalog lookup step substitutes an unrelated object",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(

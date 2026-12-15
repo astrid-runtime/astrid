@@ -135,6 +135,23 @@ fn catalog_descent_decreases(parent: u64, child: u64) -> (out: Option<u64>)
     Some(u64::MAX - child)
 }
 
+type BranchHop = (crate::ObjectId,u64,crate::ObjectId);
+
+spec fn observed_catalog_path<Load>(
+    load: Load, owner: &u64, name: &crate::ContentName,
+    root: crate::ObjectId, leaf: crate::ObjectId, hops: Seq<BranchHop>,
+) -> bool
+    where Load: Fn(&u64,crate::ObjectId,&crate::ContentName)
+        -> Result<crate::catalog_leaf_reference::LookupStep<(u64,crate::ObjectId),crate::ObjectId>,()>,
+{
+    &&& if hops.len() == 0 { root == leaf } else { hops[0].0 == root && hops.last().2 == leaf }
+    &&& forall|i:int| 0 <= i < hops.len() ==> {
+        let hop = #[trigger] hops[i];
+        &&& load.ensures((owner,hop.0,name),Ok(crate::catalog_leaf_reference::LookupStep::Branch((hop.1,hop.2))))
+        &&& (i > 0 ==> hops[i-1].2 == hop.0 && hops[i-1].1 < hop.1)
+    }
+}
+
 /// Continue a validated walk under the same owner and with an advancing bit.
 /// The adapter reports the branch bit and child selected by the checked decoder.
 fn catalog_walk<Load>(
@@ -144,12 +161,16 @@ fn catalog_walk<Load>(
         -> Result<crate::catalog_leaf_reference::LookupStep<(u64,crate::ObjectId),crate::ObjectId>,()>,
     requires forall|id:crate::ObjectId| #[trigger] load.requires((owner,id,name)),
     ensures out matches Some((leaf,file)) ==>
-        load.ensures((owner,leaf,name),Ok(crate::catalog_leaf_reference::LookupStep::Done(Some(file)))),
+        load.ensures((owner,leaf,name),Ok(crate::catalog_leaf_reference::LookupStep::Done(Some(file))))
+        && exists|hops:Seq<BranchHop>| #[trigger] observed_catalog_path(load,owner,name,root,leaf,hops),
 {
     let mut current = root;
     let mut parent = None::<u64>;
+    let ghost mut hops: Seq<BranchHop> = Seq::empty();
     loop
         invariant forall|id:crate::ObjectId| #[trigger] load.requires((owner,id,name)),
+            observed_catalog_path(load,owner,name,root,current,hops),
+            parent == if hops.len() == 0 { None } else { Some(hops.last().1) },
         decreases match parent { Some(bit) => u64::MAX as int - bit as int, None => u64::MAX as int + 1 },
     {
         let step = crate::catalog_leaf_reference::lookup_step(
@@ -165,12 +186,24 @@ fn catalog_walk<Load>(
                 if !crate::catalog_leaf_reference::advances_bit(parent,bit) { return None; }
                 proof {
                     if let Some(previous) = parent { assert(previous < bit); }
+                    let extended = hops.push((current,bit,child));
+                    assert forall|i:int| 0 <= i < extended.len() implies {
+                        let hop = #[trigger] extended[i];
+                        &&& load.ensures((owner,hop.0,name),Ok(crate::catalog_leaf_reference::LookupStep::Branch((hop.1,hop.2))))
+                        &&& (i > 0 ==> extended[i-1].2 == hop.0 && extended[i-1].1 < hop.1)
+                    } by {
+                        if i < hops.len() { assert(extended[i] == hops[i]); }
+                    };
+                    assert(observed_catalog_path(load,owner,name,root,child,extended));
+                    hops = extended;
                 }
                 parent = Some(bit);
                 current = child;
             },
-            crate::catalog_leaf_reference::LookupStep::Done(file) =>
-                return match file { Some(file) => Some((current,file)), None => None },
+            crate::catalog_leaf_reference::LookupStep::Done(file) => {
+                assert(observed_catalog_path(load,owner,name,root,current,hops));
+                return match file { Some(file) => Some((current,file)), None => None };
+            },
         }
     }
 }
