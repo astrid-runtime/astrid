@@ -9,7 +9,7 @@ use crate::storage_model::{
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
 use super::leaf_reference::{LookupStep, lookup_step};
-use super::{CatalogRoot, CatalogSummary};
+use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
 const CATALOG_VERSION: ObjectFormatVersion = match ObjectFormatVersion::new(2) {
     Some(version) => version,
@@ -27,12 +27,6 @@ const RIGHT_LABEL: &[u8] = b"right";
 pub(crate) struct CatalogValue {
     pub(crate) file: ObjectId,
     pub(crate) logical_bytes: u64,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CatalogValidation {
-    pub(crate) root: Option<ObjectId>,
-    pub(crate) summary: CatalogSummary,
 }
 
 #[derive(Debug)]
@@ -445,16 +439,8 @@ fn validate_catalog_root(
     let validated = values
         .remove(&root.object)
         .ok_or_else(|| invalid(root.object, "content catalog root was not validated"))?;
-    if !values.is_empty() || validated.summary != root.summary {
-        return Err(invalid(
-            root.object,
-            "content catalog validation is incomplete",
-        ));
-    }
-    Ok(CatalogValidation {
-        root: Some(root.object),
-        summary: validated.summary,
-    })
+    root.finish_validation(values.is_empty(), validated.summary)
+        .ok_or_else(|| invalid(root.object, "content catalog validation is incomplete"))
 }
 
 fn validate_enter(
@@ -524,7 +510,12 @@ fn validate_exit(
     let left_value = values
         .remove(&left.object)
         .ok_or_else(|| invalid(object, "content catalog left child is missing"))?;
-    if left_value.summary != left.summary || right_value.summary != right.summary {
+    if !super::summary::child_summaries_match(
+        left.summary,
+        right.summary,
+        left_value.summary,
+        right_value.summary,
+    ) {
         return Err(invalid(object, "content catalog child totals disagree"));
     }
     validate_partition(object, *bit, &left_value, &right_value)?;

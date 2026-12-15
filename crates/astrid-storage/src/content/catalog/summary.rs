@@ -24,6 +24,37 @@ impl CatalogRoot {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CatalogValidation {
+    pub(crate) root: Option<crate::storage_model::ObjectId>,
+    pub(crate) summary: CatalogSummary,
+}
+
+impl CatalogRoot {
+    /// Accept validation only when the walk consumed every pending result and
+    /// returned the summary of this root.
+    pub(super) fn finish_validation(self, remaining_empty: bool, summary: CatalogSummary)
+        -> (out: Option<CatalogValidation>)
+        ensures out == if remaining_empty && summary == self.summary {
+            Some(CatalogValidation {root: Some(self.object), summary})
+        } else { None },
+    {
+        if remaining_empty && summary.matches(self.summary) {
+            Some(CatalogValidation {root: Some(self.object), summary})
+        } else { None }
+    }
+}
+
+/// Compare the summaries taken from both completed child slots.
+pub(super) fn child_summaries_match(
+    expected_left: CatalogSummary, expected_right: CatalogSummary,
+    actual_left: CatalogSummary, actual_right: CatalogSummary,
+) -> (out: bool)
+    ensures out == (expected_left == actual_left && expected_right == actual_right),
+{
+    expected_left.matches(actual_left) && expected_right.matches(actual_right)
+}
+
 /// Bind a cached validation to the exact catalog object being decoded.
 pub(crate) fn matches_root(expected: crate::storage_model::ObjectId, observed: Option<crate::storage_model::ObjectId>) -> (out: bool)
     ensures out == (observed == Some(expected)),

@@ -6,6 +6,24 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog validation ignores the right child summary",
+        Path("crates/astrid-storage/src/content/catalog/summary.rs"),
+        lambda source: replace_once(
+            source,
+            "    expected_left.matches(actual_left) && expected_right.matches(actual_right)",
+            "    expected_left.matches(actual_left)",
+        ),
+    )
+    yield (
+        "catalog validation accepts an unfinished traversal",
+        Path("crates/astrid-storage/src/content/catalog/summary.rs"),
+        lambda source: replace_once(
+            source,
+            "        if remaining_empty && summary.matches(self.summary) {",
+            "        if summary.matches(self.summary) {",
+        ),
+    )
+    yield (
         "decoded catalog root substitutes an object identity",
         Path("crates/astrid-storage/src/content/catalog/summary.rs"),
         lambda source: replace_once(
