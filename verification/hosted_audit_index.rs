@@ -3,6 +3,9 @@ use crate::audit_binding::{Coordinates, Index};
 use vstd::prelude::*;
 use vstd::string::StringSliceAdditionalSpecFns;
 
+#[path = "hosted_audit_index/checkpoint_scan.rs"]
+mod checkpoint_scan;
+
 verus! {
 struct Record<'a> {
     entry: u128,

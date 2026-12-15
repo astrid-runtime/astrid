@@ -53,6 +53,14 @@ def audit_index_binding():
     binding = Path("crates/astrid-audit/src/storage/binding.rs")
     consumer = Path("verification/hosted_audit_index.rs")
     census = Path("crates/astrid-audit/src/storage/binding/census.rs")
+    scan = Path("verification/hosted_audit_index/checkpoint_scan.rs")
+    yield (
+        "audit checkpoint traversal can omit its selected root", scan,
+        lambda text: replace_once(
+            text, "scan_interval(root,start,end,fetch)", "scan_interval(None,start,end,fetch)",
+        ),
+        scan,
+    )
     yield (
         "audit checkpoint decoder can read another owner during a durable retry", consumer,
         lambda text: replace_once(
