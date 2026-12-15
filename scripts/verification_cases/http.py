@@ -7,6 +7,13 @@ from .common import replace_once
 def defects():
     admission = Path("crates/astrid-kernel/src/audit_sink/admission_state.rs")
     yield (
+        "HTTP audit batch settlement can discard submitted slots", admission,
+        lambda s: replace_once(
+            s, "ensures out.0@ == slots@,", "ensures out.0@.len() == slots@.len(),",
+        ),
+        Path("verification/hosted_guest_audit.rs"),
+    )
+    yield (
         "HTTP completion can retain a failed append observer", admission,
         lambda s: replace_once(
             s, "ensures taken == *old(observer), final(observer).is_none(),",

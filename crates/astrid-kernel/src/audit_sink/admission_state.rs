@@ -92,6 +92,18 @@ pub(super) fn batch_outcome<T, E>(results: Vec<Result<T, E>>, expected: usize)
     BatchOutcome::Complete
 }
 
+/// Preserve every submitted slot across the append outcome decision.
+pub(super) fn audit_batch_settlement<S,T,E>(slots:Vec<S>, results:Vec<Result<T,E>>)
+    -> (out:(Vec<S>,BatchOutcome<E>))
+    ensures out.0@ == slots@,
+        (out.1 is WrongCount) == (results@.len() != slots@.len()),
+        (out.1 is Complete) == (results@.len() == slots@.len()
+            && forall|i:int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()),
+{
+    let expected = slots.len();
+    (slots,batch_outcome(results,expected))
+}
+
 /// Select the last authenticated receipt as the candidate cursor.
 pub(super) fn recovery_page_cursor<R,C,Select:FnOnce(&R)->C>(
     page:&[R],select:Select,

@@ -18,7 +18,7 @@ use astrid_storage::ScopedKvStore;
 use tracing::warn;
 
 use super::HostAuditPolicy;
-use super::admission_state::{BatchOutcome, batch_outcome, completion_ack};
+use super::admission_state::{BatchOutcome, audit_batch_settlement, completion_ack};
 use super::lane::{AdmitTicket, Lanes, Lifecycle, Slot, SlotKind, gap_entry};
 use super::marker::{GapDuty, LaneMarker};
 
@@ -367,7 +367,9 @@ impl Writer<'_> {
                     .audit_log
                     .append_batch_with_attribution(requests),
             );
-            let error = match batch_outcome(results, slots.len()) {
+            let (observed, outcome) = audit_batch_settlement(slots, results);
+            slots = observed;
+            let error = match outcome {
                 BatchOutcome::Complete => {
                     self.settle(slots);
                     return true;

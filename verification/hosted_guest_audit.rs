@@ -49,6 +49,18 @@ fn failed_http_completion(observer:Option<u64>) -> (out:(Option<u64>,Option<u64>
     (taken,pending,completion_ack(taken,false,|_:u64| ()))
 }
 
+/// Both settlement and retry refer to the original ordered batch.
+fn preserve_http_completion_batch(slots:Vec<u128>, results:Vec<Result<(),u8>>)
+    -> (out:(Vec<u128>,bool))
+    ensures out.0@ == slots@,
+        out.1 == (results@.len() == slots@.len() &&
+            forall|i:int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()),
+{
+    use crate::audit_admission_state::{audit_batch_settlement,BatchOutcome};
+    let (selected,outcome) = audit_batch_settlement(slots,results);
+    (selected,matches!(outcome,BatchOutcome::Complete))
+}
+
 fn audit_admission_abandonment_is_terminal(written: Result<(), String>) -> (next: Option<crate::audit_admission_state::AdmitState>)
     ensures next.is_none(),
 {
