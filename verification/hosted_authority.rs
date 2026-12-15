@@ -123,6 +123,8 @@ mod storage_fields;
 mod hosted_file_descriptor;
 #[path = "../crates/astrid-storage/src/content/catalog/summary.rs"]
 mod catalog_summary;
+#[path = "../crates/astrid-storage/src/content/catalog/leaf_reference.rs"]
+mod catalog_leaf_reference;
 mod hosted_catalog_charge;
 #[path = "../crates/astrid-storage/src/content/store/quota_transition.rs"]
 mod quota_transition;

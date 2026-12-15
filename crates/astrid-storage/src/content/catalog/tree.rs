@@ -724,13 +724,8 @@ fn decode_leaf(object: ObjectId, record: &ObjectRecord) -> Result<Node, Principa
             "content catalog leaf name length disagrees",
         ));
     }
-    let reference = &record.references()[0];
-    if reference.kind() != ReferenceKind::Owns || reference.label().as_bytes() != FILE_LABEL {
-        return Err(invalid(
-            object,
-            "content catalog leaf has invalid file reference",
-        ));
-    }
+    let file = super::leaf_reference::file_target(record)
+        .ok_or_else(|| invalid(object, "content catalog leaf has invalid file reference"))?;
     if record.logical_bytes() != logical_bytes {
         return Err(invalid(
             object,
@@ -741,7 +736,7 @@ fn decode_leaf(object: ObjectId, record: &ObjectRecord) -> Result<Node, Principa
     Ok(Node::Leaf {
         name,
         value: CatalogValue {
-            file: reference.target(),
+            file,
             logical_bytes,
         },
     })

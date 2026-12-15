@@ -1,5 +1,8 @@
 //! Canonical path-copy catalog for principal-owned named content.
 
+use crate::storage_model::{ObjectId, ObjectRecord};
+
+mod leaf_reference;
 mod legacy;
 mod summary;
 mod tree;

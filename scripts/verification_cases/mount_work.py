@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog leaf accepts another owning reference label",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            'let label = b"file".as_slice();',
+            'let label = b"state".as_slice();',
+        ),
+    )
+    yield (
         "catalog branch routing reads bits in reverse order",
         Path("crates/astrid-storage/src/content/name.rs"),
         lambda source: replace_once(
