@@ -8,6 +8,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume extent copy loses the clipped source offset",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "physical.checked_add(first.saturating_sub(start))", "physical.checked_add(0)"),
+    )
+    yield (
         "volume streaming skips the read chunk",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "hash_and_write(sink,part)?;", "hash_and_write(sink,&[])?;"),

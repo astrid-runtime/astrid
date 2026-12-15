@@ -3,6 +3,32 @@ use vstd::prelude::*;
 
 verus! {
 
+pub(super) enum ExtentError { Physical, Destination, Length, End }
+
+/// Translate the intersection of a logical extent and a read into one copy.
+pub(super) fn extent_slice(start:u64,stop:u64,physical:u64,offset:u64,end:u64)
+    -> (out:Result<Option<(u64,usize,usize)>,ExtentError>)
+    ensures match out {
+        Ok(None)=>(if start>offset {start} else {offset}) >= (if stop<end {stop} else {end}),
+        Ok(Some((at,from,to)))=>{
+            let first=if start>offset {start} else {offset};
+            let last=if stop<end {stop} else {end};
+            first<last && at==physical as int+first-start
+                && from==first as int-offset && to==last as int-offset
+        },
+        Err(_)=>true,
+    },
+{
+    let first=start.max(offset);
+    let last=stop.min(end);
+    if first>=last { return Ok(None); }
+    let at=physical.checked_add(first.saturating_sub(start)).ok_or(ExtentError::Physical)?;
+    let from=usize::try_from(first.saturating_sub(offset)).map_err(|_| ExtentError::Destination)?;
+    let length=usize::try_from(last.saturating_sub(first)).map_err(|_| ExtentError::Length)?;
+    let to=from.checked_add(length).ok_or(ExtentError::End)?;
+    Ok(Some((at,from,to)))
+}
+
 pub(super) trait StreamOutput {
     type Error;
     spec fn hashed(&self) -> Seq<u8>;
