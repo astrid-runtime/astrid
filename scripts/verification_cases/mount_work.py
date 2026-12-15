@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "scheduled leaf records an unchecked parent summary",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "    if !summary.matches(expected) { return None; }\n",
+            "",
+        ),
+    )
+    yield (
         "catalog leaf decode ignores its record logical length",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(

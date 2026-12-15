@@ -4,6 +4,7 @@ use crate::quota_transition::{self, Refusal};
 use vstd::prelude::*;
 
 mod captured_source;
+mod leaf_visit;
 
 verus! {
 fn extend(branch: CatalogSummary, name: &[u8], logical: u64) -> (out: Option<CatalogSummary>)
@@ -511,7 +512,7 @@ fn fold_catalog_ranges<T>(
 /// Account a named catalog leaf only after its exact file descriptor agrees.
 fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
     leaf:&crate::ObjectRecord,name:&crate::ContentName,version:crate::ObjectFormatVersion,
-    decode:Decode,load:Load,profile:Profile,
+    expected:CatalogSummary,decode:Decode,load:Load,profile:Profile,
 ) -> (out:Option<(crate::ObjectId,crate::catalog_summary::ValidatedRange<crate::ContentName>)>)
     where Decode:FnOnce(&[u8])->Option<crate::ContentName>,
         Load:FnOnce(crate::ObjectId)->Result<crate::ObjectRecord,E>,
@@ -525,6 +526,7 @@ fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
         let logical = leaf.contents().4;
         &&& catalog_leaf_file(*leaf,name,file)
         &&& range.min.spelling() == name.spelling() && range.max.spelling() == name.spelling()
+        &&& range.summary == expected
         &&& range.summary.logical_bytes == logical && range.summary.entries == 1
         &&& range.summary.quota_bytes == logical + vstd::utf8::encode_utf8(name.spelling()).len()
         &&& exists|record:crate::ObjectRecord,h:crate::file_wire::Header,p:P|
@@ -537,6 +539,7 @@ fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
     let file = lookup_catalog_leaf(leaf,name,decode)?;
     let logical = leaf.logical_bytes();
     let summary = crate::catalog_summary::CatalogSummary::leaf(name.as_str().as_bytes(),logical)?;
+    if !summary.matches(expected) { return None; }
     let check = |id:crate::ObjectId,len:u64| -> (out:Result<(),crate::file_wire::LengthError<E,E>>)
         requires id == file, len == logical,
         ensures out.is_ok() ==> exists|r:crate::ObjectRecord,h:crate::file_wire::Header,p:P|
