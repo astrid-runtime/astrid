@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mounted committed reply flushes an incomplete frame",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "    if !complete { return None; }\n    let ack = crate::lease_model::replay::poll_committed_mount_reply(",
+            "    let ack = crate::lease_model::replay::poll_committed_mount_reply(",
+        ),
+    )
+    yield (
         "mounted committed reply ignores the sampled lease expiry",
         Path("verification/hosted_lease_replay.rs"),
         lambda source: replace_once(

@@ -366,6 +366,28 @@ fn expired_mount_notice_flushes_only_if_fixed(
     Some((marker,sent))
 }
 
+/// A committed receipt still needs a bound, live flush after the full frame.
+fn flush_committed_mount_reply(
+    gate:&crate::runtime_work_state::State, lease:u64, request:u64,
+    row:(u64,Result<crate::commit_outcome::CommitOutcome,u64>), selected:u64,
+    interrupted:bool, live_at_flush:bool, extent:u64, stale_message:&str,
+    prefix:&[u8;4],body:&[u8],counts:&[usize],
+) -> (out:Option<((u64,u64,crate::RootState,u64),Ghost<Seq<u8>>)>)
+    ensures out matches Some((ack,sent)) ==>
+        !gate.parts().0 && live_at_flush && !interrupted && selected == row.0
+        && (row.1 matches Ok(receipt) && ack == (lease,request,receipt.binding().0,extent))
+        && sent@ == prefix@ + body@,
+        gate.parts().0 || !live_at_flush || interrupted || selected != row.0 || row.1.is_err()
+            ==> out.is_none(),
+{
+    let (complete,sent) = mount_reply_write_trace(prefix,body,counts)?;
+    if !complete { return None; }
+    let ack = crate::lease_model::replay::poll_committed_mount_reply(
+        gate,lease,request,row,selected,interrupted,live_at_flush,extent,stale_message,
+    )?;
+    Some((ack,sent))
+}
+
 fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)
     ensures accepted == if length <= limit && length as int <= u32::MAX as int {
         Some(length)

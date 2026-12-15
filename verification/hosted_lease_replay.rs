@@ -203,7 +203,7 @@ fn mounted_group_acknowledgement<D,P,F>(
 
 /// A committed root can outlive reply delivery. The transport observes a
 /// success only for the selected lease, request and extent while the gate is live.
-fn poll_committed_mount_reply(
+pub(crate) fn poll_committed_mount_reply(
     gate:&crate::runtime_work_state::State,lease:u64,request:u64,
     row:(u64,StorageResult),selected:u64,interrupted:bool,live:bool,
     extent:u64,stale_message:&str,
