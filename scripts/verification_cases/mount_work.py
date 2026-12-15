@@ -19,8 +19,8 @@ def consumer_defects():
         Path("verification/hosted_workspace_references.rs"),
         lambda source: replace_once(
             source,
-            "    crate::hosted_header_components::catalog_from_state(owner,root,&graph.state,catalog,charge)",
-            "    crate::hosted_header_components::catalog_from_state(owner,root,&graph.commit,catalog,charge)",
+            "    let out = crate::hosted_header_components::catalog_from_state(owner,root,&graph.state,catalog,charge);",
+            "    let out = crate::hosted_header_components::catalog_from_state(owner,root,&graph.commit,catalog,charge);",
         ),
     )
     yield (
@@ -28,8 +28,8 @@ def consumer_defects():
         Path("verification/hosted_workspace_references.rs"),
         lambda source: replace_once(
             source,
-            "            recovered,reader,index,p,id,format,hash,identify,",
-            "            recovered,reader,index,p,ObjectId::new([0;32]),format,hash,identify,",
+            "            recovered,reader,index,p,id,format,hash,identify,\n        ) {\n            Ok(Some(record)) => Ok(record),",
+            "            recovered,reader,index,p,ObjectId::new([0;32]),format,hash,identify,\n        ) {\n            Ok(Some(record)) => Ok(record),",
         ),
     )
     yield (

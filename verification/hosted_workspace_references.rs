@@ -346,7 +346,16 @@ fn cold_catalog_from_arena<M,H,I,F,Q>(
 {
     let root = crate::root_transition::published(&recovered.roots,owner)?;
     let graph = cold_graph_from_arena(recovered,owner,version,reader,index,format,hash,identify)?;
-    crate::hosted_header_components::catalog_from_state(owner,root,&graph.state,catalog,charge)
+    let out = crate::hosted_header_components::catalog_from_state(owner,root,&graph.state,catalog,charge);
+    proof {
+        if let Some(value) = out {
+            assert(exists|i:int| 0 <= i < graph.state.contents().3.len()
+                && ((#[trigger] graph.state.contents().3[i]).fields() matches (label,id,kind)
+                    && label == b"content"@ && kind == ReferenceKind::Owns
+                    && catalog.ensures((owner,id,root),Ok(value))));
+        }
+    }
+    out
 }
 
 /// Resolve a file from the recovered catalog edge and exact decoded leaf.
@@ -391,6 +400,61 @@ fn cold_file_from_arena<M,H,I,F,Q,Fetch,Decode>(
         }
     }
     out
+}
+
+/// Tie the successful branch and leaf loads to retained arena records.
+fn cold_file_from_retained_arena<M,H,I,F,Q,Decode>(
+    recovered:&crate::hosted_recovered_roots::Loaded<u64>,owner:&u64,name:&crate::ContentName,
+    version:crate::ObjectFormatVersion,reader:&crate::read_admission::Reader<M>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    format:crate::indexed_frame::Format,hash:H,identify:I,catalog:F,charge:Q,decode:Decode,
+) -> (out:Option<(ObjectId,ObjectId)>)
+    where M:crate::positional_read::Media,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        I:Fn(&crate::ObjectRecord)->[u8;32]+Copy,
+        F:Fn(&u64,ObjectId,crate::RootState)->Result<ObjectId,()>,
+        Q:Fn(&u64,crate::header_components::Charge,&ObjectReference,crate::RootState)->Result<u64,()>,
+        Decode:Fn(&[u8])->Option<crate::ContentName>+Copy,
+    requires crate::hosted_recovered_roots::retained(recovered,reader.file.image(),index@,format.scheme),
+        vstd::std_specs::btree::btree_map_inv(index),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|id:ObjectId,root:crate::RootState| #[trigger] catalog.requires((owner,id,root)),
+        forall|k:crate::header_components::Charge,r:&ObjectReference,root:crate::RootState|
+            #[trigger] charge.requires((owner,k,r,root)),
+        forall|bytes:&[u8]| #[trigger] decode.requires((bytes,)),
+        forall|bytes:&[u8],key:crate::ContentName| #[trigger] decode.ensures((bytes,),Some(key)) ==>
+            vstd::utf8::encode_utf8(key.spelling()) == bytes@,
+    ensures out matches Some((leaf,file)) ==> recovered.records@.contains_key(leaf)
+        && exists|record:crate::ObjectRecord| #[trigger] crate::hosted_catalog_charge::catalog_leaf_file(record,name,file)
+            && record.same_contents(&recovered.records@[leaf]),
+{
+    let fetch = |p:&u64,id:ObjectId| -> (out:Result<Option<crate::ObjectRecord>,()>)
+        ensures out matches Ok(Some(record)) ==> recovered.records@.contains_key(id)
+            && record.same_contents(&recovered.records@[id]),
+    {
+        if !recovered.records.contains_key(&id) { return Ok(None); }
+        match crate::hosted_recovered_roots::cold_read_retained(
+            recovered,reader,index,p,id,format,hash,identify,
+        ) {
+            Ok(Some(record)) => {
+                let copy = record.owned_record();
+                proof {
+                    let retained = recovered.records@[id];
+                    assert forall|i:int| 0 <= i < copy.contents().3.len() implies
+                        (#[trigger] copy.contents().3[i]).fields() == retained.contents().3[i].fields() by {
+                        assert(copy.contents().3[i].fields() == record.contents().3[i].fields());
+                        assert(record.contents().3[i].fields() == retained.contents().3[i].fields());
+                    };
+                    assert(copy.same_contents(&retained));
+                }
+                Ok(Some(copy))
+            },
+            Ok(None) => Ok(None),
+            Err(_) => Err(()),
+        }
+    };
+    cold_file_from_arena(recovered,owner,name,version,reader,index,format,hash,identify,catalog,charge,fetch,decode)
 }
 
 /// A cache offer preserves the catalog attached to this owner and committed root.
