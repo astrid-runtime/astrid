@@ -153,6 +153,94 @@ fn mount_reply_write_trace(prefix: &[u8; 4], body: &[u8], counts: &[usize])
     Some((complete, Ghost(sent)))
 }
 
+// One transcript entry for each synchronous wake, including Pending and a
+// waiter dropped before polling. The native adapters supply these observations.
+struct MountReplyWake {
+    cancelled: bool,
+    sealed: bool,
+    within_idle: bool,
+    now: Option<u64>,
+    count: Option<usize>,
+}
+
+impl MountReplyWake {
+    spec fn permits(&self, expires: u64) -> bool {
+        !self.cancelled && !self.sealed && (storage_callback::ClockObservation {
+            within_idle: self.within_idle, now: self.now, expires,
+        }).valid()
+    }
+}
+
+// Each wake is gated before it can advance the cursor. The flush uses the
+// same gate and deadline even if earlier wakes had already sent every byte.
+fn flush_mount_reply_wakes(
+    gate: &mut crate::runtime_work_state::State,
+    deadline: &mut storage_callback::IdleDeadline<u64>,
+    prefix: &[u8; 4], body: &[u8], writes: &[MountReplyWake], flush: &MountReplyWake,
+) -> (result: Option<Ghost<Seq<u8>>>)
+    ensures
+        result matches Some(sent) ==> {
+            &&& sent@ == prefix@ + body@
+            &&& !old(gate).parts().0 && !final(gate).parts().0
+            &&& old(deadline).monotonic.is_some()
+            &&& flush.permits(old(deadline).epoch_secs)
+            &&& forall|i: int| 0 <= i < writes@.len()
+                ==> (#[trigger] writes@[i]).permits(old(deadline).epoch_secs)
+        },
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+{
+    let mut cursor = storage_callback::ReplyCursor::new(prefix,body);
+    let ghost frame = prefix@ + body@;
+    let ghost mut sent = Seq::<u8>::empty();
+    for i in 0..writes.len()
+        invariant
+            sent + cursor.remaining() == frame,
+            !gate.parts().0 || i == 0,
+            deadline.monotonic.is_some() || i == 0,
+            deadline.monotonic.is_some() ==> old(deadline).monotonic.is_some(),
+            !gate.parts().0 ==> !old(gate).parts().0,
+            deadline.epoch_secs == old(deadline).epoch_secs,
+            forall|j: int| 0 <= j < i ==> (#[trigger] writes@[j]).permits(deadline.epoch_secs),
+    {
+        let wake = &writes[i];
+        if wake.cancelled { return None; }
+        if wake.sealed { gate.close(); }
+        let offered = cursor.next()?;
+        gate.while_open(|| ())?;
+        let count = deadline.observe_then_poll(wake.within_idle,wake.now,
+            || -> (sample: Option<usize>) ensures sample == wake.count { wake.count })?;
+        assert(!wake.sealed);
+        assert(wake.permits(deadline.epoch_secs));
+        if let Some(count) = count {
+            let ghost previous = cursor.remaining();
+            let Ok(advanced) = cursor.accept_write(count) else { return None; };
+            assert(count <= offered.len());
+            assert(offered@.len() == offered.len());
+            assert(offered@.len() <= previous.len());
+            assert(offered@ == previous.take(offered.len() as int));
+            assert forall|j: int| 0 <= j < count implies offered@[j] == previous[j] by {
+                assert(offered@[j] == previous.take(offered.len() as int)[j]);
+                assert(previous.take(offered.len() as int)[j] == previous[j]);
+            }
+            assert(offered@.take(count as int) =~= previous.take(count as int));
+            assert(previous.take(count as int) + advanced.remaining() =~= previous);
+            proof {
+                sent = sent + offered@.take(count as int);
+                assert(sent + advanced.remaining() =~= frame);
+            }
+            cursor = advanced;
+        }
+    }
+    if cursor.next().is_some() || flush.cancelled { return None; }
+    if flush.sealed { gate.close(); }
+    gate.while_open(|| ())?;
+    deadline.observe_then_poll(flush.within_idle,flush.now,|| ())?;
+    assert(!flush.sealed);
+    assert(flush.permits(deadline.epoch_secs));
+    assert(sent =~= frame);
+    Some(Ghost(sent))
+}
+
 // Even a completely written frame still needs an open work gate at flush.
 fn mount_reply_flush_requires_complete_frame<R, Flush>(
     prefix: &[u8; 4], body: &[u8], counts: &[usize],

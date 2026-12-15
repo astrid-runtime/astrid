@@ -8,6 +8,15 @@ from .common import LEASE_CALLBACK, replace_once
 def consumer_defects():
     yield from mount_write_catalog.consumer_defects()
     yield (
+        "resumed mount reply flush ignores the sampled idle cutoff",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "    deadline.observe_then_poll(flush.within_idle,flush.now,|| ())?;",
+            "    deadline.observe_then_poll(true,flush.now,|| ())?;",
+        ),
+    )
+    yield (
         "mount predecessor catalog folds a detached state reference list",
         Path("verification/hosted_header_components.rs"),
         lambda source: replace_once(
