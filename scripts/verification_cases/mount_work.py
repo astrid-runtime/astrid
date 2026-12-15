@@ -43,11 +43,11 @@ def consumer_defects():
     )
     yield (
         "catalog branch exit records a different parent",
-        Path("verification/hosted_catalog_charge.rs"),
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
             source,
-            "    crate::catalog_leaf_reference::record_validation(results,parent,joined);\n    assert(walk_transition",
-            "    crate::catalog_leaf_reference::record_validation(results,crate::ObjectId::new([0;32]),joined);\n    assert(walk_transition",
+            "    record_validation(results,parent,joined);",
+            "    record_validation(results,ObjectId::new([0;32]),joined);",
         ),
     )
     yield (
@@ -196,11 +196,11 @@ def consumer_defects():
     )
     yield (
         "catalog branch exit bypasses the checked partition",
-        Path("verification/hosted_catalog_charge.rs"),
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
             source,
-            "    if crate::catalog_leaf_reference::check_catalog_partition(bit,&l,&r) != Some(true) {return false;}",
-            "    let _ = crate::catalog_leaf_reference::check_catalog_partition(bit,&l,&r);",
+            "    if !check_catalog_partition(bit,&l,&r).ok_or(BranchExitError::Overflow)? {",
+            "    if false {",
         ),
     )
     yield (

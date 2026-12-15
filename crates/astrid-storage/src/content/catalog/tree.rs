@@ -8,7 +8,7 @@ use crate::storage_model::{
 
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
-use super::leaf_reference::{LookupStep, lookup_step};
+use super::leaf_reference::{BranchExitError, LookupStep, lookup_step};
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
 const CATALOG_VERSION: ObjectFormatVersion = match ObjectFormatVersion::new(2) {
@@ -501,40 +501,23 @@ fn validate_exit(
     else {
         return Err(invalid(object, "invalid content catalog traversal state"));
     };
-    let right_value = super::leaf_reference::take_validation(values, right.object)
-        .ok_or_else(|| invalid(object, "content catalog right child is missing"))?;
-    let left_value = super::leaf_reference::take_validation(values, left.object)
-        .ok_or_else(|| invalid(object, "content catalog left child is missing"))?;
-    if !super::summary::child_summaries_match(
-        left.summary,
-        right.summary,
-        left_value.summary,
-        right_value.summary,
-    ) {
-        return Err(invalid(object, "content catalog child totals disagree"));
-    }
-    validate_partition(object, *bit, &left_value, &right_value)?;
-    super::leaf_reference::record_validation(
-        values,
-        object,
-        ValidatedRange::join(left_value, right_value)
-            .ok_or(PrincipalContentError::AccountingOverflow)?,
-    );
-    Ok(())
-}
-
-fn validate_partition(
-    object: ObjectId,
-    bit: u64,
-    left: &ValidatedRange,
-    right: &ValidatedRange,
-) -> Result<(), PrincipalContentError> {
-    let canonical = super::leaf_reference::check_catalog_partition(bit, left, right)
-        .ok_or(PrincipalContentError::AccountingOverflow)?;
-    if !canonical {
-        return Err(invalid(object, "content catalog branch is not canonical"));
-    }
-    Ok(())
+    super::leaf_reference::finish_catalog_branch(values, object, *left, *right, *bit).map_err(
+        |error| match error {
+            BranchExitError::MissingRight => {
+                invalid(object, "content catalog right child is missing")
+            },
+            BranchExitError::MissingLeft => {
+                invalid(object, "content catalog left child is missing")
+            },
+            BranchExitError::ChildTotals => {
+                invalid(object, "content catalog child totals disagree")
+            },
+            BranchExitError::Partition => {
+                invalid(object, "content catalog branch is not canonical")
+            },
+            BranchExitError::Overflow => PrincipalContentError::AccountingOverflow,
+        },
+    )
 }
 
 fn validate_file_length(

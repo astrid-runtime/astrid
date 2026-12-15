@@ -1,5 +1,5 @@
 //! Resolve the owning file edge of a decoded catalog leaf.
-use super::summary::ValidatedRange;
+use super::summary::{CatalogRoot, ValidatedRange, child_summaries_match};
 use super::{ContentName, ObjectId, ObjectRecord};
 use vstd::prelude::*;
 
@@ -350,6 +350,51 @@ pub(super) fn take_validation<V>(
         out == if old(results)@.contains_key(id) {Some(old(results)@[id])} else {None},
 {
     results.remove(&id)
+}
+
+pub(super) enum BranchExitError {
+    MissingRight,
+    MissingLeft,
+    ChildTotals,
+    Partition,
+    Overflow,
+}
+
+/// Replace the two exact validated children with their checked parent.
+pub(super) fn finish_catalog_branch(
+    results:&mut std::collections::BTreeMap<ObjectId,ValidatedRange<ContentName>>,
+    parent:ObjectId,left:CatalogRoot,right:CatalogRoot,bit:u64,
+) -> (out:Result<(),BranchExitError>)
+    requires vstd::std_specs::btree::btree_map_inv(old(results)),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures vstd::std_specs::btree::btree_map_inv(final(results)),
+        out is Ok ==> {
+            let before = old(results)@;
+            let l = before[left.object];
+            let r = before[right.object];
+            let joined = final(results)@[parent];
+            &&& left.object != right.object
+            &&& before.contains_key(left.object) && before.contains_key(right.object)
+            &&& l.summary == left.summary && r.summary == right.summary
+            &&& canonical_partition(bit,&l,&r)
+            &&& final(results)@ == before.remove(right.object).remove(left.object).insert(parent,joined)
+            &&& joined.min == l.min && joined.max == r.max
+            &&& joined.summary.logical_bytes == l.summary.logical_bytes + r.summary.logical_bytes
+            &&& joined.summary.quota_bytes == l.summary.quota_bytes + r.summary.quota_bytes
+            &&& joined.summary.entries == l.summary.entries + r.summary.entries
+        },
+{
+    let r = take_validation(results,right.object).ok_or(BranchExitError::MissingRight)?;
+    let l = take_validation(results,left.object).ok_or(BranchExitError::MissingLeft)?;
+    if !child_summaries_match(left.summary,right.summary,l.summary,r.summary) {
+        return Err(BranchExitError::ChildTotals);
+    }
+    if !check_catalog_partition(bit,&l,&r).ok_or(BranchExitError::Overflow)? {
+        return Err(BranchExitError::Partition);
+    }
+    let joined = ValidatedRange::join(l,r).ok_or(BranchExitError::Overflow)?;
+    record_validation(results,parent,joined);
+    Ok(())
 }
 
 /// A completed lookup returns its result; a branch supplies the next object.

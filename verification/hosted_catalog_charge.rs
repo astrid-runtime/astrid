@@ -817,14 +817,9 @@ fn exit_catalog_branch(
 {
     let Some(visit) = crate::catalog_leaf_reference::next_validation(stack) else { unreachable!() };
     let crate::catalog_leaf_reference::ValidationVisit::Exit(parent,(left,right,bit)) = visit else { unreachable!() };
-    let Some(r) = crate::catalog_leaf_reference::take_validation(results,right.object) else {return false};
-    let Some(l) = crate::catalog_leaf_reference::take_validation(results,left.object) else {return false};
-    if !crate::catalog_summary::child_summaries_match(left.summary,right.summary,l.summary,r.summary) {return false;}
-    if crate::catalog_leaf_reference::check_catalog_partition(bit,&l,&r) != Some(true) {return false;}
-    let Some(joined) = crate::catalog_summary::ValidatedRange::join(l,r) else {return false};
-    crate::catalog_leaf_reference::record_validation(results,parent,joined);
+    let out = crate::catalog_leaf_reference::finish_catalog_branch(results,parent,left,right,bit).is_ok();
     assert(walk_transition(old(stack)@,WalkEvent::Exit(parent,(left,right,bit)),stack@));
-    true
+    out
 }
 
 /// Decode the split and children from the record loaded for this exact visit.
