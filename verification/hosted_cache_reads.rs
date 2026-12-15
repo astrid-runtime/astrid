@@ -550,4 +550,17 @@ fn fill_point<C>(owner:u64,namespace:&[u8],logical:&[u8],
     assert(cache.ensures((&owner,address,sample.unwrap(),&value),()));
     Ok(value)
 }
+/// The concrete projection-key update preserves peer keys, and the same key
+/// subsequently retrieves the full inserted entry.
+fn replace_and_read_projection<V:Copy>(
+    table: &mut std::collections::BTreeMap<u64,V>, key:u64, value:V,
+) -> (out:Option<V>)
+    requires vstd::std_specs::btree::btree_map_inv(old(table)),
+    ensures vstd::std_specs::btree::btree_map_inv(final(table)),
+        final(table)@ == old(table)@.insert(key,value), out == Some(value),
+{
+    let _ = crate::resident::replace_projection(table,key,value);
+    crate::resident::projection_at(table,&key).copied()
+}
+
 }
