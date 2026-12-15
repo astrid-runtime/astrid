@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
 
-terminate_pid() {
-  local pid=$1
+_terminate_and_wait() {
+  local pid=$1 status=0
   [[ -n "$pid" ]] || return 0
 
   kill "$pid" 2>/dev/null || true
   for _ in {1..50}; do
     if ! kill -0 "$pid" 2>/dev/null; then
-      wait "$pid" 2>/dev/null || true
-      return 0
+      wait "$pid" 2>/dev/null || status=$?
+      return "$status"
     fi
     sleep 0.1
   done
   kill -KILL "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || status=$?
+  return "$status"
+}
+
+terminate_pid() {
+  _terminate_and_wait "$1" || true
 }
 
 wait_for_http() {
@@ -96,11 +101,20 @@ stop_daemon() {
 }
 
 cleanup_daemon_for_status() {
-  local status=$1
-  if [[ "$status" -eq 0 && -n "$DAEMON_PID" ]]; then
+  local status=$1 pid=$DAEMON_PID
+  [[ -n "$pid" ]] || return 0
+
+  if [[ "$status" -eq 0 ]]; then
     stop_daemon
   else
-    terminate_pid "$DAEMON_PID"
+    local exit_status=0 pid_present=false
+    if kill -0 "$pid" 2>/dev/null; then
+      pid_present=true
+      _terminate_and_wait "$pid" || exit_status=$?
+    else
+      wait "$pid" 2>/dev/null || exit_status=$?
+    fi
+    printf '\ndaemon failure cleanup: pid=%s pid_present=%s exit_status=%s harness_status=%s\n' "$pid" "$pid_present" "$exit_status" "$status" >> "$ARTIFACTS/daemon.log" || true
     DAEMON_PID=""
   fi
 }
