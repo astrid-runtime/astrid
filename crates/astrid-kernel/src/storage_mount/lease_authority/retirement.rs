@@ -122,6 +122,27 @@ pub(crate) fn endpoint_absent<E>(observed: Result<bool,E>) -> (out:Result<bool,E
     match observed { Ok(present) => Ok(!present), Err(error) => Err(error) }
 }
 
+/// Return the probe loop's result, or classify the elapsed wait as a refusal.
+#[cfg(any(windows, verus_keep_ghost))]
+pub(crate) fn endpoint_wait_result<E, Elapsed>(
+    wait: Result<Result<(), E>, Elapsed>, timed_out: impl FnOnce(Elapsed) -> E,
+) -> (result: Result<(), E>)
+    requires wait matches Err(elapsed) ==> timed_out.requires((elapsed,)),
+    ensures match wait {
+        Ok(observed) => result == observed,
+        Err(elapsed) => result matches Err(error) && timed_out.ensures((elapsed,), error),
+    },
+{
+    match wait {
+        Ok(observed) => observed,
+        Err(elapsed) => {
+            let error = timed_out(elapsed);
+            assert(timed_out.ensures((elapsed,), error));
+            Err(error)
+        },
+    }
+}
+
 /// Forward drain evidence only after the endpoint absence observation succeeds.
 #[cfg(any(windows, verus_keep_ghost))]
 pub(crate) fn endpoint_observed<D, E>(endpoint: Result<(), E>, drain: D)

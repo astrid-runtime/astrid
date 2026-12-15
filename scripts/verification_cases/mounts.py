@@ -356,6 +356,15 @@ def defects():
             ),
         ),
         (
+            "Windows endpoint retirement treats a timed-out wait as absence",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(
+                text,
+                "assert(timed_out.ensures((elapsed,), error));\n            Err(error)",
+                "assert(timed_out.ensures((elapsed,), error));\n            Ok(())",
+            ),
+        ),
+        (
             "Windows endpoint witness disregards the selected probe completion",
             Path("verification/hosted_mount_admission.rs"),
             lambda text: replace_once(

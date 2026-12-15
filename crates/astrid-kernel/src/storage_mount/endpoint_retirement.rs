@@ -40,7 +40,7 @@ async fn wait_for_probe<F>(probe: impl Fn() -> F) -> io::Result<()>
 where
     F: std::future::Future<Output = io::Result<bool>>,
 {
-    tokio::time::timeout(ENDPOINT_RETIREMENT_TIMEOUT, async {
+    let wait = tokio::time::timeout(ENDPOINT_RETIREMENT_TIMEOUT, async {
         loop {
             if super::lease_authority::retirement::endpoint_absent(probe().await)? {
                 return Ok(());
@@ -48,13 +48,13 @@ where
             tokio::time::sleep(ENDPOINT_RETIREMENT_INTERVAL).await;
         }
     })
-    .await
-    .map_err(|_| {
+    .await;
+    super::lease_authority::retirement::endpoint_wait_result(wait, |_| {
         io::Error::new(
             io::ErrorKind::TimedOut,
             "Windows mount pipe remains present after listener and connection drain",
         )
-    })?
+    })
 }
 
 #[cfg(test)]

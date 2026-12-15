@@ -180,6 +180,32 @@ fn windows_pipe_probe_hands_off_absence(
     }
 }
 
+// The outer timeout cannot convert a still-present endpoint or a probe error
+// into the absence evidence that retirement requires.
+fn windows_endpoint_wait_witness<E, Elapsed>(
+    lease: &(u64, u64), wait: Result<Result<(), E>, Elapsed>, timeout_error: E,
+) -> (witness: Result<&(u64, u64), E>)
+    ensures witness == match wait {
+        Ok(Ok(())) => Ok(lease),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(timeout_error),
+    },
+{
+    windows_endpoint_witness(
+        lease,
+        |path: u64| -> (work: u64) ensures work == path { path },
+        |work: u64| -> (outcome: Result<(), E>)
+            requires work == lease.1,
+            ensures outcome == match wait { Ok(observed) => observed, Err(_) => Err(timeout_error) },
+        {
+            crate::mount_retirement::endpoint_wait_result(
+                wait,
+                |_: Elapsed| -> (error: E) ensures error == timeout_error { timeout_error },
+            )
+        },
+    )
+}
+
 // The Windows pre-cleanup observation passes the exact listener and
 // connection evidence on success. A timeout or probe error stops the adapter.
 fn windows_endpoint_observation_preserves_drain(
