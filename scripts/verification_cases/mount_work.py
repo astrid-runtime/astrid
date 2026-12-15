@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mounted receipt poll accepts another submission",
+        Path("verification/hosted_lease_replay.rs"),
+        lambda source: replace_once(
+            source,
+            "    if selected == row.0 {",
+            "    if true {",
+        ),
+    )
+    yield (
         "mounted group acknowledgement reads the first submission instead of the selected one",
         Path("verification/hosted_lease_replay.rs"),
         lambda source: replace_once(

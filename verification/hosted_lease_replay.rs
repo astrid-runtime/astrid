@@ -134,6 +134,33 @@ fn admitted_write_acknowledgement_replays(
 }
 
 
+type StorageResult = Result<CommitOutcome,u64>;
+
+/// Observe the selected result through the storage receipt's one-shot transitions.
+fn poll_mount_receipt(selected:u64,row:(u64,StorageResult),interrupted:bool)
+    -> (out:Option<StorageResult>)
+    ensures out == if selected == row.0 && !interrupted { Some(row.1) } else { None },
+{
+    use crate::group_receipt::{Slot,Action};
+    let mut slot = Slot::Waiting;
+    if selected == row.0 {
+        let notified = slot.complete(row.1);
+        assert(notified);
+    }
+    if interrupted {
+        // The receipt can still complete after reply delivery is abandoned.
+        assert(selected == row.0 ==> slot == Slot::Ready(row.1));
+        return None;
+    }
+    let result = match slot.poll() {
+        Some(Action::Complete(value)) => Some(value),
+        _ => None,
+    };
+    let repeated = slot.poll();
+    assert(repeated.is_none());
+    result
+}
+
 /// A mounted acknowledgement from the checked batch frontier uses the root
 /// published for that submission, even if a later row updates the same owner.
 fn mounted_group_acknowledgement<D,P,F>(
@@ -158,7 +185,11 @@ fn mounted_group_acknowledgement<D,P,F>(
 {
     let (_,done) = crate::guest_kv_model::group_root_receipts(batch,writer,persist,advance,unavailable);
     let row = done[submission.0];
-    let receipt = match row.1 {
+    let Some(result) = poll_mount_receipt(submission.1,row,false) else {
+        assert(false);
+        unreached()
+    };
+    let receipt = match result {
         Ok(receipt) => receipt,
         Err(error) => return (row.0,Err(error)),
     };
