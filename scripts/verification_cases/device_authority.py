@@ -8,9 +8,9 @@ from .common import replace_once
 def request_identity_defects():
     yield (
         "retirement lookup may ignore closed principal admission",
-        Path("verification/hosted_egress_reply.rs"),
+        Path("crates/astrid-approval/src/allowance/usage.rs"),
         lambda text: replace_once(text, "    if closed(&held,principal) {return None;}", "    let _ = closed(&held,principal);"),
-        Path("verification/hosted_egress_reply.rs"),
+        Path("crates/astrid-approval/src/allowance/usage.rs"),
     )
     yield (
         "selected allowance may report its prior count without consuming",

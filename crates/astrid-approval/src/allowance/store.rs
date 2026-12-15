@@ -107,23 +107,26 @@ impl AllowanceStore {
         workspace_root: Option<&Path>,
     ) -> Option<Allowance> {
         // Keep retirement excluded through selection.
-        let retiring = self.retiring_principals.read().ok()?;
-        if retirement::fenced(&retiring, principal) {
-            return None;
-        }
-        #[cfg(test)]
-        if let Some(check) = self.before_allowance_lookup {
-            check(self);
-        }
-        let store = self.allowances.read().unwrap_or_else(|e| {
-            tracing::warn!("AllowanceStore read lock poisoned, recovering");
-            e.into_inner()
-        });
-        let principal_map = store.get(principal)?;
-        principal_map
-            .values()
-            .find(|a| allowance_matches(a, action, workspace_root))
-            .cloned()
+        super::usage::retirement_lookup(
+            principal,
+            self.retiring_principals.read().ok(),
+            |retiring, principal| retirement::fenced(retiring, principal),
+            |principal, _retiring| {
+                #[cfg(test)]
+                if let Some(check) = self.before_allowance_lookup {
+                    check(self);
+                }
+                let store = self.allowances.read().unwrap_or_else(|e| {
+                    tracing::warn!("AllowanceStore read lock poisoned, recovering");
+                    e.into_inner()
+                });
+                let principal_map = store.get(principal)?;
+                principal_map
+                    .values()
+                    .find(|a| allowance_matches(a, action, workspace_root))
+                    .cloned()
+            },
+        )
     }
 
     /// Atomically find a matching allowance for `principal` and consume one use.
@@ -144,28 +147,34 @@ impl AllowanceStore {
         workspace_root: Option<&Path>,
     ) -> Option<Allowance> {
         // Keep retirement excluded through selection and any use mutation.
-        let retiring = self.retiring_principals.read().ok()?;
-        if retirement::fenced(&retiring, principal) {
-            return None;
-        }
-        #[cfg(test)]
-        if let Some(check) = self.before_allowance_lookup {
-            check(self);
-        }
-        let mut store = self.allowances.write().unwrap_or_else(|e| {
-            tracing::warn!("AllowanceStore lock poisoned, recovering");
-            e.into_inner()
-        });
-        let principal_map = store.get_mut(principal)?;
-        // Clean expired entries for this principal only.
-        principal_map.retain(|_, a| !a.is_expired());
-        let selected = principal_map
-            .values_mut()
-            .find(|allowance| allowance_matches(allowance, action, workspace_root))?;
-        let (snapshot, remaining) =
-            super::usage::take_selected(selected, selected.uses_remaining, Allowance::clone);
-        selected.uses_remaining = remaining;
-        Some(snapshot)
+        super::usage::retirement_lookup(
+            principal,
+            self.retiring_principals.read().ok(),
+            |retiring, principal| retirement::fenced(retiring, principal),
+            |principal, _retiring| {
+                #[cfg(test)]
+                if let Some(check) = self.before_allowance_lookup {
+                    check(self);
+                }
+                let mut store = self.allowances.write().unwrap_or_else(|e| {
+                    tracing::warn!("AllowanceStore lock poisoned, recovering");
+                    e.into_inner()
+                });
+                let principal_map = store.get_mut(principal)?;
+                // Clean expired entries for this principal only.
+                principal_map.retain(|_, a| !a.is_expired());
+                let selected = principal_map
+                    .values_mut()
+                    .find(|allowance| allowance_matches(allowance, action, workspace_root))?;
+                let (snapshot, remaining) = super::usage::take_selected(
+                    selected,
+                    selected.uses_remaining,
+                    Allowance::clone,
+                );
+                selected.uses_remaining = remaining;
+                Some(snapshot)
+            },
+        )
     }
 
     /// Consume one use of an allowance belonging to `principal`.

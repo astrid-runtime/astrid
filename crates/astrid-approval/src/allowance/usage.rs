@@ -51,4 +51,24 @@ pub(super) fn take_selected<T,R>(selected:&T, remaining:Option<u32>,
     (observation,next)
 }
 
+/// A closed or unavailable retirement observation refuses the selected lookup.
+pub(super) fn retirement_lookup<P:Copy,G,R>(principal:P, guard:Option<G>,
+    closed:impl FnOnce(&G,P)->bool,
+    lookup:impl FnOnce(P,&G)->Option<R>,
+) -> (out:Option<R>)
+    requires guard matches Some(held) ==> closed.requires((&held,principal))
+        && lookup.requires((principal,&held)),
+    ensures match guard {
+        None => out.is_none(),
+        Some(held) => (closed.ensures((&held,principal),true) && out.is_none())
+            || (closed.ensures((&held,principal),false) && lookup.ensures((principal,&held),out)),
+    },
+{
+    let held = guard?;
+    if closed(&held,principal) {return None;}
+    let out = lookup(principal,&held);
+    assert(lookup.ensures((principal,&held),out));
+    out
+}
+
 }
