@@ -6,12 +6,39 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog validation skips a pending visit",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "    stack.pop()",
+            "    let _ = stack.pop();\n    stack.pop()",
+        ),
+    )
+    yield (
+        "catalog validation publishes a leaf despite a file check error",
+        Path("crates/astrid-storage/src/content/catalog/summary.rs"),
+        lambda source: replace_once(
+            source,
+            "    check(file,length)?;",
+            "    let _ = check(file,length);",
+        ),
+    )
+    yield (
+        "catalog leaf accounting bypasses the named file length check",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "    { crate::file_wire::check_length(id,len,version,load,profile) };",
+            "    { Ok(()) };",
+        ),
+    )
+    yield (
         "catalog leaf range returns the wrong quota accounting",
         Path("crates/astrid-storage/src/content/catalog/summary.rs"),
         lambda source: replace_once(
             source,
-            "        Self {summary,min:name,max}",
-            "        Self {summary: CatalogSummary { entries: 0, ..summary },min:name,max}",
+            "    Ok(ValidatedRange {summary,min:duplicate(name),max:duplicate(name)})",
+            "    Ok(ValidatedRange {summary: CatalogSummary { entries: 0, ..summary },min:duplicate(name),max:duplicate(name)})",
         ),
     )
     yield (

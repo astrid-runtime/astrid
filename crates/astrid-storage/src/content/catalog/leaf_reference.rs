@@ -220,6 +220,17 @@ pub(super) fn enter_node(
     seen.insert(id)
 }
 
+/// Take only the next pending visit in the traversal's depth-first order.
+pub(super) fn next_validation<V>(stack:&mut Vec<V>) -> (out:Option<V>)
+    ensures match out {
+        None => old(stack)@.len() == 0 && final(stack)@ == old(stack)@,
+        Some(visit) => old(stack)@.len() > 0 && visit == old(stack)@.last()
+            && final(stack)@ == old(stack)@.drop_last(),
+    },
+{
+    stack.pop()
+}
+
 /// Schedule both children before the branch's postorder validation.
 pub(super) fn push_branch<C>(
     stack:&mut Vec<C>, left:C,right:C,exit:C,

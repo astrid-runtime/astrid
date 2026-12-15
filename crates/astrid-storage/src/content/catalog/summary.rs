@@ -53,16 +53,6 @@ pub(super) struct ValidatedRange<T> {
 }
 
 impl<T> ValidatedRange<T> {
-    /// A single validated leaf has the same lower and upper key.
-    pub(super) fn leaf(name:T,summary:CatalogSummary,duplicate:impl FnOnce(&T)->T) -> (out:Self)
-        requires duplicate.requires((&name,)),
-        ensures out.min == name && out.summary == summary
-            && duplicate.ensures((&name,),out.max),
-    {
-        let max = duplicate(&name);
-        Self {summary,min:name,max}
-    }
-
     /// Join the child totals and preserve the outer bounds in branch order.
     pub(super) fn join(left:Self,right:Self) -> (out:Option<Self>)
         ensures out.is_some() == (left.summary.logical_bytes + right.summary.logical_bytes <= u64::MAX
@@ -79,6 +69,23 @@ impl<T> ValidatedRange<T> {
             max: right.max,
         })
     }
+}
+
+/// Publish a leaf result only after validating the file associated with it.
+pub(super) fn check_leaf<T,E,Check>(
+    name:&T,summary:CatalogSummary,file:crate::storage_model::ObjectId,length:u64,
+    check:Check,duplicate:impl Fn(&T)->T,
+) -> (out:Result<ValidatedRange<T>,E>)
+    where Check:FnOnce(crate::storage_model::ObjectId,u64)->Result<(),E>,
+    requires check.requires((file,length)), duplicate.requires((name,)),
+    ensures match out {
+        Ok(range) => check.ensures((file,length),Ok(())) && range.summary == summary
+            && duplicate.ensures((name,),range.min) && duplicate.ensures((name,),range.max),
+        Err(error) => check.ensures((file,length),Err(error)),
+    },
+{
+    check(file,length)?;
+    Ok(ValidatedRange {summary,min:duplicate(name),max:duplicate(name)})
 }
 
 /// Compare the summaries taken from both completed child slots.

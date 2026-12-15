@@ -417,7 +417,7 @@ fn validate_catalog_root(
     let mut stack = vec![ValidationVisit::Enter(root, None)];
     let mut seen = BTreeSet::new();
     let mut values = BTreeMap::<ObjectId, ValidatedRange>::new();
-    while let Some(visit) = stack.pop() {
+    while let Some(visit) = super::leaf_reference::next_validation(&mut stack) {
         match visit {
             ValidationVisit::Enter(current, parent_bit) => validate_enter(
                 current,
@@ -461,12 +461,23 @@ fn validate_enter(
     }
     match &node {
         Node::Leaf { name, value } => {
-            validate_file_length(*value, load)?;
-            super::leaf_reference::record_validation(
-                values,
-                current.object,
-                ValidatedRange::leaf(name.duplicate(), current.summary, ContentName::duplicate),
-            );
+            let range = super::summary::check_leaf(
+                name,
+                current.summary,
+                value.file,
+                value.logical_bytes,
+                |file, logical_bytes| {
+                    validate_file_length(
+                        CatalogValue {
+                            file,
+                            logical_bytes,
+                        },
+                        load,
+                    )
+                },
+                ContentName::duplicate,
+            )?;
+            super::leaf_reference::record_validation(values, current.object, range);
         },
         Node::Branch {
             bit, left, right, ..

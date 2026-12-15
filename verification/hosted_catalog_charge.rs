@@ -529,20 +529,48 @@ fn finish_catalog_range<T>(
     root.finish_validation(results.is_empty(),range.summary)
 }
 
-/// A validated file starts a single-key range with exact quota accounting.
-fn validated_leaf_range(
-    name:&crate::ContentName,logical:u64,
-) -> (out:Option<crate::catalog_summary::ValidatedRange<crate::ContentName>>)
-    ensures out.is_some() == (logical + vstd::utf8::encode_utf8(name.spelling()).len() <= u64::MAX),
-        out matches Some(r) ==> r.min.spelling() == name.spelling() && r.max.spelling() == name.spelling()
-            && r.summary.logical_bytes == logical && r.summary.entries == 1
-            && r.summary.quota_bytes == logical + vstd::utf8::encode_utf8(name.spelling()).len(),
+/// Account a named catalog leaf only after its exact file descriptor agrees.
+fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
+    leaf:&crate::ObjectRecord,name:&crate::ContentName,version:crate::ObjectFormatVersion,
+    decode:Decode,load:Load,profile:Profile,
+) -> (out:Option<(crate::ObjectId,crate::catalog_summary::ValidatedRange<crate::ContentName>)>)
+    where Decode:FnOnce(&[u8])->Option<crate::ContentName>,
+        Load:FnOnce(crate::ObjectId)->Result<crate::ObjectRecord,E>,
+        Profile:FnOnce(u32,u32,u32,u64)->Result<P,E>,
+    requires forall|b:&[u8]| #[trigger] decode.requires((b,)),
+        forall|b:&[u8],key:crate::ContentName| #[trigger] decode.ensures((b,),Some(key)) ==>
+            vstd::utf8::encode_utf8(key.spelling()) == b@,
+        forall|id:crate::ObjectId| #[trigger] load.requires((id,)),
+        forall|a:u32,b:u32,c:u32,d:u64| #[trigger] profile.requires((a,b,c,d)),
+    ensures out matches Some((file,range)) ==> {
+        let logical = leaf.contents().4;
+        &&& catalog_leaf_file(*leaf,name,file)
+        &&& range.min.spelling() == name.spelling() && range.max.spelling() == name.spelling()
+        &&& range.summary.logical_bytes == logical && range.summary.entries == 1
+        &&& range.summary.quota_bytes == logical + vstd::utf8::encode_utf8(name.spelling()).len()
+        &&& exists|record:crate::ObjectRecord,h:crate::file_wire::Header,p:P|
+            #![trigger load.ensures((file,),Ok(record)),h.wire(),profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p))]
+            load.ensures((file,),Ok(record)) && crate::file_wire::file_record(record,version)
+            && h.wire() == record.contents().2 && h.logical == logical
+            && profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p))
+    },
 {
+    let file = lookup_catalog_leaf(leaf,name,decode)?;
+    let logical = leaf.logical_bytes();
     let summary = crate::catalog_summary::CatalogSummary::leaf(name.as_str().as_bytes(),logical)?;
+    let check = |id:crate::ObjectId,len:u64| -> (out:Result<(),crate::file_wire::LengthError<E,E>>)
+        requires id == file, len == logical,
+        ensures out.is_ok() ==> exists|r:crate::ObjectRecord,h:crate::file_wire::Header,p:P|
+            #![trigger load.ensures((id,),Ok(r)),h.wire(),profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p))]
+            load.ensures((id,),Ok(r)) && crate::file_wire::file_record(r,version)
+            && h.wire() == r.contents().2 && h.logical == len
+            && profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p)),
+    { crate::file_wire::check_length(id,len,version,load,profile) };
     let duplicate = |key:&crate::ContentName| -> (out:crate::ContentName)
         ensures out.spelling() == key.spelling(),
     { key.duplicate() };
-    Some(crate::catalog_summary::ValidatedRange::leaf(name.duplicate(),summary,duplicate))
+    let range = crate::catalog_summary::check_leaf(name,summary,file,logical,check,duplicate).ok()?;
+    Some((file,range))
 }
 
 }
