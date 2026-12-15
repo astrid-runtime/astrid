@@ -68,6 +68,24 @@ pub(super) fn publish_grant<P,G,R>(profile: P, grant: G,
     }
 }
 
+/// Keep the selected profile only after confirming its existing publication.
+pub(super) fn confirm_existing<P, T, E>(
+    profile: P,
+    target: &T,
+    confirm: impl FnOnce(&T) -> Result<(), E>,
+) -> (result: Result<P, E>)
+    requires confirm.requires((target,)),
+    ensures match result {
+        Ok(selected) => selected == profile && confirm.ensures((target,), Ok(())),
+        Err(error) => confirm.ensures((target,), Err(error)),
+    },
+{
+    let confirmed = confirm(target);
+    assert(confirm.ensures((target,), confirmed));
+    confirmed?;
+    Ok(profile)
+}
+
 /// Once the profile image is visible, discard the old cache before confirming durability.
 pub(super) fn save_and_confirm<P, T, E>(
     profile: P,

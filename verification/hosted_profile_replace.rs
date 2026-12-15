@@ -117,7 +117,7 @@ fn confirm_existing_grant<G:Copy>(parent:&u64,
         Err(error) => sync_parent.ensures((parent,),Err(error)),
     },
 {
-    sync_parent(parent)?;
+    crate::profile_command::confirm_existing((), parent, sync_parent)?;
     Ok(None)
 }
 

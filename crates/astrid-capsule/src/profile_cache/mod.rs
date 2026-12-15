@@ -596,8 +596,10 @@ impl PrincipalProfileCache {
                         })
                 },
                 |profile| {
-                    self.confirm_consent_profile_publication(&path)?;
-                    Ok(Some(profile))
+                    command::confirm_existing(profile, &path, |target| {
+                        self.confirm_consent_profile_publication(target)
+                    })
+                    .map(Some)
                 },
                 |mut profile, (capsule_id, endpoint)| {
                     profile
@@ -782,8 +784,10 @@ impl PrincipalProfileCache {
                     })
                 },
                 |profile| {
-                    self.confirm_consent_profile_publication(&path)?;
-                    Ok(Some(profile))
+                    command::confirm_existing(profile, &path, |target| {
+                        self.confirm_consent_profile_publication(target)
+                    })
+                    .map(Some)
                 },
                 |mut profile, (command, location, workspace_root)| {
                     profile.approvals.command_always.push(CommandAlwaysGrant {

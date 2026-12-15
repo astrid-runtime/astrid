@@ -364,7 +364,10 @@ def document_io_defects():
     yield (
         "profile duplicate grant ignores failed parent confirmation",
         publish,
-        lambda source: replace_once(source, "    sync_parent(parent)?;", "    let _ = sync_parent(parent);"),
+        lambda source: replace_once(
+            source, "    crate::profile_command::confirm_existing((), parent, sync_parent)?;",
+            "    let _ = crate::profile_command::confirm_existing((), parent, sync_parent);",
+        ),
         publish,
     )
     for label, original, changed in [
