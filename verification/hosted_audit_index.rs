@@ -535,6 +535,58 @@ fn audit_range_at_captured_header<H,C,T,Capture,Context,Scan>(
     crate::root_capture::with_header(owner,capture,read)
 }
 
+/// The durable read retry loop and owned-record adapter preserve the
+/// captured address on both a cache hit and a terminal backing read.
+fn read_captured_audit_object<S,Probe,Read>(
+    owner:&u64,id:crate::ObjectId,state:S,probe:Probe,read:Read,
+    Ghost(records):Ghost<Map<(u64,crate::ObjectId),crate::ObjectRecord>>,
+) -> (out:Result<Option<crate::ObjectRecord>,u8>)
+    where
+        Probe:Fn(S,&u64,crate::ObjectId)->Result<(S,Option<std::sync::Arc<crate::ObjectRecord>>),u8>,
+        Read:Fn(S,&u64,crate::ObjectId)->Result<(S,crate::read_admission::Attempt<std::sync::Arc<crate::ObjectRecord>>),u8>,
+    requires forall|s:S| #[trigger] probe.requires((s,owner,id)),
+        forall|s:S| #[trigger] read.requires((s,owner,id)),
+        forall|before:S,after:S,row:std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] probe.ensures((before,owner,id),Ok((after,Some(row))))
+            ==> records.get((*owner,id)) == Some(*row),
+        forall|before:S,after:S,row:std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] read.ensures((before,owner,id),Ok((after,crate::read_admission::Attempt::Found(row))))
+            ==> records.get((*owner,id)) == Some(*row),
+        forall|before:S,after:S|
+            #[trigger] read.ensures((before,owner,id),Ok((after,crate::read_admission::Attempt::Missing)))
+            ==> !records.contains_key((*owner,id)),
+    ensures match out {
+        Ok(Some(owned)) => records.contains_key((*owner,id)) && owned.same_contents(&records[(*owner,id)]),
+        Ok(None) => !records.contains_key((*owner,id)),
+        Err(_) => true,
+    },
+{
+    let shared = crate::read_admission::read_until_current(owner,id,state,probe,read);
+    let ghost observed = shared;
+    proof {
+        match observed {
+            Ok(Some(row)) => {
+                if !records.contains_key((*owner,id)) || !row.same_contents(&records[(*owner,id)]) {
+                    assert forall|before:S,after:S|
+                        !#[trigger] probe.ensures((before,owner,id),Ok((after,Some(row)))) by {}
+                    assert forall|before:S,after:S|
+                        !#[trigger] read.ensures((before,owner,id),Ok((after,crate::read_admission::Attempt::Found(row)))) by {}
+                    assert(false);
+                }
+            },
+            Ok(None) => {
+                if records.contains_key((*owner,id)) {
+                    assert forall|before:S,after:S|
+                        !#[trigger] read.ensures((before,owner,id),Ok((after,crate::read_admission::Attempt::Missing))) by {}
+                    assert(false);
+                }
+            },
+            Err(_) => {},
+        }
+    }
+    crate::read_admission::owned_read(shared)
+}
+
 /// Bind a scheduled checkpoint page to its exact record in the captured
 /// owner's backing view, and preserve an absent record as a scan error.
 fn load_captured_audit_checkpoint<F,Load>(
