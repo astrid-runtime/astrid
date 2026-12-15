@@ -9,7 +9,7 @@ verus! {
 fn enter_recorded_leaf<N,L,F,D,P,A,E>(
     stack:&mut Vec<super::CatalogVisit<N>>,seen:&mut BTreeSet<ObjectId>,
     results:&mut BTreeMap<ObjectId,ValidatedRange<ContentName>>,
-    name:&ContentName, catalog_version:ObjectFormatVersion, file_version:ObjectFormatVersion,
+    catalog_version:ObjectFormatVersion, file_version:ObjectFormatVersion,
     leaf:L, file:F, decode:D, profile:A, missing:E,
 ) -> (out:Result<bool,E>)
     where L:Fn(ObjectId)->Result<ObjectRecord,E> + Copy,
@@ -34,13 +34,13 @@ fn enter_recorded_leaf<N,L,F,D,P,A,E>(
                 &&& !old(seen)@.contains(root.object) && final(seen)@ == old(seen)@.insert(root.object)
                 &&& final(results)@ == old(results)@.insert(root.object,range)
                 &&& range.summary == root.summary
-                &&& range.min.spelling() == name.spelling() && range.max.spelling() == name.spelling()
+                &&& range.min.spelling() == range.max.spelling()
                 &&& exists|row:ObjectRecord,owned:ObjectId,descriptor:ObjectRecord,h:file_wire::Header,p:P|
                     #![trigger leaf.ensures((root.object,),Ok(row)),file.ensures((owned,),Ok(descriptor)),
                         h.wire(),profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p))]
                     leaf.ensures((root.object,),Ok(row))
                     && row.contents().0 is Directory && row.contents().1 == catalog_version.number()
-                    && row.contents().5 is Metadata && super::catalog_leaf_file(row,name,owned)
+                    && row.contents().5 is Metadata && super::catalog_leaf_file(row,&range.min,owned)
                     && file.ensures((owned,),Ok(descriptor)) && file_wire::file_record(descriptor,file_version)
                     && h.wire() == descriptor.contents().2 && h.logical == root.summary.logical_bytes
                     && profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p))
@@ -50,13 +50,13 @@ fn enter_recorded_leaf<N,L,F,D,P,A,E>(
 {
     let check = |root:CatalogRoot,_:Option<u64>| -> (out:Result<ValidatedRange<ContentName>,E>)
         ensures out matches Ok(range) ==> range.summary == root.summary
-            && range.min.spelling() == name.spelling() && range.max.spelling() == name.spelling()
+            && range.min.spelling() == range.max.spelling()
             && exists|row:ObjectRecord,owned:ObjectId,descriptor:ObjectRecord,h:file_wire::Header,p:P|
                 #![trigger leaf.ensures((root.object,),Ok(row)),file.ensures((owned,),Ok(descriptor)),
                     h.wire(),profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p))]
                 leaf.ensures((root.object,),Ok(row))
                 && row.contents().0 is Directory && row.contents().1 == catalog_version.number()
-                && row.contents().5 is Metadata && super::catalog_leaf_file(row,name,owned)
+                && row.contents().5 is Metadata && super::catalog_leaf_file(row,&range.min,owned)
                 && file.ensures((owned,),Ok(descriptor)) && file_wire::file_record(descriptor,file_version)
                 && h.wire() == descriptor.contents().2 && h.logical == root.summary.logical_bytes
                 && profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p)),
@@ -67,8 +67,7 @@ fn enter_recorded_leaf<N,L,F,D,P,A,E>(
             { Ok(record) },
         )?;
         assert(leaf.ensures((root.object,),Ok(row)));
-        if !catalog::catalog_node_type(&row,catalog_version) { return Err(missing); }
-        let (_,range) = super::validate_catalog_leaf(&row,name,file_version,root.summary,decode,file,profile)
+        let (_,range) = super::validate_catalog_leaf(&row,catalog_version,file_version,root.summary,decode,file,profile)
             .ok_or(missing)?;
         Ok(range)
     };
