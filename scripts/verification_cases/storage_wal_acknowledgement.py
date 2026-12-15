@@ -7,6 +7,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "commit release drops its paired WAL descriptor",
+        Path("crates/astrid-storage/src/engine/durable/group/receipt.rs"),
+        lambda s: replace_once(s, "prepared:(entry.prepared,descriptor)", "prepared:(entry.prepared,None)"),
+    )
+    yield (
         "WAL root acknowledgement omits the durably published descriptor",
         Path("verification/hosted_wal_prepared_batch.rs"),
         lambda s: replace_once(s,

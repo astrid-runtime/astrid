@@ -535,20 +535,27 @@ where
                 self.publish_commit_frontier(inner, persisted.arena_len, persisted.frontier)
             }),
         };
+        let published = match published {
+            Ok((group, commits)) => match receipt::pair_publications(group, commits) {
+                Ok(group) => Ok(group),
+                Err(entries) => Err((
+                    entries,
+                    DurableError::InvalidRepresentationState(
+                        "WAL publication receipt count differs from the accepted commit count",
+                    ),
+                )),
+            },
+            Err(failure) => Err(failure),
+        };
         match published {
-            Ok((published_group, commits)) => {
+            Ok(published_group) => {
                 publication_poison.disarm();
-                let commits = commits.map(Vec::into_iter);
                 receipt::release(
                     published_group,
                     completions,
-                    (inner, retired_projections, published_commits, commits),
-                    |(inner, retired_projections, published_commits, mut commits), mut prepared| {
-                        let publication = commits.as_mut().map(|entries| {
-                            entries
-                                .next()
-                                .expect("WAL publication has one descriptor per accepted commit")
-                        });
+                    (inner, retired_projections, published_commits),
+                    |(inner, retired_projections, published_commits),
+                     (mut prepared, publication)| {
                         let (outcome, retired) = self.publish_durable_root(inner, &mut prepared);
                         retired_projections.extend(retired);
                         if let Some((id, payload)) = prepared.commit.take()
@@ -566,7 +573,7 @@ where
                             );
                         }
                         (
-                            (inner, retired_projections, published_commits, commits),
+                            (inner, retired_projections, published_commits),
                             DurableAcknowledgement::new(outcome, publication),
                         )
                     },

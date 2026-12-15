@@ -140,6 +140,74 @@ impl<P,R,B> Accepted<P,R,B> {
     }
 }
 
+type PairPublications<P,R,B,W> = Result<Published<Vec<Accepted<(P,Option<W>),R,B>>>,Vec<Accepted<P,R,B>>>;
+
+/// Pair a checked publication descriptor with its submitting entry before release.
+pub(super) fn pair_publications<P,R,B,W>(
+    group:Published<Vec<Accepted<P,R,B>>>, descriptors:Option<Vec<W>>,
+) -> (out:PairPublications<P,R,B,W>)
+    ensures match out {
+        Ok(paired)=>{
+            let batch=group.batch()@;
+            let rows=paired.batch()@;
+            &&& rows.len()==batch.len()
+            &&& descriptors matches Some(ds) ==> ds.len()==batch.len()
+            &&& forall|i:int| 0<=i<batch.len() ==> {
+                let r=#[trigger] rows[i];
+                &&& r.receipt==batch[i].receipt && r.observer==batch[i].observer
+                &&& r.prepared==(batch[i].prepared,match descriptors {Some(ds)=>Some(ds@[i]),None=>None})
+            }
+        },
+        Err(batch)=>batch==group.batch() && (descriptors matches Some(ds) && ds.len()!=batch.len()),
+    },
+{
+    let batch=group.into_batch();
+    match &descriptors {
+        Some(ds) if ds.len()!=batch.len()=>return Err(batch),
+        _=>{},
+    }
+    let mut descriptors_iter=descriptors.map(|ds:Vec<W>| -> (it:std::vec::IntoIter<W>)
+        ensures it.remaining()==ds@, {ds.into_iter()});
+    let mut entries=batch.into_iter();
+    let mut paired:Vec<Accepted<(P,Option<W>),R,B>>=Vec::new();
+    let ghost mut i=0int;
+    loop
+        invariant 0<=i<=batch.len(),paired.len()==i,
+            entries.remaining()==batch@.skip(i),group.batch()==batch,
+            match descriptors {
+                Some(ds)=>ds.len()==batch.len() && (descriptors_iter matches Some(it) && it.remaining()==ds@.skip(i)),
+                None=>descriptors_iter.is_none(),
+            },
+            forall|j:int| 0<=j<i ==> {
+                let r=#[trigger] paired@[j];
+                &&& r.receipt==batch@[j].receipt && r.observer==batch@[j].observer
+                &&& r.prepared==(batch@[j].prepared,match descriptors {Some(ds)=>Some(ds@[j]),None=>None})
+            },
+        decreases batch.len()-i,
+    {
+        let Some(entry)=entries.next() else {
+            assert(i==batch.len());
+            return Ok(Published::from_bound_batch(paired));
+        };
+        assert(entry==batch@[i]);
+        let descriptor=match descriptors_iter.as_mut() {
+            Some(it)=>it.next(),
+            None=>None,
+        };
+        paired.push(Accepted {
+            prepared:(entry.prepared,descriptor),receipt:entry.receipt,observer:entry.observer,
+        });
+        assert(entries.remaining() =~= batch@.skip(i+1));
+        proof {
+            if let Some(ref it)=descriptors_iter {
+                let ds=descriptors.unwrap();
+                assert(it.remaining() =~= ds@.skip(i+1));
+            }
+            i=i+1;
+        };
+    }
+}
+
 /// Each completion is paired with its submitting receipt and the result of publishing that entry.
 pub(super) open spec fn completed<P,R,B,S,O,E,F:Fn(S,P)->(S,O)>(
     entries:Seq<Accepted<P,R,B>>,initial:S,states:Seq<S>,results:Seq<(R,Result<O,E>)>,publish:F) -> bool {

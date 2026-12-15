@@ -362,6 +362,10 @@ pub(super) struct Published<B>(B);
 
 impl<B> Published<B> {
     pub(super) closed spec fn batch(&self) -> B { self.0 }
+    pub(super) fn from_bound_batch(batch:B) -> (published:Self)
+        ensures published.batch()==batch,
+    { Self(batch) }
+
     pub(super) fn into_batch(self) -> (batch:B)
         ensures batch==self.batch(),
     { self.0 }
