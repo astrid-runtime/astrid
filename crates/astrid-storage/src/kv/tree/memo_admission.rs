@@ -51,5 +51,22 @@ impl MemoEpoch {
         assert(sample.ensures((owner,),Ok(actual)));
         equal
     }
+
+    /// Publish the exact validated value only after sampling the owner's full root.
+    pub(super) fn publish_if_current<P,V,E,Sample,Publish>(
+        self,observed:Self,owner:&P,expected:Option<RootState>,value:V,
+        sample:Sample,publish:Publish,
+    ) -> (published:bool)
+        where Sample:FnOnce(&P)->Result<Option<RootState>,E>,
+            Publish:FnOnce(&P,V),
+        requires sample.requires((owner,)), publish.requires((owner,value)),
+        ensures published ==> self.value() < u64::MAX && self.value() == observed.value()
+            && sample.ensures((owner,),Ok(expected)) && publish.ensures((owner,value),()),
+    {
+        if !self.admits_root(observed,owner,expected,sample) { return false; }
+        publish(owner,value);
+        true
+    }
+
 }
 }

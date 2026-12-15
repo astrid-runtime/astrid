@@ -83,7 +83,8 @@ where
                     .catalog
                     .map_or(CatalogSummary::default(), |catalog| catalog.summary),
             },
-            || matches!(self.engine.current_root(principal), Ok(Some(current)) if current == root),
+            Some(root),
+            |owner| self.engine.current_root(owner),
         );
         header.root = Some(root);
         header.previous_catalog_quota_bytes = header
@@ -188,9 +189,13 @@ where
                 self.load_required_for(principal, object)
             })?;
             self.validated_kv.publish_catalog_if_current(
-                            &self.validated_catalogs, principal, epoch, validation,
-                            || matches!(self.engine.current_root(principal), Ok(Some(current)) if current == captured_root),
-                        );
+                &self.validated_catalogs,
+                principal,
+                epoch,
+                validation,
+                Some(captured_root),
+                |owner| self.engine.current_root(owner),
+            );
             validation
         };
         if !validation.summary.matches(root.summary) {

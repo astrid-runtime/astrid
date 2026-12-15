@@ -56,7 +56,8 @@ where
             owner,
             epoch,
             memo,
-            || matches!(self.engine.current_root(owner), Ok(current) if current == live_root),
+            live_root,
+            |owner| self.engine.current_root(owner),
         )
     }
 

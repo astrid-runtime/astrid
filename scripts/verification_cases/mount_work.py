@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog publication bypasses root recheck",
+        Path("crates/astrid-storage/src/kv/tree/memo_admission.rs"),
+        lambda source: replace_once(
+            source,
+            "        if !self.admits_root(observed,owner,expected,sample) { return false; }\n",
+            "",
+        ),
+    )
+    yield (
         "catalog checked branch action changes the decoded left child",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(

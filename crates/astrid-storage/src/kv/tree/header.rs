@@ -313,8 +313,12 @@ where
         })
         .map_err(|error| StorageError::Serialization(error.to_string()))?;
         validation_cache.publish_catalog_if_current(
-            validated_content, owner, snapshot.epoch, validation,
-            || matches!(engine.current_kv_root(owner), Ok(Some(current)) if current == snapshot.root),
+            validated_content,
+            owner,
+            snapshot.epoch,
+            validation,
+            Some(snapshot.root),
+            |owner| engine.current_kv_root(owner),
         );
         validation
     };

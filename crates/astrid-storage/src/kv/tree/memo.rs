@@ -39,20 +39,26 @@ impl<P: Ord> KvValidationCache<P> {
 impl<P: Clone + Ord> KvValidationCache<P> {
     /// Check the captured root while holding the purge/publication guard.
     /// The callback may query currency only, never validate or commit a graph.
-    pub(crate) fn publish_catalog_if_current(
+    pub(crate) fn publish_catalog_if_current<E>(
         &self,
         catalogs: &Mutex<BTreeMap<P, CatalogValidation>>,
         owner: &P,
         epoch: MemoEpoch,
         validation: CatalogValidation,
-        is_current: impl FnOnce() -> bool,
+        expected: Option<crate::storage_model::RootState>,
+        sample: impl FnOnce(&P) -> Result<Option<crate::storage_model::RootState>, E>,
     ) -> bool {
         let _publication = self.projections.lock();
-        if !self.epoch_is_current(epoch) || !is_current() {
-            return false;
-        }
-        catalogs.lock().insert(owner.clone(), validation);
-        true
+        epoch.publish_if_current(
+            self.memo_epoch(),
+            owner,
+            expected,
+            validation,
+            sample,
+            |owner, exact| {
+                catalogs.lock().insert(owner.clone(), exact);
+            },
+        )
     }
 }
 

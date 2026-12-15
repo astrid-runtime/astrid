@@ -133,8 +133,12 @@ where
                 let validation =
                     validate_catalog(Some(catalog_root), &mut |object| self.load_required(object))?;
                 self.validated_kv.publish_catalog_if_current(
-                    &self.validated_catalogs, principal, epoch, validation,
-                    || matches!(self.engine.current_root(principal), Ok(Some(current)) if current == root),
+                    &self.validated_catalogs,
+                    principal,
+                    epoch,
+                    validation,
+                    Some(root),
+                    |owner| self.engine.current_root(owner),
                 );
                 return Ok(false);
             }

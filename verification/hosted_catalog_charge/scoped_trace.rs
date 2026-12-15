@@ -121,4 +121,38 @@ pub(super) fn validate_scoped_catalog<F,D,A,P>(
     driver_trace::validate(root,check,Ghost(admitted))
 }
 
+/// Carry the exact successful traversal result through the checked memo gate.
+fn publish_scoped_catalog<F,D,A,P,E,Sample,Publish>(
+    root:CatalogRoot, fetch:F, decode:D, profile:A,
+    versions:(ObjectFormatVersion,ObjectFormatVersion),
+    owner:&u64, expected:Option<crate::RootState>,
+    epochs:(crate::memo_admission::MemoEpoch,crate::memo_admission::MemoEpoch),
+    sample:Sample, publish:Publish, Ghost(records):Ghost<Map<ObjectId,ObjectRecord>>,
+) -> (published:bool)
+    where F:Fn(ObjectId)->Result<ObjectRecord,u8> + Copy,
+        D:for<'a> Fn(&'a [u8])->Option<&'a str> + Copy,
+        A:Fn(u32,u32,u32,u64)->Result<P,u8> + Copy,
+        Sample:FnOnce(&u64)->Result<Option<crate::RootState>,E>,
+        Publish:FnOnce(&u64,CatalogValidation),
+    requires obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|id:ObjectId| #[trigger] fetch.requires((id,)),
+        forall|id:ObjectId,row:ObjectRecord|
+            #[trigger] fetch.ensures((id,),Ok(row)) ==> retained_record(records,id,row),
+        forall|bytes:&[u8]| #[trigger] decode.requires((bytes,)),
+        forall|a:u32,b:u32,c:u32,d:u64| #[trigger] profile.requires((a,b,c,d)),
+        sample.requires((owner,)),
+        forall|value:CatalogValidation| #[trigger] publish.requires((owner,value)),
+    ensures published ==> epochs.0.value() < u64::MAX && epochs.0.value() == epochs.1.value()
+        && sample.ensures((owner,),Ok(expected))
+        && retained_catalog_trace(root,records,versions.0,versions.1)
+        && exists|value:CatalogValidation| #[trigger] publish.ensures((owner,value),())
+            && value.root == Some(root.object) && value.summary == root.summary,
+{
+    let Ok(validation) = validate_scoped_catalog(
+        root,fetch,decode,profile,versions.0,versions.1,Ghost(records),
+    ) else { return false; };
+    epochs.0.publish_if_current(epochs.1,owner,expected,validation,sample,publish)
+}
+
+
 }
