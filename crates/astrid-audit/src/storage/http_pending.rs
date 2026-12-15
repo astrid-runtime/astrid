@@ -125,14 +125,14 @@ impl KvAuditStorage {
                     break;
                 }
                 for row in page {
+                    let row = super::binding::pending_rebuild_unseen(row, |entry| {
+                        legacy.contains(&entry.id)
+                    });
                     let (cursor, apply) =
-                        super::binding::pending_rebuild_row(row, |entry: AuditEntry| {
-                            let legacy = &legacy;
-                            async move {
-                                if !legacy.contains(&entry.id) {
-                                    self.apply_http_pending_change(&entry).await?;
-                                }
-                                Ok::<(), AuditError>(())
+                        super::binding::pending_rebuild_row(row, |entry| async move {
+                            match entry {
+                                Some(entry) => self.apply_http_pending_change(&entry).await,
+                                None => Ok(()),
                             }
                         });
                     after = super::binding::pending_rebuild_cursor(cursor, apply.await)?;

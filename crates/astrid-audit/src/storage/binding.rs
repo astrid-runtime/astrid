@@ -748,6 +748,22 @@ pub(super) fn pending_rebuild_row<C,R,W,Apply:FnOnce(R)->W>(
     (row.0,apply(row.1))
 }
 
+/// A row already replayed through the legacy index has no second update.
+pub(super) fn pending_rebuild_unseen<C,R,Seen:FnOnce(&R)->bool>(
+    row:(C,R),seen:Seen,
+) -> (out:(C,Option<R>))
+    requires seen.requires((&row.1,)),
+    ensures out.0 == row.0,
+        match out.1 {
+            Some(entry) => entry == row.1 && seen.ensures((&row.1,),false),
+            None => seen.ensures((&row.1,),true),
+        },
+{
+    let (cursor,entry) = row;
+    let update = if seen(&entry) { None } else { Some(entry) };
+    (cursor,update)
+}
+
 /// Advance to the row's cursor only when its index update succeeds.
 pub(super) fn pending_rebuild_cursor<C,E>(
     cursor:C,applied:Result<(),E>,

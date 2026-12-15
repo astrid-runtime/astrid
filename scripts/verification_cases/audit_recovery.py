@@ -67,6 +67,14 @@ def audit_index_binding():
         ),
         consumer,
     )
+    yield (
+        "audit index rebuild can apply an already replayed receipt", binding,
+        lambda text: replace_once(
+            text, "if seen(&entry) { None } else { Some(entry) }",
+            "if seen(&entry) { Some(entry) } else { Some(entry) }",
+        ),
+        binding,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

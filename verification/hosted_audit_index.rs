@@ -105,6 +105,20 @@ fn rebuild_audit_row(row:(u64,u128),applied:Result<(),u8>) -> (out:Result<Option
     crate::audit_binding::pending_rebuild_cursor(cursor,result)
 }
 
+/// A duplicate legacy receipt never reaches the second projection update.
+fn rebuild_mixed_row(row:(u64,u128), legacy_id:Option<u128>, applied:Result<(),u8>)
+    -> (out:Result<Option<u64>,u8>)
+    ensures out == if legacy_id == Some(row.1) { Ok(Some(row.0)) }
+        else { match applied { Ok(()) => Ok(Some(row.0)), Err(error) => Err(error) } },
+{
+    let update = crate::audit_binding::pending_rebuild_unseen(row,
+        |entry:&u128| -> (seen:bool)
+            ensures seen == (legacy_id == Some(*entry)),
+        { legacy_id == Some(*entry) });
+    let result = match update.1 { Some(_) => applied, None => Ok(()) };
+    crate::audit_binding::pending_rebuild_cursor(update.0,result)
+}
+
 /// A fresh index publishes its version only after clearing and replaying an
 /// addressed row. Each failure is carried to startup without publication.
 fn rebuild_row_before_version(
