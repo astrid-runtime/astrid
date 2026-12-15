@@ -8,6 +8,15 @@ from .common import LEASE_CALLBACK, replace_once
 def consumer_defects():
     yield from mount_write_catalog.consumer_defects()
     yield (
+        "mounted reply accepts a flush using a different deadline observation",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "        if flush.cutoff != deadline.epoch_secs { return None; }",
+            "",
+        ),
+    )
+    yield (
         "mounted reply treats a pending flush as successful",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
