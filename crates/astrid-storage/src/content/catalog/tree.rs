@@ -751,7 +751,8 @@ fn decode_branch(object: ObjectId, record: &ObjectRecord) -> Result<Node, Princi
                 "content catalog branch has invalid child references",
             )
         })?;
-    let bit = read_u64(bytes, 1)?;
+    let bit = super::leaf_reference::branch_bit(bytes)
+        .ok_or(PrincipalContentError::AccountingOverflow)?;
     let left_summary = decode_summary(bytes, 9)?;
     let right_summary = decode_summary(bytes, 33)?;
     CatalogSummary::join(left_summary, right_summary)

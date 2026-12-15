@@ -73,4 +73,14 @@ pub(super) fn branch_targets(record: &ObjectRecord) -> (targets: Option<(ObjectI
     Some((left_target,right_target))
 }
 
+/// Read the Patricia branch bit from its persisted word.
+pub(super) fn branch_bit(bytes: &[u8]) -> (bit: Option<u64>)
+    ensures bit.is_some() == (bytes.len() >= 9),
+        bit matches Some(value) ==> value == vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(1,9)),
+{
+    let mut cursor = 1;
+    let field = crate::storage_fields::fixed::<8>(bytes,&mut cursor).ok()?;
+    Some(u64::from_le_bytes(field))
+}
+
 }

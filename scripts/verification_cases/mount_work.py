@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog branch bit comes from the following summary word",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "let field = crate::storage_fields::fixed::<8>(bytes,&mut cursor).ok()?;",
+            "cursor = 9;\n    let field = crate::storage_fields::fixed::<8>(bytes,&mut cursor).ok()?;",
+        ),
+    )
+    yield (
         "catalog branch decoder swaps its owning child identities",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
