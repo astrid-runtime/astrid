@@ -138,7 +138,7 @@ fn runtime_grant_is_per_principal() {
     let alice = PrincipalId::new("alice").unwrap();
     let bob = PrincipalId::new("bob").unwrap();
 
-    add_runtime_grant(&store, &alice, "react", "127.0.0.1", 1234);
+    add_runtime_grant(&store, &alice, "react", "127.0.0.1", 1234).unwrap();
 
     assert!(
         has_runtime_grant(&store, &alice, "react", "127.0.0.1", 1234),
@@ -157,7 +157,7 @@ fn runtime_grant_is_per_capsule() {
     let store = AllowanceStore::new();
     let alice = PrincipalId::new("alice").unwrap();
 
-    add_runtime_grant(&store, &alice, "react", "127.0.0.1", 1234);
+    add_runtime_grant(&store, &alice, "react", "127.0.0.1", 1234).unwrap();
 
     assert!(
         has_runtime_grant(&store, &alice, "react", "127.0.0.1", 1234),
@@ -173,7 +173,7 @@ fn runtime_grant_is_per_capsule() {
 fn runtime_grant_is_port_specific() {
     let store = AllowanceStore::new();
     let p = PrincipalId::new("alice").unwrap();
-    add_runtime_grant(&store, &p, "react", "127.0.0.1", 1234);
+    add_runtime_grant(&store, &p, "react", "127.0.0.1", 1234).unwrap();
 
     assert!(has_runtime_grant(&store, &p, "react", "127.0.0.1", 1234));
     // A different port on the same host is a different grant — not covered.
@@ -290,6 +290,25 @@ async fn local_socket_approve_session_permits_and_caches_grant() {
     // present this time, so if it tried to elicit it would time out (deny).
     let again = tokio::task::block_in_place(|| state.consent_local_egress("127.0.0.1", 1234));
     assert!(again, "a cached grant short-circuits the prompt on repeat");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn local_socket_consent_denies_when_session_grant_cannot_be_stored() {
+    for decision in ["approve_session", "approve_always"] {
+        let rt = tokio::runtime::Handle::current();
+        let mut state = minimal_host_state(rt);
+        let store = Arc::new(AllowanceStore::new());
+        let principal = PrincipalId::new("alice").unwrap();
+        store.begin_principal_retirement(&principal).unwrap();
+        state.allowance_store = Some(Arc::clone(&store));
+        set_caller(&mut state, MessageOrigin::LocalSocket, "alice");
+        spawn_responder(state.event_bus.clone(), decision);
+
+        let permitted =
+            tokio::task::block_in_place(|| state.consent_local_egress("127.0.0.1", 1234));
+        assert!(!permitted, "{decision} must fail when the grant is refused");
+        assert_eq!(store.count_for(&principal), 0);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -652,7 +671,7 @@ async fn local_socket_existing_grant_short_circuits_without_eliciting() {
     let mut state = minimal_host_state(rt);
     let store = Arc::new(AllowanceStore::new());
     let alice = PrincipalId::new("alice").unwrap();
-    add_runtime_grant(&store, &alice, "test", "127.0.0.1", 1234);
+    add_runtime_grant(&store, &alice, "test", "127.0.0.1", 1234).unwrap();
     state.allowance_store = Some(store.clone());
     set_caller(&mut state, MessageOrigin::LocalSocket, "alice");
 
@@ -833,7 +852,7 @@ async fn session_grant_does_not_bypass_a_disabled_profile() {
         .unwrap();
     let cache = Arc::new(PrincipalProfileCache::with_home(home));
     let store = Arc::new(AllowanceStore::new());
-    add_runtime_grant(&store, &principal, "test", "127.0.0.1", 1234);
+    add_runtime_grant(&store, &principal, "test", "127.0.0.1", 1234).unwrap();
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
     state.allowance_store = Some(store);
     state.profile_cache = Some(cache);
@@ -864,7 +883,7 @@ async fn session_grant_does_not_bypass_a_missing_profile() {
     let principal = PrincipalId::new("alice").unwrap();
     let cache = Arc::new(PrincipalProfileCache::with_home(home));
     let store = Arc::new(AllowanceStore::new());
-    add_runtime_grant(&store, &principal, "test", "127.0.0.1", 1234);
+    add_runtime_grant(&store, &principal, "test", "127.0.0.1", 1234).unwrap();
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
     state.allowance_store = Some(store);
     state.profile_cache = Some(cache);
