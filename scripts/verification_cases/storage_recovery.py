@@ -102,6 +102,8 @@ def consumer_defects():
     member = Path("verification/hosted_committed_wal_root.rs")
     for label, old, new in [
         ("transaction cursor", "scan_transaction(stream,start,limit,chunk_size", "scan_transaction(stream,0,limit,chunk_size"),
+        ("publication media", "if identify(media) != expected_media {return None;}",
+         "if false {return None;}"),
         ("publication start", "if start as u64 != publication.0 {return None;}",
          "if false {return None;}"),
         ("publication end", "if publication.1 != Some(scan.end as u64) {return None;}",

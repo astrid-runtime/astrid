@@ -161,16 +161,20 @@ fn scan_and_replay<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usiz
 
 /// A validated write receipt and stable WAL replay agree on the committed
 /// root. Replay checks the publication marker before selecting a member.
-fn replay_acknowledged_kv_root<'a,H,F>(
-    stream: &'a [u8], start: usize, limit: u64, chunk_size: usize, hash: H,
+fn replay_acknowledged_kv_root<'a,H,F,M:crate::positional_read::Media, I:FnOnce(&M)->u64>(
+    media:&M, stream: &'a [u8], expected_media:u64, identify:I, start: usize, limit: u64, chunk_size: usize, hash: H,
     checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>, finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     history: &mut BTreeMap<u64,(RootState,u64)>, index: usize, scheme: Scheme, name: &[u8],
     prior: Option<RootState>, commit: crate::ObjectId,
     acknowledged: crate::commit_outcome::Acknowledged<commit_wire::WalCommitDescriptor>,
+    expected_target:Ghost<(int,Seq<u8>)>,
     decoded: Option<u64>, encoded: Vec<u8>, witness: Ghost<Option<Layout<'a>>>,
 ) -> (out: Option<Replay>)
     where H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F: FnOnce(&[u8])->[u8;32],
-    requires btree_map_inv(old(history)),
+    requires btree_map_inv(old(history)), stream@==media.image(),
+        identify.requires((media,)),
+        forall|id:u64| #[trigger] identify.ensures((media,),id) ==>
+            (id==expected_media)==(media.target()==expected_target@),
         forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
         forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v) ==> v==(checksum@)(p@),
         forall|p:&[u8]| #[trigger] finish.requires((p,)),
@@ -193,13 +197,14 @@ fn replay_acknowledged_kv_root<'a,H,F>(
             };
             let marker=commit_wire::Marker {counts:w.states.last(),digest:(digest@)(transcript(w.rows))};
             (out matches Some(Replay::Decided(Decision::Applied(_)))) ==
-                (publication==Some((start as u64,Some(w.commit.next as u64),marker)) && receipt_root.commit == commit && receipt_root.generation.value() == successor
+                (media.target()==expected_target@ && publication==Some((start as u64,Some(w.commit.next as u64),marker)) && receipt_root.commit == commit && receipt_root.generation.value() == successor
                     && index < roots.len() && name.len() < u64::MAX
                     && roots[index as int].body@ == crate::journal_transition::wire(name@,scheme,prior,receipt_root)
                     && decoded.is_some() && encoded@ == name@ && actual == prior && actual != Some(receipt_root))
         })
         &&& match out {
             Some(Replay::Decided(Decision::Applied(bytes))) => {
+                &&& media.target()==expected_target@
                 &&& decoded.is_some()
                 &&& receipt_root.commit == commit
                 &&& receipt_root.generation.value() as int == match prior {
@@ -214,13 +219,14 @@ fn replay_acknowledged_kv_root<'a,H,F>(
                     let member = s.batch.contents().roots[index as int];
                     let at = s.trace@.0[member.ordinal as int-1].next;
                     &&& final(history)@[decoded.unwrap()].1 == at
-                    &&& bytes@ == stream@.subrange(at as int+physical::WIDTH+logical::HEADER_LEN,member.next as int)
+                    &&& bytes@ == media.image().subrange(at as int+physical::WIDTH+logical::HEADER_LEN,member.next as int)
                 }
             },
             _ => final(history)@ == old(history)@,
         }
         }),
 {
+    if identify(media) != expected_media {return None;}
     let (committed, publication) = acknowledged.into_parts();
     let publication = publication?.publication();
     let receipt_root = committed.root();
