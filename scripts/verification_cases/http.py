@@ -6,6 +6,15 @@ from .common import replace_once
 
 def defects():
     admission = Path("crates/astrid-kernel/src/audit_sink/admission_state.rs")
+    guest_audit = Path("verification/hosted_guest_audit.rs")
+    yield (
+        "HTTP audit settlement accepts an incomplete storage acknowledgement", guest_audit,
+        lambda s: replace_once(
+            s, "if !crate::audit_batch_commit::complete(acknowledgements,entries.len()) {",
+            "if acknowledgements.len() != entries.len() {",
+        ),
+        guest_audit,
+    )
     yield (
         "HTTP audit batch settlement can discard submitted slots", admission,
         lambda s: replace_once(

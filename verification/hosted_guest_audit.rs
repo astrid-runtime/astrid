@@ -50,8 +50,8 @@ fn failed_http_completion(observer:Option<u64>) -> (out:(Option<u64>,Option<u64>
 }
 
 /// Both settlement and retry refer to the original ordered batch.
-fn preserve_http_completion_batch(slots:Vec<u128>, results:Vec<Result<(),u8>>)
-    -> (out:(Vec<u128>,bool))
+fn preserve_http_completion_batch<S,T>(slots:Vec<S>, results:Vec<Result<T,u8>>)
+    -> (out:(Vec<S>,bool))
     ensures out.0@ == slots@,
         out.1 == (results@.len() == slots@.len() &&
             forall|i:int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()),
@@ -109,6 +109,54 @@ fn audit_log_receipts_keep_each_signed_id(
 {
     crate::audit_batch_commit::receipts(entries,
         |entry: (u64,u64)| -> (id: u64) ensures id == entry.1 { entry.1 })
+}
+
+/// Compose the storage acknowledgement, log receipt order and writer
+/// settlement. Each signed entry's ID stays at its original position.
+fn settle_host_audit_receipts(entries:Vec<(u64,u64)>, acknowledgements:&[bool])
+    -> (out:Option<(Vec<(u64,u64)>,Vec<Result<u64,u8>>)>)
+    ensures ({
+        let complete = acknowledgements@.len()==entries@.len()
+            && forall|i:int| 0 <= i < acknowledgements@.len() ==> #[trigger] acknowledgements@[i];
+        if complete {
+            out matches Some((settled,ids)) && settled@==entries@ && ids@.len()==entries@.len()
+            && forall|i:int| 0 <= i < ids@.len() ==> #[trigger] ids@[i] == Ok(entries@[i].1)
+        } else { out.is_none() }
+    }),
+{
+    if !crate::audit_batch_commit::complete(acknowledgements,entries.len()) {
+        return None;
+    }
+    let mut copy = Vec::new();
+    let mut index = 0;
+    while index < entries.len()
+        invariant index <= entries@.len(), copy@ == entries@.take(index as int),
+        decreases entries@.len() - index,
+    {
+        copy.push(entries[index]);
+        assert(copy@ =~= entries@.take(index as int + 1));
+        index += 1;
+    }
+    assert(copy@ =~= entries@);
+    let ghost copied = copy@;
+    let ids = audit_log_receipts_keep_each_signed_id(copy);
+    let mut output = Vec::new();
+    let mut receipt = 0;
+    while receipt < ids.len()
+        invariant receipt <= ids@.len(), output@ == ids@.take(receipt as int),
+        decreases ids@.len() - receipt,
+    {
+        output.push(ids[receipt]);
+        assert(output@ =~= ids@.take(receipt as int + 1));
+        receipt += 1;
+    }
+    assert(output@ =~= ids@);
+    assert forall|i:int| 0 <= i < output@.len() implies #[trigger] output@[i] == Ok(entries@[i].1) by {
+        assert(ids@[i] == Ok(copied[i].1));
+    }
+    let (settled,complete) = preserve_http_completion_batch(entries,ids);
+    assert(complete);
+    Some((settled,output))
 }
 
 /// Restart advances to the selected page cursor only after a complete append.
