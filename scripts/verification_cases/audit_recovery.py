@@ -54,6 +54,15 @@ def audit_index_binding():
     consumer = Path("verification/hosted_audit_index.rs")
     census = Path("crates/astrid-audit/src/storage/binding/census.rs")
     scan = Path("verification/hosted_audit_index/checkpoint_scan.rs")
+    traversal = Path("verification/hosted_audit_index/traversal.rs")
+    yield (
+        "audit index traversal can skip a key between pages", traversal,
+        lambda text: replace_once(
+            text, "traversal_pages(keys.take(keys.len()-count),limit)",
+            "traversal_pages(keys.take((keys.len()-count-1) as int),limit)",
+        ),
+        traversal,
+    )
     yield (
         "audit key enumeration can skip the selected checkpoint scan", scan,
         lambda text: replace_once(

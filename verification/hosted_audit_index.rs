@@ -5,6 +5,8 @@ use vstd::string::StringSliceAdditionalSpecFns;
 
 #[path = "hosted_audit_index/checkpoint_scan.rs"]
 mod checkpoint_scan;
+#[path = "hosted_audit_index/traversal.rs"]
+mod traversal;
 
 verus! {
 struct Record<'a> {
