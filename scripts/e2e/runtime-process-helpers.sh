@@ -7,9 +7,12 @@ snapshot_daemon_logs() {
   local pid=$1
   local home=$2
   local label=$3
-  local dest="$ARTIFACTS/daemon-failure/$label"
   local fd
   local target
+  # Nothing to capture into, or no home yet (the secondary daemon before it
+  # is started).
+  [[ -n "${ARTIFACTS:-}" && -n "$home" ]] || return 0
+  local dest="$ARTIFACTS/daemon-failure/$label"
   mkdir -p "$dest" 2>/dev/null || return 0
   date -u '+%Y-%m-%dT%H:%M:%SZ' > "$dest/captured-at.txt" 2>/dev/null || true
   if [[ -d "$home/log" ]]; then
@@ -34,11 +37,14 @@ snapshot_daemon_logs() {
 # the profile directory, not by the request's own error.
 snapshot_daemon_roster() {
   local label=$1
+  [[ -n "${ARTIFACTS:-}" && -n "${ASTRID_HOME:-}" ]] || return 0
   local dest="$ARTIFACTS/daemon-failure/$label"
   mkdir -p "$dest" 2>/dev/null || return 0
   ls -la "$ASTRID_HOME/etc/profiles" > "$dest/profiles-listing.txt" 2>&1 || true
-  bounded_principal_cli default 10 "$dest/agent-roster.json" \
-    agent list --format json || true
+  if declare -F bounded_principal_cli >/dev/null; then
+    bounded_principal_cli default 10 "$dest/agent-roster.json" \
+      agent list --format json || true
+  fi
 }
 
 _terminate_and_wait() {
@@ -151,7 +157,7 @@ cleanup_daemon_for_status() {
     local exit_status=0 pid_present=false
     if kill -0 "$pid" 2>/dev/null; then
       pid_present=true
-      snapshot_daemon_logs "$pid" "$ASTRID_HOME" primary
+      snapshot_daemon_logs "$pid" "${ASTRID_HOME:-}" primary
       if [[ -z "${ASTRID_E2E_CLEANUP_STATUS:-}" ]]; then
         snapshot_daemon_roster primary
       fi
