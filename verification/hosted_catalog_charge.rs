@@ -777,6 +777,8 @@ spec fn retained_branch_visit(
     }
 }
 
+fn no_leaf_text(_: &[u8]) -> Option<&str> { None }
+
 /// Decode the split and children from the record loaded for this exact visit.
 fn enter_recorded_catalog_branch<Fetch,E>(
     stack:&mut Vec<CatalogVisit<BranchChildren>>,seen:&mut std::collections::BTreeSet<crate::ObjectId>,
@@ -848,11 +850,8 @@ fn enter_recorded_catalog_branch<Fetch,E>(
         else { return false; };
     assert(fetch.ensures((owner,root.object),Ok(Some(record))));
     assert(records.contains_key(root.object) && record.same_contents(&records[root.object]));
-    let Ok(crate::catalog_leaf_reference::NodeFields::Branch((left,right,bit))) =
-        crate::catalog_leaf_reference::decode_node_fields(&record,version)
-        else { return false; };
     let Ok(crate::catalog_leaf_reference::CheckedEnter::Branch((left,right,bit))) =
-        crate::catalog_leaf_reference::check_branch_entry(*root,(left,right,bit))
+        crate::catalog_leaf_reference::check_node_entry(*root,&record,version,no_leaf_text,|_:crate::ObjectId,_:u64| Ok::<(),()>(()))
         else { return false; };
     enter_catalog_branch(stack,seen,left,right,bit)
 }

@@ -7,7 +7,9 @@ use vstd::prelude::*;
 
 #[path = "leaf_reference/node.rs"]
 mod node;
-pub(super) use node::{NodeDecodeError, NodeFields, decode_node_fields};
+pub(super) use node::{
+    NodeDecodeError, NodeEntryError, NodeFields, check_node_entry, decode_node_fields,
+};
 
 verus! {
 

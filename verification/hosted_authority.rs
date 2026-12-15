@@ -289,7 +289,7 @@ mod storage_handles;
 mod replacement;
 #[path = "../crates/astrid-storage/src/content/name.rs"]
 mod content_name;
-pub use content_name::ContentName;
+pub use content_name::{ContentName, ContentNameError};
 #[path = "../crates/astrid-storage/src/filesystem/path_validation.rs"]
 mod path_validation;
 

@@ -1,9 +1,12 @@
 //! Dispatch a catalog record to its checked wire decoder.
+use super::super::ContentName;
+use super::super::summary::CatalogRoot;
 #[cfg(verus_keep_ghost)]
 use super::persisted_child;
 use super::{
-    BRANCH_TAG, BranchChildren, BranchDecodeError, LEAF_TAG, LeafDecodeError, ObjectId,
-    ObjectRecord, catalog_node_type, decode_branch_record, decode_leaf_fields,
+    BRANCH_TAG, BranchChildren, BranchDecodeError, BranchEntryError, CheckedEnter, LEAF_TAG,
+    LeafDecodeError, LeafEntryError, ObjectId, ObjectRecord, catalog_node_type, check_branch_entry,
+    check_leaf_entry, decode_branch_record, decode_leaf_fields,
 };
 use crate::storage_model::ObjectFormatVersion;
 use vstd::prelude::*;
@@ -64,5 +67,68 @@ pub(in super::super) fn decode_node_fields(record:&ObjectRecord,version:ObjectFo
         _ => Err(NodeDecodeError::Tag),
     }
 }
+
+pub(in super::super) enum NodeEntryError<E> {
+    Decode(NodeDecodeError),
+    Name(super::super::ContentNameError),
+    Leaf(LeafEntryError<E>),
+    Branch(BranchEntryError),
+}
+
+/// Check the pending entry against the wire fields selected by the node parser.
+pub(in super::super) fn check_node_entry<Decode,File,E>(
+    root:CatalogRoot,record:&ObjectRecord,version:ObjectFormatVersion,decode:Decode,file_check:File,
+) -> (out:Result<CheckedEnter,NodeEntryError<E>>)
+    where Decode:for<'a> FnOnce(&'a [u8])->Option<&'a str>,
+        File:FnOnce(ObjectId,u64)->Result<(),E>,
+    requires forall|b:&[u8]| #[trigger] decode.requires((b,)),
+        forall|id:ObjectId,n:u64| #[trigger] file_check.requires((id,n)),
+    ensures out is Ok ==> {
+        let fields = record.contents();
+        let bytes = fields.2;
+        &&& fields.0 is Directory && fields.1 == version.number() && fields.5 is Metadata
+        &&& match out {
+            Ok(CheckedEnter::Leaf(range)) => {
+                let file = fields.3[0].fields().1;
+                &&& bytes.len() >= 17 && bytes[0] == LEAF_TAG && fields.3.len() == 1
+                &&& fields.3[0].fields().0 == b"file"@ && fields.3[0].fields().2 is Owns
+                &&& vstd::utf8::encode_utf8(range.min.spelling()) == bytes.subrange(17,bytes.len() as int)
+                &&& range.min.spelling() == range.max.spelling() && range.summary == root.summary
+                &&& range.summary.logical_bytes == fields.4
+                &&& file_check.ensures((file,fields.4),Ok(()))
+            },
+            Ok(CheckedEnter::Branch((left,right,bit))) =>
+                bytes.len() == 57 && bytes[0] == BRANCH_TAG && fields.4 == 0 && fields.3.len() == 2
+                && fields.3[0].fields().0 == b"left"@ && fields.3[0].fields().1 == left.object
+                && fields.3[0].fields().2 is Owns && fields.3[1].fields().0 == b"right"@
+                && fields.3[1].fields().1 == right.object && fields.3[1].fields().2 is Owns
+                && bit == vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(1,9))
+                && left.summary == persisted_child(bytes,9) && right.summary == persisted_child(bytes,33)
+                && root.summary.logical_bytes == left.summary.logical_bytes + right.summary.logical_bytes
+                && root.summary.quota_bytes == left.summary.quota_bytes + right.summary.quota_bytes
+                && root.summary.entries == left.summary.entries + right.summary.entries,
+            Err(_) => false,
+        }
+    },
+{
+    match decode_node_fields(record,version) {
+        Err(error) => Err(NodeEntryError::Decode(error)),
+        Ok(NodeFields::Branch(children)) => match check_branch_entry(root,children) {
+            Ok(action) => Ok(action),
+            Err(error) => Err(NodeEntryError::Branch(error)),
+        },
+        Ok(NodeFields::Leaf(bytes,file,logical)) => {
+            let name = match ContentName::from_encoded_bytes(bytes,decode) {
+                Ok(name) => name,
+                Err(error) => return Err(NodeEntryError::Name(error)),
+            };
+            match check_leaf_entry(root.summary,&name,file,logical,file_check) {
+                Ok(action) => Ok(action),
+                Err(error) => Err(NodeEntryError::Leaf(error)),
+            }
+        },
+    }
+}
+
 
 }

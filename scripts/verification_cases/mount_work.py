@@ -42,6 +42,15 @@ def consumer_defects():
         ),
     )
     yield (
+        "catalog node entry validates a different owning file",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference/node.rs"),
+        lambda source: replace_once(
+            source,
+            "            match check_leaf_entry(root.summary,&name,file,logical,file_check) {",
+            "            match check_leaf_entry(root.summary,&name,ObjectId::new([0;32]),logical,file_check) {",
+        ),
+    )
+    yield (
         "catalog name admission accepts text with different bytes",
         Path("crates/astrid-storage/src/content/name.rs"),
         lambda source: replace_once(
