@@ -106,6 +106,21 @@ pub(crate) fn atomic_acknowledgements(count:usize, applied:bool) -> (out:Vec<boo
     out
 }
 
+/// A storage error cannot yield any successful audit acknowledgement.
+pub(crate) fn acknowledge_atomic_store<R,E,Applied:FnOnce(R)->bool>(
+    count:usize,result:Result<R,E>,applied:Applied,
+) -> (out:Result<Vec<bool>,E>)
+    requires result matches Ok(receipt) ==> applied.requires((receipt,)),
+    ensures match result {
+        Err(error) => out == Err(error),
+        Ok(receipt) => out matches Ok(acks) && acks.len() == count
+            && exists|observed:bool| #[trigger] applied.ensures((receipt,),observed)
+                && forall|i:int| 0 <= i < count ==> (#[trigger] acks@[i]) == observed,
+    },
+{
+    Ok(atomic_acknowledgements(count,applied(result?)))
+}
+
 /// Return one receipt per signed entry, in the original submission order.
 pub(super) fn receipts<Entry, Id, Error, Project: Fn(Entry) -> Id>(
     entries: Vec<Entry>, project: Project,

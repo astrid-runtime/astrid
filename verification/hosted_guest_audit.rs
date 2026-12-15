@@ -221,6 +221,37 @@ fn settle_atomic_host_audit(entries:Vec<(u64,u64)>, applied:bool)
     settle_host_audit_receipts(entries,&acknowledgements)
 }
 
+/// A changed atomic audit batch releases no successful acknowledgement
+/// until the root publisher confirms the exact staged mutation vector.
+fn changed_audit_batch_after_root_publication(
+    count:usize, matched:bool, changes:Vec<u64>, publication:Result<bool,u8>,
+) -> (out:Result<Option<Vec<bool>>,u8>)
+    requires changes.len() > 0,
+    ensures match publication {
+        Err(error) => out == Err(error),
+        Ok(false) => out == Ok(None),
+        Ok(true) => out matches Ok(Some(acks)) && acks.len() == count
+            && forall|i:int| 0 <= i < count ==> (#[trigger] acks@[i]) == matched,
+    },
+{
+    let committed = crate::mutation_ack::finish_batch(matched,changes,
+        |rows:Vec<u64>| -> (published:Result<bool,u8>)
+            requires rows == changes,
+            ensures published == publication,
+        { publication })?;
+    let Some(receipt) = committed else { return Ok(None); };
+    let applied = |receipt:bool| -> (observed:bool)
+        ensures observed == receipt,
+    { receipt };
+    let acks = crate::audit_batch_commit::acknowledge_atomic_store(count,Ok::<bool,u8>(receipt),applied)?;
+    assert forall|i:int| 0 <= i < count implies #[trigger] acks@[i] == matched by {
+        let observed = choose|observed:bool| #[trigger] applied.ensures((receipt,),observed)
+            && forall|j:int| 0 <= j < count ==> (#[trigger] acks@[j]) == observed;
+        assert(observed == matched);
+    }
+    Ok(Some(acks))
+}
+
 /// A conflicting recovery projection prevents startup from reading the index
 /// version. Successful recovery passes the exact version address.
 fn audit_startup_after_projection<'a>(

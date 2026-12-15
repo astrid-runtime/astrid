@@ -190,6 +190,14 @@ def audit_index_binding():
         ),
         admission,
     )
+    yield (
+        "audit batch can acknowledge a refused storage apply", batch_commit,
+        lambda text: replace_once(
+            text, "Ok(atomic_acknowledgements(count,applied(result?)))",
+            "let _ = applied(result?); Ok(atomic_acknowledgements(count,true))",
+        ),
+        batch_commit,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),
