@@ -216,9 +216,17 @@ fn insert_under_profile_devices(
 
 type SessionTarget = egress_reply::GrantTarget<u64,u64,u64>;
 
+spec fn session_devices_current(devices:Option<[bool;2]>) -> bool {
+    match devices {
+        None => true,
+        Some(current) => current[0] && current[1],
+    }
+}
+
 struct GuardedGrants {
     history: Vec<(Store,SessionTarget)>,
     guard: u64,
+    profile_devices: Option<[bool;2]>,
     retired: Option<u64>,
     write_fails: bool,
 }
@@ -231,6 +239,7 @@ impl Writer<SessionTarget> for GuardedGrants {
     closed spec fn result(&self,store:Store,target:SessionTarget,r:Result<(),u64>) -> bool {
         r == match store {
             Store::Profile => Ok(()),
+            Store::Session if !session_devices_current(self.profile_devices) => Err(3),
             Store::Session if self.retired==Some(target.principal) => Err(1),
             Store::Session if self.write_fails => Err(2),
             Store::Session => Ok(()),
@@ -243,7 +252,19 @@ impl Writer<SessionTarget> for GuardedGrants {
             Store::Profile => Ok(()),
             Store::Session => {
                 let grant = (target.principal,(target.capsule,target.host,target.port));
-                insert_guarded_session_endpoint(self.retired,self.guard,grant,self.write_fails,1,2)?;
+                match self.profile_devices {
+                    Some(devices) => {
+                        let Some(result) = insert_under_profile_devices(
+                            devices,self.retired,self.guard,grant,self.write_fails,
+                        ) else {
+                            return Err(3);
+                        };
+                        result?;
+                    },
+                    None => {
+                        insert_guarded_session_endpoint(self.retired,self.guard,grant,self.write_fails,1,2)?;
+                    },
+                }
                 Ok(())
             },
         }
@@ -253,25 +274,26 @@ impl Writer<SessionTarget> for GuardedGrants {
 /// A requested session grant must pass the retirement fence and succeed at
 /// insertion before the reply can report that the operator's decision applied.
 fn receipt_with_guarded_session<P,C,S>(
-    authority:&consent_reply::ReplyAuthority<P,C,S>, wire:&[u8], profile:bool,
+    authority:&consent_reply::ReplyAuthority<P,C,S>, wire:&[u8],
     target:SessionTarget, grants:&mut GuardedGrants,
 ) -> (out:Result<Decision,u64>)
     ensures ({
         let decision = consent_reply::scope(wire@);
-        let store = egress_reply::destination(decision,profile);
+        let store = egress_reply::destination(decision,old(grants).profile_devices.is_some());
         let history = old(grants).history@;
         &&& final(grants).history@ == match store {
             None => history,
             Some(s) => history.push((s,target)),
         }
         &&& out == match store {
+            Some(Store::Session) if !session_devices_current(old(grants).profile_devices) => Err(3),
             Some(Store::Session) if old(grants).retired==Some(target.principal) => Err(1),
             Some(Store::Session) if old(grants).write_fails => Err(2),
             _ => Ok(decision),
         }
     }),
 {
-    egress_reply::apply(authority,wire,profile,target,grants)
+    egress_reply::apply(authority,wire,grants.profile_devices.is_some(),target,grants)
 }
 
 /// The guarded form refuses an unavailable or closed retirement observation.
