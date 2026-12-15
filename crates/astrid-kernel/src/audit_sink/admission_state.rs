@@ -323,6 +323,17 @@ impl<L> PreparedAudit<L> {
         Ok(Self(log))
     }
 
+    /// An empty authenticated page ends recovery for this producer log.
+    pub(super) fn after_exhaustion<E>(
+        log:L,remaining:usize,pending:E,
+    ) -> (out:Result<Self,E>)
+        ensures if remaining == 0 {
+            out matches Ok(ready) && ready.log() == log
+        } else { out == Err(pending) },
+    {
+        if remaining == 0 { Ok(Self(log)) } else { Err(pending) }
+    }
+
     pub(crate) fn into_log(self) -> (log:L)
         ensures log == self.log(),
     { self.0 }

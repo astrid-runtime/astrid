@@ -80,14 +80,17 @@ impl Pending {
 
 /// Runs before native audit producers start. A committed completion removes
 /// its request from the index in the same append, including through a restart.
-pub(crate) async fn reconcile(log: &AuditLog) -> AuditResult<()> {
-    log.prepare_http_pending_index().await?;
+pub(crate) async fn reconcile<L: std::borrow::Borrow<AuditLog>>(
+    log: L,
+) -> AuditResult<super::PreparedAudit<L>> {
+    let audit = log.borrow();
+    audit.prepare_http_pending_index().await?;
     let mut after = None;
     loop {
         let page = super::admission_state::read_recovery_page(
             after.as_ref(),
             READ_PAGE,
-            |cursor, limit| log.http_pending_page(cursor, limit),
+            |cursor, limit| audit.http_pending_page(cursor, limit),
         )
         .await?;
         let page = super::admission_state::bound_recovery_page(page, READ_PAGE, || {
@@ -95,6 +98,7 @@ pub(crate) async fn reconcile(log: &AuditLog) -> AuditResult<()> {
                 "HTTP recovery page exceeds the atomic audit batch limit".into(),
             )
         })?;
+        let remaining = page.len();
         let Some(batch) = super::admission_state::prepare_recovery_batch(
             page,
             |entry| entry.id.clone(),
@@ -104,14 +108,18 @@ pub(crate) async fn reconcile(log: &AuditLog) -> AuditResult<()> {
                         "HTTP recovery received a different audit event".into(),
                     )
                 })?;
-                pending.into_response(log.entry_format())
+                pending.into_response(audit.entry_format())
             },
         )?
         else {
-            return Ok(());
+            return super::PreparedAudit::after_exhaustion(
+                log,
+                remaining,
+                AuditError::StorageError("HTTP recovery stopped with receipts remaining".into()),
+            );
         };
         let (responses, append) = batch.start_append();
-        let results = log.append_batch_with_attribution(responses).await;
+        let results = audit.append_batch_with_attribution(responses).await;
         after = append.acknowledge(results, || {
             AuditError::StorageError(
                 "HTTP recovery received the wrong number of append results".into(),

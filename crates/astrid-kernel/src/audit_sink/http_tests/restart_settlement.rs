@@ -49,7 +49,7 @@ async fn restart_reconciles_across_pages_without_duplicating_responses() {
     use astrid_core::{PrincipalId, SessionId};
     use astrid_crypto::{ContentHash, KeyPair};
 
-    let log = AuditLog::in_memory(KeyPair::generate());
+    let log = std::sync::Arc::new(AuditLog::in_memory(KeyPair::generate()));
     let principal = PrincipalId::default();
     let count = AuditLog::MAX_MULTI_SESSION_ATOMIC_BATCH_ENTRIES.strict_add(1);
     let mut requests = Vec::new();
@@ -83,8 +83,12 @@ async fn restart_reconciles_across_pages_without_duplicating_responses() {
         requests.push((session, id));
     }
 
-    super::super::http_recovery::reconcile(&log).await.unwrap();
-    super::super::http_recovery::reconcile(&log).await.unwrap();
+    for _ in 0..2 {
+        let prepared = super::super::http_recovery::reconcile(std::sync::Arc::clone(&log))
+            .await
+            .unwrap();
+        assert!(std::sync::Arc::ptr_eq(&prepared.into_log(), &log));
+    }
     assert!(log.http_pending_page(None, count).await.unwrap().is_empty());
     for (session, id) in requests {
         let rows = log

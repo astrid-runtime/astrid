@@ -183,6 +183,13 @@ def audit_index_binding():
         lambda text: replace_once(text, "    read(after,limit)", "    read(None,limit)"),
         admission,
     )
+    yield (
+        "hosted restart can release its producer log while receipts remain", admission,
+        lambda text: replace_once(
+            text, "if remaining == 0 { Ok(Self(log)) } else { Err(pending) }", "Ok(Self(log))",
+        ),
+        admission,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

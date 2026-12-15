@@ -1284,19 +1284,18 @@ impl Kernel {
 
             #[cfg(not(target_family = "wasm"))]
             let prepared_audit = {
-                let reconciled = if principal_store.is_some() {
-                    crate::audit_sink::http_recovery::reconcile(&audit_log)
+                if principal_store.is_some() {
+                    crate::audit_sink::http_recovery::reconcile(Arc::clone(&audit_log))
                         .await
                         .map_err(|error| {
                             std::io::Error::other(format!("Recover HTTP audit exchanges: {error}"))
-                        })
+                        })?
                 } else {
-                    Ok(())
-                };
-                crate::audit_sink::PreparedAudit::after_reconcile(
-                    Arc::clone(&audit_log),
-                    reconciled,
-                )?
+                    crate::audit_sink::PreparedAudit::after_reconcile(
+                        Arc::clone(&audit_log),
+                        Ok::<(), std::io::Error>(()),
+                    )?
+                }
             };
 
             // The released profile, when present, is now represented by the

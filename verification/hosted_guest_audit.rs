@@ -333,6 +333,22 @@ fn native_producer_log(log:u64,reconciled:Result<(),u8>) -> (out:Result<u64,u8>)
     Ok(ready.into_log())
 }
 
+/// Native producers receive the exact selected log when the authenticated
+/// recovery page is exhausted, with no producer log on read failure.
+fn producer_log_after_recovery_read(
+    log:u64, read:Result<Vec<u64>,u8>,
+) -> (out:Result<u64,u8>)
+    ensures out == match read {
+        Err(error) => Err(error),
+        Ok(page) if page.len() == 0 => Ok(log),
+        Ok(_) => Err(1u8),
+    },
+{
+    let page = read?;
+    let prepared = crate::audit_admission_state::PreparedAudit::after_exhaustion(log,page.len(),1u8)?;
+    Ok(prepared.into_log())
+}
+
 /// Restart preserves a recorded UID and rejects an incompatible audit format.
 fn recovered_audit_identity(principal:Option<u64>,uid:Option<u128>,supports_uid:bool)
     -> (out:Result<(u64,Option<u128>),u8>)
