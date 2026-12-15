@@ -748,6 +748,16 @@ pub(super) fn pending_rebuild_row<C,R,W,Apply:FnOnce(R)->W>(
     (row.0,apply(row.1))
 }
 
+/// Load a rebuild page with the selected session and exclusive cursor.
+pub(super) fn pending_rebuild_read<S,C,W,Read:FnOnce(S,Option<C>)->W>(
+    session:S,cursor:Option<C>,read:Read,
+) -> (out:W)
+    requires read.requires((session,cursor)),
+    ensures read.ensures((session,cursor),out),
+{
+    read(session,cursor)
+}
+
 /// A row already replayed through the legacy index has no second update.
 pub(super) fn pending_rebuild_unseen<C,R,Seen:FnOnce(&R)->bool>(
     row:(C,R),seen:Seen,

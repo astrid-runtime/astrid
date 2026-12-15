@@ -973,6 +973,42 @@ async fn pending_index_rebuild_preserves_legacy_requests_in_mixed_sessions() {
     );
 }
 
+#[tokio::test]
+async fn pending_index_rebuild_continues_after_a_full_indexed_page() {
+    let storage = KvAuditStorage::in_memory();
+    let key = test_keypair();
+    let session = SessionId::new();
+    let principal = astrid_core::PrincipalId::default();
+    let mut previous = ContentHash::zero();
+    let mut expected = HashSet::new();
+    for position in 1..=129 {
+        let entry = AuditEntry::create_with_principal(
+            session.clone(),
+            principal.clone(),
+            mixed_index_request(position),
+            AuthorizationProof::System {
+                reason: "test".into(),
+            },
+            AuditOutcome::success(),
+            previous,
+            &key,
+        );
+        storage.store(&entry).await.unwrap();
+        previous = entry.content_hash();
+        expected.insert(entry.id);
+    }
+
+    storage.prepare_http_pending_index().await.unwrap();
+    let pending = storage.http_pending_page(None, 130).await.unwrap();
+    assert_eq!(
+        pending
+            .into_iter()
+            .map(|row| row.id)
+            .collect::<HashSet<_>>(),
+        expected
+    );
+}
+
 /// Every row in every audit namespace, ordered, so a test can compare whole
 /// stores.
 async fn snapshot_namespaces(store: &dyn KvStore) -> Vec<(String, String, Vec<u8>)> {

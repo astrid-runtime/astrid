@@ -200,6 +200,23 @@ fn rebuild_page(
     after
 }
 
+/// Continuing after a nonempty page keeps the selected session and uses the
+/// cursor of the last successful update. A failed page cannot start a read.
+fn continue_rebuilt_page(
+    session:u128, page:&[((u64,u128),Result<(),u8>)], initial:Option<u64>,
+) -> (out:Result<(u128,Option<u64>),u8>)
+    requires page.len()>0,
+    ensures out == match page_update_outcome(page@,initial,page.len() as int) {
+        Ok(cursor) => Ok((session,cursor)), Err(error) => Err(error),
+    },
+{
+    let cursor = rebuild_page(page,initial)?;
+    Ok(crate::audit_binding::pending_rebuild_read(session,cursor,
+        |session:u128,cursor:Option<u64>| -> (address:(u128,Option<u64>))
+            ensures address == (session,cursor),
+        { (session,cursor) }))
+}
+
 /// Startup retains every verified receipt in the page and refuses a bad receipt.
 fn verified_pending_receipts(entries:Vec<u64>,bad:u64) -> (out:Result<Vec<u64>,u8>)
     ensures out matches Ok(page) ==> page == entries && !entries@.contains(bad),

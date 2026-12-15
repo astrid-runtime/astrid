@@ -82,6 +82,13 @@ def audit_index_binding():
         ),
         consumer,
     )
+    yield (
+        "audit index rebuild can reset the cursor when requesting the next page", consumer,
+        lambda text: replace_once(
+            text, "pending_rebuild_read(session,cursor,", "pending_rebuild_read(session,None,",
+        ),
+        consumer,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),
