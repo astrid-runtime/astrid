@@ -687,6 +687,66 @@ async fn interrupted_fallback_append_replays_once_after_disk_reopen() {
     disk.close().await.unwrap();
 }
 
+#[tokio::test]
+async fn conflicting_append_projection_blocks_pending_index_startup() {
+    let backing = Arc::new(MemoryKvStore::new());
+    let fault_store = Arc::new(FailAfterAppendStageStore {
+        inner: backing.clone(),
+        stage: AppendFailureStage::EntryHead,
+        fired: AtomicBool::new(false),
+    });
+    let session = SessionId::new();
+    let log = crate::AuditLog::with_test_storage(
+        Box::new(KvAuditStorage {
+            store: fault_store.clone(),
+        }),
+        Arc::new(KeyPair::generate()),
+    );
+    assert!(
+        log.append(
+            session.clone(),
+            AuditAction::ConfigReloaded,
+            AuthorizationProof::System {
+                reason: "interrupt before chain metadata".into()
+            },
+            AuditOutcome::success(),
+        )
+        .await
+        .is_err()
+    );
+    assert!(fault_store.fired.load(Ordering::SeqCst));
+
+    let key = chain_head_key(&session, None);
+    let current = SessionId::new().0.to_string().into_bytes();
+    backing
+        .set(NS_CHAIN_HEADS, &key, current.clone())
+        .await
+        .unwrap();
+    let pending = backing.get(NS_APPEND_INTENTS, "current").await.unwrap();
+    assert!(pending.is_some());
+
+    let recovered = KvAuditStorage {
+        store: backing.clone(),
+    };
+    let error = recovered.prepare_http_pending_index().await.unwrap_err();
+    assert!(error.to_string().contains("conflicts with canonical state"));
+    assert_eq!(
+        backing.get(NS_CHAIN_HEADS, &key).await.unwrap(),
+        Some(current)
+    );
+    assert_eq!(
+        backing.get(NS_APPEND_INTENTS, "current").await.unwrap(),
+        pending
+    );
+    assert!(
+        backing
+            .list_keys(http_pending::NS_HTTP_PENDING_META)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// Every row in every audit namespace, ordered, so a test can compare whole
 /// stores.
 async fn snapshot_namespaces(store: &dyn KvStore) -> Vec<(String, String, Vec<u8>)> {
