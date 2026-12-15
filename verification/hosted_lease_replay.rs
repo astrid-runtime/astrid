@@ -66,4 +66,72 @@ fn mounted_receipt_round_trips_through_acknowledgement(
     (reply,replay)
 }
 
+/// Compose the checked worker and completion path with replay of a committed write.
+/// The backend supplies the committed receipt after persistence succeeds.
+fn admitted_write_acknowledgement_replays(
+    lease:u64, backing:u64, retained:Option<u64>, fresh:Option<u64>, fence:Option<u64>,
+    live:bool, operation:crate::storage_filesystem::StorageFilesystemOperationV1,
+    held:ObjectId, prior:RootState, receipt:CommitOutcome, length:u64,
+) -> (out:Option<((RootState,u64),root_transition::Replay)>)
+    requires storage_callback::access_class(operation) == storage_callback::OperationClass::Write,
+        receipt.binding().0.generation.value() as int == prior.generation.value() as int + 1,
+    ensures out.is_some() == (live && retained == Some(lease) && fresh == Some(lease)
+        && fence == Some(backing)),
+        out matches Some((reply,replay)) ==> reply == (receipt.binding().0,length)
+            && replay is AlreadyPublished,
+{
+    use crate::storage_callback::OperationClass;
+    use crate::storage_filesystem::StorageFilesystemOperationV1 as Operation;
+    let worker = storage_callback::prepare_worker(fence,live,(lease,backing),operation,
+        |guard:&u64,target:&(u64,u64)| -> (matches:bool)
+            ensures matches == (*guard == target.1),
+        { *guard == target.1 },
+    )?;
+    let retained = retained?;
+    let worker = worker.retain_matching(retained,
+        |permit:&u64, selected:&((u64,u64),Operation,OperationClass)| -> (matches:bool)
+            ensures matches == (*permit == selected.0.0),
+        { *permit == selected.0.0 },
+    )?;
+    let (admitted,reply) = worker.acquire_and_run(
+        |_:&((u64,u64),Operation,OperationClass)| -> (out:Option<u64>)
+            ensures out == fresh,
+        { fresh },
+        |permit:&u64, selected:&((u64,u64),Operation,OperationClass)| -> (matches:bool)
+            ensures matches == (*permit == selected.0.0),
+        { *permit == selected.0.0 },
+        |permit:&u64, guard:&(Option<u64>,u64), selected:((u64,u64),Operation,OperationClass)|
+            -> (out:(RootState,u64))
+            ensures out == (receipt.binding().0,length),
+        {
+            let result = storage_callback::complete_filesystem(
+                (permit,guard),selected.0,selected.1,selected.2,
+                |_:&u64,_:&(Option<u64>,u64),_:(u64,u64),_:Operation|
+                    -> (out:Result<RootState,u8>)
+                    ensures out == Ok(receipt.binding().0),
+                { Ok(receipt.root()) },
+                |_:Option<bool>| {},
+            );
+            let reply = storage_callback::acknowledge_write(result,length,
+                |root:RootState,n:u64| -> (ack:(RootState,u64))
+                    ensures ack == (root,n),
+                { (root,n) });
+            match reply {
+                Ok(ack) => ack,
+                Err(_) => { assert(false); unreached() },
+            }
+        },
+    );
+    assert(admitted@ == fresh);
+    let ack = reply?;
+    let replay = mount_root_replay_preserves_the_admitted_transition(
+        held,Some(held),prior,receipt,Some(ack.0),
+    );
+    match replay {
+        Some(decision) => Some((ack,decision)),
+        None => { assert(false); unreached() },
+    }
+}
+
+
 }

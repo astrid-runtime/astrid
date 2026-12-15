@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mounted write replay reuses the queued permit as fresh",
+        Path("verification/hosted_lease_replay.rs"),
+        lambda source: replace_once(
+            source,
+            "ensures out == fresh,\n        { fresh },",
+            "ensures out == Some(retained),\n        { Some(retained) },",
+        ),
+    )
+    yield (
         "mount replay substitutes the predecessor for the acknowledged root",
         Path("verification/hosted_lease_replay.rs"),
         lambda source: replace_once(

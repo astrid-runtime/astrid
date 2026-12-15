@@ -4,7 +4,6 @@ use vstd::prelude::*;
 #[path = "hosted_lease_replay.rs"]
 mod replay;
 
-
 use crate::mount_reservation::{RequesterKey, RequesterRetirement, Reservation};
 use crate::storage_callback::{self, Admission, ClockObservation, Destinations, Effect, Issued, OperationClass};
 use crate::storage_filesystem::StorageFilesystemOperationV1;
