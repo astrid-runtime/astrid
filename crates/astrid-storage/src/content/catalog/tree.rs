@@ -9,8 +9,9 @@ use crate::storage_model::{
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
 use super::leaf_reference::{
-    BRANCH_BYTES, BRANCH_TAG, BranchChildren, BranchDecodeError, BranchExitError, LookupStep,
-    RootValidationError, ValidationDriver, drain_validation, lookup_step,
+    BRANCH_BYTES, BRANCH_TAG, BranchChildren, BranchDecodeError, BranchExitError, LEAF_FIXED_BYTES,
+    LEAF_TAG, LeafDecodeError, LookupStep, RootValidationError, ValidationDriver, drain_validation,
+    lookup_step,
 };
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
@@ -18,8 +19,6 @@ const CATALOG_VERSION: ObjectFormatVersion = match ObjectFormatVersion::new(2) {
     Some(version) => version,
     None => unreachable!(),
 };
-const LEAF_TAG: u8 = 0;
-const LEAF_FIXED_BYTES: usize = 17;
 const FILE_LABEL: &[u8] = b"file";
 const LEFT_LABEL: &[u8] = b"left";
 const RIGHT_LABEL: &[u8] = b"right";
@@ -699,24 +698,20 @@ fn decode_node(object: ObjectId, record: &ObjectRecord) -> Result<Node, Principa
 }
 
 fn decode_leaf(object: ObjectId, record: &ObjectRecord) -> Result<Node, PrincipalContentError> {
-    let bytes = record.canonical_bytes();
-    if bytes.len() < LEAF_FIXED_BYTES || record.references().len() != 1 {
-        return Err(invalid(object, "invalid content catalog leaf"));
-    }
-    let (logical_bytes, name_bytes) = super::leaf_reference::leaf_fields(bytes)
-        .ok_or(PrincipalContentError::AccountingOverflow)?;
-    let name_len =
-        usize::try_from(name_bytes).map_err(|_| PrincipalContentError::AccountingOverflow)?;
-    let name_bytes = super::leaf_reference::leaf_name_bytes(bytes, name_len)
-        .ok_or_else(|| invalid(object, "content catalog leaf name length disagrees"))?;
-    let file = super::leaf_reference::file_target(record)
-        .ok_or_else(|| invalid(object, "content catalog leaf has invalid file reference"))?;
-    if record.logical_bytes() != logical_bytes {
-        return Err(invalid(
-            object,
-            "content catalog leaf logical length disagrees",
-        ));
-    }
+    let (name_bytes, file, logical_bytes) = super::leaf_reference::decode_leaf_fields(record)
+        .map_err(|error| match error {
+            LeafDecodeError::Shape => invalid(object, "invalid content catalog leaf"),
+            LeafDecodeError::Overflow => PrincipalContentError::AccountingOverflow,
+            LeafDecodeError::NameLength => {
+                invalid(object, "content catalog leaf name length disagrees")
+            },
+            LeafDecodeError::Reference => {
+                invalid(object, "content catalog leaf has invalid file reference")
+            },
+            LeafDecodeError::LogicalLength => {
+                invalid(object, "content catalog leaf logical length disagrees")
+            },
+        })?;
     let name = ContentName::from_bytes(name_bytes)?;
     Ok(Node::Leaf {
         name,

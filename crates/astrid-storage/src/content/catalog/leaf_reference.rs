@@ -1,5 +1,7 @@
 //! Resolve the owning file edge of a decoded catalog leaf.
-use super::summary::{CatalogRoot, CatalogValidation, ValidatedRange, child_summaries_match, decode_summary};
+use super::summary::{
+    CatalogRoot, CatalogValidation, ValidatedRange, child_summaries_match, decode_summary,
+};
 use super::{ContentName, ObjectId, ObjectRecord};
 use vstd::prelude::*;
 
@@ -59,6 +61,42 @@ pub(super) fn leaf_name_bytes(bytes: &[u8], name_len: usize) -> (name: Option<&[
     let length = bytes.len();
     if length < 17 || length - 17 != name_len { return None; }
     Some(vstd::slice::slice_subrange(bytes,17,length))
+}
+
+pub(super) const LEAF_TAG:u8 = 0;
+pub(super) const LEAF_FIXED_BYTES:usize = 17;
+
+pub(super) enum LeafDecodeError {
+    Shape,
+    Overflow,
+    NameLength,
+    Reference,
+    LogicalLength,
+}
+
+/// Resolve the exact persisted spelling, owning file and logical length.
+pub(super) fn decode_leaf_fields(record:&ObjectRecord) -> (out:Result<(&[u8],ObjectId,u64),LeafDecodeError>)
+    ensures out matches Ok((name,file,logical)) ==> {
+        let fields = record.contents();
+        &&& fields.2.len() >= LEAF_FIXED_BYTES && fields.2[0] == LEAF_TAG
+        &&& name@ == fields.2.subrange(17,fields.2.len() as int)
+        &&& name.len() == vstd::bytes::spec_u64_from_le_bytes(fields.2.subrange(9,17))
+        &&& logical == fields.4 && logical == vstd::bytes::spec_u64_from_le_bytes(fields.2.subrange(1,9))
+        &&& fields.3.len() == 1
+        &&& fields.3[0].fields().0 == b"file"@ && fields.3[0].fields().1 == file
+        &&& fields.3[0].fields().2 is Owns
+    },
+{
+    let bytes = record.canonical_bytes();
+    if bytes.len() < LEAF_FIXED_BYTES || bytes[0] != LEAF_TAG || record.references().len() != 1 {
+        return Err(LeafDecodeError::Shape);
+    }
+    let (logical,length) = leaf_fields(bytes).ok_or(LeafDecodeError::Overflow)?;
+    let width = usize::try_from(length).map_err(|_| LeafDecodeError::Overflow)?;
+    let spelling = leaf_name_bytes(bytes,width).ok_or(LeafDecodeError::NameLength)?;
+    let file = file_target(record).ok_or(LeafDecodeError::Reference)?;
+    if record.logical_bytes() != logical { return Err(LeafDecodeError::LogicalLength); }
+    Ok((spelling,file,logical))
 }
 
 /// Resolve the left and right owning edges in the catalog branch record.

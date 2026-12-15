@@ -230,12 +230,7 @@ fn lookup_catalog_leaf<Decode>(
                 vstd::utf8::encode_utf8(key.spelling()) == bytes@,
     ensures out matches Some(file) ==> catalog_leaf_file(*record,name,file),
 {
-    let bytes = record.canonical_bytes();
-    let (logical,length) = crate::catalog_leaf_reference::leaf_fields(bytes)?;
-    let width = usize::try_from(length).ok()?;
-    let spelling = crate::catalog_leaf_reference::leaf_name_bytes(bytes,width)?;
-    let file = crate::catalog_leaf_reference::file_target(record)?;
-    if record.logical_bytes() != logical { return None; }
+    let (spelling,file,_) = crate::catalog_leaf_reference::decode_leaf_fields(record).ok()?;
     let stored = decode(spelling)?;
     stored.select_value(name,file)
 }

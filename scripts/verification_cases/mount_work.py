@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog leaf decode ignores its record logical length",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "    if record.logical_bytes() != logical { return Err(LeafDecodeError::LogicalLength); }\n",
+            "",
+        ),
+    )
+    yield (
         "catalog branch decodes the right summary from the left field",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
