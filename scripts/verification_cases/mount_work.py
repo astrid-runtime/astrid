@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cold arena retry reads a different row",
+        Path("verification/hosted_recovered_roots.rs"),
+        lambda source: replace_once(
+            source,
+            "            recovered,reader,index,p,object,current,current,format,hash,identify,",
+            "            recovered,reader,index,p,ObjectId::new([0;32]),current,current,format,hash,identify,",
+        ),
+    )
+    yield (
         "retained read retry loop addresses a different object",
         Path("verification/hosted_recovered_roots.rs"),
         lambda source: replace_once(
