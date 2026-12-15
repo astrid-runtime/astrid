@@ -295,10 +295,10 @@ pub(crate) trait AuditStorage: Send + Sync {
 }
 
 const NS_ENTRIES: &str = "audit:entries";
-const NS_SESSION_INDEX: &str = "audit:session_index";
-const NS_SESSION_ENTRIES: &str = "audit:session_entries";
+const NS_SESSION_INDEX: &str = binding::SESSION_CENSUS_NAMESPACES[0];
+const NS_SESSION_ENTRIES: &str = binding::SESSION_CENSUS_NAMESPACES[1];
 const NS_SESSION_SEQUENCE: &str = "audit:session_sequence";
-const NS_CHAIN_HEADS: &str = "audit:chain_heads";
+const NS_CHAIN_HEADS: &str = binding::SESSION_CENSUS_NAMESPACES[2];
 const NS_CHAIN_METADATA: &str = "audit:chain_metadata";
 const NS_COMMITTED_ENTRIES: &str = "audit:committed_entries";
 const NS_APPEND_INTENTS: &str = "audit:append_intents";

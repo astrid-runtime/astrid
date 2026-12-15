@@ -320,6 +320,26 @@ proof fn indexed_first_page_exhausted(keys:Seq<String>,limit:nat)
     }
 }
 
+/// Full census reads project the exact requested namespace, retaining only
+/// original backend keys with that prefix and keeping their order.
+fn capture_census_source(index:usize, keys:Vec<String>) -> (out:Vec<String>)
+    requires index < 3,
+    ensures out@.map_values(|key:String| vstd::utf8::encode_utf8(key@))
+        == keys@.filter_map(|key:String| crate::audit_binding::projected_key(
+            vstd::utf8::encode_utf8(key@),
+            vstd::utf8::encode_utf8(crate::audit_binding::SESSION_CENSUS_NAMESPACES[index as int]@ + seq![':']),
+            vstd::utf8::encode_utf8(crate::audit_binding::SESSION_CENSUS_NAMESPACES[index as int]@ + seq![':']))),
+{
+    let namespace = crate::audit_binding::session_census_namespace(index);
+    let empty = "";
+    proof { reveal_strlit(""); }
+    assert(empty@ =~= Seq::<char>::empty());
+    let prefix = crate::audit_binding::system_key(namespace,empty);
+    assert(prefix@ =~= namespace@ + seq![':'] + empty@);
+    assert(prefix@ =~= namespace@ + seq![':']);
+    crate::audit_binding::project_system_page(keys,&prefix,&prefix)
+}
+
 /// Startup retains every verified receipt in the page and refuses a bad receipt.
 fn verified_pending_receipts(entries:Vec<u64>,bad:u64) -> (out:Result<Vec<u64>,u8>)
     ensures out matches Ok(page) ==> page == entries && !entries@.contains(bad),

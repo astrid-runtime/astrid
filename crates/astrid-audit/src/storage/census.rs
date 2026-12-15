@@ -1,10 +1,7 @@
 //! Entry/session census over the audit KV projection.
 
 use super::metadata::ChainMetadata;
-use super::{
-    KvAuditStorage, NS_CHAIN_HEADS, NS_CHAIN_METADATA, NS_COMMITTED_ENTRIES, NS_ENTRIES,
-    NS_SESSION_ENTRIES, NS_SESSION_INDEX,
-};
+use super::{KvAuditStorage, NS_CHAIN_METADATA, NS_COMMITTED_ENTRIES, NS_ENTRIES};
 use crate::error::{AuditError, AuditResult};
 use astrid_core::SessionId;
 
@@ -61,22 +58,15 @@ impl KvAuditStorage {
     }
 
     pub(super) async fn session_ids(&self) -> AuditResult<Vec<SessionId>> {
-        let legacy_keys = self
-            .store
-            .list_keys(NS_SESSION_INDEX)
-            .await
-            .map_err(|e| AuditError::StorageError(e.to_string()))?;
-
-        let new_keys = self
-            .store
-            .list_keys(NS_SESSION_ENTRIES)
-            .await
-            .map_err(|e| AuditError::StorageError(e.to_string()))?;
-        let head_keys = self
-            .store
-            .list_keys(NS_CHAIN_HEADS)
-            .await
-            .map_err(|e| AuditError::StorageError(e.to_string()))?;
+        let mut keys = [Vec::new(), Vec::new(), Vec::new()];
+        for (index, source) in keys.iter_mut().enumerate() {
+            *source = self
+                .store
+                .list_keys(super::binding::session_census_namespace(index))
+                .await
+                .map_err(|e| AuditError::StorageError(e.to_string()))?;
+        }
+        let [legacy_keys, new_keys, head_keys] = keys;
 
         let sessions =
             super::binding::census_sessions(&legacy_keys, &new_keys, &head_keys, |key| {

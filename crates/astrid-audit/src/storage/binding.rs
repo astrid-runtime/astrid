@@ -35,6 +35,17 @@ pub(super) fn system_page_bounds(namespace:&str,prefix:&str,after:Option<&str>)
     (full_prefix,full_after)
 }
 
+pub(super) const SESSION_CENSUS_NAMESPACES: [&str;3] =
+    ["audit:session_index","audit:session_entries","audit:chain_heads"];
+
+/// Select one census source, retaining its logical namespace.
+pub(super) fn session_census_namespace(index:usize) -> (namespace:&'static str)
+    requires index < 3,
+    ensures namespace == SESSION_CENSUS_NAMESPACES[index as int],
+{
+    SESSION_CENSUS_NAMESPACES[index]
+}
+
 /// A census key carries the session text before its first colon. Legacy
 /// session keys may consist of the session text alone.
 pub(super) fn session_census_prefix(key:&str) -> (prefix:&str)

@@ -126,6 +126,13 @@ def audit_index_binding():
         ),
         binding,
     )
+    yield (
+        "audit session census can read the same namespace for every source", binding,
+        lambda text: replace_once(
+            text, "    SESSION_CENSUS_NAMESPACES[index]\n", "    SESSION_CENSUS_NAMESPACES[0]\n",
+        ),
+        binding,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

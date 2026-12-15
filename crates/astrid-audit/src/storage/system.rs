@@ -62,13 +62,8 @@ impl KvStore for AuditSystemNamespace {
 
     async fn list_keys(&self, namespace: &str) -> StorageResult<Vec<String>> {
         let prefix = system_key(namespace, "");
-        Ok(self
-            .scoped
-            .list_keys_with_prefix(&prefix)
-            .await?
-            .into_iter()
-            .filter_map(|key| key.strip_prefix(&prefix).map(ToOwned::to_owned))
-            .collect())
+        let keys = self.scoped.list_keys_with_prefix(&prefix).await?;
+        Ok(project_system_page(keys, &prefix, &prefix))
     }
 
     async fn list_keys_with_prefix(
