@@ -60,6 +60,18 @@ impl ContentName {
         if self.as_str() == requested.as_str() { Some(value) } else { None }
     }
 
+    /// Select the MSB-first branch of a catalog key, with zero padding.
+    pub(crate) fn catalog_branch(&self, byte_index: usize, bit_in_byte: u8) -> (right: bool)
+        requires bit_in_byte < 8,
+        ensures right == ((if byte_index < vstd::utf8::encode_utf8(self.spelling()).len() {
+            vstd::utf8::encode_utf8(self.spelling())[byte_index as int]
+        } else { 0u8 }) & (0x80u8 >> bit_in_byte) != 0),
+    {
+        let bytes = self.as_str().as_bytes();
+        let byte = if byte_index < bytes.len() { bytes[byte_index] } else { 0 };
+        byte & (0x80_u8 >> bit_in_byte) != 0
+    }
+
     /// Consume the name and return its UTF-8 representation.
     #[must_use]
     pub fn into_inner(self) -> (text:String)

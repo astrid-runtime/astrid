@@ -852,8 +852,7 @@ fn key_bit(name: &ContentName, bit: u64) -> Result<bool, PrincipalContentError> 
     let byte_index =
         usize::try_from(bit / 8).map_err(|_| PrincipalContentError::AccountingOverflow)?;
     let within = u8::try_from(bit % 8).map_err(|_| PrincipalContentError::AccountingOverflow)?;
-    let mask = 0x80_u8 >> within;
-    Ok(terminated_byte(name, byte_index) & mask != 0)
+    Ok(name.catalog_branch(byte_index, within))
 }
 
 fn terminated_byte(name: &ContentName, index: usize) -> u8 {

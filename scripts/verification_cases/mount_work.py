@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog branch routing reads bits in reverse order",
+        Path("crates/astrid-storage/src/content/name.rs"),
+        lambda source: replace_once(
+            source,
+            "byte & (0x80_u8 >> bit_in_byte) != 0",
+            "byte & (1_u8 << bit_in_byte) != 0",
+        ),
+    )
+    yield (
         "mount catalog lookup accepts a different leaf name",
         Path("crates/astrid-storage/src/content/name.rs"),
         lambda source: replace_once(
