@@ -389,6 +389,32 @@ fn prepared_restart_page(page:Vec<u64>,bad:u64) -> (out:Result<Option<(Vec<u64>,
     }
 }
 
+/// Every admitted restart response must receive a success before its
+/// original page cursor can be used for the next read.
+fn settled_restart_batch(page:Vec<u64>,results:Vec<Result<(),u8>>)
+    -> (out:Result<Option<u64>,u8>)
+    ensures if page.len() == 0 { out == Ok(None) } else {
+        (out.is_ok() == (results.len() == page.len()
+            && forall|i:int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()))
+        && (out matches Ok(next) ==> next == Some(page@.last()))
+    },
+{
+    let select = |id:&u64| -> (cursor:u64) ensures cursor == *id, { *id };
+    let prepare = |id:u64| -> (out:Result<u64,u8>) ensures out == Ok(id), { Ok(id) };
+    let prepared = crate::audit_admission_state::prepare_recovery_batch(page,select,prepare);
+    assert(prepared.is_ok()) by {
+        if let Err(error) = prepared {
+            let i = choose|i:int| 0 <= i < page.len() && #[trigger] prepare.ensures((page@[i],),Err(error));
+            assert(prepare.ensures((page@[i],),Err(error)));
+        }
+    }
+    let Some(batch) = prepared.unwrap() else { return Ok(None); };
+    let (_,append) = batch.start_append();
+    assert(append.cursor() == page@[page.len()-1]);
+    assert(page@.last() == page@[page.len()-1]);
+    append.acknowledge(results,|| -> (error:u8) ensures error == 1, { 1 })
+}
+
 /// The selected cursor comes from the last receipt and requires all appends.
 fn recovered_audit_page(page:&[u64],results:Vec<Result<(),u8>>) -> (out:Result<Option<u64>,u8>)
     ensures if page.len() == 0 { out == Ok(None) } else {

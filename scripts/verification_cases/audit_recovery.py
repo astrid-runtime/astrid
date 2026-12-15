@@ -170,6 +170,14 @@ def audit_index_binding():
         lambda text: replace_once(text, "if page.len() > limit { Err(oversize()) } else { Ok(page) }", "Ok(page)"),
         admission,
     )
+    yield (
+        "hosted restart can settle against a different append count", admission,
+        lambda text: replace_once(
+            text, "reconcile_page(results,self.count,self.cursor,wrong)",
+            "reconcile_page(results,0,self.cursor,wrong)",
+        ),
+        admission,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

@@ -124,10 +124,43 @@ pub(super) struct RecoveryBatch<R,C> {
     cursor: C,
 }
 
+/// The submitted response count stays with its cursor while append runs.
+pub(super) struct RecoveryAppend<C> {
+    count:usize,
+    cursor:C,
+}
+
+impl<C> RecoveryAppend<C> {
+    pub(super) closed spec fn count(&self) -> usize { self.count }
+    pub(super) closed spec fn cursor(&self) -> C { self.cursor }
+
+    pub(super) fn acknowledge<T,E,Wrong:FnOnce()->E>(
+        self,results:Vec<Result<T,E>>,wrong:Wrong,
+    ) -> (out:Result<Option<C>,E>)
+        requires results.len() != self.count() ==> wrong.requires(()),
+        ensures out.is_ok() == (results.len() == self.count()
+            && forall|i:int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()),
+            out matches Ok(next) ==> next == Some(self.cursor()),
+            results.len() != self.count() ==> (out matches Err(error) && wrong.ensures((),error)),
+    {
+        reconcile_page(results,self.count,self.cursor,wrong)
+    }
+}
+
 impl<R,C> RecoveryBatch<R,C> {
     pub(super) closed spec fn responses(&self) -> Seq<R> { self.responses@ }
 
     pub(super) closed spec fn cursor(&self) -> C { self.cursor }
+
+    pub(super) fn start_append(self) -> (out:(Vec<R>,RecoveryAppend<C>))
+        ensures out.0@ == self.responses(),
+            out.1.count() == self.responses().len(),
+            out.1.cursor() == self.cursor(),
+    {
+        let (responses,cursor) = self.into_parts();
+        let count = responses.len();
+        (responses,RecoveryAppend { count,cursor })
+    }
 
     pub(super) fn into_parts(self) -> (out:(Vec<R>,C))
         ensures out.0@ == self.responses(), out.1 == self.cursor(),

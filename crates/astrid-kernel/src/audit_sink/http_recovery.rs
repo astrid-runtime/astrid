@@ -105,10 +105,9 @@ pub(crate) async fn reconcile(log: &AuditLog) -> AuditResult<()> {
         else {
             return Ok(());
         };
-        let (batch, next) = batch.into_parts();
-        let count = batch.len();
-        let results = log.append_batch_with_attribution(batch).await;
-        after = super::admission_state::reconcile_page(results, count, next, || {
+        let (responses, append) = batch.start_append();
+        let results = log.append_batch_with_attribution(responses).await;
+        after = append.acknowledge(results, || {
             AuditError::StorageError(
                 "HTTP recovery received the wrong number of append results".into(),
             )
