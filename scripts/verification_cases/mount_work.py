@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog record walk returns the leaf identity as the file",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "Some((None,Some(file)))\n            },",
+            "Some((None,Some(id)))\n            },",
+        ),
+    )
+    yield (
         "catalog leaf lookup ignores the decoded spelling",
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(

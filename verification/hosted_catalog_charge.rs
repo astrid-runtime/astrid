@@ -167,6 +167,15 @@ fn catalog_walk<Load>(
     }
 }
 
+spec fn catalog_leaf_file(record: crate::ObjectRecord, name: &crate::ContentName,
+    file: crate::ObjectId) -> bool {
+    let r = record.contents();
+    &&& r.2.len() >= 17
+    &&& r.2.subrange(17,r.2.len() as int) == vstd::utf8::encode_utf8(name.spelling())
+    &&& vstd::bytes::spec_u64_from_le_bytes(r.2.subrange(1,9)) == r.4
+    &&& r.3.len() == 1 && r.3[0].fields() == (b"file"@,file,crate::ReferenceKind::Owns)
+}
+
 /// A successful leaf lookup returns the file named by the actual stored bytes.
 fn lookup_catalog_leaf<Decode>(
     record: &crate::ObjectRecord, name: &crate::ContentName, decode: Decode,
@@ -176,13 +185,7 @@ fn lookup_catalog_leaf<Decode>(
         forall|bytes:&[u8],key:crate::ContentName|
             #[trigger] decode.ensures((bytes,),Some(key)) ==>
                 vstd::utf8::encode_utf8(key.spelling()) == bytes@,
-    ensures out matches Some(file) ==> {
-        let r = record.contents();
-        &&& r.2.len() >= 17
-        &&& r.2.subrange(17,r.2.len() as int) == vstd::utf8::encode_utf8(name.spelling())
-        &&& vstd::bytes::spec_u64_from_le_bytes(r.2.subrange(1,9)) == r.4
-        &&& r.3.len() == 1 && r.3[0].fields() == (b"file"@,file,crate::ReferenceKind::Owns)
-    },
+    ensures out matches Some(file) ==> catalog_leaf_file(*record,name,file),
 {
     let bytes = record.canonical_bytes();
     let (logical,length) = crate::catalog_leaf_reference::leaf_fields(bytes)?;
@@ -192,6 +195,48 @@ fn lookup_catalog_leaf<Decode>(
     if record.logical_bytes() != logical { return None; }
     let stored = decode(spelling)?;
     stored.select_value(name,file)
+}
+
+/// Compose the owner-scoped walk with the stored-record decoder contracts.
+fn catalog_record_lookup<Load,Decode>(
+    owner: &u64, root: crate::ObjectId, name: &crate::ContentName,
+    load: Load, decode: Decode,
+) -> (out: Option<(crate::ObjectId,crate::ObjectId)>)
+    where Load: Fn(&u64,crate::ObjectId)->Option<crate::ObjectRecord> + Copy,
+        Decode: Fn(&[u8])->Option<crate::ContentName> + Copy,
+    requires forall|id:crate::ObjectId| #[trigger] load.requires((owner,id)),
+        forall|bytes:&[u8]| #[trigger] decode.requires((bytes,)),
+        forall|bytes:&[u8],key:crate::ContentName|
+            #[trigger] decode.ensures((bytes,),Some(key)) ==>
+                vstd::utf8::encode_utf8(key.spelling()) == bytes@,
+    ensures out matches Some((leaf,file)) ==> exists|record:crate::ObjectRecord|
+        #[trigger] load.ensures((owner,leaf),Some(record))
+        && catalog_leaf_file(record,name,file),
+{
+    let read = |principal:&u64,id:crate::ObjectId,key:&crate::ContentName|
+        -> (step: Option<(Option<(u64,crate::ObjectId)>,Option<crate::ObjectId>)>)
+        requires principal == owner, key == name,
+        ensures step matches Some((None,Some(file))) ==> exists|record:crate::ObjectRecord|
+            #[trigger] load.ensures((principal,id),Some(record))
+            && catalog_leaf_file(record,key,file),
+    {
+        let record = load(principal,id)?;
+        let bytes = record.canonical_bytes();
+        if bytes.len() == 0 { return None; }
+        match bytes[0] {
+            0 => {
+                let file = lookup_catalog_leaf(&record,key,decode)?;
+                Some((None,Some(file)))
+            },
+            1 => {
+                let bit = crate::catalog_leaf_reference::branch_bit(bytes)?;
+                let child = catalog_branch_route(&record,key)?;
+                Some((Some((bit,child)),None))
+            },
+            _ => None,
+        }
+    };
+    catalog_walk(owner,root,name,read)
 }
 
 }
