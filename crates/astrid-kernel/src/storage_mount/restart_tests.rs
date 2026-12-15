@@ -517,7 +517,16 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
     let file = home.root().join(FILE);
     check_host_before_restart(home.root(), &file, interrupt);
     let old_manifest = old.resource_path.join(LEASE_MANIFEST_NAME);
+    let retained_projection = home
+        .run_dir()
+        .join("process-storage")
+        .join(uuid::Uuid::new_v4().simple().to_string());
     if revoke {
+        // Startup leaves projections with unreadable launch records alone.
+        // Stale lease denial must hold independently of that cleanup.
+        astrid_core::platform_fs::ensure_private_directory(retained_projection.parent().unwrap())
+            .unwrap();
+        astrid_core::platform_fs::ensure_private_directory(&retained_projection).unwrap();
         // Simulate provider metadata surviving independently of the daemon.
         // A receipt from an earlier process must not recover authority on boot.
         astrid_core::platform_fs::ensure_private_directory(&old.resource_path).unwrap();
@@ -558,6 +567,7 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
     assert!(lease_status(&kernel, &PrincipalId::default(), system, old.mount_id).is_err());
     let router = revoke.then(|| crate::kernel_router::spawn_kernel_router(Arc::clone(&kernel)));
     if revoke {
+        assert!(retained_projection.is_dir());
         assert!(old_manifest.is_file());
         assert_stale_mount_management(&kernel, old.mount_id).await;
         assert!(kernel.storage_mounts.is_empty());
