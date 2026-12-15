@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mounted group acknowledgement substitutes the frontier error",
+        Path("verification/hosted_lease_replay.rs"),
+        lambda source: replace_once(
+            source,
+            "        Err(error) => return Err(error),\n    };\n    storage_callback::acknowledge_write(Ok(receipt.root()),length,",
+            "        Err(_) => return Err(0),\n    };\n    storage_callback::acknowledge_write(Ok(receipt.root()),length,",
+        ),
+    )
+    yield (
         "mounted write replay reuses the queued permit as fresh",
         Path("verification/hosted_lease_replay.rs"),
         lambda source: replace_once(

@@ -430,13 +430,13 @@ fn complete_group<B,D,T,E,P,F>(batch: B, persist: P, advance: F)
     Ok((published.into_batch(),receipt))
 }
 
-type WriterRoots=BTreeMap<u64,crate::RootState>;
-type AcceptedRoot=crate::group_receipt::Accepted<PreparedRoot<u64,crate::RootState>,u64,()>;
-type RootReplies=Vec<(u64,Result<crate::RootState,u64>)>;
+pub(super) type WriterRoots=BTreeMap<u64,crate::RootState>;
+pub(super) type AcceptedRoot=crate::group_receipt::Accepted<PreparedRoot<u64,crate::RootState>,u64,()>;
+pub(super) type RootReplies=Vec<(u64,Result<crate::commit_outcome::CommitOutcome,u64>)>;
 
 /// Publish each accepted root into one owner map and correlate its result with the original receipt.
 /// A persistence or frontier refusal returns every receipt with an error before publishing roots.
-fn group_root_receipts<D,P,F>(batch:Vec<AcceptedRoot>,writer:WriterRoots,persist:P,advance:F,unavailable:u64)
+pub(super) fn group_root_receipts<D,P,F>(batch:Vec<AcceptedRoot>,writer:WriterRoots,persist:P,advance:F,unavailable:u64)
     -> (out:(WriterRoots,RootReplies))
     where P:FnOnce(&Vec<AcceptedRoot>)->Result<D,u64>,F:FnOnce(D)->Result<(),u64>,
     requires btree_map_inv(&writer),obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),obeys_clone_eq::<u64>(),
@@ -450,18 +450,42 @@ fn group_root_receipts<D,P,F>(batch:Vec<AcceptedRoot>,writer:WriterRoots,persist
                     forall|i:int| 0<=i<batch.len() ==> {
                         let root=batch@[i].prepared.binding();
                         &&& #[trigger] history[i+1]@==history[i]@.insert(root.0,root.2)
-                        &&& rows[i].1==Ok(root.2)
+                        &&& rows[i].1 matches Ok(receipt) && receipt.binding().0 == root.2
                     })
             ||| out.0==writer && exists|error:u64| (persist.ensures((&batch,),Err(error)) ||
                 exists|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) && advance.ensures((d,),Err(error))) &&
                 forall|i:int| 0<=i<batch.len() ==> #[trigger] rows[i].1==Err(if i==0 {error} else {unavailable})
         }),
+        batch.len() == 1 ==> match out.1@[0].1 {
+            Ok(receipt) => receipt.binding().0 == batch@[0].prepared.binding().2
+                && exists|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) && advance.ensures((d,),Ok(())),
+            Err(error) => persist.ensures((&batch,),Err(error))
+                || (exists|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) && advance.ensures((d,),Err(error))),
+        },
 {
     use crate::{group_frontier::PersistedGroup,group_receipt};
     let mut done=RootReplies::new();
-    let published=match PersistedGroup::persist(batch,persist) {
+    let staged=PersistedGroup::persist(batch,persist);
+    let ghost persisted=staged;
+    let published=match staged {
         Ok(group)=>group.publish(advance),Err(failure)=>Err(failure),
     };
+    let ghost terminal=published;
+    proof {
+        match (persisted,terminal) {
+            (Ok(group),Ok((token,()))) => {
+                let durable=group.binding().1;
+                assert(persist.ensures((&batch,),Ok(durable)));
+                assert(advance.ensures((durable,),Ok(())));
+            },
+            (Ok(group),Err((_,error))) => {
+                let durable=group.binding().1;
+                assert(persist.ensures((&batch,),Ok(durable)));
+                assert(advance.ensures((durable,),Err(error)));
+            },
+            (Err((_,error)),_) => assert(persist.ensures((&batch,),Err(error))),
+        }
+    }
     let group=match published {
         Ok((token,()))=>token,
         Err((failed,error))=>{
@@ -472,14 +496,15 @@ fn group_root_receipts<D,P,F>(batch:Vec<AcceptedRoot>,writer:WriterRoots,persist
                 done@[i].1==Err(if i==0 {error} else {unavailable}) by {
                 assert(done@[start+i].0==failed@[i].receipt);
             }
+            assert(batch.len() == 1 ==> done@[0].1 == Err(error));
             return (writer,done);
         },
     };
-    let publish=|mut roots:WriterRoots,root:PreparedRoot<u64,crate::RootState>| -> (v:(WriterRoots,crate::RootState))
+    let publish=|mut roots:WriterRoots,root:PreparedRoot<u64,crate::RootState>| -> (v:(WriterRoots,crate::commit_outcome::CommitOutcome))
         requires btree_map_inv(&roots),
-        ensures btree_map_inv(&v.0),v.0@==roots@.insert(root.binding().0,root.binding().2),v.1==root.binding().2,
+        ensures btree_map_inv(&v.0),v.0@==roots@.insert(root.binding().0,root.binding().2),v.1.binding().0==root.binding().2,
     {
-        let (replacement,())=root.publish(&mut roots,|_,_,_| (),|_,_,_| ());
+        let (replacement,())=root.publish_outcome(&mut roots,0,|_,_,_| (),|_,_,_| ());
         (roots,replacement)
     };
     let ghost valid=|roots:WriterRoots| btree_map_inv(&roots);
@@ -491,18 +516,22 @@ fn group_root_receipts<D,P,F>(batch:Vec<AcceptedRoot>,writer:WriterRoots,persist
         assert forall|i:int| 0<=i<batch.len() implies {
             let root=batch@[i].prepared.binding();
             &&& #[trigger] history[i+1]@==history[i]@.insert(root.0,root.2)
-            &&& done@[i].1==Ok(root.2)
+            &&& done@[i].1 matches Ok(receipt) && receipt.binding().0 == root.2
         } by {
             let row=done@[i];
             assert(row.1 is Ok);
-            let value=choose|v:crate::RootState| row.1==Ok(v);
+            let value=choose|v:crate::commit_outcome::CommitOutcome| row.1==Ok(v);
             assert(publish.ensures((history[i],batch@[i].prepared),(history[i+1],value)));
+        }
+        if batch.len() == 1 {
+            assert(done@[0].1 is Ok);
+            assert(done@[0].1.unwrap().binding().0 == batch@[0].prepared.binding().2);
         }
         if batch.len()>0 {
             let i=batch.len() as int-1;
             assert(history[i+1]==history.last());
-            assert(done@[i].1==Ok(batch@[i].prepared.binding().2));
-            assert(publish.ensures((history[i],batch@[i].prepared),(history[i+1],batch@[i].prepared.binding().2)));
+            let receipt = choose|r:crate::commit_outcome::CommitOutcome| done@[i].1==Ok(r);
+            assert(publish.ensures((history[i],batch@[i].prepared),(history[i+1],receipt)));
         } else {assert(final_roots==writer);}
     };
     (final_roots,done)

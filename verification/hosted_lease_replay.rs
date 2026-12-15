@@ -134,4 +134,34 @@ fn admitted_write_acknowledgement_replays(
 }
 
 
+/// A mounted acknowledgement from the checked batch frontier uses the root
+/// published for that exact submission. Either durable-stage error is preserved.
+fn mounted_group_acknowledgement<D,P,F>(
+    batch:Vec<crate::guest_kv_model::AcceptedRoot>,
+    writer:crate::guest_kv_model::WriterRoots,persist:P,advance:F,length:u64,
+) -> (out:Result<(RootState,u64),u64>)
+    where P:FnOnce(&Vec<crate::guest_kv_model::AcceptedRoot>)->Result<D,u64>,
+        F:FnOnce(D)->Result<(),u64>,
+    requires batch@.len()==1, vstd::std_specs::btree::btree_map_inv(&writer),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        vstd::pervasive::obeys_clone_eq::<u64>(),
+        persist.requires((&batch,)),forall|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) ==> advance.requires((d,)),
+    ensures out matches Ok((root,extent)) ==> root == batch@[0].prepared.binding().2 && extent == length
+        && exists|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) && advance.ensures((d,),Ok(())),
+        out matches Err(error) ==> persist.ensures((&batch,),Err(error))
+            || (exists|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) && advance.ensures((d,),Err(error))),
+{
+    let (_,done) = crate::guest_kv_model::group_root_receipts(batch,writer,persist,advance,0);
+    let receipt = match done[0].1 {
+        Ok(receipt) => receipt,
+        Err(error) => return Err(error),
+    };
+    storage_callback::acknowledge_write(Ok(receipt.root()),length,
+        |root:RootState,n:u64| -> (ack:(RootState,u64))
+            ensures ack == (root,n),
+        { (root,n) },
+    )
+}
+
+
 }
