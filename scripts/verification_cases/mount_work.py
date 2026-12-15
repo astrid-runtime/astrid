@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog checked branch action changes the decoded left child",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "        Some(true) => Ok(CheckedEnter::Branch((left,right,bit))),",
+            "        Some(true) => Ok(CheckedEnter::Branch((right,right,bit))),",
+        ),
+    )
+    yield (
         "catalog enter checks the record for a different visit",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(

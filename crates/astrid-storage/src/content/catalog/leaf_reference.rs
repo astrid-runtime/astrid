@@ -750,6 +750,31 @@ pub(super) enum CheckedEnter {
     Branch(BranchChildren),
 }
 
+pub(super) enum BranchEntryError { Overflow, Summary }
+
+/// Produce the branch admission result only for the pending parent's summary.
+pub(super) fn check_branch_entry(root:CatalogRoot,(left,right,bit):BranchChildren)
+    -> (out:Result<CheckedEnter,BranchEntryError>)
+    ensures match out {
+        Ok(action) => action == CheckedEnter::Branch((left,right,bit))
+            && root.summary.logical_bytes == left.summary.logical_bytes + right.summary.logical_bytes
+            && root.summary.quota_bytes == left.summary.quota_bytes + right.summary.quota_bytes
+            && root.summary.entries == left.summary.entries + right.summary.entries,
+        Err(BranchEntryError::Overflow) => left.summary.logical_bytes + right.summary.logical_bytes > u64::MAX
+            || left.summary.quota_bytes + right.summary.quota_bytes > u64::MAX
+            || left.summary.entries + right.summary.entries > u64::MAX,
+        Err(BranchEntryError::Summary) => root.summary.logical_bytes != left.summary.logical_bytes + right.summary.logical_bytes
+            || root.summary.quota_bytes != left.summary.quota_bytes + right.summary.quota_bytes
+            || root.summary.entries != left.summary.entries + right.summary.entries,
+    },
+{
+    match super::summary::matches_branch_summary(root.summary,left.summary,right.summary) {
+        Some(true) => Ok(CheckedEnter::Branch((left,right,bit))),
+        Some(false) => Err(BranchEntryError::Summary),
+        None => Err(BranchEntryError::Overflow),
+    }
+}
+
 pub(super) enum EnterError<E> {
     Repeated,
     Check(E),

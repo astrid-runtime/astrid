@@ -851,9 +851,9 @@ fn enter_recorded_catalog_branch<Fetch,E>(
     if !crate::catalog_leaf_reference::catalog_node_type(&record,version) { return false; }
     let Ok((left,right,bit)) = crate::catalog_leaf_reference::decode_branch_record(&record)
         else { return false; };
-    if crate::catalog_summary::matches_branch_summary(root.summary,left.summary,right.summary) != Some(true) {
-        return false;
-    }
+    let Ok(crate::catalog_leaf_reference::CheckedEnter::Branch((left,right,bit))) =
+        crate::catalog_leaf_reference::check_branch_entry(*root,(left,right,bit))
+        else { return false; };
     enter_catalog_branch(stack,seen,left,right,bit)
 }
 

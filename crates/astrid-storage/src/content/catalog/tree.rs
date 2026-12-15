@@ -9,10 +9,10 @@ use crate::storage_model::{
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
 use super::leaf_reference::{
-    BRANCH_BYTES, BRANCH_TAG, BranchChildren, BranchDecodeError, BranchExitError, CatalogDriver,
-    CatalogState, CheckedEnter, EnterError, LEAF_FIXED_BYTES, LEAF_TAG, LeafDecodeError,
-    LookupStep, RootValidationError, ValidationDriver, ValidationError, apply_catalog_enter,
-    lookup_step, validate_from_driver,
+    BRANCH_BYTES, BRANCH_TAG, BranchChildren, BranchDecodeError, BranchEntryError, BranchExitError,
+    CatalogDriver, CatalogState, CheckedEnter, EnterError, LEAF_FIXED_BYTES, LEAF_TAG,
+    LeafDecodeError, LookupStep, RootValidationError, ValidationDriver, ValidationError,
+    apply_catalog_enter, lookup_step, validate_from_driver,
 };
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
@@ -521,17 +521,14 @@ fn check_enter(
         },
         Node::Branch {
             bit, left, right, ..
-        } => {
-            if !super::summary::matches_branch_summary(current.summary, left.summary, right.summary)
-                .ok_or(PrincipalContentError::AccountingOverflow)?
-            {
-                return Err(invalid(
-                    current.object,
-                    "content catalog parent summary disagrees",
-                ));
-            }
-            Ok(CheckedEnter::Branch((*left, *right, *bit)))
-        },
+        } => super::leaf_reference::check_branch_entry(current, (*left, *right, *bit)).map_err(
+            |error| match error {
+                BranchEntryError::Overflow => PrincipalContentError::AccountingOverflow,
+                BranchEntryError::Summary => {
+                    invalid(current.object, "content catalog parent summary disagrees")
+                },
+            },
+        ),
     }
 }
 
