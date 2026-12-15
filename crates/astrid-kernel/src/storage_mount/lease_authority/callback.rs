@@ -60,6 +60,53 @@ pub(crate) fn write_extent(
     if length > i64::MAX as u64 { None } else { Some((end, length)) }
 }
 
+/// A replacement stream emits one contiguous span from one source per read.
+pub(crate) enum ReplacementSpan {
+    Done,
+    Patch(usize, usize),
+    Original(usize),
+    Zero(usize),
+}
+
+pub(crate) fn replacement_span(
+    old: u64, new: u64, offset: u64, patch_length: usize, at: u64, capacity: usize,
+) -> (span: ReplacementSpan)
+    requires offset as int + patch_length as int <= u64::MAX as int,
+    ensures match span {
+        ReplacementSpan::Done => at >= new || capacity == 0,
+        ReplacementSpan::Patch(start, count) =>
+            0 < count <= capacity && at as int + count as int <= new
+            && at as int == offset as int + start as int
+            && start as int + count as int <= patch_length,
+        ReplacementSpan::Original(count) =>
+            0 < count <= capacity && at as int + count as int <= new
+            && at as int + count as int <= old
+            && (at as int + count as int <= offset || at as int >= offset as int + patch_length as int),
+        ReplacementSpan::Zero(count) =>
+            0 < count <= capacity && at as int + count as int <= new && at >= old
+            && (at as int + count as int <= offset || at as int >= offset as int + patch_length as int),
+    },
+{
+    if at >= new || capacity == 0 { return ReplacementSpan::Done; }
+    // Supported targets use at most 64-bit usize.
+    let capacity = capacity as u64;
+    let end = offset + patch_length as u64;
+    let limit = if new - at < capacity { new - at } else { capacity };
+    if offset <= at && at < end {
+        let count = if end - at < limit { end - at } else { limit };
+        ReplacementSpan::Patch((at - offset) as usize, count as usize)
+    } else {
+        let boundary = if at < offset && offset < new { offset } else { new };
+        let limit = if boundary - at < limit { boundary - at } else { limit };
+        if at < old {
+            let count = if old - at < limit { old - at } else { limit };
+            ReplacementSpan::Original(count as usize)
+        } else {
+            ReplacementSpan::Zero(limit as usize)
+        }
+    }
+}
+
 /// Render the selected result through its matching wire adapter.
 pub(crate) fn render_result<S, E, Reply, Success, Failure>(
     result: Result<S, E>, success: Success, failure: Failure,

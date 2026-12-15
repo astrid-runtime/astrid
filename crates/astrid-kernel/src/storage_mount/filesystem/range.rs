@@ -49,34 +49,25 @@ struct Replacement<'a, F> {
 
 impl<F: CallbackFilesystem> Read for Replacement<'_, F> {
     fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
-        let remaining = self.new_length.saturating_sub(self.position);
-        let count = usize::try_from(remaining.min(STORAGE_FILESYSTEM_MAX_IO_BYTES))
-            .unwrap_or(usize::MAX)
-            .min(output.len());
-        if count == 0 {
-            return Ok(0);
-        }
-        let patch_end = self.offset.strict_add(self.data.len() as u64);
-        let count = if self.position >= self.offset && self.position < patch_end {
-            let count = count
-                .min(usize::try_from(patch_end.strict_sub(self.position)).unwrap_or(usize::MAX));
-            let start = usize::try_from(self.position.strict_sub(self.offset))
-                .map_err(|_| std::io::Error::other("patch offset exceeds address space"))?;
-            output[..count].copy_from_slice(&self.data[start..start.strict_add(count)]);
-            count
-        } else {
-            let boundary = if self.position < self.offset {
-                self.offset
-            } else {
-                self.new_length
-            };
-            let count = count
-                .min(usize::try_from(boundary.strict_sub(self.position)).unwrap_or(usize::MAX));
-            if self.position < self.old_length {
-                let count = count.min(
-                    usize::try_from(self.old_length.strict_sub(self.position))
-                        .unwrap_or(usize::MAX),
-                );
+        use super::super::lease_authority::callback::{ReplacementSpan, replacement_span};
+
+        let capacity = output
+            .len()
+            .min(usize::try_from(STORAGE_FILESYSTEM_MAX_IO_BYTES).unwrap_or(usize::MAX));
+        let count = match replacement_span(
+            self.old_length,
+            self.new_length,
+            self.offset,
+            self.data.len(),
+            self.position,
+            capacity,
+        ) {
+            ReplacementSpan::Done => return Ok(0),
+            ReplacementSpan::Patch(start, count) => {
+                output[..count].copy_from_slice(&self.data[start..start.strict_add(count)]);
+                count
+            },
+            ReplacementSpan::Original(count) => {
                 let bytes = self
                     .filesystem
                     .read(self.path, self.position, count as u64)
@@ -89,10 +80,11 @@ impl<F: CallbackFilesystem> Read for Replacement<'_, F> {
                 }
                 output[..count].copy_from_slice(&bytes);
                 count
-            } else {
+            },
+            ReplacementSpan::Zero(count) => {
                 output[..count].fill(0);
                 count
-            }
+            },
         };
         self.position = self.position.strict_add(count as u64);
         Ok(count)
@@ -154,6 +146,28 @@ mod tests {
         }
     }
 
+    fn assert_replacement_byte_cursor(
+        filesystem: &impl CallbackFilesystem,
+        path: &FilesystemPath,
+        old_length: u64,
+    ) {
+        let mut stream = Replacement {
+            filesystem,
+            path,
+            old_length,
+            new_length: 5,
+            offset: 1,
+            data: b"123",
+            position: 0,
+        };
+        let mut byte = [0];
+        for expected in b"s123\0" {
+            assert_eq!(stream.read(&mut byte).unwrap(), 1);
+            assert_eq!(byte[0], *expected);
+        }
+        assert_eq!(stream.read(&mut byte).unwrap(), 0);
+    }
+
     #[tokio::test]
     async fn mounted_large_file_range_writes_resize_and_sync() {
         let temporary = tempfile::tempdir().unwrap();
@@ -195,6 +209,8 @@ mod tests {
         .unwrap();
         assert_eq!(fs.read(&path, 0, 4).unwrap(), b"sXYd");
         assert_eq!(fs.read(&path, offset, 4).unwrap(), b"tail");
+
+        assert_replacement_byte_cursor(&fs, &path, offset + 4);
         for length in [offset + 8, offset + 2, 0] {
             execute_blocking(
                 &fs,

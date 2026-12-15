@@ -952,5 +952,14 @@ def defects():
                 "    let length = end;",
             ),
         ),
+        (
+            "mount replacement stream starts a patch at the wrong byte",
+            LEASE_CALLBACK,
+            lambda source: replace_once(
+                source,
+                "ReplacementSpan::Patch((at - offset) as usize, count as usize)",
+                "ReplacementSpan::Patch(0, count as usize)",
+            ),
+        ),
         *mount_callback_defects.defects(),
     ]
