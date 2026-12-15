@@ -52,6 +52,13 @@ def audit_append_replay():
 def audit_index_binding():
     binding = Path("crates/astrid-audit/src/storage/binding.rs")
     consumer = Path("verification/hosted_audit_index.rs")
+    yield (
+        "audit index rebuild can enumerate after a failed clear", consumer,
+        lambda text: replace_once(
+            text, "after_write((),cleared,", "after_write((),Ok::<(),u8>(()),",
+        ),
+        consumer,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

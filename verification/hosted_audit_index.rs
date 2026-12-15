@@ -105,6 +105,30 @@ fn rebuild_audit_row(row:(u64,u128),applied:Result<(),u8>) -> (out:Result<Option
     crate::audit_binding::pending_rebuild_cursor(cursor,result)
 }
 
+/// A fresh index publishes its version only after clearing and replaying an
+/// addressed row. Each failure is carried to startup without publication.
+fn rebuild_row_before_version(
+    cleared:Result<(),u8>, listed:Result<(),u8>, row:(u64,u128), applied:Result<(),u8>,
+) -> (out:Result<u8,u8>)
+    ensures out == match (cleared,listed,applied) {
+        (Err(error),_,_) => Err(error),
+        (Ok(()),Err(error),_) => Err(error),
+        (Ok(()),Ok(()),Err(error)) => Err(error),
+        (Ok(()),Ok(()),Ok(())) => Ok(b'1'),
+    },
+{
+    let listed = crate::audit_binding::after_write((),cleared,
+        |_:()| -> (work:Result<(),u8>) ensures work == listed, { listed })?;
+    let rebuilt = match listed {
+        Err(error) => Err(error),
+        Ok(()) => match rebuild_audit_row(row,applied) {
+            Err(error) => Err(error),
+            Ok(_) => Ok(()),
+        },
+    };
+    publish_rebuilt_pending_index(rebuilt)
+}
+
 /// Startup retains every verified receipt in the page and refuses a bad receipt.
 fn verified_pending_receipts(entries:Vec<u64>,bad:u64) -> (out:Result<Vec<u64>,u8>)
     ensures out matches Ok(page) ==> page == entries && !entries@.contains(bad),

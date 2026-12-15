@@ -105,11 +105,14 @@ impl KvAuditStorage {
     async fn rebuild_http_pending_index(&self) -> AuditResult<()> {
         // Replaying the retained signed sequence from the beginning also
         // repairs any prefix applied by an interrupted initialization.
-        self.store
+        let cleared = self
+            .store
             .clear_namespace(NS_HTTP_PENDING)
             .await
-            .map_err(storage_error)?;
-        for session in self.list_sessions().await? {
+            .map(|_| ())
+            .map_err(storage_error);
+        let sessions = super::binding::after_write((), cleared, |()| self.list_sessions())?.await?;
+        for session in sessions {
             let mut after = None;
             loop {
                 let page = self
