@@ -53,6 +53,12 @@ def audit_index_binding():
     binding = Path("crates/astrid-audit/src/storage/binding.rs")
     consumer = Path("verification/hosted_audit_index.rs")
     census = Path("crates/astrid-audit/src/storage/binding/census.rs")
+    page = Path("crates/astrid-audit/src/storage/binding/rebuild_page.rs")
+    yield (
+        "audit index can resume a page after a failed write", page,
+        lambda text: replace_once(text, "        result?;", "        let _ = result;"),
+        page,
+    )
     yield (
         "audit index rebuild can enumerate after a failed clear", consumer,
         lambda text: replace_once(

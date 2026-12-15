@@ -168,6 +168,7 @@ INPUTS = [
     Path("verification/hosted_audit_recovery_row.rs"),
     Path("crates/astrid-audit/src/storage/binding.rs"),
     Path("crates/astrid-audit/src/storage/binding/census.rs"),
+    Path("crates/astrid-audit/src/storage/binding/rebuild_page.rs"),
     Path("verification/hosted_audit_index.rs"),
     Path("crates/astrid-gateway/src/routes/audit/page.rs"),
     Path("crates/astrid-gateway/src/routes/audit/buffer.rs"),

@@ -5,9 +5,12 @@ use vstd::{std_specs::iter::IteratorSpec, string::StringSliceAdditionalSpecFns};
 
 #[path = "binding/census.rs"]
 mod census;
+#[path = "binding/rebuild_page.rs"]
+mod rebuild_page;
 pub(super) use census::{
     SESSION_CENSUS_NAMESPACES, census_sessions, session_census_id, session_census_namespace,
 };
+pub(super) use rebuild_page::{RebuildPage, RebuildPageStep};
 
 verus! {
 broadcast use vstd::std_specs::hash::group_hash_axioms;
@@ -847,6 +850,7 @@ pub(super) fn pending_rebuild_unseen<C,R,Seen:FnOnce(&R)->bool>(
 }
 
 /// Advance to the row's cursor only when its index update succeeds.
+#[cfg(verus_keep_ghost)]
 pub(super) fn pending_rebuild_cursor<C,E>(
     cursor:C,applied:Result<(),E>,
 ) -> (out:Result<Option<C>,E>)

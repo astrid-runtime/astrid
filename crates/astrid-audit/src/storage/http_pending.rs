@@ -124,21 +124,26 @@ impl KvAuditStorage {
                     |session, cursor| self.load_indexed_session_entries_page(session, cursor, 128),
                 )
                 .await?;
-                if page.is_empty() {
+                let mut page = super::binding::RebuildPage::start(page);
+                after = loop {
+                    match page.next() {
+                        super::binding::RebuildPageStep::Complete(cursor) => break cursor,
+                        super::binding::RebuildPageStep::Apply(row) => {
+                            let (applying, update) = row.apply(
+                                |entry| legacy.contains(&entry.id),
+                                |entry| async move {
+                                    match entry {
+                                        Some(entry) => self.apply_http_pending_change(&entry).await,
+                                        None => Ok(()),
+                                    }
+                                },
+                            );
+                            page = applying.acknowledge(update.await)?;
+                        },
+                    }
+                };
+                if after.is_none() {
                     break;
-                }
-                for row in page {
-                    let row = super::binding::pending_rebuild_unseen(row, |entry| {
-                        legacy.contains(&entry.id)
-                    });
-                    let (cursor, apply) =
-                        super::binding::pending_rebuild_row(row, |entry| async move {
-                            match entry {
-                                Some(entry) => self.apply_http_pending_change(&entry).await,
-                                None => Ok(()),
-                            }
-                        });
-                    after = super::binding::pending_rebuild_cursor(cursor, apply.await)?;
                 }
             }
         }
