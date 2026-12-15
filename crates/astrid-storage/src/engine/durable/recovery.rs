@@ -23,6 +23,7 @@ type RecoveredWal<P, I, C> = (RecoveredStore<P>, Option<DurableWal<P, I, C>>);
 use std::path::Path;
 use std::sync::Arc;
 
+use super::frontier::{WalBindingError, bind_recovery_wal};
 use super::read_admission::RecoveryScope;
 
 pub(super) fn recover_store<P, I, C>(
@@ -41,8 +42,7 @@ where
 {
     let bound_wal = if let Some(expected) = expected_wal {
         let wal = open_optional_native_wal(store_root, false)?;
-        require_native_wal_binding(wal.as_ref(), expected)?;
-        wal
+        Some(require_native_wal_binding(wal, expected)?)
     } else {
         None
     };
@@ -301,24 +301,27 @@ fn scan_index_state<I: PersistentObjectIdentity>(
 }
 
 fn require_native_wal_binding(
-    wal: Option<&super::File>,
+    wal: Option<super::File>,
     expected: &same_file::Handle,
-) -> Result<(), DurableError> {
-    let Some(super::File::Native(file)) = wal else {
-        return Err(DurableError::InvalidRepresentationState(
-            "native WAL disappeared before recovery",
-        ));
+) -> Result<super::File, DurableError> {
+    let native = match wal {
+        Some(super::File::Native(file)) => Some(file),
+        _ => None,
     };
-    let current = file
-        .try_clone()
-        .and_then(same_file::Handle::from_file)
-        .map_err(|source| io_error("identify reopened native WAL", source))?;
-    if &current != expected {
-        return Err(DurableError::InvalidRepresentationState(
-            "native WAL backing changed before recovery",
-        ));
-    }
-    Ok(())
+    bind_recovery_wal(native, |file| {
+        let current = same_file::Handle::from_file(file.try_clone()?)?;
+        Ok(&current == expected)
+    })
+    .map(super::File::Native)
+    .map_err(|error| match error {
+        WalBindingError::Missing => {
+            DurableError::InvalidRepresentationState("native WAL disappeared before recovery")
+        },
+        WalBindingError::Changed => {
+            DurableError::InvalidRepresentationState("native WAL backing changed before recovery")
+        },
+        WalBindingError::Identify(source) => io_error("identify reopened native WAL", source),
+    })
 }
 
 fn open_optional_native_wal(

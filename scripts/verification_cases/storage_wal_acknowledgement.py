@@ -7,6 +7,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "WAL recovery accepts a mismatched opened handle",
+        Path("crates/astrid-storage/src/engine/durable/frontier.rs"),
+        lambda s: replace_once(s, "Ok(false)=>Err(WalBindingError::Changed),", "Ok(false)=>Ok(wal),"),
+    )
+    yield (
         "WAL append drops the physical record bytes",
         Path("crates/astrid-storage/src/engine/durable/frontier.rs"),
         lambda s: replace_once(s, "match sink.append_record(record) {",
@@ -77,8 +82,8 @@ def consumer_defects():
     )
     for label, old, new in [
         ("transaction cursor", "scan_transaction(stream,start,limit,chunk_size", "scan_transaction(stream,0,limit,chunk_size"),
-        ("publication media", "if identify(media) != expected_media {return None;}",
-         "if false {return None;}"),
+        ("publication media", "Ok(identify(*opened)==expected_media)",
+         "Ok(identify(*opened)!=expected_media)"),
         ("publication start", "if start as u64 != publication.0 {return None;}",
          "if false {return None;}"),
         ("publication end", "if publication.1 != Some(scan.end as u64) {return None;}",

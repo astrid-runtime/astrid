@@ -228,7 +228,13 @@ fn replay_acknowledged_kv_root<'a,H,F,M:crate::positional_read::Media, I:FnOnce(
         }
         }),
 {
-    if identify(media) != expected_media {return None;}
+    let media=crate::group_frontier::bind_recovery_wal(Some(media),
+        |opened:&&M| -> (out:Result<bool,()>)
+            requires *opened==media,
+            ensures exists|id:u64| #[trigger] identify.ensures((media,),id) && out==Ok(id==expected_media),
+        { Ok(identify(*opened)==expected_media) }
+    ).ok()?;
+    assert(media.target()==expected_target@);
     let (committed, publication) = acknowledged.into_parts();
     let publication = publication?.publication();
     let receipt_root = committed.root();

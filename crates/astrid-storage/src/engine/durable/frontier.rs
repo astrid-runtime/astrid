@@ -198,6 +198,27 @@ pub(super) trait WalOutput {
 
 pub(super) enum WalAppendError<E> { Offset, Write(E) }
 
+pub(super) enum WalBindingError<E> { Missing, Changed, Identify(E) }
+
+/// Recover through the exact opened handle whose identity was checked.
+pub(super) fn bind_recovery_wal<T,E,F:FnOnce(&T)->Result<bool,E>>(opened:Option<T>, matches:F)
+    -> (out:Result<T,WalBindingError<E>>)
+    requires opened matches Some(wal) ==> matches.requires((&wal,)),
+    ensures match out {
+        Ok(wal)=>opened==Some(wal) && matches.ensures((&wal,),Ok(true)),
+        Err(WalBindingError::Missing)=>opened.is_none(),
+        Err(WalBindingError::Changed)=>opened matches Some(wal) && matches.ensures((&wal,),Ok(false)),
+        Err(WalBindingError::Identify(error))=>opened matches Some(wal) && matches.ensures((&wal,),Err(error)),
+    },
+{
+    let Some(wal)=opened else { return Err(WalBindingError::Missing); };
+    match matches(&wal) {
+        Ok(true)=>Ok(wal),
+        Ok(false)=>Err(WalBindingError::Changed),
+        Err(error)=>Err(WalBindingError::Identify(error)),
+    }
+}
+
 /// Check the physical extent before appending the exact record bytes.
 pub(super) fn append_at_end<S:WalOutput>(sink:&mut S,offset:u64,record:&[u8])
     -> (out:Result<u64,WalAppendError<S::Error>>)
