@@ -80,7 +80,7 @@ impl NativeDeviceFences {
         operation: &mut dyn FnMut(),
     ) {
         let Ok(registrations) = self.0.try_read() else {
-            tracing::debug!("native device fence read guard unavailable");
+            tracing::warn!("native device fence read guard unavailable");
             return;
         };
         let Some(responder_key) = responder.fingerprint else {
@@ -95,7 +95,7 @@ impl NativeDeviceFences {
             .and_then(|keys| keys.get(responder_key))
             .is_some_and(|generations| generations.contains(&responder.registration));
         if address::release_pair(caller_retired, responder_retired, operation).is_none() {
-            tracing::debug!(
+            tracing::warn!(
                 caller_retired,
                 responder_retired,
                 "native device fence refused poll"

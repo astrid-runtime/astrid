@@ -86,7 +86,7 @@ impl Kernel {
         if device.fingerprint.is_some() {
             self.with_gateway_response_authority(principal, Some(uid), device, None, operation);
         } else {
-            tracing::debug!(%principal, "native response authority refused: missing device fingerprint");
+            tracing::warn!("native response authority refused: missing device fingerprint");
         }
     }
 
@@ -136,7 +136,7 @@ impl Kernel {
         };
         self.with_live_response_profile(principal, expected_uid, |uid, profile| {
             let Ok(device_scope) = active_device_scope(profile, device) else {
-                tracing::debug!(%principal, "response authority refused: inactive device scope");
+                tracing::warn!("response authority refused: inactive device scope");
                 return;
             };
             if let Some(capability) = capability {
@@ -169,23 +169,23 @@ impl Kernel {
         operation: impl FnOnce(PrincipalUid, &PrincipalProfile),
     ) {
         let Ok(uid) = self.principal_directory.bound_uid(principal, expected_uid) else {
-            tracing::debug!(%principal, "response authority refused: principal binding unavailable");
+            tracing::warn!("response authority refused: principal binding unavailable");
             return;
         };
         let Ok(profile) = self.profile_cache.resolve(principal) else {
-            tracing::debug!(%principal, "response authority refused: profile unavailable");
+            tracing::warn!("response authority refused: profile unavailable");
             return;
         };
         let Some(_retirement) = self.capabilities.try_hold_unfenced_principal(principal) else {
-            tracing::debug!(%principal, "response authority refused: principal retirement guard unavailable");
+            tracing::warn!("response authority refused: principal retirement guard unavailable");
             return;
         };
         let Some(_binding) = self.principal_directory.try_guard_binding(principal, uid) else {
-            tracing::debug!(%principal, "response authority refused: principal binding guard unavailable");
+            tracing::warn!("response authority refused: principal binding guard unavailable");
             return;
         };
         let Some(_profile) = self.profile_cache.try_hold_snapshot(principal, &profile) else {
-            tracing::debug!(%principal, "response authority refused: exact profile snapshot guard unavailable");
+            tracing::warn!("response authority refused: exact profile snapshot guard unavailable");
             return;
         };
         operation(uid, profile.as_ref());
