@@ -623,6 +623,46 @@ fn recovered_mount_owner_root<P:Ord,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>>(
     }
 }
 
+// Frame headers consume bytes even when the payload is empty. Two entries
+// in a contiguous scan therefore cannot name the same physical offset.
+proof fn mount_scan_offsets_increase(
+    calls:Seq<crate::frame_scan::Call>, first:int, last:int,
+)
+    requires 0 <= first <= last < calls.len(),
+        forall|i:int| 0 <= i < calls.len() ==> (#[trigger] calls[i]).0
+            == crate::frame_scan::boundary(calls,i as nat,0),
+    ensures first < last ==> calls[first].0 < calls[last].0,
+    decreases last-first,
+{
+    if first < last {
+        mount_scan_offsets_increase(calls,first,last-1);
+        assert(calls[last].0 as int == calls[last-1].0 as int + 52 + calls[last-1].1.len());
+    }
+}
+
+proof fn select_mount_scan_frame(calls:Seq<crate::frame_scan::Call>,at:u64,body:Seq<u8>)
+    -> (index:int)
+    requires
+        exists|i:int| 0 <= i < calls.len() && (#[trigger] calls[i]).0 == at
+            && calls[i].1 == body,
+        forall|i:int| 0 <= i < calls.len() ==> (#[trigger] calls[i]).0
+            == crate::frame_scan::boundary(calls,i as nat,0),
+    ensures 0 <= index < calls.len(), calls[index] == (at,body),
+        forall|i:int| 0 <= i < calls.len() && (#[trigger] calls[i]).0 == at ==> i == index,
+{
+    let index = choose|i:int| 0 <= i < calls.len() && (#[trigger] calls[i]).0 == at
+        && calls[i].1 == body;
+    assert forall|i:int| 0 <= i < calls.len() && (#[trigger] calls[i]).0 == at
+        implies i == index by {
+        if i < index {
+            mount_scan_offsets_increase(calls,i,index);
+        } else if index < i {
+            mount_scan_offsets_increase(calls,index,i);
+        }
+    }
+    index
+}
+
 // Re-read the selected startup frame at its recorded physical offset.
 fn reread_mount_journal_frame<R:crate::frame_repair::FrameReader,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
     reader:&mut R,at:u64,end:u64,limit:u64,hash:H,
@@ -674,7 +714,6 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
     reader:&mut R,at:u64,scan_limit:u64,hash:H,
     journal:Option<(&[u8],&[u8],crate::root_wire::Scheme)>,
     Ghost(scan):Ghost<(Seq<crate::frame_scan::Call>,Seq<Map<P,(crate::RootState,u64)>>,Seq<u8>)>,
-    Ghost(frame_index):Ghost<int>,
     version:crate::mount_wire_reply::StorageFilesystemReplyVersion,request:String,
     v1:V1,v2:V2,limit:usize,writes:&[MountReplyWake<usize>],flushes:&[MountReplyWake<()>],
 ) -> (out:(Result<Option<(u64,u64,crate::RootState,u64)>,u8>,Ghost<Seq<u8>>,Result<Option<crate::root_transition::Replay>,crate::frame_repair::FrameError<R::Error>>))
@@ -691,20 +730,19 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
         forall|bytes:Vec<u8>| #[trigger] recode.ensures((&owner,),bytes)
             && journal.is_some() ==> bytes@ == journal.unwrap().1@,
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
-        forall|a:&[u8],b:&[u8],d:[u8;32],e:[u8;32]| a@==b@ &&
-            #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,scan.0[frame_index].1.len() as u64,a),d) &&
-            #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,scan.0[frame_index].1.len() as u64,b),e) ==> d==e,
+        forall|n:u64,a:&[u8],b:&[u8],d:[u8;32],e:[u8;32]| a@==b@ &&
+            #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,n,a),d) &&
+            #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,n,b),e) ==> d==e,
         journal matches Some((body,_,scheme)) ==> {
             &&& old(reader).image() == scan.2
             &&& loaded.journal@ == Some((old(reader).target(),scan.2))
             &&& loaded.end == scan.2.len()
             &&& old(reader).position() == at
-            &&& scan.0[frame_index].0 == at
             &&& crate::hosted_journal_scan::reconstructs(
                 scan.0,scan.1,loaded.history@,scan.2,loaded.end,scan_limit,scheme,decode,recode,hash,
             )
-            &&& 0 <= frame_index < scan.0.len()
-            &&& scan.0[frame_index].1 == body@
+            &&& exists|i:int| 0 <= i < scan.0.len() && (#[trigger] scan.0[i]).0 == at
+                && scan.0[i].1 == body@
         },
         journal matches Some((body,name,scheme)) && row.1 matches Ok(receipt) ==>
             name.len() < u64::MAX && body@ == crate::journal_transition::wire(
@@ -724,9 +762,12 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
         out.2 matches Ok(Some(_)) ==> (journal matches Some((body,_,_))
             && loaded.journal@ == Some((final(reader).target(),scan.2))
             && crate::frame_scan::authentic(
-                scan.2,scan.0[frame_index].0,body@,crate::arena_frame::ROOT_MAGIC,
+                scan.2,at,body@,crate::arena_frame::ROOT_MAGIC,
                 crate::arena_frame::FRAME_VERSION,scan_limit,hash,
             )),
+        out.2 matches Ok(Some(_)) ==> (journal matches Some((body,_,_))
+            && forall|i:int| 0 <= i < scan.0.len() && (#[trigger] scan.0[i]).0 == at
+                ==> scan.0[i].1 == body@),
         out.2 matches Ok(Some(decision)) ==> {
             let recovered = if loaded.history@.contains_key(owner) {
                 Some(loaded.history@[owner].0)
@@ -785,9 +826,10 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
     let replay = if selected == row.0 {
         match (row.1,journal) {
             (Ok(receipt),Some((body,name,scheme))) => {
+                let ghost frame_index = select_mount_scan_frame(scan.0,at,body@);
                 proof {
                     assert(crate::frame_scan::authentic(
-                        scan.2,scan.0[frame_index].0,body@,crate::arena_frame::ROOT_MAGIC,
+                        scan.2,at,body@,crate::arena_frame::ROOT_MAGIC,
                         crate::arena_frame::FRAME_VERSION,scan_limit,hash,
                     ));
                 }

@@ -11,8 +11,8 @@ def consumer_defects():
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
             source,
-            "            &&& scan.0[frame_index].1 == body@",
-            "",
+            "            && calls[i].1 == body,",
+            "            ,",
         ),
     )
     yield (
