@@ -33,6 +33,15 @@ def consumer_defects():
         ),
     )
     yield (
+        "required catalog record uses a different object ID",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "    match load(owner,object)? {",
+            "    match load(owner,ObjectId::new([0;32]))? {",
+        ),
+    )
+    yield (
         "catalog branch visit loads a different owning record",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
