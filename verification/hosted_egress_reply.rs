@@ -230,4 +230,39 @@ fn consume_guarded_session_endpoint(
 }
 
 
+/// Follow live session dispatch with no workspace through the guarded
+/// store decision, preserving the matched allowance's count transition.
+fn dispatch_guarded_egress_consumption(
+    principal:u64, guard:Option<u64>, retired:Option<u64>,
+    request:(u64,u64,u16), owner:u64, grant:(u64,u64,Option<u16>,Option<u64>),
+    expired:bool, remaining:Option<u32>,
+) -> (out:(Option<(u64,Option<u32>)>,Option<u32>))
+    ensures out == if guard.is_some() && retired!=Some(principal) && principal==owner
+        && !expired && remaining!=Some(0) && grant.3.is_none()
+        && grant.0==request.0 && grant.1==request.1
+        && (grant.2.is_none() || grant.2==Some(request.2)) {
+            (Some((guard.unwrap(),remaining)), match remaining {
+                None => None, Some(count) => Some((count - 1) as u32),
+            })
+        } else { (None,remaining) },
+{
+    egress_reply::session_lookup(principal,request,
+        |capsule:u64, host:u64, port:u16| -> (a:(u64,u64,u16))
+            ensures a==(capsule,host,port),
+        { (capsule,host,port) },
+        |selected:u64, action:&(u64,u64,u16)| -> (r:(Option<(u64,Option<u32>)>,Option<u32>))
+            ensures r == if guard.is_some() && retired!=Some(selected) && selected==owner
+                && !expired && remaining!=Some(0) && grant.3.is_none()
+                && grant.0==action.0 && grant.1==action.1
+                && (grant.2.is_none() || grant.2==Some(action.2)) {
+                    (Some((guard.unwrap(),remaining)), match remaining {
+                        None => None, Some(count) => Some((count - 1) as u32),
+                    })
+                } else { (None,remaining) },
+        {
+            consume_guarded_session_endpoint(selected,guard,retired,
+                (action.0,action.1,action.2,None),owner,grant,expired,remaining)
+        })
+}
+
 }
