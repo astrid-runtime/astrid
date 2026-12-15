@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog lookup step substitutes an unrelated object",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "    read(object,name)",
+            "    read(ObjectId::new([0;32]),name)",
+        ),
+    )
+    yield (
         "catalog record walk returns the leaf identity as the file",
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(

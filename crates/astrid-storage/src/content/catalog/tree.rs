@@ -131,19 +131,26 @@ pub(crate) fn lookup(
     let Some(mut current) = root else {
         return Ok(None);
     };
+    use super::leaf_reference::{LookupStep, lookup_step};
+
     loop {
-        match decode_node(current.object, &load(current.object)?)? {
-            Node::Leaf {
-                name: existing,
-                value,
-            } => return Ok(existing.select_value(name, value)),
-            Node::Branch {
-                bit, left, right, ..
-            } => {
-                current = name
+        let step = lookup_step(current.object, name, |object, name| {
+            match decode_node(object, &load(object)?)? {
+                Node::Leaf {
+                    name: existing,
+                    value,
+                } => Ok(LookupStep::Done(existing.select_value(name, value))),
+                Node::Branch {
+                    bit, left, right, ..
+                } => name
                     .catalog_child(bit, left, right)
-                    .ok_or(PrincipalContentError::AccountingOverflow)?;
-            },
+                    .map(LookupStep::Branch)
+                    .ok_or(PrincipalContentError::AccountingOverflow),
+            }
+        })?;
+        match step {
+            LookupStep::Done(value) => return Ok(value),
+            LookupStep::Branch(next) => current = next,
         }
     }
 }

@@ -90,4 +90,21 @@ pub(super) fn advances_bit(parent: Option<u64>, next: u64) -> (advances: bool)
     match parent { Some(previous) => previous < next, None => true }
 }
 
+/// A completed lookup returns its result; a branch supplies the next object.
+pub(super) enum LookupStep<C,V> {
+    Done(Option<V>),
+    Branch(C),
+}
+
+/// Run one catalog step using the exact requested object and key.
+pub(super) fn lookup_step<C,V,E,Read>(
+    object: ObjectId, name: &super::ContentName, read: Read,
+) -> (out: Result<LookupStep<C,V>,E>)
+    where Read: FnOnce(ObjectId,&super::ContentName)->Result<LookupStep<C,V>,E>,
+    requires read.requires((object,name)),
+    ensures read.ensures((object,name),out),
+{
+    read(object,name)
+}
+
 }
