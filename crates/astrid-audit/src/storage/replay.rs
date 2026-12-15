@@ -45,4 +45,18 @@ impl<'a> Projection<'a> {
         true
     }
 }
+/// Keep a storage error intact and refuse a conflicting canonical projection.
+pub(super) fn require_projection<E, Conflict:FnOnce()->E>(
+    installed:Result<bool,E>, conflict:Conflict,
+) -> (out:Result<(),E>)
+    requires installed == Ok(false) ==> conflict.requires(()),
+    ensures match installed {
+        Ok(true) => out == Ok(()),
+        Err(error) => out == Err(error),
+        Ok(false) => out matches Err(error) && conflict.ensures((),error),
+    },
+{
+    if installed? { Ok(()) } else { Err(conflict()) }
+}
+
 }

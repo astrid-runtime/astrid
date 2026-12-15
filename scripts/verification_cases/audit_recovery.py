@@ -11,6 +11,12 @@ from .common import replace_once
 def audit_append_replay():
     replay = Path("crates/astrid-audit/src/storage/replay.rs")
     consumer = Path("verification/hosted_audit_replay.rs")
+    replay = Path("crates/astrid-audit/src/storage/replay.rs")
+    yield (
+        "audit restart projection can accept a conflicting readback", replay,
+        lambda s: replace_once(s, "if installed? { Ok(()) } else { Err(conflict()) }", "if installed? { Ok(()) } else { Ok(()) }"),
+        replay,
+    )
     for label, old, new in [
         ("may substitute the write result", "ensures cas.ensures((self.namespace, self.key, self.expected, self.next), out)", "ensures true"),
         ("may skip conflict readback", "out.is_none() == swapped", "swapped ==> out.is_none()"),

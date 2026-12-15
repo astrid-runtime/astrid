@@ -232,15 +232,14 @@ impl KvAuditStorage {
         expected: Option<&[u8]>,
         next: &[u8],
     ) -> AuditResult<()> {
-        if self
+        let installed = self
             .install_projection(namespace, key, expected, next)
-            .await?
-        {
-            return Ok(());
-        }
-        Err(AuditError::StorageError(
-            "durable audit append intent conflicts with canonical state".to_owned(),
-        ))
+            .await;
+        super::replay::require_projection(installed, || {
+            AuditError::StorageError(
+                "durable audit append intent conflicts with canonical state".to_owned(),
+            )
+        })
     }
 
     async fn install_projection(

@@ -24,6 +24,27 @@ fn replay<'a>(ns: &'a str, key: &'a str, prior: Option<&'a [u8]>, desired: &'a [
         Some(current) => projection.confirms(current),
     }
 }
+/// Recovery advances only if the CAS applied or readback finds the exact
+/// intended bytes. An adapter error is propagated ahead of the next write.
+fn recover_projection<'a>(
+    ns:&'a str, key:&'a str, prior:Option<&'a [u8]>, desired:&'a [u8],
+    observed:Result<(bool,Option<&'a [u8]>),u8>, conflict:u8,
+) -> (out:Result<(),u8>)
+    ensures out == match observed {
+        Err(error) => Err(error),
+        Ok((swapped,value)) => if swapped || (value matches Some(bytes) && bytes@ == desired@) {
+            Ok(())
+        } else { Err(conflict) },
+    },
+{
+    let installed = match observed {
+        Ok((swapped,value)) => Ok(replay(ns,key,prior,desired,swapped,value)),
+        Err(error) => Err(error),
+    };
+    crate::audit_replay::require_projection(installed,
+        || -> (error:u8) ensures error == conflict, { conflict })
+}
+
 // Connect the production admission gate to the same conditional projection
 // used by the writer. A missing or inconsistent intent yields no projection.
 fn admitted_replay<'a>(
