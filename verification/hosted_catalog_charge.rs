@@ -538,8 +538,6 @@ fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
 {
     let file = lookup_catalog_leaf(leaf,name,decode)?;
     let logical = leaf.logical_bytes();
-    let summary = crate::catalog_summary::CatalogSummary::leaf(name.as_str().as_bytes(),logical)?;
-    if !summary.matches(expected) { return None; }
     let check = |id:crate::ObjectId,len:u64| -> (out:Result<(),crate::file_wire::LengthError<E,E>>)
         requires id == file, len == logical,
         ensures out.is_ok() ==> exists|r:crate::ObjectRecord,h:crate::file_wire::Header,p:P|
@@ -548,10 +546,9 @@ fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
             && h.wire() == r.contents().2 && h.logical == len
             && profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p)),
     { crate::file_wire::check_length(id,len,version,load,profile) };
-    let duplicate = |key:&crate::ContentName| -> (out:crate::ContentName)
-        ensures out.spelling() == key.spelling(),
-    { key.duplicate() };
-    let range = crate::catalog_summary::check_leaf(name,summary,file,logical,check,duplicate).ok()?;
+    let Ok(crate::catalog_leaf_reference::CheckedEnter::Leaf(range)) =
+        crate::catalog_leaf_reference::check_leaf_entry(expected,name,file,logical,check)
+        else { return None; };
     Some((file,range))
 }
 

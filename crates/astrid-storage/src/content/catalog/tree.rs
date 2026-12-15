@@ -11,8 +11,8 @@ use super::super::{ContentEntry, ContentName, PrincipalContentError};
 use super::leaf_reference::{
     BRANCH_BYTES, BRANCH_TAG, BranchChildren, BranchDecodeError, BranchEntryError, BranchExitError,
     CatalogDriver, CatalogState, CheckedEnter, EnterError, LEAF_FIXED_BYTES, LEAF_TAG,
-    LeafDecodeError, LookupStep, RootValidationError, ValidationDriver, ValidationError,
-    apply_catalog_enter, lookup_step, validate_from_driver,
+    LeafDecodeError, LeafEntryError, LookupStep, RootValidationError, ValidationDriver,
+    ValidationError, apply_catalog_enter, lookup_step, validate_from_driver,
 };
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
@@ -494,31 +494,28 @@ fn check_enter(
             decode_node(object, &record)
         })?;
     match &node {
-        Node::Leaf { name, value } => {
-            if !leaf_summary(name, *value)?.matches(current.summary) {
-                return Err(invalid(
-                    current.object,
-                    "content catalog parent summary disagrees",
-                ));
-            }
-            let range = super::summary::check_leaf(
-                name,
-                current.summary,
-                value.file,
-                value.logical_bytes,
-                |file, logical_bytes| {
-                    validate_file_length(
-                        CatalogValue {
-                            file,
-                            logical_bytes,
-                        },
-                        load,
-                    )
-                },
-                ContentName::duplicate,
-            )?;
-            Ok(CheckedEnter::Leaf(range))
-        },
+        Node::Leaf { name, value } => super::leaf_reference::check_leaf_entry(
+            current.summary,
+            name,
+            value.file,
+            value.logical_bytes,
+            |file, logical_bytes| {
+                validate_file_length(
+                    CatalogValue {
+                        file,
+                        logical_bytes,
+                    },
+                    load,
+                )
+            },
+        )
+        .map_err(|error| match error {
+            LeafEntryError::Overflow => PrincipalContentError::AccountingOverflow,
+            LeafEntryError::Summary => {
+                invalid(current.object, "content catalog parent summary disagrees")
+            },
+            LeafEntryError::File(error) => error,
+        }),
         Node::Branch {
             bit, left, right, ..
         } => super::leaf_reference::check_branch_entry(current, (*left, *right, *bit)).map_err(

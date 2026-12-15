@@ -750,6 +750,34 @@ pub(super) enum CheckedEnter {
     Branch(BranchChildren),
 }
 
+pub(super) enum LeafEntryError<E> { Overflow, Summary, File(E) }
+
+/// Bind the leaf charge and owning file check before returning its range.
+pub(super) fn check_leaf_entry<E,Check>(
+    expected:super::summary::CatalogSummary,name:&ContentName,file:ObjectId,logical:u64,check:Check,
+) -> (out:Result<CheckedEnter,LeafEntryError<E>>)
+    where Check:FnOnce(ObjectId,u64)->Result<(),E>,
+    requires check.requires((file,logical)),
+    ensures out matches Ok(CheckedEnter::Leaf(range)) ==>
+        check.ensures((file,logical),Ok(())) && range.summary == expected
+        && range.summary.logical_bytes == logical && range.summary.entries == 1
+        && range.summary.quota_bytes == logical + vstd::utf8::encode_utf8(name.spelling()).len()
+        && range.min.spelling() == name.spelling() && range.max.spelling() == name.spelling(),
+        out is Ok ==> out matches Ok(CheckedEnter::Leaf(_)),
+        out matches Err(LeafEntryError::File(error)) ==> check.ensures((file,logical),Err(error)),
+{
+    let summary = super::summary::CatalogSummary::leaf(name.as_str().as_bytes(),logical)
+        .ok_or(LeafEntryError::Overflow)?;
+    if !summary.matches(expected) { return Err(LeafEntryError::Summary); }
+    let duplicate = |key:&ContentName| -> (copy:ContentName)
+        ensures copy.spelling() == key.spelling(),
+    { key.duplicate() };
+    match super::summary::check_leaf(name,summary,file,logical,check,duplicate) {
+        Ok(range) => Ok(CheckedEnter::Leaf(range)),
+        Err(error) => Err(LeafEntryError::File(error)),
+    }
+}
+
 pub(super) enum BranchEntryError { Overflow, Summary }
 
 /// Produce the branch admission result only for the pending parent's summary.

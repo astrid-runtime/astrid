@@ -43,10 +43,10 @@ def consumer_defects():
     )
     yield (
         "scheduled leaf records an unchecked parent summary",
-        Path("verification/hosted_catalog_charge.rs"),
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
             source,
-            "    if !summary.matches(expected) { return None; }\n",
+            "    if !summary.matches(expected) { return Err(LeafEntryError::Summary); }\n",
             "",
         ),
     )
