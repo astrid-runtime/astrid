@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount publication uses the earlier catalog observation",
+        Path("verification/hosted_lease_model.rs"),
+        lambda source: replace_once(
+            source,
+            "let may_publish = crate::RootState::matches_entry(Some(held), at_publication);",
+            "let may_publish = crate::RootState::matches_entry(Some(held), before_staging);",
+        ),
+    )
+    yield (
         "mount replacement cursor loses exact progress",
         LEASE_CALLBACK,
         lambda source: replace_once(

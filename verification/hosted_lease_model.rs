@@ -46,6 +46,20 @@ fn replacement_stream_span_advances(
     storage_callback::advance_replacement_cursor(at, count, extent)
 }
 
+// The final attempt may publish only over the held object's identity.
+// Earlier observations cannot authorize publication after the catalog changes.
+fn mount_publication_rechecks_held_file(
+    held: crate::ObjectId, before_staging: Option<crate::ObjectId>,
+    at_publication: Option<crate::ObjectId>,
+) -> (decision: (bool, bool))
+    ensures decision.0 == (before_staging == Some(held)),
+        decision.1 == (at_publication == Some(held)),
+{
+    let initially_matched = crate::RootState::matches_entry(Some(held), before_staging);
+    let may_publish = crate::RootState::matches_entry(Some(held), at_publication);
+    (initially_matched, may_publish)
+}
+
 fn refused_mount_payload_never_reaches_dispatch<E>(
     request: u64, supplied_token: u64, operation: StorageFilesystemOperationV1, error: E,
 ) -> (result: Option<(u64, u64, StorageFilesystemOperationV1)>)
