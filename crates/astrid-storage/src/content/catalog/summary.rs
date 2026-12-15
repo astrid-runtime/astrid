@@ -9,7 +9,23 @@ pub(crate) struct CatalogSummary {
     pub(crate) entries: u64,
 }
 
+/// Bind a cached validation to the exact catalog object being decoded.
+pub(crate) fn matches_root(expected: crate::storage_model::ObjectId, observed: Option<crate::storage_model::ObjectId>) -> (out: bool)
+    ensures out == (observed == Some(expected)),
+{
+    crate::storage_model::RootState::matches_entry(Some(expected), observed)
+}
+
 impl CatalogSummary {
+    /// Compare all accounting fields of a decoded and validated root.
+    pub(crate) fn matches(self, other: Self) -> (out: bool)
+        ensures out == (self == other),
+    {
+        self.logical_bytes == other.logical_bytes
+            && self.quota_bytes == other.quota_bytes
+            && self.entries == other.entries
+    }
+
     pub(super) fn leaf(name: &[u8], logical: u64) -> (out: Option<Self>)
         ensures
             out.is_some() == (logical + name.len() <= u64::MAX),

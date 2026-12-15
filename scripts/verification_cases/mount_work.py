@@ -6,6 +6,24 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog validation cache accepts a different root",
+        Path("crates/astrid-storage/src/content/catalog/summary.rs"),
+        lambda source: replace_once(
+            source,
+            "    crate::storage_model::RootState::matches_entry(Some(expected), observed)",
+            "    observed.is_some()",
+        ),
+    )
+    yield (
+        "catalog validation ignores the exact entry count",
+        Path("crates/astrid-storage/src/content/catalog/summary.rs"),
+        lambda source: replace_once(
+            source,
+            "            && self.entries == other.entries",
+            "",
+        ),
+    )
+    yield (
         "cold file lookup starts outside the recovered catalog",
         Path("verification/hosted_workspace_references.rs"),
         lambda source: replace_once(

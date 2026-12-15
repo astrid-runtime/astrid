@@ -175,7 +175,9 @@ where
             .lock()
             .get(principal)
             .copied()
-            .filter(|validation| validation.root == Some(root.object));
+            .filter(|validation| {
+                crate::content::catalog::matches_root(root.object, validation.root)
+            });
         let validation = if let Some(validation) = cached {
             validation
         } else {
@@ -191,7 +193,7 @@ where
                         );
             validation
         };
-        if validation.summary != root.summary {
+        if !validation.summary.matches(root.summary) {
             return Err(invalid(
                 root.object,
                 "content catalog validation totals disagree",
