@@ -214,6 +214,38 @@ fn audit_startup_after_projection<'a>(
             ensures read == address, { address })
 }
 
+/// Startup classifies the version only after the exact projection is recovered.
+fn audit_index_after_recovery(
+    observed:Result<(bool,Option<&[u8]>),u8>, intended:&[u8],
+    version:Result<Option<Vec<u8>>,u8>, supported:u8, conflict:u8, unsupported:u8,
+) -> (out:Result<bool,u8>)
+    ensures out == match observed {
+        Err(error) => Err(error),
+        Ok((swapped,current)) => {
+            if !swapped && !(current matches Some(bytes) && bytes@ == intended@) {
+                Err(conflict)
+            } else {
+                match version {
+                    Err(error) => Err(error),
+                    Ok(None) => Ok(false),
+                    Ok(Some(bytes)) =>
+                        if bytes@ == seq![supported] { Ok(true) } else { Err(unsupported) },
+                }
+            }
+        },
+    },
+{
+    let address = audit_startup_after_projection(
+        "projection","head",None,intended,observed,conflict,("index","version"),
+    )?;
+    let observed_version = crate::audit_binding::after_write(address,Ok::<(),u8>(()),
+        |selected:(&str,&str)| -> (read:Result<Option<Vec<u8>>,u8>)
+            requires selected == ("index","version"),
+            ensures read == version, { version })??;
+    crate::audit_binding::pending_index_ready(observed_version,supported,
+        || -> (error:u8) ensures error == unsupported, { unsupported })
+}
+
 /// Restart advances to the selected page cursor only after a complete append.
 fn reconciled_audit_page(results:Vec<Result<(),u8>>,count:usize,last:u64)
     -> (out:Result<Option<u64>,u8>)
