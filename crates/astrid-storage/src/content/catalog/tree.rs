@@ -11,9 +11,9 @@ use super::super::{ContentEntry, ContentName, PrincipalContentError};
 use super::leaf_reference::{
     BRANCH_BYTES, BRANCH_TAG, BranchChildren, BranchDecodeError, BranchEntryError, BranchExitError,
     CatalogDriver, CatalogState, CheckedEnter, EnterError, LEAF_FIXED_BYTES, LEAF_TAG,
-    LeafDecodeError, LeafEntryError, LookupStep, NodeDecodeError, NodeEntryError, NodeFields,
-    RootValidationError, ValidationDriver, ValidationError, apply_catalog_enter, lookup_step,
-    validate_from_driver,
+    LeafDecodeError, LeafEntryError, LoadEntryError, LookupStep, NodeDecodeError, NodeEntryError,
+    NodeFields, RootValidationError, ValidationDriver, ValidationError, apply_catalog_enter,
+    lookup_step, validate_from_driver,
 };
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
@@ -490,14 +490,16 @@ fn check_enter(
     current: CatalogRoot,
     load: &mut impl FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
 ) -> Result<CheckedEnter, PrincipalContentError> {
-    let record =
-        super::leaf_reference::load_validation_node(current, &mut *load, |_, record| Ok(record))?;
-    super::leaf_reference::check_node_entry(
+    super::leaf_reference::load_node_entry(
         current,
-        &record,
+        load,
         CATALOG_VERSION,
+        |load, object| {
+            let record = load(object)?;
+            Ok((load, record))
+        },
         |bytes| std::str::from_utf8(bytes).ok(),
-        |file, logical_bytes| {
+        |load, file, logical_bytes| {
             validate_file_length(
                 CatalogValue {
                     file,
@@ -507,18 +509,24 @@ fn check_enter(
             )
         },
     )
-    .map_err(|error| match error {
-        NodeEntryError::Decode(error) => decode_node_error(current.object, error),
-        NodeEntryError::Name(error) => PrincipalContentError::InvalidName(error),
-        NodeEntryError::Leaf(LeafEntryError::Overflow)
-        | NodeEntryError::Branch(BranchEntryError::Overflow) => {
-            PrincipalContentError::AccountingOverflow
-        },
-        NodeEntryError::Leaf(LeafEntryError::Summary)
-        | NodeEntryError::Branch(BranchEntryError::Summary) => {
-            invalid(current.object, "content catalog parent summary disagrees")
-        },
-        NodeEntryError::Leaf(LeafEntryError::File(error)) => error,
+    .map_err(|error| {
+        let error = match error {
+            LoadEntryError::Read(error) => return error,
+            LoadEntryError::Check(error) => error,
+        };
+        match error {
+            NodeEntryError::Decode(error) => decode_node_error(current.object, error),
+            NodeEntryError::Name(error) => PrincipalContentError::InvalidName(error),
+            NodeEntryError::Leaf(LeafEntryError::Overflow)
+            | NodeEntryError::Branch(BranchEntryError::Overflow) => {
+                PrincipalContentError::AccountingOverflow
+            },
+            NodeEntryError::Leaf(LeafEntryError::Summary)
+            | NodeEntryError::Branch(BranchEntryError::Summary) => {
+                invalid(current.object, "content catalog parent summary disagrees")
+            },
+            NodeEntryError::Leaf(LeafEntryError::File(error)) => error,
+        }
     })
 }
 

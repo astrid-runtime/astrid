@@ -7,8 +7,11 @@ use vstd::prelude::*;
 
 #[path = "leaf_reference/node.rs"]
 mod node;
+#[cfg(verus_keep_ghost)]
+pub(super) use node::check_node_entry;
 pub(super) use node::{
-    NodeDecodeError, NodeEntryError, NodeFields, check_node_entry, decode_node_fields,
+    LoadEntryError, NodeDecodeError, NodeEntryError, NodeFields, decode_node_fields,
+    load_node_entry,
 };
 
 verus! {
@@ -652,6 +655,7 @@ pub(super) fn finish_catalog_branch(
 }
 
 /// Read and decode the exact object selected by the pending catalog visit.
+#[cfg(verus_keep_ghost)]
 pub(super) fn load_validation_node<N,E,Load,Decode>(
     root:CatalogRoot,load:Load,decode:Decode,
 ) -> (out:Result<N,E>)

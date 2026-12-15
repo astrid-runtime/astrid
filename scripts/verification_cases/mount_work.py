@@ -42,6 +42,15 @@ def consumer_defects():
         ),
     )
     yield (
+        "catalog load-and-check uses a different pending ID",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference/node.rs"),
+        lambda source: replace_once(
+            source,
+            "    let (state,record) = match load(state,root.object) {",
+            "    let (state,record) = match load(state,ObjectId::new([0;32])) {",
+        ),
+    )
+    yield (
         "catalog node entry validates a different owning file",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference/node.rs"),
         lambda source: replace_once(

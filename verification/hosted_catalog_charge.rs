@@ -839,15 +839,15 @@ fn enter_recorded_catalog_branch<Fetch,E>(
             |_| missing,
         )
     };
-    let identity = |_:crate::ObjectId,record:crate::ObjectRecord| -> (out:Result<crate::ObjectRecord,E>)
-        ensures out == Ok(record),
-    { Ok(record) };
-    let Ok(record) = crate::catalog_leaf_reference::load_validation_node(*root,load,identity)
-        else { return false; };
-    assert(fetch.ensures((owner,root.object),Ok(Some(record))));
-    assert(records.contains_key(root.object) && record.same_contents(&records[root.object]));
+    let read = |_:(),id:crate::ObjectId| -> (out:Result<((),crate::ObjectRecord),E>)
+        requires id == root.object,
+        ensures out matches Ok(((),record)) ==> fetch.ensures((owner,id),Ok(Some(record))),
+    {
+        Ok(((),load(id)?))
+    };
     let Ok(crate::catalog_leaf_reference::CheckedEnter::Branch((left,right,bit))) =
-        crate::catalog_leaf_reference::check_node_entry(*root,&record,version,no_leaf_text,|_:crate::ObjectId,_:u64| Ok::<(),()>(()))
+        crate::catalog_leaf_reference::load_node_entry(*root,(),version,read,no_leaf_text,
+            |_:(),_:crate::ObjectId,_:u64| Ok::<(),E>(()))
         else { return false; };
     enter_catalog_branch(stack,seen,left,right,bit)
 }
