@@ -13,6 +13,16 @@ def request_identity_defects():
         Path("crates/astrid-approval/src/allowance/usage.rs"),
     )
     yield (
+        "guarded session lookup returns without consuming the selected use",
+        Path("verification/hosted_egress_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "Some((held,next)) => (Some((held,remaining)),next),",
+            "Some((held,_next)) => (Some((held,remaining)),remaining),",
+        ),
+        Path("verification/hosted_egress_reply.rs"),
+    )
+    yield (
         "selected allowance may report its prior count without consuming",
         Path("crates/astrid-approval/src/allowance/usage.rs"),
         lambda text: replace_once(text, "    (observation,next)", "    (observation,remaining)"),

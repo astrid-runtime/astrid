@@ -185,4 +185,48 @@ fn guarded_session_egress(principal:u64, guard:Option<u64>, retired:Option<u64>,
         { if session_network_allowance(selected,request,owner,grant,available) {Some(*held)} else {None} })
 }
 
+/// A refused lookup leaves the finite-use count unchanged. An admitted
+/// lookup returns the guard observation and the prior count for the same entry.
+fn consume_guarded_session_endpoint(
+    principal:u64, guard:Option<u64>, retired:Option<u64>,
+    request:(u64,u64,u16), owner:u64,
+    grant:(u64,u64,Option<u16>), expired:bool, remaining:Option<u32>,
+) -> (out:(Option<(u64,Option<u32>)>,Option<u32>))
+    ensures
+        out == if guard.is_some() && retired!=Some(principal) && principal==owner
+            && !expired && remaining!=Some(0)
+            && grant.0==request.0 && grant.1==request.1
+            && (grant.2.is_none() || grant.2==Some(request.2)) {
+                (Some((guard.unwrap(),remaining)), match remaining {
+                    None => None, Some(count) => Some((count - 1) as u32),
+                })
+            } else { (None,remaining) },
+{
+    let selected = crate::allowance_usage::retirement_lookup(
+        principal, guard,
+        |_:&u64, selected:u64| -> (r:bool) ensures r==(retired==Some(selected)) {
+            retired==Some(selected)
+        },
+        |selected:u64, held:&u64| -> (r:Option<(u64,Option<u32>)>)
+            ensures r == if selected==owner && !expired && remaining!=Some(0)
+                && grant.0==request.0 && grant.1==request.1
+                && (grant.2.is_none() || grant.2==Some(request.2)) {
+                    Some((*held, match remaining {
+                        None => None, Some(count) => Some((count - 1) as u32),
+                    }))
+                } else { None },
+        {
+            let mut next = remaining;
+            if consume_session_endpoint(selected, request, owner, grant, expired, &mut next) {
+                Some((*held,next))
+            } else { None }
+        },
+    );
+    match selected {
+        None => (None,remaining),
+        Some((held,next)) => (Some((held,remaining)),next),
+    }
+}
+
+
 }
