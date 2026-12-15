@@ -54,6 +54,14 @@ def audit_index_binding():
     consumer = Path("verification/hosted_audit_index.rs")
     census = Path("crates/astrid-audit/src/storage/binding/census.rs")
     yield (
+        "audit scope projection can omit matching retained keys", consumer,
+        lambda text: replace_once(
+            text, "crate::audit_binding::project_system_page(keys,namespace,full_prefix)",
+            "crate::audit_binding::project_system_page(Vec::new(),namespace,full_prefix)",
+        ),
+        consumer,
+    )
+    yield (
         "audit scope can lose the first byte of a matching logical key", consumer,
         lambda text: replace_once(
             text, "key,namespace.spec_bytes(),full_prefix.spec_bytes()) == Some(suffix),",

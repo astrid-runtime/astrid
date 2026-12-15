@@ -501,6 +501,62 @@ proof fn scoped_index_retains_physical_key(
     }
 }
 
+/// A matching persisted key in the backend response has its complete
+/// logical suffix in the actual checked projection of that response.
+fn project_index_snapshot(
+    keys:Vec<String>,namespace:&str,prefix:&str,full_prefix:&str,position:usize,Ghost(suffix):Ghost<Seq<u8>>,
+) -> (out:Vec<String>)
+    requires
+        position < keys.len(),
+        full_prefix.spec_bytes() == namespace.spec_bytes()+prefix.spec_bytes(),
+        vstd::utf8::encode_utf8(keys@[position as int]@) == namespace.spec_bytes()+suffix,
+        prefix.spec_bytes().len() <= suffix.len(),
+        suffix.take(prefix.spec_bytes().len() as int) == prefix.spec_bytes(),
+        vstd::utf8::is_char_boundary(
+            vstd::utf8::encode_utf8(keys@[position as int]@),namespace.spec_bytes().len() as int),
+    ensures out@.map_values(|k:String| vstd::utf8::encode_utf8(k@)).contains(suffix),
+{
+    let ghost selected = keys@[position as int];
+    let ghost source = keys@;
+    let ghost render = crate::audit_binding::system_page_render(namespace,full_prefix);
+    proof {
+        scoped_index_retains_physical_key(namespace,prefix,full_prefix,
+            vstd::utf8::encode_utf8(selected@),suffix);
+        assert(render(selected) == Some(suffix));
+        filter_map_contains_at(source,render,position as int,suffix);
+    }
+    crate::audit_binding::project_system_page(keys,namespace,full_prefix)
+}
+
+proof fn filter_map_contains_at<A,B>(
+    input:Seq<A>,render:spec_fn(A)->Option<B>,index:int,value:B,
+)
+    requires 0 <= index < input.len(),render(input[index]) == Some(value),
+    ensures input.filter_map(render).contains(value),
+    decreases input.len(),
+{
+    let n = (input.len()-1) as int;
+    let before = input.take(n);
+    input.lemma_filter_map_take_succ(render,n);
+    assert(input.take(n+1) =~= input);
+    if index == n {
+        let mapped = before.filter_map(render);
+        let appended = mapped + seq![value];
+        assert(appended[mapped.len() as int] == value);
+        assert(appended.contains(value));
+    } else {
+        assert(before[index] == input[index]);
+        filter_map_contains_at(before,render,index,value);
+        match render(input[n]) {
+            Some(last) => {
+                let at = before.filter_map(render).index_of(value);
+                assert((before.filter_map(render) + seq![last])[at] == value);
+            },
+            None => {},
+        }
+    }
+}
+
 /// Full census reads project the exact requested namespace, retaining only
 /// original backend keys with that prefix and keeping their order.
 fn capture_census_source(index:usize, keys:Vec<String>) -> (out:Vec<String>)
