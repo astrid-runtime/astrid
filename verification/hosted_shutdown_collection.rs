@@ -703,10 +703,15 @@ fn poll_windows_probe_restart_refusal<V>(
     )? else { return Ok(None); };
     let Some(version) = crate::mount_wire_reply::StorageFilesystemReplyVersion::from_request_protocol(protocol)
     else { return Ok(None); };
-    let Some(allowed) = poll_restart_credential_refusal(
-        replacement_gate, deadline, within_idle, now, reply, version, request, stale_message,
-    ) else { return Ok(None); };
-    Ok(Some((listener, allowed)))
+    use crate::mount_wire_reply::StorageFilesystemReply;
+    Ok(crate::hosted_mount_listener::bound_credential_refusal_samples_deadline(
+        replacement_gate, deadline, within_idle, now,
+        listener, reply, version, request, stale_message,
+        |selected: u64, payload: StorageFilesystemReply| -> (out: Option<(u64, StorageFilesystemReply)>)
+            ensures out == Some((selected, payload)),
+        { Some((selected, payload)) },
+        || -> (out: Option<(u64, StorageFilesystemReply)>) ensures out.is_none() { None },
+    ))
 }
 
 // Report a refusal from the replacement listener only if the cancelled

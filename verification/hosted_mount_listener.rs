@@ -375,7 +375,7 @@ fn mount_success_samples_deadline<Q, R, Poll, Deny>(
 
 // An old-credential failure uses the live transport path on both wire
 // versions. A withheld poll becomes the adapter's terminal refusal.
-fn bound_credential_refusal_samples_deadline<R, Poll, Deny>(
+pub(super) fn bound_credential_refusal_samples_deadline<R, Poll, Deny>(
     state: &crate::runtime_work_state::State,
     deadline: &mut storage_callback::IdleDeadline<u64>, within_idle: bool, now: Option<u64>,
     lease: u64, reply: crate::mount_wire_reply::StorageFilesystemReply,

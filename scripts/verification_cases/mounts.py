@@ -366,14 +366,28 @@ def defects():
             ),
         ),
         (
+            "Windows restart refusal binds the transport reply to the old listener",
+            Path("verification/hosted_shutdown_collection.rs"),
+            lambda text: replace_once(
+                text,
+                "        listener, reply, version, request, stale_message,",
+                "        previous, reply, version, request, stale_message,",
+            ),
+        ),
+        (
             "Windows restart refusal bypasses the replacement reply gate",
             Path("verification/hosted_shutdown_collection.rs"),
             lambda text: replace_once(
                 text,
-                "    let Some(allowed) = poll_restart_credential_refusal(\n"
-                "        replacement_gate, deadline, within_idle, now, reply, version, request, stale_message,\n"
-                "    ) else { return Ok(None); };",
-                "    let allowed = reply;",
+                "    Ok(crate::hosted_mount_listener::bound_credential_refusal_samples_deadline(\n"
+                "        replacement_gate, deadline, within_idle, now,\n"
+                "        listener, reply, version, request, stale_message,\n"
+                "        |selected: u64, payload: StorageFilesystemReply| -> (out: Option<(u64, StorageFilesystemReply)>)\n"
+                "            ensures out == Some((selected, payload)),\n"
+                "        { Some((selected, payload)) },\n"
+                "        || -> (out: Option<(u64, StorageFilesystemReply)>) ensures out.is_none() { None },\n"
+                "    ))",
+                "    Ok(Some((listener, reply)))",
             ),
         ),
         (
