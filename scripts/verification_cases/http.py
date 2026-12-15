@@ -5,6 +5,12 @@ from .common import replace_once
 
 
 def defects():
+    admission = Path("crates/astrid-kernel/src/audit_sink/admission_state.rs")
+    yield (
+        "HTTP completion waiter ignores a closed audit lane", admission,
+        lambda s: replace_once(s, "    if closed || queued >= capacity {", "    if queued >= capacity {"),
+        admission,
+    )
     yield (
         "HTTP audit admission may substitute a different entry ID",
         Path("verification/hosted_http_hop.rs"),

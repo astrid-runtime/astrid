@@ -25,6 +25,20 @@ fn self_audit_admission(
 }
 
 // Once a timeout wins the mutex, no late writer can admit the call.
+/// The waited lane preserves the original completion and its observer. If the
+/// lane cannot reserve a slot, it forwards the same record to ordinary admission.
+fn http_completion_lane(
+    closed:bool, queued:usize, capacity:usize, entry:u128, observer:u64,
+) -> (out:(u128,Option<u64>))
+    ensures out == (entry,if closed || queued >= capacity { None } else { Some(observer) }),
+{
+    use crate::audit_admission_state::{HttpCompletionAdmission,http_completion_admission};
+    match http_completion_admission(closed,queued,capacity,entry,observer) {
+        HttpCompletionAdmission::Waited(record,receipt) => (record,Some(receipt)),
+        HttpCompletionAdmission::Fallback(record) => (record,None),
+    }
+}
+
 fn audit_admission_abandonment_is_terminal(written: Result<(), String>) -> (next: Option<crate::audit_admission_state::AdmitState>)
     ensures next.is_none(),
 {

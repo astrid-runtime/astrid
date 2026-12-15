@@ -40,6 +40,28 @@ impl AdmitState {
     }
 }
 
+pub(super) enum HttpCompletionAdmission<C,S> {
+    Waited(C,S),
+    Fallback(C),
+}
+
+/// Only an open lane with room may reserve an individually observed append.
+pub(super) fn http_completion_admission<C,S>(
+    closed:bool, queued:usize, capacity:usize, call:C, observer:S,
+) -> (out:HttpCompletionAdmission<C,S>)
+    ensures out == if closed || queued >= capacity {
+        HttpCompletionAdmission::Fallback(call)
+    } else {
+        HttpCompletionAdmission::Waited(call,observer)
+    },
+{
+    if closed || queued >= capacity {
+        HttpCompletionAdmission::Fallback(call)
+    } else {
+        HttpCompletionAdmission::Waited(call,observer)
+    }
+}
+
 pub(super) enum BatchOutcome<E> {
     Complete,
     WrongCount,

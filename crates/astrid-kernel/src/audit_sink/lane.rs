@@ -595,9 +595,18 @@ impl Lanes {
         committed: tokio::sync::oneshot::Sender<()>,
         now: Instant,
     ) -> Pushed {
-        if self.lifecycle.refuses_calls() || self.queued_slots >= self.capacity {
-            return self.push_call(principal, call, now);
-        }
+        use super::admission_state::{HttpCompletionAdmission, http_completion_admission};
+
+        let (call, committed) = match http_completion_admission(
+            self.lifecycle.refuses_calls(),
+            self.queued_slots,
+            self.capacity,
+            call,
+            committed,
+        ) {
+            HttpCompletionAdmission::Waited(call, committed) => (call, committed),
+            HttpCompletionAdmission::Fallback(call) => return self.push_call(principal, call, now),
+        };
         self.accepted = self.accepted.saturating_add(1);
         self.queued_calls = self.queued_calls.saturating_add(1);
         self.admissions = self.admissions.saturating_add(1);
