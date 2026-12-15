@@ -3,6 +3,48 @@ use vstd::prelude::*;
 
 verus! {
 
+pub(super) trait RegionLayers {
+    type Error;
+    spec fn base_byte(&self,at:int) -> Option<u8>;
+    spec fn overlay_byte(&self,at:int) -> Option<u8>;
+
+    fn zero(&self,buffer:&mut [u8])
+        ensures final(buffer).len()==old(buffer).len(),
+            forall|at:int| 0<=at<old(buffer).len() ==> (#[trigger] final(buffer)@[at])==0;
+
+    fn base(&self,buffer:&mut [u8]) -> (out:Result<(),Self::Error>)
+        ensures final(buffer).len()==old(buffer).len(),
+            out.is_ok() ==> forall|at:int| 0<=at<old(buffer).len() ==>
+                (#[trigger] final(buffer)@[at]) == self.base_byte(at).unwrap_or(old(buffer)@[at]);
+
+    fn overlay(&self,buffer:&mut [u8]) -> (out:Result<(),Self::Error>)
+        ensures final(buffer).len()==old(buffer).len(),
+            out.is_ok() ==> forall|at:int| 0<=at<old(buffer).len() ==>
+                (#[trigger] final(buffer)@[at]) == self.overlay_byte(at).unwrap_or(old(buffer)@[at]);
+}
+
+/// Assemble sparse bytes, giving the overlay priority over the base.
+pub(super) fn read_layers<S:RegionLayers>(source:&S,buffer:&mut [u8])
+    -> (out:Result<(),S::Error>)
+    ensures final(buffer).len()==old(buffer).len(),
+        out.is_ok() ==> forall|at:int| 0<=at<old(buffer).len() ==>
+            (#[trigger] final(buffer)@[at]) == source.overlay_byte(at).unwrap_or(source.base_byte(at).unwrap_or(0)),
+{
+    source.zero(buffer);
+    let ghost empty=buffer@;
+    source.base(buffer)?;
+    let ghost base=buffer@;
+    source.overlay(buffer)?;
+    assert forall|at:int| 0<=at<buffer.len() implies
+        (#[trigger] buffer@[at]) == source.overlay_byte(at).unwrap_or(source.base_byte(at).unwrap_or(0))
+    by {
+        assert(empty[at]==0);
+        assert(base[at]==source.base_byte(at).unwrap_or(empty[at]));
+        assert(buffer@[at]==source.overlay_byte(at).unwrap_or(base[at]));
+    }
+    Ok(())
+}
+
 pub(super) trait ExtentInput {
     type Error;
     spec fn image(&self) -> Seq<u8>;

@@ -8,6 +8,12 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume sparse read loses overlay precedence",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "source.base(buffer)?;\n    let ghost base=buffer@;\n    source.overlay(buffer)?;",
+                               "source.overlay(buffer)?;\n    let ghost base=buffer@;\n    source.base(buffer)?;"),
+    )
+    yield (
         "volume extent fills the destination from the wrong physical offset",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "source.read(at,part)?;", "source.read(0,part)?;"),
