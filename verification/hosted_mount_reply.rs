@@ -623,6 +623,43 @@ fn recovered_mount_owner_root<P:Ord,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>>(
     }
 }
 
+// Re-read the selected startup frame at its recorded physical offset.
+fn reread_mount_journal_frame<R:crate::frame_repair::FrameReader,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
+    reader:&mut R,at:u64,end:u64,limit:u64,hash:H,
+    Ghost(call):Ghost<crate::frame_scan::Call>,
+) -> (out:Result<crate::frame_repair::ScannedFrame,crate::frame_repair::FrameError<R::Error>>)
+    requires
+        old(reader).position() == at, end == old(reader).image().len(), call.0 == at,
+        crate::frame_scan::authentic(
+            old(reader).image(),call.0,call.1,crate::arena_frame::ROOT_MAGIC,
+            crate::arena_frame::FRAME_VERSION,limit,hash,
+        ),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
+        forall|a:&[u8],b:&[u8],d:[u8;32],e:[u8;32]| a@==b@ &&
+            #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,call.1.len() as u64,a),d) &&
+            #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,call.1.len() as u64,b),e) ==> d==e,
+    ensures final(reader).target() == old(reader).target(),
+        final(reader).image() == old(reader).image(),
+        out matches Ok(frame) ==> frame.body@ == call.1
+            && frame.end == at as int + 52 + call.1.len()
+            && final(reader).position() == frame.end,
+        out matches Err(error) ==> error is Io,
+{
+    use crate::arena_frame::{self,ROOT_MAGIC,FRAME_VERSION};
+    let ghost image = reader.image();
+    let ghost (body,sum) = choose|body:&[u8],sum:[u8;32]|
+        body@ == call.1 && #[trigger] hash.ensures((ROOT_MAGIC,call.1.len() as u64,body),sum)
+        && image.subrange(at as int,at as int+52+call.1.len())
+            == arena_frame::header_bytes(ROOT_MAGIC,FRAME_VERSION,call.1.len() as u64,sum)+call.1;
+    let ghost loc = crate::ArenaLocation {
+        offset:at,payload_len:call.1.len() as u64,checksum:sum,
+    };
+    assert(arena_frame::hashed(hash,ROOT_MAGIC,call.1,sum));
+    crate::hosted_acknowledged_root::scan_written(
+        reader,at,end,limit,ROOT_MAGIC,hash,Ghost(loc),Ghost(call.1),
+    )
+}
+
 /// Build, serialize and frame a written reply before admitting its flush.
 fn flush_serialized_mount_write<P:Ord,V1,V2,
     D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(

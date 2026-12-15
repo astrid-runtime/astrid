@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount journal reread starts at the wrong physical offset",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "        reader,at,end,limit,ROOT_MAGIC,hash,Ghost(loc),Ghost(call.1),",
+            "        reader,0,end,limit,ROOT_MAGIC,hash,Ghost(loc),Ghost(call.1),",
+        ),
+    )
+    yield (
         "A weakened work release contract loses the listener's final drain count",
         Path("crates/astrid-kernel/src/runtime_work/state.rs"),
         lambda text: replace_once(
