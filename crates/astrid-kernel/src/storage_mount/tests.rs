@@ -171,6 +171,12 @@ struct ReadBoundarySpy<F> {
 }
 
 impl<F: CallbackFilesystem> CallbackFilesystem for ReadBoundarySpy<F> {
+    type File = F::File;
+
+    fn open_read(&self, path: &FilesystemPath) -> Result<Self::File, FilesystemError> {
+        self.inner.open_read(path)
+    }
+
     fn stat(&self, path: &FilesystemPath) -> Result<FilesystemEntry, FilesystemError> {
         self.inner.stat(path)
     }
@@ -202,13 +208,14 @@ impl<F: CallbackFilesystem> CallbackFilesystem for ReadBoundarySpy<F> {
         self.inner.create_dir(path)
     }
 
-    fn write_streaming(
+    fn replace_streaming(
         &self,
         path: &FilesystemPath,
+        expected: astrid_storage::storage_model::ObjectId,
         source: impl std::io::Read,
     ) -> Result<(), FilesystemError> {
         self.writes.fetch_add(1, Ordering::AcqRel);
-        self.inner.write_streaming(path, source)
+        self.inner.replace_streaming(path, expected, source)
     }
 
     fn remove(&self, path: &FilesystemPath) -> Result<(), FilesystemError> {

@@ -1,6 +1,6 @@
 use super::{
-    ContentName, EngineIdentity, EngineSource, PrincipalContentError, PrincipalContentStore,
-    PrincipalProjectionEngine, map_read_error,
+    ContentDescriptor, ContentName, EngineIdentity, EngineSource, PrincipalContentError,
+    PrincipalContentStore, PrincipalProjectionEngine, map_read_error,
 };
 
 impl<P, E> PrincipalContentStore<P, E>
@@ -19,10 +19,34 @@ where
         expected_length: u64,
         bytes: &[u8],
     ) -> Result<bool, PrincipalContentError> {
+        self.try_append_if(principal, name, bytes, |descriptor| {
+            descriptor.logical_bytes() == expected_length
+        })
+    }
+
+    pub(crate) fn try_append_expected(
+        &self,
+        principal: &P,
+        name: &ContentName,
+        expected: ContentDescriptor,
+        bytes: &[u8],
+    ) -> Result<bool, PrincipalContentError> {
+        self.try_append_if(principal, name, bytes, |descriptor| {
+            descriptor.file() == expected.file()
+        })
+    }
+
+    fn try_append_if(
+        &self,
+        principal: &P,
+        name: &ContentName,
+        bytes: &[u8],
+        matches: impl FnOnce(ContentDescriptor) -> bool,
+    ) -> Result<bool, PrincipalContentError> {
         let Some(handle) = self.open_read(principal, name)? else {
             return Err(PrincipalContentError::BatchPreconditionFailed);
         };
-        if handle.descriptor().logical_bytes() != expected_length {
+        if !matches(handle.descriptor()) {
             return Err(PrincipalContentError::BatchPreconditionFailed);
         }
         let Some(verified) = handle.verified() else {

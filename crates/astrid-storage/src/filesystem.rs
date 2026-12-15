@@ -12,9 +12,12 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use crate::content::{ContentName, PrincipalContentError, PrincipalContentStore};
+use crate::content::{
+    ContentDescriptor, ContentName, PrincipalContentError, PrincipalContentReadHandle,
+    PrincipalContentStore,
+};
 use crate::engine::PrincipalProjectionEngine;
-use crate::storage_model::RootState;
+use crate::storage_model::{ObjectId, RootState};
 
 /// Directories confirmed against one principal-root generation.
 ///
@@ -314,6 +317,31 @@ where
         self.inner.read(&self.path(path)?, offset, length)
     }
 
+    /// Open the immutable file relative to the fixed subtree root.
+    ///
+    /// # Errors
+    /// Returns path, type or storage errors.
+    pub fn open_read(
+        &self,
+        path: &FilesystemPath,
+    ) -> Result<PrincipalContentReadHandle<P, E>, FilesystemError> {
+        self.inner.open_read(&self.path(path)?)
+    }
+
+    /// Publish a stream only if the fixed subtree path still selects the expected object.
+    ///
+    /// # Errors
+    /// Returns path, source or publication errors.
+    pub fn replace_streaming(
+        &self,
+        path: &FilesystemPath,
+        expected: ObjectId,
+        source: impl Read,
+    ) -> Result<(), FilesystemError> {
+        self.inner
+            .replace_streaming(&self.path(path)?, expected, source)
+    }
+
     /// Publish complete file bytes relative to the fixed subtree root.
     ///
     /// # Errors
@@ -353,6 +381,22 @@ where
     ) -> Result<bool, FilesystemError> {
         self.inner
             .try_append(&self.path(path)?, expected_length, bytes)
+    }
+
+    /// Append if the path still refers to the expected immutable file.
+    ///
+    /// Returns false when the cached append proof is unavailable.
+    ///
+    /// # Errors
+    /// Returns path, concurrent-change, quota or storage errors.
+    pub fn try_append_expected(
+        &self,
+        path: &FilesystemPath,
+        expected: ContentDescriptor,
+        bytes: &[u8],
+    ) -> Result<bool, FilesystemError> {
+        self.inner
+            .try_append_expected(&self.path(path)?, expected, bytes)
     }
 
     /// Create a directory relative to the fixed subtree root.
@@ -534,6 +578,44 @@ where
             .ok_or_else(|| FilesystemError::NotFound(path.clone()))
     }
 
+    /// Open the immutable file currently selected by the path.
+    ///
+    /// # Errors
+    /// Returns path, type or storage errors.
+    pub fn open_read(
+        &self,
+        path: &FilesystemPath,
+    ) -> Result<PrincipalContentReadHandle<P, E>, FilesystemError> {
+        if self.stat(path)?.kind() != FilesystemEntryKind::File {
+            return Err(FilesystemError::IsDirectory(path.clone()));
+        }
+        self.content
+            .open_read(&self.owner, &path.file_name()?)?
+            .ok_or_else(|| FilesystemError::NotFound(path.clone()))
+    }
+
+    /// Publish a stream only if the path still selects the expected file object.
+    ///
+    /// # Errors
+    /// Returns path, source or publication errors.
+    pub fn replace_streaming(
+        &self,
+        path: &FilesystemPath,
+        expected: ObjectId,
+        source: impl Read,
+    ) -> Result<(), FilesystemError> {
+        self.require_parent(path)?;
+        if self.directory_exists(path)? {
+            return Err(FilesystemError::IsDirectory(path.clone()));
+        }
+        let published = self
+            .content
+            .replace_streaming(&self.owner, &path.file_name()?, expected, source)?
+            .principal_root();
+        self.remember_directory_at(&path.parent(), published);
+        Ok(())
+    }
+
     /// Atomically publish complete file bytes.
     ///
     /// # Errors
@@ -599,6 +681,27 @@ where
         Ok(self
             .content
             .try_append(&self.owner, &path.file_name()?, expected_length, bytes)?)
+    }
+
+    /// Append if the path still refers to the expected immutable file.
+    ///
+    /// Returns false when the cached append proof is unavailable.
+    ///
+    /// # Errors
+    /// Returns path, concurrent-change, quota or storage errors.
+    pub fn try_append_expected(
+        &self,
+        path: &FilesystemPath,
+        expected: ContentDescriptor,
+        bytes: &[u8],
+    ) -> Result<bool, FilesystemError> {
+        self.require_parent(path)?;
+        if self.directory_exists(path)? {
+            return Err(FilesystemError::IsDirectory(path.clone()));
+        }
+        Ok(self
+            .content
+            .try_append_expected(&self.owner, &path.file_name()?, expected, bytes)?)
     }
 
     /// Create an explicit empty directory.
