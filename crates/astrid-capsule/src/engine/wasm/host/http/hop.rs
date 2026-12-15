@@ -45,6 +45,58 @@ pub(super) fn admit<M:Copy,U:Copy,G,E,F:FnOnce(M,U)->Result<G,E>>(
     Ok((Admitted { method, url },grant))
 }
 
+pub(super) open spec fn folded(byte:u8) -> u8 {
+    if 65 <= byte && byte <= 90 { (byte + 32) as u8 } else { byte }
+}
+
+fn fold(byte:u8) -> (out:u8)
+    ensures out == folded(byte),
+{
+    if byte >= b'A' && byte - b'A' < 26 {
+        byte + 32
+    } else {
+        byte
+    }
+}
+
+pub(super) open spec fn same_dns_name(host:Seq<u8>, queried:Seq<u8>) -> bool {
+    &&& host.len() == queried.len()
+    &&& forall|i:int| 0 <= i < queried.len() ==>
+        #[trigger] folded(host[i]) == folded(queried[i])
+}
+
+/// Only the resolver name matching the operator-approved host gets the exemption.
+pub(super) fn dns_exemption(approved:Option<&[u8]>, queried:&[u8]) -> (out:bool)
+    ensures
+        approved.is_none() ==> !out,
+        forall|host:&[u8]| approved == Some(host) ==> out == same_dns_name(host@,queried@),
+{
+    let Some(host) = approved else { return false; };
+    if host.len() != queried.len() { return false; }
+    let mut i = 0;
+    while i < queried.len()
+        invariant
+            approved == Some(host),
+            host@.len() == queried@.len(),
+            0 <= i <= queried@.len(),
+            forall|j:int| 0 <= j < i ==> #[trigger] folded(host@[j]) == folded(queried@[j]),
+        decreases queried.len() - i,
+    {
+        if fold(host[i]) != fold(queried[i]) {
+            proof {
+                if same_dns_name(host@,queried@) {
+                    assert(folded(host@[i as int]) == folded(queried@[i as int]));
+                }
+                assert(!same_dns_name(host@,queried@));
+            }
+            return false;
+        }
+        i += 1;
+    }
+    assert(same_dns_name(host@,queried@));
+    true
+}
+
 /// Retain one exact address only when policy admits it, preserving the prefix.
 pub(super) fn retain_address<A:Copy,Blocked:FnOnce(A)->bool>(
     selected:&mut Vec<A>, address:A, bypass:bool, blocked:Blocked,

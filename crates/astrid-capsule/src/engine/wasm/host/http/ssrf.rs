@@ -53,10 +53,10 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
         let name_str = name.as_str().to_string();
         let tripped = self.tripped.clone();
         let dns_failed = self.dns_failed.clone();
-        let exempt = self
-            .exempt_host
-            .as_deref()
-            .is_some_and(|h| h.eq_ignore_ascii_case(&name_str));
+        let exempt = super::hop::dns_exemption(
+            self.exempt_host.as_deref().map(str::as_bytes),
+            name_str.as_bytes(),
+        );
         Box::pin(async move {
             let addrs = match tokio::net::lookup_host((name_str.as_str(), 0)).await {
                 Ok(addrs) => addrs,

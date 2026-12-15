@@ -398,6 +398,14 @@ def defects():
         ),
         hop_trace,
     )
+    yield (
+        "HTTP DNS exemption can ignore a hostname mismatch", hop,
+        lambda s: replace_once(
+            s, "            return false;\n        }\n        i += 1;",
+            "            return true;\n        }\n        i += 1;",
+        ),
+        hop,
+    )
     body = Path("crates/astrid-capsule/src/engine/wasm/host/http/body.rs")
     for name, original, changed in [
         ("loses its captured origin", "read.parts() == (source, outcome)", "read.parts().1 == outcome"),
