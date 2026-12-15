@@ -358,7 +358,7 @@ def document_io_defects():
     yield (
         "profile recovery confirms the target instead of its directory",
         publish,
-        lambda source: replace_once(source, "let r = barrier(&parent);", "let r = barrier(&target);"),
+        lambda source: replace_once(source, "{ Some(&path.1) },", "{ Some(&path.0) },"),
         publish,
     )
     yield (

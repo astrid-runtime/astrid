@@ -97,8 +97,22 @@ fn publish_and_reopen<T,O,W,S,R,C,L,D,B>(
             requires *at == target,
             ensures barrier.ensures((&parent,), r),
         {
-            let r = barrier(&parent);
-            assert(barrier.ensures((&parent,), r));
+            let r = crate::profile_command::confirm_parent(
+                &(*at, parent),
+                |path: &(u64, u64)| -> (selected: Option<&u64>)
+                    requires path.0 == target, path.1 == parent,
+                    ensures selected == Some(&path.1),
+                { Some(&path.1) },
+                || -> (error: Failure) ensures error == Failure::Open { Failure::Open },
+                |directory: &u64| -> (synced: Result<(), Failure>)
+                    requires *directory == parent,
+                    ensures barrier.ensures((directory,), synced),
+                {
+                    let synced = barrier(directory);
+                    assert(barrier.ensures((directory,), synced));
+                    synced
+                },
+            );
             r
         },
     );

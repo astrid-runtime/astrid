@@ -49,11 +49,16 @@ fn current_consent_device(profile: &PrincipalProfile, stamp: DeviceStamp<'_>) ->
 /// A Unix profile rename is visible before its directory entry is durable.
 #[cfg(unix)]
 fn confirm_consent_profile_publication(path: &std::path::Path) -> ProfileResult<()> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or_else(|| std::io::Error::other("consent profile has no containing directory"))?;
-    std::fs::File::open(parent)?.sync_all()?;
+    command::confirm_parent(
+        path,
+        |target| {
+            target
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+        },
+        || std::io::Error::other("consent profile has no containing directory"),
+        |parent| std::fs::File::open(parent)?.sync_all(),
+    )?;
     Ok(())
 }
 

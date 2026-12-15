@@ -68,6 +68,40 @@ pub(super) fn publish_grant<P,G,R>(profile: P, grant: G,
     }
 }
 
+/// Confirm the directory selected from the publication target.
+#[cfg(any(unix, verus_keep_ghost))]
+pub(super) fn confirm_parent<T: ?Sized, P: ?Sized, E>(
+    target: &T,
+    parent_of: impl FnOnce(&T) -> Option<&P>,
+    missing: impl FnOnce() -> E,
+    sync: impl FnOnce(&P) -> Result<(), E>,
+) -> (result: Result<(), E>)
+    requires
+        parent_of.requires((target,)),
+        missing.requires(()),
+        forall|parent: &P| parent_of.ensures((target,), Some(parent)) ==> #[trigger] sync.requires((parent,)),
+    ensures
+        (parent_of.ensures((target,), None) && exists|error: E| #[trigger] missing.ensures((), error)
+            && result == Err(error))
+        || (exists|parent: &P| #[trigger] parent_of.ensures((target,), Some(parent))
+            && sync.ensures((parent,), result)),
+{
+    let selected = parent_of(target);
+    assert(parent_of.ensures((target,), selected));
+    match selected {
+        Some(parent) => {
+            let result = sync(parent);
+            assert(sync.ensures((parent,), result));
+            result
+        },
+        None => {
+            let error = missing();
+            assert(missing.ensures((), error));
+            Err(error)
+        },
+    }
+}
+
 /// Keep the selected profile only after confirming its existing publication.
 pub(super) fn confirm_existing<P, T, E>(
     profile: P,
