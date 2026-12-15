@@ -136,7 +136,7 @@ fn read_retained_snapshot<M,H,I>(
 }
 
 /// Capture a cold arena read with the same index selector as the native engine.
-fn capture_retained_snapshot<M,H,I>(
+pub(super) fn capture_retained_snapshot<M,H,I>(
     recovered:&Loaded<u64>, reader:&crate::read_admission::Reader<M>,
     index:&BTreeMap<ObjectId,ArenaLocation>,owner:&u64,id:ObjectId,
     generation:u64,current:u64,format:crate::indexed_frame::Format,hash:H,identify:I,

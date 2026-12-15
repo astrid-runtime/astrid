@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog arena retention checks captured membership",
+        Path("verification/hosted_catalog_charge/captured_source.rs"),
+        lambda source: replace_once(
+            source,
+            "                        p,key,generations,shared,current_index,current_pending,",
+            "                        p,key,generations,shared,index,current_pending,",
+        ),
+    )
+    yield (
         "catalog publication bypasses root recheck",
         Path("crates/astrid-storage/src/kv/tree/memo_admission.rs"),
         lambda source: replace_once(

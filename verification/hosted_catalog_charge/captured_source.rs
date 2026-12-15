@@ -2,7 +2,8 @@
 use super::scoped_trace;
 use crate::{ArenaLocation, ObjectFormatVersion, ObjectId, ObjectRecord,
     catalog_leaf_reference as catalog, catalog_summary::{CatalogRoot, CatalogValidation},
-    overlay_object, read_admission};
+    hosted_recovered_roots::{self, Loaded}, indexed_frame, overlay_object, positional_read,
+    read_admission};
 use read_admission::Attempt;
 use std::{collections::BTreeMap, sync::Arc};
 use vstd::{prelude::*, laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq}, std_specs::btree::btree_map_inv};
@@ -10,19 +11,25 @@ use vstd::{prelude::*, laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq}, std_specs::
 verus! {
 
 /// Use one scoped cache, pending WAL and certified arena provider for the full walk.
-fn validate_captured_catalog<D,A,Decode,Profile,P>(
+fn validate_captured_catalog<D,M,H,I,Decode,Profile,P>(
     root:CatalogRoot,owner:&u64,version:ObjectFormatVersion,file_version:ObjectFormatVersion,
     lifecycle:u8,recovery:Result<(),u8>,
     warm:&Option<(u64,ObjectId,Arc<ObjectRecord>)>,
     pending:&BTreeMap<ObjectId,overlay_object::Object<Arc<ObjectRecord>,ArenaLocation,D>>,
     index:&BTreeMap<ObjectId,ArenaLocation>, current_pending:&BTreeMap<ObjectId,u64>,
     current_index:&BTreeMap<ObjectId,ArenaLocation>, generations:(u64,u64),
-    arena:A,records:&BTreeMap<ObjectId,ObjectRecord>,decode:Decode,profile:Profile,
+    recovered:&Loaded<u64>,reader:&read_admission::Reader<M>,format:indexed_frame::Format,
+    hash:H,identify:I,decode:Decode,profile:Profile,
 ) -> (out:Result<CatalogValidation,catalog::ValidationError<catalog::VisitError<u8>>>)
-    where A:Fn(&u64,ObjectId)->Result<Option<ObjectRecord>,u8> + Copy,
+    where M:positional_read::Media,
+        H:Fn([u8;8],u64,&[u8])->[u8;32] + Copy,
+        I:Fn(&ObjectRecord)->[u8;32] + Copy,
         Decode:for<'a> Fn(&'a [u8])->Option<&'a str> + Copy,
         Profile:Fn(u32,u32,u32,u64)->Result<P,u8> + Copy,
-    requires btree_map_inv(records), btree_map_inv(pending), btree_map_inv(index),
+    requires hosted_recovered_roots::retained(recovered,reader.file.image(),index@,format.scheme),
+        btree_map_inv(pending), btree_map_inv(index),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|row:&ObjectRecord| #[trigger] identify.requires((row,)),
         forall|bytes:&[u8]| #[trigger] decode.requires((bytes,)),
         forall|a:u32,b:u32,c:u32,d:u64| #[trigger] profile.requires((a,b,c,d)),
         btree_map_inv(current_pending), btree_map_inv(current_index),
@@ -31,18 +38,16 @@ fn validate_captured_catalog<D,A,Decode,Profile,P>(
         obeys_cmp::<(u64,ObjectId)>(), obeys_cmp_concrete_eq::<(u64,ObjectId)>(),
         vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<u64>,u64>(),
         match warm {
-            Some((p,id,row)) => p == owner ==> records@.contains_key(*id) && row.same_contents(&records@[*id]),
+            Some((p,id,row)) => p == owner ==> recovered.records@.contains_key(*id) && row.same_contents(&recovered.records@[*id]),
             None => true,
         },
         forall|id:ObjectId| #[trigger] pending@.contains_key(id) ==>
-            records@.contains_key(id) && pending@[id].record.same_contents(&records@[id]),
-        forall|id:ObjectId| #[trigger] arena.requires((owner,id)),
-        forall|id:ObjectId,row:ObjectRecord| #[trigger] arena.ensures((owner,id),Ok(Some(row))) ==>
-            records@.contains_key(id) && row.same_contents(&records@[id]),
+            recovered.records@.contains_key(id) && pending@[id].record.same_contents(&recovered.records@[id]),
     ensures out matches Ok(validation) ==> validation.root == Some(root.object)
         && validation.summary == root.summary
-        && scoped_trace::retained_catalog_trace(root,records@,version,file_version),
+        && scoped_trace::retained_catalog_trace(root,recovered.records@,version,file_version),
 {
+    let records = &recovered.records;
     let probe = |_:(),p:&u64,key:ObjectId| -> (out:Result<((),Option<ObjectRecord>),u8>)
         requires p == owner,
         ensures out matches Ok(((),Some(row))) ==> records@.contains_key(key) && row.same_contents(&records@[key]),
@@ -66,9 +71,12 @@ fn validate_captured_catalog<D,A,Decode,Profile,P>(
         }
     };
     let read = |_:(),p:&u64,key:ObjectId| -> (out:Result<((),Attempt<ObjectRecord>),u8>)
-        requires p == owner,
+        requires p == owner, records@.contains_key(key),
         ensures out matches Ok(((),Attempt::Found(row))) ==>
-            records@.contains_key(key) && row.same_contents(&records@[key]),
+            records@.contains_key(key) && row.same_contents(&records@[key])
+            && generations.0 == generations.1
+            && (current_index@.contains_key(key) || current_pending@.contains_key(key))
+            && (!pending@.contains_key(key) ==> generations.0 == reader.generation),
     {
         if pending.contains_key(&key) {
             let attempt = crate::hosted_batch_slots::pending_attempt_preserves_owned_record(
@@ -84,8 +92,29 @@ fn validate_captured_catalog<D,A,Decode,Profile,P>(
                 Attempt::Retry => Err(254u8),
             }
         } else {
-            let row = arena(p,key)?;
-            Ok(((),match row {Some(record) => Attempt::Found(record), None => Attempt::Missing}))
+            proof {
+                assert(recovered.known@.contains(key));
+                assert(index@.contains_key(key));
+            }
+            let Ok(attempt) = hosted_recovered_roots::capture_retained_snapshot(
+                recovered,reader,index,p,key,generations.0,generations.1,format,hash,identify,
+            ) else { return Err(252u8); };
+            match attempt {
+                Attempt::Found(shared) => {
+                    let kept = read_admission::retain_indexed(
+                        p,key,generations,shared,current_index,current_pending,
+                        |_:&u64,_:ObjectId,record:Arc<ObjectRecord>| -> (out:Arc<ObjectRecord>)
+                            ensures out == record,
+                        { record },
+                    );
+                    let Some(kept) = kept else { return Err(254u8); };
+                    let row = kept.owned_record();
+                    proof { super::preserve_record_contents(&row,&*kept,&records@[key]); }
+                    Ok(((),Attempt::Found(row)))
+                },
+                Attempt::Missing => Ok(((),Attempt::Missing)),
+                Attempt::Retry => Err(254u8),
+            }
         }
     };
     let fetch = |principal:&u64,id:ObjectId| -> (out:Result<Option<ObjectRecord>,u8>)
