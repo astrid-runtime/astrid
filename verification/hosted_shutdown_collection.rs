@@ -106,12 +106,12 @@ fn render_native_revocation<V>(
     requested: u64, lease: u64, listener: u64, exit: &Result<V, ()>,
     callback_matches: bool, connection_matches: bool, removed: bool,
     current: Option<u64>, drain_error: String, replaced: String,
-    cleanup: Result<(), String>, removal_error: String, endpoint: Result<(), String>,
+    cleanup: Result<(), String>, removal_error: String, endpoint: Result<(), String>, endpoint_lease: u64,
 ) -> (reply: Result<u64, String>)
     ensures reply == if endpoint.is_err() { Err(endpoint.unwrap_err()) }
         else if callbacks.parts() != (true, 0usize)
         || connections.parts() != (true, 0usize) || !callback_matches
-        || !connection_matches || exit.is_ok() || listener != lease {
+        || !connection_matches || endpoint_lease != lease || exit.is_ok() || listener != lease {
         Err(drain_error)
     } else {
         match current {
@@ -125,7 +125,7 @@ fn render_native_revocation<V>(
     },
 {
     let receipt = crate::hosted_mount_admission::windows_mount_revocation_receipt(
-        endpoint, lease, callbacks, connections, callback_matches, connection_matches,
+        endpoint, endpoint_lease, callbacks, connections, callback_matches, connection_matches,
         requested, lease, listener, exit, current,
         drain_error, replaced, cleanup, removed, removal_error,
     );
@@ -152,7 +152,7 @@ fn render_authorized_native_revocation<V>(
     listener: u64, exit: &Result<V, ()>,
     callback_matches: bool, connection_matches: bool, removed: bool,
     missing: String, denied: String, drain_error: String, replaced: String,
-    cleanup: Result<(), String>, removal_error: String, endpoint: Result<(), String>,
+    cleanup: Result<(), String>, removal_error: String, endpoint: Result<(), String>, endpoint_lease: u64,
 ) -> (reply: Result<u64, String>)
     ensures reply == match initial {
         None => Err(missing),
@@ -164,7 +164,7 @@ fn render_authorized_native_revocation<V>(
             } else if endpoint.is_err() {
                 Err(endpoint.unwrap_err())
             } else if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
-                || !callback_matches || !connection_matches || exit.is_ok() || listener != lease
+                || !callback_matches || !connection_matches || endpoint_lease != lease || exit.is_ok() || listener != lease
             {
                 Err(drain_error)
             } else {
@@ -187,7 +187,7 @@ fn render_authorized_native_revocation<V>(
     render_native_revocation(
         callbacks, connections, requested, lease, listener, exit,
         callback_matches, connection_matches, removed, current,
-        drain_error, replaced, cleanup, removal_error, endpoint,
+        drain_error, replaced, cleanup, removal_error, endpoint, endpoint_lease,
     )
 }
 
@@ -226,7 +226,7 @@ fn listener_retires_after_waiter_cancellation<V>(
     );
     render_native_revocation(
         callbacks, connections, requested, retired.0, lease, retired.1, true, true, true,
-        Some(lease), String::new(), String::new(), Ok(()), String::new(), endpoint,
+        Some(lease), String::new(), String::new(), Ok(()), String::new(), endpoint, lease,
     )
 }
 
@@ -276,7 +276,7 @@ fn acknowledged_revocation_refuses_old_id_after_restart<V, L, Authorize>(
     let confirmed = render_authorized_native_revocation(
         callbacks, connections, requested, Some(lease), Some(lease),
         Some(requester), Some(requester), &grants, lease, exit, true, true, true,
-        String::new(), String::new(), String::new(), String::new(), Ok(()), String::new(), Ok(()),
+        String::new(), String::new(), String::new(), String::new(), Ok(()), String::new(), Ok(()), lease,
     ).unwrap();
     assert(confirmed == requested);
     confirmed_mount_id_is_missing_on_fresh_boot(confirmed, pending, live, missing, authorize)

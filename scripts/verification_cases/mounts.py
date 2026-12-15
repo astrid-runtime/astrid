@@ -356,6 +356,15 @@ def defects():
             ),
         ),
         (
+            "administrative mount receipt substitutes the selected lease for the endpoint witness",
+            Path("verification/hosted_shutdown_collection.rs"),
+            lambda text: replace_once(
+                text,
+                "endpoint, endpoint_lease, callbacks, connections, callback_matches, connection_matches,",
+                "endpoint, lease, callbacks, connections, callback_matches, connection_matches,",
+            ),
+        ),
+        (
             "mount receipt accepts a drain from another gate",
             Path("crates/astrid-kernel/src/runtime_work/state.rs"),
             lambda text: replace_once(text, "if current_matches && first_matches {\n", "if current_matches || first_matches {\n"),
