@@ -52,6 +52,7 @@ def audit_append_replay():
 def audit_index_binding():
     binding = Path("crates/astrid-audit/src/storage/binding.rs")
     consumer = Path("verification/hosted_audit_index.rs")
+    census = Path("crates/astrid-audit/src/storage/binding/census.rs")
     yield (
         "audit index rebuild can enumerate after a failed clear", consumer,
         lambda text: replace_once(
@@ -105,14 +106,14 @@ def audit_index_binding():
         consumer,
     )
     yield (
-        "audit session census can pass the index suffix to the session decoder", binding,
+        "audit session census can pass the index suffix to the session decoder", census,
         lambda text: replace_once(
             text, "let prefix = key.split_at(index).0;", "let prefix = key.split_at(index).1;",
         ),
         binding,
     )
     yield (
-        "audit session census can decode a substitute canonical session", binding,
+        "audit session census can decode a substitute canonical session", census,
         lambda text: replace_once(
             text, "let out = astrid_core::uuid_text::decode_compatible(text,legacy);",
             "let out = Ok([0u8;16]);",
@@ -120,14 +121,14 @@ def audit_index_binding():
         binding,
     )
     yield (
-        "audit session census can omit the chain-head index", binding,
+        "audit session census can omit the chain-head index", census,
         lambda text: replace_once(
             text, "    collect_census_source(heads,&mut sessions,&decode);", "",
         ),
         binding,
     )
     yield (
-        "audit session census can read the same namespace for every source", binding,
+        "audit session census can read the same namespace for every source", census,
         lambda text: replace_once(
             text, "    SESSION_CENSUS_NAMESPACES[index]\n", "    SESSION_CENSUS_NAMESPACES[0]\n",
         ),
@@ -141,6 +142,11 @@ def audit_index_binding():
     yield (
         "audit legacy replay can omit an addressed receipt", binding,
         lambda text: replace_once(text, "    Ok(found?.map(apply))", "    Ok(None)"),
+        binding,
+    )
+    yield (
+        "audit legacy replay can omit a successfully applied receipt from its replay set", binding,
+        lambda text: replace_once(text, "    replayed.insert(id);", "    let _ = id;"),
         binding,
     )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"

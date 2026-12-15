@@ -383,6 +383,77 @@ fn apply_addressed_legacy_row<'a>(
         |row:Record<'a>| -> (selected:Record<'a>) ensures selected == row, { row })
 }
 
+spec fn applied_legacy_prefix(rows:Seq<(u128,Option<Result<(),u8>>)>, n:int)
+    -> Result<Set<u128>,u8>
+    decreases n,
+{
+    if n <= 0 {
+        Ok(Set::empty())
+    } else {
+        match applied_legacy_prefix(rows,n-1) {
+            Err(error) => Err(error),
+            Ok(seen) => {
+                let (id,updated) = rows[n-1];
+                if seen.contains(id) {
+                    Ok(seen)
+                } else {
+                    match updated {
+                        None => Ok(seen),
+                        Some(Ok(())) => Ok(seen.insert(id)),
+                        Some(Err(error)) => Err(error),
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// The replay set is precisely the successful present receipts in the
+/// observed prefix. Absent receipts and duplicate visits add nothing.
+fn replayed_legacy_receipts(rows:&[(u128,Option<Result<(),u8>>)])
+    -> (out:Result<std::collections::HashSet<u128>,u8>)
+    ensures match out {
+        Ok(seen) => applied_legacy_prefix(rows@,rows.len() as int) == Ok(seen@),
+        Err(error) => applied_legacy_prefix(rows@,rows.len() as int) == Err(error),
+    },
+{
+    broadcast use vstd::std_specs::hash::group_hash_axioms;
+    let mut replayed = std::collections::HashSet::new();
+    let mut i = 0usize;
+    while i < rows.len()
+        invariant i <= rows.len(), vstd::std_specs::hash::hash_set_inv(&replayed),
+            applied_legacy_prefix(rows@,i as int) == Ok(replayed@),
+        decreases rows.len()-i,
+    {
+        let (id,updated) = rows[i];
+        let ghost before = replayed@;
+        if !replayed.contains(&id) {
+            if let Some(result) = updated {
+                if let Err(error) = crate::audit_binding::record_legacy_pending_update(&mut replayed,id,result) {
+                    assert(applied_legacy_prefix(rows@,i as int+1) == Err(error));
+                    proof { legacy_failure_persists(rows@,i as int+1,rows.len() as int,error); }
+                    return Err(error);
+                }
+            }
+        }
+        assert(applied_legacy_prefix(rows@,i as int+1) == Ok(replayed@));
+        i = i.saturating_add(1);
+    }
+    Ok(replayed)
+}
+
+proof fn legacy_failure_persists(
+    rows:Seq<(u128,Option<Result<(),u8>>)>, first:int, end:int,error:u8,
+)
+    requires 0 < first <= end <= rows.len(), applied_legacy_prefix(rows,first) == Err(error),
+    ensures applied_legacy_prefix(rows,end) == Err(error),
+    decreases end-first,
+{
+    if first < end {
+        legacy_failure_persists(rows,first,end-1,error);
+    }
+}
+
 /// Startup retains every verified receipt in the page and refuses a bad receipt.
 fn verified_pending_receipts(entries:Vec<u64>,bad:u64) -> (out:Result<Vec<u64>,u8>)
     ensures out matches Ok(page) ==> page == entries && !entries@.contains(bad),

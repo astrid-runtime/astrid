@@ -159,9 +159,7 @@ impl KvAuditStorage {
                     self.apply_http_pending_change(&entry).await
                 })?;
                 if let Some(update) = update {
-                    let applied =
-                        super::binding::after_write(id, update.await, std::convert::identity)?;
-                    replayed.insert(applied);
+                    super::binding::record_legacy_pending_update(&mut replayed, id, update.await)?;
                 }
             }
         }
