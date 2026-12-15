@@ -33,6 +33,15 @@ def consumer_defects():
         ),
     )
     yield (
+        "cold catalog branch reads a different retained object",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "            recovered,reader,index,principal,id,format,hash,identify,",
+            "            recovered,reader,index,principal,crate::ObjectId::new([0;32]),format,hash,identify,",
+        ),
+    )
+    yield (
         "required catalog record uses a different object ID",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(

@@ -744,13 +744,49 @@ fn exit_catalog_branch(
     out
 }
 
+spec fn persisted_child(bytes:Seq<u8>,at:int) -> CatalogSummary {
+    CatalogSummary {
+        logical_bytes: vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(at,at+8)),
+        quota_bytes: vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(at+8,at+16)),
+        entries: vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(at+16,at+24)),
+    }
+}
+
+spec fn retained_branch_visit(
+    before:Seq<CatalogVisit<BranchChildren>>,after:Seq<CatalogVisit<BranchChildren>>,
+    records:Map<crate::ObjectId,crate::ObjectRecord>,version:crate::ObjectFormatVersion,
+) -> bool {
+    &&& before.len() > 0
+    &&& match before.last() {
+        crate::catalog_leaf_reference::ValidationVisit::Enter(root,parent) => {
+            let fields = records[root.object].contents();
+            let bytes = fields.2;
+            let bit = vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(1,9));
+            let left = crate::catalog_summary::CatalogRoot {
+                object: fields.3[0].fields().1, summary:persisted_child(bytes,9),
+            };
+            let right = crate::catalog_summary::CatalogRoot {
+                object: fields.3[1].fields().1, summary:persisted_child(bytes,33),
+            };
+            &&& records.contains_key(root.object)
+            &&& fields.0 is Directory && fields.1 == version.number() && fields.5 is Metadata
+            &&& fields.4 == 0 && bytes.len() == 57 && bytes[0] == 1 && fields.3.len() == 2
+            &&& fields.3[0].fields() == (b"left"@,left.object,crate::ReferenceKind::Owns)
+            &&& fields.3[1].fields() == (b"right"@,right.object,crate::ReferenceKind::Owns)
+            &&& walk_transition(before,WalkEvent::Branch(root,parent,left,right,root.object,
+                (left,right,bit),bit),after)
+        },
+        _ => false,
+    }
+}
+
 /// Decode the split and children from the record loaded for this exact visit.
-fn enter_recorded_catalog_branch<Fetch>(
+fn enter_recorded_catalog_branch<Fetch,E>(
     stack:&mut Vec<CatalogVisit<BranchChildren>>,seen:&mut std::collections::BTreeSet<crate::ObjectId>,
-    owner:&u64,fetch:Fetch,version:crate::ObjectFormatVersion,
+    owner:&u64,fetch:Fetch,version:crate::ObjectFormatVersion, missing:E,
     Ghost(records):Ghost<Map<crate::ObjectId,crate::ObjectRecord>>,
 ) -> (out:bool)
-    where Fetch:Fn(&u64,crate::ObjectId)->Result<Option<crate::ObjectRecord>,()> + Copy,
+    where Fetch:Fn(&u64,crate::ObjectId)->Result<Option<crate::ObjectRecord>,E> + Copy,
     requires old(stack)@.len() > 0,
         match old(stack)@.last() {
             crate::catalog_leaf_reference::ValidationVisit::Enter(root,_) => fetch.requires((owner,root.object)),
@@ -762,6 +798,7 @@ fn enter_recorded_catalog_branch<Fetch>(
         vstd::std_specs::btree::btree_set_inv(old(seen)),
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
     ensures vstd::std_specs::btree::btree_set_inv(final(seen)),
+        out ==> retained_branch_visit(old(stack)@,final(stack)@,records,version),
         out ==> match old(stack)@.last() {
             crate::catalog_leaf_reference::ValidationVisit::Enter(root,parent) =>
                 !old(seen)@.contains(root.object) && final(seen)@ == old(seen)@.insert(root.object)
@@ -794,20 +831,20 @@ fn enter_recorded_catalog_branch<Fetch>(
         },
 {
     let crate::catalog_leaf_reference::ValidationVisit::Enter(root,_) = &stack[stack.len()-1] else { unreachable!() };
-    let load = |id:crate::ObjectId| -> (out:Result<crate::ObjectRecord,()>)
+    let load = |id:crate::ObjectId| -> (out:Result<crate::ObjectRecord,E>)
         requires id == root.object,
         ensures out matches Ok(record) ==> fetch.ensures((owner,id),Ok(Some(record))),
     {
         crate::catalog_leaf_reference::required_record(
             owner,id,
-            |p:&u64,key:crate::ObjectId| -> (out:Result<Option<crate::ObjectRecord>,()>)
+            |p:&u64,key:crate::ObjectId| -> (out:Result<Option<crate::ObjectRecord>,E>)
                 requires p == owner && key == id,
                 ensures fetch.ensures((p,key),out),
             { fetch(p,key) },
-            |_| (),
+            |_| missing,
         )
     };
-    let identity = |_:crate::ObjectId,record:crate::ObjectRecord| -> (out:Result<crate::ObjectRecord,()>)
+    let identity = |_:crate::ObjectId,record:crate::ObjectRecord| -> (out:Result<crate::ObjectRecord,E>)
         ensures out == Ok(record),
     { Ok(record) };
     let Ok(record) = crate::catalog_leaf_reference::load_validation_node(*root,load,identity)
@@ -825,5 +862,66 @@ fn enter_recorded_catalog_branch<Fetch>(
     let right = crate::catalog_summary::CatalogRoot::from_summary(right,right_summary);
     enter_catalog_branch(stack,seen,left,right,bit)
 }
+
+/// Schedule a retained catalog branch using the checked cold arena read.
+fn enter_recovered_catalog_branch<M,H,I>(
+    stack:&mut Vec<CatalogVisit<BranchChildren>>, seen:&mut std::collections::BTreeSet<crate::ObjectId>,
+    recovered:&crate::hosted_recovered_roots::Loaded<u64>,
+    reader:&crate::read_admission::Reader<M>,
+    index:&std::collections::BTreeMap<crate::ObjectId,crate::ArenaLocation>,
+    owner:&u64,format:crate::indexed_frame::Format,hash:H,identify:I,version:crate::ObjectFormatVersion,
+) -> (out:bool)
+    where M:crate::positional_read::Media,
+        H:Fn([u8;8],u64,&[u8])->[u8;32] + Copy, I:Fn(&crate::ObjectRecord)->[u8;32] + Copy,
+    requires old(stack)@.len() > 0, old(stack)@.last() is Enter,
+        crate::hosted_recovered_roots::retained(recovered,reader.file.image(),index@,format.scheme),
+        vstd::std_specs::btree::btree_map_inv(index),vstd::std_specs::btree::btree_set_inv(old(seen)),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures vstd::std_specs::btree::btree_set_inv(final(seen)),
+        out ==> retained_branch_visit(old(stack)@,final(stack)@,recovered.records@,version),
+{
+    let fetch = |principal:&u64,id:crate::ObjectId| -> (out:Result<Option<crate::ObjectRecord>,
+        crate::indexed_frame::SingleError<M::Error>>)
+        ensures out matches Ok(Some(row)) ==>
+            recovered.records@.contains_key(id) && row.same_contents(&recovered.records@[id]),
+    {
+        if !recovered.records.contains_key(&id) { return Ok(None); }
+        proof {
+            assert(recovered.known@.contains(id));
+            assert(index@.contains_key(id));
+        }
+        let shared = crate::hosted_recovered_roots::cold_read_retained(
+            recovered,reader,index,principal,id,format,hash,identify,
+        );
+        let ghost selected = shared;
+        let out = crate::read_admission::owned_read(shared);
+        proof {
+            if let Ok(Some(row)) = &out {
+                assert(selected is Ok && selected->Ok_0 is Some);
+                let cached = selected->Ok_0->Some_0;
+                assert(row.same_contents(&*cached));
+                let retained = recovered.records@[id];
+                assert(cached.same_contents(&retained));
+                assert(row.same_contents(&retained)) by {
+                    let a = row.contents().3;
+                    let b = cached.contents().3;
+                    let c = retained.contents().3;
+                    assert forall|i:int| 0 <= i < a.len() implies
+                        (#[trigger] a[i]).fields() == (#[trigger] c[i]).fields() by {
+                        assert(a[i].fields() == b[i].fields());
+                        assert(b[i].fields() == c[i].fields());
+                    };
+                };
+            }
+        }
+        out
+    };
+    enter_recorded_catalog_branch(
+        stack,seen,owner,fetch,version,crate::indexed_frame::SingleError::Placement,Ghost(recovered.records@),
+    )
+}
+
 
 }
