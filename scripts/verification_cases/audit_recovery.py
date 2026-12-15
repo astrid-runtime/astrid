@@ -207,6 +207,22 @@ def audit_index_binding():
         ),
         hosted_audit,
     )
+    yield (
+        "audit restart can validate a different root commit",
+        hosted_audit,
+        lambda text: replace_once(
+            text, "validate(prior,commit,receipt)", "validate(prior,receipt.commit,receipt)",
+        ),
+        hosted_audit,
+    )
+    yield (
+        "audit restart can ignore a failed durable frontier",
+        hosted_audit,
+        lambda text: replace_once(
+            text, "{ frontier });", "{ Ok(()) });",
+        ),
+        hosted_audit,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

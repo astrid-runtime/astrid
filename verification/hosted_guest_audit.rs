@@ -301,6 +301,65 @@ fn restart_cursor_after_atomic_publication(
     cursor
 }
 
+/// A restart continuation requires the acknowledged root to name the
+/// submitted commit and the exact successor generation.
+fn restart_cursor_after_root_receipt(
+    page:Vec<u64>,changes:Vec<u64>,matched:bool,
+    prior:Option<crate::RootState>,commit:crate::ObjectId,receipt:crate::RootState,
+) -> (out:Result<Option<u64>,u8>)
+    requires page.len()>0, changes.len()>0,
+    ensures out == if receipt.commit != commit {
+        Err(2)
+    } else if receipt.generation.value() as int != match prior {
+        Some(root) => root.generation.value() as int + 1, None => 0int,
+    } {
+        Err(3)
+    } else if matched { Ok(Some(page@.last())) } else { Err(1) },
+{
+    let publication = match crate::kv_commit_receipt::validate(prior,commit,receipt) {
+        Ok(_) => Ok(true),
+        Err(crate::kv_commit_receipt::Mismatch::Commit) => Err(2),
+        Err(crate::kv_commit_receipt::Mismatch::Generation) => Err(3),
+    };
+    restart_cursor_after_atomic_publication(page,changes,matched,publication)
+}
+
+/// A response root must pass both durable-group gates before its validated
+/// commit receipt can release a restart continuation.
+fn restart_cursor_after_group_frontier(
+    page:Vec<u64>,changes:Vec<u64>,matched:bool,
+    prior:Option<crate::RootState>,commit:crate::ObjectId,receipt:crate::RootState,
+    persisted:Result<u64,u8>,frontier:Result<(),u8>,
+) -> (out:Result<Option<u64>,u8>)
+    requires page.len()>0, changes.len()>0,
+    ensures out == match (persisted,frontier) {
+        (Err(error),_) => Err(error),
+        (Ok(_),Err(error)) => Err(error),
+        (Ok(_),Ok(())) => if receipt.commit != commit { Err(2) }
+            else if receipt.generation.value() as int != match prior {
+                Some(root) => root.generation.value() as int + 1, None => 0int,
+            } { Err(3) }
+            else if matched { Ok(Some(page@.last())) } else { Err(1) },
+    },
+{
+    use crate::group_frontier::PersistedGroup;
+    let group = PersistedGroup::persist(changes,
+        |submitted:&Vec<u64>| -> (out:Result<u64,u8>)
+            requires *submitted == changes,
+            ensures out == persisted,
+        { persisted });
+    let group = match group { Ok(group) => group, Err((_,error)) => return Err(error) };
+    let published = group.publish(
+        |durable:u64| -> (out:Result<(),u8>)
+            requires persisted == Ok(durable),
+            ensures out == frontier,
+        { frontier });
+    let (published,()) = match published { Ok(pair) => pair, Err((_,error)) => return Err(error) };
+    let durable_changes = published.into_batch();
+    assert(durable_changes == changes);
+    restart_cursor_after_root_receipt(page,durable_changes,matched,prior,commit,receipt)
+}
+
 /// A conflicting recovery projection prevents startup from reading the index
 /// version. Successful recovery passes the exact version address.
 fn audit_startup_after_projection<'a>(
