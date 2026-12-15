@@ -21,6 +21,13 @@ pub enum ContentNameError {
 impl ContentName {
     pub closed spec fn spelling(&self) -> Seq<char> { self.0@ }
 
+    /// Copy a validated name without changing its canonical spelling.
+    pub(crate) fn duplicate(&self) -> (out:Self)
+        ensures out.spelling() == self.spelling(),
+    {
+        Self(self.0.clone())
+    }
+
     pub(crate) fn from_owned(value:String) -> (out:Result<Self,ContentNameError>)
         ensures match out {
             Ok(name) => name.spelling() == value@ && value@.len() != 0

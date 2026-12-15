@@ -465,11 +465,7 @@ fn validate_enter(
             super::leaf_reference::record_validation(
                 values,
                 current.object,
-                ValidatedRange {
-                    summary: current.summary,
-                    min: name.clone(),
-                    max: name.clone(),
-                },
+                ValidatedRange::leaf(name.duplicate(), current.summary, ContentName::duplicate),
             );
         },
         Node::Branch {

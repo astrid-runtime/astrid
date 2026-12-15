@@ -529,4 +529,20 @@ fn finish_catalog_range<T>(
     root.finish_validation(results.is_empty(),range.summary)
 }
 
+/// A validated file starts a single-key range with exact quota accounting.
+fn validated_leaf_range(
+    name:&crate::ContentName,logical:u64,
+) -> (out:Option<crate::catalog_summary::ValidatedRange<crate::ContentName>>)
+    ensures out.is_some() == (logical + vstd::utf8::encode_utf8(name.spelling()).len() <= u64::MAX),
+        out matches Some(r) ==> r.min.spelling() == name.spelling() && r.max.spelling() == name.spelling()
+            && r.summary.logical_bytes == logical && r.summary.entries == 1
+            && r.summary.quota_bytes == logical + vstd::utf8::encode_utf8(name.spelling()).len(),
+{
+    let summary = crate::catalog_summary::CatalogSummary::leaf(name.as_str().as_bytes(),logical)?;
+    let duplicate = |key:&crate::ContentName| -> (out:crate::ContentName)
+        ensures out.spelling() == key.spelling(),
+    { key.duplicate() };
+    Some(crate::catalog_summary::ValidatedRange::leaf(name.duplicate(),summary,duplicate))
+}
+
 }

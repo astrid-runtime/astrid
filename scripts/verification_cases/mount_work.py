@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog leaf range returns the wrong quota accounting",
+        Path("crates/astrid-storage/src/content/catalog/summary.rs"),
+        lambda source: replace_once(
+            source,
+            "        Self {summary,min:name,max}",
+            "        Self {summary: CatalogSummary { entries: 0, ..summary },min:name,max}",
+        ),
+    )
+    yield (
         "catalog parent range uses the inner child endpoints",
         Path("crates/astrid-storage/src/content/catalog/summary.rs"),
         lambda source: replace_once(

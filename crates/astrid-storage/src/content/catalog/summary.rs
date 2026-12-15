@@ -53,6 +53,16 @@ pub(super) struct ValidatedRange<T> {
 }
 
 impl<T> ValidatedRange<T> {
+    /// A single validated leaf has the same lower and upper key.
+    pub(super) fn leaf(name:T,summary:CatalogSummary,duplicate:impl FnOnce(&T)->T) -> (out:Self)
+        requires duplicate.requires((&name,)),
+        ensures out.min == name && out.summary == summary
+            && duplicate.ensures((&name,),out.max),
+    {
+        let max = duplicate(&name);
+        Self {summary,min:name,max}
+    }
+
     /// Join the child totals and preserve the outer bounds in branch order.
     pub(super) fn join(left:Self,right:Self) -> (out:Option<Self>)
         ensures out.is_some() == (left.summary.logical_bytes + right.summary.logical_bytes <= u64::MAX
