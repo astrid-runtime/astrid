@@ -8,6 +8,12 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume overlay selection drops a crossing predecessor",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "match predecessor {\n        Some((start,end)) if end>offset=>start,",
+                               "match predecessor {\n        Some((_start,end)) if end>offset=>offset,"),
+    )
+    yield (
         "volume sparse read loses overlay precedence",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "source.base(buffer)?;\n    let ghost base=buffer@;\n    source.overlay(buffer)?;",

@@ -820,12 +820,12 @@ fn overlapping_extents(
     offset: u64,
     read_end: u64,
 ) -> Vec<(u64, Extent)> {
-    let start_key = region_state
+    let predecessor = region_state
         .extents
         .range(..=offset)
         .next_back()
-        .and_then(|(start, extent)| (extent.logical_end > offset).then_some(*start))
-        .unwrap_or(offset);
+        .map(|(start, extent)| (*start, extent.logical_end));
+    let start_key = reclaim_region::overlay_start(offset, predecessor);
     let mut overlaps = Vec::new();
     for (start, extent) in region_state.extents.range(start_key..read_end) {
         #[cfg(test)]

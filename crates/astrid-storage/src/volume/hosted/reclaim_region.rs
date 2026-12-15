@@ -3,6 +3,36 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Include the predecessor only if its extent crosses the read start.
+pub(super) fn overlay_start(offset:u64,predecessor:Option<(u64,u64)>) -> (first:u64)
+    requires predecessor matches Some((start,_)) ==> start<=offset,
+    ensures first<=offset,
+        first==match predecessor {
+            Some((start,end)) if end>offset=>start,
+            _=>offset,
+        },
+{
+    match predecessor {
+        Some((start,end)) if end>offset=>start,
+        _=>offset,
+    }
+}
+
+/// For ordered nonoverlapping extents, no row preceding the predecessor
+/// can contribute to a range starting at offset.
+pub(super) proof fn earlier_extents_end_before_read(
+    rows:Seq<(u64,u64)>,predecessor:int,offset:u64,
+)
+    requires 0<=predecessor<rows.len(), rows[predecessor].0<=offset,
+        forall|left:int,right:int| 0<=left<right<rows.len()
+            ==> (#[trigger] rows[left]).1<=(#[trigger] rows[right]).0,
+    ensures forall|left:int| 0<=left<predecessor ==> (#[trigger] rows[left]).1<=offset,
+{
+    assert forall|left:int| 0<=left<predecessor implies (#[trigger] rows[left]).1<=offset by {
+        assert(rows[left].1<=rows[predecessor].0);
+    }
+}
+
 pub(super) trait RegionLayers {
     type Error;
     spec fn base_byte(&self,at:int) -> Option<u8>;
