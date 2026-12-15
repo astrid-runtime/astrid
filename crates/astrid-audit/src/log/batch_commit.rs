@@ -26,6 +26,16 @@ pub(super) fn complete(acknowledgements: &[bool], expected: usize) -> (committed
     true
 }
 
+/// Select the atomic path only when the batch fits and the backend supports it.
+pub(crate) fn use_atomic_batch<Supports:FnOnce()->bool>(
+    count:usize, limit:usize, supports:Supports,
+) -> (atomic:bool)
+    requires count <= limit ==> supports.requires(()),
+    ensures if count <= limit { supports.ensures((),atomic) } else { !atomic },
+{
+    count <= limit && supports()
+}
+
 /// Project the single atomic mutation result onto every submitted entry.
 pub(crate) fn atomic_acknowledgements(count:usize, applied:bool) -> (out:Vec<bool>)
     ensures out@.len() == count,

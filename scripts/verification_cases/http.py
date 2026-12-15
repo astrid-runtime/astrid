@@ -8,6 +8,11 @@ def defects():
     admission = Path("crates/astrid-kernel/src/audit_sink/admission_state.rs")
     batch_commit = Path("crates/astrid-audit/src/log/batch_commit.rs")
     yield (
+        "atomic audit route ignores the batch limit", batch_commit,
+        lambda s: replace_once(s, "    count <= limit && supports()", "    count > limit || supports()"),
+        batch_commit,
+    )
+    yield (
         "atomic HTTP audit storage acknowledgement loses the apply result", batch_commit,
         lambda s: replace_once(s, "        out.push(applied);", "        out.push(true);"),
         batch_commit,

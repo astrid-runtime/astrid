@@ -108,13 +108,11 @@ impl KvAuditStorage {
         }
         // Keep one root commit comfortably below the backend's 1,024-operation
         // limit. Larger caller batches still use the per-entry CAS fallback.
-        if entries.len() > MAX_ATOMIC_BATCH_ENTRIES {
-            let guard = DURABLE_APPEND_LOCK.lock().await;
-            self.recover_append_intents().await?;
-            drop(guard);
-            return self.append_batch_with_cas(entries).await;
-        }
-        if !self.store.supports_atomic_batch() {
+        if !crate::log::batch_commit::use_atomic_batch(
+            entries.len(),
+            MAX_ATOMIC_BATCH_ENTRIES,
+            || self.store.supports_atomic_batch(),
+        ) {
             let guard = DURABLE_APPEND_LOCK.lock().await;
             self.recover_append_intents().await?;
             drop(guard);

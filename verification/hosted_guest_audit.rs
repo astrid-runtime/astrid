@@ -159,6 +159,13 @@ fn settle_host_audit_receipts(entries:Vec<(u64,u64)>, acknowledgements:&[bool])
     Some((settled,output))
 }
 
+fn atomic_audit_route(count:usize, limit:usize, supported:bool) -> (atomic:bool)
+    ensures atomic == (count <= limit && supported),
+{
+    crate::audit_batch_commit::use_atomic_batch(count,limit,
+        || -> (capable:bool) ensures capable == supported, { supported })
+}
+
 /// For a nonempty atomic batch, the backend's apply result is the
 /// necessary and sufficient observation for writer settlement.
 fn settle_atomic_host_audit(entries:Vec<(u64,u64)>, applied:bool)
