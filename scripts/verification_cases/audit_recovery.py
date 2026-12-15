@@ -91,6 +91,13 @@ def audit_index_binding():
         consumer,
     )
     yield (
+        "audit index page can select a different session prefix", binding,
+        lambda text: replace_once(
+            text, 'let prefix = system_key(session,"");', 'let prefix = system_key("","");',
+        ),
+        binding,
+    )
+    yield (
         "audit index continuation can include the already processed key", consumer,
         lambda text: replace_once(
             text, "== crate::kv_page::page(keys.take(processed),None,limit),",

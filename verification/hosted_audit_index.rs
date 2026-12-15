@@ -584,6 +584,33 @@ fn translated_audit_batch(conditions:&[u64],mutations:&[u64],valid:bool)
         |batch:(Vec<u64>,Vec<u64>)| -> (submitted:(Vec<u64>,Vec<u64>)) ensures submitted == batch, { batch })
 }
 
+/// The session continuation selects the physical audit prefix at the same
+/// bounded page and exclusive cursor as the logical sequence-index request.
+fn session_sequence_page_bounds(session:&str, after:Option<&str>, limit:usize)
+    -> (out:((String,Option<String>),usize))
+    ensures out.0.0@ == "audit:session_entries"@ + seq![':'] + session@ + seq![':'],
+        out.1 == limit,
+        match after {
+            None => out.0.1.is_none(),
+            Some(cursor) => out.0.1 matches Some(encoded)
+                && encoded@ == "audit:session_entries"@ + seq![':'] + cursor@,
+        },
+{
+    crate::audit_binding::read_session_index_page(session,after,limit,
+        |namespace:&'static str,prefix:String,cursor:Option<&str>,bound:usize|
+            -> (address:((String,Option<String>),usize))
+            requires namespace@ == "audit:session_entries"@, prefix@ == session@ + seq![':'],
+                cursor == after, bound == limit,
+            ensures address.0.0@ == namespace@ + seq![':'] + prefix@,
+                address.1 == bound,
+                match cursor {
+                    None => address.0.1.is_none(),
+                    Some(key) => address.0.1 matches Some(encoded)
+                        && encoded@ == namespace@ + seq![':'] + key@,
+                },
+        { (crate::audit_binding::system_page_bounds(namespace,&prefix,cursor),bound) })
+}
+
 /// A pending audit continuation stays in the same keyspace as its first page.
 fn pending_page_bounds(after:Option<&str>) -> (out:(String,Option<String>))
     ensures out.0@ == "audit:http_pending"@ + seq![':'] + ""@,

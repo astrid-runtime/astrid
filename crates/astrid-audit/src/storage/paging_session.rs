@@ -1,7 +1,4 @@
-use super::{
-    AuditEntry, AuditEntryId, AuditError, AuditResult, AuditStorage, KvAuditStorage,
-    NS_SESSION_ENTRIES,
-};
+use super::{AuditEntry, AuditEntryId, AuditError, AuditResult, AuditStorage, KvAuditStorage};
 use astrid_core::SessionId;
 
 impl KvAuditStorage {
@@ -67,12 +64,18 @@ impl KvAuditStorage {
         limit: usize,
     ) -> AuditResult<Vec<(String, AuditEntry)>> {
         let session_key = session_id.0.to_string();
-        let prefix = format!("{session_key}:");
-        let keys = self
-            .store
-            .list_keys_with_prefix_page(NS_SESSION_ENTRIES, &prefix, after, limit)
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
+        let keys = super::binding::read_session_index_page(
+            &session_key,
+            after,
+            limit,
+            |namespace, prefix, cursor, bound| async move {
+                self.store
+                    .list_keys_with_prefix_page(namespace, &prefix, cursor, bound)
+                    .await
+            },
+        )
+        .await
+        .map_err(|error| AuditError::StorageError(error.to_string()))?;
         let mut page = Vec::with_capacity(keys.len());
         for key in keys {
             let (_, encoded_id) = key.rsplit_once(':').ok_or_else(|| {

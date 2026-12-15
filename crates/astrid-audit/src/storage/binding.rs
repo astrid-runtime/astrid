@@ -795,6 +795,27 @@ pub(super) fn pending_rebuild_read<S,C,W,Read:FnOnce(S,Option<C>)->W>(
     read(session,cursor)
 }
 
+/// Address the sequence index for the selected session and carry its exclusive cursor.
+pub(super) fn read_session_index_page<'a,W,Read>(
+    session:&str, cursor:Option<&'a str>, limit:usize, read:Read,
+) -> (out:W)
+    where Read:FnOnce(&'static str,String,Option<&'a str>,usize)->W,
+    requires forall|prefix:String| prefix@ == session@ + seq![':']
+        ==> #[trigger] read.requires((SESSION_CENSUS_NAMESPACES[1],prefix,cursor,limit)),
+    ensures exists|prefix:String| prefix@ == session@ + seq![':']
+        && read.ensures((SESSION_CENSUS_NAMESPACES[1],prefix,cursor,limit),out),
+{
+    let prefix = system_key(session,"");
+    proof { reveal_strlit(""); }
+    assert(""@ =~= Seq::<char>::empty());
+    assert(prefix@ =~= session@ + seq![':']);
+    assert(read.requires((SESSION_CENSUS_NAMESPACES[1],prefix,cursor,limit)));
+    let ghost selected = prefix;
+    let result = read(SESSION_CENSUS_NAMESPACES[1],prefix,cursor,limit);
+    assert(read.ensures((SESSION_CENSUS_NAMESPACES[1],selected,cursor,limit),result));
+    result
+}
+
 /// A row already replayed through the legacy index has no second update.
 pub(super) fn pending_rebuild_unseen<C,R,Seen:FnOnce(&R)->bool>(
     row:(C,R),seen:Seen,
