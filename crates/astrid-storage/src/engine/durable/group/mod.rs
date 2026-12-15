@@ -210,22 +210,26 @@ impl<'a> PendingRepresentations<'a> {
 
 use receipt::Action as ReceiptAction;
 
+type DurableAcknowledgement =
+    crate::engine::commit_outcome::Acknowledged<super::wal::WalCommitDescriptor>;
+type CommitResult = Result<DurableAcknowledgement, DurableError>;
+
 #[derive(Default)]
 struct CommitReceipt {
-    value: Mutex<receipt::Slot<Result<CommitOutcome, DurableError>>>,
+    value: Mutex<receipt::Slot<CommitResult>>,
     ready: Condvar,
 }
 
 struct WakeReceipts;
 
-impl receipt::Delivery<Arc<CommitReceipt>, Result<CommitOutcome, DurableError>> for WakeReceipts {
-    fn send(&mut self, receipt: Arc<CommitReceipt>, result: Result<CommitOutcome, DurableError>) {
+impl receipt::Delivery<Arc<CommitReceipt>, CommitResult> for WakeReceipts {
+    fn send(&mut self, receipt: Arc<CommitReceipt>, result: CommitResult) {
         receipt.complete(result);
     }
 }
 
 impl CommitReceipt {
-    fn complete(&self, result: Result<CommitOutcome, DurableError>) {
+    fn complete(&self, result: CommitResult) {
         let mut value = self.value.lock();
         if value.complete(result) {
             self.ready.notify_one();
@@ -239,7 +243,7 @@ impl CommitReceipt {
         }
     }
 
-    fn wait(&self) -> ReceiptAction<Result<CommitOutcome, DurableError>> {
+    fn wait(&self) -> ReceiptAction<CommitResult> {
         let mut value = self.value.lock();
         loop {
             if let Some(action) = value.poll() {
@@ -273,6 +277,7 @@ where
     /// it proceeds.
     pub fn commit(&self, transaction: RootTransaction<P>) -> Result<CommitOutcome, DurableError> {
         self.commit_inner(transaction, None)
+            .map(|ack| ack.into_parts().0)
     }
 
     pub(crate) fn commit_observed(
@@ -286,14 +291,14 @@ where
             Some(Arc::clone(&buffer) as Arc<dyn ProjectionObserver>),
         );
         buffer.flush_into(observer);
-        result
+        result.map(|ack| ack.into_parts().0)
     }
 
     fn commit_inner(
         &self,
         transaction: RootTransaction<P>,
         observer: Option<Arc<dyn ProjectionObserver>>,
-    ) -> Result<CommitOutcome, DurableError> {
+    ) -> CommitResult {
         let receipt = Arc::new(CommitReceipt::default());
         let mut lead = {
             let mut guard = self.commit_group.lock();
@@ -480,7 +485,7 @@ where
         inner: &mut DurableInner<P>,
         previous_arena_len: u64,
         accepted: Vec<AcceptedCommit<P>>,
-        completions: &mut Vec<(Arc<CommitReceipt>, Result<CommitOutcome, DurableError>)>,
+        completions: &mut Vec<(Arc<CommitReceipt>, CommitResult)>,
         retired_projections: &mut Vec<crate::kv::RetiredKvProjection>,
         published_commits: &mut BTreeMap<P, PublishedCommitPayload>,
     ) {
@@ -531,13 +536,19 @@ where
             }),
         };
         match published {
-            Ok((published_group, ())) => {
+            Ok((published_group, commits)) => {
                 publication_poison.disarm();
+                let commits = commits.map(Vec::into_iter);
                 receipt::release(
                     published_group,
                     completions,
-                    (inner, retired_projections, published_commits),
-                    |(inner, retired_projections, published_commits), mut prepared| {
+                    (inner, retired_projections, published_commits, commits),
+                    |(inner, retired_projections, published_commits, mut commits), mut prepared| {
+                        let publication = commits.as_mut().map(|entries| {
+                            entries
+                                .next()
+                                .expect("WAL publication has one descriptor per accepted commit")
+                        });
                         let (outcome, retired) = self.publish_durable_root(inner, &mut prepared);
                         retired_projections.extend(retired);
                         if let Some((id, payload)) = prepared.commit.take()
@@ -554,7 +565,10 @@ where
                                 },
                             );
                         }
-                        ((inner, retired_projections, published_commits), outcome)
+                        (
+                            (inner, retired_projections, published_commits, commits),
+                            DurableAcknowledgement::new(outcome, publication),
+                        )
                     },
                 );
             },
@@ -593,14 +607,17 @@ where
         inner: &mut DurableInner<P>,
         arena_len: u64,
         frontier: super::CommitFrontier,
-    ) -> Result<(), DurableError> {
+    ) -> Result<Option<Vec<super::wal::WalCommitDescriptor>>, DurableError> {
         match frontier {
-            super::CommitFrontier::Wal => Self::advance_wal_arena_frontier(inner, arena_len),
+            super::CommitFrontier::Wal(commits) => {
+                Self::advance_wal_arena_frontier(inner, arena_len)?;
+                Ok(Some(commits))
+            },
             super::CommitFrontier::Journal(receipt) => {
                 super::frontier::finish_journal(receipt, || {
                     self.advance_index_frontier(inner, arena_len)
                 })
-                .map(|_| ())
+                .map(|_| None)
             },
         }
     }
@@ -899,7 +916,7 @@ fn complete_unavailable_with_error<P>(batch: Vec<QueuedCommit<P>>, error: Durabl
 }
 
 fn complete_failed_group<P: Ord>(
-    completions: &mut Vec<(Arc<CommitReceipt>, Result<CommitOutcome, DurableError>)>,
+    completions: &mut Vec<(Arc<CommitReceipt>, CommitResult)>,
     accepted: Vec<AcceptedCommit<P>>,
     error: DurableError,
 ) {

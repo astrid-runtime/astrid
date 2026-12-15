@@ -743,7 +743,7 @@ fn group_commit_scale_probe() {
     }
 }
 
-fn wal_policy() -> DurableEnginePolicy<String> {
+pub(super) fn wal_policy() -> DurableEnginePolicy<String> {
     DurableEnginePolicy::new(
         GroupCommitPolicy::immediate(),
         RecoveryRetryPolicy::immediate(),

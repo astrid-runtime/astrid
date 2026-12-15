@@ -113,3 +113,35 @@ mod tests;
 
 #[cfg(test)]
 mod volume_crash_tests;
+
+#[cfg(test)]
+pub(super) fn assert_acknowledged_descriptors<P, I, C>(
+    bytes: Vec<u8>,
+    identity: I,
+    codec: C,
+    expected: &[WalCommitDescriptor],
+) where
+    I: super::PersistentObjectIdentity,
+    C: super::PrincipalCodec<P>,
+{
+    let mut scan = WalScanner::new(
+        std::io::Cursor::new(bytes),
+        identity,
+        codec,
+        super::RecoveryLimits::process_addressable(),
+    )
+    .unwrap();
+    let mut commits = Vec::new();
+    while let Some(event) = scan.next_event().unwrap() {
+        if let WalEvent::Commit(commit) = event {
+            commits.push(commit);
+        }
+    }
+    assert_eq!(commits.len(), expected.len());
+    for (observed, written) in commits.into_iter().zip(expected) {
+        let (begin, marker) = observed.commit.parts();
+        assert_eq!(begin, written.begin.get());
+        assert_eq!(observed.offset, written.offset);
+        assert_eq!(marker.counts().sequence, written.sequence.get());
+    }
+}

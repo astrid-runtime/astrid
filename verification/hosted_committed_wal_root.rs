@@ -163,8 +163,9 @@ fn scan_and_replay<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usiz
 fn replay_acknowledged_kv_root<'a,H,F>(
     stream: &'a [u8], start: usize, limit: u64, chunk_size: usize, hash: H,
     checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>, finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-    history: &mut BTreeMap<u64,(RootState,u64)>, index: usize, publication: (u64,commit_wire::Marker), scheme: Scheme, name: &[u8],
-    prior: Option<RootState>, commit: crate::ObjectId, committed: crate::commit_outcome::CommitOutcome,
+    history: &mut BTreeMap<u64,(RootState,u64)>, index: usize, scheme: Scheme, name: &[u8],
+    prior: Option<RootState>, commit: crate::ObjectId,
+    acknowledged: crate::commit_outcome::Acknowledged<(u64,commit_wire::Marker)>,
     decoded: Option<u64>, encoded: Vec<u8>, witness: Ghost<Option<Layout<'a>>>,
 ) -> (out: Option<Replay>)
     where H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F: FnOnce(&[u8])->[u8;32],
@@ -176,7 +177,8 @@ fn replay_acknowledged_kv_root<'a,H,F>(
         witness@ matches Some(w) ==> complete(w,stream@,start,limit,checksum@,digest@),
     ensures btree_map_inv(final(history)),
         ({
-        let receipt_root = committed.binding().0;
+        let receipt_root = acknowledged.binding().0.binding().0;
+        let publication = acknowledged.binding().1;
         &&& witness@ matches Some(w) ==> ({
             let roots = selected(w.rows,WalRecordKind::Root);
             let successor = match prior {None=>0int,Some(old)=>old.generation.value() as int+1};
@@ -186,7 +188,7 @@ fn replay_acknowledged_kv_root<'a,H,F>(
             };
             let marker=commit_wire::Marker {counts:w.states.last(),digest:(digest@)(transcript(w.rows))};
             (out matches Some(Replay::Decided(Decision::Applied(_)))) ==
-                (publication==(start as u64,marker) && receipt_root.commit == commit && receipt_root.generation.value() == successor
+                (publication==Some((start as u64,marker)) && receipt_root.commit == commit && receipt_root.generation.value() == successor
                     && index < roots.len() && name.len() < u64::MAX
                     && roots[index as int].body@ == crate::journal_transition::wire(name@,scheme,prior,receipt_root)
                     && decoded.is_some() && encoded@ == name@ && actual == prior && actual != Some(receipt_root))
@@ -203,7 +205,7 @@ fn replay_acknowledged_kv_root<'a,H,F>(
                 &&& final(history)@[decoded.unwrap()].0 == receipt_root
                 &&& final(history)@.remove(decoded.unwrap()) == old(history)@.remove(decoded.unwrap())
                 &&& exists|s:Scan| #[trigger] receipt(stream@,start,limit,checksum@,digest@,s.end,
-                    s.marker,s.trace@.0,s.trace@.1) && publication==(start as u64,s.marker.marker()) && released(s,start) && index<s.batch.contents().roots.len() && {
+                    s.marker,s.trace@.0,s.trace@.1) && publication==Some((start as u64,s.marker.marker())) && released(s,start) && index<s.batch.contents().roots.len() && {
                     let member = s.batch.contents().roots[index as int];
                     let at = s.trace@.0[member.ordinal as int-1].next;
                     &&& final(history)@[decoded.unwrap()].1 == at
@@ -214,6 +216,8 @@ fn replay_acknowledged_kv_root<'a,H,F>(
         }
         }),
 {
+    let (committed, publication) = acknowledged.into_parts();
+    let publication = publication?;
     let receipt_root = committed.root();
     let Ok(acknowledged) = crate::kv_commit_receipt::validate(prior, commit, receipt_root) else {
         return None;

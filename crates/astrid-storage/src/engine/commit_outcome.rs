@@ -53,4 +53,26 @@ impl CommitOutcome {
         self.objects_inserted
     }
 }
+/// Internal delivery value preserving the durable publication beside the outcome.
+#[cfg(not(target_family = "wasm"))]
+pub(super) struct Acknowledged<W> {
+    outcome: CommitOutcome,
+    publication: Option<W>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl<W> Acknowledged<W> {
+    pub(super) closed spec fn binding(&self) -> (CommitOutcome, Option<W>) {
+        (self.outcome, self.publication)
+    }
+
+    pub(super) fn new(outcome:CommitOutcome, publication:Option<W>) -> (receipt:Self)
+        ensures receipt.binding() == (outcome,publication),
+    { Self { outcome, publication } }
+
+    pub(super) fn into_parts(self) -> (parts:(CommitOutcome, Option<W>))
+        ensures parts == self.binding(),
+    { (self.outcome,self.publication) }
+}
+
 }

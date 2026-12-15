@@ -10,3 +10,35 @@ fn active_commit_group_cannot_transfer_authority() {
     engine.commit(transaction).unwrap();
     engine.handoff_for_retirement().unwrap().close().unwrap();
 }
+
+#[test]
+fn wal_descriptor_stays_with_the_delivered_commit_outcome() {
+    use super::super::tests::{TestIdentity, Utf8Codec, limits};
+    use super::super::{DurableEngine, group_tests::wal_policy};
+
+    let directory = tempfile::tempdir().unwrap();
+    let engine = DurableEngine::open_with_policy(
+        directory.path(),
+        TestIdentity,
+        Utf8Codec,
+        limits(),
+        wal_policy(),
+    )
+    .unwrap();
+
+    let mut descriptors = Vec::new();
+    for principal in ["alice", "bob"] {
+        let (commit, transaction) = transaction(principal, None, principal.as_bytes());
+        let (outcome, descriptor) = engine.commit_inner(transaction, None).unwrap().into_parts();
+        assert_eq!(outcome.root().commit, commit);
+        descriptors.push(descriptor.expect("transaction WAL provenance"));
+    }
+
+    let bytes = std::fs::read(directory.path().join(super::super::WAL_FILE)).unwrap();
+    super::super::wal::assert_acknowledged_descriptors(
+        bytes,
+        TestIdentity,
+        Utf8Codec,
+        &descriptors,
+    );
+}

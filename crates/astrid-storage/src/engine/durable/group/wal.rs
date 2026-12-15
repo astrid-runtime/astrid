@@ -93,13 +93,14 @@ where
         let prepared = group_publication::prepare(accepted, |entry| {
             Self::collect_prepared_wal_objects(&entry.prepared)
         })?;
-        group_publication::install_after_flush(
+        let commits = group_publication::install_after_flush(
             &prepared,
             &staged,
             |group, staged| self.append_wal_transactions(accepted, staged, group),
             |group, staged, commits| {
                 self.fail_if(FaultPoint::AfterWalPublication)?;
-                self.install_wal_overlay(inner, staged, group, commits)
+                self.install_wal_overlay(inner, staged, group, &commits)?;
+                Ok(commits)
             },
         )?;
         let arena_len = live_files_mut(&mut inner.files)?
@@ -108,7 +109,7 @@ where
             .map_err(|source| io_error("read WAL staged arena metadata", source))?
             .len();
         Ok(Persisted {
-            frontier: super::super::CommitFrontier::Wal,
+            frontier: super::super::CommitFrontier::Wal(commits),
             locations: Vec::new(),
             arena_len,
         })
@@ -119,7 +120,7 @@ where
         inner: &mut DurableInner<P>,
         staged: &BTreeMap<ObjectId, crate::storage_model::ObjectRecord>,
         prepared: &[WalEntry<'_, P>],
-        commits: Vec<WalCommitDescriptor>,
+        commits: &[WalCommitDescriptor],
     ) -> Result<(), DurableError> {
         for (id, record) in staged {
             let (location, direct) = super::super::arena_index::placement(
@@ -149,7 +150,7 @@ where
                 inner.pending_wal.insert_prepared(name, retained, record)?;
             }
         }
-        for (entry, commit) in prepared.iter().zip(commits) {
+        for (entry, commit) in prepared.iter().zip(commits.iter().copied()) {
             inner
                 .pending_wal
                 .retain_root(&entry.transaction.prepared.root, commit)?;
