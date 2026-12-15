@@ -108,6 +108,25 @@ fn ipv6_dns_candidate(socket:([u16;8],u16), bypass:bool)
     http_hop::resolved_addresses(addresses,!retained)
 }
 
+/// Under the active airlock, a blocked address may be retained only for the
+/// matching approved name. Either route preserves the exact socket address.
+fn dns_lookup_with_exemption(
+    approved:Option<&[u8]>, queried:&[u8], socket:([u8;4],u16),
+) -> (out:Result<Vec<([u8;4],u16)>,http_hop::DnsRefusal>)
+    ensures ({
+        let exempt = match approved {
+            Some(host) => http_hop::same_dns_name(host@,queried@),
+            None => false,
+        };
+        if exempt || !crate::ipv4_policy::blocked_prefix(socket.0@[0],socket.0@[1]) {
+            out matches Ok(addresses) && addresses@ == seq![socket]
+        } else { out == Err(http_hop::DnsRefusal::Blocked) }
+    }),
+{
+    let (_,exempt) = named_dns_lookup(approved,queried);
+    ipv4_dns_candidate(socket,exempt)
+}
+
 fn buffered_receipt(body: Vec<u8>, device_live: bool, invocation_live: bool,
     transport: Result<(),u8>, closed:u8) -> (out:Result<Vec<u8>,u8>)
     ensures

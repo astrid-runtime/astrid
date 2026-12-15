@@ -123,13 +123,11 @@ pub(super) fn filter_safe_addrs(
     addrs: impl Iterator<Item = SocketAddr>,
     exempt: bool,
 ) -> (Vec<SocketAddr>, bool) {
-    if exempt {
-        return (addrs.collect(), false);
-    }
     let mut safe = Vec::new();
     let mut saw_unsafe = false;
     for addr in addrs {
-        saw_unsafe |= !super::hop::retain_address(&mut safe, addr, *SSRF_BYPASS, |address| {
+        let bypass = exempt || *SSRF_BYPASS;
+        saw_unsafe |= !super::hop::retain_address(&mut safe, addr, bypass, |address| {
             astrid_core::net::ip_is_blocked(address.ip())
         });
     }
