@@ -316,6 +316,17 @@ where
         self.inner.read(&self.path(path)?, offset, length)
     }
 
+    /// Hold the immutable source selected under this subtree.
+    ///
+    /// # Errors
+    /// Returns an error if the path does not resolve to a regular file.
+    pub fn open_read(
+        &self,
+        path: &FilesystemPath,
+    ) -> Result<crate::PrincipalContentReadHandle<P, E>, FilesystemError> {
+        self.inner.open_read(&self.path(path)?)
+    }
+
     /// Publish complete file bytes relative to the fixed subtree root.
     ///
     /// # Errors
@@ -524,15 +535,22 @@ where
         offset: u64,
         length: u64,
     ) -> Result<Vec<u8>, FilesystemError> {
-        match self.stat(path)? {
-            FilesystemEntry {
-                kind: FilesystemEntryKind::File,
-                ..
-            } => {},
-            _ => return Err(FilesystemError::IsDirectory(path.clone())),
+        Ok(self.open_read(path)?.read_range(offset, length)?)
+    }
+
+    /// Hold the immutable source selected by this filesystem path.
+    ///
+    /// # Errors
+    /// Returns an error if the path does not resolve to a regular file.
+    pub fn open_read(
+        &self,
+        path: &FilesystemPath,
+    ) -> Result<crate::PrincipalContentReadHandle<P, E>, FilesystemError> {
+        if self.stat(path)?.kind() != FilesystemEntryKind::File {
+            return Err(FilesystemError::IsDirectory(path.clone()));
         }
         self.content
-            .read_range(&self.owner, &path.file_name()?, offset, length)?
+            .open_read(&self.owner, &path.file_name()?)?
             .ok_or_else(|| FilesystemError::NotFound(path.clone()))
     }
 

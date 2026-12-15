@@ -212,6 +212,12 @@ struct ReadBoundarySpy<F> {
 }
 
 impl<F: CallbackFilesystem> CallbackFilesystem for ReadBoundarySpy<F> {
+    type ReadSource = F::ReadSource;
+
+    fn open_read(&self, path: &FilesystemPath) -> Result<Self::ReadSource, FilesystemError> {
+        self.inner.open_read(path)
+    }
+
     fn stat(&self, path: &FilesystemPath) -> Result<FilesystemEntry, FilesystemError> {
         self.inner.stat(path)
     }

@@ -1,6 +1,7 @@
 //! Stream replacement bytes without treating the RPC payload ceiling as a file limit.
 use super::{
-    CallbackFilesystem, FilesystemError, FilesystemPath, Read, STORAGE_FILESYSTEM_MAX_IO_BYTES,
+    CallbackFilesystem, FilesystemError, FilesystemPath, MountedReadSource, Read,
+    STORAGE_FILESYSTEM_MAX_IO_BYTES,
 };
 
 #[cfg(test)]
@@ -9,11 +10,12 @@ use super::{AstridFilesystem, StateOwner, StorageFilesystemOperationV1, execute_
 pub(super) fn replace(
     filesystem: &impl CallbackFilesystem,
     path: &FilesystemPath,
-    old_length: u64,
+    original: &impl MountedReadSource,
     new_length: u64,
     offset: u64,
     data: &[u8],
 ) -> Result<(), FilesystemError> {
+    let old_length = original.logical_bytes();
     // Gaps are currently materialized, not sparse. Bound generated zeros by the
     // per-callback byte budget: a tiny resize must not hold the shared mutation
     // lock while generating unbounded bytes. This is not a total file-size cap.
@@ -27,8 +29,7 @@ pub(super) fn replace(
             filesystem.write_streaming(
                 path,
                 Replacement {
-                    filesystem,
-                    path,
+                    original,
                     old_length,
                     new_length,
                     offset,
@@ -40,9 +41,8 @@ pub(super) fn replace(
     )
 }
 
-struct Replacement<'a, F> {
-    filesystem: &'a F,
-    path: &'a FilesystemPath,
+struct Replacement<'a, S> {
+    original: &'a S,
     old_length: u64,
     new_length: u64,
     offset: u64,
@@ -50,18 +50,18 @@ struct Replacement<'a, F> {
     position: u64,
 }
 
-impl<F: CallbackFilesystem> Read for Replacement<'_, F> {
+impl<S: MountedReadSource> Read for Replacement<'_, S> {
     fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
         let capacity = output
             .len()
             .min(usize::try_from(STORAGE_FILESYSTEM_MAX_IO_BYTES).unwrap_or(usize::MAX));
         let (end, count) = super::super::lease_authority::callback::emit_replacement_span(
-            &(self.filesystem, self.path),
+            self.original,
             (self.old_length, self.new_length, self.offset),
             self.data,
             self.position,
             capacity,
-            |(filesystem, path), offset, length| filesystem.read(path, offset, length),
+            MountedReadSource::read_range,
             |bytes, zeros| {
                 if zeros == 0 {
                     output[..bytes.len()].copy_from_slice(bytes);
@@ -184,9 +184,9 @@ mod tests {
         path: &FilesystemPath,
         old_length: u64,
     ) {
+        let original = filesystem.open_read(path).unwrap();
         let mut stream = Replacement {
-            filesystem,
-            path,
+            original: &original,
             old_length,
             new_length: 5,
             offset: 1,
@@ -199,6 +199,38 @@ mod tests {
             assert_eq!(byte[0], *expected);
         }
         assert_eq!(stream.read(&mut byte).unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn replacement_reader_retains_the_original_across_a_same_length_write() {
+        let temporary = tempfile::tempdir().unwrap();
+        let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+        let kernel = crate::test_kernel_with_home(home).await;
+        let store = kernel.principal_store.clone().unwrap();
+        let owner = kernel
+            .principal_directory
+            .uid_for(&astrid_core::PrincipalId::default())
+            .unwrap();
+        let filesystem = AstridFilesystem::new(store.content(), StateOwner::Principal(owner));
+        let path = FilesystemPath::new("stable.bin").unwrap();
+        filesystem.write(&path, b"abcd").unwrap();
+        let original = filesystem.open_read(&path).unwrap();
+        let mut stream = Replacement {
+            original: &original,
+            old_length: 4,
+            new_length: 4,
+            offset: 1,
+            data: b"X",
+            position: 0,
+        };
+        let mut first = [0];
+        stream.read_exact(&mut first).unwrap();
+        filesystem.write(&path, b"wxyz").unwrap();
+        let mut rest = Vec::new();
+        stream.read_to_end(&mut rest).unwrap();
+        assert_eq!(first, *b"a");
+        assert_eq!(rest, b"Xcd");
+        assert_eq!(filesystem.read(&path, 0, 4).unwrap(), b"wxyz");
     }
 
     #[tokio::test]

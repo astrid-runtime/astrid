@@ -126,11 +126,19 @@ where
         offset: u64,
         length: u64,
     ) -> Result<Vec<u8>, WorkspaceBranchError> {
+        Ok(self.open_read(path)?.read_range(offset, length)?)
+    }
+
+    /// Hold the immutable source behind a verified branch path.
+    pub fn open_read(
+        &self,
+        path: &FilesystemPath,
+    ) -> Result<crate::PrincipalContentReadHandle<P, E>, WorkspaceBranchError> {
         if self.stat(path)?.kind() != FilesystemEntryKind::File {
             return Err(FilesystemError::IsDirectory(path.clone()).into());
         }
         self.branches
-            .read_range(&self.owner, self.branch, &path.file_name()?, offset, length)?
+            .open_read(&self.owner, self.branch, &path.file_name()?)?
             .ok_or_else(|| FilesystemError::NotFound(path.clone()).into())
     }
 

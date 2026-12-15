@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use astrid_core::PrincipalUid;
 
-use crate::content::{ContentEntry, ContentName, PrincipalContentError};
-use crate::content_dag::{
-    build_content, open_content, read_opened_content, read_opened_content_range,
+use crate::content::{
+    ContentEntry, ContentName, PrincipalContentError, PrincipalContentReadHandle,
 };
+use crate::content_dag::{build_content, open_content, read_opened_content};
 use crate::engine::{PrincipalProjectionEngine, PrincipalProjectionError};
 use crate::storage_model::{ModelError, ObjectId, ObjectRecord};
 
@@ -420,6 +420,21 @@ where
         offset: u64,
         length: u64,
     ) -> Result<Option<Vec<u8>>, WorkspaceBranchError> {
+        self.open_read(owner, id, name)?
+            .map(|handle| handle.read_range(offset, length).map_err(Into::into))
+            .transpose()
+    }
+
+    /// Open the exact immutable file selected by one workspace catalog read.
+    ///
+    /// # Errors
+    /// Returns an error if the branch or its selected file cannot be validated.
+    pub fn open_read(
+        &self,
+        owner: &P,
+        id: WorkspaceUid,
+        name: &ContentName,
+    ) -> Result<Option<PrincipalContentReadHandle<P, E>>, WorkspaceBranchError> {
         let header = self.content.header(owner)?;
         let branch = self.branch(owner, &header, id)?;
         let Some(value) = lookup(branch.working, name, &mut |object| {
@@ -428,11 +443,26 @@ where
         else {
             return Ok(None);
         };
+        let root = header.root.ok_or_else(|| {
+            super::super::invalid(value.file, "workspace file exists without a principal root")
+        })?;
         let source = EngineSource::<P, E>::new(self.content.engine.as_ref(), owner);
         let opened = open_content(&source, value.file).map_err(map_read_error)?;
-        read_opened_content_range(&source, opened, offset, length)
-            .map(Some)
-            .map_err(map_read_error)
+        if opened.descriptor().logical_bytes() != value.logical_bytes {
+            return Err(super::super::invalid(
+                value.file,
+                "workspace file logical length disagrees",
+            )
+            .into());
+        }
+        let lease = self.content.read_leases.register(owner.clone(), value.file);
+        Ok(Some(PrincipalContentReadHandle {
+            engine: std::sync::Arc::clone(&self.content.engine),
+            opened,
+            principal: owner.clone(),
+            principal_root: root,
+            _lease: lease,
+        }))
     }
 
     /// List all named values in a branch's current immutable catalog.
