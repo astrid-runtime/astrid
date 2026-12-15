@@ -31,6 +31,7 @@ pub(super) fn recover_store<P, I, C>(
     identity: &SharedIdentity<I>,
     limits: RecoveryLimits,
     create_wal: bool,
+    expected_wal: Option<&same_file::Handle>,
     faults: &dyn FaultInjector,
 ) -> Result<RecoveredWal<P, I, C>, DurableError>
 where
@@ -38,6 +39,13 @@ where
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
 {
+    let bound_wal = if let Some(expected) = expected_wal {
+        let wal = open_optional_native_wal(store_root, false)?;
+        require_native_wal_binding(wal.as_ref(), expected)?;
+        wal
+    } else {
+        None
+    };
     recover_interrupted_compaction(store_root, principal_codec, identity, limits)?;
     let recovered =
         super::representations::RepresentationStore::open_for_recovery(store_root, limits)?;
@@ -50,7 +58,11 @@ where
     let mut roots = open_rw_capability(store_root, Path::new(ROOT_FILE), true)?;
     let mut index_cache = open_rw_capability(store_root, Path::new(INDEX_FILE), true).ok();
     sync_store_directory_capability(store_root)?;
-    let wal_file = open_optional_native_wal(store_root, create_wal)?;
+    let wal_file = if expected_wal.is_some() {
+        bound_wal
+    } else {
+        open_optional_native_wal(store_root, create_wal)?
+    };
     if wal_file.is_some() {
         sync_store_directory_capability(store_root)?;
     }
@@ -285,6 +297,27 @@ fn scan_index_state<I: PersistentObjectIdentity>(
     })
 }
 
+fn require_native_wal_binding(
+    wal: Option<&super::File>,
+    expected: &same_file::Handle,
+) -> Result<(), DurableError> {
+    let Some(super::File::Native(file)) = wal else {
+        return Err(DurableError::InvalidRepresentationState(
+            "native WAL disappeared before recovery",
+        ));
+    };
+    let current = file
+        .try_clone()
+        .and_then(same_file::Handle::from_file)
+        .map_err(|source| io_error("identify reopened native WAL", source))?;
+    if &current != expected {
+        return Err(DurableError::InvalidRepresentationState(
+            "native WAL backing changed before recovery",
+        ));
+    }
+    Ok(())
+}
+
 fn open_optional_native_wal(
     store_root: &cap_std::fs::Dir,
     create_wal: bool,
@@ -498,7 +531,21 @@ where
             return Err(DurableError::Closed);
         }
 
-        drop(self.wal.lock().take());
+        let mut wal = self.wal.lock();
+        if let Some(super::File::Native(file)) = wal.as_ref().map(|wal| wal.backing().get_ref()) {
+            let expected = file
+                .try_clone()
+                .and_then(same_file::Handle::from_file)
+                .map_err(|source| io_error("identify previous native WAL", source))?;
+            inner.recovery_native_wal = Some(expected);
+            if let Some(previous) = wal.take() {
+                // Drop a poisoned writer without flushing staged bytes into recovery.
+                drop(previous.into_inner().into_parts());
+            }
+        } else {
+            drop(wal.take());
+        }
+        drop(wal);
         drop(inner.files.take());
         drop(inner.representations.take());
         drop(self.arena_reader.write().take());
@@ -516,16 +563,17 @@ where
                     io::Error::other("injected recovery I/O failure"),
                 ))
             } else {
-                self.recover_media().and_then(|(mut recovered, wal)| {
-                    let prepared = prepare_recovered_files(
-                        &mut recovered.files.arena,
-                        &mut recovered.files.roots,
-                        recovered.representations.as_mut(),
-                        Some(self.faults.as_ref()),
-                        wal,
-                    )?;
-                    prepared.finish(|wal| checkpoint_recovered_wal((recovered, wal)))
-                })
+                self.recover_media(inner.recovery_native_wal.as_ref())
+                    .and_then(|(mut recovered, wal)| {
+                        let prepared = prepare_recovered_files(
+                            &mut recovered.files.arena,
+                            &mut recovered.files.roots,
+                            recovered.representations.as_mut(),
+                            Some(self.faults.as_ref()),
+                            wal,
+                        )?;
+                        prepared.finish(|wal| checkpoint_recovered_wal((recovered, wal)))
+                    })
             };
             let recovered = super::recovery_barrier::publish_recovered(recovered, |(state, _)| {
                 self.published_roots.replace(&state.roots_by_principal)
@@ -544,6 +592,7 @@ where
                         .representations
                         .map(super::checkpoint_worker::wrap_representations);
                     *self.wal.lock() = wal;
+                    inner.recovery_native_wal = None;
                     inner.poisoned = false;
                     let reader =
                         ArenaReader::recovered(recovered.arena_reader, previous_generation);
@@ -572,7 +621,10 @@ where
         Err(last_error.unwrap_or(DurableError::RequiresRecovery))
     }
 
-    fn recover_media(&self) -> Result<RecoveredWal<P, I, C>, DurableError> {
+    fn recover_media(
+        &self,
+        expected_wal: Option<&same_file::Handle>,
+    ) -> Result<RecoveredWal<P, I, C>, DurableError> {
         let volume = self.volume.read();
         match (
             self.directory.as_deref(),
@@ -585,6 +637,7 @@ where
                 &self.identity,
                 self.limits,
                 self.transaction_wal.is_enabled(),
+                expected_wal,
                 self.faults.as_ref(),
             ),
             (None, None, Some(volume)) => recover_volume(

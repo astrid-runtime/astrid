@@ -88,6 +88,7 @@ where
         // Common teardown always runs: prepare failure, publish uncertainty, and
         // every other close error still release owned handles.
         drop(self.wal.lock().take());
+        drop(inner.recovery_native_wal.take());
         drop(inner.representations.take());
         drop(inner.files.take());
         drop(self.arena_reader.write().take());

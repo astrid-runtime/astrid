@@ -490,6 +490,10 @@ where
         Ok(())
     }
 
+    pub(in crate::engine::durable) fn backing(&self) -> &S {
+        &self.sink
+    }
+
     /// Return the number of complete transactions awaiting publication.
     #[cfg(test)]
     pub(super) const fn pending_publications(&self) -> u64 {
@@ -497,8 +501,7 @@ where
     }
 
     /// Return the sink after the caller has finished writing.
-    #[cfg(test)]
-    pub(super) fn into_inner(self) -> S {
+    pub(in crate::engine::durable) fn into_inner(self) -> S {
         self.sink
     }
 

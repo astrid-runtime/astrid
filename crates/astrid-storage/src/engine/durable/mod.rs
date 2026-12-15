@@ -551,6 +551,7 @@ struct DurableInner<P: Ord> {
     roots_by_principal: BTreeMap<P, RootState>,
     index: BTreeMap<ObjectId, ArenaLocation>,
     pending_wal: wal::PendingWalOverlay<P>,
+    recovery_native_wal: Option<same_file::Handle>,
     pending_index_locations: Vec<(ObjectId, ArenaLocation)>,
     pending_direct_objects: BTreeMap<ObjectId, representations::DirectArenaObject>,
     validated: BTreeSet<ObjectId>,

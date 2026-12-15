@@ -286,6 +286,7 @@ where
             &identity,
             limits,
             options.policy.transaction_wal.is_enabled(),
+            None,
             options.faults.as_ref(),
         )
         .and_then(super::recovery::checkpoint_recovered_wal)?;
@@ -346,6 +347,7 @@ where
                 roots_by_principal: recovered.roots_by_principal,
                 index: recovered.index,
                 pending_wal: super::wal::PendingWalOverlay::default(),
+                recovery_native_wal: None,
                 pending_index_locations: Vec::new(),
                 pending_direct_objects: BTreeMap::new(),
                 validated: recovered.validated,

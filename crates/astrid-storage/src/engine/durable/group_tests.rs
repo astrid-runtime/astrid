@@ -790,6 +790,50 @@ fn transaction_wal_serves_committed_state_before_canonical_fold() {
 }
 
 #[test]
+fn live_recovery_rejects_a_replaced_wal_on_every_attempt() {
+    let directory = tempfile::tempdir().unwrap();
+    let engine = DurableEngine::open_with_policy(
+        directory.path(),
+        TestIdentity,
+        Utf8Codec,
+        limits(),
+        wal_policy(),
+    )
+    .unwrap();
+    let (_, transaction) = transaction("alice", None, b"wal-backing");
+    engine.commit(transaction).unwrap();
+
+    let wal = directory.path().join(WAL_FILE);
+    let original = directory.path().join("original.wal");
+    std::fs::rename(&wal, &original).unwrap();
+    std::fs::copy(&original, &wal).unwrap();
+    engine
+        .lifecycle
+        .store(LIFECYCLE_REQUIRES_RECOVERY, Ordering::Release);
+    for _ in 0..2 {
+        assert!(matches!(
+            engine.recover_if_required(),
+            Err(DurableError::InvalidRepresentationState(
+                "native WAL backing changed before recovery"
+            ))
+        ));
+    }
+
+    std::fs::remove_file(&wal).unwrap();
+    assert!(matches!(
+        engine.recover_if_required(),
+        Err(DurableError::InvalidRepresentationState(
+            "native WAL disappeared before recovery"
+        ))
+    ));
+    assert!(!wal.exists());
+
+    std::fs::rename(&original, &wal).unwrap();
+    assert!(engine.recover_if_required().unwrap());
+    assert!(engine.root(&"alice".to_owned()).unwrap().is_some());
+}
+
+#[test]
 fn transaction_wal_lives_on_an_astrid_volume_region() {
     let directory = tempfile::tempdir().unwrap();
     let volume_path = directory.path().join("astrid.volume");

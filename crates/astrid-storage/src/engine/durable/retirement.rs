@@ -102,6 +102,7 @@ fn empty_inner<P: Ord>() -> DurableInner<P> {
         roots_by_principal: BTreeMap::new(),
         index: BTreeMap::new(),
         pending_wal: PendingWalOverlay::default(),
+        recovery_native_wal: None,
         pending_index_locations: Vec::new(),
         pending_direct_objects: BTreeMap::new(),
         validated: BTreeSet::new(),
