@@ -31,27 +31,10 @@ impl KvAuditStorage {
         after: Option<&str>,
         limit: usize,
     ) -> AuditResult<Vec<(String, AuditEntry)>> {
-        let session_key = session_id.0.to_string();
-        let prefix = format!("{session_key}:");
-        let keys = self
-            .store
-            .list_keys_with_prefix_page(NS_SESSION_ENTRIES, &prefix, after, limit)
-            .await
-            .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        if !keys.is_empty() {
-            let mut page = Vec::with_capacity(keys.len());
-            for key in keys {
-                let (_, encoded_id) = key.rsplit_once(':').ok_or_else(|| {
-                    AuditError::StorageError(format!("invalid audit session index key: {key}"))
-                })?;
-                let id = uuid::Uuid::parse_str(encoded_id)
-                    .map_err(|error| AuditError::StorageError(error.to_string()))?;
-                let id = AuditEntryId(id);
-                let entry = self.session_entry(session_id, &id).await?.ok_or_else(|| {
-                    AuditError::StorageError(format!("audit page points to missing entry {id}"))
-                })?;
-                page.push((key, entry));
-            }
+        let page = self
+            .load_indexed_session_entries_page(session_id, after, limit)
+            .await?;
+        if !page.is_empty() {
             return Ok(page);
         }
         if limit == 0 || after.is_some_and(|cursor| !cursor.starts_with("legacy:")) {
@@ -73,6 +56,35 @@ impl KvAuditStorage {
                     break;
                 }
             }
+        }
+        Ok(page)
+    }
+
+    pub(super) async fn load_indexed_session_entries_page(
+        &self,
+        session_id: &SessionId,
+        after: Option<&str>,
+        limit: usize,
+    ) -> AuditResult<Vec<(String, AuditEntry)>> {
+        let session_key = session_id.0.to_string();
+        let prefix = format!("{session_key}:");
+        let keys = self
+            .store
+            .list_keys_with_prefix_page(NS_SESSION_ENTRIES, &prefix, after, limit)
+            .await
+            .map_err(|error| AuditError::StorageError(error.to_string()))?;
+        let mut page = Vec::with_capacity(keys.len());
+        for key in keys {
+            let (_, encoded_id) = key.rsplit_once(':').ok_or_else(|| {
+                AuditError::StorageError(format!("invalid audit session index key: {key}"))
+            })?;
+            let id = uuid::Uuid::parse_str(encoded_id)
+                .map_err(|error| AuditError::StorageError(error.to_string()))?;
+            let id = AuditEntryId(id);
+            let entry = self.session_entry(session_id, &id).await?.ok_or_else(|| {
+                AuditError::StorageError(format!("audit page points to missing entry {id}"))
+            })?;
+            page.push((key, entry));
         }
         Ok(page)
     }

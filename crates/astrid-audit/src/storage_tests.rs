@@ -861,6 +861,118 @@ async fn pending_index_rebuild_replays_partial_row_update_before_publishing_vers
     assert_eq!(rebuilt[0].id, receipt);
 }
 
+fn mixed_index_request(sequence: u64) -> AuditAction {
+    AuditAction::HttpRequest {
+        sequence,
+        run_id: "mixed".into(),
+        method: "GET".into(),
+        host: "example.com".into(),
+        port: 443,
+        path_hash: ContentHash::zero(),
+        headers_hash: ContentHash::zero(),
+        body_hash: ContentHash::zero(),
+        body_len: 0,
+        redirect_hop: 0,
+        injected_secrets: Vec::new(),
+        actor: None,
+    }
+}
+
+#[tokio::test]
+async fn pending_index_rebuild_preserves_legacy_requests_in_mixed_sessions() {
+    let storage = KvAuditStorage::in_memory();
+    let key = test_keypair();
+    let session = SessionId::new();
+    let principal = astrid_core::PrincipalId::default();
+    let authorization = || AuthorizationProof::System {
+        reason: "test".into(),
+    };
+    let legacy = AuditEntry::create_with_principal(
+        session.clone(),
+        principal.clone(),
+        mixed_index_request(1),
+        authorization(),
+        AuditOutcome::success(),
+        ContentHash::zero(),
+        &key,
+    );
+    let completed = AuditEntry::create_with_principal(
+        session.clone(),
+        principal.clone(),
+        mixed_index_request(3),
+        authorization(),
+        AuditOutcome::success(),
+        legacy.content_hash(),
+        &key,
+    );
+    let response = AuditEntry::create_with_principal(
+        session.clone(),
+        principal.clone(),
+        AuditAction::HttpResponse {
+            sequence: 3,
+            run_id: "mixed".into(),
+            request_entry_id: Some(completed.id.clone()),
+            status: Some(200),
+            body_hash: None,
+            body_len: 0,
+            complete: true,
+            provider_request_ids: Vec::new(),
+            actor: None,
+        },
+        authorization(),
+        AuditOutcome::success(),
+        completed.content_hash(),
+        &key,
+    );
+    let indexed = AuditEntry::create_with_principal(
+        session.clone(),
+        principal,
+        mixed_index_request(2),
+        authorization(),
+        AuditOutcome::success(),
+        response.content_hash(),
+        &key,
+    );
+    for entry in [&legacy, &indexed, &completed, &response] {
+        storage
+            .store
+            .set(
+                NS_ENTRIES,
+                &entry.id.0.to_string(),
+                serde_json::to_vec(entry).unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+    storage
+        .store
+        .set(
+            NS_SESSION_INDEX,
+            &session.0.to_string(),
+            serde_json::to_vec(&[&legacy.id, &completed.id, &response.id]).unwrap(),
+        )
+        .await
+        .unwrap();
+    for (position, entry) in [(1, &completed), (2, &indexed)] {
+        storage
+            .store
+            .set(
+                NS_SESSION_ENTRIES,
+                &format!("{}:{position:020}:{}", session.0, entry.id.0),
+                vec![1],
+            )
+            .await
+            .unwrap();
+    }
+
+    storage.prepare_http_pending_index().await.unwrap();
+    let rows = storage.http_pending_page(None, 8).await.unwrap();
+    assert_eq!(
+        rows.into_iter().map(|row| row.id).collect::<HashSet<_>>(),
+        HashSet::from([legacy.id, indexed.id])
+    );
+}
+
 /// Every row in every audit namespace, ordered, so a test can compare whole
 /// stores.
 async fn snapshot_namespaces(store: &dyn KvStore) -> Vec<(String, String, Vec<u8>)> {

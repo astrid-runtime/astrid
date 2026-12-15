@@ -1,5 +1,7 @@
 //! Maintain pending HTTP request IDs alongside the signed append.
 use astrid_capabilities::AuditEntryId;
+use astrid_core::SessionId;
+use std::collections::HashSet;
 
 pub(super) use super::binding::NS_HTTP_PENDING;
 use super::binding::{PendingMutation, PendingPage, PendingPageStep, pending_mutation};
@@ -113,24 +115,49 @@ impl KvAuditStorage {
             .map_err(storage_error);
         let sessions = super::binding::after_write((), cleared, |()| self.list_sessions())?.await?;
         for session in sessions {
+            let legacy = self.rebuild_legacy_pending_rows(&session).await?;
             let mut after = None;
             loop {
                 let page = self
-                    .get_session_entries_page(&session, after.as_deref(), 128)
+                    .load_indexed_session_entries_page(&session, after.as_deref(), 128)
                     .await?;
                 if page.is_empty() {
                     break;
                 }
                 for row in page {
                     let (cursor, apply) =
-                        super::binding::pending_rebuild_row(row, |entry| async move {
-                            self.apply_http_pending_change(&entry).await
+                        super::binding::pending_rebuild_row(row, |entry: AuditEntry| {
+                            let legacy = &legacy;
+                            async move {
+                                if !legacy.contains(&entry.id) {
+                                    self.apply_http_pending_change(&entry).await?;
+                                }
+                                Ok::<(), AuditError>(())
+                            }
                         });
                     after = super::binding::pending_rebuild_cursor(cursor, apply.await)?;
                 }
             }
         }
         Ok(())
+    }
+
+    // Older releases kept these rows in an ordered JSON index. A session
+    // can receive sequence-indexed appends before the pending index exists.
+    async fn rebuild_legacy_pending_rows(
+        &self,
+        session: &SessionId,
+    ) -> AuditResult<HashSet<AuditEntryId>> {
+        let mut replayed = HashSet::new();
+        for id in self.get_legacy_session_entry_ids(session).await? {
+            if !replayed.contains(&id)
+                && let Some(entry) = self.session_entry(session, &id).await?
+            {
+                self.apply_http_pending_change(&entry).await?;
+                replayed.insert(id);
+            }
+        }
+        Ok(replayed)
     }
 
     pub(crate) async fn http_pending_page(
