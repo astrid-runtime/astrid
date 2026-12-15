@@ -13,6 +13,16 @@ def request_identity_defects():
         Path("crates/astrid-approval/src/allowance/usage.rs"),
     )
     yield (
+        "session egress selector may suppress a reported writer failure",
+        Path("crates/astrid-capsule/src/engine/wasm/host/egress_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "Ok(d) => d == decision && old(writer).result(store,target,Ok(())),",
+            "Ok(d) => d == decision && (store == Store::Session || old(writer).result(store,target,Ok(()))),",
+        ),
+        Path("verification/hosted_egress_reply.rs"),
+    )
+    yield (
         "fresh session egress may suppress a startup publication failure",
         Path("verification/hosted_retirement_recovery.rs"),
         lambda text: replace_once(
