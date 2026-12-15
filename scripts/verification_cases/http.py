@@ -9,8 +9,8 @@ def defects():
         "HTTP audit admission may substitute a different entry ID",
         Path("verification/hosted_http_hop.rs"),
         lambda text: replace_once(text,
-            "http_hop::require_audit_entry(entry, unavailable)?",
-            "http_hop::require_audit_entry(Some(0), unavailable)?"),
+            "http_hop::require_audit_entry(entry, unavailable);",
+            "http_hop::require_audit_entry(Some(0), unavailable);"),
     )
     yield (
         "HTTP restart response may ignore the original principal UID",
@@ -372,7 +372,8 @@ def defects():
         ("loses the admitted operation", "hop.target() == (method,url)", "hop.target().1 == url"),
         ("loses the admitted URL", "hop.target() == (method,url)", "hop.target().0 == method"),
         ("loses the rejection", "Err(e) => check.ensures((method,url),Err(e))", "Err(e) => true"),
-        ("loses the request handoff", "ensures build.ensures(self.target(),r)", "ensures true"),
+        ("loses the request handoff", "out matches Ok(r) && build.ensures((self.target().0,self.target().1,exchange),r)", "out.is_ok()"),
+        ("loses audit refusal", "Err(error) => out == Err(error),", "Err(_) => true,"),
     ]:
         yield (
             f"HTTP hop {name}", hop,

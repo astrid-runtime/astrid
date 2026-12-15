@@ -18,11 +18,17 @@ pub(super) struct Admitted<M,U> { method: M, url: U }
 impl<M: Copy,U: Copy> Admitted<M,U> {
     pub(super) closed spec fn target(&self) -> (M,U) { (self.method,self.url) }
 
-    pub(super) fn request<R,F:FnOnce(M,U)->R>(self, build:F) -> (r:R)
-        requires build.requires(self.target()),
-        ensures build.ensures(self.target(),r),
+    /// Hand off the exact admitted hop and its selected audit exchange.
+    pub(super) fn request<A,E,R,F:FnOnce(M,U,A)->R>(self, audit:Result<A,E>, build:F)
+        -> (out:Result<R,E>)
+        requires audit matches Ok(exchange) ==> build.requires((self.target().0,self.target().1,exchange)),
+        ensures match audit {
+            Ok(exchange) => out matches Ok(r) && build.ensures((self.target().0,self.target().1,exchange),r),
+            Err(error) => out == Err(error),
+        },
     {
-        build(self.method,self.url)
+        let exchange = audit?;
+        Ok(build(self.method,self.url,exchange))
     }
 }
 

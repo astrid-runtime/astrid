@@ -306,21 +306,22 @@ impl HostState {
             reqwest::redirect::Policy::none(),
         )?;
 
-        let mut request_builder = hop
-            .request(|method, target| client.request(method.clone(), target.clone()))
-            .headers(injected.headers);
-        if let Some(b) = body {
-            request_builder = request_builder.body(b.to_vec());
-        }
-
-        // Pre-commit: the request entry is durable before anything leaves
-        // the host (DNS resolution included).
+        // Commit before handing the admitted hop to the request builder.
         let precommit =
             self.http_precommit(parsed, method, headers, body, redirect_hop, &injected.names);
-        let mut exchange = match precommit {
-            Some(precommit) => precommit.commit().await?,
-            None => HttpExchange::default(),
+        let audit = match precommit {
+            Some(precommit) => precommit.commit().await,
+            None => Ok(HttpExchange::default()),
         };
+        let (request_builder, mut exchange) = hop.request(audit, |method, target, exchange| {
+            let mut request = client
+                .request(method.clone(), target.clone())
+                .headers(injected.headers);
+            if let Some(body) = body {
+                request = request.body(body.to_vec());
+            }
+            (request, exchange)
+        })?;
 
         // Header (time-to-first-byte) deadline — see [`header_deadline`].
         // `send().await` resolves once the response HEADERS arrive; the body is

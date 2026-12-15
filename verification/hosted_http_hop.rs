@@ -11,8 +11,8 @@ fn matching(method:u8,url:u64, permitted_method:u8,permitted_url:u64, denial:u8)
         ensures r == if m == permitted_method && u == permitted_url {Ok(())} else {Err(denial)},
     { if m == permitted_method && u == permitted_url {Ok(())} else {Err(denial)} };
     let (hop,_) = http_hop::admit(method,url,check)?;
-    let request = |m:u8,u:u64| -> (r:(u8,u64)) ensures r == (m,u), { (m,u) };
-    Ok(hop.request(request))
+    let request = |m:u8,u:u64,_:()| -> (r:(u8,u64)) ensures r == (m,u), { (m,u) };
+    hop.request(Ok(()),request)
 }
 
 fn admitted_audited_request(method: u8, url: u64, entry: Option<u128>, unavailable: u8)
@@ -21,9 +21,9 @@ fn admitted_audited_request(method: u8, url: u64, entry: Option<u128>, unavailab
 {
     let (hop, _) = http_hop::admit(method, url,
         |_: u8, _: u64| -> (result: Result<(), u8>) ensures result == Ok(()), { Ok(()) })?;
-    let id = http_hop::require_audit_entry(entry, unavailable)?;
-    Ok(hop.request(|m: u8, u: u64| -> (out: (u8, u64, u128))
-        ensures out == (m, u, id), { (m, u, id) }))
+    let audit = http_hop::require_audit_entry(entry, unavailable);
+    hop.request(audit, |m: u8, u: u64, id: u128| -> (out: (u8, u64, u128))
+        ensures out == (m, u, id), { (m, u, id) })
 }
 
 fn buffered_receipt(body: Vec<u8>, device_live: bool, invocation_live: bool,
