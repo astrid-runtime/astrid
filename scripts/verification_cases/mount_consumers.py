@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "committed WAL replay substitutes the predecessor for the mounted receipt",
+        Path("verification/hosted_committed_wal_root.rs"),
+        lambda source: replace_once(
+            source,
+            "    let receipt_root = committed.root();",
+            "    let receipt_root = prior.unwrap_or(committed.root());",
+        ),
+    )
+    yield (
         "mount checkpoint evidence uses the first root frame instead of the selected last frame",
         Path("verification/hosted_live_checkpoint.rs"),
         lambda source: replace_once(
