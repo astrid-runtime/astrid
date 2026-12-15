@@ -18,6 +18,7 @@ def consumer_defects():
         ("read offset", "let bytes=read_at(offset)?;", "let bytes=read_at(0)?;"),
         ("tail sequence", "if observed!=previous.saturating_add(1) {", "if observed<previous.saturating_add(1) {"),
         ("tail extent", "if end>limit {", "if end<limit {"),
+        ("tail application", "Err(error)=>Err(ReplayError::Apply(error)),", "Err(_)=>Ok((end,sequence)),"),
     ]:
         yield (
             f"hosted volume footer loses {label}", footer,

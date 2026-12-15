@@ -154,8 +154,10 @@ pub(super) fn read<R,E,H>(offset:u64,physical_len:u64,first:u64,read_at:R,hash:H
 
 pub(super) enum TailError { Sequence, Overflow, Extent }
 
+pub(super) enum ReplayError<E> { Boundary(TailError), Apply(E) }
+
 /// Check a tail record's sequence and physical interval before applying it.
-pub(super) fn step_tail(offset:u64,previous:u64,length:u64,observed:u64,limit:u64)
+fn step_tail(offset:u64,previous:u64,length:u64,observed:u64,limit:u64)
     -> (out:Result<u64,TailError>)
     ensures match out {
         Ok(end)=>observed==(if previous==u64::MAX {u64::MAX as int} else {previous as int+1})
@@ -173,6 +175,38 @@ pub(super) fn step_tail(offset:u64,previous:u64,length:u64,observed:u64,limit:u6
         return Err(TailError::Extent);
     }
     Ok(end)
+}
+
+/// Apply the selected record only after its span and sequence have been checked.
+pub(super) fn replay_record<T,E,F:FnOnce(&T)->Result<(),E>>(
+    record:&T,offset:u64,previous:u64,length:u64,sequence:u64,limit:u64,apply:F,
+) -> (out:Result<(u64,u64),ReplayError<E>>)
+    requires apply.requires((record,)),
+    ensures match out {
+        Ok((end,next))=>end==offset as int+length && end<=limit && next==sequence
+            && sequence==(if previous==u64::MAX {u64::MAX as int} else {previous as int+1})
+            && apply.ensures((record,),Ok(())),
+        Err(ReplayError::Apply(error))=>apply.ensures((record,),Err(error)),
+        Err(ReplayError::Boundary(_))=>true,
+    },
+{
+    let end=match step_tail(offset,previous,length,sequence,limit) {
+        Ok(end)=>end,
+        Err(error)=>return Err(ReplayError::Boundary(error)),
+    };
+    assert(end==offset as int+length && end<=limit);
+    assert(sequence==(if previous==u64::MAX {u64::MAX as int} else {previous as int+1}));
+    let applied=apply(record);
+    assert(apply.ensures((record,),applied));
+    match applied {
+        Ok(_value)=>{
+            assert(applied==Ok(_value));
+            assert(_value==());
+            assert(apply.ensures((record,),Ok(())));
+            Ok((end,sequence))
+        },
+        Err(error)=>Err(ReplayError::Apply(error)),
+    }
 }
 
 /// Check that the recovered terminal record matches the footer boundary.

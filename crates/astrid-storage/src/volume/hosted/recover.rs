@@ -621,38 +621,43 @@ fn replay_checkpoint_tail(
         let Some(header) = read_header(file, offset, durable_len)? else {
             return Err(invalid_transition("truncated volume checkpoint tail"));
         };
-        let record_end = footer::step_tail(
+        let (record_end, next_sequence) = footer::replay_record(
+            &header,
             offset,
             sequence,
             header.total_len,
             header.sequence,
             durable_len,
+            |record| {
+                // Tail headers describe new state. Authenticate write bytes
+                // as well as metadata before trusting their physical offsets.
+                if record.operation == Operation::Write {
+                    verify_tail_write_checksum(file, record, &mut write_buffer)?;
+                }
+                let payload = read_record_payload(file, record)?;
+                if record.operation == Operation::Commit
+                    && payload.as_ref().is_some_and(|bytes| !bytes.is_empty())
+                {
+                    return Err(invalid_transition(
+                        "volume checkpoint tail contains a later snapshot",
+                    ));
+                }
+                apply_record(file, regions, record, payload.as_deref())
+            },
         )
         .map_err(|error| match error {
-            footer::TailError::Sequence => {
+            footer::ReplayError::Boundary(footer::TailError::Sequence) => {
                 invalid_transition("Astrid volume record sequence is not contiguous")
             },
-            footer::TailError::Overflow => io::Error::other("volume checkpoint tail overflow"),
-            footer::TailError::Extent => {
+            footer::ReplayError::Boundary(footer::TailError::Overflow) => {
+                io::Error::other("volume checkpoint tail overflow")
+            },
+            footer::ReplayError::Boundary(footer::TailError::Extent) => {
                 invalid_transition("volume checkpoint tail record overruns durable length")
             },
+            footer::ReplayError::Apply(error) => error,
         })?;
-        // Unlike snapshot extents, these headers are newly interpreted state.
-        // Verify write bytes as well as metadata before trusting their offsets.
-        // The enclosing tail bound limits I/O; hashing uses a fixed-size buffer.
-        if header.operation == Operation::Write {
-            verify_tail_write_checksum(file, &header, &mut write_buffer)?;
-        }
-        let payload = read_record_payload(file, &header)?;
-        if header.operation == Operation::Commit
-            && payload.as_ref().is_some_and(|bytes| !bytes.is_empty())
-        {
-            return Err(invalid_transition(
-                "volume checkpoint tail contains a later snapshot",
-            ));
-        }
-        apply_record(file, regions, &header, payload.as_deref())?;
-        sequence = header.sequence;
+        sequence = next_sequence;
         last_was_commit = header.operation == Operation::Commit;
         offset = record_end;
     }
