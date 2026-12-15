@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mounted committed reply ignores the sampled lease expiry",
+        Path("verification/hosted_lease_replay.rs"),
+        lambda source: replace_once(
+            source,
+            "        gate,lease,request,outcome,live,stale_message,",
+            "        gate,lease,request,outcome,true,stale_message,",
+        ),
+    )
+    yield (
         "mounted receipt poll accepts another submission",
         Path("verification/hosted_lease_replay.rs"),
         lambda source: replace_once(

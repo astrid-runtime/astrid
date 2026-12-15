@@ -201,4 +201,35 @@ fn mounted_group_acknowledgement<D,P,F>(
     (row.0,reply)
 }
 
+/// A committed root can outlive reply delivery. The transport observes a
+/// success only for the selected lease, request and extent while the gate is live.
+fn poll_committed_mount_reply(
+    gate:&crate::runtime_work_state::State,lease:u64,request:u64,
+    row:(u64,StorageResult),selected:u64,interrupted:bool,live:bool,
+    extent:u64,stale_message:&str,
+) -> (out:Option<(u64,u64,RootState,u64)>)
+    ensures out.is_some() == (selected == row.0 && !interrupted
+        && row.1.is_ok() && !gate.parts().0 && live),
+        out matches Some((l,q,root,n)) ==> l == lease && q == request
+            && row.1.unwrap().binding().0 == root && n == extent,
+{
+    use crate::mount_wire_reply::{StorageFilesystemSuccessV2 as Success,StorageFilesystemOutcomeV2 as Outcome};
+    let Some(Ok(receipt)) = poll_mount_receipt(selected,row,interrupted) else { return None; };
+    let root = receipt.root();
+    let reply = storage_callback::acknowledge_write(Ok::<RootState,u64>(root),extent,
+        |committed:RootState,n:u64| -> (out:(RootState,Success))
+            ensures out == (committed,Success::Written(n)),
+        { (committed,Success::Written(n)) },
+    );
+    let Ok((ack,outcome)) = reply else { assert(false); unreached() };
+    crate::hosted_mount_listener::poll_bound_mount_success(
+        gate,lease,request,outcome,live,stale_message,
+        |l:u64,q:u64,payload:Outcome| -> (sent:(u64,u64,RootState,u64))
+            requires payload == Outcome::Success(Success::Written(extent)),
+            ensures sent == (l,q,ack,extent),
+        { (l,q,ack,extent) },
+    )
+}
+
+
 }

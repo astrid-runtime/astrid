@@ -250,7 +250,7 @@ fn mount_volume_checks_both_permits(
 
 // The native adapter supplies the bound lease's gate and its sampled
 // deadline. A success keeps the reply identity through one transport poll.
-fn poll_bound_mount_success<L, Q, R, Poll>(
+pub(super) fn poll_bound_mount_success<L, Q, R, Poll>(
     state: &crate::runtime_work_state::State, lease: L, request: Q,
     outcome: crate::mount_wire_reply::StorageFilesystemSuccessV2, live: bool,
     stale_message: &str, poll: Poll,
