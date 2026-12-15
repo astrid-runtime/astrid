@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "stable WAL writer substitutes the prior root for the receipt successor",
+        Path("verification/hosted_wal_writer_trace.rs"),
+        lambda source: replace_once(
+            source,
+            "    let replacement=committed.root();\n    let name=owner.encode();",
+            "    let replacement=expected.unwrap_or(committed.root());\n    let name=owner.encode();",
+        ),
+    )
+    yield (
         "committed WAL replay substitutes the predecessor for the mounted receipt",
         Path("verification/hosted_committed_wal_root.rs"),
         lambda source: replace_once(

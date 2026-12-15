@@ -441,7 +441,7 @@ fn append_replayed_payload<J:crate::arena_frame::BatchFile,H:Fn([u8;8],u64,&[u8]
 /// Recover the WAL root, then append its canonical frame to an independent root journal.
 fn durable_journal_fold<J:crate::arena_frame::BatchFile,S:crate::group_frontier::BufferedWal,M:crate::positional_read::Media,Open:FnOnce(&S)->M,H,F,
     P:Ord+Copy,K:FnOnce(Owner)->P,N:FnOnce(&P)->Owner>(sequence:u64,begin:&[u8],owner:Owner,scheme:root_wire::Scheme,
-    expected:Option<RootState>,replacement:RootState,chunk:usize,hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+    expected:Option<RootState>,committed:crate::commit_outcome::CommitOutcome,chunk:usize,hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,sink:S,base:u64,reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>,
     key_of:K,name_of:N,key:P,history:&mut BTreeMap<P,(RootState,u64)>,file:&mut J,journal_digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>)
     -> (out:Option<Decision<RootState,Vec<u8>>>)
@@ -472,6 +472,7 @@ fn durable_journal_fold<J:crate::arena_frame::BatchFile,S:crate::group_frontier:
                 crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,bytes.len() as u64,(journal_digest@)(bytes@))+bytes@,
             _=>old(file).image(),
         }, ({
+        let replacement=committed.binding().0;
         let original=old(history)@;
         let actual=if original.contains_key(key) {Some(original[key].0)} else {None};
         let generation=match expected {None=>0int,Some(r)=>r.generation.value() as int+1};
@@ -490,6 +491,7 @@ fn durable_journal_fold<J:crate::arena_frame::BatchFile,S:crate::group_frontier:
         }
     }),
 {
+    let replacement=committed.root();
     let name=owner.encode();
     let encoded=crate::journal_transition::encode(&name,scheme,expected,replacement)?;
     proof {
@@ -529,7 +531,7 @@ fn retire_applied_wal<J:crate::arena_frame::BatchFile,S:crate::group_frontier::B
     Open:FnOnce(&S)->M,H,F,P:Ord+Copy,K:FnOnce(Owner)->P+Copy,N:FnOnce(&P)->Owner+Copy,
     A:crate::recovery_barrier::Files,Join:FnOnce(&J)->A,W:Copy,C:crate::group_frontier::ResizeWal,
     Bind:FnOnce(W,&A)->C,R:FnOnce(C)->Result<C,C::Error>,U:crate::frame_repair::FrameReader,Roots:FnOnce(&C)->(U,u64),V:crate::positional_read::Media,Arena:FnOnce(&C)->V,I:Fn(&ObjectRecord)->[u8;32]+Copy,KE,Check:Fn(&[u8])->Option<KE>+Copy,Select:FnOnce(ObjectId)->Check>(
-    sequence:u64,begin:&[u8],owner:Owner,scheme:root_wire::Scheme,expected:Option<RootState>,replacement:RootState,
+    sequence:u64,begin:&[u8],owner:Owner,scheme:root_wire::Scheme,expected:Option<RootState>,committed:crate::commit_outcome::CommitOutcome,
     chunk:usize,hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     sink:S,base:u64,reopen:Open,target:Ghost<spec_fn(M)->(int,Seq<u8>)>,key_of:K,name_of:N,key:P,
     history:&mut BTreeMap<P,(RootState,u64)>,initial_journal:J,journal_digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
@@ -577,8 +579,8 @@ fn retire_applied_wal<J:crate::arena_frame::BatchFile,S:crate::group_frontier::B
             r.volume_wal()==c.volume_wal() && r.canonical_pending()==c.canonical_pending() &&
             r.canonical_stable()==c.canonical_stable() && r.buffered_image()==c.buffered_image(),
         btree_map_inv(old(restart)),start==initial_journal.image().len(),
-        start as int+52+crate::journal_transition::wire(owner.bytes(),scheme,expected,replacement).len()<=u64::MAX,
-        crate::journal_transition::wire(owner.bytes(),scheme,expected,replacement).len()<=limit,
+        start as int+52+crate::journal_transition::wire(owner.bytes(),scheme,expected,committed.binding().0).len()<=u64::MAX,
+        crate::journal_transition::wire(owner.bytes(),scheme,expected,committed.binding().0).len()<=limit,
         forall|c:&C| c.roots_target()==initial_journal.target() && c.canonical_stable().contains_key(crate::recovery_barrier::Target::Roots) &&
             start<=c.canonical_stable()[crate::recovery_barrier::Target::Roots].len()<=u64::MAX ==> #[trigger] open_roots.requires((c,)),
         forall|c:&C,pair:(U,u64)| #[trigger] open_roots.ensures((c,),pair) ==>
@@ -586,7 +588,7 @@ fn retire_applied_wal<J:crate::arena_frame::BatchFile,S:crate::group_frontier::B
             Some(pair.0.image())==c.canonical_stable().get(crate::recovery_barrier::Target::Roots) &&
             pair.1==pair.0.image().len(),
         forall|r:U,e:U::Error| r.target()==initial_journal.target() ==> !#[trigger] r.failed(start as int,52,e),
-        forall|r:U,e:U::Error| r.target()==initial_journal.target() ==> !#[trigger] r.failed(start as int+52,crate::journal_transition::wire(owner.bytes(),scheme,expected,replacement).len() as u64,e),
+        forall|r:U,e:U::Error| r.target()==initial_journal.target() ==> !#[trigger] r.failed(start as int+52,crate::journal_transition::wire(owner.bytes(),scheme,expected,committed.binding().0).len() as u64,e),
         forall|id:ObjectId| #[trigger] select.requires((id,)),
         forall|id:ObjectId,check:Check,b:&[u8]| #[trigger] select.ensures((id,),check) ==> #[trigger] check.requires((b,)),
         btree_map_inv(index),btree_map_inv(&candidate),obeys_cmp::<ObjectId>(),obeys_cmp_concrete_eq::<ObjectId>(),
@@ -599,17 +601,17 @@ fn retire_applied_wal<J:crate::arena_frame::BatchFile,S:crate::group_frontier::B
         let prior=old(history)@;
         let current=if prior.contains_key(key) {Some(prior[key].0)} else {None};
         let generation=match expected {None=>0int,Some(root)=>root.generation.value() as int+1};
-        let applied=current==expected && current!=Some(replacement) && replacement.generation.value()==generation;
-        let wire=crate::journal_transition::wire(owner.bytes(),scheme,expected,replacement);
+        let applied=current==expected && current!=Some(committed.binding().0) && committed.binding().0.generation.value()==generation;
+        let wire=crate::journal_transition::wire(owner.bytes(),scheme,expected,committed.binding().0);
         let header=crate::arena_frame::header_bytes(crate::arena_frame::ROOT_MAGIC,crate::arena_frame::FRAME_VERSION,wire.len() as u64,(journal_digest@)(wire));
         let earlier=old(restart)@;
         let cold=if earlier.contains_key(key) {Some(earlier[key].0)} else {None};
         &&& out.is_some()==applied
-        &&& final(history)@==if applied {prior.insert(key,(replacement,(base as int+72+begin.len()) as u64))} else {prior}
+        &&& final(history)@==if applied {prior.insert(key,(committed.binding().0,(base as int+72+begin.len()) as u64))} else {prior}
         &&& btree_map_inv(final(restart))
-        &&& final(restart)@==if (out matches Some(Ok(Ok((_,state)))) && !(state is Conflict)) {earlier.insert(key,(replacement,start))} else {earlier}
+        &&& final(restart)@==if (out matches Some(Ok(Ok((_,state)))) && !(state is Conflict)) {earlier.insert(key,(committed.binding().0,start))} else {earlier}
         &&& out matches Some(Ok(Ok((c,ColdGraph::Loaded(media,g,decoded))))) ==> {
-            &&& (media_id@)(media)==arena_id@ && media.image()==arena_bytes@ && g.owner==key && g.root==replacement
+            &&& (media_id@)(media)==arena_id@ && media.image()==arena_bytes@ && g.owner==key && g.root==committed.binding().0
             &&& g.from_arena(arena_bytes@,index@,scheme,object_version)
             &&& decoded.is_some()==g.component.is_some()
             &&& decoded matches Some(result) ==> g.component matches Some(id) &&
@@ -620,11 +622,12 @@ fn retire_applied_wal<J:crate::arena_frame::BatchFile,S:crate::group_frontier::B
             c.arena_target()==arena_id@ && c.canonical_stable().get(crate::recovery_barrier::Target::Arena)==Some(arena_bytes@) && c.roots_target()==initial_journal.target() && c.wal_target()==sink.wal_target() && c.stable_image()==Seq::<u8>::empty() &&
             c.canonical_stable().get(crate::recovery_barrier::Target::Roots)==Some(initial_journal.image()+header+wire) &&
             crate::hosted_cold_journal::appended(initial_journal.image(),c.canonical_stable()[crate::recovery_barrier::Target::Roots],
-                scheme,hash,key,owner.bytes(),expected,replacement)
+                scheme,hash,key,owner.bytes(),expected,committed.binding().0)
     }),
 {
+    let replacement=committed.root();
     let mut file=initial_journal;
-    let decision=durable_journal_fold(sequence,begin,owner,scheme,expected,replacement,chunk,hash,checksum,finish,digest,
+    let decision=durable_journal_fold(sequence,begin,owner,scheme,expected,committed,chunk,hash,checksum,finish,digest,
         sink,base,reopen,target,key_of,name_of,key,history,&mut file,journal_digest)?;
     if let Decision::Applied(_)=decision {
         let mut files=join(&file);
