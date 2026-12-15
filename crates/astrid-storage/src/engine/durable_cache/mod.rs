@@ -607,7 +607,7 @@ where
             .principals
             .get_mut(principal)
             .and_then(|partition| partition.entries.get_mut(&object))
-            .and_then(|entry| entry.projections.remove(&key));
+            .and_then(|entry| resident::remove_projection_key(&mut entry.projections, &key));
         let Some(removed) = removed else {
             return false;
         };

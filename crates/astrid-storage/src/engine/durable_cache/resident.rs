@@ -357,6 +357,16 @@ pub(super) fn replace_attached_projection<K:Ord,V>(
     Ok(replace_projection(&mut entry.projections,key,value))
 }
 
+/// Discard one projection key without modifying other entries.
+pub(super) fn remove_projection_key<K:Ord,V>(table:&mut BTreeMap<K,V>,key:&K)
+    -> (out:Option<V>)
+    requires btree_map_inv(old(table)), obeys_cmp::<K>(), obeys_cmp_concrete_eq::<K>(),
+    ensures btree_map_inv(final(table)), final(table)@ == old(table)@.remove(*key),
+        out == if old(table)@.contains_key(*key) { Some(old(table)@[*key]) } else { None },
+{
+    table.remove(key)
+}
+
 pub(super) fn partition<'a,P:Ord,V>(map:&'a mut BTreeMap<Arc<P>,V>,p:&P) -> (out:Option<&'a mut V>)
     requires btree_map_inv(old(map)),obeys_cmp::<Arc<P>>(),obeys_cmp::<&P>(),obeys_cmp_concrete_eq::<&P>(),obeys_cmp_concrete_eq::<P>(),
         vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<P>,P>(),
