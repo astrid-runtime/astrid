@@ -263,7 +263,9 @@ keys, excluding the last processed key and all its predecessors. With a
 positive page limit, the first page is empty exactly for an empty snapshot,
 and a continuation is empty exactly after the final key. The proof still
 needs to bind that snapshot and the legacy enumeration to the complete
-persisted session history.
+persisted session history. The production census collects exactly the
+successfully decoded sessions across the supplied legacy, sequence and
+chain-head key lists, including sessions found in only one list.
 
 Pending audit recovery decodes canonical index key text through the checked UUID codec. A legacy spelling is parsed from the same bytes. The runtime carries the decoded identity across the primary receipt lookup and passes it to the checked retention gate. The gate retains the original row only when the receipt ID matches and the request still requires a completion.
 

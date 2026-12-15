@@ -7,7 +7,6 @@ use super::{
 };
 use crate::error::{AuditError, AuditResult};
 use astrid_core::SessionId;
-use std::collections::HashSet;
 
 impl KvAuditStorage {
     pub(super) async fn record_count(&self) -> AuditResult<usize> {
@@ -79,20 +78,21 @@ impl KvAuditStorage {
             .await
             .map_err(|e| AuditError::StorageError(e.to_string()))?;
 
-        let mut sessions = HashSet::new();
-        for key in legacy_keys.into_iter().chain(new_keys).chain(head_keys) {
-            let session = super::binding::session_census_id(&key, |bytes| {
-                let text = std::str::from_utf8(bytes).map_err(|_| ())?;
-                uuid::Uuid::parse_str(text)
-                    .map(|uuid| *uuid.as_bytes())
-                    .map_err(|_| ())
+        let sessions =
+            super::binding::census_sessions(&legacy_keys, &new_keys, &head_keys, |key| {
+                super::binding::session_census_id(key, |bytes| {
+                    let text = std::str::from_utf8(bytes).map_err(|_| ())?;
+                    uuid::Uuid::parse_str(text)
+                        .map(|uuid| *uuid.as_bytes())
+                        .map_err(|_| ())
+                })
+                .ok()
+                .map(u128::from_be_bytes)
             });
-            if let Ok(bytes) = session {
-                sessions.insert(SessionId::from_uuid(uuid::Uuid::from_bytes(bytes)));
-            }
-        }
-
-        let mut sessions: Vec<_> = sessions.into_iter().collect();
+        let mut sessions: Vec<_> = sessions
+            .into_iter()
+            .map(|id| SessionId::from_uuid(uuid::Uuid::from_u128(id)))
+            .collect();
         sessions.sort_by_key(|session| session.0);
         Ok(sessions)
     }

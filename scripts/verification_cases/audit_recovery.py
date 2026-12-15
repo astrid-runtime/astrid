@@ -119,6 +119,13 @@ def audit_index_binding():
         ),
         binding,
     )
+    yield (
+        "audit session census can omit the chain-head index", binding,
+        lambda text: replace_once(
+            text, "    collect_census_source(heads,&mut sessions,&decode);", "",
+        ),
+        binding,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

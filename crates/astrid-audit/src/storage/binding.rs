@@ -4,6 +4,7 @@ use vstd::prelude::*;
 use vstd::{std_specs::iter::IteratorSpec, string::StringSliceAdditionalSpecFns};
 
 verus! {
+broadcast use vstd::std_specs::hash::group_hash_axioms;
 /// Host-only storage namespace shared by point operations and atomic batches.
 pub(super) const AUDIT_SYSTEM_NAMESPACE: &str = "system:control:audit";
 
@@ -98,6 +99,92 @@ proof fn census_prefix_unique(left:Seq<u8>,right:Seq<u8>,key:Seq<u8>)
     } else if right.len() < left.len() {
         assert(key[right.len() as int] != b':');
     }
+}
+
+/// Collect the sessions represented in all three supplied index sources.
+pub(super) fn census_sessions<Decode:Fn(&String)->Option<u128>>(
+    legacy:&[String], indexed:&[String], heads:&[String], decode:Decode,
+) -> (out:std::collections::HashSet<u128>)
+    requires forall|key:&String| decode.requires((key,)),
+        forall|key:&String,x:Option<u128>,y:Option<u128>|
+            decode.ensures((key,),x) && decode.ensures((key,),y) ==> x == y,
+    ensures vstd::std_specs::hash::hash_set_inv(&out),
+        forall|id:u128| #[trigger] out@.contains(id) ==
+            (census_decoded(legacy@,decode,id) || census_decoded(indexed@,decode,id)
+                || census_decoded(heads@,decode,id)),
+{
+    let mut sessions = std::collections::HashSet::new();
+    collect_census_source(legacy,&mut sessions,&decode);
+    collect_census_source(indexed,&mut sessions,&decode);
+    collect_census_source(heads,&mut sessions,&decode);
+    sessions
+}
+
+pub(super) open spec fn census_decoded<Decode:Fn(&String)->Option<u128>>(
+    keys:Seq<String>,decode:Decode,id:u128,
+) -> bool {
+    exists|i:int| 0 <= i < keys.len() && #[trigger] decode.ensures((&keys[i],),Some(id))
+}
+
+fn collect_census_source<Decode:Fn(&String)->Option<u128>>(
+    keys:&[String],sessions:&mut std::collections::HashSet<u128>,decode:&Decode,
+)
+    requires vstd::std_specs::hash::hash_set_inv(old(sessions)),
+        forall|key:&String| decode.requires((key,)),
+        forall|key:&String,x:Option<u128>,y:Option<u128>|
+            decode.ensures((key,),x) && decode.ensures((key,),y) ==> x == y,
+    ensures vstd::std_specs::hash::hash_set_inv(final(sessions)),
+        forall|id:u128| #[trigger] final(sessions)@.contains(id) ==
+            (old(sessions)@.contains(id) || census_decoded(keys@,*decode,id)),
+{
+    let ghost start = sessions@;
+    let mut i = 0usize;
+    while i < keys.len()
+        invariant i <= keys.len(), vstd::std_specs::hash::hash_set_inv(sessions),
+            forall|key:&String| decode.requires((key,)),
+            forall|key:&String,x:Option<u128>,y:Option<u128>|
+                decode.ensures((key,),x) && decode.ensures((key,),y) ==> x == y,
+            forall|id:u128| #[trigger] sessions@.contains(id) ==
+                (start.contains(id) || census_decoded(keys@.take(i as int),*decode,id)),
+        decreases keys.len()-i,
+    {
+        let key = &keys[i];
+        let result = decode(key);
+        let ghost before = sessions@;
+        if let Some(session) = result {
+            sessions.insert(session);
+        }
+        assert forall|id:u128| #[trigger] sessions@.contains(id) ==
+            (start.contains(id) || census_decoded(keys@.take(i as int+1),*decode,id)) by {
+            let earlier = keys@.take(i as int);
+            let next = keys@.take(i as int+1);
+            assert(next =~= earlier.push(keys@[i as int]));
+            if census_decoded(next,*decode,id) {
+                let j = choose|j:int| 0 <= j < next.len()
+                    && #[trigger] decode.ensures((&next[j],),Some(id));
+                if j < i {
+                    assert(next[j] == earlier[j]);
+                    assert(census_decoded(earlier,*decode,id));
+                } else {
+                    assert(next[j] == keys@[i as int]);
+                    assert(result == Some(id));
+                }
+            }
+            if census_decoded(earlier,*decode,id) {
+                let j = choose|j:int| 0 <= j < earlier.len()
+                    && #[trigger] decode.ensures((&earlier[j],),Some(id));
+                assert(next[j] == earlier[j]);
+                assert(census_decoded(next,*decode,id));
+            }
+            if result == Some(id) {
+                assert(next[i as int] == keys@[i as int]);
+                assert(census_decoded(next,*decode,id));
+            }
+            assert(before.contains(id) == (start.contains(id) || census_decoded(earlier,*decode,id)));
+        }
+        i = i.saturating_add(1);
+    }
+    assert(keys@.take(i as int) =~= keys@);
 }
 
 /// The logical suffix of a key returned by the scoped storage adapter.
