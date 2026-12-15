@@ -671,8 +671,8 @@ fn flush_serialized_mount_write<V1,V2>(
         version,request,StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(written)),
         |_| String::new(),
     );
-    let (listener,envelope) = storage_callback::BoundReply::new(lease,reply).into_parts();
-    let (requires_live,prefix,framed) = match storage_callback::encode_reply_frame(envelope,"stale-lease",v1,v2,limit) {
+    let bound = storage_callback::BoundReply::new(lease,reply);
+    let (listener,requires_live,prefix,framed) = match storage_callback::encode_reply_frame(bound,"stale-lease",v1,v2,limit) {
         Ok(frame) => frame,
         Err(storage_callback::EncodeReplyError::Serialize(error)) =>
             return (Err(error),Ghost(Seq::empty())),

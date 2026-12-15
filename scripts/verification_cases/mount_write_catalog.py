@@ -7,6 +7,16 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount response framing drops the dispatch lease identity",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
+        lambda source: replace_once(
+            source,
+            "lease == bound.binding().0\n        && live == bound.binding().1.needs_live_lease(stale_message)",
+            "live == bound.binding().1.needs_live_lease(stale_message)",
+        ),
+        Path("verification/hosted_mount_reply.rs"),
+    )
+    yield (
         "mount frame marks a successful reply exempt from the lease check",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
         lambda source: replace_once(
