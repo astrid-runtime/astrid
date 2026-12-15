@@ -816,6 +816,20 @@ pub(super) fn read_session_index_page<'a,W,Read>(
     result
 }
 
+/// Keep the original index key paired with the lookup of its decoded receipt.
+pub(super) fn load_session_index_row<K,Id,R,E,Read:FnOnce(Id)->R>(
+    key:K, decoded:Result<Id,E>, read:Read,
+) -> (out:Result<(K,R),E>)
+    requires decoded matches Ok(id) ==> read.requires((id,)),
+    ensures match decoded {
+        Err(error) => out == Err(error),
+        Ok(id) => out matches Ok((cursor,lookup)) && cursor == key
+            && read.ensures((id,),lookup),
+    },
+{
+    Ok((key,read(decoded?)))
+}
+
 /// A row already replayed through the legacy index has no second update.
 pub(super) fn pending_rebuild_unseen<C,R,Seen:FnOnce(&R)->bool>(
     row:(C,R),seen:Seen,

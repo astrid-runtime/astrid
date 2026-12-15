@@ -584,6 +584,30 @@ fn translated_audit_batch(conditions:&[u64],mutations:&[u64],valid:bool)
         |batch:(Vec<u64>,Vec<u64>)| -> (submitted:(Vec<u64>,Vec<u64>)) ensures submitted == batch, { batch })
 }
 
+/// A successful index row carries the original cursor and the receipt fetched
+/// using the decoded ID and selected session.
+fn load_addressed_sequence_receipt<'a>(
+    key:String, session:u128, decoded:Result<u128,()>, stored:Option<Record<'a>>,
+) -> (out:Result<(String,Record<'a>),()>)
+    ensures match decoded {
+        Err(error) => out == Err(error),
+        Ok(id) => match stored {
+            Some(row) if row.entry == id && row.session == session => out == Ok((key,row)),
+            _ => out == Err(()),
+        },
+    },
+{
+    let (cursor,found) = crate::audit_binding::load_session_index_row(key,decoded,
+        |id:u128| -> (found:Result<Option<Record<'a>>,()>)
+            ensures found == match stored {
+                None => Ok(None),
+                Some(row) if row.entry == id && row.session == session => Ok(Some(row)),
+                Some(_) => Err(()),
+            },
+        { lookup(session,id,stored) })?;
+    Ok((cursor,found?.ok_or(())?))
+}
+
 /// The session continuation selects the physical audit prefix at the same
 /// bounded page and exclusive cursor as the logical sequence-index request.
 fn session_sequence_page_bounds(session:&str, after:Option<&str>, limit:usize)

@@ -98,6 +98,13 @@ def audit_index_binding():
         binding,
     )
     yield (
+        "audit index row can substitute its persisted cursor", binding,
+        lambda text: replace_once(
+            text, "cursor == key\n            && read.ensures", "read.ensures",
+        ),
+        consumer,
+    )
+    yield (
         "audit index continuation can include the already processed key", consumer,
         lambda text: replace_once(
             text, "== crate::kv_page::page(keys.take(processed),None,limit),",

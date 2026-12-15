@@ -81,12 +81,16 @@ impl KvAuditStorage {
             let (_, encoded_id) = key.rsplit_once(':').ok_or_else(|| {
                 AuditError::StorageError(format!("invalid audit session index key: {key}"))
             })?;
-            let id = uuid::Uuid::parse_str(encoded_id)
-                .map_err(|error| AuditError::StorageError(error.to_string()))?;
-            let id = AuditEntryId(id);
-            let entry = self.session_entry(session_id, &id).await?.ok_or_else(|| {
-                AuditError::StorageError(format!("audit page points to missing entry {id}"))
-            })?;
+            let decoded = uuid::Uuid::parse_str(encoded_id)
+                .map(AuditEntryId)
+                .map_err(|error| AuditError::StorageError(error.to_string()));
+            let (key, lookup) =
+                super::binding::load_session_index_row(key, decoded, |id| async move {
+                    self.session_entry(session_id, &id).await?.ok_or_else(|| {
+                        AuditError::StorageError(format!("audit page points to missing entry {id}"))
+                    })
+                })?;
+            let entry = lookup.await?;
             page.push((key, entry));
         }
         Ok(page)
