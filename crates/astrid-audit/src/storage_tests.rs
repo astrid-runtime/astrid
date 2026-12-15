@@ -1034,6 +1034,32 @@ async fn session_census_unifies_legacy_sequence_and_chain_indexes() {
     assert_eq!(storage.list_sessions().await.unwrap(), expected);
 }
 
+#[tokio::test]
+async fn malformed_legacy_session_index_blocks_pending_index_publication() {
+    let storage = KvAuditStorage::in_memory();
+    let session = SessionId::new();
+    storage
+        .store
+        .set(
+            NS_SESSION_INDEX,
+            &session.0.to_string(),
+            b"[broken".to_vec(),
+        )
+        .await
+        .unwrap();
+
+    let error = storage.prepare_http_pending_index().await.unwrap_err();
+    assert!(matches!(error, AuditError::SerializationError(_)));
+    assert_eq!(
+        storage
+            .store
+            .get(http_pending::NS_HTTP_PENDING_META, "version")
+            .await
+            .unwrap(),
+        None
+    );
+}
+
 /// Every row in every audit namespace, ordered, so a test can compare whole
 /// stores.
 async fn snapshot_namespaces(store: &dyn KvStore) -> Vec<(String, String, Vec<u8>)> {

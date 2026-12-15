@@ -384,19 +384,19 @@ impl KvAuditStorage {
         session_id: &SessionId,
     ) -> AuditResult<Vec<AuditEntryId>> {
         let session_key = session_id.0.to_string();
-        let data = self
-            .store
-            .get(NS_SESSION_INDEX, &session_key)
-            .await
-            .map_err(|e| AuditError::StorageError(e.to_string()))?;
-        match data {
-            Some(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
-                AuditError::SerializationError(format!(
-                    "invalid legacy audit index for session {session_id}: {error}"
-                ))
-            }),
-            None => Ok(Vec::new()),
-        }
+        let read = self.store.get(NS_SESSION_INDEX, &session_key).await;
+        let entries = binding::decode_intent_read(
+            read,
+            |error| AuditError::StorageError(error.to_string()),
+            |bytes| {
+                serde_json::from_slice(bytes).map_err(|error| {
+                    AuditError::SerializationError(format!(
+                        "invalid legacy audit index for session {session_id}: {error}"
+                    ))
+                })
+            },
+        )?;
+        Ok(entries.unwrap_or_default())
     }
 
     async fn get_committed_session_entry_ids(

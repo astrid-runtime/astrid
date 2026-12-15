@@ -133,6 +133,11 @@ def audit_index_binding():
         ),
         binding,
     )
+    yield (
+        "audit legacy census can discard successfully decoded IDs", consumer,
+        lambda text: replace_once(text, "Some(ids) => Ok(ids),", "Some(_ids) => Ok(Vec::new()),"),
+        consumer,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

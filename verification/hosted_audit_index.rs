@@ -340,6 +340,34 @@ fn capture_census_source(index:usize, keys:Vec<String>) -> (out:Vec<String>)
     crate::audit_binding::project_system_page(keys,&prefix,&prefix)
 }
 
+/// Preserve the complete ordered ID array decoded from the observed legacy
+/// row. Absence is empty and either read or decode failure prevents replay.
+fn decode_legacy_census_rows(
+    raw:Result<Option<Vec<u8>>,u8>, expected:Vec<u8>, decoded:Result<Vec<u128>,u8>,
+) -> (out:Result<Vec<u128>,u8>)
+    requires raw matches Ok(Some(bytes)) ==> bytes == expected,
+    ensures out matches Ok(ids) ==> match raw {
+        Ok(Some(_)) => decoded == Ok(ids),
+        Ok(None) => ids.len() == 0,
+        Err(_) => false,
+    },
+        out matches Err(error) ==> match raw {
+            Err(observed) => error == observed,
+            Ok(Some(_)) => decoded == Err(error),
+            Ok(None) => false,
+        },
+{
+    let map = |error:u8| -> (mapped:u8) ensures mapped == error, { error };
+    let decode = |bytes:&Vec<u8>| -> (out:Result<Vec<u128>,u8>)
+        requires *bytes == expected,
+        ensures out == decoded,
+    { decoded };
+    match crate::audit_binding::decode_intent_read(raw,map,decode)? {
+        Some(ids) => Ok(ids),
+        None => Ok(Vec::new()),
+    }
+}
+
 /// Startup retains every verified receipt in the page and refuses a bad receipt.
 fn verified_pending_receipts(entries:Vec<u64>,bad:u64) -> (out:Result<Vec<u64>,u8>)
     ensures out matches Ok(page) ==> page == entries && !entries@.contains(bad),
