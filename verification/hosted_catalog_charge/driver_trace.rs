@@ -2,7 +2,6 @@
 use crate::{ObjectId,ContentName,catalog_leaf_reference as catalog,
     catalog_summary::{CatalogRoot,CatalogValidation,ValidatedRange}};
 use catalog::ValidationDriver;
-use std::collections::BTreeMap;
 use vstd::{prelude::*,laws_cmp::{obeys_cmp,obeys_cmp_concrete_eq}};
 
 verus! {
@@ -30,11 +29,62 @@ proof fn trace_keeps_check<Check>(
     }
 }
 
-fn validate<Check>(root:CatalogRoot,check:Check)
+// Preserve the read witness alongside the exact work scheduled by the driver.
+spec fn admitted_visit(
+    prior:&catalog::CatalogState,next:&catalog::CatalogState,visit:Visit,pending:Seq<Visit>,after:Seq<Visit>,
+    admitted:spec_fn(CatalogRoot,catalog::CheckedEnter)->bool,
+) -> bool {
+    match visit {
+        Visit::Exit(..) => true,
+        Visit::Enter(root,_) =>
+            (exists|range:ValidatedRange<ContentName>|
+                #[trigger] admitted(root,catalog::CheckedEnter::Leaf(range)) && after == pending
+                && next.results() == prior.results().insert(root.object,range))
+            || (exists|left:CatalogRoot,right:CatalogRoot,bit:u64|
+                #[trigger] admitted(root,catalog::CheckedEnter::Branch((left,right,bit)))
+                && after == pending.push(Visit::Exit(root.object,(left,right,bit)))
+                    .push(Visit::Enter(right,Some(bit))).push(Visit::Enter(left,Some(bit)))),
+    }
+}
+
+proof fn prove_admitted_visit<Check>(
+    prior:&EntryDriver<Check>,next:&EntryDriver<Check>,visit:Visit,
+    pending:Seq<Visit>,after:Seq<Visit>,
+    admitted:spec_fn(CatalogRoot,catalog::CheckedEnter)->bool,
+)
+    where Check:Fn(CatalogRoot)->Result<catalog::CheckedEnter,u8> + Copy,
+    requires catalog::catalog_visit_effect(&prior.state,&next.state,visit,pending,after,prior.check),
+        forall|root:CatalogRoot,action:catalog::CheckedEnter|
+            #[trigger] prior.check.ensures((root,),Ok(action)) ==> admitted(root,action),
+    ensures admitted_visit(&prior.state,&next.state,visit,pending,after,admitted),
+{
+    if let Visit::Enter(root,_) = visit {
+        if after == pending {
+            assert(after.len() != pending.len() + 3);
+            let range = choose|range:ValidatedRange<ContentName>|
+                #[trigger] prior.check.ensures((root,),Ok(catalog::CheckedEnter::Leaf(range)))
+                && next.state.results() == prior.state.results().insert(root.object,range)
+                && after == pending;
+            assert(admitted(root,catalog::CheckedEnter::Leaf(range)));
+        } else {
+            let (left,right,bit) = choose|left:CatalogRoot,right:CatalogRoot,bit:u64|
+                #[trigger] prior.check.ensures((root,),Ok(catalog::CheckedEnter::Branch((left,right,bit))))
+                && after == pending.push(Visit::Exit(root.object,(left,right,bit)))
+                    .push(Visit::Enter(right,Some(bit))).push(Visit::Enter(left,Some(bit)));
+            assert(admitted(root,catalog::CheckedEnter::Branch((left,right,bit))));
+        }
+    }
+}
+
+fn validate<Check>(root:CatalogRoot,check:Check,
+    Ghost(admitted):Ghost<spec_fn(CatalogRoot,catalog::CheckedEnter)->bool>,
+)
     -> (out:Result<CatalogValidation,catalog::ValidationError<catalog::VisitError<u8>>>)
     where Check:Fn(CatalogRoot)->Result<catalog::CheckedEnter,u8> + Copy,
     requires obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
         forall|root:CatalogRoot| #[trigger] check.requires((root,)),
+        forall|root:CatalogRoot,action:catalog::CheckedEnter|
+            #[trigger] check.ensures((root,),Ok(action)) ==> admitted(root,action),
     ensures out matches Ok(validation) ==> validation.root == Some(root.object)
         && validation.summary == root.summary
         && exists|initial:EntryDriver<Check>,finished:EntryDriver<Check>|
@@ -48,7 +98,8 @@ fn validate<Check>(root:CatalogRoot,check:Check)
                 && forall|i:int| 0 <= i && i + 1 < stacks.len() ==>
                     (#[trigger] states[i]).check == check
                     && catalog::catalog_visit_effect(&states[i].state,&states[i+1].state,
-                        stacks[i].last(),stacks[i].drop_last(),stacks[i+1],check),
+                        stacks[i].last(),stacks[i].drop_last(),stacks[i+1],check)
+                    && admitted_visit(&states[i].state,&states[i+1].state,stacks[i].last(),stacks[i].drop_last(),stacks[i+1],admitted),
 {
     let initial = EntryDriver { state:catalog::CatalogState::new(), check };
     let ghost start = initial;
@@ -63,7 +114,8 @@ fn validate<Check>(root:CatalogRoot,check:Check)
             assert forall|i:int| 0 <= i && i + 1 < stacks.len() implies
                 (#[trigger] states[i]).check == check
                 && catalog::catalog_visit_effect(&states[i].state,&states[i+1].state,
-                    stacks[i].last(),stacks[i].drop_last(),stacks[i+1],check) by {
+                    stacks[i].last(),stacks[i].drop_last(),stacks[i+1],check)
+                && admitted_visit(&states[i].state,&states[i+1].state,stacks[i].last(),stacks[i].drop_last(),stacks[i+1],admitted) by {
                 trace_keeps_check(stacks,states,i);
                 let prior = &states[i];
                 let next = &states[i+1];
@@ -71,6 +123,7 @@ fn validate<Check>(root:CatalogRoot,check:Check)
                 let out = choose|out:Result<(),catalog::VisitError<u8>>| out is Ok
                     && #[trigger] next.step(prior,stacks[i].last(),stacks[i].drop_last(),stacks[i+1],out);
                 assert(next.check == check);
+                prove_admitted_visit(prior,next,stacks[i].last(),stacks[i].drop_last(),stacks[i+1],admitted);
             };
         }
     }
