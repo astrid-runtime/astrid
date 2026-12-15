@@ -3,6 +3,36 @@ use vstd::prelude::*;
 
 verus! {
 
+pub(super) trait ExtentInput {
+    type Error;
+    spec fn image(&self) -> Seq<u8>;
+
+    fn read(&self,at:u64,buffer:&mut [u8]) -> (out:Result<(),Self::Error>)
+        ensures final(buffer).len()==old(buffer).len(),
+            out.is_ok() ==> at as int+old(buffer).len()<=self.image().len()
+                && final(buffer)@==self.image().subrange(at as int,at as int+old(buffer).len());
+}
+
+/// Replace the selected destination interval with the physical bytes read.
+pub(super) fn fill_extent<S:ExtentInput>(source:&S,at:u64,from:usize,to:usize,buffer:&mut [u8])
+    -> (out:Result<(),S::Error>)
+    requires from<=to<=old(buffer).len(),
+    ensures final(buffer).len()==old(buffer).len(),
+        out.is_ok() ==> at as int+to-from<=source.image().len()
+            && final(buffer)@==old(buffer)@.take(from as int)
+                +source.image().subrange(at as int,at as int+to-from)
+                +old(buffer)@.skip(to as int),
+{
+    let part=&mut buffer[from..to];
+    source.read(at,part)?;
+    assert(buffer@.take(from as int) =~= old(buffer)@.take(from as int));
+    assert(buffer@.skip(to as int) =~= old(buffer)@.skip(to as int));
+    assert(buffer@.subrange(from as int,to as int) =~= source.image().subrange(at as int,at as int+to-from));
+    assert(buffer@ =~= old(buffer)@.take(from as int)
+        +source.image().subrange(at as int,at as int+to-from)+old(buffer)@.skip(to as int));
+    Ok(())
+}
+
 pub(super) enum ExtentError { Physical, Destination, Length, End }
 
 /// Translate the intersection of a logical extent and a read into one copy.

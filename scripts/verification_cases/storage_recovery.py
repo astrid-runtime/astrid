@@ -8,6 +8,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume extent fills the destination from the wrong physical offset",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "source.read(at,part)?;", "source.read(0,part)?;"),
+    )
+    yield (
         "volume extent copy loses the clipped source offset",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "physical.checked_add(first.saturating_sub(start))", "physical.checked_add(0)"),

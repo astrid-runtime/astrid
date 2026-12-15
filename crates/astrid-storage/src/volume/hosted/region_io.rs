@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io;
 
 use super::extent_index::{records::RecordReader, reference::ExtentRange, traversal};
-use super::reclaim_region::{ExtentError, extent_slice};
+use super::reclaim_region::{ExtentError, ExtentInput, extent_slice, fill_extent};
 use super::{Extent, RegionState, overlapping_extents, recover};
 
 pub(super) fn read(
@@ -78,5 +78,13 @@ fn copy_extent(
     else {
         return Ok(());
     };
-    recover::read_exact_at(file, physical, &mut buffer[destination..destination_end])
+    fill_extent(file, physical, destination, destination_end, buffer)
+}
+
+impl ExtentInput for File {
+    type Error = io::Error;
+
+    fn read(&self, at: u64, buffer: &mut [u8]) -> io::Result<()> {
+        recover::read_exact_at(self, at, buffer)
+    }
 }
