@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog leaf decoder swaps logical length and name length",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "Some((u64::from_le_bytes(logical),u64::from_le_bytes(name_len)))",
+            "Some((u64::from_le_bytes(name_len),u64::from_le_bytes(logical)))",
+        ),
+    )
+    yield (
         "catalog leaf accepts another owning reference label",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(

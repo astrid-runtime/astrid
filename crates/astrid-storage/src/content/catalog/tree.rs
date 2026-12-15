@@ -715,9 +715,10 @@ fn decode_leaf(object: ObjectId, record: &ObjectRecord) -> Result<Node, Principa
     if bytes.len() < LEAF_FIXED_BYTES || record.references().len() != 1 {
         return Err(invalid(object, "invalid content catalog leaf"));
     }
-    let logical_bytes = read_u64(bytes, 1)?;
-    let name_len = usize::try_from(read_u64(bytes, 9)?)
-        .map_err(|_| PrincipalContentError::AccountingOverflow)?;
+    let (logical_bytes, name_bytes) = super::leaf_reference::leaf_fields(bytes)
+        .ok_or(PrincipalContentError::AccountingOverflow)?;
+    let name_len =
+        usize::try_from(name_bytes).map_err(|_| PrincipalContentError::AccountingOverflow)?;
     if bytes.len() != LEAF_FIXED_BYTES.saturating_add(name_len) {
         return Err(invalid(
             object,

@@ -22,4 +22,17 @@ pub(super) fn file_target(record: &ObjectRecord) -> (target: Option<ObjectId>)
     reference.owning_target()
 }
 
+/// The catalog leaf stores its logical length and key length in distinct words.
+pub(super) fn leaf_fields(bytes: &[u8]) -> (fields: Option<(u64,u64)>)
+    ensures fields.is_some() == (bytes.len() >= 17),
+        fields matches Some((logical,name_len)) ==>
+            logical == vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(1,9))
+            && name_len == vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(9,17)),
+{
+    let mut cursor = 1;
+    let logical = crate::storage_fields::fixed::<8>(bytes,&mut cursor).ok()?;
+    let name_len = crate::storage_fields::fixed::<8>(bytes,&mut cursor).ok()?;
+    Some((u64::from_le_bytes(logical),u64::from_le_bytes(name_len)))
+}
+
 }
