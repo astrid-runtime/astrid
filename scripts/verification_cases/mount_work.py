@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount publication commits against the catalog root instead of the sampled root",
+        Path("verification/hosted_lease_model.rs"),
+        lambda source: replace_once(
+            source,
+            "let decision = crate::root_transition::advance(Some(actual), Some(expected));",
+            "let decision = crate::root_transition::advance(Some(expected), Some(expected));",
+        ),
+    )
+    yield (
         "mount replacement accepts a short original span",
         LEASE_CALLBACK,
         lambda source: replace_once(

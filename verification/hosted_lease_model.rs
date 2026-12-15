@@ -60,6 +60,34 @@ fn mount_publication_rechecks_held_file(
     (initially_matched, may_publish)
 }
 
+// A candidate based on an admitted catalog may advance only while the root
+// carrying that catalog still matches the root sampled by the commit.
+fn mount_catalog_expectation_survives_commit_selection(
+    held: crate::ObjectId, observed: Option<crate::ObjectId>,
+    catalog_root: crate::RootState, sampled_root: crate::RootState,
+) -> (admitted: bool)
+    ensures admitted == (observed == Some(held) && sampled_root == catalog_root
+        && sampled_root.generation.value() < u64::MAX),
+{
+    if !crate::RootState::matches_entry(Some(held), observed) {
+        return false;
+    }
+    let expected = crate::root_transition::version(catalog_root);
+    let actual = crate::root_transition::version(sampled_root);
+    let decision = crate::root_transition::advance(Some(actual), Some(expected));
+    proof {
+        if crate::root_transition::matches_root(Some(actual), Some(expected)) {
+            sampled_root.generation.same_value(catalog_root.generation);
+            assert(sampled_root.commit.digest() =~= catalog_root.commit.digest());
+            crate::ObjectId::same_digest(sampled_root.commit, catalog_root.commit);
+        }
+    }
+    match decision {
+        crate::root_transition::Advance::Next(_) => true,
+        _ => false,
+    }
+}
+
 fn refused_mount_payload_never_reaches_dispatch<E>(
     request: u64, supplied_token: u64, operation: StorageFilesystemOperationV1, error: E,
 ) -> (result: Option<(u64, u64, StorageFilesystemOperationV1)>)
