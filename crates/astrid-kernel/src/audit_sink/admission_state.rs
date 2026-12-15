@@ -142,6 +142,19 @@ pub(super) open spec fn recovery_prepare_failed<R,O,E,F: Fn(R)->Result<O,E>>(
     exists|i:int| 0 <= i < page.len() && #[trigger] prepare.ensures((page[i],),Err(error))
 }
 
+/// Preserve an entire recovery page only when it fits the atomic append bound.
+pub(super) fn bound_recovery_page<R,E,Oversize:FnOnce()->E>(
+    page:Vec<R>,limit:usize,oversize:Oversize,
+) -> (out:Result<Vec<R>,E>)
+    requires page.len() > limit ==> oversize.requires(()),
+    ensures match out {
+        Ok(accepted) => accepted == page && page.len() <= limit,
+        Err(error) => page.len() > limit && oversize.ensures((),error),
+    },
+{
+    if page.len() > limit { Err(oversize()) } else { Ok(page) }
+}
+
 /// Prepare exactly one response per authenticated receipt in page order.
 pub(super) fn prepare_recovery_batch<R,O,C,E,Select,Prepare>(
     page:Vec<R>,select:Select,prepare:Prepare,

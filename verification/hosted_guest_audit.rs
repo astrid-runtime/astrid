@@ -178,6 +178,25 @@ fn hosted_audit_record_limits() -> (out:(usize,usize))
     (live,restart)
 }
 
+/// Startup can batch every receipt in the selected page within the proven
+/// mixed-session ceiling even when each response adds a pending-index write.
+fn bounded_http_restart_page(page:Vec<u64>) -> (out:Result<Vec<u64>,u8>)
+    ensures out matches Ok(rows) ==> rows == page && rows.len() as int * 11 + 2 <= 1024,
+        out matches Err(error) ==> error == 1 && page.len() > 92,
+{
+    let limits = hosted_audit_record_limits();
+    assert(limits.1 == 92) by(nonlinear_arith)
+        requires limits.1 as int * 11 + 2 <= 1024,
+            (limits.1 as int + 1) * 11 + 2 > 1024;
+    let out = crate::audit_admission_state::bound_recovery_page(page,limits.1,
+        || -> (error:u8) ensures error == 1, { 1 });
+    if let Ok(rows) = &out {
+        assert(rows.len() as int * 11 + 2 <= 1024) by(nonlinear_arith)
+            requires rows.len() <= limits.1, limits.1 == 92;
+    }
+    out
+}
+
 /// Every fallback append uses the pair at the current ordered result prefix.
 fn audit_fallback_append(entries:&[(u64,Option<u64>)], completed:usize)
     -> (out:Option<(u64,Option<u64>)>)

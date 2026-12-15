@@ -46,6 +46,21 @@ fn request(host: &str) -> HostHttpRequest<'_> {
 
 /// `commit` returns only after the entry is in the log, numbers requests per
 /// principal from 1, and stamps the capsule identity of the handle.
+#[test]
+fn restart_page_rejects_a_result_larger_than_the_atomic_budget() {
+    let limit = AuditLog::MAX_MULTI_SESSION_ATOMIC_BATCH_ENTRIES;
+    let page = vec![0; limit];
+    assert_eq!(
+        super::admission_state::bound_recovery_page(page.clone(), limit, || "oversized"),
+        Ok(page)
+    );
+    let oversized = vec![0; limit.strict_add(1)];
+    assert_eq!(
+        super::admission_state::bound_recovery_page(oversized, limit, || "oversized"),
+        Err("oversized")
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn precommit_is_durable_on_return_and_numbered_per_principal() {
     let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));

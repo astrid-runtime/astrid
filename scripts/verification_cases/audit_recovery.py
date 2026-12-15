@@ -164,6 +164,12 @@ def audit_index_binding():
         lambda text: replace_once(text, "let available = maximum - overhead;", "let available = maximum;"),
         batch_commit,
     )
+    admission = Path("crates/astrid-kernel/src/audit_sink/admission_state.rs")
+    yield (
+        "hosted restart can accept an oversized audit page", admission,
+        lambda text: replace_once(text, "if page.len() > limit { Err(oversize()) } else { Ok(page) }", "Ok(page)"),
+        admission,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),
