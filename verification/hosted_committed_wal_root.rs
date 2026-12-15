@@ -108,10 +108,11 @@ fn replay_member(history:&mut BTreeMap<u64,(RootState,u64)>, scan:&Scan, index:u
 }
 
 /// Starting at the transaction cursor, read through Commit before exposing a
-/// root to replay. The caller supplies neither a batch nor a commit receipt.
+/// root to replay. The expected publication marker is independent of the
+/// scanner, which derives and checks its own marker from the stored bytes.
 fn scan_and_replay<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usize,hash:H,
     checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-    history:&mut BTreeMap<u64,(RootState,u64)>,index:usize,scheme:Scheme,name:&[u8],
+    history:&mut BTreeMap<u64,(RootState,u64)>,index:usize,publication:commit_wire::Marker,scheme:Scheme,name:&[u8],
     prior:Option<RootState>,next:RootState,decoded:Option<u64>,encoded:Vec<u8>,witness:Ghost<Option<Layout<'a>>>)
     -> (out:Option<Replay>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:FnOnce(&[u8])->[u8;32],
@@ -126,9 +127,10 @@ fn scan_and_replay<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usiz
             let roots=selected(w.rows,WalRecordKind::Root);
             let successor=match prior {None=>0int,Some(old)=>old.generation.value() as int+1};
             let actual=match decoded {Some(owner) if old(history)@.contains_key(owner)=>Some(old(history)@[owner].0), _=>None};
-            &&& out.is_some()==(index<roots.len())
+            let marker=commit_wire::Marker {counts:w.states.last(),digest:(digest@)(transcript(w.rows))};
+            &&& out.is_some()==(publication==marker && index<roots.len())
             &&& (out matches Some(Replay::Decided(Decision::Applied(_)))) ==
-                (index<roots.len() && next.generation.value()==successor && name.len()<u64::MAX &&
+                (publication==marker && index<roots.len() && next.generation.value()==successor && name.len()<u64::MAX &&
                  roots[index as int].body@==crate::journal_transition::wire(name@,scheme,prior,next) &&
                  decoded.is_some() && encoded@==name@ && actual==prior && actual!=Some(next))
         }),
@@ -137,7 +139,7 @@ fn scan_and_replay<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usiz
                 &&& decoded.is_some() && encoded@==name@
                 &&& bytes@==crate::journal_transition::wire(name@,scheme,prior,next)
                 &&& exists|s:Scan| #[trigger] receipt(stream@,start,limit,checksum@,digest@,s.end,
-                    s.marker,s.trace@.0,s.trace@.1) && released(s,start) && index<s.batch.contents().roots.len() && ({
+                    s.marker,s.trace@.0,s.trace@.1) && s.marker.marker()==publication && released(s,start) && index<s.batch.contents().roots.len() && ({
                     let r=s.batch.contents().roots[index as int];
                     let at=s.trace@.0[r.ordinal as int-1].next;
                     &&& final(history)@==old(history)@.insert(decoded.unwrap(),(next,at as u64))
@@ -148,6 +150,7 @@ fn scan_and_replay<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usiz
         },
 {
     let scan=scan_transaction(stream,start,limit,chunk_size,hash,checksum,finish,digest,witness)?;
+    if !scan.marker.matches_publication(&publication) {return None;}
     let result=replay_member(history,&scan,index,Ghost(stream@),start,limit,checksum,digest,scheme,
         name,prior,next,decoded,encoded);
     assert(receipt(stream@,start,limit,checksum@,digest@,scan.end,scan.marker,scan.trace@.0,scan.trace@.1));
@@ -155,11 +158,11 @@ fn scan_and_replay<'a,H,F>(stream:&'a [u8],start:usize,limit:u64,chunk_size:usiz
 }
 
 /// A validated write receipt and stable WAL replay agree on the committed
-/// root. Replay still derives its member from the checked transaction bytes.
+/// root. Replay checks the publication marker before selecting a member.
 fn replay_acknowledged_kv_root<'a,H,F>(
     stream: &'a [u8], start: usize, limit: u64, chunk_size: usize, hash: H,
     checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>, finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
-    history: &mut BTreeMap<u64,(RootState,u64)>, index: usize, scheme: Scheme, name: &[u8],
+    history: &mut BTreeMap<u64,(RootState,u64)>, index: usize, publication: commit_wire::Marker, scheme: Scheme, name: &[u8],
     prior: Option<RootState>, commit: crate::ObjectId, committed: crate::commit_outcome::CommitOutcome,
     decoded: Option<u64>, encoded: Vec<u8>, witness: Ghost<Option<Layout<'a>>>,
 ) -> (out: Option<Replay>)
@@ -180,8 +183,9 @@ fn replay_acknowledged_kv_root<'a,H,F>(
                 Some(owner) if old(history)@.contains_key(owner) => Some(old(history)@[owner].0),
                 _ => None,
             };
+            let marker=commit_wire::Marker {counts:w.states.last(),digest:(digest@)(transcript(w.rows))};
             (out matches Some(Replay::Decided(Decision::Applied(_)))) ==
-                (receipt_root.commit == commit && receipt_root.generation.value() == successor
+                (publication==marker && receipt_root.commit == commit && receipt_root.generation.value() == successor
                     && index < roots.len() && name.len() < u64::MAX
                     && roots[index as int].body@ == crate::journal_transition::wire(name@,scheme,prior,receipt_root)
                     && decoded.is_some() && encoded@ == name@ && actual == prior && actual != Some(receipt_root))
@@ -198,7 +202,7 @@ fn replay_acknowledged_kv_root<'a,H,F>(
                 &&& final(history)@[decoded.unwrap()].0 == receipt_root
                 &&& final(history)@.remove(decoded.unwrap()) == old(history)@.remove(decoded.unwrap())
                 &&& exists|s:Scan| #[trigger] receipt(stream@,start,limit,checksum@,digest@,s.end,
-                    s.marker,s.trace@.0,s.trace@.1) && released(s,start) && index<s.batch.contents().roots.len() && {
+                    s.marker,s.trace@.0,s.trace@.1) && s.marker.marker()==publication && released(s,start) && index<s.batch.contents().roots.len() && {
                     let member = s.batch.contents().roots[index as int];
                     let at = s.trace@.0[member.ordinal as int-1].next;
                     &&& final(history)@[decoded.unwrap()].1 == at
@@ -214,7 +218,7 @@ fn replay_acknowledged_kv_root<'a,H,F>(
         return None;
     };
     let replayed = scan_and_replay(stream,start,limit,chunk_size,hash,checksum,finish,digest,
-        history,index,scheme,name,prior,acknowledged,decoded,encoded,witness);
+        history,index,publication,scheme,name,prior,acknowledged,decoded,encoded,witness);
     if let Some(Replay::Decided(Decision::Applied(_))) = &replayed {
         let owner = decoded.unwrap();
         proof {

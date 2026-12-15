@@ -111,6 +111,17 @@ pub(super) struct CheckedMarker(Marker);
 impl CheckedMarker {
     pub(super) closed spec fn marker(&self) -> Marker { self.0 }
     pub(super) fn counts(&self) -> (c: &Counts) ensures *c == self.marker().counts { &self.0.counts }
+
+    #[cfg(verus_keep_ghost)]
+    pub(super) fn matches_publication(&self, expected: &Marker) -> (matches:bool)
+        ensures matches == (self.marker() == *expected),
+    {
+        if self.0.counts.validate(&expected.counts).is_err() { return false; }
+        if !self.0.digest_matches(&expected.digest) { return false; }
+        assert(self.0.digest == expected.digest);
+        assert(self.0 == *expected);
+        true
+    }
 }
 
 impl Marker {
