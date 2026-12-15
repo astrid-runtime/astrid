@@ -213,7 +213,7 @@ max_size_mb = 100
 # 250ms lets concurrent capsule host calls share one persist; 50ms pinned a
 # 27-capsule layout-2 home at 100% CPU and starved the 5s GetStatus probe.
 host_coalesce_ms = 5000
-# One flush stays at the durable audit atomic-batch cap (128 entries).
+# The writer caps one flush at the durable single-session KV operation budget.
 host_batch_max = 128
 # Overflow folds identical events; producers never block tokio workers.
 host_queue_capacity = 4096

@@ -8,10 +8,33 @@ use super::{
 use crate::entry::AuditEntry;
 use crate::error::{AuditError, AuditResult};
 use astrid_capabilities::AuditEntryId;
-use astrid_storage::{KvBatchCondition, KvBatchMutation, KvEntryKey, KvMutationBatch};
+use astrid_storage::{
+    KvBatchCondition, KvBatchMutation, KvEntryKey, KvMutationBatch, MAX_KV_BATCH_OPERATIONS,
+};
 use std::collections::{HashMap, HashSet};
 
 const MAX_ATOMIC_BATCH_ENTRIES: usize = 128;
+
+// Each entry can introduce a chain (four operations), three entry/index rows,
+// and one sealed-segment row. One session sequence and global metadata add
+// two operations each for the entire batch.
+const MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES: usize = {
+    let budget = (MAX_KV_BATCH_OPERATIONS - 4) / 8;
+    if budget < MAX_ATOMIC_BATCH_ENTRIES {
+        budget
+    } else {
+        MAX_ATOMIC_BATCH_ENTRIES
+    }
+};
+
+impl crate::AuditLog {
+    /// Largest single-session batch that always fits the KV operation budget.
+    ///
+    /// The bound allows distinct principal chains and a segment seal on every
+    /// entry. The separate KV payload limit still applies.
+    pub const MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES: usize =
+        MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES;
+}
 
 type StoredValue = (String, Vec<u8>);
 
@@ -84,8 +107,8 @@ impl KvAuditStorage {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
-        // Keep one root commit comfortably below the backend's 1,024-operation
-        // limit. Larger caller batches still use the per-entry CAS fallback.
+        // Bound the number of entries prepared for one root commit. The KV
+        // batch constructor separately enforces the operation and byte limits.
         if entries.len() > MAX_ATOMIC_BATCH_ENTRIES {
             let guard = DURABLE_APPEND_LOCK.lock().await;
             self.recover_append_intents().await?;
@@ -571,6 +594,59 @@ mod tests {
     use crate::entry::{AuditAction, AuditEntry, AuditOutcome, AuthorizationProof};
     use astrid_core::{PrincipalId, SessionId};
     use astrid_crypto::{ContentHash, KeyPair};
+
+    #[tokio::test]
+    async fn single_session_batch_fits_when_every_entry_seals_a_chain() {
+        use super::{
+            DEFAULT_SEGMENT_MAX_ENTRIES, MAX_KV_BATCH_OPERATIONS,
+            MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES, NS_CHAIN_METADATA, chain_head_key,
+        };
+
+        let storage = KvAuditStorage::in_memory();
+        let keypair = KeyPair::generate();
+        let session = SessionId::new();
+        let mut next = Vec::new();
+        for index in 0..MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES {
+            let principal = PrincipalId::new(format!("batch-{index}")).unwrap();
+            let prior = sample_entry(&session, &principal, "/a", ContentHash::zero(), &keypair);
+            assert_eq!(
+                storage
+                    .append_batch_if_heads(&[(&prior, None)])
+                    .await
+                    .unwrap(),
+                [true]
+            );
+            let (_, metadata) = storage
+                .load_chain_metadata(&session, Some(&principal))
+                .await
+                .unwrap();
+            let mut metadata = metadata.unwrap();
+            metadata.segment_count = DEFAULT_SEGMENT_MAX_ENTRIES - 1;
+            storage
+                .store
+                .set(
+                    NS_CHAIN_METADATA,
+                    &chain_head_key(&session, Some(&principal)),
+                    serde_json::to_vec(&metadata).unwrap(),
+                )
+                .await
+                .unwrap();
+            let entry = sample_entry(&session, &principal, "/b", prior.content_hash(), &keypair);
+            next.push((entry, prior.id));
+        }
+        let requests: Vec<_> = next
+            .iter()
+            .map(|(entry, prior)| (entry, Some(prior)))
+            .collect();
+        let prepared = storage.prepare_batch(&requests).await.unwrap().unwrap();
+        let batch = prepared.into_mutation_batch().unwrap();
+        let operations = batch.conditions().len() + batch.mutations().len();
+        assert_eq!(operations, MAX_KV_BATCH_OPERATIONS - 4);
+        assert_eq!(
+            storage.append_batch_if_heads(&requests).await.unwrap(),
+            vec![true; requests.len()]
+        );
+    }
 
     #[tokio::test]
     async fn append_heals_missing_chain_heads_after_metadata_move() {

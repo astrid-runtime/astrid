@@ -103,8 +103,8 @@ impl From<&AuditConfig> for HostAuditPolicy {
         Self {
             coalesce: Duration::from_millis(config.host_coalesce_ms),
             max_batch: usize::try_from(config.host_batch_max)
-                .unwrap_or(128)
-                .clamp(8, 128),
+                .unwrap_or(AuditLog::MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES)
+                .clamp(8, AuditLog::MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES),
             queue_capacity: usize::try_from(config.host_queue_capacity)
                 .unwrap_or(4096)
                 .clamp(64, 65_536),
