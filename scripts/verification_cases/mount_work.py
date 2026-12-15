@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog root traversal seeds a different object",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "    pending.push(CatalogVisit::Enter(root,None));",
+            "    pending.push(CatalogVisit::Enter(CatalogRoot::from_summary(ObjectId::new([0;32]),root.summary),None));",
+        ),
+    )
+    yield (
         "scheduled leaf records an unchecked parent summary",
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(

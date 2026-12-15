@@ -663,6 +663,61 @@ pub(super) fn load_validation_node<N,E,Load,Decode>(
     decode(root.object,record)
 }
 
+type CatalogVisit = ValidationVisit<CatalogRoot,BranchChildren>;
+type Range = ValidatedRange<ContentName>;
+
+/// The adapter exposes its completed ranges to the actual root acceptance gate.
+pub(super) trait CatalogDriver: ValidationDriver<CatalogRoot,BranchChildren> {
+    spec fn completed(&self) -> Map<ObjectId,Range>;
+
+    fn into_results(self) -> (results:std::collections::BTreeMap<ObjectId,Range>)
+        ensures vstd::std_specs::btree::btree_map_inv(&results), results@ == self.completed();
+}
+
+pub(super) enum ValidationError<E> {
+    Visit(E),
+    Root(RootValidationError),
+}
+
+pub(super) open spec fn accepted_root<D:CatalogDriver>(root:CatalogRoot,initial:D,finished:D) -> bool {
+    &&& drained_validation(
+        seq![CatalogVisit::Enter(root,None)],initial,Seq::<CatalogVisit>::empty(),finished,Ok(()),
+    )
+    &&& finished.completed().dom() == Set::empty().insert(root.object)
+    &&& finished.completed()[root.object].summary == root.summary
+}
+
+pub(super) fn validate_from_driver<D:CatalogDriver>(root:CatalogRoot,mut driver:D)
+    -> (out:Result<CatalogValidation,ValidationError<D::Error>>)
+    requires vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures out matches Ok(validated) ==>
+        validated.root == Some(root.object) && validated.summary == root.summary
+        && exists|finished:D| #[trigger] accepted_root(root,driver,finished),
+{
+    let ghost initial = driver;
+    let mut pending = Vec::new();
+    pending.push(CatalogVisit::Enter(root,None));
+    assert(pending@ =~= seq![CatalogVisit::Enter(root,None)]);
+    let status = drain_validation(&mut pending,&mut driver);
+    let ghost finished = driver;
+    if let Err(error) = status {
+        return Err(ValidationError::Visit(error));
+    }
+    assert(status is Ok);
+    assert(drained_validation(seq![CatalogVisit::Enter(root,None)],initial,pending@,finished,Ok(())));
+    assert(pending@ =~= Seq::<CatalogVisit>::empty());
+    let mut results = driver.into_results();
+    let outcome = finish_catalog_validation(pending.as_slice(),&mut results,root);
+    match outcome {
+        Ok(validation) => {
+            assert(accepted_root(root,initial,finished));
+            Ok(validation)
+        },
+        Err(error) => Err(ValidationError::Root(error)),
+    }
+}
+
+
 /// A completed lookup returns its result; a branch supplies the next object.
 pub(super) enum LookupStep<C,V> {
     Done(Option<V>),

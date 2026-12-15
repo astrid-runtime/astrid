@@ -9,9 +9,9 @@ use crate::storage_model::{
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
 use super::leaf_reference::{
-    BRANCH_BYTES, BRANCH_TAG, BranchChildren, BranchDecodeError, BranchExitError, LEAF_FIXED_BYTES,
-    LEAF_TAG, LeafDecodeError, LookupStep, RootValidationError, ValidationDriver, drain_validation,
-    lookup_step,
+    BRANCH_BYTES, BRANCH_TAG, BranchChildren, BranchDecodeError, BranchExitError, CatalogDriver,
+    LEAF_FIXED_BYTES, LEAF_TAG, LeafDecodeError, LookupStep, RootValidationError, ValidationDriver,
+    ValidationError, lookup_step, validate_from_driver,
 };
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
@@ -411,23 +411,20 @@ fn validate_catalog_root(
     root: CatalogRoot,
     load: &mut impl FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
 ) -> Result<CatalogValidation, PrincipalContentError> {
-    let mut stack = vec![ValidationVisit::Enter(root, None)];
-    let mut driver = CatalogValidator {
+    let driver = CatalogValidator {
         seen: BTreeSet::new(),
         values: BTreeMap::new(),
         load,
     };
-    drain_validation(&mut stack, &mut driver)?;
-    super::leaf_reference::finish_catalog_validation(&stack, &mut driver.values, root).map_err(
-        |error| match error {
-            RootValidationError::MissingRoot => {
-                invalid(root.object, "content catalog root was not validated")
-            },
-            RootValidationError::Incomplete => {
-                invalid(root.object, "content catalog validation is incomplete")
-            },
+    validate_from_driver(root, driver).map_err(|error| match error {
+        ValidationError::Visit(error) => error,
+        ValidationError::Root(RootValidationError::MissingRoot) => {
+            invalid(root.object, "content catalog root was not validated")
         },
-    )
+        ValidationError::Root(RootValidationError::Incomplete) => {
+            invalid(root.object, "content catalog validation is incomplete")
+        },
+    })
 }
 
 struct CatalogValidator<'a, Load> {
@@ -454,6 +451,15 @@ where
             },
             |(_, _, values, _), object, children| validate_exit(object, children, values),
         )
+    }
+}
+
+impl<Load> CatalogDriver for CatalogValidator<'_, Load>
+where
+    Load: FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
+{
+    fn into_results(self) -> BTreeMap<ObjectId, ValidatedRange> {
+        self.values
     }
 }
 
