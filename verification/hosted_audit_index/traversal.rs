@@ -188,6 +188,72 @@ fn next_settled_snapshot_page(
     Ok(work)
 }
 
+/// Running the production page decoder state machine yields one receipt
+/// per selected key, preserving its global offset in the supplied snapshot.
+fn decode_page_at_snapshot_offset<Resolve>(
+    keys:Vec<String>,session:u128,resolve:Resolve,
+    Ghost(snapshot):Ghost<Seq<String>>,Ghost(limit):Ghost<nat>,Ghost(offset):Ghost<int>,
+    Ghost(receipt):Ghost<spec_fn(String)->u128>,
+) -> (out:Result<Vec<(String,u128)>,u8>)
+    where Resolve:Copy+Fn(u128,&String)->Result<u128,u8>,
+    requires
+        limit>0,0 <= offset && offset+keys.len() <= snapshot.len(),
+        forall|i:int| 0 <= i < keys.len()
+            ==> #[trigger] keys@[i] == traversal_pages(snapshot,limit)[offset+i],
+        forall|key:&String| keys@.contains(*key) ==> #[trigger] resolve.requires((session,key)),
+        forall|key:&String,id:u128| #[trigger] resolve.ensures((session,key),Ok(id)) ==> id == receipt(*key),
+    ensures out matches Ok(rows) ==>
+        rows.len() == keys.len()
+        && forall|i:int| 0 <= i < rows.len() ==> (#[trigger] rows@[i])
+            == (traversal_pages(snapshot,limit)[offset+i],receipt(traversal_pages(snapshot,limit)[offset+i])),
+{
+    use crate::audit_binding::{SessionPage,SessionPageStep};
+    proof { every_retained_key_has_a_traversal_position(snapshot,limit); }
+    let ghost input = keys@;
+    let mut left = keys.len();
+    let mut page = SessionPage::start(keys);
+    loop
+        invariant
+            page.linked(),page.input() == input,input == keys@,
+            0 <= offset && offset+input.len() <= traversal_pages(snapshot,limit).len(),
+            left <= input.len(),page.rows().len() == input.len()-left,
+            forall|i:int| 0 <= i < input.len()
+                ==> #[trigger] input[i] == traversal_pages(snapshot,limit)[offset+i],
+            forall|i:int| 0 <= i < page.rows().len()
+                ==> (#[trigger] page.rows()[i]).1 == receipt(input[i]),
+            forall|key:&String| input.contains(*key) ==> #[trigger] resolve.requires((session,key)),
+            forall|key:&String,id:u128| #[trigger] resolve.ensures((session,key),Ok(id)) ==> id == receipt(*key),
+        decreases left,
+    {
+        let ghost previous = page.rows();
+        let ghost index = previous.len() as int;
+        match page.next() {
+            SessionPageStep::Complete(rows) => return Ok(rows),
+            SessionPageStep::Key(key) => {
+                assert(index < input.len());
+                assert(key.selected() == input[index]);
+                assert(input.contains(key.selected()));
+                let found = key.lookup(
+                    |stored:&String| -> (result:Result<u128,u8>)
+                        requires input.contains(*stored),
+                        ensures result matches Ok(id) ==> id == receipt(*stored),
+                    { resolve(session,stored) },
+                );
+                let id = found?;
+                assert(id == receipt(input[index]));
+                page = key.accept(id);
+                left -= 1;
+                assert forall|i:int| 0 <= i < page.rows().len()
+                    implies (#[trigger] page.rows()[i]).1 == receipt(input[i]) by {
+                    if i < index {
+                        assert(page.rows()[i] == previous[i]);
+                    }
+                }
+            },
+        }
+    }
+}
+
 /// A settled continuation supplies exact global row offsets. The rows in
 /// this page and the next read refer to adjacent portions of one snapshot.
 proof fn settled_continuation_has_exact_offsets(

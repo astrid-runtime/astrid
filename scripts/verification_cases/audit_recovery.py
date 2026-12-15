@@ -73,6 +73,11 @@ def audit_index_binding():
     range_proof = Path("verification/hosted_audit_index/range.rs")
     traversal = Path("verification/hosted_audit_index/traversal.rs")
     yield (
+        "audit page decoder can substitute a different receipt at settlement", traversal,
+        lambda text: replace_once(text, "page = key.accept(id);", "page = key.accept(0);"),
+        traversal,
+    )
+    yield (
         "audit continuation transcript can shift its next page offsets", traversal,
         lambda text: replace_once(
             text, "==> #[trigger] following[i] == traversal_pages(keys,limit)[offset+i]",

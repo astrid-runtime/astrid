@@ -49,7 +49,8 @@ impl<R> SessionPage<R> {
             SessionPageStep::Complete(rows) => rows@ == self.rows() && rows.len() == self.input().len()
                 && forall|i:int| 0 <= i < rows.len() ==> (#[trigger] rows@[i]).0 == self.input()[i],
             SessionPageStep::Key(key) => key.waiting() && key.input() == self.input()
-                && key.rows() == self.rows(),
+                && key.rows() == self.rows() && self.rows().len() < self.input().len()
+                && key.selected() == self.input()[self.rows().len() as int],
         },
     {
         let ghost input = self.input();
@@ -85,6 +86,18 @@ impl<R> SessionPageKey<R> {
     pub(in super::super) fn key(&self) -> (out:&String)
         ensures *out == self.selected(),
     { &self.key }
+
+    /// Supply the original persisted key to the lookup and retain custody
+    /// of that key until the caller accepts the looked-up row.
+    pub(in super::super) fn lookup<'a,W,Read:FnOnce(&'a String)->W>(&'a self,read:Read) -> (out:W)
+        requires self.waiting(),forall|key:&'a String| *key == self.selected() ==> #[trigger] read.requires((key,)),
+        ensures exists|key:&'a String| *key == self.selected() && #[trigger] read.ensures((key,),out),
+    {
+        let key = self.key();
+        let work = read(key);
+        assert(read.ensures((key,),work));
+        work
+    }
 
     pub(in super::super) fn accept(mut self,row:R) -> (out:SessionPage<R>)
         requires self.waiting(),
