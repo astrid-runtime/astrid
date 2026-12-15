@@ -238,6 +238,22 @@ fn lookup_catalog_leaf<Decode>(
     stored.select_value(name,file)
 }
 
+spec fn recorded_catalog_path<Load>(
+    load: Load, owner: &u64, name: &crate::ContentName,
+    root: crate::ObjectId, leaf: crate::ObjectId, hops: Seq<BranchHop>,
+) -> bool
+    where Load: Fn(&u64,crate::ObjectId)->Option<crate::ObjectRecord>,
+{
+    &&& if hops.len() == 0 { root == leaf } else { hops[0].0 == root && hops.last().2 == leaf }
+    &&& forall|i:int| 0 <= i < hops.len() ==> {
+        let hop = #[trigger] hops[i];
+        &&& (i > 0 ==> hops[i-1].2 == hop.0 && hops[i-1].1 < hop.1)
+        &&& exists|record:crate::ObjectRecord| #[trigger] load.ensures((owner,hop.0),Some(record))
+            && catalog_route(record,name,hop.2)
+            && hop.1 == vstd::bytes::spec_u64_from_le_bytes(record.contents().2.subrange(1,9))
+    }
+}
+
 /// Compose the owner-scoped walk with the stored-record decoder contracts.
 fn catalog_record_lookup<Load,Decode>(
     owner: &u64, root: crate::ObjectId, name: &crate::ContentName,
@@ -250,16 +266,23 @@ fn catalog_record_lookup<Load,Decode>(
         forall|bytes:&[u8],key:crate::ContentName|
             #[trigger] decode.ensures((bytes,),Some(key)) ==>
                 vstd::utf8::encode_utf8(key.spelling()) == bytes@,
-    ensures out matches Some((leaf,file)) ==> exists|record:crate::ObjectRecord|
-        #[trigger] load.ensures((owner,leaf),Some(record))
-        && catalog_leaf_file(record,name,file),
+    ensures out matches Some((leaf,file)) ==> {
+        &&& exists|record:crate::ObjectRecord| #[trigger] load.ensures((owner,leaf),Some(record))
+            && catalog_leaf_file(record,name,file)
+        &&& exists|hops:Seq<BranchHop>| #[trigger] recorded_catalog_path(load,owner,name,root,leaf,hops)
+    },
 {
     let read = |principal:&u64,id:crate::ObjectId,key:&crate::ContentName|
         -> (step: Result<crate::catalog_leaf_reference::LookupStep<(u64,crate::ObjectId),crate::ObjectId>,()>)
         requires principal == owner, key == name,
-        ensures step matches Ok(crate::catalog_leaf_reference::LookupStep::Done(Some(file))) ==> exists|record:crate::ObjectRecord|
-            #[trigger] load.ensures((principal,id),Some(record))
-            && catalog_leaf_file(record,key,file),
+        ensures
+            step matches Ok(crate::catalog_leaf_reference::LookupStep::Done(Some(file))) ==>
+                exists|record:crate::ObjectRecord| #[trigger] load.ensures((principal,id),Some(record))
+                    && catalog_leaf_file(record,key,file),
+            step matches Ok(crate::catalog_leaf_reference::LookupStep::Branch((bit,child))) ==>
+                exists|record:crate::ObjectRecord| #[trigger] load.ensures((principal,id),Some(record))
+                    && catalog_route(record,key,child)
+                    && bit == vstd::bytes::spec_u64_from_le_bytes(record.contents().2.subrange(1,9)),
     {
         let record = load(principal,id).ok_or(())?;
         let bytes = record.canonical_bytes();
@@ -277,7 +300,24 @@ fn catalog_record_lookup<Load,Decode>(
             _ => Err(()),
         }
     };
-    catalog_walk(owner,root,name,read)
+    let out = catalog_walk(owner,root,name,read);
+    proof {
+        if let Some((leaf,file)) = out {
+            let hops = choose|hops:Seq<BranchHop>| #[trigger] observed_catalog_path(read,owner,name,root,leaf,hops);
+            assert forall|i:int| 0 <= i < hops.len() implies {
+                let hop = #[trigger] hops[i];
+                exists|record:crate::ObjectRecord| #[trigger] load.ensures((owner,hop.0),Some(record))
+                    && catalog_route(record,name,hop.2)
+                    && hop.1 == vstd::bytes::spec_u64_from_le_bytes(record.contents().2.subrange(1,9))
+            } by {
+                let hop = hops[i];
+                assert(read.ensures((owner,hop.0,name),
+                    Ok(crate::catalog_leaf_reference::LookupStep::Branch((hop.1,hop.2)))));
+            };
+            assert(recorded_catalog_path(load,owner,name,root,leaf,hops));
+        }
+    }
+    out
 }
 
 }

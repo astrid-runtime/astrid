@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog record walk reports a bit detached from the loaded branch",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "Ok(crate::catalog_leaf_reference::LookupStep::Branch((bit,child)))\n            },",
+            "Ok(crate::catalog_leaf_reference::LookupStep::Branch((0,child)))\n            },",
+        ),
+    )
+    yield (
         "catalog walk loses a hop from the observed path",
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(
