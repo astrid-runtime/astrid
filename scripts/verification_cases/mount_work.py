@@ -33,6 +33,15 @@ def consumer_defects():
         ),
     )
     yield (
+        "catalog cache probe changes the captured record key",
+        Path("verification/hosted_catalog_charge/captured_source.rs"),
+        lambda source: replace_once(
+            source,
+            "                *cache_owner,*p,*cache_key,key,Arc::clone(cached),lifecycle,recovery,0,0,",
+            "                *cache_owner,*p,*cache_key,*cache_key,Arc::clone(cached),lifecycle,recovery,0,0,",
+        ),
+    )
+    yield (
         "cold catalog branch reads a different retained object",
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(

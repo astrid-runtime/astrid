@@ -3,6 +3,8 @@ use crate::catalog_summary::CatalogSummary;
 use crate::quota_transition::{self, Refusal};
 use vstd::prelude::*;
 
+mod captured_source;
+
 verus! {
 fn extend(branch: CatalogSummary, name: &[u8], logical: u64) -> (out: Option<CatalogSummary>)
     ensures
@@ -863,6 +865,20 @@ fn enter_recorded_catalog_branch<Fetch,E>(
     enter_catalog_branch(stack,seen,left,right,bit)
 }
 
+proof fn preserve_record_contents(first:&crate::ObjectRecord,middle:&crate::ObjectRecord,last:&crate::ObjectRecord)
+    requires first.same_contents(middle), middle.same_contents(last),
+    ensures first.same_contents(last),
+{
+    let a = first.contents().3;
+    let b = middle.contents().3;
+    let c = last.contents().3;
+    assert forall|i:int| 0 <= i < a.len() implies
+        (#[trigger] a[i]).fields() == (#[trigger] c[i]).fields() by {
+        assert(a[i].fields() == b[i].fields());
+        assert(b[i].fields() == c[i].fields());
+    };
+}
+
 /// Schedule a retained catalog branch using the checked cold arena read.
 fn enter_recovered_catalog_branch<M,H,I>(
     stack:&mut Vec<CatalogVisit<BranchChildren>>, seen:&mut std::collections::BTreeSet<crate::ObjectId>,
@@ -904,16 +920,7 @@ fn enter_recovered_catalog_branch<M,H,I>(
                 assert(row.same_contents(&*cached));
                 let retained = recovered.records@[id];
                 assert(cached.same_contents(&retained));
-                assert(row.same_contents(&retained)) by {
-                    let a = row.contents().3;
-                    let b = cached.contents().3;
-                    let c = retained.contents().3;
-                    assert forall|i:int| 0 <= i < a.len() implies
-                        (#[trigger] a[i]).fields() == (#[trigger] c[i]).fields() by {
-                        assert(a[i].fields() == b[i].fields());
-                        assert(b[i].fields() == c[i].fields());
-                    };
-                };
+                preserve_record_contents(row,&*cached,&retained);
             }
         }
         out
