@@ -597,14 +597,37 @@ fn flush_committed_mount_reply(
     Some((ack,sent))
 }
 
+// Select the decoded journal owner's entry from the retained startup table.
+fn recovered_mount_owner_root<P:Ord,K:FnOnce(&[u8])->P>(
+    loaded:&crate::hosted_recovered_roots::Loaded<P>, name:&[u8], key_of:K,
+    Ghost(owner):Ghost<P>,
+) -> (root:Option<crate::RootState>)
+    requires
+        vstd::std_specs::btree::btree_map_inv(&loaded.roots),
+        vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        key_of.requires((name,)),
+        forall|key:P| #[trigger] key_of.ensures((name,),key) ==> key == owner,
+        loaded.roots@ == loaded.history@.map_values(|entry:(crate::RootState,u64)| entry.0),
+    ensures root == if loaded.history@.contains_key(owner) {
+        Some(loaded.history@[owner].0)
+    } else { None },
+{
+    let key = key_of(name);
+    match loaded.roots.get(&key) {
+        Some(root) => Some(*root),
+        None => None,
+    }
+}
+
 /// Build, serialize and frame a written reply before admitting its flush.
-fn flush_serialized_mount_write<V1,V2>(
+fn flush_serialized_mount_write<P:Ord,K:FnOnce(&[u8])->P,V1,V2>(
     gate:&mut crate::runtime_work_state::State,
     deadline:storage_callback::IdleDeadline<u64>,lease:u64,correlation:u64,
     row:(u64,Result<crate::commit_outcome::CommitOutcome,u64>),selected:u64,
     interrupted:bool,extent:u64,
     held:crate::ObjectId, observed:Option<crate::ObjectId>,
-    prior:crate::RootState,recovered:Option<crate::RootState>,
+    prior:crate::RootState,loaded:&crate::hosted_recovered_roots::Loaded<P>,
+    key_of:K,Ghost(owner):Ghost<P>,
     journal:Option<(&[u8],&[u8],crate::root_wire::Scheme)>,
     version:crate::mount_wire_reply::StorageFilesystemReplyVersion,request:String,
     v1:V1,v2:V2,limit:usize,writes:&[MountReplyWake<usize>],flushes:&[MountReplyWake<()>],
@@ -612,6 +635,13 @@ fn flush_serialized_mount_write<V1,V2>(
     where V1:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV1)->Result<Vec<u8>,u8>,
         V2:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV2)->Result<Vec<u8>,u8>,
     requires
+        vstd::std_specs::btree::btree_map_inv(&loaded.roots),
+        vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        loaded.roots@ == loaded.history@.map_values(|entry:(crate::RootState,u64)| entry.0),
+        forall|name:&[u8]| (journal matches Some((_,expected,_)) && name@ == expected@)
+            ==> #[trigger] key_of.requires((name,)),
+        forall|name:&[u8],key:P| #[trigger] key_of.ensures((name,),key)
+            && (journal matches Some((_,expected,_)) && name@ == expected@) ==> key == owner,
         journal matches Some((body,name,scheme)) && row.1 matches Ok(receipt) ==>
             name.len() < u64::MAX && body@ == crate::journal_transition::wire(
                 name@,scheme,Some(prior),receipt.binding().0,
@@ -625,6 +655,9 @@ fn flush_serialized_mount_write<V1,V2>(
             && (row.1 matches Ok(receipt)
                 && receipt.binding().0.generation.value() as int == prior.generation.value() as int + 1)),
         out.2 matches Some(decision) ==> {
+            let recovered = if loaded.history@.contains_key(owner) {
+                Some(loaded.history@[owner].0)
+            } else { None };
             &&& (decision is Apply) == (recovered == Some(prior))
             &&& (decision is AlreadyPublished) == (recovered == Some(row.1.unwrap().binding().0))
             &&& (decision is Conflict) == (recovered != Some(prior)
@@ -681,6 +714,9 @@ fn flush_serialized_mount_write<V1,V2>(
             (Ok(receipt),Some((body,name,scheme))) => {
                 let decoded = crate::hosted_acknowledged_root::parse_written(
                     body,name,scheme,Some(prior),receipt.root(),
+                );
+                let recovered = recovered_mount_owner_root(
+                    loaded,decoded.principal.as_slice(),key_of,Ghost(owner),
                 );
                 crate::lease_model::replay::mount_root_replay_preserves_the_admitted_transition(
                     held,observed,decoded.expected.unwrap(),receipt,recovered,

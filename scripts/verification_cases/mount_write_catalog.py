@@ -7,6 +7,15 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount replay ignores the decoded owner's retained root",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "    match loaded.roots.get(&key) {",
+            "    match None::<&crate::RootState> {",
+        ),
+    )
+    yield (
         "mount recovery drops the committed transition when the reply waiter is interrupted",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
