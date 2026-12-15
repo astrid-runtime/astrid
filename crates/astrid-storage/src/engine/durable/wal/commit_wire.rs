@@ -33,9 +33,11 @@ pub(crate) struct WalCommitDescriptor {
 
 impl WalCommitDescriptor {
     #[cfg(verus_keep_ghost)]
-    pub(super) fn publication(&self) -> (out:(u64,Marker))
-        ensures out == (self.begin,self.marker),
-    { (self.begin,self.marker) }
+    pub(super) fn publication(&self) -> (out:(u64,Option<u64>,Marker))
+        ensures out.0 == self.begin && out.2 == self.marker,
+            out.1.is_some() == (self.offset as int + self.length <= u64::MAX),
+            out.1 matches Some(end) ==> end == self.offset as int + self.length,
+    { (self.begin,self.offset.checked_add(self.length),self.marker) }
 }
 
 pub(super) enum Mismatch { Sequence, Logical, Objects, Roots, Bytes, Digest }

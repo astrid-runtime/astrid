@@ -95,7 +95,8 @@ def consumer_defects():
     yield (
         "WAL descriptor uses the Commit offset as the transaction start",
         Path("crates/astrid-storage/src/engine/durable/wal/commit_wire.rs"),
-        lambda s: replace_once(s, "{ (self.begin,self.marker) }", "{ (self.offset,self.marker) }"),
+        lambda s: replace_once(s, "{ (self.begin,self.offset.checked_add(self.length),self.marker) }",
+            "{ (self.offset,self.offset.checked_add(self.length),self.marker) }"),
     )
 
     member = Path("verification/hosted_committed_wal_root.rs")
@@ -103,7 +104,9 @@ def consumer_defects():
         ("transaction cursor", "scan_transaction(stream,start,limit,chunk_size", "scan_transaction(stream,0,limit,chunk_size"),
         ("publication start", "if start as u64 != publication.0 {return None;}",
          "if false {return None;}"),
-        ("publication marker", "if !scan.marker.matches_publication(&publication.1) {return None;}",
+        ("publication end", "if publication.1 != Some(scan.end as u64) {return None;}",
+         "if false {return None;}"),
+        ("publication marker", "if !scan.marker.matches_publication(&publication.2) {return None;}",
          "if false {return None;}"),
         ("released index", "replay_member(history,&scan,index,Ghost(stream@)", "replay_member(history,&scan,0,Ghost(stream@)"),
         ("start", "offset as u64,decoded,encoded", "r.next as u64,decoded,encoded"),
