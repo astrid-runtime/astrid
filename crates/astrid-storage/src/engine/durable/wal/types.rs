@@ -89,14 +89,6 @@ impl WalOffset {
     pub(super) const fn get(self) -> u64 {
         self.0
     }
-
-    /// Advance by a bounded record length without wrapping.
-    pub(super) const fn checked_add(self, length: WalLength) -> Option<Self> {
-        match self.0.checked_add(length.0) {
-            Some(value) => Some(Self(value)),
-            None => None,
-        }
-    }
 }
 
 /// Validated scanner state for resuming appends at a clean EOF or truncatable

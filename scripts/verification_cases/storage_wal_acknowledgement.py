@@ -7,6 +7,12 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "WAL append drops the physical record bytes",
+        Path("crates/astrid-storage/src/engine/durable/frontier.rs"),
+        lambda s: replace_once(s, "match sink.append_record(record) {",
+            "match sink.append_record(&[]) {"),
+    )
+    yield (
         "WAL group sync releases descriptors after a count mismatch",
         Path("crates/astrid-storage/src/engine/durable/frontier.rs"),
         lambda s: replace_once(s, "if usize::try_from(count).ok()!=Some(descriptors.len()) || descriptors.len()!=accepted {",

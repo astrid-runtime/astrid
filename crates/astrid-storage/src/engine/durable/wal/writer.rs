@@ -1,4 +1,5 @@
 use super::super::frontier::{CheckpointError, PublicationError, checkpoint_io, sync_pending};
+use super::super::frontier::{WalAppendError, append_at_end};
 use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::marker::PhantomData;
@@ -503,22 +504,22 @@ where
 
     fn append_encoded(&mut self, encoded: &[u8]) -> Result<WalOffset, WalError> {
         let offset = self.append_offset;
-        let encoded_length = encoded_length(encoded)?;
-        let next_offset = offset
-            .checked_add(encoded_length)
-            .ok_or(WalError::CountOverflow {
-                field: "WAL append offset",
-            })?;
-        if let Err(source) =
-            super::super::frontier::WalOutput::append_record(&mut self.sink, encoded)
-        {
-            self.poisoned = true;
-            return Err(WalError::Io {
-                operation: "append ASTWAL2 record",
-                source,
-            });
-        }
-        self.append_offset = next_offset;
+        let next = match append_at_end(&mut self.sink, offset.get(), encoded) {
+            Ok(next) => next,
+            Err(WalAppendError::Offset) => {
+                return Err(WalError::CountOverflow {
+                    field: "WAL append offset",
+                });
+            },
+            Err(WalAppendError::Write(source)) => {
+                self.poisoned = true;
+                return Err(WalError::Io {
+                    operation: "append ASTWAL2 record",
+                    source,
+                });
+            },
+        };
+        self.append_offset = WalOffset::new(next);
         Ok(offset)
     }
 

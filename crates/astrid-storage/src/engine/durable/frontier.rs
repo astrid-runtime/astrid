@@ -196,6 +196,28 @@ pub(super) trait WalOutput {
                 final(self).buffered_image()==old(self).buffered_image()+bytes@;
 }
 
+pub(super) enum WalAppendError<E> { Offset, Write(E) }
+
+/// Check the physical extent before appending the exact record bytes.
+pub(super) fn append_at_end<S:WalOutput>(sink:&mut S,offset:u64,record:&[u8])
+    -> (out:Result<u64,WalAppendError<S::Error>>)
+    requires old(sink).at_end(), old(sink).buffered_image().len()==offset,
+    ensures final(sink).wal_target()==old(sink).wal_target(),
+        match out {
+            Ok(end)=>end==offset as int+record.len() && final(sink).at_end()
+                && final(sink).buffered_image()==old(sink).buffered_image()+record@,
+            Err(WalAppendError::Offset)=>offset as int+record.len()>u64::MAX && *final(sink)==*old(sink),
+            Err(WalAppendError::Write(error))=>old(sink).append_error(error),
+        },
+{
+    let length=u64::try_from(record.len()).map_err(|_| WalAppendError::Offset)?;
+    let end=offset.checked_add(length).ok_or(WalAppendError::Offset)?;
+    match sink.append_record(record) {
+        Ok(())=>Ok(end),
+        Err(error)=>Err(WalAppendError::Write(error)),
+    }
+}
+
 #[cfg(verus_keep_ghost)]
 pub(super) type CanonicalImages = Map<super::recovery_barrier::Target, Seq<u8>>;
 

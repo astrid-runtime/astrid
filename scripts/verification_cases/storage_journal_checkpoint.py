@@ -226,8 +226,8 @@ def consumer_defects():
     batch_writer = Path("verification/hosted_wal_batch_writer.rs")
     for label, clause, weakness in [
         ("object ordinal", "o.encoding.flag(),sequence,count as u64,o.body.len()", "o.encoding.flag(),sequence,0,o.body.len()"),
-        ("submitted interval", "wal.append_record(&stream[start..end])", "wal.append_record(&stream[..end])"),
-        ("commit frame", "wal.append_record(&stream[start..])", "wal.append_record(&stream[start..start])"),
+        ("submitted interval", "base+start as u64,&stream[start..end]", "base+start as u64,&stream[..end]"),
+        ("commit frame", "base+start as u64,&stream[start..]", "base+start as u64,&stream[start..start]"),
         ("captured offset", "start:base+(row.next-72-row.body.len()) as u64", "start:base+row.next as u64"),
         ("stable readback", "ensures out.1@==stream@ && out.0.image()", "ensures true && out.0.image()"),
     ]:

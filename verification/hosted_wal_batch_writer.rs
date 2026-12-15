@@ -265,8 +265,9 @@ proof fn located(rows:Seq<Record>,states:Seq<Counts>,kind:WalRecordKind,c:Seq<Ca
 }
 
 /// Submit one slice per physical frame, including the trailing Commit frame.
-fn submit_frames<S:crate::group_frontier::BufferedWal>(sink:S,stream:&[u8],ends:&[usize],last:usize) -> (wal:S)
+fn submit_frames<S:crate::group_frontier::BufferedWal>(sink:S,stream:&[u8],ends:&[usize],last:usize,base:u64) -> (wal:S)
     requires sink.at_end(),ends.len()>0,ends@.last()==last,last<stream.len(),
+        sink.buffered_image().len()==base,base as int+stream.len()<=u64::MAX,
         forall|j:int| 0<=j<ends.len() ==> 0<(#[trigger] ends@[j])<=last && (j>0 ==> ends@[j-1]<ends@[j]),
         forall|s:S,e:S::Error| s.wal_target()==sink.wal_target() ==> !#[trigger] s.append_error(e),
     ensures wal.wal_target()==sink.wal_target(),wal.buffered_image()==sink.buffered_image()+stream@,
@@ -282,17 +283,18 @@ fn submit_frames<S:crate::group_frontier::BufferedWal>(sink:S,stream:&[u8],ends:
             forall|j:int| 0<=j<ends.len() ==> 0<(#[trigger] ends@[j])<=last &&
                 (j>0 ==> ends@[j-1]<ends@[j]),
             last<stream.len(),wal.at_end(),wal.wal_target()==wal_id,
+            prior.len()==base,base as int+stream.len()<=u64::MAX,
             wal.buffered_image()==prior+stream@.take(start as int),
             forall|s:S,e:S::Error| s.wal_target()==wal_id ==> !#[trigger] s.append_error(e),
         decreases ends.len()-i,
     {
         let end=ends[i];
-        wal.append_record(&stream[start..end]).ok().unwrap();
+        crate::group_frontier::append_at_end(&mut wal,base+start as u64,&stream[start..end]).ok().unwrap();
         assert(wal.buffered_image() =~= prior+stream@.take(end as int));
         start=end;
         i+=1;
     }
-    wal.append_record(&stream[start..]).ok().unwrap();
+    crate::group_frontier::append_at_end(&mut wal,base+start as u64,&stream[start..]).ok().unwrap();
     assert(wal.buffered_image() =~= prior+stream@);
     wal
 }
@@ -397,7 +399,7 @@ fn acknowledge<S:crate::group_frontier::BufferedWal,M:crate::positional_read::Me
     ensures out.1@==stream@ && out.0.image()==sink.buffered_image()+stream@ && (target@)(out.0)==sink.wal_target(),
 {
     let ghost prior=sink.buffered_image();
-    let wal=submit_frames(sink,stream,ends,last);
+    let wal=submit_frames(sink,stream,ends,last,base);
     sync_and_read(wal,stream,base,reopen,target,Ghost(prior)).unwrap()
 }
 
