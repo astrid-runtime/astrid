@@ -155,15 +155,15 @@ fn mount_reply_write_trace(prefix: &[u8; 4], body: &[u8], counts: &[usize])
 
 // One transcript entry for each synchronous wake, including Pending and a
 // waiter dropped before polling. The native adapters supply these observations.
-struct MountReplyWake {
+struct MountReplyWake<T> {
     cancelled: bool,
     sealed: bool,
     within_idle: bool,
     now: Option<u64>,
-    count: Option<usize>,
+    ready: Option<T>,
 }
 
-impl MountReplyWake {
+impl<T> MountReplyWake<T> {
     spec fn permits(&self, expires: u64) -> bool {
         !self.cancelled && !self.sealed && (storage_callback::ClockObservation {
             within_idle: self.within_idle, now: self.now, expires,
@@ -176,14 +176,17 @@ impl MountReplyWake {
 fn flush_mount_reply_wakes(
     gate: &mut crate::runtime_work_state::State,
     deadline: &mut storage_callback::IdleDeadline<u64>,
-    prefix: &[u8; 4], body: &[u8], writes: &[MountReplyWake], flush: &MountReplyWake,
+    prefix: &[u8; 4], body: &[u8], writes: &[MountReplyWake<usize>], flushes: &[MountReplyWake<()>],
 ) -> (result: Option<Ghost<Seq<u8>>>)
     ensures
         result matches Some(sent) ==> {
             &&& sent@ == prefix@ + body@
             &&& !old(gate).parts().0 && !final(gate).parts().0
             &&& old(deadline).monotonic.is_some()
-            &&& flush.permits(old(deadline).epoch_secs)
+            &&& flushes@.len() > 0
+            &&& forall|i: int| 0 <= i < flushes@.len() ==>
+                (#[trigger] flushes@[i]).permits(old(deadline).epoch_secs)
+                && flushes@[i].ready.is_some() == (i + 1 == flushes@.len())
             &&& forall|i: int| 0 <= i < writes@.len()
                 ==> (#[trigger] writes@[i]).permits(old(deadline).epoch_secs)
         },
@@ -208,7 +211,7 @@ fn flush_mount_reply_wakes(
         let offered = cursor.next()?;
         gate.while_open(|| ())?;
         let count = deadline.observe_then_poll(wake.within_idle,wake.now,
-            || -> (sample: Option<usize>) ensures sample == wake.count { wake.count })?;
+            || -> (sample: Option<usize>) ensures sample == wake.ready { wake.ready })?;
         assert(!wake.sealed);
         assert(wake.permits(deadline.epoch_secs));
         if let Some(count) = count {
@@ -231,14 +234,53 @@ fn flush_mount_reply_wakes(
             cursor = advanced;
         }
     }
-    if cursor.next().is_some() || flush.cancelled { return None; }
-    if flush.sealed { gate.close(); }
-    gate.while_open(|| ())?;
-    deadline.observe_then_poll(flush.within_idle,flush.now,|| ())?;
-    assert(!flush.sealed);
-    assert(flush.permits(deadline.epoch_secs));
+    if cursor.next().is_some() { return None; }
     assert(sent =~= frame);
-    Some(Ghost(sent))
+    for i in 0..flushes.len()
+        invariant
+            sent == prefix@ + body@,
+            !gate.parts().0 ==> !old(gate).parts().0,
+            deadline.monotonic.is_some() ==> old(deadline).monotonic.is_some(),
+            deadline.epoch_secs == old(deadline).epoch_secs,
+            forall|j: int| 0 <= j < writes@.len()
+                ==> (#[trigger] writes@[j]).permits(deadline.epoch_secs),
+            forall|j: int| 0 <= j < i ==> (#[trigger] flushes@[j]).permits(deadline.epoch_secs)
+                && flushes@[j].ready.is_none(),
+    {
+        let flush = &flushes[i];
+        if flush.cancelled { return None; }
+        if flush.sealed { gate.close(); }
+        gate.while_open(|| ())?;
+        let ready = deadline.observe_then_poll(flush.within_idle,flush.now,
+            || -> (sample: Option<()>) ensures sample == flush.ready { flush.ready })?;
+        assert(!flush.sealed);
+        assert(flush.permits(deadline.epoch_secs));
+        if ready.is_some() {
+            if i + 1 != flushes.len() { return None; }
+            assert(!gate.parts().0 && !old(gate).parts().0);
+            assert(deadline.monotonic.is_some() && old(deadline).monotonic.is_some());
+            assert(flushes@.len() == flushes.len());
+            assert(flushes@[i as int].ready.is_some());
+            assert forall|j: int| 0 <= j < flushes@.len() implies
+                (#[trigger] flushes@[j]).permits(old(deadline).epoch_secs)
+                    && flushes@[j].ready.is_some() == (j + 1 == flushes@.len()) by {
+                if j == i {
+                    assert(flushes@[j] == *flush);
+                } else {
+                    assert(j < i);
+                    assert(flushes@[j].ready.is_none());
+                }
+            }
+            assert(sent == prefix@ + body@);
+            assert(0 < flushes@.len());
+            assert forall|j: int| 0 <= j < writes@.len() implies
+                (#[trigger] writes@[j]).permits(old(deadline).epoch_secs) by {
+                assert(writes@[j].permits(deadline.epoch_secs));
+            }
+            return Some(Ghost(sent));
+        }
+    }
+    None
 }
 
 // Even a completely written frame still needs an open work gate at flush.
@@ -483,7 +525,7 @@ fn flush_serialized_mount_write<V1,V2>(
     row:(u64,Result<crate::commit_outcome::CommitOutcome,u64>),selected:u64,
     interrupted:bool,extent:u64,
     version:crate::mount_wire_reply::StorageFilesystemReplyVersion,request:String,
-    v1:V1,v2:V2,limit:usize,writes:&[MountReplyWake],flush:&MountReplyWake,
+    v1:V1,v2:V2,limit:usize,writes:&[MountReplyWake<usize>],flushes:&[MountReplyWake<()>],
 ) -> (out:Result<Option<((u64,u64,crate::RootState,u64),Ghost<Seq<u8>>)>,u8>)
     where V1:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV1)->Result<Vec<u8>,u8>,
         V2:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV2)->Result<Vec<u8>,u8>,
@@ -496,7 +538,10 @@ fn flush_serialized_mount_write<V1,V2>(
         &&& !old(gate).parts().0 && !final(gate).parts().0
         &&& !interrupted && selected == row.0
         &&& old(deadline).monotonic.is_some()
-        &&& flush.permits(old(deadline).epoch_secs)
+        &&& flushes@.len() > 0
+        &&& forall|i: int| 0 <= i < flushes@.len() ==>
+            (#[trigger] flushes@[i]).permits(old(deadline).epoch_secs)
+            && flushes@[i].ready.is_some() == (i + 1 == flushes@.len())
         &&& forall|i:int| 0 <= i < writes@.len()
             ==> (#[trigger] writes@[i]).permits(old(deadline).epoch_secs)
         &&& row.1 matches Ok(receipt) && ack == (lease,correlation,receipt.binding().0,extent)
@@ -541,7 +586,7 @@ fn flush_serialized_mount_write<V1,V2>(
     let body = envelope.serialize_with(v1,v2)?;
     let ghost serialized = body;
     let Ok((prefix,framed)) = storage_callback::prepare_reply_frame(body,limit) else { return Err(0); };
-    let Some(sent) = flush_mount_reply_wakes(gate,deadline,&prefix,framed.as_slice(),writes,flush)
+    let Some(sent) = flush_mount_reply_wakes(gate,deadline,&prefix,framed.as_slice(),writes,flushes)
     else { return Ok(None); };
     assert(serialized@ == framed@);
     assert(storage_callback::frame_prefix(serialized@.len() as u32) + serialized@ == sent@);
