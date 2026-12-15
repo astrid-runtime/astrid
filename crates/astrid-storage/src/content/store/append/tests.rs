@@ -12,7 +12,7 @@ fn unverified_append_leaves_source_untouched_for_streaming_fallback() {
     let owner = "alice".to_owned();
     let name = ContentName::new("file").unwrap();
     store.put(&owner, &name, b"old").unwrap();
-    assert!(!store.try_append(&owner, &name, 3, b"new").unwrap());
+    assert!(!store.try_append(&owner, &name, 3, None, b"new").unwrap());
     assert_eq!(store.read(&owner, &name).unwrap().unwrap(), b"old");
 }
 
@@ -61,6 +61,49 @@ fn conditional_append_rejects_changed_file_but_allows_unrelated_catalog_changes(
     assert_eq!(engine.root(&owner), root);
     assert_eq!(engine.object_count(), objects);
     assert_eq!(store.read(&owner, &name).unwrap().unwrap(), b"NEW");
+}
+
+#[test]
+fn conditional_stream_replacement_keeps_a_same_length_peer_write() {
+    use std::io::{self, Read};
+
+    struct OnRead<F, R>(Option<F>, R);
+    impl<F: FnOnce(), R: Read> Read for OnRead<F, R> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if let Some(run) = self.0.take() {
+                run();
+            }
+            self.1.read(buffer)
+        }
+    }
+
+    let engine = Arc::new(InMemoryEngine::new(Blake3ObjectIdentityV1));
+    let store = PrincipalContentStore::from_engine(Arc::clone(&engine));
+    let owner = "alice".to_owned();
+    let name = ContentName::new("file").unwrap();
+    store.put(&owner, &name, b"base").unwrap();
+    let held = store.open_read(&owner, &name).unwrap().unwrap();
+    let expected = held.descriptor().file();
+    store
+        .put(&owner, &ContentName::new("other").unwrap(), b"unrelated")
+        .unwrap();
+    store
+        .replace_streaming(&owner, &name, expected, &b"next"[..])
+        .unwrap();
+
+    let held = store.open_read(&owner, &name).unwrap().unwrap();
+    let reader = OnRead(
+        Some(|| {
+            store.put(&owner, &name, b"peer").unwrap();
+            assert_eq!(held.read().unwrap(), b"next");
+        }),
+        &b"lost"[..],
+    );
+    assert!(matches!(
+        store.replace_streaming(&owner, &name, held.descriptor().file(), reader),
+        Err(PrincipalContentError::BatchPreconditionFailed)
+    ));
+    assert_eq!(store.read(&owner, &name).unwrap().unwrap(), b"peer");
 }
 
 #[test]

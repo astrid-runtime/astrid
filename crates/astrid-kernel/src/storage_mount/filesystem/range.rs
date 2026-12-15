@@ -20,14 +20,15 @@ pub(super) fn replace(
     // per-callback byte budget: a tiny resize must not hold the shared mutation
     // lock while generating unbounded bytes. This is not a total file-size cap.
     super::super::lease_authority::callback::publish_replacement(
-        path,
+        &(path, original.object()),
         (old_length, new_length, offset),
         data,
         STORAGE_FILESYSTEM_MAX_IO_BYTES,
         || FilesystemError::InvalidPath(path.as_str().to_owned()),
-        |path, old_length, new_length, offset, data| {
-            filesystem.write_streaming(
+        |&(path, expected), old_length, new_length, offset, data| {
+            filesystem.replace_streaming(
                 path,
+                expected,
                 Replacement {
                     original,
                     old_length,
@@ -230,6 +231,10 @@ mod tests {
         stream.read_to_end(&mut rest).unwrap();
         assert_eq!(first, *b"a");
         assert_eq!(rest, b"Xcd");
+        assert!(replace(&filesystem, &path, &original, 4, 1, b"X").is_err());
+        assert!(
+            CallbackFilesystem::try_append(&filesystem, &path, original.object(), 4, b"!").is_err()
+        );
         assert_eq!(filesystem.read(&path, 0, 4).unwrap(), b"wxyz");
     }
 

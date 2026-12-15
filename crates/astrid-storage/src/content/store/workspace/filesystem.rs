@@ -171,6 +171,26 @@ where
             .write_streaming(&self.owner, self.branch, &path.file_name()?, source)
     }
 
+    /// Replace a branch file only while it still names the held object.
+    pub fn replace_streaming<R: std::io::Read>(
+        &self,
+        path: &FilesystemPath,
+        expected: crate::storage_model::ObjectId,
+        source: R,
+    ) -> Result<(), WorkspaceBranchError> {
+        self.require_parent(path)?;
+        if self.directory_exists(path)? {
+            return Err(FilesystemError::IsDirectory(path.clone()).into());
+        }
+        self.branches.replace_streaming(
+            &self.owner,
+            self.branch,
+            &path.file_name()?,
+            expected,
+            source,
+        )
+    }
+
     /// Create an explicit empty directory marker.
     pub fn create_dir(&self, path: &FilesystemPath) -> Result<(), WorkspaceBranchError> {
         if path.as_str().is_empty() {

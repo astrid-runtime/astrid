@@ -48,15 +48,15 @@ fn replacement_stream_span_advances(
 
 // Publication must acknowledge the exact selected replacement or propagate failure.
 fn mount_replacement_reports_publication<P>(
-    path:&P,span:(u64,u64,u64),data:&[u8],budget:u64,result:Result<(),u8>,
+    path:&P,held:crate::ObjectId,span:(u64,u64,u64),data:&[u8],budget:u64,result:Result<(),u8>,
 ) -> (out:Result<(),u8>)
     ensures out == if (if span.2 <= span.1 {span.2} else {span.1}) as int
         <= span.0 as int + budget as int {result} else {Err(1)},
 {
-    storage_callback::publish_replacement(path,span,data,budget,
+    storage_callback::publish_replacement(&(path,held),span,data,budget,
         || -> (error:u8) ensures error == 1 { 1 },
-        |p:&P,old:u64,new:u64,offset:u64,patch:&[u8]| -> (out:Result<(),u8>)
-            requires p == path, (old,new,offset) == span, patch == data,
+        |target:&(&P,crate::ObjectId),old:u64,new:u64,offset:u64,patch:&[u8]| -> (out:Result<(),u8>)
+            requires *target == (path,held), (old,new,offset) == span, patch == data,
             ensures out == result,
         { result })
 }

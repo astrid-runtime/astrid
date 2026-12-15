@@ -17,12 +17,21 @@ where
         principal: &P,
         name: &ContentName,
         expected_length: u64,
+        expected_file: Option<crate::storage_model::ObjectId>,
         bytes: &[u8],
     ) -> Result<bool, PrincipalContentError> {
         let Some(handle) = self.open_read(principal, name)? else {
             return Err(PrincipalContentError::BatchPreconditionFailed);
         };
-        if handle.descriptor().logical_bytes() != expected_length {
+        let descriptor = handle.descriptor();
+        if descriptor.logical_bytes() != expected_length
+            || super::commit_candidate::catalog_write_root(
+                Some(handle.principal_root()),
+                expected_file,
+                Some(descriptor.file()),
+            )
+            .is_err()
+        {
             return Err(PrincipalContentError::BatchPreconditionFailed);
         }
         let Some(verified) = handle.verified() else {

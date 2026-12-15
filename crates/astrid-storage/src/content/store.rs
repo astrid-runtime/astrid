@@ -277,6 +277,28 @@ where
         }
     }
 
+    /// Stage a replacement and publish it only over the named expected file.
+    ///
+    /// # Errors
+    /// Returns source, quota or publication errors, including
+    /// `BatchPreconditionFailed` if the current name no longer selects the file.
+    pub fn replace_streaming<R: Read>(
+        &self,
+        principal: &P,
+        name: &ContentName,
+        expected_file: ObjectId,
+        source: R,
+    ) -> Result<ContentWriteOutcome, PrincipalContentError> {
+        let profile = ChunkingProfile::ASTRID_V1;
+        let (verified, records) =
+            if let Some((bound, limit)) = self.quota_staging_bound(principal)? {
+                self.stage_deferred_bounded(source, profile, bound, limit)?
+            } else {
+                self.stage_deferred(source, profile)?
+            };
+        self.publish_deferred_expected(principal, name, verified, &records, Some(expected_file))
+    }
+
     pub(crate) fn stage_streaming<R: Read>(
         &self,
         source: R,

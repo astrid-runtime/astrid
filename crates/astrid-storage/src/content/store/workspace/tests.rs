@@ -92,6 +92,64 @@ fn workspace_streaming_preserves_base_and_failed_source_does_not_publish() {
 }
 
 #[test]
+fn workspace_streaming_replacement_checks_original_object_after_staging() {
+    use std::io::{self, Read};
+
+    struct OnRead<F, R>(Option<F>, R);
+    impl<F: FnOnce(), R: Read> Read for OnRead<F, R> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if let Some(run) = self.0.take() {
+                run();
+            }
+            self.1.read(buffer)
+        }
+    }
+
+    let content = content();
+    let branches = WorkspaceBranchStore::new(Arc::clone(&content));
+    let owner = owner();
+    let name = ContentName::new("note").unwrap();
+    let original = content
+        .put(&owner, &name, b"base")
+        .unwrap()
+        .descriptor()
+        .file();
+    let id = WorkspaceUid::from_bytes([85; 16]);
+    branches.begin_with_uid(&owner, id).unwrap();
+    let unrelated = ContentName::new("other").unwrap();
+    branches
+        .write(&owner, id, &unrelated, b"unrelated")
+        .unwrap();
+
+    let mut replaced = false;
+    let reader = &b"next"[..];
+    branches
+        .replace_streaming(&owner, id, &name, original, reader)
+        .unwrap();
+    let current = branches
+        .describe_name(&owner, id, &name)
+        .unwrap()
+        .unwrap()
+        .file();
+
+    let reader = OnRead(
+        Some(|| {
+            branches.write(&owner, id, &name, b"peer").unwrap();
+            replaced = true;
+        }),
+        &b"lost"[..],
+    );
+    assert!(
+        branches
+            .replace_streaming(&owner, id, &name, current, reader)
+            .is_err()
+    );
+    assert!(replaced);
+    assert_eq!(branches.read(&owner, id, &name).unwrap().unwrap(), b"peer");
+    assert_eq!(content.read(&owner, &name).unwrap().unwrap(), b"base");
+}
+
+#[test]
 fn workspace_streaming_refuses_quota_without_replacing_the_file() {
     use std::io::Read;
     let content = content_with_quota(64);

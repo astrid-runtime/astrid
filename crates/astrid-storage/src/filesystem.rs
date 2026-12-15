@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 
 use crate::content::{ContentName, PrincipalContentError, PrincipalContentStore};
 use crate::engine::PrincipalProjectionEngine;
-use crate::storage_model::RootState;
+use crate::storage_model::{ObjectId, RootState};
 
 /// Directories confirmed against one principal-root generation.
 ///
@@ -351,6 +351,35 @@ where
         self.inner.write_streaming(&self.path(path)?, source)
     }
 
+    /// Replace a streamed file only while it still names the held object.
+    ///
+    /// # Errors
+    /// Returns a path, source, concurrent-change, quota, or storage error.
+    pub fn replace_streaming<R: Read>(
+        &self,
+        path: &FilesystemPath,
+        expected: ObjectId,
+        source: R,
+    ) -> Result<(), FilesystemError> {
+        self.inner
+            .replace_streaming(&self.path(path)?, expected, source)
+    }
+
+    /// Attempt append against the exact previously opened file.
+    ///
+    /// # Errors
+    /// Returns a path, concurrent-change, quota, or storage error.
+    pub fn try_append_held(
+        &self,
+        path: &FilesystemPath,
+        expected: ObjectId,
+        expected_length: u64,
+        bytes: &[u8],
+    ) -> Result<bool, FilesystemError> {
+        self.inner
+            .try_append_held(&self.path(path)?, expected, expected_length, bytes)
+    }
+
     /// Attempt a canonical append relative to the fixed subtree root.
     ///
     /// Returns false without mutation when the cached proof is unavailable.
@@ -602,6 +631,42 @@ where
         Ok(())
     }
 
+    /// Replace a streamed file only while it still names the held object.
+    ///
+    /// # Errors
+    /// Returns a path, source, concurrent-change, quota, or storage error.
+    pub fn replace_streaming<R: Read>(
+        &self,
+        path: &FilesystemPath,
+        expected: ObjectId,
+        source: R,
+    ) -> Result<(), FilesystemError> {
+        self.require_parent(path)?;
+        if self.directory_exists(path)? {
+            return Err(FilesystemError::IsDirectory(path.clone()));
+        }
+        let published = self
+            .content
+            .replace_streaming(&self.owner, &path.file_name()?, expected, source)?
+            .principal_root();
+        self.remember_directory_at(&path.parent(), published);
+        Ok(())
+    }
+
+    /// Attempt append against the exact previously opened file.
+    ///
+    /// # Errors
+    /// Returns a path, concurrent-change, quota, or storage error.
+    pub fn try_append_held(
+        &self,
+        path: &FilesystemPath,
+        expected: ObjectId,
+        expected_length: u64,
+        bytes: &[u8],
+    ) -> Result<bool, FilesystemError> {
+        self.try_append_inner(path, expected_length, Some(expected), bytes)
+    }
+
     /// Attempt an append without rereading unchanged verified chunk payloads.
     ///
     /// Returns false without mutation when no canonical proof is cached; callers
@@ -616,13 +681,27 @@ where
         expected_length: u64,
         bytes: &[u8],
     ) -> Result<bool, FilesystemError> {
+        self.try_append_inner(path, expected_length, None, bytes)
+    }
+
+    fn try_append_inner(
+        &self,
+        path: &FilesystemPath,
+        expected_length: u64,
+        expected: Option<ObjectId>,
+        bytes: &[u8],
+    ) -> Result<bool, FilesystemError> {
         self.require_parent(path)?;
         if self.directory_exists(path)? {
             return Err(FilesystemError::IsDirectory(path.clone()));
         }
-        Ok(self
-            .content
-            .try_append(&self.owner, &path.file_name()?, expected_length, bytes)?)
+        Ok(self.content.try_append(
+            &self.owner,
+            &path.file_name()?,
+            expected_length,
+            expected,
+            bytes,
+        )?)
     }
 
     /// Create an explicit empty directory.
