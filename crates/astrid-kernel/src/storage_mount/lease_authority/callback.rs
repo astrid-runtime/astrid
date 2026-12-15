@@ -735,6 +735,23 @@ impl OperationClass {
     }
 }
 
+/// Execute and account for one filesystem result under the worker's admission.
+pub(crate) fn complete_filesystem<P,G,T,S,E,Execute,Account>(
+    admission:(&P,&G),target:T,operation:Operation,class:OperationClass,
+    execute:Execute,account:Account,
+) -> (out:Result<S,E>)
+    where Execute:FnOnce(&P,&G,T,Operation)->Result<S,E>,
+        Account:FnOnce(Option<bool>),
+    requires execute.requires((admission.0,admission.1,target,operation)),
+        forall|result:Result<S,E>| #[trigger] execute.ensures((admission.0,admission.1,target,operation),result)
+            ==> account.requires((class.dirty_after(result.is_ok()),)),
+    ensures execute.ensures((admission.0,admission.1,target,operation),out),
+        account.ensures((class.dirty_after(out.is_ok()),),()),
+{
+    let result = execute(admission.0,admission.1,target,operation);
+    class.finish(result,account)
+}
+
 /// Queue a filesystem worker only with the fence required by this operation.
 pub(crate) fn prepare_worker<G,T,Matches>(guard: Option<G>, live_after_wait: bool,
     target: T, operation: Operation, matches: Matches)

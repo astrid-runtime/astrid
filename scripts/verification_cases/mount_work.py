@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount filesystem completion omits dirty accounting",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
+        lambda source: replace_once(
+            source,
+            "    class.finish(result,account)",
+            "    result",
+        ),
+    )
+    yield (
         "mount replacement emits zeroes over a patch span",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
         lambda source: replace_once(

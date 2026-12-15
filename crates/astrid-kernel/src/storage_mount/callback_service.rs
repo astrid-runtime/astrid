@@ -32,7 +32,7 @@ use tokio::sync::watch;
 
 use super::filesystem::{PrefixedFilesystem, execute_blocking};
 use super::lease_authority::callback::{
-    Admission, Admitted, Destinations, Effect, OperationClass, admit_request, prepare_worker,
+    Admission, Admitted, Destinations, Effect, admit_request, prepare_worker,
 };
 use super::lease_authority::{
     self, LeaseTarget, destination::Backend, subtree::BoundSubtree, worker::Worker,
@@ -323,8 +323,26 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
                 .acquire_and_run(
                     |(destination, _, _)| destination.lease.admit_effect(),
                     |permit, (destination, _, _)| permit.belongs_to(&destination.lease.callbacks),
-                    |_, _, (destination, operation, class)| {
-                        execute_prepared_filesystem(&destination, operation, class)
+                    |permit, guard, (destination, operation, class)| {
+                        let result = lease_authority::callback::complete_filesystem(
+                            (permit, guard),
+                            &destination,
+                            operation,
+                            class,
+                            |_, _, destination, operation| {
+                                execute_prepared_filesystem(destination, operation)
+                            },
+                            |update| {
+                                if let Some(dirty) = update {
+                                    destination.lease.dirty.store(dirty, Ordering::Release);
+                                }
+                            },
+                        );
+                        lease_authority::callback::render_result(
+                            result,
+                            StorageFilesystemOutcomeV1::Success,
+                            std::convert::identity,
+                        )
                     },
                 )
                 .1
@@ -338,31 +356,34 @@ async fn execute_operation(admission: CallbackAdmission<'_>) -> StorageFilesyste
 fn execute_prepared_filesystem(
     destination: &MountWorkerDestination<'_>,
     operation: StorageFilesystemOperationV1,
-    class: OperationClass,
-) -> StorageFilesystemOutcomeV1 {
-    let MountWorkerDestination {
-        lease: state,
-        target,
-        backing,
-    } = destination;
-    let (backing, backend) = target.backend_on(*backing, operation);
+) -> Result<StorageFilesystemSuccessV1, StorageFilesystemOutcomeV1> {
+    let (backing, backend) = destination
+        .target
+        .backend_on(destination.backing, operation);
     let Some(store) = &backing.store else {
-        return failure("unavailable", "native principal store is unavailable");
+        return Err(failure(
+            "unavailable",
+            "native principal store is unavailable",
+        ));
     };
     #[cfg(test)]
-    tokio::runtime::Handle::current().block_on(pause_worker_for_test(&state.effect_test_gate));
-    let result = match backend {
+    tokio::runtime::Handle::current()
+        .block_on(pause_worker_for_test(&destination.lease.effect_test_gate));
+    match backend {
         Backend::SystemProjection(operation) => {
             admin_projection::execute(&backing.home, store, operation)
         },
         Backend::InvalidPath => {
-            return failure("invalid-path", "storage mount path must be canonical");
+            return Err(failure(
+                "invalid-path",
+                "storage mount path must be canonical",
+            ));
         },
         Backend::ReadOnlyPublication => {
-            return failure(
+            return Err(failure(
                 "read-only",
                 "capsule publications require the capsule registry",
-            );
+            ));
         },
         Backend::Filesystem(LeaseTarget::OwnerRoot(owner), operation) => {
             let filesystem = AstridFilesystem::new(store.content(), owner.into());
@@ -381,15 +402,8 @@ fn execute_prepared_filesystem(
         Backend::Filesystem(LeaseTarget::Subtree(BoundSubtree::PrincipalHome(uid)), operation) => {
             execute_home_mount(store.content(), uid, operation)
         },
-    };
-    let result = class.finish(result, |update| {
-        if let Some(dirty) = update {
-            state.dirty.store(dirty, Ordering::Release);
-        }
-    });
-    lease_authority::callback::render_result(result, StorageFilesystemOutcomeV1::Success, |error| {
-        map_filesystem_error(&error)
-    })
+    }
+    .map_err(|error| map_filesystem_error(&error))
 }
 
 fn execute_home_mount(

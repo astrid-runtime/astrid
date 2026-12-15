@@ -291,7 +291,11 @@ fn mount_completion_preserves_backend_result<S, E, Account>(
         account.ensures((storage_callback::access_class(operation).dirty_after(result.is_ok()),), ()),
         result.is_err() ==> account.ensures((None,), ()),
 {
-    storage_callback::operation_class(&operation).finish(result, account)
+    let class = storage_callback::operation_class(&operation);
+    storage_callback::complete_filesystem((&(),&()),(),operation,class,
+        |_:&(),_:&(),_:(),_:StorageFilesystemOperationV1| -> (out:Result<S,E>)
+            ensures out == result,
+        { result }, account)
 }
 
 fn mount_completion_renders_the_original_backend_result<S, E, Account>(
