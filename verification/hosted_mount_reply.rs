@@ -195,18 +195,44 @@ fn renew_mount_reply_deadline(
     }
 }
 
+// The work fence wraps the sample and synchronous transport operation.
+fn poll_mount_reply_wake<T:Copy>(
+    gate:&crate::runtime_work_state::State,
+    deadline:storage_callback::IdleDeadline<u64>, wake:&MountReplyWake<T>,
+) -> (out:Option<(Option<T>,storage_callback::IdleDeadline<u64>)>)
+    ensures out matches Some((ready,held)) ==> !gate.parts().0 && wake.permits()
+        && deadline.monotonic.is_some() && held.monotonic == deadline.monotonic
+        && held.epoch_secs == deadline.epoch_secs && ready == wake.ready,
+{
+    if wake.cancelled || wake.sealed || wake.cutoff != deadline.epoch_secs { return None; }
+    gate.while_open(|| -> (out:Option<(Option<T>,storage_callback::IdleDeadline<u64>)>)
+        ensures out matches Some((ready,held)) ==> wake.permits()
+            && deadline.monotonic.is_some() && held.monotonic == deadline.monotonic
+            && held.epoch_secs == deadline.epoch_secs && ready == wake.ready,
+    {
+        let mut held = deadline;
+        let observed = held.sample_then_poll(
+            |_:Option<u64>| -> (reading:(bool,Option<u64>))
+                ensures reading == (wake.within_idle,wake.now),
+            { (wake.within_idle,wake.now) },
+            || -> (observed:Option<T>) ensures observed == wake.ready { wake.ready },
+        )?;
+        Some((observed,held))
+    })?
+}
+
 // Each wake is gated before it can advance the cursor. The flush uses the
 // same gate and deadline even if earlier wakes had already sent every byte.
 fn flush_mount_reply_wakes(
     gate: &mut crate::runtime_work_state::State,
-    deadline: &mut storage_callback::IdleDeadline<u64>,
+    initial_deadline: storage_callback::IdleDeadline<u64>,
     prefix: &[u8; 4], body: &[u8], writes: &[MountReplyWake<usize>], flushes: &[MountReplyWake<()>],
 ) -> (result: Option<Ghost<Seq<u8>>>)
     ensures
         result matches Some(sent) ==> {
             &&& sent@ == prefix@ + body@
             &&& !old(gate).parts().0 && !final(gate).parts().0
-            &&& old(deadline).monotonic.is_some()
+            &&& initial_deadline.monotonic.is_some()
             &&& flushes@.len() > 0
             &&& forall|i: int| 0 <= i < flushes@.len() ==>
                 (#[trigger] flushes@[i]).permits()
@@ -216,6 +242,7 @@ fn flush_mount_reply_wakes(
         },
 {
     let mut cursor = storage_callback::ReplyCursor::new(prefix,body);
+    let mut deadline = initial_deadline;
     let ghost frame = prefix@ + body@;
     let ghost mut sent = Seq::<u8>::empty();
     for i in 0..writes.len()
@@ -223,23 +250,17 @@ fn flush_mount_reply_wakes(
             sent + cursor.remaining() == frame,
             !gate.parts().0 || i == 0,
             deadline.monotonic.is_some() || i == 0,
-            deadline.monotonic.is_some() ==> old(deadline).monotonic.is_some(),
+            deadline.monotonic.is_some() ==> initial_deadline.monotonic.is_some(),
             !gate.parts().0 ==> !old(gate).parts().0,
             forall|j: int| 0 <= j < i ==> (#[trigger] writes@[j]).permits(),
     {
         let wake = &writes[i];
-        renew_mount_reply_deadline(deadline,wake.renewals.as_slice());
+        renew_mount_reply_deadline(&mut deadline,wake.renewals.as_slice());
         if wake.cancelled { return None; }
         if wake.sealed { gate.close(); }
         let offered = cursor.next()?;
-        gate.while_open(|| ())?;
-        if wake.cutoff != deadline.epoch_secs { return None; }
-        let count = deadline.sample_then_poll(
-            |_:Option<u64>| -> (reading:(bool,Option<u64>))
-                ensures reading == (wake.within_idle,wake.now),
-            { (wake.within_idle,wake.now) },
-            || -> (observed:Option<usize>) ensures observed == wake.ready { wake.ready },
-        )?;
+        let (count,held) = poll_mount_reply_wake(gate,deadline,wake)?;
+        deadline = held;
         assert(!wake.sealed);
         assert(wake.permits());
         if let Some(count) = count {
@@ -268,30 +289,24 @@ fn flush_mount_reply_wakes(
         invariant
             sent == prefix@ + body@,
             !gate.parts().0 ==> !old(gate).parts().0,
-            deadline.monotonic.is_some() ==> old(deadline).monotonic.is_some(),
+            deadline.monotonic.is_some() ==> initial_deadline.monotonic.is_some(),
             forall|j: int| 0 <= j < writes@.len()
                 ==> (#[trigger] writes@[j]).permits(),
             forall|j: int| 0 <= j < i ==> (#[trigger] flushes@[j]).permits()
                 && flushes@[j].ready.is_none(),
     {
         let flush = &flushes[i];
-        renew_mount_reply_deadline(deadline,flush.renewals.as_slice());
+        renew_mount_reply_deadline(&mut deadline,flush.renewals.as_slice());
         if flush.cancelled { return None; }
         if flush.sealed { gate.close(); }
-        gate.while_open(|| ())?;
-        if flush.cutoff != deadline.epoch_secs { return None; }
-        let ready = deadline.sample_then_poll(
-            |_:Option<u64>| -> (reading:(bool,Option<u64>))
-                ensures reading == (flush.within_idle,flush.now),
-            { (flush.within_idle,flush.now) },
-            || -> (observed:Option<()>) ensures observed == flush.ready { flush.ready },
-        )?;
+        let (ready,held) = poll_mount_reply_wake(gate,deadline,flush)?;
+        deadline = held;
         assert(!flush.sealed);
         assert(flush.permits());
         if ready.is_some() {
             if i + 1 != flushes.len() { return None; }
             assert(!gate.parts().0 && !old(gate).parts().0);
-            assert(deadline.monotonic.is_some() && old(deadline).monotonic.is_some());
+            assert(deadline.monotonic.is_some() && initial_deadline.monotonic.is_some());
             assert(flushes@.len() == flushes.len());
             assert(flushes@[i as int].ready.is_some());
             assert forall|j: int| 0 <= j < flushes@.len() implies
@@ -554,7 +569,7 @@ fn flush_committed_mount_reply(
 /// Build, serialize and frame a written reply before admitting its flush.
 fn flush_serialized_mount_write<V1,V2>(
     gate:&mut crate::runtime_work_state::State,
-    deadline:&mut storage_callback::IdleDeadline<u64>,lease:u64,correlation:u64,
+    deadline:storage_callback::IdleDeadline<u64>,lease:u64,correlation:u64,
     row:(u64,Result<crate::commit_outcome::CommitOutcome,u64>),selected:u64,
     interrupted:bool,extent:u64,
     version:crate::mount_wire_reply::StorageFilesystemReplyVersion,request:String,
@@ -570,7 +585,7 @@ fn flush_serialized_mount_write<V1,V2>(
     ensures out matches Ok(Some((ack,sent))) ==> {
         &&& !old(gate).parts().0 && !final(gate).parts().0
         &&& !interrupted && selected == row.0
-        &&& old(deadline).monotonic.is_some()
+        &&& deadline.monotonic.is_some()
         &&& flushes@.len() > 0
         &&& forall|i: int| 0 <= i < flushes@.len() ==>
             (#[trigger] flushes@[i]).permits()

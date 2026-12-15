@@ -8,6 +8,15 @@ from .common import LEASE_CALLBACK, replace_once
 def consumer_defects():
     yield from mount_write_catalog.consumer_defects()
     yield (
+        "mounted reply polls through a fresh gate after its own gate sealed",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "    gate.while_open(|| -> (out:Option<(Option<T>,",
+            "    crate::runtime_work_state::State::new().while_open(|| -> (out:Option<(Option<T>,",
+        ),
+    )
+    yield (
         "mount reply clock samples a cutoff unrelated to the held lease",
         LEASE_CALLBACK,
         lambda source: replace_once(
@@ -21,7 +30,7 @@ def consumer_defects():
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
             source,
-            "        if flush.cutoff != deadline.epoch_secs { return None; }",
+            " || wake.cutoff != deadline.epoch_secs",
             "",
         ),
     )
@@ -39,8 +48,8 @@ def consumer_defects():
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
             source,
-            "            { (flush.within_idle,flush.now) },",
-            "            { (true,flush.now) },",
+            "            { (wake.within_idle,wake.now) },",
+            "            { (true,wake.now) },",
         ),
     )
     yield (
