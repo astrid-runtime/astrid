@@ -113,6 +113,14 @@ def audit_index_binding():
         consumer,
     )
     yield (
+        "audit index continuation can omit its next unprocessed key", consumer,
+        lambda text: replace_once(
+            text, "==> #[trigger] crate::kv_page::page(keys,Some(cursor),limit)[i] == keys[remaining-1-i],",
+            "==> #[trigger] crate::kv_page::page(keys,Some(cursor),limit)[i] == keys[remaining-2-i],",
+        ),
+        consumer,
+    )
+    yield (
         "audit index continuation can report exhaustion with one row remaining", consumer,
         lambda text: replace_once(
             text, "== (remaining == 0),", "== (remaining <= 1),",

@@ -287,6 +287,61 @@ proof fn indexed_prefix_needs_no_cursor(keys:Seq<String>,cursor:&str,limit:nat)
     assert(page(keys,None,limit) == seq![keys.last()] + page(rest,None,(limit-1) as nat));
 }
 
+/// A page without a cursor visits an exact suffix of its descending snapshot,
+/// in ascending order, capped only by the requested page size.
+proof fn first_index_page_preserves_every_selected_key(keys:Seq<String>,limit:nat)
+    ensures
+        crate::kv_page::page(keys,None,limit).len() == if keys.len() <= limit { keys.len() } else { limit },
+        forall|i:int| 0 <= i < crate::kv_page::page(keys,None,limit).len()
+            ==> #[trigger] crate::kv_page::page(keys,None,limit)[i] == keys[keys.len()-1-i],
+    decreases keys.len(),
+{
+    use crate::kv_page::{eligible,page};
+    if keys.len() == 0 || limit == 0 {
+        return;
+    }
+    let rest = keys.drop_last();
+    let rest_limit = (limit-1) as nat;
+    first_index_page_preserves_every_selected_key(rest,rest_limit);
+    assert(eligible(keys.last(),None));
+    assert(page(keys,None,limit) == seq![keys.last()] + page(rest,None,rest_limit));
+    assert forall|i:int| 0 <= i < page(keys,None,limit).len()
+        implies #[trigger] page(keys,None,limit)[i] == keys[keys.len()-1-i] by {
+        if i == 0 {
+            assert(keys.last() == keys[keys.len()-1]);
+        } else {
+            let previous = i-1;
+            assert(0 <= previous < page(rest,None,rest_limit).len());
+            assert(page(rest,None,rest_limit)[previous] == rest[rest.len()-1-previous]);
+            assert(rest[rest.len()-1-previous] == keys[keys.len()-1-i]);
+        }
+    }
+}
+
+/// After processing a key, a successful continuation visits the next entire
+/// bounded prefix in traversal order with no duplicate or omitted key.
+proof fn continued_index_page_preserves_every_selected_key(
+    keys:Seq<String>,remaining:int,cursor:&str,limit:nat,
+)
+    requires descending_index(keys),0 <= remaining < keys.len(),
+        cursor.spec_bytes() == vstd::utf8::encode_utf8(keys[remaining]@),
+    ensures
+        crate::kv_page::page(keys,Some(cursor),limit).len()
+            == if remaining <= limit { remaining } else { limit as int },
+        forall|i:int| 0 <= i < crate::kv_page::page(keys,Some(cursor),limit).len()
+            ==> #[trigger] crate::kv_page::page(keys,Some(cursor),limit)[i] == keys[remaining-1-i],
+{
+    use crate::kv_page::page;
+    indexed_page_after_processed_key(keys,remaining,cursor,limit);
+    let rest = keys.take(remaining);
+    first_index_page_preserves_every_selected_key(rest,limit);
+    assert forall|i:int| 0 <= i < page(keys,Some(cursor),limit).len()
+        implies #[trigger] page(keys,Some(cursor),limit)[i] == keys[remaining-1-i] by {
+        assert(page(rest,None,limit)[i] == rest[remaining-1-i]);
+        assert(rest[remaining-1-i] == keys[remaining-1-i]);
+    }
+}
+
 /// A positive-size continuation reports end-of-index exactly after the
 /// final key in the supplied snapshot has been processed.
 proof fn indexed_continuation_exhausted(
