@@ -197,6 +197,7 @@ impl<'a> CommandGrants<'a> {
         consent_reply::apply_session(
             route,
             install,
+            Ok(()),
             |install| install(),
             |install| {
                 self.state

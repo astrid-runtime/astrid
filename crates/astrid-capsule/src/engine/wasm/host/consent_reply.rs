@@ -45,20 +45,20 @@ pub(super) fn session_route<K: Copy, G: Copy>(decision: Decision,
 }
 
 /// Apply only the selected session route, preserving either writer's error.
-pub(super) fn apply_session<I,E>(
-    route: SessionRoute, install:I,
-    direct: impl FnOnce(I) -> Result<(),E>,
-    profiled: impl FnOnce(I) -> Result<(),E>,
-) -> (out:Result<(),E>)
+pub(super) fn apply_session<I,R>(
+    route: SessionRoute, install:I, skipped:R,
+    direct: impl FnOnce(I) -> R,
+    profiled: impl FnOnce(I) -> R,
+) -> (out:R)
     requires direct.requires((install,)), profiled.requires((install,)),
     ensures match route {
-        SessionRoute::Skip => out == Ok(()),
+        SessionRoute::Skip => out == skipped,
         SessionRoute::Unstamped => direct.ensures((install,),out),
         SessionRoute::CheckProfile => profiled.ensures((install,),out),
     },
 {
     match route {
-        SessionRoute::Skip => Ok(()),
+        SessionRoute::Skip => skipped,
         SessionRoute::Unstamped => direct(install),
         SessionRoute::CheckProfile => profiled(install),
     }

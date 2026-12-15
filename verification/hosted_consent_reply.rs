@@ -137,7 +137,7 @@ fn session_reply_result(
 {
     let decision = crate::consent_reply::classify(wire);
     let route = crate::consent_reply::session_route(decision,caller,responder);
-    crate::consent_reply::apply_session(route, (direct,profiled),
+    crate::consent_reply::apply_session(route, (direct,profiled), Ok(()),
         |result:(Result<(),u64>,Result<(),u64>)| -> (r:Result<(),u64>) ensures r == result.0 { result.0 },
         |result:(Result<(),u64>,Result<(),u64>)| -> (r:Result<(),u64>) ensures r == result.1 { result.1 },
     )?;
@@ -163,7 +163,7 @@ fn profiled_session_reply_result<E:Copy>(
 {
     let decision = crate::consent_reply::classify(wire);
     let route = crate::consent_reply::session_route(decision,caller,responder);
-    crate::consent_reply::apply_session(route, write,
+    crate::consent_reply::apply_session(route, write, Ok(()),
         |install:Result<(),E>| -> (r:Result<(),E>) ensures r == install { install },
         |install:Result<(),E>| -> (r:Result<(),E>)
             ensures r == if current[0] && current[1] { install } else { Err(rejected) },
@@ -248,6 +248,73 @@ fn install_command_session_grant(
         |held:&u64, grant:(u64,u64,u64)| -> (stored:Result<(u64,(u64,u64,u64)),Error>)
             ensures stored == match write { Ok(()) => Ok((*held,grant)), Err(e) => Err(e) },
         { match write { Ok(()) => Ok((*held,grant)), Err(e) => Err(e) } },
+    )
+}
+
+/// Compose the selected session route with guarded insertion. A successful
+/// receipt carries the exact stored command grant and pre-insertion guard.
+fn stored_command_session_reply(
+    wire:&[u8], caller:(Option<u64>,Option<u128>), responder:(Option<u64>,Option<u128>),
+    current:[bool;2], owner:u64, family:u64, workspace:u64, guard:u64,
+    retired:Option<u64>, write:Result<(),Error>,
+) -> (out:Result<Option<(u64,(u64,u64,u64))>,Error>)
+    ensures ({
+        let session = consent_reply::scope(wire@) == Decision::Session;
+        let stamped = caller.0.is_some() || caller.1.is_some()
+            || responder.0.is_some() || responder.1.is_some();
+        out == if !session { Ok(None) }
+            else if (stamped && !(current[0] && current[1])) || retired==Some(owner) {
+                Err(Error::Retired)
+            } else {
+                match write {
+                    Ok(()) => Ok(Some((guard,(owner,family,workspace)))),
+                    Err(e) => Err(e),
+                }
+            }
+    }),
+{
+    let decision = consent_reply::classify(wire);
+    let route = consent_reply::session_route(decision,caller,responder);
+    let insertion = |()| -> (stored:Result<(u64,(u64,u64,u64)),Error>)
+        ensures stored == if retired==Some(owner) { Err(Error::Retired) }
+            else { match write {
+                Ok(()) => Ok((guard,(owner,family,workspace))),
+                Err(e) => Err(e),
+            } },
+    {
+        install_command_session_grant(owner,family,workspace,guard,retired,write)
+    };
+    consent_reply::apply_session(route, (), Ok(None),
+        |()| -> (result:Result<Option<(u64,(u64,u64,u64))>,Error>)
+            ensures result == if retired==Some(owner) { Err(Error::Retired) } else {
+                match write { Ok(()) => Ok(Some((guard,(owner,family,workspace)))), Err(e) => Err(e) }
+            },
+        { Ok(Some(insertion(())?)) },
+        |()| -> (result:Result<Option<(u64,(u64,u64,u64))>,Error>)
+            ensures result == if !(current[0] && current[1]) || retired==Some(owner) {
+                Err(Error::Retired)
+            } else {
+                match write { Ok(()) => Ok(Some((guard,(owner,family,workspace)))), Err(e) => Err(e) }
+            },
+        {
+            let stored = crate::profile_command::on_current_profile(
+                current,[false,true],
+                |profile:&[bool;2], second:bool| -> (ok:bool)
+                    ensures ok == if second { profile[1] } else { profile[0] },
+                { if second { profile[1] } else { profile[0] } },
+                |_: [bool;2]| -> (result:Result<(u64,(u64,u64,u64)),Error>)
+                    ensures result == if retired==Some(owner) { Err(Error::Retired) }
+                        else { match write {
+                            Ok(()) => Ok((guard,(owner,family,workspace))),
+                            Err(e) => Err(e),
+                        } },
+                { insertion(()) },
+            );
+            match stored {
+                Some(result) => Ok(Some(result?)),
+                None => Err(Error::Retired),
+            }
+        },
     )
 }
 

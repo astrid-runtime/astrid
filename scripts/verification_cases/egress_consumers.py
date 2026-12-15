@@ -46,12 +46,12 @@ def defects():
         (
             "ignores storage refusal",
             "SessionRoute::Unstamped => direct(install),",
-            "SessionRoute::Unstamped => { let _ = direct(install); Ok(()) },",
+            "SessionRoute::Unstamped => { let _ = direct(install); skipped },",
         ),
         (
             "ignores profile-checked storage refusal",
             "SessionRoute::CheckProfile => profiled(install),",
-            "SessionRoute::CheckProfile => { let _ = profiled(install); Ok(()) },",
+            "SessionRoute::CheckProfile => { let _ = profiled(install); skipped },",
         ),
         (
             "selects the unstamped writer for a profile-checked session",
