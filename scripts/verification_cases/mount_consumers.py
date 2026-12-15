@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount checkpoint evidence uses the first root frame instead of the selected last frame",
+        Path("verification/hosted_live_checkpoint.rs"),
+        lambda source: replace_once(
+            source,
+            "        outcome:receipt,offset:rows[rows.len()-1].offset,target:Ghost(media.roots_target()),",
+            "        outcome:receipt,offset:rows[0].offset,target:Ghost(media.roots_target()),",
+        ),
+    )
+    yield (
         "journal commit evidence reports an offset other than the written frame",
         Path("verification/hosted_acknowledged_root.rs"),
         lambda source: replace_once(

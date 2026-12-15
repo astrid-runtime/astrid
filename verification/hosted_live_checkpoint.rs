@@ -137,10 +137,11 @@ enum LiveFoldError<F,E> {
 #[verifier::loop_isolation(false)]
 fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(selected:crate::root_transition::SelectedRoot<u64>,
     earlier:Vec<crate::root_transition::SelectedRoot<u64>>,writer:WriterRoots,file:&mut File,hash:Hash,
+    receipt:crate::commit_outcome::CommitOutcome,
     bind:Bind,arena:A,representations:R,roots:J,volume:V,rewind:Seek,
     owner:Owner,scheme:root_wire::Scheme,owners:Ghost<spec_fn(u64)->Owner>,name_of:Name,key_of:Key,
     open:Open,limit:u64,first:cold::InitialSnapshot<u64>,prior_rows:Ghost<Seq<cold::Row<u64>>>)
-    -> (out:Result<(S,WriterRoots,crate::RootState,Vec<crate::arena_frame::ArenaLocation>,Result<BTreeMap<u64,(crate::RootState,u64)>,crate::hosted_cold_snapshot::JournalFailure<Read::Error>>,Result<BTreeMap<u64,(crate::RootState,u64)>,crate::hosted_journal_scan::ScanError<u64,Read::Error>>),LiveFoldError<File::Error,S::Error>>)
+    -> (out:Result<(S,WriterRoots,crate::hosted_acknowledged_root::JournalCommit,Vec<crate::arena_frame::ArenaLocation>,Result<BTreeMap<u64,(crate::RootState,u64)>,crate::hosted_cold_snapshot::JournalFailure<Read::Error>>,Result<BTreeMap<u64,(crate::RootState,u64)>,crate::hosted_journal_scan::ScanError<u64,Read::Error>>),LiveFoldError<File::Error,S::Error>>)
     where File:crate::arena_frame::BatchFile, Hash:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
         S:crate::group_frontier::ResizeWal,Bind:FnOnce(&File)->S,
         A:FnOnce(S)->Result<S,S::Error>,R:FnOnce(S)->Result<S,S::Error>,J:FnOnce(S)->Result<S,S::Error>,
@@ -148,6 +149,7 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
         Read:crate::frame_repair::FrameReader,Open:Fn(&S,u64)->(Read,u64),
         Name:Fn(&u64)->Owner+Copy,Key:Fn(Owner)->u64+Copy,
     requires btree_map_inv(&writer),obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),obeys_clone_eq::<u64>(),
+        receipt.binding().0==selected.binding().2,
         old(file).image().len()<=u64::MAX,
         (first.is_none() && old(file).image().len()==0 && prior_rows@.len()==0) ||
             cold::certified(first,prior_rows@,old(file).image(),|p:u64| (owners@)(p).bytes(),scheme,limit,hash),
@@ -183,8 +185,9 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
         },
         out matches Err(LiveFoldError::FrameLimit(i)) ==> 0<=i<earlier.len()+1 &&
         selected_wire(earlier@.push(selected)[i as int],|p:u64| (owners@)(p).bytes(),scheme).len()>limit,
-        out matches Ok((media,installed,ack,rows,replayed,native)) ==> {
+        out matches Ok((media,installed,committed,rows,replayed,native)) ==> {
         let (key,prior,next)=selected.binding();
+        let ack=committed.outcome.binding().0;
         let image=media.canonical_stable()[crate::recovery_barrier::Target::Roots];
         let loc=rows@.last();
         let names=|p:u64| (owners@)(p).bytes();
@@ -193,6 +196,8 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
         &&& media.canonical_stable().contains_key(crate::recovery_barrier::Target::Roots)
         &&& media.roots_target()==old(file).target() && media.wal_target()!=media.roots_target()
         &&& media.stable_image()==Seq::<u8>::empty() && image==final(file).image()
+        &&& committed.outcome==receipt && committed.offset==loc.offset
+        &&& committed.target@==media.roots_target()
         &&& ack==next && installed@==writer@.insert(key,ack)
         &&& image.take(old(file).image().len() as int)==old(file).image()
         &&& loc.offset as int+crate::arena_frame::WIDTH+loc.payload_len==image.len()
@@ -331,7 +336,10 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
             }
         }
     }
-    Ok((media,installed,ack,rows,replayed,native))
+    let committed = crate::hosted_acknowledged_root::JournalCommit {
+        outcome:receipt,offset:rows[rows.len()-1].offset,target:Ghost(media.roots_target()),
+    };
+    Ok((media,installed,committed,rows,replayed,native))
 }
 
 }
