@@ -140,8 +140,8 @@ pub(super) fn assert_acknowledged_descriptors<P, I, C>(
     assert_eq!(commits.len(), expected.len());
     for (observed, written) in commits.into_iter().zip(expected) {
         let (begin, marker) = observed.commit.parts();
-        assert_eq!(begin, written.begin.get());
-        assert_eq!(observed.offset, written.offset);
-        assert_eq!(marker.counts().sequence, written.sequence.get());
+        assert_eq!(begin, written.begin);
+        assert_eq!(observed.offset.get(), written.offset);
+        assert_eq!(marker.counts().sequence, written.marker.counts.sequence);
     }
 }

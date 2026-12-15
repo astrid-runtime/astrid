@@ -14,8 +14,8 @@ use super::codec::{
 use super::measured_record::{DataKind, Measured};
 use super::scan::ScannedWal;
 use super::types::{
-    WalBeginHints, WalCommitDescriptor, WalCount, WalError, WalLength, WalLimits,
-    WalObjectDescriptor, WalOffset, WalResumeState, WalSequence,
+    WalBeginHints, WalCommitDescriptor, WalError, WalLength, WalLimits, WalObjectDescriptor,
+    WalOffset, WalResumeState, WalSequence,
 };
 
 /// A stream capable of one explicit durability publication.
@@ -401,10 +401,6 @@ where
         }
         let sequence = WalSequence::new(active.counts.sequence)
             .ok_or(WalError::InvalidTransaction("active WAL sequence is zero"))?;
-        let logical_count = WalCount::new(active.counts.logical);
-        let object_count = WalCount::new(active.counts.objects);
-        let root_count = WalCount::new(active.counts.roots);
-        let logical_bytes = WalLength::new(active.counts.bytes);
         let next_pending =
             self.pending_publications
                 .checked_add(1)
@@ -421,15 +417,10 @@ where
         let encoded_length = encoded_length(&encoded)?;
         let offset = self.append_encoded(&encoded)?;
         let descriptor = WalCommitDescriptor {
-            begin,
-            offset,
-            length: encoded_length,
-            sequence,
-            logical_count,
-            object_count,
-            root_count,
-            logical_bytes,
-            digest,
+            begin: begin.get(),
+            offset: offset.get(),
+            length: encoded_length.get(),
+            marker,
         };
         self.last_sequence = Some(sequence);
         self.pending_publications = next_pending;

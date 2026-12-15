@@ -139,9 +139,10 @@ impl<P: Ord> PendingWalOverlay<P> {
     where
         P: Clone,
     {
-        if commit.root_count.get() != 1
+        if commit.marker.counts.roots != 1
             || self.roots.last().is_some_and(|(_, previous)| {
-                previous.sequence.get().checked_add(1) != Some(commit.sequence.get())
+                previous.marker.counts.sequence.checked_add(1)
+                    != Some(commit.marker.counts.sequence)
                     || previous.offset.checked_add(previous.length) != Some(commit.begin)
             })
         {

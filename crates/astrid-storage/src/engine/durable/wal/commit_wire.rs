@@ -22,6 +22,22 @@ pub(super) struct Marker {
     pub(super) digest: [u8;32],
 }
 
+/// Physical position and exact marker emitted by the transaction writer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct WalCommitDescriptor {
+    pub(super) begin: u64,
+    pub(super) offset: u64,
+    pub(super) length: u64,
+    pub(super) marker: Marker,
+}
+
+impl WalCommitDescriptor {
+    #[cfg(verus_keep_ghost)]
+    pub(super) fn publication(&self) -> (out:(u64,Marker))
+        ensures out == (self.begin,self.marker),
+    { (self.begin,self.marker) }
+}
+
 pub(super) enum Mismatch { Sequence, Logical, Objects, Roots, Bytes, Digest }
 
 impl Counts {

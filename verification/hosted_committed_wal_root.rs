@@ -165,7 +165,7 @@ fn replay_acknowledged_kv_root<'a,H,F>(
     checksum: Ghost<spec_fn(Seq<u8>)->[u8;32]>, finish: F, digest: Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     history: &mut BTreeMap<u64,(RootState,u64)>, index: usize, scheme: Scheme, name: &[u8],
     prior: Option<RootState>, commit: crate::ObjectId,
-    acknowledged: crate::commit_outcome::Acknowledged<(u64,commit_wire::Marker)>,
+    acknowledged: crate::commit_outcome::Acknowledged<commit_wire::WalCommitDescriptor>,
     decoded: Option<u64>, encoded: Vec<u8>, witness: Ghost<Option<Layout<'a>>>,
 ) -> (out: Option<Replay>)
     where H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F: FnOnce(&[u8])->[u8;32],
@@ -178,7 +178,9 @@ fn replay_acknowledged_kv_root<'a,H,F>(
     ensures btree_map_inv(final(history)),
         ({
         let receipt_root = acknowledged.binding().0.binding().0;
-        let publication = acknowledged.binding().1;
+        let publication = match acknowledged.binding().1 {
+            Some(d) => Some((d.begin,d.marker)), None => None,
+        };
         &&& witness@ matches Some(w) ==> ({
             let roots = selected(w.rows,WalRecordKind::Root);
             let successor = match prior {None=>0int,Some(old)=>old.generation.value() as int+1};
@@ -217,7 +219,7 @@ fn replay_acknowledged_kv_root<'a,H,F>(
         }),
 {
     let (committed, publication) = acknowledged.into_parts();
-    let publication = publication?;
+    let publication = publication?.publication();
     let receipt_root = committed.root();
     let Ok(acknowledged) = crate::kv_commit_receipt::validate(prior, commit, receipt_root) else {
         return None;

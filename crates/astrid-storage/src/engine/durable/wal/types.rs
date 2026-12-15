@@ -260,19 +260,7 @@ impl WalObjectDescriptor {
 
 pub(crate) use super::root_descriptor::WalRootDescriptor;
 
-/// Descriptor emitted when one complete transaction commits.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct WalCommitDescriptor {
-    pub(super) begin: WalOffset,
-    pub(super) offset: WalOffset,
-    pub(super) length: WalLength,
-    pub(super) sequence: WalSequence,
-    pub(super) logical_count: WalCount,
-    pub(super) object_count: WalCount,
-    pub(super) root_count: WalCount,
-    pub(super) logical_bytes: WalLength,
-    pub(super) digest: WalDigest,
-}
+pub(crate) use super::commit_wire::WalCommitDescriptor;
 
 /// Descriptor emitted for a Begin record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

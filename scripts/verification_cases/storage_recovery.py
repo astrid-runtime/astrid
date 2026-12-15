@@ -92,6 +92,12 @@ def consumer_defects():
         lambda s: replace_once(s, "{ Self { outcome, publication } }", "{ Self { outcome, publication:None } }"),
     )
 
+    yield (
+        "WAL descriptor uses the Commit offset as the transaction start",
+        Path("crates/astrid-storage/src/engine/durable/wal/commit_wire.rs"),
+        lambda s: replace_once(s, "{ (self.begin,self.marker) }", "{ (self.offset,self.marker) }"),
+    )
+
     member = Path("verification/hosted_committed_wal_root.rs")
     for label, old, new in [
         ("transaction cursor", "scan_transaction(stream,start,limit,chunk_size", "scan_transaction(stream,0,limit,chunk_size"),
