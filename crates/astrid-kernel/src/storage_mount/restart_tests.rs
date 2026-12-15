@@ -509,6 +509,41 @@ async fn check_mount_restart(system: bool, interrupt: &str) {
     check_mount_restart_with_revocation(system, interrupt, BeforeExit::Published).await;
 }
 
+#[cfg(unix)]
+fn create_unreadable_projection(home: &astrid_core::dirs::AstridHome) -> PathBuf {
+    // Leave the private directory without a launch record so recovery defers it.
+    let parent = home.run_dir().join("process-storage");
+    astrid_core::platform_fs::ensure_private_directory(&parent).unwrap();
+    let projection = parent.join(uuid::Uuid::new_v4().simple().to_string());
+    astrid_core::platform_fs::ensure_private_directory(&projection).unwrap();
+    projection
+}
+
+async fn reopen_mount_test_kernel(
+    home: &astrid_core::dirs::AstridHome,
+    workspace: &Path,
+    retired: bool,
+) -> Arc<Kernel> {
+    #[cfg(unix)]
+    if retired {
+        return Kernel::boot_configured_in_home(
+            home.clone(),
+            astrid_core::SessionId::new(),
+            workspace.to_owned(),
+            std::collections::HashMap::new(),
+            astrid_core::dirs::WorkspaceLayout::default(),
+            |_| Ok(Default::default()),
+        )
+        .await
+        .unwrap()
+        .0;
+    }
+    // Windows has a native test kernel but no production daemon boot entry point.
+    #[cfg(windows)]
+    let _ = (workspace, retired);
+    crate::test_kernel_with_home(home.clone()).await
+}
+
 async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode: BeforeExit) {
     let revoke = mode.retired();
     let root = tempfile::tempdir().unwrap();
@@ -518,46 +553,14 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
     check_host_before_restart(home.root(), &file, interrupt);
     let old_manifest = old.resource_path.join(LEASE_MANIFEST_NAME);
     #[cfg(unix)]
-    let retained_projection = home
-        .run_dir()
-        .join("process-storage")
-        .join(uuid::Uuid::new_v4().simple().to_string());
+    let retained_projection = revoke.then(|| create_unreadable_projection(&home));
     if revoke {
-        #[cfg(unix)]
-        {
-            // Startup leaves projections with unreadable launch records alone.
-            // Stale lease denial must hold independently of that cleanup.
-            astrid_core::platform_fs::ensure_private_directory(
-                retained_projection.parent().unwrap(),
-            )
-            .unwrap();
-            astrid_core::platform_fs::ensure_private_directory(&retained_projection).unwrap();
-        }
         // Simulate provider metadata surviving independently of the daemon.
         // A receipt from an earlier process must not recover authority on boot.
         astrid_core::platform_fs::ensure_private_directory(&old.resource_path).unwrap();
         write_private_manifest(&old_manifest, &old).unwrap();
     }
-    #[cfg(unix)]
-    let kernel = if revoke {
-        Kernel::boot_configured_in_home(
-            home.clone(),
-            astrid_core::SessionId::new(),
-            root.path().to_owned(),
-            std::collections::HashMap::new(),
-            astrid_core::dirs::WorkspaceLayout::default(),
-            |_| Ok(Default::default()),
-        )
-        .await
-        .unwrap()
-        .0
-    } else {
-        crate::test_kernel_with_home(home.clone()).await
-    };
-    // Windows exercises native storage and named pipes with the test kernel.
-    // The Unix daemon boot entry point is unavailable on this target.
-    #[cfg(windows)]
-    let kernel = crate::test_kernel_with_home(home.clone()).await;
+    let kernel = reopen_mount_test_kernel(&home, root.path(), revoke).await;
     assert!(kernel.storage_mounts.is_empty());
     assert!(kernel.pending_mount_issues.lock().is_empty());
     if system {
@@ -579,7 +582,7 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
     let router = revoke.then(|| crate::kernel_router::spawn_kernel_router(Arc::clone(&kernel)));
     if revoke {
         #[cfg(unix)]
-        assert!(retained_projection.is_dir());
+        assert!(retained_projection.as_ref().unwrap().is_dir());
         assert!(old_manifest.is_file());
         assert_stale_mount_management(&kernel, old.mount_id).await;
         assert!(kernel.storage_mounts.is_empty());

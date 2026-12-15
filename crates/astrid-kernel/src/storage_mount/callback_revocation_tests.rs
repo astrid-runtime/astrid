@@ -168,15 +168,23 @@ async fn check_admin_revoke_drains_admitted_write(cancel_waiter: bool) {
     assert!(state.dirty.load(Ordering::Acquire));
     assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
 
+    assert_revoked_mount_contents(&kernel, &caller, temporary.path().join("replacement")).await;
+}
+
+async fn assert_revoked_mount_contents(
+    kernel: &Arc<Kernel>,
+    caller: &PrincipalId,
+    mountpoint: PathBuf,
+) {
     let replacement = issue_lease(
-        &kernel,
+        kernel,
         caller.clone(),
         false,
         StorageProviderViewV1::Principal(caller.clone()),
         astrid_core::storage_filesystem::StorageFilesystemTargetV1::OwnerRoot,
         StorageProviderAccessV1::ReadOnly,
         "test-provider".to_owned(),
-        temporary.path().join("replacement"),
+        mountpoint,
     )
     .await
     .unwrap();
@@ -201,7 +209,7 @@ async fn check_admin_revoke_drains_admitted_write(cancel_waiter: bool) {
             );
         }
     }
-    revoke_lease(&kernel, &caller, false, replacement.mount_id)
+    revoke_lease(kernel, caller, false, replacement.mount_id)
         .await
         .unwrap();
 }
