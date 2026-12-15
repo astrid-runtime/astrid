@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount replay accepts a reader for a different journal with the same image",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "            &&& loaded.journal@ == Some((old(reader).target(),scan.2))",
+            "",
+        ),
+    )
+    yield (
         "mount replay rereads a substituted journal offset",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(

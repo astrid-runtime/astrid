@@ -23,6 +23,7 @@ pub(crate) struct Loaded<P> {
     pub(crate) known:BTreeSet<ObjectId>,
     pub(crate) history:Ghost<Map<P,(RootState,u64)>>,
     pub(crate) end:u64,
+    pub(crate) journal:Ghost<Option<((int,Seq<u8>),Seq<u8>)>>,
 }
 
 pub(crate) open spec fn retained<P:Ord>(v:&Loaded<P>,image:Seq<u8>,index:Map<ObjectId,ArenaLocation>,scheme:root_wire::Scheme) -> bool {
@@ -235,6 +236,7 @@ pub(crate) fn recover_indexed<R:frame_repair::FrameReader,M:frame_repair::Medium
         forall|h:&BTreeMap<P,(RootState,u64)>,t:BTreeMap<P,RootState>| #[trigger] project.ensures((h,),t) ==> btree_map_inv(&t),
     ensures out matches Some(v) ==> final(media).target()==old(reader).target() && arena.target()!=final(media).target() &&
         protected<=v.end<=end && final(media).durable()==old(reader).image().take(v.end as int) &&
+        v.journal@ == Some((final(media).target(),final(media).durable())) &&
         journal::recovered(v.history@,final(media).durable(),v.end,limit,scheme,decode,recode,hash) &&
         retained(&v,arena.image(),index@,scheme),
 {
@@ -243,7 +245,9 @@ pub(crate) fn recover_indexed<R:frame_repair::FrameReader,M:frame_repair::Medium
         journal::Live::Repaired(at,_,t)=>(at,t),
         _=>return None,
     };
-    load_history(history,at,arena,index,batch,limit,scheme,hash,identify,project)
+    let mut loaded = load_history(history,at,arena,index,batch,limit,scheme,hash,identify,project)?;
+    loaded.journal = Ghost(Some((media.target(),media.durable())));
+    Some(loaded)
 }
 
 /// Both file and volume recovery validate the same projection and physical records.
@@ -262,7 +266,7 @@ pub(crate) fn load_history<A:positional_read::Media,P:Ord,H,I,F>(history:BTreeMa
     let (roots,(records,known))=preload::preload_closure(index,&history,arena,batch,format,hash,identify,candidate)?;
     assert(format.scheme==scheme);
     assert(preload::backed_by_arena(arena.image(),index@,format.scheme,records@));
-    let v=Loaded{roots,records,known,history:Ghost(history@),end:at};
+    let v=Loaded{roots,records,known,history:Ghost(history@),end:at,journal:Ghost(None)};
     proof {
         let h=v.history@;
         assert(v.roots@.dom()==h.dom());

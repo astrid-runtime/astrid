@@ -696,6 +696,7 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
             #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,scan.0[frame_index].1.len() as u64,b),e) ==> d==e,
         journal matches Some((body,_,scheme)) ==> {
             &&& old(reader).image() == scan.2
+            &&& loaded.journal@ == Some((old(reader).target(),scan.2))
             &&& loaded.end == scan.2.len()
             &&& old(reader).position() == at
             &&& scan.0[frame_index].0 == at
@@ -721,6 +722,7 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
             && (row.1 matches Ok(receipt)
                 && receipt.binding().0.generation.value() as int == prior.generation.value() as int + 1))),
         out.2 matches Ok(Some(_)) ==> (journal matches Some((body,_,_))
+            && loaded.journal@ == Some((final(reader).target(),scan.2))
             && crate::frame_scan::authentic(
                 scan.2,scan.0[frame_index].0,body@,crate::arena_frame::ROOT_MAGIC,
                 crate::arena_frame::FRAME_VERSION,scan_limit,hash,
