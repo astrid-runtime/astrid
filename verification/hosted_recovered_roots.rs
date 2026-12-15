@@ -37,6 +37,57 @@ pub(crate) open spec fn retained<P:Ord>(v:&Loaded<P>,image:Seq<u8>,index:Map<Obj
     &&& forall|k:ObjectId| #[trigger] v.known@.contains(k) ==> exists|p:P,s:Set<ObjectId>| h.contains_key(p) && #[trigger] journal_closure::admitted(&v.records,h[p].0.commit,s) && s.contains(k)
 }
 
+/// Re-reading a retained object's same indexed frame preserves its contents.
+pub(crate) proof fn reread_retained_record<P:Ord>(
+    recovered:&Loaded<P>,image:Seq<u8>,index:Map<ObjectId,ArenaLocation>,
+    scheme:root_wire::Scheme,id:ObjectId,read:ObjectRecord,
+)
+    requires retained(recovered,image,index,scheme), recovered.records@.contains_key(id),
+        crate::hosted_journal_history::media_record(image,(id,index[id]),scheme,read),
+    ensures read.same_contents(&recovered.records@[id]),
+{
+    assert(crate::hosted_journal_history::media_record(
+        image,(id,index[id]),scheme,recovered.records@[id],
+    ));
+    crate::hosted_journal_history::same_media_record(
+        image,(id,index[id]),scheme,read,recovered.records@[id],
+    );
+}
+
+/// The production current-generation indexed read agrees with retained recovery.
+fn read_retained_frame<M,H,I>(
+    recovered:&Loaded<u64>, reader:&crate::read_admission::Reader<M>, generation:u64,
+    index:&BTreeMap<ObjectId,ArenaLocation>,id:ObjectId, format:crate::indexed_frame::Format,
+    hash:H,identify:I,
+) -> (out:Result<Option<ObjectRecord>,crate::indexed_frame::SingleError<M::Error>>)
+    where M:positional_read::Media,H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+        I:FnOnce(&ObjectRecord)->[u8;32],
+    requires retained(recovered,reader.file.image(),index@,format.scheme),
+        recovered.records@.contains_key(id), btree_map_inv(index),
+        obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        index@.contains_key(id),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures reader.generation != generation ==> out == Ok(None),
+        out matches Ok(Some(read)) ==> read.same_contents(&recovered.records@[id]),
+{
+    let loc = *index.get(&id).unwrap();
+    let out = crate::indexed_frame::read_current(reader,generation,loc,id,format,hash,identify);
+    proof {
+        if let Ok(Some(read)) = &out {
+            let bytes = choose|bytes:Vec<u8>| bytes.len() == loc.payload_len &&
+                #[trigger] positional_read::authenticated(&reader.file,loc.offset,format.magic,
+                    format.version,format.limit,hash,bytes,loc.checksum) &&
+                id.digest() == bytes@.subrange(8,40) &&
+                crate::verified_record::record_at(bytes@,40,format.scheme,*read);
+            assert(bytes.len() >= 40);
+            crate::hosted_journal_history::certify_media_record(reader.file.image(),(id,loc),format.scheme,*read);
+            reread_retained_record(recovered,reader.file.image(),index@,format.scheme,id,*read);
+        }
+    }
+    out
+}
+
 /// Reopen a native journal and read the closure of precisely its recovered
 /// roots from a distinct arena. Even an arbitrary index must pass the reads,
 /// record checks, graph validation and checked root projection.
