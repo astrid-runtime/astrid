@@ -389,4 +389,35 @@ fn catalog_lookup_from_scoped_records<Fetch,Decode>(
     out
 }
 
+/// A decoded predecessor yields a file only through an owning content edge
+/// and the record path reached from the catalog selected by that edge.
+fn lookup_decoded_predecessor<L,F,Q,Fetch,Decode>(
+    owner: &u64, prior: crate::RootState, version: crate::ObjectFormatVersion,
+    name: &crate::ContentName, load: L, catalog: F, charge: Q, fetch: Fetch, decode: Decode,
+) -> (out: Option<(crate::ObjectId,crate::ObjectId)>)
+    where L: Fn(&u64,crate::ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,()>,
+        F: Fn(&u64,crate::ObjectId,crate::RootState)->Result<crate::ObjectId,()>,
+        Q: Fn(&u64,crate::header_components::Charge,&crate::ObjectReference,crate::RootState)->Result<u64,()>,
+        Fetch: Fn(&u64,crate::ObjectId)->Result<Option<crate::ObjectRecord>,()> + Copy,
+        Decode: Fn(&[u8])->Option<crate::ContentName> + Copy,
+    requires forall|id:crate::ObjectId| #[trigger] load.requires((owner,id)),
+        forall|id:crate::ObjectId| #[trigger] catalog.requires((owner,id,prior)),
+        forall|k:crate::header_components::Charge,r:&crate::ObjectReference|
+            #[trigger] charge.requires((owner,k,r,prior)),
+        forall|id:crate::ObjectId| #[trigger] fetch.requires((owner,id)),
+        forall|bytes:&[u8]| #[trigger] decode.requires((bytes,)),
+        forall|bytes:&[u8],key:crate::ContentName|
+            #[trigger] decode.ensures((bytes,),Some(key)) ==>
+                vstd::utf8::encode_utf8(key.spelling()) == bytes@,
+    ensures out matches Some((leaf,file)) ==> {
+        &&& exists|record:crate::ObjectRecord| #[trigger] fetch.ensures((owner,leaf),Ok(Some(record)))
+            && catalog_leaf_file(record,name,file)
+        &&& exists|root:crate::ObjectId,hops:Seq<BranchHop>| #[trigger] fetched_catalog_path(fetch,owner,name,root,leaf,hops)
+            && crate::hosted_header_components::predecessor_catalog_edge(owner,prior,load,catalog,root)
+    },
+{
+    let root = crate::hosted_header_components::predecessor_content_catalog(owner,prior,version,load,catalog,charge)?;
+    catalog_lookup_from_scoped_records(owner,root,name,fetch,decode)
+}
+
 }

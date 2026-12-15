@@ -87,8 +87,26 @@ proof fn catalog_position<C>(obs: Seq<c::Observation<C>>, result: C)
     }
 }
 
+pub(super) open spec fn predecessor_catalog_edge<P,C,E,L,F>(
+    owner: &P, prior: RootState, load: L, catalog: F, value: C,
+) -> bool
+    where L: Fn(&P,ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,E>,
+        F: Fn(&P,ObjectId,RootState)->Result<C,E>,
+{
+    exists|g:crate::header_graph::Graph,i:int|
+        #![trigger load.ensures((owner,prior.commit),Ok(g.commit)), g.state.contents().3[i]]
+        load.ensures((owner,prior.commit),Ok(g.commit))
+        && load.ensures((owner,g.state_id),Ok(g.state))
+        && (crate::header_graph::state_edge(*g.commit) matches Some(edge)
+            && edge.fields() == (b"state"@,g.state_id,ReferenceKind::Owns))
+        && 0 <= i < g.state.contents().3.len()
+        && (g.state.contents().3[i].fields() matches (label,id,kind)
+            && label == b"content"@ && kind == ReferenceKind::Owns
+            && catalog.ensures((owner,id,prior),Ok(value)))
+}
+
 /// Follow the predecessor commit's state edge to the catalog loaded for the owner.
-fn predecessor_content_catalog<P,C,E,L,F,Q>(
+pub(super) fn predecessor_content_catalog<P,C,E,L,F,Q>(
     owner: &P, prior: RootState, version: crate::ObjectFormatVersion,
     load: L, catalog: F, charge: Q,
 ) -> (out: Option<C>)
@@ -98,16 +116,7 @@ fn predecessor_content_catalog<P,C,E,L,F,Q>(
     requires forall|id:ObjectId| #[trigger] load.requires((owner,id)),
         forall|id:ObjectId| #[trigger] catalog.requires((owner,id,prior)),
         forall|k:c::Charge,r:&ObjectReference| #[trigger] charge.requires((owner,k,r,prior)),
-    ensures out matches Some(value) ==> exists|g:crate::header_graph::Graph,i:int|
-        #![trigger load.ensures((owner,prior.commit),Ok(g.commit)), g.state.contents().3[i]]
-        load.ensures((owner,prior.commit),Ok(g.commit))
-        && load.ensures((owner,g.state_id),Ok(g.state))
-        && (crate::header_graph::state_edge(*g.commit) matches Some(edge)
-            && edge.fields() == (b"state"@,g.state_id,ReferenceKind::Owns))
-        && 0 <= i < g.state.contents().3.len()
-        && (g.state.contents().3[i].fields() matches (label,id,kind)
-            && label == b"content"@ && kind == ReferenceKind::Owns
-            && catalog.ensures((owner,id,prior),Ok(value))),
+    ensures out matches Some(value) ==> predecessor_catalog_edge(owner,prior,load,catalog,value),
 {
     let g = crate::header_graph::read(owner,prior,version,load).ok()?;
     let refs = g.state.references();

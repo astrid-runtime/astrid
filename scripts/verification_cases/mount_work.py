@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "decoded predecessor lookup bypasses the owning content edge",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "    catalog_lookup_from_scoped_records(owner,root,name,fetch,decode)",
+            "    catalog_lookup_from_scoped_records(owner,prior.commit,name,fetch,decode)",
+        ),
+    )
+    yield (
         "scoped catalog walk starts at a different root",
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(
