@@ -320,7 +320,7 @@ impl HostState {
     ///    grant. A one-shot approval admits this request. Session approval
     ///    records an in-memory allowance. Durable approval writes the capsule's
     ///    profile entry and rechecks the admitted profile under the write lock.
-    ///    Denial and timeout close the request.
+    ///    Denial, timeout, and failure to store the requested grant close the request.
     ///
     /// `host` is the URL host (an IP literal in v1 scope); `port` is the
     /// resolved request port.
