@@ -454,6 +454,45 @@ fn windows_probe_trace_refuses_old_credential_after_restart<V>(
     )))
 }
 
+// Decode the response version before a replacement listener can emit the
+// old-credential refusal following a traced Windows retirement.
+fn windows_decoded_protocol_selects_restart_refusal<V>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requested: u64, lease: &(u64, u64), samples: &[Result<Result<bool, u8>, u8>],
+    join_error: u8, timeout_error: u8, exit: &Result<V, ()>,
+    pending: Option<u64>, live: Option<u64>, missing: u64,
+    request: String, replacement: u64, replacement_digest: [u8; 32],
+    previous: u64, previous_digest: [u8; 32],
+    operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+    protocol: u16,
+) -> (result: Result<Option<(u64, crate::mount_wire_reply::StorageFilesystemReply)>, String>)
+    requires callbacks.parts() == (true, 0usize),
+        connections.parts() == (true, 0usize), exit.is_err(),
+        replacement_digest@ != previous_digest@,
+    ensures
+        protocol != crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V1
+            && protocol != crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V2
+            ==> result == Ok(None),
+        result matches Ok(Some((listener, reply))) ==> listener == replacement
+            && crate::lease_model::exact_credential_refusal(reply,
+                if protocol == crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V1 {
+                    crate::mount_wire_reply::StorageFilesystemReplyVersion::V1
+                } else {
+                    crate::mount_wire_reply::StorageFilesystemReplyVersion::V2
+                }, request)
+            && exists|i: int| 0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
+                && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true))),
+{
+    let Some(version) = crate::mount_wire_reply::StorageFilesystemReplyVersion::from_request_protocol(protocol)
+    else { return Ok(None); };
+    windows_probe_trace_refuses_old_credential_after_restart(
+        callbacks, connections, requested, lease, samples, join_error, timeout_error, exit,
+        pending, live, missing, request, replacement, replacement_digest, previous, previous_digest,
+        operation, version,
+    )
+}
+
 // Cancellation transfers retirement to the listener. Only its actual
 // receipt can supply the old ID to the fresh-boot lookup.
 fn cancelled_mount_revocation_refuses_old_id_after_restart<V>(
