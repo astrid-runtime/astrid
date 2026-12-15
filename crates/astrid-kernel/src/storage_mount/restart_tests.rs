@@ -619,10 +619,27 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
             b"keep the unrelated host edit"
         );
     }
+    if revoke {
+        assert_replacement_writes(&fresh).await;
+    }
     revoke_lease(&kernel, &PrincipalId::default(), system, fresh.mount_id)
         .await
         .unwrap();
     cleanup_resource(&old.resource_path, &old.callback_path);
+}
+
+async fn assert_replacement_writes(fresh: &StorageMountLeaseV1) {
+    let path = "replacement-credential.txt";
+    write_test_file(fresh, path, BYTES).await;
+    let operation = StorageFilesystemOperationV1::Read {
+        path: path.to_owned(),
+        offset: 0,
+        length: u64::try_from(BYTES.len()).unwrap(),
+    };
+    assert_eq!(
+        callback(fresh, &fresh.lease_token, operation).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Data(BYTES.to_vec())),
+    );
 }
 
 async fn check_replacement_mount_authority(
