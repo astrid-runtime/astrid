@@ -6,6 +6,24 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "retained snapshot bypasses the retention generation",
+        Path("verification/hosted_recovered_roots.rs"),
+        lambda source: replace_once(
+            source,
+            "            _owner,object,(generation,current),record,index,&pending,",
+            "            _owner,object,(generation,generation),record,index,&pending,",
+        ),
+    )
+    yield (
+        "retained arena read discards the requested generation",
+        Path("verification/hosted_recovered_roots.rs"),
+        lambda source: replace_once(
+            source,
+            "    let out = crate::indexed_frame::read_current(reader,generation,loc,id,format,hash,identify);",
+            "    let out = crate::indexed_frame::read_current(reader,reader.generation,loc,id,format,hash,identify);",
+        ),
+    )
+    yield (
         "cold graph loads a different retained record",
         Path("verification/hosted_workspace_references.rs"),
         lambda source: replace_once(

@@ -69,7 +69,7 @@ fn read_retained_frame<M,H,I>(
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
         forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
     ensures reader.generation != generation ==> out == Ok(None),
-        out matches Ok(Some(read)) ==> read.same_contents(&recovered.records@[id]),
+        out matches Ok(Some(read)) ==> generation == reader.generation && read.same_contents(&recovered.records@[id]),
 {
     let loc = *index.get(&id).unwrap();
     let out = crate::indexed_frame::read_current(reader,generation,loc,id,format,hash,identify);
@@ -86,6 +86,53 @@ fn read_retained_frame<M,H,I>(
         }
     }
     out
+}
+
+/// An admitted cold snapshot can serve only the retained record contents.
+fn read_retained_snapshot<M,H,I>(
+    recovered:&Loaded<u64>, reader:&crate::read_admission::Reader<M>,
+    index:&BTreeMap<ObjectId,ArenaLocation>,owner:&u64,
+    snapshot:crate::ReadSnapshot<ObjectId,ArenaLocation>, current:u64,
+    format:crate::indexed_frame::Format,hash:H,identify:I,
+) -> (out:Result<crate::read_admission::Attempt<std::sync::Arc<ObjectRecord>>,
+    crate::indexed_frame::SingleError<M::Error>>)
+    where M:positional_read::Media,H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+        I:FnOnce(&ObjectRecord)->[u8;32],
+    requires retained(recovered,reader.file.image(),index@,format.scheme),
+        btree_map_inv(index), obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        snapshot.pending.is_none(), recovered.records@.contains_key(snapshot.id),
+        index@.contains_key(snapshot.id), snapshot.location == Some(index@[snapshot.id]),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok(crate::read_admission::Attempt::Found(record)) ==>
+        snapshot.generation == current && snapshot.generation == reader.generation
+        && record.same_contents(&recovered.records@[snapshot.id]),
+        snapshot.generation != reader.generation ==> out == Ok(crate::read_admission::Attempt::Retry),
+        !(out matches Ok(crate::read_admission::Attempt::Missing)),
+{
+    let id = snapshot.id;
+    let pending = BTreeMap::<ObjectId,()>::new();
+    let read = |generation:u64,object:ObjectId,loc:ArenaLocation|
+        -> (out:Result<Option<ObjectRecord>,crate::indexed_frame::SingleError<M::Error>>)
+        requires object == id, loc == index@[id],
+        ensures generation != reader.generation ==> out == Ok(None),
+            out matches Ok(Some(found)) ==>
+                generation == reader.generation && found.same_contents(&recovered.records@[id]),
+    {
+        read_retained_frame(recovered,reader,generation,index,object,format,hash,identify)
+    };
+    let keep = |_owner:&u64,object:ObjectId,generation:u64,record:ObjectRecord|
+        -> (out:Result<Option<std::sync::Arc<ObjectRecord>>,crate::indexed_frame::SingleError<M::Error>>)
+        ensures out.is_ok(), out matches Ok(Some(kept)) ==> generation == current && *kept == record,
+    {
+        Ok(crate::read_admission::retain_indexed(
+            _owner,object,(generation,current),record,index,&pending,
+            |_:&u64,_:ObjectId,row:ObjectRecord| -> (kept:std::sync::Arc<ObjectRecord>)
+                ensures *kept == row,
+            { std::sync::Arc::new(row) },
+        ))
+    };
+    crate::read_admission::attempt_snapshot(owner,snapshot,read,keep)
 }
 
 /// Reopen a native journal and read the closure of precisely its recovered
