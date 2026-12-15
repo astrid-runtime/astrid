@@ -107,4 +107,23 @@ pub(super) fn lookup_step<C,V,E,Read>(
     read(object,name)
 }
 
+/// Keep the owner and object identity through a scoped record read.
+pub(crate) fn required_record<P,E,Load,Missing>(
+    owner: &P, object: ObjectId, load: Load, missing: Missing,
+) -> (out: Result<ObjectRecord,E>)
+    where Load: FnOnce(&P,ObjectId)->Result<Option<ObjectRecord>,E>,
+        Missing: FnOnce(ObjectId)->E,
+    requires load.requires((owner,object)), missing.requires((object,)),
+    ensures match out {
+        Ok(record) => load.ensures((owner,object),Ok(Some(record))),
+        Err(error) => load.ensures((owner,object),Err(error))
+            || (load.ensures((owner,object),Ok(None)) && missing.ensures((object,),error)),
+    },
+{
+    match load(owner,object)? {
+        Some(record) => Ok(record),
+        None => Err(missing(object)),
+    }
+}
+
 }

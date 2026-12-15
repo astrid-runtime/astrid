@@ -455,9 +455,12 @@ where
         principal: &P,
         object: ObjectId,
     ) -> Result<ObjectRecord, PrincipalContentError> {
-        self.engine
-            .load_object_for(principal, object)?
-            .ok_or_else(|| ContentError::MissingObject(object).into())
+        crate::content::catalog::leaf_reference::required_record(
+            principal,
+            object,
+            |owner, id| self.engine.load_object_for(owner, id).map_err(Into::into),
+            |id| ContentError::MissingObject(id).into(),
+        )
     }
 
     fn stage_metadata(

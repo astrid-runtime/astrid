@@ -3,7 +3,7 @@
 use crate::storage_model::{ObjectId, ObjectRecord};
 use super::ContentName;
 
-mod leaf_reference;
+pub(crate) mod leaf_reference;
 mod legacy;
 mod summary;
 mod tree;

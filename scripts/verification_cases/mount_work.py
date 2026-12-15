@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "required catalog record reports the wrong missing object",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "None => Err(missing(object)),",
+            "None => Err(missing(ObjectId::new([0;32]))),",
+        ),
+    )
+    yield (
         "catalog record walk reports a bit detached from the loaded branch",
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(
