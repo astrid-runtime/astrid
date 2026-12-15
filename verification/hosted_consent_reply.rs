@@ -353,6 +353,39 @@ fn store_command_bucket(
     )
 }
 
+/// A rejected insertion preserves the prior map. A successful insertion
+/// changes only the selected allowance ID in the admitted owner's bucket.
+fn store_guarded_command_bucket(
+    grant:(u64,u64,u64,u64), guard:u64, retired:Option<u64>,
+    prior:Ghost<Map<(u64,u64),(u64,u64,u64,u64)>>, write_error:Option<Error>,
+) -> (out:Result<Ghost<Map<(u64,u64),(u64,u64,u64,u64)>>,Error>)
+    ensures out == if retired==Some(grant.0) { Err(Error::Retired) }
+        else { match write_error {
+            Some(error) => Err(error),
+            None => Ok(Ghost(prior@.insert((grant.0,grant.1),grant))),
+        } },
+{
+    crate::allowance_usage::insert_for_owner(&guard,grant,
+        |_:&u64, entry:&(u64,u64,u64,u64)| -> (closed:bool)
+            ensures closed == (retired==Some(entry.0)),
+        { retired==Some(entry.0) },
+        |_:&(u64,u64,u64,u64)| -> (error:Error) ensures error==Error::Retired,
+        { Error::Retired },
+        |_:&u64, entry:(u64,u64,u64,u64)|
+            -> (updated:Result<Ghost<Map<(u64,u64),(u64,u64,u64,u64)>>,Error>)
+            ensures updated == match write_error {
+                Some(error) => Err(error),
+                None => Ok(Ghost(prior@.insert((entry.0,entry.1),entry))),
+            },
+        {
+            match write_error {
+                Some(error) => Err(error),
+                None => Ok(store_command_bucket(entry,prior)),
+            }
+        },
+    )
+}
+
 fn require_exact_approval_wait_event<'a,E>(
     event: &'a E, principal: &[u8], owner: u128, request: &[u8],
     stamp: impl FnOnce(&'a E) -> (Option<&'a [u8]>,Option<u128>,Option<&'a [u8]>),
