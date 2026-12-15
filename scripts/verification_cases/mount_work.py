@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cold graph loads a different retained record",
+        Path("verification/hosted_workspace_references.rs"),
+        lambda source: replace_once(
+            source,
+            "        let record = recovered.records.get(&id).ok_or(())?;",
+            "        let record = recovered.records.get(&ObjectId::new([0;32])).ok_or(())?;",
+        ),
+    )
+    yield (
         "journal-backed cold header drops the recovered root map",
         Path("verification/hosted_workspace_references.rs"),
         lambda source: replace_once(
@@ -19,8 +28,8 @@ def consumer_defects():
         Path("verification/hosted_workspace_references.rs"),
         lambda source: replace_once(
             source,
-            "    crate::header_cache::read(owner,root,lookup,decode)\n}\n\n/// A cache offer",
-            "    crate::header_cache::read(owner,None,lookup,decode)\n}\n\n/// A cache offer",
+            "    crate::header_cache::read(owner,root,lookup,decode)\n}\n\n/// The recovered header",
+            "    crate::header_cache::read(owner,None,lookup,decode)\n}\n\n/// The recovered header",
         ),
     )
     yield (

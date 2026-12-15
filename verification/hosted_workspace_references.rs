@@ -195,6 +195,73 @@ fn cold_header_from_journal<H,E,D>(
     cold_recovered_header(&recovered.roots,owner,decode)
 }
 
+/// Cold reconstruction follows the owning state edge of the replayed commit.
+fn cold_graph_from_journal<L>(
+    recovered:&crate::hosted_recovered_roots::Loaded<u64>, owner:&u64,
+    version:crate::ObjectFormatVersion, load:L, image:Ghost<Seq<u8>>,
+    index:Ghost<Map<ObjectId,crate::ArenaLocation>>, scheme:crate::root_wire::Scheme,
+) -> (out:Option<crate::header_graph::Graph>)
+    where L:Fn(&u64,ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,()>,
+    requires crate::hosted_recovered_roots::retained(recovered,image@,index@,scheme),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|owner:&u64,id:ObjectId| #[trigger] load.requires((owner,id)),
+        forall|id:ObjectId,row:std::sync::Arc<crate::ObjectRecord>|
+            #[trigger] load.ensures((owner,id),Ok(row)) ==>
+                recovered.records@.contains_key(id) && row.same_contents(&recovered.records@[id]),
+    ensures out matches Some(g) ==> ({
+        let h = recovered.history@;
+        let id = h[*owner].0.commit;
+        &&& h.contains_key(*owner)
+        &&& recovered.records@.contains_key(id) && g.commit.same_contents(&recovered.records@[id])
+        &&& recovered.records@.contains_key(g.state_id) && g.state.same_contents(&recovered.records@[g.state_id])
+        &&& crate::header_graph::state_edge(*g.commit) matches Some(edge)
+            && edge.fields() == (b"state"@,g.state_id,crate::ReferenceKind::Owns)
+    }),
+{
+    let decode = |p:&u64,root:Option<crate::RootState>| -> (out:Result<Option<crate::header_graph::Graph>,()>)
+        ensures out matches Ok(Some(g)) ==> root matches Some(r)
+            && load.ensures((p,r.commit),Ok(g.commit))
+            && load.ensures((p,g.state_id),Ok(g.state))
+            && (crate::header_graph::state_edge(*g.commit) matches Some(edge)
+                && edge.fields() == (b"state"@,g.state_id,crate::ReferenceKind::Owns)),
+    {
+        let Some(root) = root else { return Ok(None) };
+        match crate::header_graph::read(p,root,version,load) {
+            Ok(graph) => Ok(Some(graph)),
+            Err(_) => Err(()),
+        }
+    };
+    cold_header_from_journal(recovered,owner,decode,image,index,scheme).ok()?
+}
+
+/// Supply the cold decoder with the verified records retained by recovery.
+fn cold_graph_from_retained_records(
+    recovered:&crate::hosted_recovered_roots::Loaded<u64>, owner:&u64,
+    version:crate::ObjectFormatVersion, image:Ghost<Seq<u8>>,
+    index:Ghost<Map<ObjectId,crate::ArenaLocation>>, scheme:crate::root_wire::Scheme,
+) -> (out:Option<crate::header_graph::Graph>)
+    requires crate::hosted_recovered_roots::retained(recovered,image@,index@,scheme),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures out matches Some(g) ==> ({
+        let h = recovered.history@;
+        let id = h[*owner].0.commit;
+        &&& h.contains_key(*owner)
+        &&& recovered.records@.contains_key(id) && g.commit.same_contents(&recovered.records@[id])
+        &&& recovered.records@.contains_key(g.state_id) && g.state.same_contents(&recovered.records@[g.state_id])
+        &&& crate::header_graph::state_edge(*g.commit) matches Some(edge)
+            && edge.fields() == (b"state"@,g.state_id,ReferenceKind::Owns)
+    }),
+{
+    let load = |_owner:&u64,id:ObjectId| -> (out:Result<std::sync::Arc<crate::ObjectRecord>,()>)
+        ensures out matches Ok(record) ==> recovered.records@.contains_key(id)
+            && record.same_contents(&recovered.records@[id]),
+    {
+        let record = recovered.records.get(&id).ok_or(())?;
+        Ok(std::sync::Arc::new(record.owned_record()))
+    };
+    cold_graph_from_journal(recovered,owner,version,load,image,index,scheme)
+}
+
 /// A cache offer preserves the catalog attached to this owner and committed root.
 fn retain_sampled_catalog<S>(
     owner:&u64, published:crate::RootState, catalog:Option<ObjectId>, store:S,
