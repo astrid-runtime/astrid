@@ -340,22 +340,14 @@ where
             state.projection_misses = state.projection_misses.saturating_add(1);
             return None;
         }
-        let value = state
-            .principals
-            .get(principal)
-            .and_then(|partition| partition.entries.get(&object))
-            .and_then(|entry| entry.projections.get(&key))
-            .map(|entry| Arc::clone(&entry.value));
-        let Some(value) = value else {
+        let Some(entry) = resident::projections(&state.principals, principal, object)
+            .and_then(|projections| projections.get(&key))
+        else {
             state.projection_misses = state.projection_misses.saturating_add(1);
             return None;
         };
-        let weight = state
-            .principals
-            .get(principal)
-            .and_then(|partition| partition.entries.get(&object))
-            .and_then(|entry| entry.projections.get(&key))
-            .map_or(0, |entry| entry.weight);
+        let value = Arc::clone(&entry.value);
+        let weight = entry.weight;
         if state.touch(principal, object).is_none() {
             state.projection_misses = state.projection_misses.saturating_add(1);
             return None;

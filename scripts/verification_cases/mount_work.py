@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "projection cache selects a different object association",
+        Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
+        lambda source: replace_once(
+            source,
+            "    let entry = part.entries.get(&id)?;",
+            "    let entry = part.entries.get(&ObjectId::new([0;32]))?;",
+        ),
+    )
+    yield (
         "decoded header retention substitutes the cache commit",
         Path("crates/astrid-storage/src/content/store/header_cache.rs"),
         lambda source: replace_once(

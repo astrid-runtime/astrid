@@ -286,6 +286,26 @@ pub(super) fn attach<P,V,S,R,F,I>(
     (result,insert(membership))
 }
 
+/// Follow the principal and object indices to the attached projection table.
+pub(super) fn projections<'a,P:Ord,V>(map:&'a BTreeMap<Arc<P>,Partition<V>>,owner:&P,id:ObjectId)
+    -> (out:Option<&'a V>)
+    requires btree_map_inv(map), obeys_cmp::<Arc<P>>(), obeys_cmp::<&P>(),
+        obeys_cmp_concrete_eq::<&P>(), obeys_cmp_concrete_eq::<P>(),
+        vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<P>,P>(),
+        obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|key:Arc<P>| #[trigger] map@.contains_key(key) && *key == *owner ==>
+            btree_map_inv(&map@[key].entries),
+    ensures match out {
+        Some(value) => exists|key:Arc<P>| #[trigger] map@.contains_key(key) && *key == *owner
+            && map@[key].entries@.contains_key(id) && *value == map@[key].entries@[id].projections,
+        None => !member(map@,*owner,id),
+    },
+{
+    let part = map.get(owner)?;
+    let entry = part.entries.get(&id)?;
+    Some(&entry.projections)
+}
+
 fn partition<'a,P:Ord,V>(map:&'a mut BTreeMap<Arc<P>,V>,p:&P) -> (out:Option<&'a mut V>)
     requires btree_map_inv(old(map)),obeys_cmp::<Arc<P>>(),obeys_cmp::<&P>(),obeys_cmp_concrete_eq::<&P>(),obeys_cmp_concrete_eq::<P>(),
         vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<P>,P>(),
