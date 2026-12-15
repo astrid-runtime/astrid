@@ -53,6 +53,14 @@ def audit_index_binding():
     binding = Path("crates/astrid-audit/src/storage/binding.rs")
     consumer = Path("verification/hosted_audit_index.rs")
     census = Path("crates/astrid-audit/src/storage/binding/census.rs")
+    yield (
+        "audit index can suppress a row absent from the legacy replay set", consumer,
+        lambda text: replace_once(
+            text, "{ legacy.contains(id) },",
+            "{ true },",
+        ),
+        consumer,
+    )
     scan = Path("verification/hosted_audit_index/checkpoint_scan.rs")
     traversal = Path("verification/hosted_audit_index/traversal.rs")
     yield (
