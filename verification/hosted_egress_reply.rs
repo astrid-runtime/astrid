@@ -331,4 +331,15 @@ fn dispatch_after_owner_session_clear(
     )
 }
 
+/// Given the previous count captured by the atomic update, only the last
+/// close clears an entry owned by the disconnecting principal.
+fn retain_allowance_after_connection_close(
+    previous: Result<usize,usize>, disconnecting:u64, owner:u64, session_only:bool,
+) -> (retained:bool)
+    ensures retained == !(previous == Ok(1usize) && disconnecting == owner && session_only),
+{
+    !crate::session_close::clears_session(previous) || disconnecting != owner
+        || crate::allowance_usage::retain_after_session_clear(session_only)
+}
+
 }

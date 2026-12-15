@@ -106,6 +106,7 @@ mod native_boot;
 mod native_input;
 mod principal_install_gate;
 mod runtime_work;
+mod session_close;
 mod shutdown;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod user_resources;
@@ -3267,13 +3268,11 @@ impl Kernel {
             .active_connections
             .entry(principal.clone())
             .or_insert_with(|| AtomicUsize::new(0));
-        let result = entry.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-            if n == 0 {
-                None
-            } else {
-                Some(n.saturating_sub(1))
-            }
-        });
+        let result = entry.fetch_update(
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+            session_close::decrement,
+        );
 
         // Only count a real close: `Err` means the counter was already 0
         // (no connection to drop), so the gauge must not go negative.
@@ -3282,7 +3281,7 @@ impl Kernel {
             metrics::gauge!(METRIC_ACTIVE_CONNECTIONS).decrement(1.0);
         }
 
-        if result == Ok(1) {
+        if session_close::clears_session(result) {
             self.allowance_store.clear_session_allowances(principal);
             if let Err(e) = self.capabilities.clear_session_for(principal) {
                 tracing::warn!(%principal, error = %e, "failed to clear capability session");

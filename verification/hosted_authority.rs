@@ -903,6 +903,8 @@ mod hosted_mrtr_context;
 mod invocation;
 #[path = "../crates/astrid-kernel/src/runtime_work/state.rs"]
 mod runtime_work_state;
+#[path = "../crates/astrid-kernel/src/session_close.rs"]
+mod session_close;
 mod hosted_mount_retirement_receipts;
 mod hosted_runtime_work;
 mod hosted_mount_reply_progress;
