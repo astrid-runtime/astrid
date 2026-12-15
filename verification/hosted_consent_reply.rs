@@ -144,6 +144,46 @@ fn session_reply_result(
     Ok(decision)
 }
 
+/// A stamped command reply runs the store operation only after both
+/// device observations admit the same profile.
+fn profiled_session_reply_result(
+    wire:&[u8], caller:(Option<u64>,Option<u128>), responder:(Option<u64>,Option<u128>),
+    current:[bool;2], write:Result<(),u64>, rejected:u64,
+) -> (out:Result<Decision,u64>)
+    ensures ({
+        let decision = crate::consent_reply::scope(wire@);
+        let stamped = caller.0.is_some() || caller.1.is_some()
+            || responder.0.is_some() || responder.1.is_some();
+        out == if decision == Decision::Session && stamped && !(current[0] && current[1]) {
+            Err(rejected)
+        } else if decision == Decision::Session && write.is_err() {
+            Err(write.unwrap_err())
+        } else { Ok(decision) }
+    }),
+{
+    let decision = crate::consent_reply::classify(wire);
+    let route = crate::consent_reply::session_route(decision,caller,responder);
+    crate::consent_reply::apply_session(route, write,
+        |install:Result<(),u64>| -> (r:Result<(),u64>) ensures r == install { install },
+        |install:Result<(),u64>| -> (r:Result<(),u64>)
+            ensures r == if current[0] && current[1] { install } else { Err(rejected) },
+        {
+            let written = crate::profile_command::on_current_profile(
+                current,[false,true],
+                |profile:&[bool;2], second:bool| -> (ok:bool)
+                    ensures ok == if second { profile[1] } else { profile[0] },
+                { if second { profile[1] } else { profile[0] } },
+                |_: [bool;2]| -> (result:Result<(),u64>) ensures result == install { install },
+            );
+            match written {
+                Some(result) => result,
+                None => Err(rejected),
+            }
+        },
+    )?;
+    Ok(decision)
+}
+
 fn require_exact_approval_wait_event<'a,E>(
     event: &'a E, principal: &[u8], owner: u128, request: &[u8],
     stamp: impl FnOnce(&'a E) -> (Option<&'a [u8]>,Option<u128>,Option<&'a [u8]>),
