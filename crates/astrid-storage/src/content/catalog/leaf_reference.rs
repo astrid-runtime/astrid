@@ -1,5 +1,6 @@
 //! Resolve the owning file edge of a decoded catalog leaf.
-use super::{ObjectId, ObjectRecord};
+use super::summary::ValidatedRange;
+use super::{ContentName, ObjectId, ObjectRecord};
 use vstd::prelude::*;
 
 verus! {
@@ -213,6 +214,50 @@ pub(super) fn partition_routes(
         && first_difference == split),
 {
     ordered && !left[0] && !left[1] && right[0] && right[1] && first_difference == split
+}
+
+pub(super) open spec fn partition_bit(name:&ContentName,bit:u64) -> bool {
+    let key = vstd::utf8::encode_utf8(name.spelling());
+    padded_byte(key,bit as int / 8) & (0x80u8 >> (bit % 8) as u8) != 0
+}
+
+pub(super) open spec fn canonical_partition(bit:u64,
+    left:&ValidatedRange<ContentName>,
+    right:&ValidatedRange<ContentName>,
+) -> bool {
+    let a = vstd::utf8::encode_utf8(left.max.spelling());
+    let b = vstd::utf8::encode_utf8(right.min.spelling());
+    let byte = bit as int / 8;
+    let within = (bit % 8) as u8;
+    let xor = padded_byte(a,byte) ^ padded_byte(b,byte);
+    &&& crate::byte_order::below(a,b)
+    &&& !partition_bit(&left.min,bit) && !partition_bit(&left.max,bit)
+    &&& partition_bit(&right.min,bit) && partition_bit(&right.max,bit)
+    &&& xor & (0x80u8 >> within) != 0
+    &&& forall|j:int| 0 <= j < byte ==> #[trigger] padded_byte(a,j) == padded_byte(b,j)
+    &&& forall|j:u8| j < within ==> xor & (#[trigger] (0x80u8 >> j)) == 0
+}
+
+/// Check the exact completed child ranges. A missing bit position is an overflow.
+pub(super) fn check_catalog_partition(bit:u64,
+    left:&ValidatedRange<ContentName>,
+    right:&ValidatedRange<ContentName>,
+) -> (out:Option<bool>)
+    ensures out == Some(true) ==> canonical_partition(bit,left,right),
+{
+    let left_key = left.max.as_str().as_bytes();
+    let right_key = right.min.as_str().as_bytes();
+    let ordered = crate::byte_order::bytewise_less(left_key,right_key);
+    let left_min = ordered && left.min.catalog_bit(bit)?;
+    let left_max = ordered && !left_min && left.max.catalog_bit(bit)?;
+    let right_min = ordered && !left_min && !left_max && right.min.catalog_bit(bit)?;
+    let right_max = right_min && right.max.catalog_bit(bit)?;
+    let first_difference = if right_max {
+        first_key_difference(left_key,right_key)?
+    } else {
+        bit
+    };
+    Some(partition_routes(ordered,[left_min,left_max],[right_min,right_max],first_difference,bit))
 }
 
 /// A validated Patricia descent uses strictly increasing bit positions.

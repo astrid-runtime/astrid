@@ -10,8 +10,8 @@ def consumer_defects():
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(
             source,
-            "from_summary(right,right_summary),(left,right),bit)",
-            "from_summary(right,right_summary),(right,right),bit)",
+            "    enter_catalog_branch(stack,seen,left,right,(left,right,bit),bit)",
+            "    enter_catalog_branch(stack,seen,left,right,(right,right,bit),bit)",
         ),
     )
     yield (
@@ -46,8 +46,8 @@ def consumer_defects():
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(
             source,
-            "    let out = fold_catalog_ranges(results,children.0,children.1,parent);",
-            "    let out = fold_catalog_ranges(results,children.0,children.1,crate::ObjectId::new([0;32]));",
+            "    crate::catalog_leaf_reference::record_validation(results,parent,joined);\n    assert(walk_transition",
+            "    crate::catalog_leaf_reference::record_validation(results,crate::ObjectId::new([0;32]),joined);\n    assert(walk_transition",
         ),
     )
     yield (
@@ -192,6 +192,15 @@ def consumer_defects():
             source,
             "    ordered && !left[0] && !left[1] && right[0] && right[1] && first_difference == split",
             "    ordered && !left[0] && !left[1] && right[0] && right[1]",
+        ),
+    )
+    yield (
+        "catalog branch exit bypasses the checked partition",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "    if crate::catalog_leaf_reference::check_catalog_partition(bit,&l,&r) != Some(true) {return false;}",
+            "    let _ = crate::catalog_leaf_reference::check_catalog_partition(bit,&l,&r);",
         ),
     )
     yield (

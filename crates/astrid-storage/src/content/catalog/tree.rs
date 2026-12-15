@@ -529,24 +529,9 @@ fn validate_partition(
     left: &ValidatedRange,
     right: &ValidatedRange,
 ) -> Result<(), PrincipalContentError> {
-    let ordered = left.max < right.min;
-    // Preserve the existing short circuit before reading the first difference.
-    let left_min = ordered && key_bit(&left.min, bit)?;
-    let left_max = ordered && !left_min && key_bit(&left.max, bit)?;
-    let right_min = ordered && !left_min && !left_max && key_bit(&right.min, bit)?;
-    let right_max = right_min && key_bit(&right.max, bit)?;
-    let first_difference = if right_max {
-        first_differing_bit(&left.max, &right.min)?
-    } else {
-        bit
-    };
-    if !super::leaf_reference::partition_routes(
-        ordered,
-        [left_min, left_max],
-        [right_min, right_max],
-        first_difference,
-        bit,
-    ) {
+    let canonical = super::leaf_reference::check_catalog_partition(bit, left, right)
+        .ok_or(PrincipalContentError::AccountingOverflow)?;
+    if !canonical {
         return Err(invalid(object, "content catalog branch is not canonical"));
     }
     Ok(())

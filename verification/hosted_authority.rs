@@ -123,6 +123,7 @@ mod storage_fields;
 mod hosted_file_descriptor;
 #[path = "../crates/astrid-storage/src/content/catalog/summary.rs"]
 mod catalog_summary;
+use catalog_summary as summary;
 #[path = "../crates/astrid-storage/src/content/catalog/leaf_reference.rs"]
 mod catalog_leaf_reference;
 mod hosted_catalog_charge;

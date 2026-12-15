@@ -783,29 +783,30 @@ fn enter_catalog_leaf<N,Check,E,T>(
     Ok(true)
 }
 
+type BranchChildren = (crate::catalog_summary::CatalogRoot,crate::catalog_summary::CatalogRoot,u64);
+
 /// Finish the exact scheduled parent using its two completed child slots.
-fn exit_catalog_branch<T>(
-    stack:&mut Vec<CatalogVisit<(crate::ObjectId,crate::ObjectId)>>,
-    results:&mut std::collections::BTreeMap<crate::ObjectId,crate::catalog_summary::ValidatedRange<T>>,
+fn exit_catalog_branch(
+    stack:&mut Vec<CatalogVisit<BranchChildren>>,
+    results:&mut std::collections::BTreeMap<crate::ObjectId,crate::catalog_summary::ValidatedRange<crate::ContentName>>,
 ) -> (out:bool)
-    requires old(stack)@.len() > 0,
-        match old(stack)@.last() {
-            crate::catalog_leaf_reference::ValidationVisit::Exit(_,children) => children.0 != children.1,
-            _ => false,
-        },
+    requires old(stack)@.len() > 0, old(stack)@.last() is Exit,
         vstd::std_specs::btree::btree_map_inv(old(results)),
         vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
     ensures vstd::std_specs::btree::btree_map_inv(final(results)),
         final(stack)@ == old(stack)@.drop_last(),
         out ==> match old(stack)@.last() {
-            crate::catalog_leaf_reference::ValidationVisit::Exit(parent,children) => {
+            crate::catalog_leaf_reference::ValidationVisit::Exit(parent,(left,right,bit)) => {
                 let before = old(results)@;
-                let l = before[children.0];
-                let r = before[children.1];
+                let l = before[left.object];
+                let r = before[right.object];
                 let joined = final(results)@[parent];
-                &&& walk_transition(old(stack)@,WalkEvent::Exit(parent,children),final(stack)@)
-                &&& before.contains_key(children.0) && before.contains_key(children.1)
-                &&& final(results)@ == before.remove(children.1).remove(children.0).insert(parent,joined)
+                &&& walk_transition(old(stack)@,WalkEvent::Exit(parent,(left,right,bit)),final(stack)@)
+                &&& left.object != right.object
+                &&& before.contains_key(left.object) && before.contains_key(right.object)
+                &&& l.summary == left.summary && r.summary == right.summary
+                &&& crate::catalog_leaf_reference::canonical_partition(bit,&l,&r)
+                &&& final(results)@ == before.remove(right.object).remove(left.object).insert(parent,joined)
                 &&& joined.min == l.min && joined.max == r.max
                 &&& joined.summary.logical_bytes == l.summary.logical_bytes + r.summary.logical_bytes
                 &&& joined.summary.quota_bytes == l.summary.quota_bytes + r.summary.quota_bytes
@@ -815,15 +816,20 @@ fn exit_catalog_branch<T>(
         },
 {
     let Some(visit) = crate::catalog_leaf_reference::next_validation(stack) else { unreachable!() };
-    let crate::catalog_leaf_reference::ValidationVisit::Exit(parent,children) = visit else { unreachable!() };
-    let out = fold_catalog_ranges(results,children.0,children.1,parent);
-    assert(walk_transition(old(stack)@,WalkEvent::Exit(parent,children),stack@));
-    out
+    let crate::catalog_leaf_reference::ValidationVisit::Exit(parent,(left,right,bit)) = visit else { unreachable!() };
+    let Some(r) = crate::catalog_leaf_reference::take_validation(results,right.object) else {return false};
+    let Some(l) = crate::catalog_leaf_reference::take_validation(results,left.object) else {return false};
+    if !crate::catalog_summary::child_summaries_match(left.summary,right.summary,l.summary,r.summary) {return false;}
+    if crate::catalog_leaf_reference::check_catalog_partition(bit,&l,&r) != Some(true) {return false;}
+    let Some(joined) = crate::catalog_summary::ValidatedRange::join(l,r) else {return false};
+    crate::catalog_leaf_reference::record_validation(results,parent,joined);
+    assert(walk_transition(old(stack)@,WalkEvent::Exit(parent,(left,right,bit)),stack@));
+    true
 }
 
 /// Decode the split and children from the record loaded for this exact visit.
 fn enter_recorded_catalog_branch<Load>(
-    stack:&mut Vec<CatalogVisit<(crate::ObjectId,crate::ObjectId)>>,seen:&mut std::collections::BTreeSet<crate::ObjectId>,
+    stack:&mut Vec<CatalogVisit<BranchChildren>>,seen:&mut std::collections::BTreeSet<crate::ObjectId>,
     load:Load,version:crate::ObjectFormatVersion,
 ) -> (out:bool)
     where Load:FnOnce(crate::ObjectId)->Option<crate::ObjectRecord>,
@@ -841,7 +847,8 @@ fn enter_recorded_catalog_branch<Load>(
                 && exists|row:crate::ObjectRecord,left:crate::ObjectId,right:crate::ObjectId,bit:u64,left_summary:CatalogSummary,right_summary:CatalogSummary|
                     #![trigger load.ensures((root.object,),Some(row)), walk_transition(old(stack)@,
                         WalkEvent::Branch(root,parent,crate::catalog_summary::CatalogRoot {object:left,summary:left_summary},
-                            crate::catalog_summary::CatalogRoot {object:right,summary:right_summary},root.object,(left,right),bit),final(stack)@)]
+                            crate::catalog_summary::CatalogRoot {object:right,summary:right_summary},root.object,(crate::catalog_summary::CatalogRoot {object:left,summary:left_summary},
+                            crate::catalog_summary::CatalogRoot {object:right,summary:right_summary},bit),bit),final(stack)@)]
                     load.ensures((root.object,),Some(row))
                     && row.contents().0 is Directory && row.contents().1 == version.number()
                     && row.contents().5 is Metadata && row.contents().4 == 0
@@ -859,7 +866,8 @@ fn enter_recorded_catalog_branch<Load>(
                     && walk_transition(old(stack)@,WalkEvent::Branch(root,parent,
                         crate::catalog_summary::CatalogRoot {object:left,summary:left_summary},
                         crate::catalog_summary::CatalogRoot {object:right,summary:right_summary},
-                        root.object,(left,right),bit),final(stack)@),
+                        root.object,(crate::catalog_summary::CatalogRoot {object:left,summary:left_summary},
+                            crate::catalog_summary::CatalogRoot {object:right,summary:right_summary},bit),bit),final(stack)@),
             _ => false,
         },
 {
@@ -872,8 +880,9 @@ fn enter_recorded_catalog_branch<Load>(
     let Some((left,right)) = crate::catalog_leaf_reference::branch_targets(&record) else { return false; };
     let Some(left_summary) = crate::catalog_summary::decode_summary(bytes,9) else { return false; };
     let Some(right_summary) = crate::catalog_summary::decode_summary(bytes,33) else { return false; };
-    enter_catalog_branch(stack,seen,crate::catalog_summary::CatalogRoot::from_summary(left,left_summary),
-        crate::catalog_summary::CatalogRoot::from_summary(right,right_summary),(left,right),bit)
+    let left = crate::catalog_summary::CatalogRoot::from_summary(left,left_summary);
+    let right = crate::catalog_summary::CatalogRoot::from_summary(right,right_summary);
+    enter_catalog_branch(stack,seen,left,right,(left,right,bit),bit)
 }
 
 }
