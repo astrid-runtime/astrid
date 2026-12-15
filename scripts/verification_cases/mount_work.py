@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "decoded catalog root substitutes an object identity",
+        Path("crates/astrid-storage/src/content/catalog/summary.rs"),
+        lambda source: replace_once(
+            source,
+            "        Self { object, summary }",
+            "        Self { object: crate::storage_model::ObjectId::new([0;32]), summary }",
+        ),
+    )
+    yield (
         "catalog validation cache accepts a different root",
         Path("crates/astrid-storage/src/content/catalog/summary.rs"),
         lambda source: replace_once(

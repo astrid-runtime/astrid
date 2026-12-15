@@ -13,8 +13,8 @@ pub(crate) const CONTENT_COMPONENT_LABEL: &[u8] = super::component_labels::CONTE
 pub(crate) use legacy::decode_catalog as decode_legacy_catalog;
 #[cfg(test)]
 pub(crate) use legacy::{LegacyCatalog, encode_catalog as encode_legacy_catalog};
-pub(crate) use summary::{CatalogSummary, matches_root};
+pub(crate) use summary::{CatalogRoot, CatalogSummary, matches_root};
 pub(crate) use tree::{
-    CatalogRoot, CatalogValidation, CatalogValue, build_catalog, delete, insert, list, list_prefix,
-    lookup, prefix_exists, root_from_record, validate_catalog,
+    CatalogValidation, CatalogValue, build_catalog, delete, insert, list, list_prefix, lookup,
+    prefix_exists, root_from_record, validate_catalog,
 };

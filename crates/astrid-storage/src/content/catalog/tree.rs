@@ -8,8 +8,8 @@ use crate::storage_model::{
 
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
-use super::CatalogSummary;
 use super::leaf_reference::{LookupStep, lookup_step};
+use super::{CatalogRoot, CatalogSummary};
 
 const CATALOG_VERSION: ObjectFormatVersion = match ObjectFormatVersion::new(2) {
     Some(version) => version,
@@ -27,12 +27,6 @@ const RIGHT_LABEL: &[u8] = b"right";
 pub(crate) struct CatalogValue {
     pub(crate) file: ObjectId,
     pub(crate) logical_bytes: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CatalogRoot {
-    pub(crate) object: ObjectId,
-    pub(crate) summary: CatalogSummary,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -118,10 +112,7 @@ pub(crate) fn root_from_record(
     record: &ObjectRecord,
 ) -> Result<CatalogRoot, PrincipalContentError> {
     let node = decode_node(object, record)?;
-    Ok(CatalogRoot {
-        object,
-        summary: node.summary()?,
-    })
+    Ok(CatalogRoot::from_summary(object, node.summary()?))
 }
 
 pub(crate) fn lookup(

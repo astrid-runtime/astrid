@@ -9,6 +9,21 @@ pub(crate) struct CatalogSummary {
     pub(crate) entries: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CatalogRoot {
+    pub(crate) object: crate::storage_model::ObjectId,
+    pub(crate) summary: CatalogSummary,
+}
+
+impl CatalogRoot {
+    /// Preserve the owner-selected object when attaching its decoded summary.
+    pub(super) fn from_summary(object: crate::storage_model::ObjectId, summary: CatalogSummary) -> (out: Self)
+        ensures out.object == object, out.summary == summary,
+    {
+        Self { object, summary }
+    }
+}
+
 /// Bind a cached validation to the exact catalog object being decoded.
 pub(crate) fn matches_root(expected: crate::storage_model::ObjectId, observed: Option<crate::storage_model::ObjectId>) -> (out: bool)
     ensures out == (observed == Some(expected)),
