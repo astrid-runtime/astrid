@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cold header decode ignores the recovered owner root",
+        Path("verification/hosted_workspace_references.rs"),
+        lambda source: replace_once(
+            source,
+            "    crate::header_cache::read(owner,root,lookup,decode)\n}\n\n/// A cache offer",
+            "    crate::header_cache::read(owner,None,lookup,decode)\n}\n\n/// A cache offer",
+        ),
+    )
+    yield (
         "cold projection lookup returns a value without an association",
         Path("verification/hosted_cache_reads.rs"),
         lambda source: replace_once(

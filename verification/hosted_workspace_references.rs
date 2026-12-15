@@ -153,6 +153,30 @@ fn sampled_header<P:Ord,H,E,L,D>(roots:&std::collections::BTreeMap<P,crate::Root
     crate::header_cache::read(owner,root,lookup,decode)
 }
 
+/// A fresh engine decodes the caller's recovered root on its first read.
+fn cold_recovered_header<H,E,D>(
+    roots:&std::collections::BTreeMap<u64,crate::RootState>, owner:&u64, decode:D,
+) -> (out:Result<H,E>)
+    where D:FnOnce(&u64,Option<crate::RootState>)->Result<H,E>,
+    requires vstd::std_specs::btree::btree_map_inv(roots),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|p:&u64,r:Option<crate::RootState>| #[trigger] decode.requires((p,r)),
+    ensures ({
+        let root = if roots@.contains_key(*owner) { Some(roots@[*owner]) } else { None };
+        decode.ensures((owner,root),out)
+    }),
+{
+    let root = crate::root_transition::published(roots,owner);
+    let lookup = |p:&u64,id:ObjectId| -> (entry:Option<(Option<crate::RootState>,H)>)
+        ensures entry.is_none(),
+    {
+        let absent = crate::hosted_batch_slots::cold_projection_table(p,id);
+        assert(absent.is_none());
+        None
+    };
+    crate::header_cache::read(owner,root,lookup,decode)
+}
+
 /// A cache offer preserves the catalog attached to this owner and committed root.
 fn retain_sampled_catalog<S>(
     owner:&u64, published:crate::RootState, catalog:Option<ObjectId>, store:S,

@@ -579,7 +579,7 @@ fn evicted_projection_table<V>(
 }
 
 /// A reopened durable engine cannot select a pre-restart projection.
-fn cold_projection_table(owner:&u64,id:ObjectId) -> (out:Option<u64>)
+pub(crate) fn cold_projection_table(owner:&u64,id:ObjectId) -> (out:Option<u64>)
     requires vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
     ensures out.is_none(),
 {
