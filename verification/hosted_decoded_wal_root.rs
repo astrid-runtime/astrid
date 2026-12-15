@@ -93,4 +93,28 @@ fn replay_conditional_mount_replacement(
     Some(resolve_and_fold(history,body,scheme,name,Some(prior),replacement,offset,Some(owner),encoded))
 }
 
+/// Bind the file lookup to the same predecessor used by the journal consumer.
+/// Cache and decode adapters must both provide the catalog belonging to their root.
+fn predecessor_mount_file<C,E,L,D,F>(
+    owner: &u64, prior: RootState, path: &[u8], cache: L, decode: D, file: F,
+    catalogs: Ghost<spec_fn(u64,RootState)->C>,
+) -> (out: Result<Option<crate::ObjectId>,E>)
+    where L: FnOnce(&u64,crate::ObjectId)->Option<(Option<RootState>,C)>,
+          D: FnOnce(&u64,Option<RootState>)->Result<C,E>,
+          F: FnOnce(C,&[u8])->Result<Option<crate::ObjectId>,E>,
+    requires cache.requires((owner,prior.commit)), decode.requires((owner,Some(prior))),
+        forall|r:RootState,c:C|
+            #[trigger] cache.ensures((owner,prior.commit),Some((Some(r),c)))
+            ==> c == (catalogs@)(*owner,r),
+        forall|c:C| #[trigger] decode.ensures((owner,Some(prior)),Ok(c))
+            ==> c == (catalogs@)(*owner,prior),
+        file.requires(((catalogs@)(*owner,prior),path)),
+    ensures out matches Ok(_) ==> file.ensures(((catalogs@)(*owner,prior),path),out),
+        out matches Err(error) ==> decode.ensures((owner,Some(prior)),Err(error))
+            || file.ensures(((catalogs@)(*owner,prior),path),out),
+{
+    let catalog = crate::header_cache::read(owner,Some(prior),cache,decode)?;
+    file(catalog,path)
+}
+
 }

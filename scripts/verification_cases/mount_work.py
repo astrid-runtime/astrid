@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount file observation decodes without the journal predecessor",
+        Path("verification/hosted_decoded_wal_root.rs"),
+        lambda source: replace_once(
+            source,
+            "let catalog = crate::header_cache::read(owner,Some(prior),cache,decode)?;",
+            "let catalog = crate::header_cache::read(owner,None,cache,decode)?;",
+        ),
+    )
+    yield (
         "mount journal replay ignores the held file expectation",
         Path("verification/hosted_decoded_wal_root.rs"),
         lambda source: replace_once(
