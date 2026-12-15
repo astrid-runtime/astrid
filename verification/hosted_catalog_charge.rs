@@ -320,4 +320,36 @@ fn catalog_record_lookup<Load,Decode>(
     out
 }
 
+/// Connect model lookup to the required-record adapter used by native storage.
+fn catalog_lookup_from_scoped_records<Fetch,Decode>(
+    owner: &u64, root: crate::ObjectId, name: &crate::ContentName,
+    fetch: Fetch, decode: Decode,
+) -> (out: Option<(crate::ObjectId,crate::ObjectId)>)
+    where Fetch: Fn(&u64,crate::ObjectId)->Result<Option<crate::ObjectRecord>,()> + Copy,
+        Decode: Fn(&[u8])->Option<crate::ContentName> + Copy,
+    requires forall|id:crate::ObjectId| #[trigger] fetch.requires((owner,id)),
+        forall|bytes:&[u8]| #[trigger] decode.requires((bytes,)),
+        forall|bytes:&[u8],key:crate::ContentName|
+            #[trigger] decode.ensures((bytes,),Some(key)) ==>
+                vstd::utf8::encode_utf8(key.spelling()) == bytes@,
+    ensures out matches Some((leaf,file)) ==> exists|record:crate::ObjectRecord|
+        #[trigger] fetch.ensures((owner,leaf),Ok(Some(record)))
+        && catalog_leaf_file(record,name,file),
+{
+    let load = |principal:&u64,id:crate::ObjectId| -> (record: Option<crate::ObjectRecord>)
+        requires principal == owner,
+        ensures record matches Some(value) ==> fetch.ensures((principal,id),Ok(Some(value))),
+    {
+        crate::catalog_leaf_reference::required_record(
+            principal,id,
+            |p:&u64, object:crate::ObjectId| -> (result:Result<Option<crate::ObjectRecord>,()>)
+                requires p == principal,
+                ensures fetch.ensures((p,object),result)
+            { fetch(p,object) },
+            |_| (),
+        ).ok()
+    };
+    catalog_record_lookup(owner,root,name,load,decode)
+}
+
 }

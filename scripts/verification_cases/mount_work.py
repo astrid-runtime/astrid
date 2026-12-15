@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog model load substitutes an object at the native adapter",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "            principal,id,",
+            "            principal,crate::ObjectId::new([0;32]),",
+        ),
+    )
+    yield (
         "required catalog record reports the wrong missing object",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
