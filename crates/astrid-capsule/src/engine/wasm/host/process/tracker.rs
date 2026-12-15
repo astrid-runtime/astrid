@@ -298,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_by_call_ids_selects_only_exact_matches() {
+    fn cancel_selection_takes_exact_matches_only() {
         let t = ProcessTracker::new();
         t.register_for_principal(11, principal(), Some("call-b".into()));
         t.register_for_principal(10, principal(), Some("call-a".into()));
@@ -314,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_by_call_ids_leaves_background_children_of_every_principal_alone() {
+    fn cancel_selection_skips_background_children_and_other_principals() {
         let t = ProcessTracker::new();
         let peer = astrid_core::PrincipalId::new("tracker-peer").unwrap();
         t.register_for_principal(20, principal(), None);

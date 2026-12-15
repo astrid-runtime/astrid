@@ -2710,7 +2710,9 @@ impl ExecutionEngine for WasmEngine {
 
         // Spawn a background cancel listener for capsules that can spawn
         // host processes. When `tool.v1.request.cancel` arrives, the listener
-        // sends SIGINT/SIGKILL to all tracked child processes.
+        // sends SIGINT/SIGKILL to the requester's children whose call id
+        // matches. Children without a call id are left to principal retirement
+        // and unload.
         if !self.manifest.capabilities.host_process.is_empty() {
             let bus = ctx.event_bus.clone();
             let tracker = process_tracker_for_listener;
@@ -2770,7 +2772,7 @@ impl ExecutionEngine for WasmEngine {
                                             Err(name) => tracing::warn!(
                                                 security_event = true,
                                                 capsule = %capsule_name,
-                                                principal = %name,
+                                                principal = ?name,
                                                 "Refused tool cancel event with a principal that does not parse"
                                             ),
                                         }
