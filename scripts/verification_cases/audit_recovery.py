@@ -104,6 +104,13 @@ def audit_index_binding():
         ),
         consumer,
     )
+    yield (
+        "audit session census can pass the index suffix to the session decoder", binding,
+        lambda text: replace_once(
+            text, "return key.split_at(index).0;", "return key.split_at(index).1;",
+        ),
+        binding,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

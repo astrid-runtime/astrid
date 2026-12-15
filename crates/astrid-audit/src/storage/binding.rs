@@ -34,6 +34,34 @@ pub(super) fn system_page_bounds(namespace:&str,prefix:&str,after:Option<&str>)
     (full_prefix,full_after)
 }
 
+/// A census key carries the session text before its first colon. Legacy
+/// session keys may consist of the session text alone.
+pub(super) fn session_census_prefix(key:&str) -> (prefix:&str)
+    ensures
+        prefix.spec_bytes() == key.spec_bytes().take(prefix.len() as int),
+        prefix.len() <= key.len(),
+        forall|i:int| 0 <= i < prefix.len() && vstd::utf8::is_char_boundary(key.spec_bytes(),i)
+            ==> #[trigger] key.spec_bytes()[i] != b':',
+        prefix.len() < key.len() ==> key.spec_bytes()[prefix.len() as int] == b':',
+{
+    let bytes = key.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len()
+        invariant
+            index <= bytes.len(), bytes@ == key.spec_bytes(),
+            forall|i:int| 0 <= i < index && vstd::utf8::is_char_boundary(key.spec_bytes(),i)
+                ==> #[trigger] bytes@[i] != b':',
+        decreases bytes.len() - index,
+    {
+        if bytes[index] == b':' && key.is_char_boundary(index) {
+            return key.split_at(index).0;
+        }
+        index = index.saturating_add(1);
+    }
+    assert(key.spec_bytes().take(key.len() as int) =~= key.spec_bytes());
+    key
+}
+
 /// The logical suffix of a key returned by the scoped storage adapter.
 pub(super) open spec fn projected_key(
     key: Seq<u8>, namespace: Seq<u8>, full_prefix: Seq<u8>,

@@ -81,7 +81,7 @@ impl KvAuditStorage {
 
         let mut sessions = HashSet::new();
         for key in legacy_keys.into_iter().chain(new_keys).chain(head_keys) {
-            let session = key.split(':').next().unwrap_or(key.as_str());
+            let session = super::binding::session_census_prefix(&key);
             if let Ok(uuid) = uuid::Uuid::parse_str(session) {
                 sessions.insert(SessionId::from_uuid(uuid));
             }
