@@ -33,6 +33,18 @@ impl<C,R> ApplyingRebuildRow<C,R> {
     }
 }
 
+/// The sequence-index rebuild uses the same page budget at either read.
+pub(in super::super) const REBUILD_PAGE_LIMIT: usize = 128;
+
+pub(in super::super) fn request_rebuild_page<S,C,W,Read:FnOnce(S,Option<C>,usize)->W>(
+    session:S,cursor:Option<C>,read:Read,
+) -> (out:W)
+    requires read.requires((session,cursor,REBUILD_PAGE_LIMIT)),
+    ensures read.ensures((session,cursor,REBUILD_PAGE_LIMIT),out),
+{
+    read(session,cursor,REBUILD_PAGE_LIMIT)
+}
+
 /// Start the next read only when the just-settled page returned a cursor.
 pub(in super::super) fn continue_rebuild<S,C,W,Read:FnOnce(S,C)->W>(
     session:S,cursor:Option<C>,read:Read,

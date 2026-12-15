@@ -10,7 +10,9 @@ mod rebuild_page;
 pub(super) use census::{
     SESSION_CENSUS_NAMESPACES, census_sessions, session_census_id, session_census_namespace,
 };
-pub(super) use rebuild_page::{RebuildPage, RebuildPageStep, continue_rebuild};
+pub(super) use rebuild_page::{
+    RebuildPage, RebuildPageStep, continue_rebuild, request_rebuild_page,
+};
 
 verus! {
 broadcast use vstd::std_specs::hash::group_hash_axioms;
@@ -789,6 +791,7 @@ pub(super) fn pending_rebuild_row<C,R,W,Apply:FnOnce(R)->W>(
 }
 
 /// Load a rebuild page with the selected session and exclusive cursor.
+#[cfg(verus_keep_ghost)]
 pub(super) fn pending_rebuild_read<S,C,W,Read:FnOnce(S,Option<C>)->W>(
     session:S,cursor:Option<C>,read:Read,
 ) -> (out:W)

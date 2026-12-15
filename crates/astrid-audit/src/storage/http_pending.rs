@@ -117,8 +117,8 @@ impl KvAuditStorage {
         for session in sessions {
             let legacy = self.rebuild_legacy_pending_rows(&session).await?;
             let mut page =
-                super::binding::pending_rebuild_read(&session, None, |session, cursor| {
-                    self.load_indexed_session_entries_page(session, cursor, 128)
+                super::binding::request_rebuild_page(&session, None, |session, cursor, limit| {
+                    self.load_indexed_session_entries_page(session, cursor, limit)
                 })
                 .await?;
             loop {
@@ -144,7 +144,13 @@ impl KvAuditStorage {
                     &session,
                     cursor.as_deref(),
                     |session, cursor| {
-                        self.load_indexed_session_entries_page(session, Some(cursor), 128)
+                        super::binding::request_rebuild_page(
+                            session,
+                            Some(cursor),
+                            |session, cursor, limit| {
+                                self.load_indexed_session_entries_page(session, cursor, limit)
+                            },
+                        )
                     },
                 ) else {
                     break;

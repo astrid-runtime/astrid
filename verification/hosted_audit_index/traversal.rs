@@ -133,6 +133,18 @@ fn settle_all_mixed_pages(
 }
 
 
+/// The actual startup dispatch supplies the original session, exclusive
+/// cursor and identical fixed bound for the initial and resumed reads.
+fn startup_rebuild_page_address(session:u128,after:Option<&str>)
+    -> (out:(u128,Option<&str>,usize))
+    ensures out == (session,after,128usize),
+{
+    crate::audit_binding::request_rebuild_page(session,after,
+        |owner:u128,cursor:Option<&str>,limit:usize| -> (request:(u128,Option<&str>,usize))
+            ensures request == (owner,cursor,limit),
+        { (owner,cursor,limit) })
+}
+
 /// A settled page's exact last cursor selects the next page. Only an
 /// exhausted page returns no continuation.
 fn next_settled_snapshot_page(

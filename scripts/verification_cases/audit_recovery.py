@@ -205,6 +205,11 @@ def audit_index_binding():
     )
     page = Path("crates/astrid-audit/src/storage/binding/rebuild_page.rs")
     yield (
+        "audit rebuild read can substitute the fixed page budget", page,
+        lambda text: replace_once(text, "read(session,cursor,REBUILD_PAGE_LIMIT)", "read(session,cursor,0)"),
+        page,
+    )
+    yield (
         "audit index can silently stop despite a settled continuation cursor", page,
         lambda text: replace_once(text, "Some(read(session,key))", "None"),
         page,
