@@ -342,6 +342,38 @@ proof fn continued_index_page_preserves_every_selected_key(
     }
 }
 
+/// Once the current page has been applied, its last persisted key is the
+/// exclusive cursor for the next page. Its position strictly decreases the
+/// number of keys left on every nonempty step.
+proof fn applied_index_page_advances_exactly(
+    keys:Seq<String>,remaining:int,cursor:&str,limit:nat,next:&str,
+)
+    requires
+        descending_index(keys),0 < remaining < keys.len(),limit > 0,
+        cursor.spec_bytes() == vstd::utf8::encode_utf8(keys[remaining]@),
+        next.spec_bytes() == vstd::utf8::encode_utf8(
+            crate::kv_page::page(keys,Some(cursor),limit).last()@),
+    ensures ({
+        let count = crate::kv_page::page(keys,Some(cursor),limit).len();
+        let next_remaining = remaining-count;
+        0 <= next_remaining < remaining
+        && crate::kv_page::page(keys,Some(next),limit)
+            == crate::kv_page::page(keys.take(next_remaining),None,limit)
+        && (crate::kv_page::page(keys,Some(next),limit).len() == 0) == (next_remaining == 0)
+    }),
+{
+    use crate::kv_page::page;
+    continued_index_page_preserves_every_selected_key(keys,remaining,cursor,limit);
+    let visited = page(keys,Some(cursor),limit);
+    let count = visited.len();
+    let next_remaining = remaining-count;
+    assert(0 < count <= remaining);
+    assert(visited.last() == visited[count-1]);
+    assert(visited[count-1] == keys[next_remaining]);
+    indexed_page_after_processed_key(keys,next_remaining,next,limit);
+    indexed_continuation_exhausted(keys,next_remaining,next,limit);
+}
+
 /// A positive-size continuation reports end-of-index exactly after the
 /// final key in the supplied snapshot has been processed.
 proof fn indexed_continuation_exhausted(

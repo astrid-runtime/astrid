@@ -121,6 +121,14 @@ def audit_index_binding():
         consumer,
     )
     yield (
+        "audit index can advance past one extra row after applying a page", consumer,
+        lambda text: replace_once(
+            text, "let next_remaining = remaining-count;\n        0 <= next_remaining",
+            "let next_remaining = remaining-count-1;\n        0 <= next_remaining",
+        ),
+        consumer,
+    )
+    yield (
         "audit index continuation can report exhaustion with one row remaining", consumer,
         lambda text: replace_once(
             text, "== (remaining == 0),", "== (remaining <= 1),",
