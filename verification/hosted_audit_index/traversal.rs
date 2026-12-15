@@ -76,4 +76,60 @@ proof fn every_retained_key_has_a_traversal_position(keys:Seq<String>,limit:nat)
     }
 }
 
+
+/// Settle all supplied pages in their original order against one legacy
+/// replay set, and publish only after every page has succeeded.
+fn settle_all_mixed_pages(
+    pages:Vec<Vec<(u64,usize)>>,writes:&[Result<(),u8>],
+    legacy_rows:&[(usize,Option<Result<(),u8>>)],
+) -> (out:Result<u8,u8>)
+    requires forall|p:int,i:int| 0 <= p < pages.len() && 0 <= i < pages@[p].len()
+            ==> #[trigger] pages@[p]@[i].1 < writes.len(),
+    ensures match super::applied_legacy_prefix(legacy_rows@,legacy_rows.len() as int) {
+        Err(error) => out == Err(error),
+        Ok(legacy) => out matches Ok(marker) ==> marker == b'1' &&
+            forall|p:int,i:int| 0 <= p < pages.len() && 0 <= i < pages@[p].len()
+                ==> writes@[(#[trigger] pages@[p]@[i]).1 as int].is_ok() || legacy.contains(pages@[p]@[i].1),
+    },
+{
+    use vstd::std_specs::iter::IteratorSpec;
+    let legacy = super::replayed_legacy_receipts(legacy_rows)?;
+    let ghost settled_legacy = legacy@;
+    let ghost original = pages@;
+    let count = pages.len();
+    let mut pending = pages.into_iter();
+    let mut index = 0usize;
+    assert(original.skip(0) =~= original);
+    while index < count
+        invariant
+            index <= count,original == pages@,original.len() == count,
+            pending.remaining() == original.skip(index as int),
+            vstd::std_specs::hash::hash_set_inv(&legacy),legacy@ == settled_legacy,
+            super::applied_legacy_prefix(legacy_rows@,legacy_rows.len() as int) == Ok(settled_legacy),
+            forall|p:int,i:int| 0 <= p < original.len() && 0 <= i < original[p].len()
+                ==> #[trigger] original[p]@[i].1 < writes.len(),
+            forall|p:int,i:int| 0 <= p < index && 0 <= i < original[p].len()
+                ==> writes@[(#[trigger] original[p]@[i]).1 as int].is_ok() || settled_legacy.contains(original[p]@[i].1),
+        decreases count-index,
+    {
+        let Some(page) = pending.next() else {
+            assert(false);
+            return Err(1u8);
+        };
+        let ghost previous = index as int;
+        assert(page == original[previous]);
+        assert(pending.remaining() =~= original.skip(previous+1));
+        let settled = super::settle_index_page(page,writes,&legacy);
+        let _ = settled?;
+        index += 1;
+        assert forall|p:int,i:int| 0 <= p < index && 0 <= i < original[p].len()
+            implies writes@[(#[trigger] original[p]@[i]).1 as int].is_ok() || settled_legacy.contains(original[p]@[i].1) by {
+            if p == previous {
+                assert(writes@[original[p]@[i].1 as int].is_ok() || settled_legacy.contains(original[p]@[i].1));
+            }
+        }
+    }
+    super::publish_rebuilt_pending_index(Ok(()))
+}
+
 }

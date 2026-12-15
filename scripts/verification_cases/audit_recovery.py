@@ -72,6 +72,11 @@ def audit_index_binding():
     scan = Path("verification/hosted_audit_index/checkpoint_scan.rs")
     traversal = Path("verification/hosted_audit_index/traversal.rs")
     yield (
+        "audit index publication can ignore a failed earlier page", traversal,
+        lambda text: replace_once(text, "let _ = settled?;", "let _ = settled;"),
+        traversal,
+    )
+    yield (
         "audit index traversal can skip a key between pages", traversal,
         lambda text: replace_once(
             text, "traversal_pages(keys.take(keys.len()-count),limit)",
