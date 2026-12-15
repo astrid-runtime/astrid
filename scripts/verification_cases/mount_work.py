@@ -6,6 +6,24 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cold file lookup starts outside the recovered catalog",
+        Path("verification/hosted_workspace_references.rs"),
+        lambda source: replace_once(
+            source,
+            "    let out = crate::hosted_catalog_charge::catalog_lookup_from_scoped_records(owner,root,name,fetch,decode);",
+            "    let out = crate::hosted_catalog_charge::catalog_lookup_from_scoped_records(owner,ObjectId::new([0;32]),name,fetch,decode);",
+        ),
+    )
+    yield (
+        "cold catalog uses recovered commit references instead of state references",
+        Path("verification/hosted_workspace_references.rs"),
+        lambda source: replace_once(
+            source,
+            "    crate::hosted_header_components::catalog_from_state(owner,root,&graph.state,catalog,charge)",
+            "    crate::hosted_header_components::catalog_from_state(owner,root,&graph.commit,catalog,charge)",
+        ),
+    )
+    yield (
         "cold header graph loads a different arena object",
         Path("verification/hosted_workspace_references.rs"),
         lambda source: replace_once(
@@ -361,8 +379,8 @@ def consumer_defects():
         Path("verification/hosted_header_components.rs"),
         lambda source: replace_once(
             source,
-            "let refs = g.state.references();",
-            "let refs = g.commit.references();",
+            "catalog_from_state(owner,prior,&g.state,catalog,charge)",
+            "catalog_from_state(owner,prior,&g.commit,catalog,charge)",
         ),
     )
     yield (

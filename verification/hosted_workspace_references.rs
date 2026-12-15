@@ -301,6 +301,98 @@ fn cold_graph_from_arena<M,H,I>(
     cold_graph_from_journal(recovered,owner,version,load,Ghost(reader.file.image()),Ghost(index@),format.scheme)
 }
 
+spec fn recovered_catalog_edge<F>(
+    recovered:&crate::hosted_recovered_roots::Loaded<u64>, owner:&u64,
+    catalog:F, value:ObjectId,
+) -> bool
+    where F:Fn(&u64,ObjectId,crate::RootState)->Result<ObjectId,()>,
+{
+    let h = recovered.history@;
+    let root = h[*owner].0;
+    &&& h.contains_key(*owner)
+    &&& exists|commit:crate::ObjectRecord,state:crate::ObjectRecord,sid:ObjectId,i:int|
+        #![trigger state.contents().3[i], recovered.records@[sid], crate::header_graph::state_edge(commit)]
+        recovered.records@.contains_key(root.commit)
+        && commit.same_contents(&recovered.records@[root.commit])
+        && recovered.records@.contains_key(sid) && state.same_contents(&recovered.records@[sid])
+        && (crate::header_graph::state_edge(commit) matches Some(edge)
+            && edge.fields() == (b"state"@,sid,ReferenceKind::Owns))
+        && 0 <= i < state.contents().3.len()
+        && (state.contents().3[i].fields() matches (label,id,kind)
+            && label == b"content"@ && kind == ReferenceKind::Owns
+            && catalog.ensures((owner,id,root),Ok(value)))
+}
+
+/// Recover a catalog only through the authenticated owner's state reference.
+fn cold_catalog_from_arena<M,H,I,F,Q>(
+    recovered:&crate::hosted_recovered_roots::Loaded<u64>,owner:&u64,
+    version:crate::ObjectFormatVersion,reader:&crate::read_admission::Reader<M>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    format:crate::indexed_frame::Format,hash:H,identify:I,catalog:F,charge:Q,
+) -> (out:Option<ObjectId>)
+    where M:crate::positional_read::Media,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        I:Fn(&crate::ObjectRecord)->[u8;32]+Copy,
+        F:Fn(&u64,ObjectId,crate::RootState)->Result<ObjectId,()>,
+        Q:Fn(&u64,crate::header_components::Charge,&ObjectReference,crate::RootState)->Result<u64,()>,
+    requires crate::hosted_recovered_roots::retained(recovered,reader.file.image(),index@,format.scheme),
+        vstd::std_specs::btree::btree_map_inv(index),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|id:ObjectId,root:crate::RootState| #[trigger] catalog.requires((owner,id,root)),
+        forall|k:crate::header_components::Charge,r:&ObjectReference,root:crate::RootState|
+            #[trigger] charge.requires((owner,k,r,root)),
+    ensures out matches Some(value) ==> recovered_catalog_edge(recovered,owner,catalog,value),
+{
+    let root = crate::root_transition::published(&recovered.roots,owner)?;
+    let graph = cold_graph_from_arena(recovered,owner,version,reader,index,format,hash,identify)?;
+    crate::hosted_header_components::catalog_from_state(owner,root,&graph.state,catalog,charge)
+}
+
+/// Resolve a file from the recovered catalog edge and exact decoded leaf.
+fn cold_file_from_arena<M,H,I,F,Q,Fetch,Decode>(
+    recovered:&crate::hosted_recovered_roots::Loaded<u64>,owner:&u64,name:&crate::ContentName,
+    version:crate::ObjectFormatVersion,reader:&crate::read_admission::Reader<M>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    format:crate::indexed_frame::Format,hash:H,identify:I,catalog:F,charge:Q,fetch:Fetch,decode:Decode,
+) -> (out:Option<(ObjectId,ObjectId)>)
+    where M:crate::positional_read::Media,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        I:Fn(&crate::ObjectRecord)->[u8;32]+Copy,
+        F:Fn(&u64,ObjectId,crate::RootState)->Result<ObjectId,()>,
+        Q:Fn(&u64,crate::header_components::Charge,&ObjectReference,crate::RootState)->Result<u64,()>,
+        Fetch:Fn(&u64,ObjectId)->Result<Option<crate::ObjectRecord>,()>+Copy,
+        Decode:Fn(&[u8])->Option<crate::ContentName>+Copy,
+    requires crate::hosted_recovered_roots::retained(recovered,reader.file.image(),index@,format.scheme),
+        vstd::std_specs::btree::btree_map_inv(index),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|id:ObjectId,root:crate::RootState| #[trigger] catalog.requires((owner,id,root)),
+        forall|k:crate::header_components::Charge,r:&ObjectReference,root:crate::RootState|
+            #[trigger] charge.requires((owner,k,r,root)),
+        forall|id:ObjectId| #[trigger] fetch.requires((owner,id)),
+        forall|bytes:&[u8]| #[trigger] decode.requires((bytes,)),
+        forall|bytes:&[u8],key:crate::ContentName| #[trigger] decode.ensures((bytes,),Some(key)) ==>
+            vstd::utf8::encode_utf8(key.spelling()) == bytes@,
+    ensures out matches Some((leaf,file)) ==> {
+        &&& exists|record:crate::ObjectRecord| #[trigger] fetch.ensures((owner,leaf),Ok(Some(record)))
+            && crate::hosted_catalog_charge::catalog_leaf_file(record,name,file)
+        &&& exists|root:ObjectId,hops:Seq<crate::hosted_catalog_charge::BranchHop>|
+            #[trigger] crate::hosted_catalog_charge::fetched_catalog_path(fetch,owner,name,root,leaf,hops)
+            && recovered_catalog_edge(recovered,owner,catalog,root)
+    },
+{
+    let root = cold_catalog_from_arena(recovered,owner,version,reader,index,format,hash,identify,catalog,charge)?;
+    let out = crate::hosted_catalog_charge::catalog_lookup_from_scoped_records(owner,root,name,fetch,decode);
+    proof {
+        if let Some((leaf,_)) = out {
+            assert(exists|hops:Seq<crate::hosted_catalog_charge::BranchHop>|
+                #[trigger] crate::hosted_catalog_charge::fetched_catalog_path(fetch,owner,name,root,leaf,hops));
+        }
+    }
+    out
+}
+
 /// A cache offer preserves the catalog attached to this owner and committed root.
 fn retain_sampled_catalog<S>(
     owner:&u64, published:crate::RootState, catalog:Option<ObjectId>, store:S,

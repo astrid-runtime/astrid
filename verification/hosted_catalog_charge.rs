@@ -135,7 +135,7 @@ fn catalog_descent_decreases(parent: u64, child: u64) -> (out: Option<u64>)
     Some(u64::MAX - child)
 }
 
-type BranchHop = (crate::ObjectId,u64,crate::ObjectId);
+pub(super) type BranchHop = (crate::ObjectId,u64,crate::ObjectId);
 
 spec fn observed_catalog_path<Load>(
     load: Load, owner: &u64, name: &crate::ContentName,
@@ -208,7 +208,7 @@ fn catalog_walk<Load>(
     }
 }
 
-spec fn catalog_leaf_file(record: crate::ObjectRecord, name: &crate::ContentName,
+pub(super) open spec fn catalog_leaf_file(record: crate::ObjectRecord, name: &crate::ContentName,
     file: crate::ObjectId) -> bool {
     let r = record.contents();
     &&& r.2.len() >= 17
@@ -320,7 +320,7 @@ fn catalog_record_lookup<Load,Decode>(
     out
 }
 
-spec fn fetched_catalog_path<Fetch>(
+pub(super) closed spec fn fetched_catalog_path<Fetch>(
     fetch: Fetch, owner: &u64, name: &crate::ContentName,
     root: crate::ObjectId, leaf: crate::ObjectId, hops: Seq<BranchHop>,
 ) -> bool
@@ -337,7 +337,7 @@ spec fn fetched_catalog_path<Fetch>(
 }
 
 /// Connect model lookup to the required-record adapter used by native storage.
-fn catalog_lookup_from_scoped_records<Fetch,Decode>(
+pub(super) fn catalog_lookup_from_scoped_records<Fetch,Decode>(
     owner: &u64, root: crate::ObjectId, name: &crate::ContentName,
     fetch: Fetch, decode: Decode,
 ) -> (out: Option<(crate::ObjectId,crate::ObjectId)>)

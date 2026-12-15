@@ -119,7 +119,23 @@ pub(super) fn predecessor_content_catalog<P,C,E,L,F,Q>(
     ensures out matches Some(value) ==> predecessor_catalog_edge(owner,prior,load,catalog,value),
 {
     let g = crate::header_graph::read(owner,prior,version,load).ok()?;
-    let refs = g.state.references();
+    catalog_from_state(owner,prior,&g.state,catalog,charge)
+}
+
+/// Decode the catalog component from a previously authenticated state record.
+pub(super) fn catalog_from_state<P,C,E,F,Q>(
+    owner:&P,prior:RootState,state:&crate::ObjectRecord,catalog:F,charge:Q,
+) -> (out:Option<C>)
+    where F:Fn(&P,ObjectId,RootState)->Result<C,E>,
+        Q:Fn(&P,c::Charge,&ObjectReference,RootState)->Result<u64,E>,
+    requires forall|id:ObjectId| #[trigger] catalog.requires((owner,id,prior)),
+        forall|k:c::Charge,r:&ObjectReference| #[trigger] charge.requires((owner,k,r,prior)),
+    ensures out matches Some(value) ==> exists|i:int| 0 <= i < state.contents().3.len()
+        && ((#[trigger] state.contents().3[i]).fields() matches (label,id,kind)
+            && label == b"content"@ && kind == ReferenceKind::Owns
+            && catalog.ensures((owner,id,prior),Ok(value))),
+{
+    let refs = state.references();
     let parts = c::fold(owner,prior,refs,catalog,charge).ok()?;
     proof {
         if let Some(value) = &parts.catalog {
