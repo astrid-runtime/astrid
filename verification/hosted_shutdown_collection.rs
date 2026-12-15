@@ -249,6 +249,9 @@ fn render_windows_revocation_from_probe_trace<V>(
         (forall|i: int| 0 <= i < samples.len() ==> #[trigger] samples@[i] == Ok(Ok(true)))
             ==> reply.is_err(),
         reply.is_ok() ==> reply == Ok(requested) && *selected == *probe_lease
+            && callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
+            && callback_matches && connection_matches && exit.is_err() && listener == selected.0
+            && (current.is_none() || (current == Some(selected.0) && cleanup.is_ok() && removed))
             && exists|i: int| 0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
                 && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true))),
 {
@@ -289,6 +292,9 @@ fn render_authorized_windows_revocation_from_probe_trace<V>(
             ==> reply == Err(denied),
         reply.is_ok() ==> reply == Ok(requested)
             && (initial matches Some(lease) && lease == *probe_lease)
+            && callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
+            && callback_matches && connection_matches && exit.is_err() && listener == probe_lease.0
+            && (current.is_none() || (current == Some(probe_lease.0) && cleanup.is_ok() && removed))
             && (grants.full || grants.write
                 || (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@))
             && exists|i: int| 0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))

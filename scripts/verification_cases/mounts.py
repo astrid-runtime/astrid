@@ -366,6 +366,15 @@ def defects():
             ),
         ),
         (
+            "Windows probe-to-reply composition replaces failed cleanup with success",
+            Path("verification/hosted_shutdown_collection.rs"),
+            lambda text: replace_once(
+                text,
+                "String::new(), String::new(), cleanup, String::new(), endpoint, identity,",
+                "String::new(), String::new(), Ok(()), String::new(), endpoint, identity,",
+            ),
+        ),
+        (
             "Windows revoke reply accepts a different callback path under the selected lease identity",
             Path("verification/hosted_shutdown_collection.rs"),
             lambda text: replace_once(
