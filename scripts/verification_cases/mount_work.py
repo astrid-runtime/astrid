@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount drain may release the selected worker's permits with unrelated work",
+        Path("verification/hosted_runtime_work.rs"),
+        lambda source: replace_once(
+            source,
+            "invariant state.parts().0, state.parts().1 == other + 2,",
+            "invariant state.parts().0, state.parts().1 == other,",
+        ),
+    )
+    yield (
         "restart fresh reclaim admission may lose the observed snapshot",
         Path("crates/astrid-kernel/src/storage_mount/process_broker/restart_mount_lookup.rs"),
         lambda source: replace_once(

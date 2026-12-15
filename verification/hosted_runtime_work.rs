@@ -590,6 +590,31 @@ fn close_during_mount_effect(state: &mut State)
     assert(drained);
 }
 
+// Other callbacks may finish in any order while this worker retains its
+// callback and effect permits. Their releases cannot produce a drain receipt.
+fn other_mount_work_cannot_drain_a_held_worker(
+    state: &mut State, mut other: usize,
+)
+    requires !old(state).parts().0, old(state).parts().1 == other + 2,
+    ensures final(state).parts() == (true, 2usize),
+{
+    state.close();
+    while other > 0
+        invariant state.parts().0, state.parts().1 == other + 2,
+        decreases other,
+    {
+        let observed = state.observe_drain();
+        assert(observed.is_none());
+        let admitted = state.admit();
+        assert(!admitted);
+        let released = state.release_for_drain();
+        assert(released == Some(false));
+        other -= 1;
+    }
+    let observed = state.observe_drain();
+    assert(observed.is_none());
+}
+
 // Administrative sync and filesystem callbacks move the counted permit
 // alongside the serialization guard and the exact effect.
 fn mount_worker_retains_admission<G, P, E, R, F>(
