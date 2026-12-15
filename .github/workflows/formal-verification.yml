@@ -300,6 +300,7 @@ jobs:
             "storage::tests::failed_pending_index_rebuild_can_retry_before_publishing_version"
             "storage::tests::pending_index_rebuild_replays_partial_row_update_before_publishing_version"
             "storage::tests::pending_index_rebuild_continues_after_a_full_indexed_page"
+            "storage::tests::foreign_legacy_receipt_blocks_pending_index_publication"
             "storage::tests::malformed_legacy_session_index_blocks_pending_index_publication"
             "storage::tests::pending_index_rebuild_preserves_legacy_requests_in_mixed_sessions"
           )

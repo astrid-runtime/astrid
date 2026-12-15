@@ -138,6 +138,11 @@ def audit_index_binding():
         lambda text: replace_once(text, "Some(ids) => Ok(ids),", "Some(_ids) => Ok(Vec::new()),"),
         consumer,
     )
+    yield (
+        "audit legacy replay can omit an addressed receipt", binding,
+        lambda text: replace_once(text, "    Ok(found?.map(apply))", "    Ok(None)"),
+        binding,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

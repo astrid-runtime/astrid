@@ -695,6 +695,20 @@ pub(super) fn encode_row<R, K, V, E, Key, Encode>(
     Ok((key(row), value))
 }
 
+/// A legacy rebuild may apply only the row returned by the addressed lookup.
+pub(super) fn apply_legacy_pending_row<R,E,W,Apply:FnOnce(R)->W>(
+    found:Result<Option<R>,E>,apply:Apply,
+) -> (out:Result<Option<W>,E>)
+    requires found matches Ok(Some(row)) ==> apply.requires((row,)),
+    ensures match found {
+        Err(error) => out == Err(error),
+        Ok(None) => out == Ok(None),
+        Ok(Some(row)) => out matches Ok(Some(work)) && apply.ensures((row,),work),
+    },
+{
+    Ok(found?.map(apply))
+}
+
 /// Construct the next publication only after the preceding write succeeds.
 pub(super) fn after_write<H, E, W, Publish>(
     head: H, written: Result<(), E>, publish: Publish,

@@ -1060,6 +1060,57 @@ async fn malformed_legacy_session_index_blocks_pending_index_publication() {
     );
 }
 
+#[tokio::test]
+async fn foreign_legacy_receipt_blocks_pending_index_publication() {
+    let storage = KvAuditStorage::in_memory();
+    let session = SessionId::new();
+    let foreign = AuditEntry::create_with_principal(
+        SessionId::new(),
+        astrid_core::PrincipalId::default(),
+        mixed_index_request(1),
+        AuthorizationProof::System {
+            reason: "test".into(),
+        },
+        AuditOutcome::success(),
+        ContentHash::zero(),
+        &test_keypair(),
+    );
+    storage
+        .store
+        .set(
+            NS_ENTRIES,
+            &foreign.id.0.to_string(),
+            serde_json::to_vec(&foreign).unwrap(),
+        )
+        .await
+        .unwrap();
+    storage
+        .store
+        .set(
+            NS_SESSION_INDEX,
+            &session.0.to_string(),
+            serde_json::to_vec(&[&foreign.id]).unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let error = storage.prepare_http_pending_index().await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("does not belong to indexed session")
+    );
+    assert!(storage.http_pending_page(None, 8).await.unwrap().is_empty());
+    assert_eq!(
+        storage
+            .store
+            .get(http_pending::NS_HTTP_PENDING_META, "version")
+            .await
+            .unwrap(),
+        None
+    );
+}
+
 /// Every row in every audit namespace, ordered, so a test can compare whole
 /// stores.
 async fn snapshot_namespaces(store: &dyn KvStore) -> Vec<(String, String, Vec<u8>)> {

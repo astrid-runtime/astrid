@@ -153,12 +153,16 @@ impl KvAuditStorage {
     ) -> AuditResult<HashSet<AuditEntryId>> {
         let mut replayed = HashSet::new();
         for id in self.get_legacy_session_entry_ids(session).await? {
-            if !replayed.contains(&id)
-                && let Some(entry) = self.session_entry(session, &id).await?
-            {
-                let updated = self.apply_http_pending_change(&entry).await;
-                let applied = super::binding::after_write(id, updated, std::convert::identity)?;
-                replayed.insert(applied);
+            if !replayed.contains(&id) {
+                let found = self.session_entry(session, &id).await;
+                let update = super::binding::apply_legacy_pending_row(found, |entry| async move {
+                    self.apply_http_pending_change(&entry).await
+                })?;
+                if let Some(update) = update {
+                    let applied =
+                        super::binding::after_write(id, update.await, std::convert::identity)?;
+                    replayed.insert(applied);
+                }
             }
         }
         Ok(replayed)

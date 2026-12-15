@@ -368,6 +368,21 @@ fn decode_legacy_census_rows(
     }
 }
 
+/// Legacy replay applies only the record bound to the requested session and
+/// receipt. Its missing-row compatibility path advances without an update.
+fn apply_addressed_legacy_row<'a>(
+    session:u128, entry:u128, decoded:Option<Record<'a>>,
+) -> (out:Result<Option<Record<'a>>,()>)
+    ensures out == match decoded {
+        None => Ok(None),
+        Some(row) if row.entry == entry && row.session == session => Ok(Some(row)),
+        Some(_) => Err(()),
+    },
+{
+    crate::audit_binding::apply_legacy_pending_row(lookup(session,entry,decoded),
+        |row:Record<'a>| -> (selected:Record<'a>) ensures selected == row, { row })
+}
+
 /// Startup retains every verified receipt in the page and refuses a bad receipt.
 fn verified_pending_receipts(entries:Vec<u64>,bad:u64) -> (out:Result<Vec<u64>,u8>)
     ensures out matches Ok(page) ==> page == entries && !entries@.contains(bad),
