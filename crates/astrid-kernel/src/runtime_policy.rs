@@ -184,9 +184,15 @@ impl Kernel {
             tracing::warn!("response authority refused: principal binding guard unavailable");
             return;
         };
-        let Some(_profile) = self.profile_cache.try_hold_snapshot(principal, &profile) else {
-            tracing::warn!("response authority refused: exact profile snapshot guard unavailable");
-            return;
+        let _profile = match self.profile_cache.check_hold_snapshot(principal, &profile) {
+            Ok(guard) => guard,
+            Err(reason) => {
+                tracing::warn!(
+                    ?reason,
+                    "response authority refused: exact profile snapshot unavailable"
+                );
+                return;
+            },
         };
         operation(uid, profile.as_ref());
     }

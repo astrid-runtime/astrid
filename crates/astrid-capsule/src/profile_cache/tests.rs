@@ -874,6 +874,33 @@ fn session_install_excludes_the_device_removal_writer_through_the_callback() {
 }
 
 #[test]
+fn snapshot_guard_distinguishes_contention_from_invalidated_profiles() {
+    let (_dir, cache) = fixture();
+    let owner = PrincipalId::default();
+    let original = cache.resolve(&owner).unwrap();
+    assert!(cache.check_hold_snapshot(&owner, &original).is_ok());
+
+    let writer = cache.state.write().unwrap();
+    assert_eq!(
+        cache.check_hold_snapshot(&owner, &original).err(),
+        Some(SnapshotGuardError::Contended)
+    );
+    drop(writer);
+
+    cache.invalidate(&owner);
+    assert_eq!(
+        cache.check_hold_snapshot(&owner, &original).err(),
+        Some(SnapshotGuardError::Missing)
+    );
+    let current = cache.resolve(&owner).unwrap();
+    assert_eq!(
+        cache.check_hold_snapshot(&owner, &original).err(),
+        Some(SnapshotGuardError::Changed)
+    );
+    assert!(cache.check_hold_snapshot(&owner, &current).is_ok());
+}
+
+#[test]
 fn group_sampling_holds_the_profile_snapshot_on_cache_miss_and_hit() {
     let (_dir, cache) = fixture();
     let principal = PrincipalId::default();

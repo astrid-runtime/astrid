@@ -35,6 +35,19 @@ use astrid_core::profile::{
 };
 use astrid_events::ipc::DeviceStamp;
 
+/// Why a response could not retain the profile snapshot used for authorization.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotGuardError {
+    /// A cache writer currently holds the lock.
+    Contended,
+    /// A cache writer panicked while holding the lock.
+    Poisoned,
+    /// The admitted profile is no longer cached.
+    Missing,
+    /// The cache now holds a different profile snapshot.
+    Changed,
+}
+
 fn current_consent_device(profile: &PrincipalProfile, stamp: DeviceStamp<'_>) -> bool {
     match stamp.fingerprint {
         Some(raw) => DeviceKeyId::new(raw).ok().is_some_and(|key| {
@@ -370,6 +383,31 @@ impl PrincipalProfileCache {
         Some(snapshot(entry))
     }
 
+    /// Explain why a nonblocking snapshot guard could not be acquired.
+    ///
+    /// # Errors
+    /// Reports contention, a poisoned cache, or a missing or changed snapshot.
+    pub fn check_hold_snapshot(
+        &self,
+        principal: &PrincipalId,
+        expected: &Arc<PrincipalProfile>,
+    ) -> Result<impl Sized + use<'_>, SnapshotGuardError> {
+        use std::sync::TryLockError;
+
+        let state = self.state.try_read().map_err(|error| match error {
+            TryLockError::WouldBlock => SnapshotGuardError::Contended,
+            TryLockError::Poisoned(_) => SnapshotGuardError::Poisoned,
+        })?;
+        let current = state
+            .profiles
+            .get(principal)
+            .ok_or(SnapshotGuardError::Missing)?;
+        if !Arc::ptr_eq(current, expected) {
+            return Err(SnapshotGuardError::Changed);
+        }
+        Ok(state)
+    }
+
     /// Hold the same immutable profile that authorized a synchronous effect.
     ///
     /// This never loads a profile or waits for the write lock. Refuse when the
@@ -380,13 +418,7 @@ impl PrincipalProfileCache {
         principal: &PrincipalId,
         expected: &Arc<PrincipalProfile>,
     ) -> Option<impl Sized + use<'_>> {
-        let state = self.state.try_read().ok()?;
-        let current = state.profiles.get(principal)?;
-        if Arc::ptr_eq(current, expected) {
-            Some(state)
-        } else {
-            None
-        }
+        self.check_hold_snapshot(principal, expected).ok()
     }
 
     /// Inspect the current profile without loading it or waiting for a writer.
