@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cold projection lookup returns a value without an association",
+        Path("verification/hosted_cache_reads.rs"),
+        lambda source: replace_once(
+            source,
+            "    crate::resident::projections(&partitions,owner,id).copied()",
+            "    Some(0)",
+        ),
+    )
+    yield (
         "cache eviction leaves the object's projection association intact",
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda source: replace_once(

@@ -563,4 +563,28 @@ fn replace_and_read_projection<V:Copy>(
     crate::resident::projection_at(table,&key).copied()
 }
 
+/// After eviction the selected association can offer no projection table.
+fn evicted_projection_table<V>(
+    partition:&mut crate::resident::Partition<V>,id:ObjectId,
+) -> (out:Option<crate::resident::PrincipalEntry<V>>)
+    requires vstd::std_specs::btree::btree_map_inv(&old(partition).entries),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures vstd::std_specs::btree::btree_map_inv(&final(partition).entries),
+        !final(partition).entries@.contains_key(id),
+        forall|peer:ObjectId| peer != id && #[trigger] old(partition).entries@.contains_key(peer) ==>
+            final(partition).entries@.contains_key(peer)
+            && final(partition).entries@[peer] == old(partition).entries@[peer],
+{
+    crate::resident::remove_attachment(partition,id)
+}
+
+/// A reopened durable engine cannot select a pre-restart projection.
+fn cold_projection_table(owner:&u64,id:ObjectId) -> (out:Option<u64>)
+    requires vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures out.is_none(),
+{
+    let partitions = crate::resident::empty_partitions::<u64,u64>();
+    crate::resident::projections(&partitions,owner,id).copied()
+}
+
 }

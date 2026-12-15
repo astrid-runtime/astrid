@@ -286,6 +286,13 @@ pub(super) fn attach<P,V,S,R,F,I>(
     (result,insert(membership))
 }
 
+/// A newly opened cache has no principal associations or projection values.
+pub(super) fn empty_partitions<P:Ord,V>() -> (out:BTreeMap<Arc<P>,Partition<V>>)
+    ensures btree_map_inv(&out), out@.dom().is_empty(),
+{
+    BTreeMap::new()
+}
+
 /// Follow the principal and object indices to the attached projection table.
 pub(super) fn projections<'a,P:Ord,V>(map:&'a BTreeMap<Arc<P>,Partition<V>>,owner:&P,id:ObjectId)
     -> (out:Option<&'a V>)

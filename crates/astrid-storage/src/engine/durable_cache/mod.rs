@@ -71,7 +71,7 @@ impl<P: Ord> Default for CacheState<P> {
         Self {
             entries: BTreeMap::new(),
             lru: BTreeSet::new(),
-            principals: BTreeMap::new(),
+            principals: resident::empty_partitions(),
             resident_record_bytes: 0,
             resident_association_bytes: 0,
             resident_associations: 0,
