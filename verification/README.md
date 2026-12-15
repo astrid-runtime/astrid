@@ -18,6 +18,31 @@ The whole-host claim remains open. The guest inventory enumerates 202 functions 
 | Apply an MCP tool-list notice | The checked update replaces the installed catalog only for the notice origin and preserves the prior list on refusal. | Relate the native connection identity, peer delivery and open observation to revocation and asynchronous teardown. |
 | Forward an external MCP tool call | Consent encoding and the selected peer, tool and arguments are checked at their respective interfaces. | Bind the authenticated caller and peer generation through reconnect, cancellation and the transport send. |
 
+### HTTP connector dependency boundary
+
+The capsule resolves reqwest 0.12.28, hyper-util 0.1.20 and hyper-rustls
+0.27.9 from `Cargo.lock`. For one admitted hop, Astrid constructs a fresh client with
+`SafeDnsResolver`, system proxies and retries disabled, and manual redirects.
+The pinned reqwest builder feeds the configured resolver to
+`HttpConnector::new_with_resolver`. Its direct HTTP and Rustls paths pass the
+request URI to that connector without rewriting its authority.
+
+In hyper-util's `client/legacy/connect/http.rs`,
+`HttpConnector::call_async` parses the URI host and port. Literal addresses
+skip DNS and rely on Astrid's per-hop literal admission. For hostnames the
+connector consumes the custom resolver's iterator. `set_port` changes only
+the port: an explicit URI port wins, and Astrid requests DNS answers with
+port zero so an implicit URI port uses the scheme default. Family
+preferences may partition or skip addresses. `ConnectingTcpRemote::connect`
+passes an address from its partition to the native socket connect future.
+The connector may attempt several approved addresses for a single hop.
+
+This is a source audit of pinned dependencies. OS lookup observations, the
+socket and TLS adapters, and eventual transport behavior remain premises of
+the machine-checked claim. The localhost connector regression observes a
+successful peer address and the admitted explicit port through the production
+client, with a separate ambient proxy listener.
+
 The detailed contract records additional guest, management and native operations, including filesystem, process, identity, package lifecycle, IPC and response delivery. Each end-to-end claim needs the production admission and actual sink, the affected principal and generation, its concurrency and restart behavior, and the trusted components for the claimed configuration. The verifier's obligation count does not measure the fraction of those claims established. [Hosted security contract](hosted-security-contract.md) · [Storage recovery contract](hosted-storage-contract.md)
 
 For hosted guest KV, Verus checks owner selection, root transition bytes, the WAL record position and body, and publication bookkeeping. The production scanner, positional object rereader and verified stream scanner share logical header dispatch. It binds the kind, flags, sequence and ordinal to the header bytes and rejects features incompatible with the physical version. Production then checks the active transaction sequence and ordinal. The native and verified scanners call the same Commit admission function. It requires at least one observed root, decodes the canonical marker, rejects sequence zero, compares each observed counter in order and checks the digest before issuing Commit evidence. That evidence retains the scanner’s Begin offset together with the checked marker until the batch accumulator compares it with its pending transaction. A matching marker releases exactly the collected descriptors, while a torn tail releases none. On a stable byte image the verification loop follows frame boundaries through Commit and derives its counts and digest input from those bytes. The live dispatch loop in `wal/scan.rs` remains outside the verifier. Its agreement with the verified loop is a refinement obligation. The production buffer loop assembles short reads, checks the filled payload and restores the payload cursor after measuring file length. The host read and seek primitives must implement the stated stable-image contracts. A writer-to-reader theorem produces a Begin, Root and Commit and recovers its Root span when scanning from offset zero with an unrestricted payload limit. The checked map fold encodes the journal before recording the replacement root. Live commit and WAL replay use a checked traversal of the root's owning references. Its result covers new objects and the boundaries of previously validated subgraphs. Indexed arena reads check that the embedded digest and the computed identity of the returned record both match the requested name. The concrete object-frame writer and reader round-trip every field and labelled relation of a canonical record. The prepared WAL overlay retains the confirmed record and frame together and rejects conflicting bytes on repeat insertion. Unsealed and foreign transactions must check every supplied identity. Only a matching engine seal can carry a KV checkpoint into publication. Duplicate declarations in the incoming map must agree. The checked lookup prefers incoming records over the pending WAL overlay and the arena index. The worklist consumes the concrete reference target decoded from the wire. Proving live map provenance and cache validity remains open, alongside physical reads, crash recovery and caller receipts.

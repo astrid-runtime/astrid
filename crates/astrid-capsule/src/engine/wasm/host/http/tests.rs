@@ -971,12 +971,19 @@ fn guest_http_client_ignores_ambient_proxy() {
                     reqwest::redirect::Policy::none(),
                 )
                 .expect("production guest HTTP client");
+            let origin = reqwest::Url::parse(&origin).expect("origin URL");
+            let port = origin.port().expect("explicit listener port");
             let response = client
                 .get(origin)
                 .send()
                 .await
                 .expect("direct origin response");
             assert_eq!(response.status(), reqwest::StatusCode::OK);
+            assert_eq!(
+                response.remote_addr(),
+                Some(SocketAddr::from(([127, 0, 0, 1], port))),
+                "the connector must reach the resolved IPv4 peer at the admitted port",
+            );
         });
         return;
     }
