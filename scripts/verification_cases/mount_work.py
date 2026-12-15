@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog validation accepts repeated branch bit positions",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(previous) => previous < next, None => true",
+            "Some(previous) => previous <= next, None => true",
+        ),
+    )
+    yield (
         "catalog traversal loads the parent instead of the selected child",
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(

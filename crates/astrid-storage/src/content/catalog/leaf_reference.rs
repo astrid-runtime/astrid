@@ -83,4 +83,11 @@ pub(super) fn branch_bit(bytes: &[u8]) -> (bit: Option<u64>)
     Some(u64::from_le_bytes(field))
 }
 
+/// A validated Patricia descent uses strictly increasing bit positions.
+pub(super) fn advances_bit(parent: Option<u64>, next: u64) -> (advances: bool)
+    ensures advances == (parent matches Some(previous) ==> previous < next),
+{
+    match parent { Some(previous) => previous < next, None => true }
+}
+
 }

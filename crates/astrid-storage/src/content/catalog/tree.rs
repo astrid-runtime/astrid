@@ -496,7 +496,7 @@ fn validate_enter(
         Node::Branch {
             bit, left, right, ..
         } => {
-            if parent_bit.is_some_and(|parent| *bit <= parent) {
+            if !super::leaf_reference::advances_bit(parent_bit, *bit) {
                 return Err(invalid(
                     current.object,
                     "content catalog branch bits do not increase",

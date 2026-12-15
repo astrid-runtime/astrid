@@ -126,4 +126,13 @@ fn load_catalog_branch_child<E,Load>(
     Ok(Some((child,record)))
 }
 
+/// An accepted descendant has strictly less remaining bit-position space.
+fn catalog_descent_decreases(parent: u64, child: u64) -> (out: Option<u64>)
+    ensures out.is_some() == (parent < child),
+        out matches Some(remaining) ==> remaining < u64::MAX - parent,
+{
+    if !crate::catalog_leaf_reference::advances_bit(Some(parent),child) { return None; }
+    Some(u64::MAX - child)
+}
+
 }
