@@ -452,6 +452,15 @@ def defects():
         ),
         hop_trace,
     )
+    yield (
+        "HTTP stream publication records a cancelled read as successful EOF", hop_trace,
+        lambda s: replace_once(
+            s,
+            "PendingRead::Cancelled => (Ok(Vec::new()),Some((receipt,false)))",
+            "PendingRead::Cancelled => (Ok(Vec::new()),Some((receipt,true)))",
+        ),
+        hop_trace,
+    )
     body = Path("crates/astrid-capsule/src/engine/wasm/host/http/body.rs")
     yield (
         "HTTP stream treats a retired opening as cancelled", body,

@@ -322,4 +322,49 @@ fn guarded_read(
     Some(read_receipt(read,0,receipt))
 }
 
+/// End-to-end read selection through polling and the second publication check.
+/// Cancellation returns the legacy empty result with a failed audit completion.
+fn stream_read_publication(
+    alias:&[u8], owner:&[u8;32], forward:Option<&[u8;32]>, reverse:Option<&[u8]>,
+    reader:&str, creator:&str, expected:Option<&[u8;32]>, opening:bool, reading:bool,
+    source:u64, selected:u64, outcome:Option<Option<Option<Result<Option<Vec<u8>>,u8>>>>,
+    receipt:u64, closed:u8,
+) -> (out:(Result<Vec<u8>,u8>,Option<(u64,bool)>))
+    ensures ({
+        let allowed = (forward matches Some(f) && f@ == owner@)
+            && (reverse matches Some(r) && r@ == alias@) && reader@ == creator@
+            && (match expected { Some(uid) => uid@ == owner@, None => true })
+            && opening && reading && source == selected;
+        match outcome {
+            None => out == (Err(closed),Some((receipt,false))),
+            Some(None) => out.0 matches Ok(bytes) && bytes@.len()==0 && out.1==Some((receipt,false)),
+            Some(Some(read)) => if !allowed {
+                out == (Err(closed),Some((receipt,false)))
+            } else {
+                match read {
+                    Some(Ok(Some(data))) => out.0 matches Ok(bytes) && bytes@==data@ && out.1.is_none(),
+                    Some(Ok(None)) => out.0 matches Ok(bytes) && bytes@.len()==0 && out.1==Some((receipt,true)),
+                    Some(Err(error)) => out == (Err(error),Some((receipt,false))),
+                    None => out == (Err(0u8),None),
+                }
+            },
+        }
+    }),
+{
+    match crate::http_body::pending_read(outcome) {
+        crate::http_body::PendingRead::OpeningRetired => (Err(closed),Some((receipt,false))),
+        crate::http_body::PendingRead::Cancelled => (Ok(Vec::new()),Some((receipt,false))),
+        crate::http_body::PendingRead::Observed(read) => {
+            match guarded_read(alias,owner,forward,reverse,reader,creator,expected,
+                opening,reading,source,selected,receipt,read) {
+                Some((result,completion)) => {
+                    let success = result.is_ok();
+                    (result,match completion { Some(id) => Some((id,success)), None => None })
+                },
+                None => (Err(closed),Some((receipt,false))),
+            }
+        },
+    }
+}
+
 }
