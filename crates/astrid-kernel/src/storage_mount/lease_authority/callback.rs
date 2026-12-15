@@ -190,6 +190,58 @@ pub(crate) fn read_original_span<F, E, Read>(
     if bytes.len() == count { Ok(Some(bytes)) } else { Ok(None) }
 }
 
+/// Select exactly one emission for the replacement stream's current cursor.
+pub(crate) fn emit_replacement_span<P,E,Read,Emit>(
+    source:&P, span:(u64,u64,u64), data:&[u8], position:u64, capacity:usize, read:Read, emit:Emit,
+) -> (out:Result<Option<(u64,usize)>,E>)
+    where Read:FnOnce(&P,u64,u64)->Result<Vec<u8>,E>,
+        Emit:FnOnce(&[u8],usize),
+    requires span.2 as int + data@.len() <= u64::MAX as int,
+        forall|count:u64| #[trigger] read.requires((source,position,count)),
+        forall|bytes:&[u8],zeros:usize| bytes@.len() + zeros <= capacity
+            ==> #[trigger] emit.requires((bytes,zeros)),
+    ensures out matches Ok(Some((end,count))) ==> count <= capacity
+        && end as int == position as int + count
+        && (count == 0 <==> position >= span.1 || capacity == 0)
+        && (count > 0 ==> {
+            let start = position as int;
+            let patch_end = span.2 as int + data@.len();
+            &&& end <= span.1
+            &&& if span.2 <= position && start < patch_end {
+                exists|bytes:&[u8]| #[trigger] emit.ensures((bytes,0),())
+                    && bytes@ == data@.subrange(start - span.2,end as int - span.2)
+            } else if position < span.0 {
+                end <= span.0 && exists|bytes:Vec<u8>|
+                    #[trigger] read.ensures((source,position,count as u64),Ok(bytes))
+                    && exists|chunk:&[u8]| #[trigger] emit.ensures((chunk,0),())
+                        && chunk@ == bytes@ && bytes@.len() == count
+            } else {
+                exists|bytes:&[u8]| #[trigger] emit.ensures((bytes,count),()) && bytes@.len() == 0
+            }
+        }),
+{
+    let (old,new,offset) = span;
+    let count = match replacement_span(old,new,offset,data.len(),position,capacity) {
+        ReplacementSpan::Done => return Ok(Some((position,0))),
+        ReplacementSpan::Patch(start,count) => {
+            emit(patch_bytes(data,start,count),0);
+            count
+        },
+        ReplacementSpan::Original(count) => {
+            let Some(bytes) = read_original_span(source,position,count,read)? else { return Ok(None); };
+            let chunk = bytes.as_slice();
+            emit(chunk,0);
+            count
+        },
+        ReplacementSpan::Zero(count) => {
+            emit(&[],count);
+            count
+        },
+    };
+    let Some(end) = advance_replacement_cursor(position,count,new) else { return Ok(None); };
+    Ok(Some((end,count)))
+}
+
 /// Render the selected result through its matching wire adapter.
 pub(crate) fn render_result<S, E, Reply, Success, Failure>(
     result: Result<S, E>, success: Success, failure: Failure,

@@ -52,51 +52,32 @@ struct Replacement<'a, F> {
 
 impl<F: CallbackFilesystem> Read for Replacement<'_, F> {
     fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
-        use super::super::lease_authority::callback::{
-            ReplacementSpan, advance_replacement_cursor, patch_bytes, read_original_span,
-            replacement_span,
-        };
-
         let capacity = output
             .len()
             .min(usize::try_from(STORAGE_FILESYSTEM_MAX_IO_BYTES).unwrap_or(usize::MAX));
-        let count = match replacement_span(
-            self.old_length,
-            self.new_length,
-            self.offset,
-            self.data.len(),
+        let (end, count) = super::super::lease_authority::callback::emit_replacement_span(
+            &(self.filesystem, self.path),
+            (self.old_length, self.new_length, self.offset),
+            self.data,
             self.position,
             capacity,
-        ) {
-            ReplacementSpan::Done => return Ok(0),
-            ReplacementSpan::Patch(start, count) => {
-                output[..count].copy_from_slice(patch_bytes(self.data, start, count));
-                count
+            |(filesystem, path), offset, length| filesystem.read(path, offset, length),
+            |bytes, zeros| {
+                if zeros == 0 {
+                    output[..bytes.len()].copy_from_slice(bytes);
+                } else {
+                    output[..zeros].fill(0);
+                }
             },
-            ReplacementSpan::Original(count) => {
-                let bytes = read_original_span(
-                    &(self.filesystem, self.path),
-                    self.position,
-                    count,
-                    |(filesystem, path), offset, length| filesystem.read(path, offset, length),
-                )
-                .map_err(|error| std::io::Error::other(error.to_string()))?
-                .ok_or_else(|| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::UnexpectedEof,
-                        "original mount file returned a short or oversized span",
-                    )
-                })?;
-                output[..count].copy_from_slice(&bytes);
-                count
-            },
-            ReplacementSpan::Zero(count) => {
-                output[..count].fill(0);
-                count
-            },
-        };
-        self.position = advance_replacement_cursor(self.position, count, self.new_length)
-            .ok_or_else(|| std::io::Error::other("replacement cursor exceeds file extent"))?;
+        )
+        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "original mount file returned a short or oversized span",
+            )
+        })?;
+        self.position = end;
         Ok(count)
     }
 }

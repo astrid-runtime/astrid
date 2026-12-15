@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount replacement emits zeroes over a patch span",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
+        lambda source: replace_once(
+            source,
+            "            emit(patch_bytes(data,start,count),0);",
+            "            emit(&[],count);",
+        ),
+    )
+    yield (
         "mount replacement publishes at a different offset",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
         lambda source: replace_once(
