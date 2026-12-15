@@ -59,6 +59,14 @@ def audit_index_binding():
         ),
         consumer,
     )
+    yield (
+        "audit index rebuild can advance past a failed row", consumer,
+        lambda text: replace_once(
+            text, "after = rebuild_audit_row(row,updated);",
+            "after = rebuild_audit_row(row,Ok(()));",
+        ),
+        consumer,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

@@ -129,6 +129,47 @@ fn rebuild_row_before_version(
     publish_rebuilt_pending_index(rebuilt)
 }
 
+spec fn page_update_outcome(
+    page:Seq<((u64,u128),Result<(),u8>)>, initial:Option<u64>, n:int,
+) -> Result<Option<u64>,u8>
+    decreases n,
+{
+    if n <= 0 {
+        Ok(initial)
+    } else {
+        match page_update_outcome(page,initial,n-1) {
+            Err(error) => Err(error),
+            Ok(_) => match page[n-1].1 {
+                Ok(()) => Ok(Some(page[n-1].0.0)),
+                Err(error) => Err(error),
+            },
+        }
+    }
+}
+
+/// Each successfully consumed prefix advances to its last applied row. An
+/// empty page keeps the input cursor, and the first failing update stops replay.
+fn rebuild_page(
+    page:&[((u64,u128),Result<(),u8>)], initial:Option<u64>,
+) -> (out:Result<Option<u64>,u8>)
+    ensures out == page_update_outcome(page@,initial,page.len() as int),
+{
+    let mut after = Ok(initial);
+    let mut i = 0;
+    while i < page.len()
+        invariant i <= page.len(), after == page_update_outcome(page@,initial,i as int),
+        decreases page.len()-i,
+    {
+        let (row,updated) = page[i];
+        if after.is_ok() {
+            after = rebuild_audit_row(row,updated);
+        }
+        assert(after == page_update_outcome(page@,initial,i as int + 1));
+        i += 1;
+    }
+    after
+}
+
 /// Startup retains every verified receipt in the page and refuses a bad receipt.
 fn verified_pending_receipts(entries:Vec<u64>,bad:u64) -> (out:Result<Vec<u64>,u8>)
     ensures out matches Ok(page) ==> page == entries && !entries@.contains(bad),
