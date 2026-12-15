@@ -46,4 +46,31 @@ pub(super) fn leaf_name_bytes(bytes: &[u8], name_len: usize) -> (name: Option<&[
     Some(vstd::slice::slice_subrange(bytes,17,length))
 }
 
+/// Resolve the left and right owning edges in the catalog branch record.
+pub(super) fn branch_targets(record: &ObjectRecord) -> (targets: Option<(ObjectId,ObjectId)>)
+    ensures targets == if record.contents().3.len() == 2
+        && record.contents().3[0].fields().0 == b"left"@
+        && record.contents().3[1].fields().0 == b"right"@
+        && record.contents().3[0].fields().2 is Owns
+        && record.contents().3[1].fields().2 is Owns {
+        Some((record.contents().3[0].fields().1,record.contents().3[1].fields().1))
+    } else { None },
+{
+    let refs = record.references();
+    if refs.len() != 2 { return None; }
+    let left = &refs[0];
+    let right = &refs[1];
+    let left_label = b"left".as_slice();
+    let right_label = b"right".as_slice();
+    assert(left_label@ == b"left"@ && right_label@ == b"right"@);
+    let observed_left = left.label_bytes();
+    let observed_right = right.label_bytes();
+    if observed_left != left_label || observed_right != right_label { return None; }
+    assert(observed_left@ =~= left_label@);
+    assert(observed_right@ =~= right_label@);
+    let left_target = left.owning_target()?;
+    let right_target = right.owning_target()?;
+    Some((left_target,right_target))
+}
+
 }

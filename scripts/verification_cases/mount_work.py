@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog branch decoder swaps its owning child identities",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "Some((left_target,right_target))",
+            "Some((right_target,left_target))",
+        ),
+    )
+    yield (
         "catalog name decoder discards the stored UTF-8 spelling",
         Path("crates/astrid-storage/src/content/name.rs"),
         lambda source: replace_once(

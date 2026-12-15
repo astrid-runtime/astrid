@@ -744,18 +744,13 @@ fn decode_branch(object: ObjectId, record: &ObjectRecord) -> Result<Node, Princi
     if bytes.len() != BRANCH_BYTES || record.references().len() != 2 {
         return Err(invalid(object, "invalid content catalog branch"));
     }
-    let left_reference = &record.references()[0];
-    let right_reference = &record.references()[1];
-    if left_reference.kind() != ReferenceKind::Owns
-        || left_reference.label().as_bytes() != LEFT_LABEL
-        || right_reference.kind() != ReferenceKind::Owns
-        || right_reference.label().as_bytes() != RIGHT_LABEL
-    {
-        return Err(invalid(
-            object,
-            "content catalog branch has invalid child references",
-        ));
-    }
+    let (left_target, right_target) =
+        super::leaf_reference::branch_targets(record).ok_or_else(|| {
+            invalid(
+                object,
+                "content catalog branch has invalid child references",
+            )
+        })?;
     let bit = read_u64(bytes, 1)?;
     let left_summary = decode_summary(bytes, 9)?;
     let right_summary = decode_summary(bytes, 33)?;
@@ -770,11 +765,11 @@ fn decode_branch(object: ObjectId, record: &ObjectRecord) -> Result<Node, Princi
     Ok(Node::Branch {
         bit,
         left: CatalogRoot {
-            object: left_reference.target(),
+            object: left_target,
             summary: left_summary,
         },
         right: CatalogRoot {
-            object: right_reference.target(),
+            object: right_target,
             summary: right_summary,
         },
     })
