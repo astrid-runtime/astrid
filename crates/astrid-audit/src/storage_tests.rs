@@ -28,6 +28,8 @@ enum AppendFailureStage {
     /// Global accounting is durable, but the caller observes a post-commit
     /// error (the crash/cancellation boundary).
     Global,
+    /// The pending HTTP index cannot be cleared for a rebuild.
+    PendingIndexClear,
 }
 
 struct FailAfterAppendStageStore {
@@ -124,7 +126,8 @@ impl KvStore for FailAfterAppendStageStore {
             AppendFailureStage::Global => namespace == NS_GLOBAL_METADATA && key == "current",
             AppendFailureStage::Sequence
             | AppendFailureStage::EntryHead
-            | AppendFailureStage::Segment => false,
+            | AppendFailureStage::Segment
+            | AppendFailureStage::PendingIndexClear => false,
         };
         if fail_after && self.should_fire() {
             return Err(Self::injected(self.stage));
@@ -133,6 +136,12 @@ impl KvStore for FailAfterAppendStageStore {
     }
 
     async fn clear_namespace(&self, namespace: &str) -> StorageResult<u64> {
+        if matches!(self.stage, AppendFailureStage::PendingIndexClear)
+            && namespace == http_pending::NS_HTTP_PENDING
+            && self.should_fire()
+        {
+            return Err(Self::injected(self.stage));
+        }
         self.inner.clear_namespace(namespace).await
     }
 }
@@ -744,6 +753,39 @@ async fn conflicting_append_projection_blocks_pending_index_startup() {
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn failed_pending_index_rebuild_can_retry_before_publishing_version() {
+    let backing = Arc::new(MemoryKvStore::new());
+    let fault = Arc::new(FailAfterAppendStageStore {
+        inner: backing.clone(),
+        stage: AppendFailureStage::PendingIndexClear,
+        fired: AtomicBool::new(false),
+    });
+    let storage = KvAuditStorage {
+        store: fault.clone(),
+    };
+
+    let error = storage.prepare_http_pending_index().await.unwrap_err();
+    assert!(error.to_string().contains("PendingIndexClear"));
+    assert!(fault.fired.load(Ordering::SeqCst));
+    assert!(
+        backing
+            .get(http_pending::NS_HTTP_PENDING_META, "version")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    storage.prepare_http_pending_index().await.unwrap();
+    assert_eq!(
+        backing
+            .get(http_pending::NS_HTTP_PENDING_META, "version")
+            .await
+            .unwrap(),
+        Some(vec![b'1']),
     );
 }
 
