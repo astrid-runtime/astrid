@@ -54,6 +54,13 @@ def audit_index_binding():
     consumer = Path("verification/hosted_audit_index.rs")
     census = Path("crates/astrid-audit/src/storage/binding/census.rs")
     yield (
+        "audit native text collection can strip the wrong storage scope", consumer,
+        lambda text: replace_once(
+            text, "collect_text(keys,strip,decode,", "collect_text(keys,0,decode,",
+        ),
+        consumer,
+    )
+    yield (
         "audit scope projection can omit matching retained keys", consumer,
         lambda text: replace_once(
             text, "crate::audit_binding::project_system_page(keys,namespace,full_prefix)",

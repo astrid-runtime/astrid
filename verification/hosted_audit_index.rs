@@ -501,6 +501,58 @@ proof fn scoped_index_retains_physical_key(
     }
 }
 
+/// Compose the hosted KV text collector with the audit scope projection.
+/// A visible physical entry in the supplied range map reaches the caller
+/// as the complete logical audit index key.
+fn collect_visible_audit_index_key<Decode>(
+    keys:&std::collections::BTreeMap<Vec<u8>,bool>,storage_scope:&[u8],
+    namespace:&str,prefix:&str,full_prefix:&str,Ghost(logical):Ghost<Seq<u8>>,
+    decode:Decode,
+) -> (out:Result<Vec<String>,u8>)
+    where Decode:Copy+Fn(&[u8])->Result<String,u8>,
+    requires
+        vstd::std_specs::btree::btree_map_inv(keys),
+        vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        vstd::std_specs::btree::btree_map_wf(keys),
+        vstd::std_specs::btree::key_obeys_cmp_spec::<Vec<u8>>(),
+        storage_scope.len() < usize::MAX,
+        forall|tail:&[u8]| #[trigger] decode.requires((tail,)),
+        full_prefix.spec_bytes() == namespace.spec_bytes()+prefix.spec_bytes(),
+        prefix.spec_bytes().len() <= logical.len(),
+        logical.take(prefix.spec_bytes().len() as int) == prefix.spec_bytes(),
+        vstd::utf8::is_char_boundary(namespace.spec_bytes()+logical,namespace.spec_bytes().len() as int),
+        keys.deep_view().get(storage_scope@+seq![0u8]+(namespace.spec_bytes()+logical)) == Some(true),
+    ensures out matches Ok(rows) ==> rows@.map_values(|k:String| vstd::utf8::encode_utf8(k@)).contains(logical),
+{
+    use vstd::std_specs::btree::increasing_seq;
+    let strip = storage_scope.len().saturating_add(1);
+    let physical = crate::key_projection::collect_text(keys,strip,decode,
+        || -> (error:u8) ensures error == 1u8 { 1u8 })?;
+    let ghost scoped_key = namespace.spec_bytes()+logical;
+    let ghost address = storage_scope@+seq![0u8]+scoped_key;
+    proof {
+        crate::hosted_key_projection::visible(keys,address);
+        let key = choose|key:Vec<u8>| #[trigger] keys@.get(key) == Some(true) && key@ == address;
+        let seen = choose|seen:Seq<Vec<u8>>|
+            seen.no_duplicates() && increasing_seq(seen) && seen.len() == physical.len()
+            && (forall|k:Vec<u8>| #[trigger] seen.contains(k) == (keys@.get(k) == Some(true)))
+            && (forall|i:int| 0 <= i < seen.len() ==> {
+                let k = #[trigger] seen[i];
+                strip <= k.len() && vstd::utf8::encode_utf8(physical@[i]@) == k@.skip(strip as int)
+            });
+        assert(seen.contains(key));
+        let at = seen.index_of(key);
+        assert(seen[at] == key);
+        assert(address.skip(strip as int) =~= scoped_key);
+        assert(vstd::utf8::encode_utf8(physical@[at]@) == scoped_key);
+        scoped_index_retains_physical_key(namespace,prefix,full_prefix,scoped_key,logical);
+        let render = crate::audit_binding::system_page_render(namespace,full_prefix);
+        assert(render(physical@[at]) == Some(logical));
+        filter_map_contains_at(physical@,render,at,logical);
+    }
+    Ok(crate::audit_binding::project_system_page(physical,namespace,full_prefix))
+}
+
 /// A matching persisted key in the backend response has its complete
 /// logical suffix in the actual checked projection of that response.
 fn project_index_snapshot(
