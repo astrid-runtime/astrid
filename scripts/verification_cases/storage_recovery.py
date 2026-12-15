@@ -100,6 +100,13 @@ def consumer_defects():
     )
 
     member = Path("verification/hosted_committed_wal_root.rs")
+    yield (
+        "acknowledged WAL replay reads the prefix from the wrong offset",
+        member,
+        lambda s: replace_once(s,
+            "crate::positional_read::exact(media,0,buffer.as_mut_slice())",
+            "crate::positional_read::exact(media,1,buffer.as_mut_slice())"),
+    )
     for label, old, new in [
         ("transaction cursor", "scan_transaction(stream,start,limit,chunk_size", "scan_transaction(stream,0,limit,chunk_size"),
         ("publication media", "if identify(media) != expected_media {return None;}",

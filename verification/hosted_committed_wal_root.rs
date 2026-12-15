@@ -171,7 +171,8 @@ fn replay_acknowledged_kv_root<'a,H,F,M:crate::positional_read::Media, I:FnOnce(
     decoded: Option<u64>, encoded: Vec<u8>, witness: Ghost<Option<Layout<'a>>>,
 ) -> (out: Option<Replay>)
     where H: Fn([u8;8],u64,&[u8])->[u8;32]+Copy, F: FnOnce(&[u8])->[u8;32],
-    requires btree_map_inv(old(history)), stream@==media.image(),
+    requires btree_map_inv(old(history)), stream.len()<=media.image().len(),
+        stream@==media.image().take(stream.len() as int),
         identify.requires((media,)),
         forall|id:u64| #[trigger] identify.ensures((media,),id) ==>
             (id==expected_media)==(media.target()==expected_target@),
@@ -219,6 +220,7 @@ fn replay_acknowledged_kv_root<'a,H,F,M:crate::positional_read::Media, I:FnOnce(
                     let member = s.batch.contents().roots[index as int];
                     let at = s.trace@.0[member.ordinal as int-1].next;
                     &&& final(history)@[decoded.unwrap()].1 == at
+                    &&& member.next<=stream.len() && stream.len()<=media.image().len()
                     &&& bytes@ == media.image().subrange(at as int+physical::WIDTH+logical::HEADER_LEN,member.next as int)
                 }
             },
@@ -235,13 +237,83 @@ fn replay_acknowledged_kv_root<'a,H,F,M:crate::positional_read::Media, I:FnOnce(
     };
     let replayed = scan_and_replay(stream,start,limit,chunk_size,hash,checksum,finish,digest,
         history,index,publication,scheme,name,prior,acknowledged,decoded,encoded,witness);
-    if let Some(Replay::Decided(Decision::Applied(_))) = &replayed {
+    if let Some(Replay::Decided(Decision::Applied(bytes))) = &replayed {
         let owner = decoded.unwrap();
         proof {
             assert(history@.remove(owner) =~= old(history)@.remove(owner));
+            let scan=choose|scan:Scan|
+                #[trigger] receipt(stream@,start,limit,checksum@,digest@,scan.end,scan.marker,scan.trace@.0,scan.trace@.1)
+                && publication==(start as u64,Some(scan.end as u64),scan.marker.marker())
+                && released(scan,start) && index<scan.batch.contents().roots.len() && {
+                    let member=scan.batch.contents().roots[index as int];
+                    let at=scan.trace@.0[member.ordinal as int-1].next;
+                    &&& history@[owner].1==at
+                    &&& bytes@==stream@.subrange(at as int+physical::WIDTH+logical::HEADER_LEN,member.next as int)
+                };
+            reveal(receipt);
+            let member=scan.batch.contents().roots[index as int];
+            let at=scan.trace@.0[member.ordinal as int-1].next as int;
+            let last=member.next as int;
+            selected_row(scan.trace@.0,index as int);
+            position(stream@,start,scan.trace@.0,limit,checksum@,member);
+            reveal(at_record);
+            assert(0<=at && at+physical::WIDTH+logical::HEADER_LEN<=last<=stream.len());
+            assert(stream.len()<=media.image().len());
+            let payload_at=at+physical::WIDTH+logical::HEADER_LEN;
+            assert forall|j:int| 0<=j<last-payload_at implies #[trigger] stream@[payload_at+j]==media.image()[payload_at+j] by {
+                assert(0<=payload_at+j<stream.len());
+            }
+            assert(stream@.subrange(at+physical::WIDTH+logical::HEADER_LEN,last)
+                =~= media.image().subrange(at+physical::WIDTH+logical::HEADER_LEN,last));
         }
     }
     replayed
+}
+
+/// Read the bounded prefix from the recovery handle before decoding its acknowledged transaction.
+#[verifier::spinoff_prover]
+fn reread_acknowledged_kv_root<H,F,M:crate::positional_read::Media,I:FnOnce(&M)->u64>(
+    media:&M, expected_media:u64, identify:I, max_prefix:usize, start:usize, limit:u64,
+    chunk_size:usize, hash:H, checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
+    finish:F, digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>, history:&mut BTreeMap<u64,(RootState,u64)>,
+    index:usize, scheme:Scheme, name:&[u8], prior:Option<RootState>, commit:crate::ObjectId,
+    acknowledged:crate::commit_outcome::Acknowledged<commit_wire::WalCommitDescriptor>,
+    expected_target:Ghost<(int,Seq<u8>)>, decoded:Option<u64>, encoded:Vec<u8>,
+) -> (out:Option<Replay>)
+    where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:FnOnce(&[u8])->[u8;32],
+    requires btree_map_inv(old(history)), identify.requires((media,)),
+        forall|id:u64| #[trigger] identify.ensures((media,),id) ==>
+            (id==expected_media)==(media.target()==expected_target@),
+        forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v) ==> v==(checksum@)(p@),
+        forall|p:&[u8]| #[trigger] finish.requires((p,)),
+        forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
+    ensures btree_map_inv(final(history)),
+        match out {
+            Some(Replay::Decided(Decision::Applied(bytes)))=>{
+                let root=acknowledged.binding().0.binding().0;
+                &&& media.target()==expected_target@ && decoded.is_some() && root.commit==commit
+                &&& final(history)@.remove(decoded.unwrap())==old(history)@.remove(decoded.unwrap())
+                &&& final(history)@.contains_key(decoded.unwrap()) && final(history)@[decoded.unwrap()].0==root
+                &&& bytes@==crate::journal_transition::wire(name@,scheme,prior,root)
+                &&& exists|d:commit_wire::WalCommitDescriptor| acknowledged.binding().1==Some(d)
+                    && start==d.begin && d.offset as int+d.length<=max_prefix && d.offset as int+d.length<=media.image().len()
+            },
+            _=>final(history)@==old(history)@,
+        },
+{
+    let publication=acknowledged.publication_ref();
+    let (begin,end,_)=publication.as_ref()?.publication();
+    let length=usize::try_from(end?).ok()?;
+    if start as u64!=begin || start>=length || length>max_prefix {return None;}
+    let mut buffer=Vec::new();
+    buffer.try_reserve_exact(length).ok()?;
+    buffer.resize(length,0u8);
+    crate::positional_read::exact(media,0,buffer.as_mut_slice()).ok()?;
+    assert(buffer@ =~= media.image().take(length as int));
+    replay_acknowledged_kv_root(media,buffer.as_slice(),expected_media,identify,start,limit,chunk_size,
+        hash,checksum,finish,digest,history,index,scheme,name,prior,commit,acknowledged,expected_target,
+        decoded,encoded,Ghost(None))
 }
 
 }

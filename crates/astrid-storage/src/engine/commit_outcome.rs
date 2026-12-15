@@ -70,6 +70,11 @@ impl<W> Acknowledged<W> {
         ensures receipt.binding() == (outcome,publication),
     { Self { outcome, publication } }
 
+    #[cfg(verus_keep_ghost)]
+    pub(super) fn publication_ref(&self) -> (publication:&Option<W>)
+        ensures *publication==self.binding().1,
+    { &self.publication }
+
     pub(super) fn into_parts(self) -> (parts:(CommitOutcome, Option<W>))
         ensures parts == self.binding(),
     { (self.outcome,self.publication) }
