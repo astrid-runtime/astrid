@@ -3281,7 +3281,7 @@ impl Kernel {
             metrics::gauge!(METRIC_ACTIVE_CONNECTIONS).decrement(1.0);
         }
 
-        if session_close::clears_session(result) {
+        if let Some(principal) = session_close::cleanup_owner(result, principal) {
             self.allowance_store.clear_session_allowances(principal);
             if let Err(e) = self.capabilities.clear_session_for(principal) {
                 tracing::warn!(%principal, error = %e, "failed to clear capability session");

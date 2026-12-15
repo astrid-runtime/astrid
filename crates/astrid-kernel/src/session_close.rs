@@ -9,10 +9,11 @@ pub(crate) fn decrement(active: usize) -> (next: Option<usize>)
     if active == 0 { None } else { Some(active.saturating_sub(1)) }
 }
 
-pub(crate) fn clears_session(previous: Result<usize, usize>) -> (clear: bool)
-    ensures clear == (previous == Ok(1usize)),
+/// Return the closing principal only after its final connection was counted.
+pub(crate) fn cleanup_owner<P>(previous: Result<usize, usize>, principal: P) -> (owner: Option<P>)
+    ensures owner == if previous == Ok(1usize) { Some(principal) } else { None },
 {
-    matches!(previous, Ok(1))
+    if matches!(previous, Ok(1)) { Some(principal) } else { None }
 }
 
 }

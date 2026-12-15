@@ -338,7 +338,7 @@ fn retain_allowance_after_connection_close(
 ) -> (retained:bool)
     ensures retained == !(previous == Ok(1usize) && disconnecting == owner && session_only),
 {
-    !crate::session_close::clears_session(previous) || disconnecting != owner
+    crate::session_close::cleanup_owner(previous, disconnecting) != Some(owner)
         || crate::allowance_usage::retain_after_session_clear(session_only)
 }
 
