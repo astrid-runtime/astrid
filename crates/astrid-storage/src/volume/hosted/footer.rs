@@ -6,6 +6,28 @@ verus! {
 pub(super) const MAGIC: [u8;8] = *b"ASTFTR1\0";
 pub(super) const WIDTH: usize = 64;
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum FlushState {
+    Required,
+    Confirmed,
+}
+
+impl FlushState {
+    /// Record confirmation only after the supplied backing has been flushed.
+    pub(super) fn confirm<S,E,F:FnOnce(&S)->Result<(),E>>(&mut self,backing:&S,flush:F)
+        -> (out:Result<(),E>)
+        requires flush.requires((backing,)),
+        ensures match out {
+            Ok(())=>*final(self)==Self::Confirmed && flush.ensures((backing,),Ok(())),
+            Err(error)=>*final(self)==*old(self) && flush.ensures((backing,),Err(error)),
+        },
+    {
+        flush(backing)?;
+        *self=Self::Confirmed;
+        Ok(())
+    }
+}
+
 pub(super) struct Boundary {
     pub(super) checkpoint: u64,
     pub(super) end: u64,

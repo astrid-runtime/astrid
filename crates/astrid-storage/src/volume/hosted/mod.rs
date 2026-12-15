@@ -29,6 +29,8 @@ mod recover;
 mod region_io;
 mod stream;
 
+use footer::FlushState;
+
 const VOLUME_MAGIC: [u8; 8] = *b"ASTVOL1\0";
 const RECORD_MAGIC: [u8; 8] = *b"ASTREG1\0";
 const RECORD_FIXED_BYTES: usize = 8 + 8 + 8 + 1 + 2 + 8 + 8 + 32;
@@ -84,12 +86,6 @@ impl Clone for RegionState {
             base_limit: self.base_limit,
         }
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum FlushState {
-    Required,
-    Confirmed,
 }
 
 /// Process-local knowledge of bytes beyond the owned handle's `valid_len`.
@@ -355,9 +351,7 @@ impl HostedFileVolume {
         {
             // Preserve the empty-container grammar: there is no commit to
             // point at until the first namespace mutation is durable.
-            flush(&state.file)?;
-            state.flush_state = FlushState::Confirmed;
-            return Ok(());
+            return state.flush_state.confirm(&state.file, flush);
         }
         if Self::needs_commit(state) {
             let region = VolumeRegion::new(COMMIT_REGION)?;
@@ -384,10 +378,9 @@ impl HostedFileVolume {
             )?;
             state.physical_tail = PhysicalTail::Footer;
         }
-        flush(&state.file)?;
+        state.flush_state.confirm(&state.file, flush)?;
         state.boundary_pending = false;
         state.footer_pending = false;
-        state.flush_state = FlushState::Confirmed;
         Ok(())
     }
 
