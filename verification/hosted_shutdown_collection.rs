@@ -417,6 +417,43 @@ fn windows_probe_trace_refuses_old_id_after_restart<V>(
     ))
 }
 
+// The traced Windows revocation supplies the fresh-boot lookup. Only a
+// confirmed missing old mount can reach the replacement's credential check.
+fn windows_probe_trace_refuses_old_credential_after_restart<V>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requested: u64, lease: &(u64, u64), samples: &[Result<Result<bool, u8>, u8>],
+    join_error: u8, timeout_error: u8, exit: &Result<V, ()>,
+    pending: Option<u64>, live: Option<u64>, missing: u64,
+    request: String, replacement: u64, replacement_digest: [u8; 32],
+    previous: u64, previous_digest: [u8; 32],
+    operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+    version: crate::mount_wire_reply::StorageFilesystemReplyVersion,
+) -> (result: Result<Option<(u64, crate::mount_wire_reply::StorageFilesystemReply)>, String>)
+    requires callbacks.parts() == (true, 0usize),
+        connections.parts() == (true, 0usize), exit.is_err(),
+        replacement_digest@ != previous_digest@,
+    ensures
+        (forall|i: int| 0 <= i < samples.len() ==> #[trigger] samples@[i] == Ok(Ok(true)))
+            ==> result.is_err(),
+        result matches Ok(outcome) ==> outcome.is_some() == (pending.is_none() && live.is_none()),
+        result matches Ok(Some((listener, reply))) ==> listener == replacement
+            && crate::lease_model::exact_credential_refusal(reply, version, request)
+            && exists|i: int| 0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
+                && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true))),
+{
+    let old_lookup = windows_probe_trace_refuses_old_id_after_restart(
+        callbacks, connections, requested, lease, samples, join_error, timeout_error, exit,
+        pending, live, missing,
+    )?;
+    let Some(refused) = old_lookup else { return Ok(None); };
+    assert(refused == Err(missing));
+    Ok(Some(crate::lease_model::replacement_mount_replies_to_old_credential_with_exact_refusal(
+        request, replacement, operation, replacement, replacement_digest,
+        previous, previous_digest, version,
+    )))
+}
+
 // Cancellation transfers retirement to the listener. Only its actual
 // receipt can supply the old ID to the fresh-boot lookup.
 fn cancelled_mount_revocation_refuses_old_id_after_restart<V>(

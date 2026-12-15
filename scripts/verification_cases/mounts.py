@@ -366,6 +366,21 @@ def defects():
             ),
         ),
         (
+            "Windows restart credential refusal targets the previous listener",
+            Path("verification/hosted_shutdown_collection.rs"),
+            lambda text: replace_once(
+                text,
+                "    let Some(refused) = old_lookup else { return Ok(None); };\n"
+                "    assert(refused == Err(missing));\n"
+                "    Ok(Some(crate::lease_model::replacement_mount_replies_to_old_credential_with_exact_refusal(\n"
+                "        request, replacement, operation, replacement, replacement_digest,",
+                "    let Some(refused) = old_lookup else { return Ok(None); };\n"
+                "    assert(refused == Err(missing));\n"
+                "    Ok(Some(crate::lease_model::replacement_mount_replies_to_old_credential_with_exact_refusal(\n"
+                "        request, previous, operation, previous, replacement_digest,",
+            ),
+        ),
+        (
             "Windows fresh boot lookup follows a refused revocation",
             Path("verification/hosted_shutdown_collection.rs"),
             lambda text: replace_once(
