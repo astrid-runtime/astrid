@@ -68,7 +68,9 @@
 //! pre-bless is a load-time snapshot and still requires reload or restart.
 
 use astrid_approval::action::SensitiveAction;
-use astrid_approval::{Allowance, AllowanceId, AllowancePattern, AllowanceStore};
+use astrid_approval::{
+    Allowance, AllowanceId, AllowancePattern, AllowanceStore, ApprovalError, ApprovalResult,
+};
 use astrid_core::principal::PrincipalId;
 use astrid_core::types::Timestamp;
 use astrid_crypto::KeyPair;
@@ -177,13 +179,14 @@ fn has_persisted_grant(
 /// `host:port`.
 ///
 /// Session allowances expire when the principal's last session disconnects.
+/// Returns the store's error when the allowance cannot be installed.
 fn add_runtime_grant(
     store: &AllowanceStore,
     principal: &PrincipalId,
     capsule_id: &str,
     host: &str,
     port: u16,
-) {
+) -> ApprovalResult<()> {
     let keypair = KeyPair::generate();
     let allowance = Allowance {
         id: AllowanceId::new(),
@@ -203,15 +206,7 @@ fn add_runtime_grant(
         workspace_root: None,
         signature: keypair.sign(b"local-egress-consent"),
     };
-    if let Err(e) = store.add_allowance(allowance) {
-        tracing::warn!(
-            security_event = true,
-            %principal,
-            endpoint = %format!("{host}:{port}"),
-            error = %e,
-            "local-egress consent: failed to cache runtime grant"
-        );
-    }
+    store.add_allowance(allowance)
 }
 
 use super::consent_reply::Decision;
@@ -268,8 +263,16 @@ struct GrantWriter<'a> {
     )>,
 }
 
+#[derive(Debug, thiserror::Error)]
+enum GrantWriteError {
+    #[error(transparent)]
+    Allowance(#[from] ApprovalError),
+    #[error(transparent)]
+    Profile(#[from] astrid_core::profile::ProfileError),
+}
+
 impl super::egress_reply::Writer<LocalTarget<'_>> for GrantWriter<'_> {
-    type Error = astrid_core::profile::ProfileError;
+    type Error = GrantWriteError;
 
     fn install(
         &mut self,
@@ -288,28 +291,29 @@ impl super::egress_reply::Writer<LocalTarget<'_>> for GrantWriter<'_> {
                     )
                 };
                 if let Some((cache, snapshot)) = &self.profile {
-                    return cache.with_session_devices(
+                    cache.with_session_devices(
                         target.principal,
                         self.devices,
                         Some(snapshot),
                         install,
-                    );
+                    )??;
+                } else {
+                    install()?;
                 }
-                install();
                 Ok(())
             },
             super::egress_reply::Store::Profile => {
-                let (cache, snapshot) = self
-                    .profile
-                    .as_ref()
-                    .ok_or_else(|| Self::Error::Invalid("egress profile unavailable".into()))?;
+                let (cache, snapshot) = self.profile.as_ref().ok_or_else(|| {
+                    astrid_core::profile::ProfileError::Invalid("egress profile unavailable".into())
+                })?;
                 cache.persist_egress_for_profile(
                     target.principal,
                     target.capsule,
                     &target.endpoint(),
                     Some(snapshot),
                     self.devices,
-                )
+                )?;
+                Ok(())
             },
         }
     }
@@ -583,7 +587,13 @@ impl HostState {
             &mut writer,
         ) {
             Ok(outcome) => outcome,
-            Err(error) => {
+            Err(GrantWriteError::Allowance(error)) => {
+                tracing::warn!(security_event = true, %principal, %endpoint, %error,
+                    "local-egress consent: failed to cache runtime grant");
+                audit.denied("allowance", "could not cache egress approval");
+                return None;
+            },
+            Err(GrantWriteError::Profile(error)) => {
                 tracing::warn!(security_event = true, %principal, %endpoint, %error,
                     "could not persist local egress approval");
                 audit.denied("profile", "could not persist egress approval");
@@ -773,3 +783,7 @@ impl HostState {
 #[cfg(test)]
 #[path = "consent_egress_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "consent_egress_writer_tests.rs"]
+mod writer_tests;

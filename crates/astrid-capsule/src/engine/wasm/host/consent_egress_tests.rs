@@ -133,7 +133,7 @@ fn runtime_grant_is_per_principal() {
     let alice = PrincipalId::new("alice").unwrap();
     let bob = PrincipalId::new("bob").unwrap();
 
-    add_runtime_grant(&store, &alice, "react", "127.0.0.1", 1234);
+    add_runtime_grant(&store, &alice, "react", "127.0.0.1", 1234).unwrap();
 
     assert!(
         has_runtime_grant(&store, &alice, "react", "127.0.0.1", 1234),
@@ -152,7 +152,7 @@ fn runtime_grant_is_per_capsule() {
     let store = AllowanceStore::new();
     let alice = PrincipalId::new("alice").unwrap();
 
-    add_runtime_grant(&store, &alice, "react", "127.0.0.1", 1234);
+    add_runtime_grant(&store, &alice, "react", "127.0.0.1", 1234).unwrap();
 
     assert!(
         has_runtime_grant(&store, &alice, "react", "127.0.0.1", 1234),
@@ -168,7 +168,7 @@ fn runtime_grant_is_per_capsule() {
 fn runtime_grant_is_port_specific() {
     let store = AllowanceStore::new();
     let p = PrincipalId::new("alice").unwrap();
-    add_runtime_grant(&store, &p, "react", "127.0.0.1", 1234);
+    add_runtime_grant(&store, &p, "react", "127.0.0.1", 1234).unwrap();
 
     assert!(has_runtime_grant(&store, &p, "react", "127.0.0.1", 1234));
     // A different port on the same host is a different grant — not covered.
@@ -647,7 +647,7 @@ async fn local_socket_existing_grant_short_circuits_without_eliciting() {
     let mut state = minimal_host_state(rt);
     let store = Arc::new(AllowanceStore::new());
     let alice = PrincipalId::new("alice").unwrap();
-    add_runtime_grant(&store, &alice, "test", "127.0.0.1", 1234);
+    add_runtime_grant(&store, &alice, "test", "127.0.0.1", 1234).unwrap();
     state.allowance_store = Some(store.clone());
     set_caller(&mut state, MessageOrigin::LocalSocket, "alice");
 
@@ -954,7 +954,7 @@ async fn session_grant_does_not_bypass_a_disabled_profile() {
         .unwrap();
     let cache = Arc::new(PrincipalProfileCache::with_home(home));
     let store = Arc::new(AllowanceStore::new());
-    add_runtime_grant(&store, &principal, "test", "127.0.0.1", 1234);
+    add_runtime_grant(&store, &principal, "test", "127.0.0.1", 1234).unwrap();
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
     state.allowance_store = Some(store);
     state.profile_cache = Some(cache);
@@ -985,7 +985,7 @@ async fn session_grant_does_not_bypass_a_missing_profile() {
     let principal = PrincipalId::new("alice").unwrap();
     let cache = Arc::new(PrincipalProfileCache::with_home(home));
     let store = Arc::new(AllowanceStore::new());
-    add_runtime_grant(&store, &principal, "test", "127.0.0.1", 1234);
+    add_runtime_grant(&store, &principal, "test", "127.0.0.1", 1234).unwrap();
     let mut state = minimal_host_state(tokio::runtime::Handle::current());
     state.allowance_store = Some(store);
     state.profile_cache = Some(cache);

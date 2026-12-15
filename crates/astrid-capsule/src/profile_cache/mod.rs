@@ -709,13 +709,13 @@ impl PrincipalProfileCache {
     }
 
     /// Keep paired-device removal excluded until the in-memory session grant is installed.
-    pub(crate) fn with_session_devices(
+    pub(crate) fn with_session_devices<R>(
         &self,
         principal: &PrincipalId,
         devices: [DeviceStamp<'_>; 2],
         expected: Option<&Arc<PrincipalProfile>>,
-        install: impl FnOnce(),
-    ) -> ProfileResult<()> {
+        install: impl FnOnce() -> R,
+    ) -> ProfileResult<R> {
         let guard = self
             .state
             .read()
