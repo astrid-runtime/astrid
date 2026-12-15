@@ -5,6 +5,10 @@ use super::summary::{
 use super::{ContentName, ObjectId, ObjectRecord};
 use vstd::prelude::*;
 
+#[path = "leaf_reference/node.rs"]
+mod node;
+pub(super) use node::{NodeDecodeError, NodeFields, decode_node_fields};
+
 verus! {
 
 /// Admit only the directory metadata representation of a catalog node.

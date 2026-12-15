@@ -11,8 +11,8 @@ use super::super::{ContentEntry, ContentName, PrincipalContentError};
 use super::leaf_reference::{
     BRANCH_BYTES, BRANCH_TAG, BranchChildren, BranchDecodeError, BranchEntryError, BranchExitError,
     CatalogDriver, CatalogState, CheckedEnter, EnterError, LEAF_FIXED_BYTES, LEAF_TAG,
-    LeafDecodeError, LeafEntryError, LookupStep, RootValidationError, ValidationDriver,
-    ValidationError, apply_catalog_enter, lookup_step, validate_from_driver,
+    LeafDecodeError, LeafEntryError, LookupStep, NodeDecodeError, NodeFields, RootValidationError,
+    ValidationDriver, ValidationError, apply_catalog_enter, lookup_step, validate_from_driver,
 };
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
@@ -691,19 +691,25 @@ fn intern(
 }
 
 fn decode_node(object: ObjectId, record: &ObjectRecord) -> Result<Node, PrincipalContentError> {
-    if !super::leaf_reference::catalog_node_type(record, CATALOG_VERSION) {
-        return Err(invalid(object, "invalid content catalog node type"));
-    }
-    match record.canonical_bytes().first().copied() {
-        Some(LEAF_TAG) => decode_leaf(object, record),
-        Some(BRANCH_TAG) => decode_branch(object, record),
-        _ => Err(invalid(object, "invalid content catalog node tag")),
+    let fields = super::leaf_reference::decode_node_fields(record, CATALOG_VERSION)
+        .map_err(|error| decode_node_error(object, error))?;
+    match fields {
+        NodeFields::Leaf(name_bytes, file, logical_bytes) => Ok(Node::Leaf {
+            name: ContentName::from_bytes(name_bytes)?,
+            value: CatalogValue {
+                file,
+                logical_bytes,
+            },
+        }),
+        NodeFields::Branch((left, right, bit)) => Ok(Node::Branch { bit, left, right }),
     }
 }
 
-fn decode_leaf(object: ObjectId, record: &ObjectRecord) -> Result<Node, PrincipalContentError> {
-    let (name_bytes, file, logical_bytes) = super::leaf_reference::decode_leaf_fields(record)
-        .map_err(|error| match error {
+fn decode_node_error(object: ObjectId, error: NodeDecodeError) -> PrincipalContentError {
+    match error {
+        NodeDecodeError::Type => invalid(object, "invalid content catalog node type"),
+        NodeDecodeError::Tag => invalid(object, "invalid content catalog node tag"),
+        NodeDecodeError::Leaf(error) => match error {
             LeafDecodeError::Shape => invalid(object, "invalid content catalog leaf"),
             LeafDecodeError::Overflow => PrincipalContentError::AccountingOverflow,
             LeafDecodeError::NameLength => {
@@ -715,20 +721,8 @@ fn decode_leaf(object: ObjectId, record: &ObjectRecord) -> Result<Node, Principa
             LeafDecodeError::LogicalLength => {
                 invalid(object, "content catalog leaf logical length disagrees")
             },
-        })?;
-    let name = ContentName::from_bytes(name_bytes)?;
-    Ok(Node::Leaf {
-        name,
-        value: CatalogValue {
-            file,
-            logical_bytes,
         },
-    })
-}
-
-fn decode_branch(object: ObjectId, record: &ObjectRecord) -> Result<Node, PrincipalContentError> {
-    let (left, right, bit) =
-        super::leaf_reference::decode_branch_record(record).map_err(|error| match error {
+        NodeDecodeError::Branch(error) => match error {
             BranchDecodeError::Shape => invalid(object, "invalid content catalog branch"),
             BranchDecodeError::References => invalid(
                 object,
@@ -738,8 +732,8 @@ fn decode_branch(object: ObjectId, record: &ObjectRecord) -> Result<Node, Princi
             BranchDecodeError::VisibleBytes => {
                 invalid(object, "content catalog branch contributes visible bytes")
             },
-        })?;
-    Ok(Node::Branch { bit, left, right })
+        },
+    }
 }
 
 fn leaf_summary(

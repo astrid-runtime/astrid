@@ -845,8 +845,8 @@ fn enter_recorded_catalog_branch<Fetch,E>(
         else { return false; };
     assert(fetch.ensures((owner,root.object),Ok(Some(record))));
     assert(records.contains_key(root.object) && record.same_contents(&records[root.object]));
-    if !crate::catalog_leaf_reference::catalog_node_type(&record,version) { return false; }
-    let Ok((left,right,bit)) = crate::catalog_leaf_reference::decode_branch_record(&record)
+    let Ok(crate::catalog_leaf_reference::NodeFields::Branch((left,right,bit))) =
+        crate::catalog_leaf_reference::decode_node_fields(&record,version)
         else { return false; };
     let Ok(crate::catalog_leaf_reference::CheckedEnter::Branch((left,right,bit))) =
         crate::catalog_leaf_reference::check_branch_entry(*root,(left,right,bit))

@@ -42,6 +42,15 @@ def consumer_defects():
         ),
     )
     yield (
+        "catalog node dispatch skips the typed record check",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference/node.rs"),
+        lambda source: replace_once(
+            source,
+            "    if !catalog_node_type(record,version) { return Err(NodeDecodeError::Type); }\n",
+            "",
+        ),
+    )
+    yield (
         "scheduled leaf records an unchecked parent summary",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
