@@ -556,6 +556,24 @@ pub(super) fn finish_catalog_branch(
     Ok(())
 }
 
+/// Read and decode the exact object selected by the pending catalog visit.
+pub(super) fn load_validation_node<N,E,Load,Decode>(
+    root:CatalogRoot,load:Load,decode:Decode,
+) -> (out:Result<N,E>)
+    where Load:FnOnce(ObjectId)->Result<ObjectRecord,E>,
+        Decode:FnOnce(ObjectId,ObjectRecord)->Result<N,E>,
+    requires load.requires((root.object,)),
+        forall|record:ObjectRecord| #[trigger] load.ensures((root.object,),Ok(record))
+            ==> decode.requires((root.object,record)),
+    ensures (out matches Err(error) && load.ensures((root.object,),Err(error)))
+        || exists|record:ObjectRecord|
+            #[trigger] load.ensures((root.object,),Ok(record))
+            && decode.ensures((root.object,record),out),
+{
+    let record = load(root.object)?;
+    decode(root.object,record)
+}
+
 /// A completed lookup returns its result; a branch supplies the next object.
 pub(super) enum LookupStep<C,V> {
     Done(Option<V>),

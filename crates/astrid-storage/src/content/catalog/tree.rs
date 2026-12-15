@@ -474,7 +474,10 @@ fn validate_enter(
             "content catalog reuses a node or contains a cycle",
         ));
     }
-    let node = decode_node(current.object, &load(current.object)?)?;
+    let node =
+        super::leaf_reference::load_validation_node(current, &mut *load, |object, record| {
+            decode_node(object, &record)
+        })?;
     if node.summary()? != current.summary {
         return Err(invalid(
             current.object,

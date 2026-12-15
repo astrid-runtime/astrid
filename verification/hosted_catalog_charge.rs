@@ -749,7 +749,7 @@ fn enter_recorded_catalog_branch<Load>(
     stack:&mut Vec<CatalogVisit<BranchChildren>>,seen:&mut std::collections::BTreeSet<crate::ObjectId>,
     load:Load,version:crate::ObjectFormatVersion,
 ) -> (out:bool)
-    where Load:FnOnce(crate::ObjectId)->Option<crate::ObjectRecord>,
+    where Load:FnOnce(crate::ObjectId)->Result<crate::ObjectRecord,()>,
     requires old(stack)@.len() > 0,
         match old(stack)@.last() {
             crate::catalog_leaf_reference::ValidationVisit::Enter(root,_) => load.requires((root.object,)),
@@ -762,11 +762,11 @@ fn enter_recorded_catalog_branch<Load>(
             crate::catalog_leaf_reference::ValidationVisit::Enter(root,parent) =>
                 !old(seen)@.contains(root.object) && final(seen)@ == old(seen)@.insert(root.object)
                 && exists|row:crate::ObjectRecord,left:crate::ObjectId,right:crate::ObjectId,bit:u64,left_summary:CatalogSummary,right_summary:CatalogSummary|
-                    #![trigger load.ensures((root.object,),Some(row)), walk_transition(old(stack)@,
+                    #![trigger load.ensures((root.object,),Ok(row)), walk_transition(old(stack)@,
                         WalkEvent::Branch(root,parent,crate::catalog_summary::CatalogRoot {object:left,summary:left_summary},
                             crate::catalog_summary::CatalogRoot {object:right,summary:right_summary},root.object,(crate::catalog_summary::CatalogRoot {object:left,summary:left_summary},
                             crate::catalog_summary::CatalogRoot {object:right,summary:right_summary},bit),bit),final(stack)@)]
-                    load.ensures((root.object,),Some(row))
+                    load.ensures((root.object,),Ok(row))
                     && row.contents().0 is Directory && row.contents().1 == version.number()
                     && row.contents().5 is Metadata && row.contents().4 == 0
                     && row.contents().2.len() == 57 && row.contents().2[0] == 1
@@ -789,7 +789,11 @@ fn enter_recorded_catalog_branch<Load>(
         },
 {
     let crate::catalog_leaf_reference::ValidationVisit::Enter(root,_) = &stack[stack.len()-1] else { unreachable!() };
-    let Some(record) = load(root.object) else { return false; };
+    let identity = |_:crate::ObjectId,record:crate::ObjectRecord| -> (out:Result<crate::ObjectRecord,()>)
+        ensures out == Ok(record),
+    { Ok(record) };
+    let Ok(record) = crate::catalog_leaf_reference::load_validation_node(*root,load,identity)
+        else { return false; };
     if !crate::catalog_leaf_reference::catalog_node_type(&record,version) || record.logical_bytes() != 0 { return false; }
     let bytes = record.canonical_bytes();
     if bytes.len() != 57 || bytes[0] != 1 { return false; }

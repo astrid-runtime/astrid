@@ -34,11 +34,11 @@ def consumer_defects():
     )
     yield (
         "catalog branch visit loads a different owning record",
-        Path("verification/hosted_catalog_charge.rs"),
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
             source,
-            "    let Some(record) = load(root.object) else { return false; };",
-            "    let Some(record) = load(crate::ObjectId::new([0;32])) else { return false; };",
+            "    let record = load(root.object)?;",
+            "    let record = load(ObjectId::new([0;32]))?;",
         ),
     )
     yield (
