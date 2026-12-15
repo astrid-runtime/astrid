@@ -456,11 +456,13 @@ pub(super) fn group_root_receipts<D,P,F>(batch:Vec<AcceptedRoot>,writer:WriterRo
                 exists|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) && advance.ensures((d,),Err(error))) &&
                 forall|i:int| 0<=i<batch.len() ==> #[trigger] rows[i].1==Err(if i==0 {error} else {unavailable})
         }),
-        batch.len() == 1 ==> match out.1@[0].1 {
-            Ok(receipt) => receipt.binding().0 == batch@[0].prepared.binding().2
+        forall|i:int| 0 <= i < batch.len() ==> match (#[trigger] out.1@[i]).1 {
+            Ok(receipt) => receipt.binding().0 == batch@[i].prepared.binding().2
                 && exists|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) && advance.ensures((d,),Ok(())),
-            Err(error) => persist.ensures((&batch,),Err(error))
-                || (exists|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) && advance.ensures((d,),Err(error))),
+            Err(reply) => exists|error:u64|
+                (persist.ensures((&batch,),Err(error))
+                    || (exists|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) && advance.ensures((d,),Err(error))))
+                && reply == if i == 0 { error } else { unavailable },
         },
 {
     use crate::{group_frontier::PersistedGroup,group_receipt};
@@ -496,7 +498,6 @@ pub(super) fn group_root_receipts<D,P,F>(batch:Vec<AcceptedRoot>,writer:WriterRo
                 done@[i].1==Err(if i==0 {error} else {unavailable}) by {
                 assert(done@[start+i].0==failed@[i].receipt);
             }
-            assert(batch.len() == 1 ==> done@[0].1 == Err(error));
             return (writer,done);
         },
     };
@@ -522,10 +523,6 @@ pub(super) fn group_root_receipts<D,P,F>(batch:Vec<AcceptedRoot>,writer:WriterRo
             assert(row.1 is Ok);
             let value=choose|v:crate::commit_outcome::CommitOutcome| row.1==Ok(v);
             assert(publish.ensures((history[i],batch@[i].prepared),(history[i+1],value)));
-        }
-        if batch.len() == 1 {
-            assert(done@[0].1 is Ok);
-            assert(done@[0].1.unwrap().binding().0 == batch@[0].prepared.binding().2);
         }
         if batch.len()>0 {
             let i=batch.len() as int-1;

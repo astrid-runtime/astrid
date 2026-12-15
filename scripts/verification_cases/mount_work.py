@@ -6,12 +6,21 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mounted group acknowledgement reads the first submission instead of the selected one",
+        Path("verification/hosted_lease_replay.rs"),
+        lambda source: replace_once(
+            source,
+            "    let row = done[submission.0];",
+            "    let row = done[0];",
+        ),
+    )
+    yield (
         "mounted group acknowledgement substitutes the frontier error",
         Path("verification/hosted_lease_replay.rs"),
         lambda source: replace_once(
             source,
-            "        Err(error) => return Err(error),\n    };\n    storage_callback::acknowledge_write(Ok(receipt.root()),length,",
-            "        Err(_) => return Err(0),\n    };\n    storage_callback::acknowledge_write(Ok(receipt.root()),length,",
+            "        Err(error) => return (row.0,Err(error)),",
+            "        Err(_) => return (row.0,Err(0)),",
         ),
     )
     yield (

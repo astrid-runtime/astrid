@@ -135,33 +135,39 @@ fn admitted_write_acknowledgement_replays(
 
 
 /// A mounted acknowledgement from the checked batch frontier uses the root
-/// published for that exact submission. Either durable-stage error is preserved.
+/// published for that submission, even if a later row updates the same owner.
 fn mounted_group_acknowledgement<D,P,F>(
     batch:Vec<crate::guest_kv_model::AcceptedRoot>,
-    writer:crate::guest_kv_model::WriterRoots,persist:P,advance:F,length:u64,
-) -> (out:Result<(RootState,u64),u64>)
+    writer:crate::guest_kv_model::WriterRoots,persist:P,advance:F,
+    submission:(usize,u64),length:u64,unavailable:u64,
+) -> (out:(u64,Result<(RootState,u64),u64>))
     where P:FnOnce(&Vec<crate::guest_kv_model::AcceptedRoot>)->Result<D,u64>,
         F:FnOnce(D)->Result<(),u64>,
-    requires batch@.len()==1, vstd::std_specs::btree::btree_map_inv(&writer),
+    requires submission.0 < batch.len(), batch@[submission.0 as int].receipt == submission.1, vstd::std_specs::btree::btree_map_inv(&writer),
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         vstd::pervasive::obeys_clone_eq::<u64>(),
         persist.requires((&batch,)),forall|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) ==> advance.requires((d,)),
-    ensures out matches Ok((root,extent)) ==> root == batch@[0].prepared.binding().2 && extent == length
-        && exists|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) && advance.ensures((d,),Ok(())),
-        out matches Err(error) ==> persist.ensures((&batch,),Err(error))
-            || (exists|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) && advance.ensures((d,),Err(error))),
+    ensures out.0 == submission.1,
+        out.1 matches Ok((root,extent)) ==>
+            root == batch@[submission.0 as int].prepared.binding().2 && extent == length
+            && exists|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) && advance.ensures((d,),Ok(())),
+        out.1 matches Err(reply) ==> exists|error:u64|
+            (persist.ensures((&batch,),Err(error))
+                || (exists|d:D| #[trigger] persist.ensures((&batch,),Ok(d)) && advance.ensures((d,),Err(error))))
+            && reply == if submission.0 == 0 { error } else { unavailable },
 {
-    let (_,done) = crate::guest_kv_model::group_root_receipts(batch,writer,persist,advance,0);
-    let receipt = match done[0].1 {
+    let (_,done) = crate::guest_kv_model::group_root_receipts(batch,writer,persist,advance,unavailable);
+    let row = done[submission.0];
+    let receipt = match row.1 {
         Ok(receipt) => receipt,
-        Err(error) => return Err(error),
+        Err(error) => return (row.0,Err(error)),
     };
-    storage_callback::acknowledge_write(Ok(receipt.root()),length,
+    let reply = storage_callback::acknowledge_write(Ok(receipt.root()),length,
         |root:RootState,n:u64| -> (ack:(RootState,u64))
             ensures ack == (root,n),
         { (root,n) },
-    )
+    );
+    (row.0,reply)
 }
-
 
 }
