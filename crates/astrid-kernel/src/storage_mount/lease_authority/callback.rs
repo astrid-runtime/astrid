@@ -455,17 +455,24 @@ pub(crate) fn prepare_reply_frame(body: Vec<u8>, limit: usize)
 /// Distinguish serializer failures from an encoded body outside frame limits.
 pub(crate) enum EncodeReplyError<E> { Serialize(E), Frame(ReplyFrameError) }
 
+pub(crate) struct EncodedReply<L> {
+    pub(crate) lease: L,
+    pub(crate) requires_live: bool,
+    pub(crate) prefix: [u8; 4],
+    pub(crate) body: Vec<u8>,
+}
+
 /// Use the selected protocol serializer and keep its exact bytes in the frame.
 pub(crate) fn encode_reply_frame<L,E,V1,V2>(
     bound:BoundReply<L,StorageFilesystemReply>, stale_message:&str, v1:V1, v2:V2, limit:usize,
-) -> (out:Result<(L,bool,[u8;4],Vec<u8>),EncodeReplyError<E>>)
+) -> (out:Result<EncodedReply<L>,EncodeReplyError<E>>)
     where V1:FnOnce(StorageFilesystemResponseV1)->Result<Vec<u8>,E>,
         V2:FnOnce(StorageFilesystemResponseV2)->Result<Vec<u8>,E>,
     requires match bound.binding().1 {
         StorageFilesystemReply::V1(frame) => v1.requires((frame,)),
         StorageFilesystemReply::V2(frame) => v2.requires((frame,)),
     },
-    ensures out matches Ok((lease,live,prefix,body)) ==> lease == bound.binding().0
+    ensures out matches Ok(EncodedReply { lease, requires_live:live, prefix, body }) ==> lease == bound.binding().0
         && live == bound.binding().1.needs_live_lease(stale_message)
         && body@.len() <= limit
         && body@.len() <= u32::MAX as int
@@ -487,7 +494,7 @@ pub(crate) fn encode_reply_frame<L,E,V1,V2>(
             assert(serialized@ == framed@);
             // The framing helper returns its original vector.
             assert(serialized == framed);
-            Ok((lease,live,prefix,framed))
+            Ok(EncodedReply { lease, requires_live:live, prefix, body:framed })
         },
         Err(error) => Err(EncodeReplyError::Frame(error)),
     }

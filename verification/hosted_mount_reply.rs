@@ -705,7 +705,9 @@ fn flush_serialized_mount_write<V1,V2>(
         |_| String::new(),
     );
     let bound = storage_callback::BoundReply::new(lease,reply);
-    let (listener,requires_live,prefix,framed) = match storage_callback::encode_reply_frame(bound,"stale-lease",v1,v2,limit) {
+    let storage_callback::EncodedReply {
+        lease:listener,requires_live,prefix,body:framed,
+    } = match storage_callback::encode_reply_frame(bound,"stale-lease",v1,v2,limit) {
         Ok(frame) => frame,
         Err(storage_callback::EncodeReplyError::Serialize(error)) =>
             return (Err(error),Ghost(Seq::empty()),replay),

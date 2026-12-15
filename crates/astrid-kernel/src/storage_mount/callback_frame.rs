@@ -14,7 +14,8 @@ use base64::Engine as _;
 use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 use super::lease_authority::callback::{
-    BoundReply, EncodeReplyError, ReplyCursor, ReplyFrameError, ReplyWriteError, encode_reply_frame,
+    BoundReply, EncodeReplyError, EncodedReply, ReplyCursor, ReplyFrameError, ReplyWriteError,
+    encode_reply_frame,
 };
 use super::{MAX_CALLBACK_FRAME_BYTES, STALE_LEASE, StorageMountLeaseState};
 
@@ -150,7 +151,12 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
     stream: &mut W,
     response: BoundReply<&StorageMountLeaseState, CallbackResponse>,
 ) -> Result<(), io::Error> {
-    let (lease, requires_live, prefix, bytes) = encode_reply_frame(
+    let EncodedReply {
+        lease,
+        requires_live,
+        prefix,
+        body: bytes,
+    } = encode_reply_frame(
         response,
         STALE_LEASE,
         |response| serde_json::to_vec(&response),
