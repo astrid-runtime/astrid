@@ -1,9 +1,73 @@
 //! Preserve persisted keys across the asynchronous receipt lookup for each row.
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
-use vstd::std_specs::iter::IteratorSpec;
+use vstd::{std_specs::iter::IteratorSpec, string::StringSliceAdditionalSpecFns};
 
 verus! {
+
+pub(in super::super) open spec fn last_separator(bytes:Seq<u8>,at:int) -> bool {
+    &&& 0 <= at < bytes.len()
+    &&& bytes[at] == b':'
+    &&& forall|i:int| at < i < bytes.len() ==> #[trigger] bytes[i] != b':'
+}
+
+/// Slice after the last colon, preserving the released UUID text spellings.
+fn session_receipt_suffix(key:&str) -> (out:Option<&[u8]>)
+    ensures match out {
+        Some(suffix) => exists|at:int| #[trigger] last_separator(key.spec_bytes(),at)
+            && suffix@ == key.spec_bytes().skip(at+1),
+        None => forall|at:int| 0 <= at < key.spec_bytes().len()
+            ==> #[trigger] key.spec_bytes()[at] != b':',
+    },
+{
+    let bytes = key.as_bytes();
+    let mut end = bytes.len();
+    while end > 0
+        invariant end <= bytes.len(), bytes@ == key.spec_bytes(),
+            forall|i:int| end <= i < bytes.len() ==> #[trigger] bytes@[i] != b':',
+        decreases end,
+    {
+        let at = end.saturating_sub(1);
+        if bytes[at] == b':' {
+            let start = end;
+            assert(last_separator(bytes@,at as int));
+            let (_,suffix) = bytes.split_at(start);
+            assert(suffix@ =~= bytes@.skip(start as int));
+            return Some(suffix);
+        }
+        end = at;
+    }
+    None
+}
+
+/// Decode the actual key suffix, invoking compatibility parsing only when
+/// the canonical decoder does not recognize the spelling.
+pub(in super::super) fn decode_session_receipt<E,Missing,Legacy>(
+    key:&str,missing:Missing,legacy:Legacy,
+) -> (out:Result<[u8;16],E>)
+    where Missing:FnOnce()->E,Legacy:FnOnce(&[u8])->Result<[u8;16],E>,
+    requires missing.requires(()),forall|suffix:&[u8]| #[trigger] legacy.requires((suffix,)),
+    ensures forall|at:int,id:[u8;16]| last_separator(key.spec_bytes(),at)
+        && #[trigger] astrid_core::uuid_text::spells(id@,key.spec_bytes().skip(at+1)) ==> out == Ok(id),
+{
+    let Some(suffix) = session_receipt_suffix(key) else { return Err(missing()); };
+    let result = astrid_core::uuid_text::decode_compatible(suffix,legacy);
+    proof {
+        let actual = choose|at:int| #[trigger] last_separator(key.spec_bytes(),at)
+            && suffix@ == key.spec_bytes().skip(at+1);
+        assert forall|at:int,id:[u8;16]| last_separator(key.spec_bytes(),at)
+            && #[trigger] astrid_core::uuid_text::spells(id@,key.spec_bytes().skip(at+1))
+            implies result == Ok(id) by {
+            if at < actual {
+                assert(key.spec_bytes()[actual] != b':');
+            } else if actual < at {
+                assert(key.spec_bytes()[at] != b':');
+            }
+            assert(at == actual);
+        }
+    }
+    result
+}
 
 pub(in super::super) struct SessionPage<R> {
     remaining: std::vec::IntoIter<String>,

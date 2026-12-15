@@ -15,7 +15,7 @@ pub(super) use census::{
 pub(super) use rebuild_page::{
     RebuildPage, RebuildPageStep, continue_rebuild, request_rebuild_page,
 };
-pub(super) use session_page::{SessionPage, SessionPageStep};
+pub(super) use session_page::{SessionPage, SessionPageStep, decode_session_receipt};
 
 verus! {
 broadcast use vstd::std_specs::hash::group_hash_axioms;

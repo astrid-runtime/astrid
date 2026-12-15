@@ -211,6 +211,11 @@ def audit_index_binding():
     page = Path("crates/astrid-audit/src/storage/binding/rebuild_page.rs")
     session_page = Path("crates/astrid-audit/src/storage/binding/session_page.rs")
     yield (
+        "audit session key can pass the wrong suffix to receipt decoding", session_page,
+        lambda text: replace_once(text, "bytes.split_at(start);", "bytes.split_at(at);"),
+        session_page,
+    )
+    yield (
         "audit page can return while a persisted row is still pending", session_page,
         lambda text: replace_once(
             text, "SessionPageStep::Key(SessionPageKey { page:self,key })",
