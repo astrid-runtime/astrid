@@ -132,4 +132,58 @@ fn settle_all_mixed_pages(
     super::publish_rebuilt_pending_index(Ok(()))
 }
 
+
+
+/// The supplied settled pages must represent the traversal of the same
+/// ordered snapshot. Receipt IDs come from the logical key decoder.
+fn publish_after_snapshot_settlement(
+    pages:Vec<Vec<(u64,usize)>>,writes:&[Result<(),u8>],
+    legacy_rows:&[(usize,Option<Result<(),u8>>)],
+    Ghost(keys):Ghost<Seq<String>>,Ghost(limit):Ghost<nat>,
+    Ghost(receipt):Ghost<spec_fn(String)->usize>,
+) -> (out:Result<u8,u8>)
+    requires
+        limit > 0,super::descending_index(keys),
+        forall|p:int,i:int| 0 <= p < pages.len() && 0 <= i < pages@[p].len()
+            ==> #[trigger] pages@[p]@[i].1 < writes.len(),
+        forall|j:int| 0 <= j < traversal_pages(keys,limit).len()
+            ==> ({
+                let id = #[trigger] receipt(traversal_pages(keys,limit)[j]);
+                exists|p:int,i:int| 0 <= p < pages.len() && 0 <= i < pages@[p].len()
+                    && (#[trigger] pages@[p]@[i]).1 == id
+            }),
+    ensures match super::applied_legacy_prefix(legacy_rows@,legacy_rows.len() as int) {
+        Err(error) => out == Err(error),
+        Ok(legacy) => out matches Ok(marker) ==> marker == b'1' &&
+            forall|i:int| 0 <= i < keys.len() ==> {
+                let id = #[trigger] receipt(keys[i]);
+                &&& id < writes.len()
+                &&& writes@[id as int].is_ok() || legacy.contains(id)
+            },
+    },
+{
+    let ghost original = pages@;
+    let result = settle_all_mixed_pages(pages,writes,legacy_rows);
+    proof {
+        if result.is_ok() {
+            every_retained_key_has_a_traversal_position(keys,limit);
+            let legacy = super::applied_legacy_prefix(legacy_rows@,legacy_rows.len() as int).unwrap();
+            assert forall|i:int| 0 <= i < keys.len() implies {
+                let id = #[trigger] receipt(keys[i]);
+                &&& id < writes.len()
+                &&& writes@[id as int].is_ok() || legacy.contains(id)
+            } by {
+                let j = keys.len()-1-i;
+                assert(traversal_pages(keys,limit)[j] == keys[i]);
+                let id = receipt(traversal_pages(keys,limit)[j]);
+                let (p,q) = choose|p:int,q:int| 0 <= p < original.len() && 0 <= q < original[p].len()
+                    && (#[trigger] original[p]@[q]).1 == id;
+                assert(id < writes.len());
+                assert(writes@[id as int].is_ok() || legacy.contains(id));
+            }
+        }
+    }
+    result
+}
+
 }

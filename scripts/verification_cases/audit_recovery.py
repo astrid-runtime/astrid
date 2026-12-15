@@ -72,6 +72,14 @@ def audit_index_binding():
     scan = Path("verification/hosted_audit_index/checkpoint_scan.rs")
     traversal = Path("verification/hosted_audit_index/traversal.rs")
     yield (
+        "audit index can publish without settling the snapshot pages", traversal,
+        lambda text: replace_once(
+            text, "let result = settle_all_mixed_pages(pages,writes,legacy_rows);",
+            "let result = Ok(b'1');",
+        ),
+        traversal,
+    )
+    yield (
         "audit index publication can ignore a failed earlier page", traversal,
         lambda text: replace_once(text, "let _ = settled?;", "let _ = settled;"),
         traversal,
