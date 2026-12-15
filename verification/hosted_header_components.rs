@@ -70,4 +70,63 @@ fn decode_one<P,C,E,F,Q>(owner:&P,root:RootState,refs:&[ObjectReference],catalog
     }
     out
 }
+proof fn catalog_position<C>(obs: Seq<c::Observation<C>>, result: C)
+    requires c::last_catalog(obs) == Some(result),
+    ensures exists|i:int| 0 <= i < obs.len()
+        && #[trigger] obs[i] == c::Observation::Catalog(result),
+    decreases obs.len(),
+{
+    assert(obs.len() > 0);
+    if obs.last() is Catalog {
+        assert(obs[obs.len() - 1] == c::Observation::Catalog(result));
+    } else {
+        catalog_position(obs.drop_last(),result);
+        let i = choose|i:int| 0 <= i < obs.drop_last().len()
+            && #[trigger] obs.drop_last()[i] == c::Observation::Catalog(result);
+        assert(obs[i] == obs.drop_last()[i]);
+    }
+}
+
+/// Follow the predecessor commit's state edge to the catalog loaded for the owner.
+fn predecessor_content_catalog<P,C,E,L,F,Q>(
+    owner: &P, prior: RootState, version: crate::ObjectFormatVersion,
+    load: L, catalog: F, charge: Q,
+) -> (out: Option<C>)
+    where L: Fn(&P,ObjectId)->Result<std::sync::Arc<crate::ObjectRecord>,E>,
+        F: Fn(&P,ObjectId,RootState)->Result<C,E>,
+        Q: Fn(&P,c::Charge,&ObjectReference,RootState)->Result<u64,E>,
+    requires forall|id:ObjectId| #[trigger] load.requires((owner,id)),
+        forall|id:ObjectId| #[trigger] catalog.requires((owner,id,prior)),
+        forall|k:c::Charge,r:&ObjectReference| #[trigger] charge.requires((owner,k,r,prior)),
+    ensures out matches Some(value) ==> exists|g:crate::header_graph::Graph,i:int|
+        #![trigger load.ensures((owner,prior.commit),Ok(g.commit)), g.state.contents().3[i]]
+        load.ensures((owner,prior.commit),Ok(g.commit))
+        && load.ensures((owner,g.state_id),Ok(g.state))
+        && (crate::header_graph::state_edge(*g.commit) matches Some(edge)
+            && edge.fields() == (b"state"@,g.state_id,ReferenceKind::Owns))
+        && 0 <= i < g.state.contents().3.len()
+        && (g.state.contents().3[i].fields() matches (label,id,kind)
+            && label == b"content"@ && kind == ReferenceKind::Owns
+            && catalog.ensures((owner,id,prior),Ok(value))),
+{
+    let g = crate::header_graph::read(owner,prior,version,load).ok()?;
+    let refs = g.state.references();
+    let parts = c::fold(owner,prior,refs,catalog,charge).ok()?;
+    proof {
+        if let Some(value) = &parts.catalog {
+            let obs = choose|obs:Seq<c::Observation<C>>| obs.len() == refs.len()
+                && parts.other_bytes == #[trigger] c::total(obs)
+                && parts.catalog == c::last_catalog(obs)
+                && forall|j:int| 0 <= j < obs.len() ==>
+                    c::accepted(owner,prior,&refs@[j],#[trigger] obs[j],catalog,charge);
+            catalog_position(obs,*value);
+            let i = choose|i:int| 0 <= i < obs.len()
+                && #[trigger] obs[i] == c::Observation::Catalog(*value);
+            assert(c::accepted(owner,prior,&refs@[i],obs[i],catalog,charge));
+            assert(refs@[i].fields().0 == b"content"@);
+        }
+    }
+    parts.catalog
+}
+
 }
