@@ -662,6 +662,53 @@ fn poll_restart_credential_refusal(
     )
 }
 
+// A completed Windows revocation and decoded refusal can reach the wire
+// only while the replacement listener still admits replies.
+fn poll_windows_probe_restart_refusal<V>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requested: u64, lease: &(u64, u64), samples: &[Result<Result<bool, u8>, u8>],
+    join_error: u8, timeout_error: u8, exit: &Result<V, ()>,
+    pending: Option<u64>, live: Option<u64>, missing: u64,
+    request: String, replacement: u64, replacement_digest: [u8; 32],
+    previous: u64, previous_digest: [u8; 32],
+    operation: crate::storage_filesystem::StorageFilesystemOperationV1,
+    protocol: u16, replacement_gate: &crate::runtime_work_state::State,
+    deadline: &mut crate::storage_callback::IdleDeadline<u64>,
+    within_idle: bool, now: Option<u64>, stale_message: &str,
+) -> (out: Result<Option<(u64, crate::mount_wire_reply::StorageFilesystemReply)>, String>)
+    requires callbacks.parts() == (true, 0usize),
+        connections.parts() == (true, 0usize), exit.is_err(),
+        replacement_digest@ != previous_digest@,
+    ensures
+        final(deadline).epoch_secs == old(deadline).epoch_secs,
+        replacement_gate.parts().0 ==> final(deadline).monotonic == old(deadline).monotonic,
+        out matches Ok(Some((listener, reply))) ==>
+            !replacement_gate.parts().0 && listener == replacement
+            && old(deadline).monotonic.is_some()
+            && (crate::storage_callback::ClockObservation {
+                within_idle, now, expires: old(deadline).epoch_secs,
+            }).valid()
+            && crate::lease_model::exact_credential_refusal(reply,
+                if protocol == crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V1 {
+                    crate::mount_wire_reply::StorageFilesystemReplyVersion::V1
+                } else { crate::mount_wire_reply::StorageFilesystemReplyVersion::V2 }, request)
+            && exists|i: int| 0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
+                && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true))),
+{
+    let Some((listener, reply)) = windows_decoded_protocol_selects_restart_refusal(
+        callbacks, connections, requested, lease, samples, join_error, timeout_error, exit,
+        pending, live, missing, request.clone(), replacement, replacement_digest,
+        previous, previous_digest, operation, protocol,
+    )? else { return Ok(None); };
+    let Some(version) = crate::mount_wire_reply::StorageFilesystemReplyVersion::from_request_protocol(protocol)
+    else { return Ok(None); };
+    let Some(allowed) = poll_restart_credential_refusal(
+        replacement_gate, deadline, within_idle, now, reply, version, request, stale_message,
+    ) else { return Ok(None); };
+    Ok(Some((listener, allowed)))
+}
+
 // Report a refusal from the replacement listener only if the cancelled
 // retirement completed, the new tables were fresh and the send gate is live.
 fn poll_cancelled_restart_refusal<V>(

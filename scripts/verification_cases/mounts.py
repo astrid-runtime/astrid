@@ -366,13 +366,26 @@ def defects():
             ),
         ),
         (
+            "Windows restart refusal bypasses the replacement reply gate",
+            Path("verification/hosted_shutdown_collection.rs"),
+            lambda text: replace_once(
+                text,
+                "    let Some(allowed) = poll_restart_credential_refusal(\n"
+                "        replacement_gate, deadline, within_idle, now, reply, version, request, stale_message,\n"
+                "    ) else { return Ok(None); };",
+                "    let allowed = reply;",
+            ),
+        ),
+        (
             "Windows restart credential refusal ignores the request protocol",
             Path("verification/hosted_shutdown_collection.rs"),
             lambda text: replace_once(
                 text,
-                "from_request_protocol(protocol)\n    else { return Ok(None); };",
+                "from_request_protocol(protocol)\n    else { return Ok(None); };\n"
+                "    windows_probe_trace_refuses_old_credential_after_restart(",
                 "from_request_protocol(crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V1)\n"
-                "    else { return Ok(None); };",
+                "    else { return Ok(None); };\n"
+                "    windows_probe_trace_refuses_old_credential_after_restart(",
             ),
         ),
         (
