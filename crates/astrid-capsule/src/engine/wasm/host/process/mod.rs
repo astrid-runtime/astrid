@@ -573,13 +573,12 @@ impl process::Host for HostState {
             .unwrap_or(0);
         attach_pipes(&mut managed, &handle);
 
-        // Register with the cancellation tracker so a
-        // `tool.v1.request.cancel` event reaches the background
-        // child. spawn-background does not currently propagate a
-        // call_id (no caller_context payload to extract from in the
-        // common case), so the entry is registered with None — which
-        // makes it eligible for the "conservative fallback" branch of
-        // `cancel_by_call_ids` (cancelled by any matching event).
+        // Register with the tracker so principal retirement finds the
+        // background child. spawn-background carries no call_id (no
+        // caller_context payload to extract from in the common case), so the
+        // entry is registered with None, which a cancel by call id never
+        // selects. The child is retired by `cancel_for_principal` and by the
+        // drop of its handle when the capsule unloads.
         self.process_tracker
             .register_for_principal(pid, principal.clone(), None);
 
