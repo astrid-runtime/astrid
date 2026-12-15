@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog leaf lookup ignores the decoded spelling",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "stored.select_value(name,file)",
+            "name.select_value(name,file)",
+        ),
+    )
+    yield (
         "catalog walk accepts a branch without advancing the bit position",
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(

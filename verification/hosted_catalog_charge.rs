@@ -167,5 +167,31 @@ fn catalog_walk<Load>(
     }
 }
 
+/// A successful leaf lookup returns the file named by the actual stored bytes.
+fn lookup_catalog_leaf<Decode>(
+    record: &crate::ObjectRecord, name: &crate::ContentName, decode: Decode,
+) -> (out: Option<crate::ObjectId>)
+    where Decode: FnOnce(&[u8])->Option<crate::ContentName>,
+    requires forall|bytes:&[u8]| #[trigger] decode.requires((bytes,)),
+        forall|bytes:&[u8],key:crate::ContentName|
+            #[trigger] decode.ensures((bytes,),Some(key)) ==>
+                vstd::utf8::encode_utf8(key.spelling()) == bytes@,
+    ensures out matches Some(file) ==> {
+        let r = record.contents();
+        &&& r.2.len() >= 17
+        &&& r.2.subrange(17,r.2.len() as int) == vstd::utf8::encode_utf8(name.spelling())
+        &&& vstd::bytes::spec_u64_from_le_bytes(r.2.subrange(1,9)) == r.4
+        &&& r.3.len() == 1 && r.3[0].fields() == (b"file"@,file,crate::ReferenceKind::Owns)
+    },
+{
+    let bytes = record.canonical_bytes();
+    let (logical,length) = crate::catalog_leaf_reference::leaf_fields(bytes)?;
+    let width = usize::try_from(length).ok()?;
+    let spelling = crate::catalog_leaf_reference::leaf_name_bytes(bytes,width)?;
+    let file = crate::catalog_leaf_reference::file_target(record)?;
+    if record.logical_bytes() != logical { return None; }
+    let stored = decode(spelling)?;
+    stored.select_value(name,file)
+}
 
 }
