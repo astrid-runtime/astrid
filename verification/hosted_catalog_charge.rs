@@ -140,11 +140,11 @@ fn catalog_descent_decreases(parent: u64, child: u64) -> (out: Option<u64>)
 fn catalog_walk<Load>(
     owner: &u64, root: crate::ObjectId, name: &crate::ContentName, load: Load,
 ) -> (out: Option<(crate::ObjectId,crate::ObjectId)>)
-    where Load: Fn(&u64,crate::ObjectId,&crate::ContentName)
-        -> Option<(Option<(u64,crate::ObjectId)>,Option<crate::ObjectId>)>,
+    where Load: Copy + Fn(&u64,crate::ObjectId,&crate::ContentName)
+        -> Result<crate::catalog_leaf_reference::LookupStep<(u64,crate::ObjectId),crate::ObjectId>,()>,
     requires forall|id:crate::ObjectId| #[trigger] load.requires((owner,id,name)),
     ensures out matches Some((leaf,file)) ==>
-        load.ensures((owner,leaf,name),Some((None,Some(file)))),
+        load.ensures((owner,leaf,name),Ok(crate::catalog_leaf_reference::LookupStep::Done(Some(file)))),
 {
     let mut current = root;
     let mut parent = None::<u64>;
@@ -152,9 +152,16 @@ fn catalog_walk<Load>(
         invariant forall|id:crate::ObjectId| #[trigger] load.requires((owner,id,name)),
         decreases match parent { Some(bit) => u64::MAX as int - bit as int, None => u64::MAX as int + 1 },
     {
-        let (branch,file) = load(owner,current,name)?;
-        match branch {
-            Some((bit,child)) => {
+        let step = crate::catalog_leaf_reference::lookup_step(
+            current,name,
+            |id:crate::ObjectId,key:&crate::ContentName|
+                -> (out: Result<crate::catalog_leaf_reference::LookupStep<(u64,crate::ObjectId),crate::ObjectId>,()>)
+                requires key == name,
+                ensures load.ensures((owner,id,key),out)
+            { load(owner,id,key) },
+        ).ok()?;
+        match step {
+            crate::catalog_leaf_reference::LookupStep::Branch((bit,child)) => {
                 if !crate::catalog_leaf_reference::advances_bit(parent,bit) { return None; }
                 proof {
                     if let Some(previous) = parent { assert(previous < bit); }
@@ -162,7 +169,8 @@ fn catalog_walk<Load>(
                 parent = Some(bit);
                 current = child;
             },
-            None => return match file { Some(file) => Some((current,file)), None => None },
+            crate::catalog_leaf_reference::LookupStep::Done(file) =>
+                return match file { Some(file) => Some((current,file)), None => None },
         }
     }
 }
@@ -214,26 +222,26 @@ fn catalog_record_lookup<Load,Decode>(
         && catalog_leaf_file(record,name,file),
 {
     let read = |principal:&u64,id:crate::ObjectId,key:&crate::ContentName|
-        -> (step: Option<(Option<(u64,crate::ObjectId)>,Option<crate::ObjectId>)>)
+        -> (step: Result<crate::catalog_leaf_reference::LookupStep<(u64,crate::ObjectId),crate::ObjectId>,()>)
         requires principal == owner, key == name,
-        ensures step matches Some((None,Some(file))) ==> exists|record:crate::ObjectRecord|
+        ensures step matches Ok(crate::catalog_leaf_reference::LookupStep::Done(Some(file))) ==> exists|record:crate::ObjectRecord|
             #[trigger] load.ensures((principal,id),Some(record))
             && catalog_leaf_file(record,key,file),
     {
-        let record = load(principal,id)?;
+        let record = load(principal,id).ok_or(())?;
         let bytes = record.canonical_bytes();
-        if bytes.len() == 0 { return None; }
+        if bytes.len() == 0 { return Err(()); }
         match bytes[0] {
             0 => {
-                let file = lookup_catalog_leaf(&record,key,decode)?;
-                Some((None,Some(file)))
+                let file = lookup_catalog_leaf(&record,key,decode).ok_or(())?;
+                Ok(crate::catalog_leaf_reference::LookupStep::Done(Some(file)))
             },
             1 => {
-                let bit = crate::catalog_leaf_reference::branch_bit(bytes)?;
-                let child = catalog_branch_route(&record,key)?;
-                Some((Some((bit,child)),None))
+                let bit = crate::catalog_leaf_reference::branch_bit(bytes).ok_or(())?;
+                let child = catalog_branch_route(&record,key).ok_or(())?;
+                Ok(crate::catalog_leaf_reference::LookupStep::Branch((bit,child)))
             },
-            _ => None,
+            _ => Err(()),
         }
     };
     catalog_walk(owner,root,name,read)

@@ -19,8 +19,8 @@ def consumer_defects():
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(
             source,
-            "Some((None,Some(file)))\n            },",
-            "Some((None,Some(id)))\n            },",
+            "Ok(crate::catalog_leaf_reference::LookupStep::Done(Some(file)))\n            },",
+            "Ok(crate::catalog_leaf_reference::LookupStep::Done(Some(id)))\n            },",
         ),
     )
     yield (
