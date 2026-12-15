@@ -182,7 +182,7 @@ fn read_retained_until_current<S,Probe,Read,E>(
 }
 
 /// The first point read over a recovered arena uses the captured cold path.
-fn cold_read_retained<M,H,I>(
+pub(super) fn cold_read_retained<M,H,I>(
     recovered:&Loaded<u64>,reader:&crate::read_admission::Reader<M>,
     index:&BTreeMap<ObjectId,ArenaLocation>,owner:&u64,id:ObjectId,
     format:crate::indexed_frame::Format,hash:H,identify:I,

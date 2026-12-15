@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cold header graph loads a different arena object",
+        Path("verification/hosted_workspace_references.rs"),
+        lambda source: replace_once(
+            source,
+            "            recovered,reader,index,p,id,format,hash,identify,",
+            "            recovered,reader,index,p,ObjectId::new([0;32]),format,hash,identify,",
+        ),
+    )
+    yield (
         "cold arena retry reads a different row",
         Path("verification/hosted_recovered_roots.rs"),
         lambda source: replace_once(

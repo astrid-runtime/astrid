@@ -262,6 +262,45 @@ fn cold_graph_from_retained_records(
     cold_graph_from_journal(recovered,owner,version,load,image,index,scheme)
 }
 
+/// Reconstruct the first header graph with authenticated cold arena reads.
+fn cold_graph_from_arena<M,H,I>(
+    recovered:&crate::hosted_recovered_roots::Loaded<u64>, owner:&u64,
+    version:crate::ObjectFormatVersion, reader:&crate::read_admission::Reader<M>,
+    index:&std::collections::BTreeMap<ObjectId,crate::ArenaLocation>,
+    format:crate::indexed_frame::Format,hash:H,identify:I,
+) -> (out:Option<crate::header_graph::Graph>)
+    where M:crate::positional_read::Media,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        I:Fn(&crate::ObjectRecord)->[u8;32]+Copy,
+    requires crate::hosted_recovered_roots::retained(recovered,reader.file.image(),index@,format.scheme),
+        vstd::std_specs::btree::btree_map_inv(index),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Some(g) ==> ({
+        let h = recovered.history@;
+        let id = h[*owner].0.commit;
+        &&& h.contains_key(*owner)
+        &&& recovered.records@.contains_key(id) && g.commit.same_contents(&recovered.records@[id])
+        &&& recovered.records@.contains_key(g.state_id) && g.state.same_contents(&recovered.records@[g.state_id])
+        &&& crate::header_graph::state_edge(*g.commit) matches Some(edge)
+            && edge.fields() == (b"state"@,g.state_id,ReferenceKind::Owns)
+    }),
+{
+    let load = |p:&u64,id:ObjectId| -> (out:Result<std::sync::Arc<crate::ObjectRecord>,()>)
+        ensures out matches Ok(record) ==> recovered.records@.contains_key(id)
+            && record.same_contents(&recovered.records@[id]),
+    {
+        if !recovered.records.contains_key(&id) { return Err(()); }
+        match crate::hosted_recovered_roots::cold_read_retained(
+            recovered,reader,index,p,id,format,hash,identify,
+        ) {
+            Ok(Some(record)) => Ok(record),
+            _ => Err(()),
+        }
+    };
+    cold_graph_from_journal(recovered,owner,version,load,Ghost(reader.file.image()),Ghost(index@),format.scheme)
+}
+
 /// A cache offer preserves the catalog attached to this owner and committed root.
 fn retain_sampled_catalog<S>(
     owner:&u64, published:crate::RootState, catalog:Option<ObjectId>, store:S,
