@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cache eviction leaves the object's projection association intact",
+        Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
+        lambda source: replace_once(
+            source,
+            "    partition.entries.remove(&id)",
+            "    None",
+        ),
+    )
+    yield (
         "projection discard leaves the requested entry resident",
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda source: replace_once(

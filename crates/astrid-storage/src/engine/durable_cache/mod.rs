@@ -836,7 +836,7 @@ where
             return;
         };
         if let Some(partition) = self.principals.get_mut(principal)
-            && let Some(entry) = partition.entries.remove(&object)
+            && let Some(entry) = resident::remove_attachment(partition, object)
         {
             let projection = projection_weight(&entry);
             partition.lru.remove(&(entry.last_access, object));
@@ -880,7 +880,7 @@ where
         for membership in entry.principals.into_iter() {
             let principal = membership.as_ref();
             if let Some(partition) = self.principals.get_mut(principal)
-                && let Some(principal_entry) = partition.entries.remove(&object)
+                && let Some(principal_entry) = resident::remove_attachment(partition, object)
             {
                 let projection = projection_weight(&principal_entry);
                 partition.lru.remove(&(principal_entry.last_access, object));

@@ -367,6 +367,22 @@ pub(super) fn remove_projection_key<K:Ord,V>(table:&mut BTreeMap<K,V>,key:&K)
     table.remove(key)
 }
 
+/// Remove the object's association, including all its cached projections.
+pub(super) fn remove_attachment<V>(partition:&mut Partition<V>,id:ObjectId)
+    -> (out:Option<PrincipalEntry<V>>)
+    requires btree_map_inv(&old(partition).entries),
+        obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures btree_map_inv(&final(partition).entries),
+        final(partition).entries@ == old(partition).entries@.remove(id),
+        final(partition).lru == old(partition).lru,
+        final(partition).charged_bytes == old(partition).charged_bytes,
+        out == if old(partition).entries@.contains_key(id) {
+            Some(old(partition).entries@[id])
+        } else { None },
+{
+    partition.entries.remove(&id)
+}
+
 pub(super) fn partition<'a,P:Ord,V>(map:&'a mut BTreeMap<Arc<P>,V>,p:&P) -> (out:Option<&'a mut V>)
     requires btree_map_inv(old(map)),obeys_cmp::<Arc<P>>(),obeys_cmp::<&P>(),obeys_cmp_concrete_eq::<&P>(),obeys_cmp_concrete_eq::<P>(),
         vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<P>,P>(),
