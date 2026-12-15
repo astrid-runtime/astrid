@@ -88,5 +88,25 @@ cleanup_daemon_for_status 28
                     self.assertEqual(result.stdout, "terminated 12345\n" if scenario == "running" else "")
 
 
+    def test_unwritable_diagnostic_does_not_interrupt_cleanup(self):
+        helper = Path(__file__).parent / "e2e/runtime-process-helpers.sh"
+        with TemporaryDirectory() as scratch:
+            result = subprocess.run(
+                ["bash", "-c", """
+set -euo pipefail
+source "$1"
+ARTIFACTS=$2/missing
+DAEMON_PID=12345
+kill() { [[ $1 == -0 ]]; }
+terminate_pid() { printf 'terminated %s\n' "$1"; }
+cleanup_daemon_for_status 28
+[[ -z "$DAEMON_PID" ]]
+""", "cleanup-test", str(helper), scratch],
+                capture_output=True, text=True, check=False, timeout=5,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "terminated 12345\n")
+
+
 if __name__ == "__main__":
     unittest.main()

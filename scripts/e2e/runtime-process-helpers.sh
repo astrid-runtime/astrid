@@ -103,12 +103,12 @@ cleanup_daemon_for_status() {
     stop_daemon
   else
     if kill -0 "$pid" 2>/dev/null; then
-      printf '\ndaemon still running at harness failure: pid=%s harness_status=%s\n'         "$pid" "$status" >> "$ARTIFACTS/daemon.log"
+      printf '\ndaemon still running at harness failure: pid=%s harness_status=%s\n'         "$pid" "$status" >> "$ARTIFACTS/daemon.log" || true
       terminate_pid "$pid"
     else
       local exit_status=0
       wait "$pid" 2>/dev/null || exit_status=$?
-      printf '\ndaemon exited before harness cleanup: pid=%s exit_status=%s harness_status=%s\n'         "$pid" "$exit_status" "$status" >> "$ARTIFACTS/daemon.log"
+      printf '\ndaemon exited before harness cleanup: pid=%s exit_status=%s harness_status=%s\n'         "$pid" "$exit_status" "$status" >> "$ARTIFACTS/daemon.log" || true
     fi
     DAEMON_PID=""
   fi
