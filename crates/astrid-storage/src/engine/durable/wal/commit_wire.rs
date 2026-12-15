@@ -32,6 +32,11 @@ pub(crate) struct WalCommitDescriptor {
 }
 
 impl WalCommitDescriptor {
+    /// Retain the coordinates and marker of the frame the writer just appended.
+    pub(super) fn appended(begin:u64,offset:u64,length:u64,marker:Marker) -> (out:Self)
+        ensures out.begin==begin, out.offset==offset, out.length==length, out.marker==marker,
+    { Self {begin,offset,length,marker} }
+
     #[cfg(verus_keep_ghost)]
     pub(super) fn publication(&self) -> (out:(u64,Option<u64>,Marker))
         ensures out.0 == self.begin && out.2 == self.marker,

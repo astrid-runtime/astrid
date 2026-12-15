@@ -416,12 +416,8 @@ where
         let encoded = write_marker(&marker, self.limits)?;
         let encoded_length = encoded_length(&encoded)?;
         let offset = self.append_encoded(&encoded)?;
-        let descriptor = WalCommitDescriptor {
-            begin: begin.get(),
-            offset: offset.get(),
-            length: encoded_length.get(),
-            marker,
-        };
+        let descriptor =
+            WalCommitDescriptor::appended(begin.get(), offset.get(), encoded_length.get(), marker);
         self.last_sequence = Some(sequence);
         self.pending_publications = next_pending;
         self.active = None;

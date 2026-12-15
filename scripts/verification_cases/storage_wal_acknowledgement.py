@@ -7,6 +7,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "shared WAL descriptor drops the physical frame length",
+        Path("crates/astrid-storage/src/engine/durable/wal/commit_wire.rs"),
+        lambda s: replace_once(s, "{ Self {begin,offset,length,marker} }", "{ Self {begin,offset,length:0,marker} }"),
+    )
+    yield (
         "commit release drops its paired WAL descriptor",
         Path("crates/astrid-storage/src/engine/durable/group/receipt.rs"),
         lambda s: replace_once(s, "prepared:(entry.prepared,descriptor)", "prepared:(entry.prepared,None)"),
@@ -21,7 +26,7 @@ def consumer_defects():
     yield (
         "flushed WAL publication substitutes Begin for its physical Commit offset",
         Path("verification/hosted_wal_batch_writer.rs"),
-        lambda s: replace_once(s, "begin:base,offset:base+commit_at as u64,", "begin:base,offset:base,"),
+        lambda s: replace_once(s, "base,base+commit_at as u64,", "base,base,"),
     )
     yield (
         "durable acknowledgement discards WAL publication",

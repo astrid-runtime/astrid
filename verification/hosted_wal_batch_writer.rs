@@ -334,9 +334,9 @@ fn scan_released<'a,M:crate::positional_read::Media,H,F>(media:M,bytes:&'a [u8],
         located(layout.rows,layout.states,WalRecordKind::Object,os@,base,prior,bytes@,checksum@);
         located(layout.rows,layout.states,WalRecordKind::Root,rs@,base,prior,bytes@,checksum@);
     }
-    let descriptor=commit_wire::WalCommitDescriptor{
-        begin:base,offset:base+commit_at as u64,length:(got.end-commit_at) as u64,marker,
-    };
+    let descriptor=commit_wire::WalCommitDescriptor::appended(
+        base,base+commit_at as u64,(got.end-commit_at) as u64,marker,
+    );
     Released{media,marker:got.marker,descriptor,objects:os,roots:rs}
 }
 
