@@ -2,9 +2,18 @@
 
 # Forced-failure staging regression. Runs once at harness start, before any real
 # daemon exists, to prove that a failure stages redacted artifacts and captures
-# daemon evidence before the daemon is terminated. Everything it creates is
-# removed afterwards so forced evidence never reaches a later real failure
-# upload.
+# daemon evidence before the daemon is terminated. The daemon-failure
+# directory, the planted log and the held log are removed afterwards so forced
+# evidence never reaches a later real failure upload. The transcript line below
+# stays in cli-transcript.log until the next staging replaces it, as on main.
+#
+# Every failure prints its reason: the harness runs this under `set -e`, so a
+# bare `return 1` would only stop the job.
+forced_regression_fail() {
+  printf 'forced failure regression: %s\n' "$1" >&2
+  return 1
+}
+
 run_forced_failure_staging_regression() {
   printf 'forced staging regression\n' > "$ARTIFACTS/cli-transcript.log"
   local planted_log="$ASTRID_HOME/log/forced-log-regression.log"
@@ -26,26 +35,32 @@ run_forced_failure_staging_regression() {
     if (( waited >= 100 )); then
       terminate_pid "$DAEMON_PID"
       DAEMON_PID=""
-      return 1
+      forced_regression_fail "stand-in did not open and unlink its log within 10 seconds"
     fi
     sleep 0.1
     waited=$((waited + 1))
   done
   if ASTRID_E2E_CLEANUP_STATUS=1 cleanup; then
     terminate_pid "$DAEMON_PID"
-    return 1
+    forced_regression_fail "cleanup succeeded under a forced failure status"
   fi
   DAEMON_PID=""
   rm -f "$planted_log"
   rmdir "$ASTRID_HOME/log" 2>/dev/null || true
   # Nothing genuine has written these yet.
   rm -rf "$ARTIFACTS/daemon-failure" "$ARTIFACTS/astrid-log" "$ARTIFACTS/daemon.log"
-  [[ -f "$REDACTED_UPLOAD/artifacts/cli-transcript.log" ]] || return 1
+  [[ -f "$REDACTED_UPLOAD/artifacts/cli-transcript.log" ]] \
+    || forced_regression_fail "cli transcript was not staged"
   grep -q 'forced staging regression' \
-    "$REDACTED_UPLOAD/artifacts/cli-transcript.log" || return 1
-  grep -q 'forced log regression' "$staged/home-log/forced-log-regression.log" || return 1
+    "$REDACTED_UPLOAD/artifacts/cli-transcript.log" \
+    || forced_regression_fail "staged cli transcript lost its content"
+  grep -q 'forced log regression' "$staged/home-log/forced-log-regression.log" \
+    || forced_regression_fail "on-disk log was not staged"
+  [[ -f "$staged/profiles-listing.txt" ]] \
+    || forced_regression_fail "profile listing was not staged"
   if [[ -d /proc/self/fd ]]; then
-    grep -q 'forced open-fd regression' "$staged/open-fd/9-forced-open-fd.log" || return 1
+    grep -q 'forced open-fd regression' "$staged/open-fd/9-forced-open-fd.log" \
+      || forced_regression_fail "unlinked log was not recovered from the open descriptor"
   fi
   printf '==> forced failure staged redacted artifacts successfully\n'
 }

@@ -29,18 +29,23 @@ snapshot_daemon_logs() {
     target="$(readlink "$fd" 2>/dev/null)" || continue
     target="${target% (deleted)}"
     [[ "$target" == *.log || "$target" == */log/* ]] || continue
+    # A FIFO or device with a log-like name would block the copy.
+    [[ -f "$fd" ]] || continue
     cat "$fd" > "$dest/open-fd/${fd##*/}-${target##*/}" 2>/dev/null || true
   done
 }
 
 # Whether a failed mutating request took effect is answered by the roster and
-# the profile directory, not by the request's own error.
+# the profile directory, not by the request's own error. The forced staging
+# regression runs before any daemon exists, so it withholds the roster request
+# and keeps the listing, which needs no daemon.
 snapshot_daemon_roster() {
   local label=$1
   [[ -n "${ARTIFACTS:-}" && -n "${ASTRID_HOME:-}" ]] || return 0
   local dest="$ARTIFACTS/daemon-failure/$label"
   mkdir -p "$dest" 2>/dev/null || return 0
   ls -la "$ASTRID_HOME/etc/profiles" > "$dest/profiles-listing.txt" 2>&1 || true
+  [[ -z "${ASTRID_E2E_CLEANUP_STATUS:-}" ]] || return 0
   if declare -F bounded_principal_cli >/dev/null; then
     bounded_principal_cli default 10 "$dest/agent-roster.json" \
       agent list --format json || true
@@ -158,9 +163,7 @@ cleanup_daemon_for_status() {
     if kill -0 "$pid" 2>/dev/null; then
       pid_present=true
       snapshot_daemon_logs "$pid" "${ASTRID_HOME:-}" primary
-      if [[ -z "${ASTRID_E2E_CLEANUP_STATUS:-}" ]]; then
-        snapshot_daemon_roster primary
-      fi
+      snapshot_daemon_roster primary
       _terminate_and_wait "$pid" || exit_status=$?
     else
       wait "$pid" 2>/dev/null || exit_status=$?

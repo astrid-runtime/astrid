@@ -1,6 +1,7 @@
 """Check shutdown failure reporting without launching or killing a real daemon."""
 
 from pathlib import Path
+import os
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -132,6 +133,57 @@ cleanup_daemon_for_status 28
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout, "terminated 12345\n")
+
+    def test_failure_cleanup_captures_roster_before_termination(self):
+        helper = Path(__file__).parent / "e2e/runtime-process-helpers.sh"
+        for forced, roster_expected in [("", True), ("1", False)]:
+            with self.subTest(forced=forced or "real"):
+                env = dict(os.environ)
+                env.pop("ASTRID_E2E_CLEANUP_STATUS", None)
+                if forced:
+                    env["ASTRID_E2E_CLEANUP_STATUS"] = forced
+                with TemporaryDirectory() as scratch:
+                    result = subprocess.run(
+                        ["bash", "-c", """
+set -euo pipefail
+source "$1"
+scratch=$2
+ARTIFACTS=$scratch/artifacts
+ASTRID_HOME=$scratch/home
+mkdir -p "$ARTIFACTS" "$ASTRID_HOME"
+export ARTIFACTS ASTRID_HOME
+DAEMON_PID=12345
+kill() { [[ $1 == -0 ]]; }
+_terminate_and_wait() { printf 'terminate\n' >> "$scratch/order"; return 7; }
+bounded_principal_cli() {
+  printf 'roster %s\n' "$4 $5 $6 $7" >> "$scratch/order"
+  printf '[]\n' > "$3"
+}
+cleanup_daemon_for_status 28
+[[ -z "$DAEMON_PID" ]]
+""", "roster-test", str(helper), scratch],
+                        capture_output=True, text=True, check=False, timeout=5,
+                        env=env,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    order = (Path(scratch) / "order").read_text().splitlines()
+                    if roster_expected:
+                        self.assertEqual(
+                            order,
+                            ["roster agent list --format json", "terminate"],
+                        )
+                    else:
+                        self.assertEqual(order, ["terminate"])
+                    listing = (
+                        Path(scratch)
+                        / "artifacts/daemon-failure/primary/profiles-listing.txt"
+                    )
+                    self.assertTrue(listing.is_file(), "profile listing missing")
+                    self.assertEqual(
+                        (Path(scratch) / "artifacts/daemon-failure/primary/agent-roster.json").is_file(),
+                        roster_expected,
+                        "roster file presence must follow the forced mode",
+                    )
 
 
 if __name__ == "__main__":
