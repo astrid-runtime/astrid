@@ -661,8 +661,8 @@ fn reread_mount_journal_frame<R:crate::frame_repair::FrameReader,H:Fn([u8;8],u64
 }
 
 /// Build, serialize and frame a written reply before admitting its flush.
-fn flush_serialized_mount_write<P:Ord,V1,V2,
-    D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
+fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
+    D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(
     gate:&mut crate::runtime_work_state::State,
     deadline:storage_callback::IdleDeadline<u64>,lease:u64,correlation:u64,
     row:(u64,Result<crate::commit_outcome::CommitOutcome,u64>),selected:u64,
@@ -671,12 +671,13 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,
     prior:crate::RootState,loaded:&crate::hosted_recovered_roots::Loaded<P>,
     Ghost(owner):Ghost<P>,
     decode:D,recode:C,
+    reader:&mut R,at:u64,scan_limit:u64,hash:H,
     journal:Option<(&[u8],&[u8],crate::root_wire::Scheme)>,
-    Ghost(scan):Ghost<(Seq<crate::frame_scan::Call>,Seq<Map<P,(crate::RootState,u64)>>,Seq<u8>,u64,H)>,
+    Ghost(scan):Ghost<(Seq<crate::frame_scan::Call>,Seq<Map<P,(crate::RootState,u64)>>,Seq<u8>)>,
     Ghost(frame_index):Ghost<int>,
     version:crate::mount_wire_reply::StorageFilesystemReplyVersion,request:String,
     v1:V1,v2:V2,limit:usize,writes:&[MountReplyWake<usize>],flushes:&[MountReplyWake<()>],
-) -> (out:(Result<Option<(u64,u64,crate::RootState,u64)>,u8>,Ghost<Seq<u8>>,Option<crate::root_transition::Replay>))
+) -> (out:(Result<Option<(u64,u64,crate::RootState,u64)>,u8>,Ghost<Seq<u8>>,Result<Option<crate::root_transition::Replay>,crate::frame_repair::FrameError<R::Error>>))
     where V1:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV1)->Result<Vec<u8>,u8>,
         V2:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV2)->Result<Vec<u8>,u8>,
     requires
@@ -689,9 +690,17 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,
             && (journal matches Some((_,expected,_)) && name@ == expected@) ==> key == Some(owner),
         forall|bytes:Vec<u8>| #[trigger] recode.ensures((&owner,),bytes)
             && journal.is_some() ==> bytes@ == journal.unwrap().1@,
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((crate::arena_frame::ROOT_MAGIC,n,b)),
+        forall|a:&[u8],b:&[u8],d:[u8;32],e:[u8;32]| a@==b@ &&
+            #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,scan.0[frame_index].1.len() as u64,a),d) &&
+            #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,scan.0[frame_index].1.len() as u64,b),e) ==> d==e,
         journal matches Some((body,_,scheme)) ==> {
+            &&& old(reader).image() == scan.2
+            &&& loaded.end == scan.2.len()
+            &&& old(reader).position() == at
+            &&& scan.0[frame_index].0 == at
             &&& crate::hosted_journal_scan::reconstructs(
-                scan.0,scan.1,loaded.history@,scan.2,loaded.end,scan.3,scheme,decode,recode,scan.4,
+                scan.0,scan.1,loaded.history@,scan.2,loaded.end,scan_limit,scheme,decode,recode,hash,
             )
             &&& 0 <= frame_index < scan.0.len()
             &&& scan.0[frame_index].1 == body@
@@ -705,15 +714,18 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,
         forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV2|
             #[trigger] v2.requires((frame,)),
     ensures
-        out.2.is_some() == (journal.is_some() && selected == row.0 && observed == Some(held)
+        final(reader).target() == old(reader).target(),
+        final(reader).image() == old(reader).image(),
+        out.2 matches Err(error) ==> error is Io,
+        out.2 matches Ok(replay) ==> (replay.is_some() == (journal.is_some() && selected == row.0 && observed == Some(held)
             && (row.1 matches Ok(receipt)
-                && receipt.binding().0.generation.value() as int == prior.generation.value() as int + 1)),
-        out.2.is_some() ==> (journal matches Some((body,_,_))
+                && receipt.binding().0.generation.value() as int == prior.generation.value() as int + 1))),
+        out.2 matches Ok(Some(_)) ==> (journal matches Some((body,_,_))
             && crate::frame_scan::authentic(
                 scan.2,scan.0[frame_index].0,body@,crate::arena_frame::ROOT_MAGIC,
-                crate::arena_frame::FRAME_VERSION,scan.3,scan.4,
+                crate::arena_frame::FRAME_VERSION,scan_limit,hash,
             )),
-        out.2 matches Some(decision) ==> {
+        out.2 matches Ok(Some(decision)) ==> {
             let recovered = if loaded.history@.contains_key(owner) {
                 Some(loaded.history@[owner].0)
             } else { None };
@@ -774,23 +786,31 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,
                 proof {
                     assert(crate::frame_scan::authentic(
                         scan.2,scan.0[frame_index].0,body@,crate::arena_frame::ROOT_MAGIC,
-                        crate::arena_frame::FRAME_VERSION,scan.3,scan.4,
+                        crate::arena_frame::FRAME_VERSION,scan_limit,hash,
                     ));
                 }
-                let decoded = crate::hosted_acknowledged_root::parse_written(
-                    body,name,scheme,Some(prior),receipt.root(),
+                let frame = reread_mount_journal_frame(
+                    reader,at,loaded.end,scan_limit,hash,Ghost(scan.0[frame_index]),
                 );
-                let recovered = recovered_mount_owner_root(
-                    loaded,decoded.principal.as_slice(),decode,recode,Ghost(owner),
-                );
-                crate::lease_model::replay::mount_root_replay_preserves_the_admitted_transition(
-                    held,observed,decoded.expected.unwrap(),receipt,recovered,
-                )
+                match frame {
+                    Err(error) => Err(error),
+                    Ok(frame) => {
+                        let decoded = crate::hosted_acknowledged_root::parse_written(
+                            frame.body.as_slice(),name,scheme,Some(prior),receipt.root(),
+                        );
+                        let recovered = recovered_mount_owner_root(
+                            loaded,decoded.principal.as_slice(),decode,recode,Ghost(owner),
+                        );
+                        Ok(crate::lease_model::replay::mount_root_replay_preserves_the_admitted_transition(
+                            held,observed,decoded.expected.unwrap(),receipt,recovered,
+                        ))
+                    },
+                }
             },
-            _ => None,
+            _ => Ok(None),
         }
     } else {
-        None
+        Ok(None)
     };
     let Some(Ok(receipt)) = crate::lease_model::replay::poll_mount_receipt(selected,row,interrupted)
     else { return (Ok(None),Ghost(Seq::empty()),replay); };

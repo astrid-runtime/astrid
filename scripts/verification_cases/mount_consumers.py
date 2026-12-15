@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount replay rereads a substituted journal offset",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "                    reader,at,loaded.end,scan_limit,hash,Ghost(scan.0[frame_index]),",
+            "                    reader,0,loaded.end,scan_limit,hash,Ghost(scan.0[frame_index]),",
+        ),
+    )
+    yield (
         "mount journal reread starts at the wrong physical offset",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
