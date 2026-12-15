@@ -356,12 +356,14 @@ pub(super) fn execute_blocking(
                 return Err(FilesystemError::InvalidPath(path));
             }
             let path = FilesystemPath::new(path)?;
-            let stat = filesystem.stat(&path)?;
-            let available = stat.logical_bytes().saturating_sub(offset);
-            let length = length.min(available);
-            Ok(StorageFilesystemSuccessV1::Data(
-                filesystem.read(&path, offset, length)?,
-            ))
+            super::lease_authority::callback::read_selected(
+                &path,
+                offset,
+                length,
+                |path| filesystem.stat(path).map(|entry| entry.logical_bytes()),
+                |path, offset, length| filesystem.read(path, offset, length),
+            )
+            .map(StorageFilesystemSuccessV1::Data)
         },
         StorageFilesystemOperationV1::Write { path, offset, data } => {
             write_range(filesystem, path, offset, &data)

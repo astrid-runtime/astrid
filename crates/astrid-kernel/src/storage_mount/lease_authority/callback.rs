@@ -5,6 +5,46 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Select the exact available prefix of the admitted byte range.
+pub(crate) fn read_length(file_length: u64, offset: u64, requested: u64) -> (length: u64)
+    ensures
+        length == selected_read_length(file_length, offset, requested),
+        length <= requested,
+        offset >= file_length ==> length == 0,
+        offset < file_length ==> length as int + offset as int <= file_length,
+        offset < file_length && requested as int + offset as int <= file_length
+            ==> length == requested,
+        offset < file_length && requested as int + offset as int > file_length
+            ==> length as int + offset as int == file_length,
+{
+    let available = file_length.saturating_sub(offset);
+    if requested <= available { requested } else { available }
+}
+
+/// Feed both backend operations the same exact selected path.
+pub(crate) fn read_selected<P, E, Bytes, Stat, Read>(
+    path: &P, offset: u64, requested: u64, stat: Stat, read: Read,
+) -> (result: Result<Bytes, E>)
+    where Stat: FnOnce(&P) -> Result<u64, E>, Read: FnOnce(&P, u64, u64) -> Result<Bytes, E>,
+    requires
+        stat.requires((path,)),
+        forall|size: u64| stat.ensures((path,), Ok(size))
+            ==> read.requires((path, offset, selected_read_length(size, offset, requested))),
+    ensures
+        (exists|size: u64| #[trigger] stat.ensures((path,), Ok(size))
+            && read.ensures((path, offset, selected_read_length(size, offset, requested)), result))
+        || (result matches Err(error) && stat.ensures((path,), Err(error))),
+{
+    let size = stat(path)?;
+    let length = read_length(size, offset, requested);
+    read(path, offset, length)
+}
+
+pub(crate) open spec fn selected_read_length(size: u64, offset: u64, requested: u64) -> u64 {
+    let available = if offset >= size { 0 } else { (size - offset) as u64 };
+    if requested <= available { requested } else { available }
+}
+
 /// Render the selected result through its matching wire adapter.
 pub(crate) fn render_result<S, E, Reply, Success, Failure>(
     result: Result<S, E>, success: Success, failure: Failure,

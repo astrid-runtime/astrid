@@ -924,5 +924,24 @@ def defects():
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs"),
             lambda source: replace_once(source, "(Self::OwnerRoot(Owner::System), OperationClass::Write) =>", "(_, OperationClass::Write) =>"),
         ),
+        (
+            "mount read ignores the available extent",
+            LEASE_CALLBACK,
+            lambda source: replace_once(
+                source,
+                "    let available = file_length.saturating_sub(offset);\n"
+                "    if requested <= available { requested } else { available }",
+                "    requested",
+            ),
+        ),
+        (
+            "mount read substitutes a different offset",
+            LEASE_CALLBACK,
+            lambda source: replace_once(
+                source,
+                "    read(path, offset, length)",
+                "    read(path, 0, length)",
+            ),
+        ),
         *mount_callback_defects.defects(),
     ]
