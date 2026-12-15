@@ -9,10 +9,10 @@ use crate::audit_sink::HostApprovalScope;
 use crate::engine::wasm::bindings::astrid::approval::host::{
     self as approval, ApprovalDecision, ApprovalRequest, ApprovalResponse, ErrorCode,
 };
-use crate::engine::wasm::host::util;
+use crate::engine::wasm::host::{approval_audit::ApprovalAudit, util};
 use crate::engine::wasm::host_state::HostState;
 use astrid_approval::action::SensitiveAction;
-use astrid_approval::{Allowance, AllowanceId, AllowancePattern, AllowanceStore};
+use astrid_approval::{Allowance, AllowanceId, AllowancePattern, AllowanceStore, ApprovalResult};
 use astrid_core::principal::PrincipalId;
 use astrid_core::profile::CommandApprovalLocation;
 use astrid_core::types::Timestamp;
@@ -286,7 +286,10 @@ fn escape_glob_metacharacters(action: &str) -> String {
     escaped
 }
 
-/// Create a session-scoped allowance from an approval decision.
+/// Return whether the decision produced an installed allowance.
+///
+/// A decision without an allowance or an empty sanitized action returns
+/// `Ok(false)`. An unsuccessful store write returns its error.
 fn create_allowance_from_decision(
     store: &AllowanceStore,
     principal: &PrincipalId,
@@ -294,17 +297,17 @@ fn create_allowance_from_decision(
     decision: &str,
     workspace_root: Option<std::path::PathBuf>,
     capsule_id: &str,
-) {
+) -> ApprovalResult<bool> {
     let session_only = match decision {
         "approve_session" => true,
         "approve_always" => false,
-        _ => return,
+        _ => return Ok(false),
     };
 
     // Layer 1: strip control characters, enforce length cap.
     let sanitized_action = sanitize_action_for_pattern(action, capsule_id);
     if sanitized_action.is_empty() {
-        return;
+        return Ok(false);
     }
     // Layer 2: escape glob metacharacters so wildcards match literally.
     let escaped_action = escape_glob_metacharacters(&sanitized_action);
@@ -326,8 +329,52 @@ fn create_allowance_from_decision(
         signature: keypair.sign(b"plugin-approval"),
     };
 
-    if let Err(e) = store.add_allowance(allowance) {
-        tracing::warn!("Failed to add approval allowance: {e}");
+    store.add_allowance(allowance)?;
+    Ok(true)
+}
+
+/// Finalize a session reply only after installing its allowance.
+fn grant_session_approval(
+    store: Option<&AllowanceStore>,
+    principal: &PrincipalId,
+    action: &str,
+    workspace_root: &std::path::Path,
+    capsule_id: &str,
+    audit: &mut ApprovalAudit,
+) -> Result<(), ErrorCode> {
+    let stored = store.ok_or(ErrorCode::StoreUnavailable).and_then(|store| {
+        create_allowance_from_decision(
+            store,
+            principal,
+            action,
+            "approve_session",
+            Some(workspace_root.to_path_buf()),
+            capsule_id,
+        )
+        .map_err(|error| {
+            tracing::warn!(
+                security_event = true,
+                %principal,
+                %capsule_id,
+                %error,
+                "Failed to add approval allowance"
+            );
+            ErrorCode::StoreUnavailable
+        })
+    });
+    match stored {
+        Ok(true) => {
+            audit.granted(HostApprovalScope::Session, "user");
+            Ok(())
+        },
+        Ok(false) => {
+            audit.denied("invalid_input", "could not construct session approval");
+            Err(ErrorCode::InvalidInput)
+        },
+        Err(error) => {
+            audit.denied("allowance", "could not store session approval");
+            Err(error)
+        },
     }
 }
 
@@ -445,12 +492,8 @@ impl approval::Host for HostState {
         );
 
         let ws_path = Some(workspace_root.as_path());
-        let mut audit = super::approval_audit::ApprovalAudit::new(
-            self,
-            &principal,
-            &request.action,
-            &request.target_resource,
-        );
+        let mut audit =
+            ApprovalAudit::new(self, &principal, &request.action, &request.target_resource);
 
         if exact_resource && check_persisted_allowance(self, &principal, &request.target_resource)?
         {
@@ -582,36 +625,20 @@ impl approval::Host for HostState {
                                     audit.granted(HostApprovalScope::Once, "user");
                                 },
                                 ApprovalDecision::ApprovedSession => {
-                                    audit.granted(HostApprovalScope::Session, "user");
+                                    grant_session_approval(
+                                        allowance_store.as_deref(),
+                                        &principal,
+                                        &request.action,
+                                        &workspace_root,
+                                        &capsule_id,
+                                        &mut audit,
+                                    )?;
                                 },
                                 ApprovalDecision::ApprovedAlways => {
                                     audit.granted(HostApprovalScope::Always, "user");
                                 },
                                 _ => audit.denied("user", "denied by user"),
                             }
-                            let approved = matches!(
-                                typed,
-                                ApprovalDecision::Approved
-                                    | ApprovalDecision::ApprovedSession
-                                    | ApprovalDecision::ApprovedAlways
-                            );
-
-                            // Persistent choices were saved above; keep temporary
-                            // allowances in the session store only.
-                            if approved
-                                && decision != "approve_always"
-                                && let Some(ref store) = allowance_store
-                            {
-                                create_allowance_from_decision(
-                                    store,
-                                    &principal,
-                                    &request.action,
-                                    decision,
-                                    Some(workspace_root.clone()),
-                                    &capsule_id,
-                                );
-                            }
-
                             tracing::info!(
                                 plugin = %capsule_id,
                                 action = %request.action,
