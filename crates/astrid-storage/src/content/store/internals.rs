@@ -305,7 +305,7 @@ where
         for (name, expected) in entries {
             let actual = self.catalog_lookup(principal, header.catalog, name)?;
             let actual = actual.map(|value| value.file);
-            if &actual != expected {
+            if !RootState::matches_entry(*expected, actual) {
                 return Err(PrincipalContentError::BatchPreconditionFailed);
             }
         }

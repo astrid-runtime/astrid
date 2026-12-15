@@ -975,5 +975,14 @@ def defects():
             LEASE_CALLBACK,
             lambda source: replace_once(source, "        gap <= budget", "        gap >= budget"),
         ),
+        (
+            "catalog publication accepts a different present file identity",
+            Path("crates/astrid-storage/src/storage_model/root_state.rs"),
+            lambda source: replace_once(
+                source,
+                "        same_entry(expected, observed)",
+                "        expected.is_some() == observed.is_some()",
+            ),
+        ),
         *mount_callback_defects.defects(),
     ]

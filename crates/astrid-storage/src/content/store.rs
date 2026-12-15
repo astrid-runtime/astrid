@@ -406,7 +406,7 @@ where
             let mut header = self.header_at_epoch(principal, epoch)?.as_ref().clone();
             let previous = self.catalog_lookup(principal, header.catalog, name)?;
             if let Some(expected) = expected_file
-                && previous.is_none_or(|entry| entry.file != expected)
+                && !RootState::matches_entry(Some(expected), previous.map(|entry| entry.file))
             {
                 return Err(PrincipalContentError::BatchPreconditionFailed);
             }

@@ -40,7 +40,6 @@ impl RootGeneration {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 fn same_entry(expected: Option<ObjectId>, observed: Option<ObjectId>) -> (equal: bool)
     ensures equal == (expected == observed),
 {
@@ -61,6 +60,15 @@ pub struct RootState {
 }
 
 impl RootState {
+    /// Match an immutable catalog entry by identity, including required absence.
+    pub(crate) fn matches_entry(
+        expected: Option<ObjectId>, observed: Option<ObjectId>,
+    ) -> (matched: bool)
+        ensures matched == (expected == observed),
+    {
+        same_entry(expected, observed)
+    }
+
     #[cfg(not(target_family = "wasm"))]
     /// Compare all package entries, including the recorded installation identity.
     pub(crate) fn matches_entries(
