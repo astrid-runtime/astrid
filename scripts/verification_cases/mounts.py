@@ -356,6 +356,11 @@ def defects():
             ),
         ),
         (
+            "Windows endpoint probe accepts a present-only trace",
+            Path("verification/hosted_mount_admission.rs"),
+            lambda text: replace_once(text, "        None => Err(()),\n    };", "        None => Ok(Ok(())),\n    };"),
+        ),
+        (
             "Windows endpoint probe sequence continues after a terminal error",
             Path("verification/hosted_mount_admission.rs"),
             lambda text: replace_once(

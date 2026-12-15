@@ -261,6 +261,60 @@ fn windows_endpoint_probe_prefix(
     None
 }
 
+// Interpret a captured wait trace through the same timeout and witness
+// decisions as the runtime. A still-present prefix can only expire.
+fn windows_endpoint_witness_from_prefix<'a>(
+    samples: &[Result<Result<bool, u8>, u8>], lease: &'a (u64, u64),
+    join_error: u8, timeout_error: u8,
+) -> (witness: Result<&'a (u64, u64), u8>)
+    ensures
+        (forall|i: int| 0 <= i < samples.len() ==> #[trigger] samples@[i] == Ok(Ok(true)))
+            ==> witness == Err(timeout_error),
+        forall|i: int| 0 <= i < samples.len()
+            && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true)))
+            ==> match #[trigger] samples@[i] {
+                Ok(Ok(false)) => witness == Ok(lease),
+                Ok(Err(error)) => witness == Err(error),
+                Err(_) => witness == Err(join_error),
+                Ok(Ok(true)) => true,
+            },
+{
+    let terminal = windows_endpoint_probe_prefix(samples, lease.0, join_error);
+    let wait: Result<Result<(), u8>, ()> = match terminal {
+        Some((_, Ok(_))) => Ok(Ok(())),
+        Some((_, Err(error))) => Ok(Err(error)),
+        None => Err(()),
+    };
+    let witness = windows_endpoint_wait_witness(lease, wait, timeout_error);
+    proof {
+        if let Some((j, _)) = terminal {
+            assert(samples@[j as int] != Ok(Ok(true)));
+        }
+        assert forall|i: int| 0 <= i < samples.len()
+            && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true)))
+            implies match #[trigger] samples@[i] {
+                Ok(Ok(false)) => witness == Ok(lease),
+                Ok(Err(error)) => witness == Err(error),
+                Err(_) => witness == Err(join_error),
+                Ok(Ok(true)) => true,
+            } by {
+            if samples@[i] != Ok(Ok(true)) {
+                match terminal {
+                    None => { assert(samples@[i] == Ok(Ok(true))); },
+                    Some((j, _)) => {
+                        if i < j {
+                            assert(samples@[i] == Ok(Ok(true)));
+                        } else if j < i {
+                            assert(samples@[j as int] == Ok(Ok(true)));
+                        }
+                    },
+                }
+            }
+        }
+    }
+    witness
+}
+
 // The Windows pre-cleanup observation passes the exact listener and
 // connection evidence on success. A timeout or probe error stops the adapter.
 fn windows_endpoint_observation_preserves_drain(
