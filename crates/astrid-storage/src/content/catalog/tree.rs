@@ -9,6 +9,7 @@ use crate::storage_model::{
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
 use super::CatalogSummary;
+use super::leaf_reference::{LookupStep, lookup_step};
 
 const CATALOG_VERSION: ObjectFormatVersion = match ObjectFormatVersion::new(2) {
     Some(version) => version,
@@ -131,8 +132,6 @@ pub(crate) fn lookup(
     let Some(mut current) = root else {
         return Ok(None);
     };
-    use super::leaf_reference::{LookupStep, lookup_step};
-
     loop {
         let step = lookup_step(current.object, name, |object, name| {
             match decode_node(object, &load(object)?)? {
