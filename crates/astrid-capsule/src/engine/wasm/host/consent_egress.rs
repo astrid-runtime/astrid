@@ -170,7 +170,7 @@ fn add_runtime_grant(
     capsule_id: &str,
     host: &str,
     port: u16,
-) {
+) -> astrid_approval::ApprovalResult<()> {
     let keypair = KeyPair::generate();
     let allowance = Allowance {
         id: AllowanceId::new(),
@@ -190,15 +190,7 @@ fn add_runtime_grant(
         workspace_root: None,
         signature: keypair.sign(b"local-egress-consent"),
     };
-    if let Err(e) = store.add_allowance(allowance) {
-        tracing::warn!(
-            security_event = true,
-            %principal,
-            endpoint = %format!("{host}:{port}"),
-            error = %e,
-            "local-egress consent: failed to cache runtime grant"
-        );
-    }
+    store.add_allowance(allowance)
 }
 
 /// Classify a consent decision string. Mirrors `host/approval.rs`'s
@@ -328,7 +320,7 @@ impl HostState {
     ///    grant. A one-shot approval admits this request. Session approval
     ///    records an in-memory allowance. Durable approval writes the capsule's
     ///    profile entry and rechecks the admitted profile under the write lock.
-    ///    Denial and timeout close the request.
+    ///    Denial, timeout, and failure to store the requested grant close the request.
     ///
     /// `host` is the URL host (an IP literal in v1 scope); `port` is the
     /// resolved request port.
@@ -424,6 +416,12 @@ impl HostState {
             audit.denied("profile", "principal profile changed during consent");
             return false;
         }
+        let cache_session = || {
+            add_runtime_grant(&store, &principal, &capsule_id, host, port).inspect_err(|error| {
+                tracing::warn!(security_event = true, %principal, %endpoint, %error,
+                    "could not cache local egress approval");
+            })
+        };
         match classify_decision(&decision) {
             Decision::Deny => {
                 audit.denied("user", "not approved");
@@ -451,7 +449,10 @@ impl HostState {
                 true
             },
             Decision::Session => {
-                add_runtime_grant(&store, &principal, &capsule_id, host, port);
+                if cache_session().is_err() {
+                    audit.denied("allowance", "could not cache egress approval");
+                    return false;
+                }
                 tracing::info!(
                     security_event = true,
                     capsule_id = %self.capsule_id.as_str(),
@@ -475,8 +476,9 @@ impl HostState {
                         audit.denied("profile", "could not persist egress approval");
                         return false;
                     }
-                } else {
-                    add_runtime_grant(&store, &principal, &capsule_id, host, port);
+                } else if cache_session().is_err() {
+                    audit.denied("allowance", "could not cache egress approval");
+                    return false;
                 }
                 tracing::info!(
                     security_event = true,
