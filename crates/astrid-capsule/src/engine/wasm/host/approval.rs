@@ -10,7 +10,7 @@ use crate::audit_sink::HostApprovalScope;
 use crate::engine::wasm::bindings::astrid::approval::host::{
     self as approval, ApprovalDecision, ApprovalRequest, ApprovalResponse, ErrorCode,
 };
-use crate::engine::wasm::host::util;
+use crate::engine::wasm::host::{approval_audit::ApprovalAudit, util};
 use crate::engine::wasm::host_state::HostState;
 use astrid_approval::action::SensitiveAction;
 use astrid_approval::{Allowance, AllowanceId, AllowancePattern, AllowanceStore, ApprovalResult};
@@ -374,7 +374,10 @@ fn escape_glob_metacharacters(action: &str) -> String {
     escaped
 }
 
-/// Create a session-scoped allowance from an approval decision.
+/// Return whether the decision produced an installed allowance.
+///
+/// A decision without an allowance or an empty sanitized action returns
+/// `Ok(false)`. An unsuccessful store write returns its error.
 fn create_allowance_from_decision(
     store: &AllowanceStore,
     principal: &PrincipalId,
@@ -421,6 +424,39 @@ fn create_allowance_from_decision(
         |allowance| store.add_allowance(allowance),
     )?;
     Ok(true)
+}
+
+fn install_session_allowance(
+    store: Option<&AllowanceStore>,
+    principal: &PrincipalId,
+    action: &str,
+    workspace_root: &std::path::Path,
+    capsule_id: &str,
+) -> Result<(), ErrorCode> {
+    let store = store.ok_or(ErrorCode::StoreUnavailable)?;
+    let installed = create_allowance_from_decision(
+        store, principal, action, "approve_session",
+        Some(workspace_root.to_path_buf()), capsule_id,
+    ).map_err(|error| {
+        tracing::warn!(security_event = true, %principal, %capsule_id, %error, "Failed to add approval allowance");
+        ErrorCode::StoreUnavailable
+    })?;
+    if installed {
+        Ok(())
+    } else {
+        Err(ErrorCode::InvalidInput)
+    }
+}
+
+fn session_install_denial(error: &ErrorCode) -> &'static str {
+    match error {
+        ErrorCode::InvalidInput => "invalid_input",
+        _ => "allowance",
+    }
+}
+
+fn record_session_denial(audit: &mut ApprovalAudit, denial: &str) {
+    audit.denied(denial, "could not finalize session approval");
 }
 
 fn event_principal(event: &AstridEvent) -> Option<&str> {
@@ -543,12 +579,8 @@ impl approval::Host for HostState {
         );
 
         let ws_path = Some(workspace_root.as_path());
-        let mut audit = super::approval_audit::ApprovalAudit::new(
-            self,
-            &principal,
-            &request.action,
-            &request.target_resource,
-        );
+        let mut audit =
+            ApprovalAudit::new(self, &principal, &request.action, &request.target_resource);
 
         let request_device = self
             .begin_device_operation()
@@ -697,36 +729,25 @@ impl approval::Host for HostState {
                                 .inspect_err(|_| {
                                     audit.denied("user", "approve_always could not be persisted");
                                 })?;
+                            let mut denial = "authority_unavailable";
                             let written = grants.session(outcome, &principal, || {
-                                let store = allowance_store
-                                    .as_ref()
-                                    .ok_or(ErrorCode::StoreUnavailable)?;
-                                let installed = create_allowance_from_decision(
-                                    store,
+                                let installed = install_session_allowance(
+                                    allowance_store.as_deref(),
                                     &principal,
                                     &request.action,
-                                    decision,
-                                    Some(workspace_root.clone()),
+                                    &workspace_root,
                                     &capsule_id,
-                                )
-                                .map_err(|error| {
-                                    tracing::warn!(%error, "Failed to add approval allowance");
-                                    ErrorCode::StoreUnavailable
-                                })?;
-                                if !installed {
-                                    return Err(ErrorCode::StoreUnavailable);
+                                );
+                                if let Err(error) = &installed {
+                                    denial = session_install_denial(error);
                                 }
-                                Ok(())
+                                installed
                             });
-                            let typed = consent_reply::finish_write(
-                                written.map(|()| outcome),
-                                |reply| {
+                            let typed =
+                                consent_reply::finish_write(written.map(|()| outcome), |reply| {
                                     let typed = match reply {
                                         Err(_) => {
-                                            audit.denied(
-                                            "authority_unavailable",
-                                            "could not establish current session approval authority",
-                                        );
+                                            record_session_denial(&mut audit, denial);
                                             return ApprovalDecision::Denied;
                                         },
                                         Ok(Decision::Once) => ApprovalDecision::Approved,
@@ -747,8 +768,7 @@ impl approval::Host for HostState {
                                         _ => audit.denied("user", "denied by user"),
                                     }
                                     typed
-                                },
-                            )?;
+                                })?;
                             tracing::info!(
                                 plugin = %capsule_id,
                                 action = %request.action,

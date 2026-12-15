@@ -135,7 +135,10 @@ async fn user_decisions_are_linked_to_their_prompt() {
 
 #[tokio::test]
 async fn session_approval_store_failure_commits_one_linked_denial() {
-    for store in [None, Some(Arc::new(AllowanceStore::new()))] {
+    for (scenario, store) in [
+        ("missing store", None),
+        ("retiring owner", Some(Arc::new(AllowanceStore::new()))),
+    ] {
         let home = tempfile::tempdir().unwrap();
         let mut state = persistent_test_state(home.path());
         if let Some(store) = &store {
@@ -145,16 +148,19 @@ async fn session_approval_store_failure_commits_one_linked_denial() {
         }
         state.allowance_store = store.clone();
         let sink = audited(&mut state);
-        assert!(matches!(
-            answer_action_request(state, "approve_session").await,
-            Err(ErrorCode::StoreUnavailable)
-        ));
+        assert!(
+            matches!(
+                answer_action_request(state, "approve_session").await,
+                Err(ErrorCode::StoreUnavailable)
+            ),
+            "{scenario} must return a storage error"
+        );
         if let Some(store) = &store {
             assert_eq!(store.count(), 0);
         }
         let requests = sink.requests.lock().unwrap();
         let [(request_id, entry_id)] = requests.as_slice() else {
-            panic!("expected exactly one committed prompt");
+            panic!("{scenario} must record exactly one committed prompt");
         };
         assert_eq!(
             sink.decisions.lock().unwrap().as_slice(),
@@ -162,12 +168,61 @@ async fn session_approval_store_failure_commits_one_linked_denial() {
                 request_id: Some(request_id.clone()),
                 request_entry_id: Some(entry_id.clone()),
                 scope: None,
-                via: "authority_unavailable".to_owned(),
+                via: "allowance".to_owned(),
                 denied: true,
                 durable: true,
             }],
+            "{scenario} must record one linked denial",
         );
     }
+}
+
+/// Exercise the finalizer directly because the guest boundary rejects an
+/// empty sanitized action before committing a prompt.
+#[tokio::test]
+async fn empty_session_action_commits_one_invalid_input_denial() {
+    let home = tempfile::tempdir().unwrap();
+    let mut state = persistent_test_state(home.path());
+    let sink = audited(&mut state);
+    let store = AllowanceStore::new();
+    let principal = PrincipalId::default();
+    let action = "\u{0007}";
+    let mut audit = ApprovalAudit::new(&state, &principal, action, "git push");
+
+    let result = tokio::task::spawn_blocking(move || {
+        audit.requested("session-prompt");
+        let result = install_session_allowance(
+            Some(&store),
+            &principal,
+            action,
+            home.path(),
+            "test-capsule",
+        );
+        if let Err(error) = &result {
+            record_session_denial(&mut audit, session_install_denial(error));
+        }
+        assert_eq!(store.count(), 0);
+        result
+    })
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(ErrorCode::InvalidInput)));
+
+    let requests = sink.requests.lock().unwrap();
+    let [(request_id, entry_id)] = requests.as_slice() else {
+        panic!("expected one committed prompt");
+    };
+    assert_eq!(
+        sink.decisions.lock().unwrap().as_slice(),
+        [Decision {
+            request_id: Some(request_id.clone()),
+            request_entry_id: Some(entry_id.clone()),
+            scope: None,
+            via: "invalid_input".to_owned(),
+            denied: true,
+            durable: true,
+        }],
+    );
 }
 
 /// The prompt a user sees was committed first: its id is the committed one.
