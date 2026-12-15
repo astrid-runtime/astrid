@@ -196,19 +196,31 @@ fn guarded_header_result(
     http_hop::send_outcome(observed,closed)
 }
 
-fn buffered_receipt(body: Vec<u8>, device_live: bool, invocation_live: bool,
-    transport: Result<(),u8>, closed:u8) -> (out:Result<Vec<u8>,u8>)
-    ensures
-        !device_live || !invocation_live ==> out == Err(closed),
-        device_live && invocation_live ==> match transport {
-            Ok(()) => out matches Ok(bytes) && bytes@ == body@,
-            Err(e) => out == Err(e),
-        },
+/// The buffered path cannot release even a complete body after either
+/// device's observed retirement, or without completion of its cancellable read.
+fn buffered_receipt(
+    body:Vec<u8>, caller_retired:bool, responder_retired:bool,
+    transport:Option<Result<(),u8>>, closed:u8,
+) -> (out:Result<Vec<u8>,u8>)
+    ensures if caller_retired || responder_retired {
+        out == Err(closed)
+    } else {
+        match transport {
+            Some(Ok(())) => out matches Ok(bytes) && bytes@ == body@,
+            Some(Err(error)) => out == Err(error),
+            None => out == Err(closed),
+        }
+    },
 {
-    let outcome = if !device_live { None }
-        else if !invocation_live { Some(None) }
-        else { Some(Some(transport)) };
-    crate::http_body::finish(body,outcome,closed)
+    let caller = crate::device_session_phase::poll_live(caller_retired,
+        || -> (result:Option<Option<Result<(),u8>>>)
+            ensures result == if responder_retired { None } else { Some(transport) },
+        {
+            crate::device_session_phase::poll_live(responder_retired,
+                || -> (result:Option<Result<(),u8>>) ensures result == transport, { transport })
+        });
+    let observed = match caller { Some(result) => result, None => None };
+    crate::http_body::finish(body,observed,closed)
 }
 
 fn pinned_metadata(reader: &str, creator: &str, expected: Option<&[u8; 32]>, owner: &[u8; 32],

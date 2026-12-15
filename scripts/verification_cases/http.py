@@ -439,7 +439,16 @@ def defects():
     yield (
         "HTTP header gate ignores responder retirement", hop_trace,
         lambda s: replace_once(
-            s, "poll_live(responder_retired,", "poll_live(false,",
+            s, "poll_live(responder_retired,\n                || -> (result:Option<Result<u64,u8>>)",
+            "poll_live(false,\n                || -> (result:Option<Result<u64,u8>>)",
+        ),
+        hop_trace,
+    )
+    yield (
+        "HTTP buffered body ignores device retirement", hop_trace,
+        lambda s: replace_once(
+            s, "crate::http_body::finish(body,observed,closed)",
+            "crate::http_body::finish(body,Some(transport),closed)",
         ),
         hop_trace,
     )
