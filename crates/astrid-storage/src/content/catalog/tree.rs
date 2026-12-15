@@ -9,7 +9,8 @@ use crate::storage_model::{
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
 use super::leaf_reference::{
-    BranchChildren, BranchExitError, LookupStep, RootValidationError, lookup_step,
+    BranchChildren, BranchExitError, LookupStep, RootValidationError, ValidationDriver,
+    drain_validation, lookup_step,
 };
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
@@ -414,27 +415,49 @@ fn validate_catalog_root(
     load: &mut impl FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
 ) -> Result<CatalogValidation, PrincipalContentError> {
     let mut stack = vec![ValidationVisit::Enter(root, None)];
-    let mut seen = BTreeSet::new();
-    let mut values = BTreeMap::<ObjectId, ValidatedRange>::new();
-    while let Some(visit) = super::leaf_reference::next_validation(&mut stack) {
-        visit.dispatch(
-            (&mut seen, &mut stack, &mut values, &mut *load),
-            |(seen, stack, values, load), current, parent_bit| {
-                validate_enter(current, parent_bit, load, seen, stack, values)
-            },
-            |(_, _, values, _), object, children| validate_exit(object, children, values),
-        )?;
-    }
-    super::leaf_reference::finish_catalog_validation(&stack, &mut values, root).map_err(|error| {
-        match error {
+    let mut driver = CatalogValidator {
+        seen: BTreeSet::new(),
+        values: BTreeMap::new(),
+        load,
+    };
+    drain_validation(&mut stack, &mut driver)?;
+    super::leaf_reference::finish_catalog_validation(&stack, &mut driver.values, root).map_err(
+        |error| match error {
             RootValidationError::MissingRoot => {
                 invalid(root.object, "content catalog root was not validated")
             },
             RootValidationError::Incomplete => {
                 invalid(root.object, "content catalog validation is incomplete")
             },
-        }
-    })
+        },
+    )
+}
+
+struct CatalogValidator<'a, Load> {
+    seen: BTreeSet<ObjectId>,
+    values: BTreeMap<ObjectId, ValidatedRange>,
+    load: &'a mut Load,
+}
+
+impl<Load> ValidationDriver<CatalogRoot, BranchChildren> for CatalogValidator<'_, Load>
+where
+    Load: FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
+{
+    type Error = PrincipalContentError;
+
+    fn visit(
+        &mut self,
+        visit: ValidationVisit,
+        pending: &mut Vec<ValidationVisit>,
+    ) -> Result<(), Self::Error> {
+        visit.dispatch(
+            (&mut self.seen, pending, &mut self.values, &mut *self.load),
+            |(seen, pending, values, load), current, parent_bit| {
+                validate_enter(current, parent_bit, load, seen, pending, values)
+            },
+            |(_, _, values, _), object, children| validate_exit(object, children, values),
+        )
+    }
 }
 
 fn validate_enter(

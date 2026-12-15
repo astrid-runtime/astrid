@@ -555,43 +555,6 @@ fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
     Some((file,range))
 }
 
-closed spec fn step_result<T,E>(result:Result<T,E>) -> Result<Option<T>,E> {
-    match result { Ok(value) => Ok(Some(value)), Err(error) => Err(error) }
-}
-
-/// A popped validation visit preserves the scheduled phase, identity and error.
-fn check_catalog_step<S,R,N,T,E,F,G>(
-    stack:&mut Vec<crate::catalog_leaf_reference::ValidationVisit<R,N>>,
-    state:S,enter:F,exit:G,
-) -> (out:Result<Option<T>,E>)
-    where F:FnOnce(S,R,Option<u64>)->Result<T,E>,
-        G:FnOnce(S,crate::ObjectId,N)->Result<T,E>,
-    requires old(stack)@.len() > 0 ==> match old(stack)@.last() {
-        crate::catalog_leaf_reference::ValidationVisit::Enter(root,bit) => enter.requires((state,root,bit)),
-        crate::catalog_leaf_reference::ValidationVisit::Exit(id,node) => exit.requires((state,id,node)),
-    },
-    ensures if old(stack)@.len() == 0 {
-        out == Ok(None) && final(stack)@ == old(stack)@
-    } else {
-        &&& final(stack)@ == old(stack)@.drop_last()
-        &&& exists|result:Result<T,E>|
-            out == #[trigger] step_result(result)
-            && match old(stack)@.last() {
-                crate::catalog_leaf_reference::ValidationVisit::Enter(root,bit) => enter.ensures((state,root,bit),result),
-                crate::catalog_leaf_reference::ValidationVisit::Exit(id,node) => exit.ensures((state,id,node),result),
-            }
-    },
-{
-    let Some(visit) = crate::catalog_leaf_reference::next_validation(stack) else { return Ok(None) };
-    let result = visit.dispatch(state,enter,exit);
-    let out = match result {
-        Ok(value) => Ok(Some(value)),
-        Err(error) => Err(error),
-    };
-    assert(out == step_result(result));
-    out
-}
-
 /// Successful postorder events preserve the exact pending stack at each step.
 ghost enum WalkEvent<R,N> {
     Leaf(R,Option<u64>),

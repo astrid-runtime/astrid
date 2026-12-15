@@ -70,11 +70,11 @@ def consumer_defects():
     )
     yield (
         "catalog traversal treats a failed visit as completion",
-        Path("verification/hosted_catalog_charge.rs"),
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
             source,
-            "        Ok(value) => Ok(Some(value)),\n        Err(error) => Err(error),",
-            "        Ok(value) => Ok(Some(value)),\n        Err(_) => Ok(None),",
+            "            return Err(error);\n        }\n        proof {",
+            "            return Ok(());\n        }\n        proof {",
         ),
     )
     yield (

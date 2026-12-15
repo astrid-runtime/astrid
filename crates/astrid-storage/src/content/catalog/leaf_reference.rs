@@ -287,8 +287,8 @@ pub(super) enum ValidationVisit<R,N> {
 
 impl<R,N> ValidationVisit<R,N> {
     /// Pass the payload of the selected visit to its phase handler.
-    pub(super) fn dispatch<S,T,E,F,G>(self,state:S,enter:F,exit:G) -> (out:Result<T,E>)
-        where F:FnOnce(S,R,Option<u64>)->Result<T,E>, G:FnOnce(S,ObjectId,N)->Result<T,E>,
+    pub(super) fn dispatch<S,E,F,G>(self,state:S,enter:F,exit:G) -> (out:Result<(),E>)
+        where F:FnOnce(S,R,Option<u64>)->Result<(),E>, G:FnOnce(S,ObjectId,N)->Result<(),E>,
         requires match self {
             Self::Enter(root,bit) => enter.requires((state,root,bit)),
             Self::Exit(id,node) => exit.requires((state,id,node)),
@@ -314,6 +314,107 @@ pub(super) fn next_validation<V>(stack:&mut Vec<V>) -> (out:Option<V>)
     },
 {
     stack.pop()
+}
+
+/// Execute a popped catalog visit against the traversal's live state.
+pub(super) trait ValidationDriver<R,N> {
+    type Error;
+
+    spec fn step(&self, prior:&Self, visit:ValidationVisit<R,N>,
+        pending:Seq<ValidationVisit<R,N>>, next:Seq<ValidationVisit<R,N>>,
+        out:Result<(),Self::Error>) -> bool;
+
+    fn visit(&mut self, visit:ValidationVisit<R,N>, pending:&mut Vec<ValidationVisit<R,N>>)
+        -> (out:Result<(),Self::Error>)
+        ensures final(self).step(old(self),visit,old(pending)@,final(pending)@,out);
+}
+
+pub(super) open spec fn accepted_visit<R,N,D:ValidationDriver<R,N>>(
+    driver:&D,prior:&D,visit:ValidationVisit<R,N>,
+    pending:Seq<ValidationVisit<R,N>>,next:Seq<ValidationVisit<R,N>>,
+) -> bool {
+    exists|out:Result<(),D::Error>| out is Ok && #[trigger] driver.step(prior,visit,pending,next,out)
+}
+
+pub(super) open spec fn accepted_visits<R,N,D:ValidationDriver<R,N>>(
+    stacks:Seq<Seq<ValidationVisit<R,N>>>, states:Seq<D>,
+) -> bool {
+    &&& stacks.len() == states.len()
+    &&& stacks.len() > 0
+    &&& forall|i:int| 0 <= i && i + 1 < stacks.len() ==> {
+        &&& (#[trigger] stacks[i]).len() > 0
+        &&& accepted_visit(&states[i+1],&states[i],stacks[i].last(),stacks[i].drop_last(),stacks[i+1])
+    }
+}
+
+pub(super) open spec fn drained_validation<R,N,D:ValidationDriver<R,N>>(
+    original:Seq<ValidationVisit<R,N>>, initial:D, pending:Seq<ValidationVisit<R,N>>,
+    driver:D, out:Result<(),D::Error>,
+) -> bool {
+    exists|stacks:Seq<Seq<ValidationVisit<R,N>>>, states:Seq<D>|
+        #[trigger] accepted_visits::<R,N,D>(stacks,states)
+        && stacks[0] == original && states[0] == initial
+        && match out {
+            Ok(()) => stacks.last() == pending && states.last() == driver && pending.len() == 0,
+            Err(error) => stacks.last().len() > 0
+                && driver.step(&states.last(),stacks.last().last(),stacks.last().drop_last(),pending,Err(error)),
+        }
+}
+
+/// Drain the depth-first stack, returning the first rejected visit unchanged.
+#[verifier::exec_allows_no_decreases_clause]
+pub(super) fn drain_validation<R,N,D:ValidationDriver<R,N>>(
+    pending:&mut Vec<ValidationVisit<R,N>>, driver:&mut D,
+) -> (out:Result<(),D::Error>)
+    ensures drained_validation(old(pending)@,*old(driver),final(pending)@,*final(driver),out),
+{
+    let ghost mut stacks = seq![pending@];
+    let ghost mut states = seq![*driver];
+    loop
+        invariant
+            accepted_visits::<R,N,D>(stacks,states),
+            stacks[0] == old(pending)@ && states[0] == *old(driver),
+            stacks.last() == pending@ && states.last() == *driver,
+    {
+        let ghost before = pending@;
+        let ghost prior = *driver;
+        let Some(visit) = next_validation(pending) else {
+            assert(drained_validation(old(pending)@,*old(driver),pending@,*driver,Ok(())));
+            return Ok(());
+        };
+        let ghost selected = visit;
+        let ghost after_pop = pending@;
+        let outcome = driver.visit(visit,pending);
+        assert(selected == before.last() && after_pop == before.drop_last());
+        assert(driver.step(&prior,selected,after_pop,pending@,outcome));
+        if let Err(error) = outcome {
+            assert(drained_validation(old(pending)@,*old(driver),pending@,*driver,Err(error)));
+            return Err(error);
+        }
+        proof {
+            assert(outcome is Ok);
+            assert(accepted_visit(driver,&prior,before.last(),before.drop_last(),pending@));
+            let next_stacks = stacks.push(pending@);
+            let next_states = states.push(*driver);
+            assert forall|i:int| 0 <= i && i + 1 < next_stacks.len() implies {
+                &&& (#[trigger] next_stacks[i]).len() > 0
+                &&& accepted_visit(&next_states[i+1],&next_states[i],next_stacks[i].last(),
+                    next_stacks[i].drop_last(),next_stacks[i+1])
+            } by {
+                if i + 1 < stacks.len() {
+                    assert(stacks[i].len() > 0);
+                    assert(accepted_visit(&states[i+1],&states[i],stacks[i].last(),
+                        stacks[i].drop_last(),stacks[i+1]));
+                } else {
+                    assert(i == stacks.len() - 1 && stacks[i] == before && states[i] == prior);
+                    assert(accepted_visit(driver,&prior,before.last(),before.drop_last(),pending@));
+                }
+            };
+            assert(accepted_visits::<R,N,D>(next_stacks,next_states));
+            stacks = next_stacks;
+            states = next_states;
+        };
+    }
 }
 
 /// Schedule both children before the branch's postorder validation.
