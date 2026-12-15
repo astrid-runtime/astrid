@@ -8,6 +8,15 @@ from .common import LEASE_CALLBACK, replace_once
 def consumer_defects():
     yield from mount_write_catalog.consumer_defects()
     yield (
+        "mount reply clock samples a cutoff unrelated to the held lease",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "let (within_idle, now) = sample(self.monotonic);",
+            "let (within_idle, now) = sample(None);",
+        ),
+    )
+    yield (
         "mounted reply accepts a flush using a different deadline observation",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
@@ -30,8 +39,8 @@ def consumer_defects():
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
             source,
-            "deadline.observe_then_poll(flush.within_idle,flush.now,",
-            "deadline.observe_then_poll(true,flush.now,",
+            "            { (flush.within_idle,flush.now) },",
+            "            { (true,flush.now) },",
         ),
     )
     yield (

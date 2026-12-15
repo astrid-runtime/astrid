@@ -234,8 +234,12 @@ fn flush_mount_reply_wakes(
         let offered = cursor.next()?;
         gate.while_open(|| ())?;
         if wake.cutoff != deadline.epoch_secs { return None; }
-        let count = deadline.observe_then_poll(wake.within_idle,wake.now,
-            || -> (sample: Option<usize>) ensures sample == wake.ready { wake.ready })?;
+        let count = deadline.sample_then_poll(
+            |_:Option<u64>| -> (reading:(bool,Option<u64>))
+                ensures reading == (wake.within_idle,wake.now),
+            { (wake.within_idle,wake.now) },
+            || -> (observed:Option<usize>) ensures observed == wake.ready { wake.ready },
+        )?;
         assert(!wake.sealed);
         assert(wake.permits());
         if let Some(count) = count {
@@ -276,8 +280,12 @@ fn flush_mount_reply_wakes(
         if flush.sealed { gate.close(); }
         gate.while_open(|| ())?;
         if flush.cutoff != deadline.epoch_secs { return None; }
-        let ready = deadline.observe_then_poll(flush.within_idle,flush.now,
-            || -> (sample: Option<()>) ensures sample == flush.ready { flush.ready })?;
+        let ready = deadline.sample_then_poll(
+            |_:Option<u64>| -> (reading:(bool,Option<u64>))
+                ensures reading == (flush.within_idle,flush.now),
+            { (flush.within_idle,flush.now) },
+            || -> (observed:Option<()>) ensures observed == flush.ready { flush.ready },
+        )?;
         assert(!flush.sealed);
         assert(flush.permits());
         if ready.is_some() {

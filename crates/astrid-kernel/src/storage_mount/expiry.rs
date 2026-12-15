@@ -76,9 +76,16 @@ impl LeaseExpiry {
 
     pub(super) fn while_live<T>(&self, poll: impl FnOnce() -> T) -> Option<T> {
         let mut deadline = self.lock();
-        let now = Clock::now();
-        let within_idle = within_idle(&deadline, now);
-        deadline.observe_then_poll(within_idle, now.epoch_secs(), poll)
+        deadline.sample_then_poll(
+            |cutoff| {
+                let now = Clock::now();
+                (
+                    cutoff.is_some_and(|end| now.monotonic <= end),
+                    now.epoch_secs(),
+                )
+            },
+            poll,
+        )
     }
 
     pub(super) fn renew(&self) {
