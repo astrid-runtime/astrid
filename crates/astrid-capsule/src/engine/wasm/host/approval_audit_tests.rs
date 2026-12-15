@@ -111,6 +111,7 @@ async fn user_decisions_are_linked_to_their_prompt() {
     ] {
         let home = tempfile::tempdir().unwrap();
         let mut state = persistent_test_state(home.path());
+        state.allowance_store = Some(Arc::new(AllowanceStore::new()));
         let sink = audited(&mut state);
         answer_action_request(state, reply).await.unwrap();
 
@@ -128,6 +129,43 @@ async fn user_decisions_are_linked_to_their_prompt() {
                 durable: true,
             }],
             "{reply}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn session_approval_store_failure_commits_one_linked_denial() {
+    for store in [None, Some(Arc::new(AllowanceStore::new()))] {
+        let home = tempfile::tempdir().unwrap();
+        let mut state = persistent_test_state(home.path());
+        if let Some(store) = &store {
+            store
+                .begin_principal_retirement(&PrincipalId::default())
+                .unwrap();
+        }
+        state.allowance_store = store.clone();
+        let sink = audited(&mut state);
+        assert!(matches!(
+            answer_action_request(state, "approve_session").await,
+            Err(ErrorCode::StoreUnavailable)
+        ));
+        if let Some(store) = &store {
+            assert_eq!(store.count(), 0);
+        }
+        let requests = sink.requests.lock().unwrap();
+        let [(request_id, entry_id)] = requests.as_slice() else {
+            panic!("expected exactly one committed prompt");
+        };
+        assert_eq!(
+            sink.decisions.lock().unwrap().as_slice(),
+            [Decision {
+                request_id: Some(request_id.clone()),
+                request_entry_id: Some(entry_id.clone()),
+                scope: None,
+                via: "authority_unavailable".to_owned(),
+                denied: true,
+                durable: true,
+            }],
         );
     }
 }

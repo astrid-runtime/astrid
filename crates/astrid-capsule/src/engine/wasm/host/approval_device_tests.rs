@@ -225,14 +225,18 @@ async fn command_writer_checks_both_registrations_after_admission_and_before_sav
             responder: message,
         }
         .session(Decision::Session, &principal, || {
-            create_allowance_from_decision(
-                &store,
-                &principal,
-                "git push",
-                "approve_session",
-                None,
-                "test",
+            assert!(
+                create_allowance_from_decision(
+                    &store,
+                    &principal,
+                    "git push",
+                    "approve_session",
+                    None,
+                    "test",
+                )
+                .unwrap()
             );
+            Ok(())
         });
         assert_eq!(session.is_ok(), removed_index.is_none());
         assert_eq!(

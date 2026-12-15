@@ -200,9 +200,9 @@ async fn hosted_approval_does_not_authorize_native_workspace() {
 async fn only_persistent_approval_can_change_the_saved_profile() {
     for decision in ["approve", "approve_session", "deny", "unknown", ""] {
         let home = tempfile::tempdir().unwrap();
-        answer_action_request(persistent_test_state(home.path()), decision)
-            .await
-            .unwrap();
+        let mut state = persistent_test_state(home.path());
+        state.allowance_store = Some(std::sync::Arc::new(AllowanceStore::new()));
+        answer_action_request(state, decision).await.unwrap();
         assert!(
             !check_persisted_allowance(
                 &persistent_test_state(home.path()),
@@ -419,7 +419,8 @@ fn create_allowance_approve_session() {
         "approve_session",
         None,
         "test",
-    );
+    )
+    .unwrap();
     assert_eq!(store.count(), 1);
     assert!(check_allowance(
         &store,
@@ -439,7 +440,8 @@ fn create_allowance_approve_always() {
         "approve_always",
         None,
         "test",
-    );
+    )
+    .unwrap();
     assert_eq!(store.count(), 1);
     assert!(check_allowance(
         &store,
@@ -459,7 +461,8 @@ fn create_allowance_simple_approve_does_nothing() {
         "approve",
         None,
         "test",
-    );
+    )
+    .unwrap();
     assert_eq!(store.count(), 0);
 }
 
@@ -473,7 +476,8 @@ fn create_allowance_deny_does_nothing() {
         "deny",
         None,
         "test",
-    );
+    )
+    .unwrap();
     assert_eq!(store.count(), 0);
 }
 
@@ -487,7 +491,8 @@ fn create_allowance_garbage_decision_does_nothing() {
         "garbage",
         None,
         "test",
-    );
+    )
+    .unwrap();
     assert_eq!(store.count(), 0);
     create_allowance_from_decision(
         &store,
@@ -496,7 +501,8 @@ fn create_allowance_garbage_decision_does_nothing() {
         "",
         None,
         "test",
-    );
+    )
+    .unwrap();
     assert_eq!(store.count(), 0);
 }
 
@@ -562,7 +568,8 @@ fn create_allowance_with_wildcard_in_action_is_not_overly_broad() {
         "approve_session",
         None,
         "test",
-    );
+    )
+    .unwrap();
     assert_eq!(store.count(), 1);
     assert!(!check_allowance(
         &store,
@@ -582,7 +589,8 @@ fn create_allowance_empty_action() {
         "approve_session",
         None,
         "test",
-    );
+    )
+    .unwrap();
     assert_eq!(store.count(), 0);
     assert!(!check_allowance(
         &store,
@@ -602,7 +610,8 @@ fn approve_once_does_not_create_allowance() {
         "approve",
         None,
         "test",
-    );
+    )
+    .unwrap();
     assert_eq!(store.count(), 0);
     assert!(!check_allowance(
         &store,
@@ -1187,7 +1196,8 @@ fn invisible_family_stores_no_session_allowance() {
             "approve_session",
             None,
             "test",
-        );
+        )
+        .unwrap();
         assert_eq!(store.count(), 0, "{action:?}");
     }
 }
@@ -1235,7 +1245,8 @@ fn create_allowance_whitespace_padded_action() {
         "approve_session",
         None,
         "test",
-    );
+    )
+    .unwrap();
     assert_eq!(store.count(), 1);
     assert!(check_allowance(
         &store,
@@ -1262,7 +1273,8 @@ fn create_allowance_combined_attack() {
         "approve_session",
         None,
         "test",
-    );
+    )
+    .unwrap();
     assert_eq!(store.count(), 1);
     assert!(!check_allowance(
         &store,
@@ -1288,7 +1300,8 @@ fn create_allowance_null_byte_attack() {
         "approve_session",
         None,
         "test",
-    );
+    )
+    .unwrap();
     assert_eq!(store.count(), 1);
     assert!(!check_allowance(
         &store,
@@ -1415,7 +1428,8 @@ async fn transformed_display_text_requires_a_new_approval() {
                 "approve_session",
                 Some(state.workspace_root.clone()),
                 "test",
-            );
+            )
+            .unwrap();
             state.allowance_store = Some(std::sync::Arc::new(store));
         }
         for resource in [

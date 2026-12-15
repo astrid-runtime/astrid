@@ -44,6 +44,26 @@ pub(super) fn session_route<K: Copy, G: Copy>(decision: Decision,
     } else { SessionRoute::Unstamped }
 }
 
+/// Apply only the selected session route, preserving either writer's error.
+pub(super) fn apply_session<I,E>(
+    route: SessionRoute, install:I,
+    direct: impl FnOnce(I) -> Result<(),E>,
+    profiled: impl FnOnce(I) -> Result<(),E>,
+) -> (out:Result<(),E>)
+    requires direct.requires((install,)), profiled.requires((install,)),
+    ensures match route {
+        SessionRoute::Skip => out == Ok(()),
+        SessionRoute::Unstamped => direct.ensures((install,),out),
+        SessionRoute::CheckProfile => profiled.ensures((install,),out),
+    },
+{
+    match route {
+        SessionRoute::Skip => Ok(()),
+        SessionRoute::Unstamped => direct(install),
+        SessionRoute::CheckProfile => profiled(install),
+    }
+}
+
 /// Each primitive records exactly one attempted profile write, including
 /// attempts that report a storage error.
 pub(super) trait Writer<P:Copy,A:Copy,W:Copy> {

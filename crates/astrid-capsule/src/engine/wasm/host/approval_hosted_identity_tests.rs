@@ -93,6 +93,7 @@ async fn unusable_portal_preserves_nonpersistent_decisions() {
         ("deny", ApprovalDecision::Denied),
     ] {
         let mut state = persistent_test_state(home.path());
+        state.allowance_store = Some(std::sync::Arc::new(AllowanceStore::new()));
         state.hosted_workspace_root.clear();
         let response = answer_action_request(state, reply).await.unwrap();
         assert_eq!(response.decision, expected);

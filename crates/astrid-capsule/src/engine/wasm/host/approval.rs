@@ -13,7 +13,7 @@ use crate::engine::wasm::bindings::astrid::approval::host::{
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
 use astrid_approval::action::SensitiveAction;
-use astrid_approval::{Allowance, AllowanceId, AllowancePattern, AllowanceStore};
+use astrid_approval::{Allowance, AllowanceId, AllowancePattern, AllowanceStore, ApprovalResult};
 use astrid_core::principal::PrincipalId;
 use astrid_core::profile::CommandApprovalLocation;
 use astrid_core::types::Timestamp;
@@ -180,9 +180,8 @@ impl<'a> CommandGrants<'a> {
         &self,
         outcome: Decision,
         owner: &PrincipalId,
-        install: impl FnOnce(),
+        install: impl FnOnce() -> Result<(), ErrorCode>,
     ) -> Result<(), ErrorCode> {
-        use consent_reply::SessionRoute;
         let caller = self
             .state
             .caller_context
@@ -190,24 +189,24 @@ impl<'a> CommandGrants<'a> {
             .map(IpcMessage::device_stamp)
             .unwrap_or_default();
         let responder = self.responder.device_stamp();
-        match consent_reply::session_route(
+        let route = consent_reply::session_route(
             outcome,
             (caller.fingerprint, caller.registration),
             (responder.fingerprint, responder.registration),
-        ) {
-            SessionRoute::Skip => Ok(()),
-            SessionRoute::Unstamped => {
-                install();
-                Ok(())
+        );
+        consent_reply::apply_session(
+            route,
+            install,
+            |install| install(),
+            |install| {
+                self.state
+                    .profile_cache
+                    .as_ref()
+                    .ok_or(ErrorCode::StoreUnavailable)?
+                    .with_session_devices(owner, self.devices(owner)?, None, install)
+                    .map_err(|_| ErrorCode::StoreUnavailable)?
             },
-            SessionRoute::CheckProfile => self
-                .state
-                .profile_cache
-                .as_ref()
-                .ok_or(ErrorCode::StoreUnavailable)?
-                .with_session_devices(owner, self.devices(owner)?, None, install)
-                .map_err(|_| ErrorCode::StoreUnavailable),
-        }
+        )
     }
 
     fn write(
@@ -382,17 +381,17 @@ fn create_allowance_from_decision(
     decision: &str,
     workspace_root: Option<std::path::PathBuf>,
     capsule_id: &str,
-) {
+) -> ApprovalResult<bool> {
     let session_only = match decision {
         "approve_session" => true,
         "approve_always" => false,
-        _ => return,
+        _ => return Ok(false),
     };
 
     // Layer 1: strip control characters, enforce length cap.
     let sanitized_action = sanitize_action_for_pattern(action, capsule_id);
     if sanitized_action.is_empty() {
-        return;
+        return Ok(false);
     }
     // Layer 2: escape glob metacharacters so wildcards match literally.
     let escaped_action = escape_glob_metacharacters(&sanitized_action);
@@ -414,9 +413,8 @@ fn create_allowance_from_decision(
         signature: keypair.sign(b"plugin-approval"),
     };
 
-    if let Err(e) = store.add_allowance(allowance) {
-        tracing::warn!("Failed to add approval allowance: {e}");
-    }
+    store.add_allowance(allowance)?;
+    Ok(true)
 }
 
 fn event_principal(event: &AstridEvent) -> Option<&str> {
@@ -695,16 +693,25 @@ impl approval::Host for HostState {
                                 })?;
                             grants
                                 .session(outcome, &principal, || {
-                                    if let Some(ref store) = allowance_store {
-                                        create_allowance_from_decision(
-                                            store,
-                                            &principal,
-                                            &request.action,
-                                            decision,
-                                            Some(workspace_root.clone()),
-                                            &capsule_id,
-                                        );
+                                    let store = allowance_store
+                                        .as_ref()
+                                        .ok_or(ErrorCode::StoreUnavailable)?;
+                                    let installed = create_allowance_from_decision(
+                                        store,
+                                        &principal,
+                                        &request.action,
+                                        decision,
+                                        Some(workspace_root.clone()),
+                                        &capsule_id,
+                                    )
+                                    .map_err(|error| {
+                                        tracing::warn!(%error, "Failed to add approval allowance");
+                                        ErrorCode::StoreUnavailable
+                                    })?;
+                                    if !installed {
+                                        return Err(ErrorCode::StoreUnavailable);
                                     }
+                                    Ok(())
                                 })
                                 .inspect_err(|_| {
                                     audit.denied(

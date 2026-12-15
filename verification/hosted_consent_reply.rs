@@ -121,6 +121,29 @@ fn session_generation_route(bytes:&[u8], generation:u128) -> (r:crate::consent_r
     crate::consent_reply::session_route::<u128,u128>(decision,(None,None),(None,Some(generation)))
 }
 
+/// The reply only succeeds if its selected session write succeeds.
+fn session_reply_result(
+    wire:&[u8], caller:(Option<u64>,Option<u128>), responder:(Option<u64>,Option<u128>),
+    direct:Result<(),u64>, profiled:Result<(),u64>,
+) -> (out:Result<Decision,u64>)
+    ensures ({
+        let decision = crate::consent_reply::scope(wire@);
+        let write = if caller.0.is_none() && caller.1.is_none()
+            && responder.0.is_none() && responder.1.is_none() { direct } else { profiled };
+        out == if decision == Decision::Session && write.is_err() {
+            Err(write.unwrap_err())
+        } else { Ok(decision) }
+    }),
+{
+    let decision = crate::consent_reply::classify(wire);
+    let route = crate::consent_reply::session_route(decision,caller,responder);
+    crate::consent_reply::apply_session(route, (direct,profiled),
+        |result:(Result<(),u64>,Result<(),u64>)| -> (r:Result<(),u64>) ensures r == result.0 { result.0 },
+        |result:(Result<(),u64>,Result<(),u64>)| -> (r:Result<(),u64>) ensures r == result.1 { result.1 },
+    )?;
+    Ok(decision)
+}
+
 fn require_exact_approval_wait_event<'a,E>(
     event: &'a E, principal: &[u8], owner: u128, request: &[u8],
     stamp: impl FnOnce(&'a E) -> (Option<&'a [u8]>,Option<u128>,Option<&'a [u8]>),

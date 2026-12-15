@@ -40,3 +40,14 @@ def defects():
         lambda s: replace_once(s, "    if fenced(held,&allowance) {", "    if !fenced(held,&allowance) {"),
         allowance_usage,
     )
+
+    command_reply = Path("crates/astrid-capsule/src/engine/wasm/host/consent_reply.rs")
+    yield (
+        "command session reply ignores storage refusal", command_reply,
+        lambda s: replace_once(
+            s,
+            "SessionRoute::Unstamped => direct(install),",
+            "SessionRoute::Unstamped => { let _ = direct(install); Ok(()) },",
+        ),
+        command_reply,
+    )
