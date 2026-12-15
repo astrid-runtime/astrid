@@ -133,20 +133,21 @@ fn session_network_allowance(
 
 /// A matched, unexpired session grant consumes exactly one finite use.
 fn consume_session_endpoint(
-    principal:u64, request:(u64,u64,u16), owner:u64,
-    grant:(u64,u64,Option<u16>), expired:bool, remaining:&mut Option<u32>,
+    principal:u64, request:(u64,u64,u16,Option<u64>), owner:u64,
+    grant:(u64,u64,Option<u16>,Option<u64>), expired:bool, remaining:&mut Option<u32>,
 ) -> (out:bool)
     ensures
         out == (principal==owner && !expired && *old(remaining)!=Some(0)
-            && grant.0==request.0 && grant.1==request.1 && (grant.2.is_none() || grant.2==Some(request.2))),
+            && (grant.3.is_none() || grant.3==request.3) && grant.0==request.0 && grant.1==request.1 && (grant.2.is_none() || grant.2==Some(request.2))),
         *final(remaining) == if out {
             match *old(remaining) { None => None, Some(count) => Some((count - 1) as u32) }
         } else { *old(remaining) },
 {
-    let available = !expired && crate::allowance_usage::available(*remaining);
-    if !session_network_allowance(principal,request,owner,grant,available) {return false;}
+    if principal != owner || !eligible_session_entry(&grant,request,expired,*remaining) {
+        return false;
+    }
     let (selected, next) = crate::allowance_usage::take_selected(&grant,*remaining,
-        |entry:&(u64,u64,Option<u16>)| -> (r:(u64,u64,Option<u16>)) ensures r==*entry { *entry });
+        |entry:&(u64,u64,Option<u16>,Option<u64>)| -> (r:(u64,u64,Option<u16>,Option<u64>)) ensures r==*entry { *entry });
     assert(selected==grant);
     *remaining=next;
     true
@@ -189,13 +190,13 @@ fn guarded_session_egress(principal:u64, guard:Option<u64>, retired:Option<u64>,
 /// lookup returns the guard observation and the prior count for the same entry.
 fn consume_guarded_session_endpoint(
     principal:u64, guard:Option<u64>, retired:Option<u64>,
-    request:(u64,u64,u16), owner:u64,
-    grant:(u64,u64,Option<u16>), expired:bool, remaining:Option<u32>,
+    request:(u64,u64,u16,Option<u64>), owner:u64,
+    grant:(u64,u64,Option<u16>,Option<u64>), expired:bool, remaining:Option<u32>,
 ) -> (out:(Option<(u64,Option<u32>)>,Option<u32>))
     ensures
         out == if guard.is_some() && retired!=Some(principal) && principal==owner
             && !expired && remaining!=Some(0)
-            && grant.0==request.0 && grant.1==request.1
+            && (grant.3.is_none() || grant.3==request.3) && grant.0==request.0 && grant.1==request.1
             && (grant.2.is_none() || grant.2==Some(request.2)) {
                 (Some((guard.unwrap(),remaining)), match remaining {
                     None => None, Some(count) => Some((count - 1) as u32),
@@ -209,7 +210,7 @@ fn consume_guarded_session_endpoint(
         },
         |selected:u64, held:&u64| -> (r:Option<(u64,Option<u32>)>)
             ensures r == if selected==owner && !expired && remaining!=Some(0)
-                && grant.0==request.0 && grant.1==request.1
+                && (grant.3.is_none() || grant.3==request.3) && grant.0==request.0 && grant.1==request.1
                 && (grant.2.is_none() || grant.2==Some(request.2)) {
                     Some((*held, match remaining {
                         None => None, Some(count) => Some((count - 1) as u32),
