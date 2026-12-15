@@ -333,6 +333,25 @@ jobs:
             "$test_binary" --exact "$test"
           done
 
+      - name: Check durable root recovery across interrupted publication
+        run: |
+          test_binary=$(cargo test --locked -p astrid-storage --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_storage)
+          discovered=$("$test_binary" --list)
+          tests=(
+            "engine::durable::crash_replay_tests::production_recovery_accepts_every_single_and_multi_commit_prefix"
+            "engine::durable::crash_replay_tests::multi_principal_group_commit_uses_the_same_prefix_replayer"
+            "engine::durable::wal::volume_crash_tests::after_wal_publication_crash_replays_committed_visibility"
+            "engine::durable::wal::volume_crash_tests::failed_recovery_root_flush_preserves_committed_wal_for_reopen"
+          )
+          for test in "${tests[@]}"; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required durable root recovery test was not discovered: $test"
+              exit 1
+            fi
+            "$test_binary" --exact "$test"
+          done
+
       - name: Check native restart drains before publication
         run: |
           test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
