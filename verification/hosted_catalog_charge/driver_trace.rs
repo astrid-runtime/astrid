@@ -6,7 +6,7 @@ use vstd::{prelude::*,laws_cmp::{obeys_cmp,obeys_cmp_concrete_eq}};
 
 verus! {
 
-type Visit = catalog::ValidationVisit<CatalogRoot,catalog::BranchChildren>;
+pub(super) type Visit = catalog::ValidationVisit<CatalogRoot,catalog::BranchChildren>;
 
 use catalog::EntryDriver;
 
@@ -30,7 +30,7 @@ proof fn trace_keeps_check<Check>(
 }
 
 // Preserve the read witness alongside the exact work scheduled by the driver.
-spec fn admitted_visit(
+pub(super) open spec fn admitted_visit(
     prior:&catalog::CatalogState,next:&catalog::CatalogState,visit:Visit,pending:Seq<Visit>,after:Seq<Visit>,
     admitted:spec_fn(CatalogRoot,catalog::CheckedEnter)->bool,
 ) -> bool {
@@ -76,7 +76,18 @@ proof fn prove_admitted_visit<Check>(
     }
 }
 
-fn validate<Check>(root:CatalogRoot,check:Check,
+pub(super) open spec fn admitted_trace(
+    root:CatalogRoot,stacks:Seq<Seq<Visit>>,states:Seq<catalog::CatalogState>,
+    admitted:spec_fn(CatalogRoot,catalog::CheckedEnter)->bool,
+) -> bool {
+    stacks.len() == states.len() && stacks.len() > 0
+    && stacks[0] == seq![Visit::Enter(root,None)] && stacks.last().len() == 0
+    && forall|i:int| 0 <= i && i + 1 < stacks.len() ==>
+        admitted_visit(&(#[trigger] states[i]),&states[i+1],
+            stacks[i].last(),stacks[i].drop_last(),stacks[i+1],admitted)
+}
+
+pub(super) fn validate<Check>(root:CatalogRoot,check:Check,
     Ghost(admitted):Ghost<spec_fn(CatalogRoot,catalog::CheckedEnter)->bool>,
 )
     -> (out:Result<CatalogValidation,catalog::ValidationError<catalog::VisitError<u8>>>)
@@ -87,6 +98,8 @@ fn validate<Check>(root:CatalogRoot,check:Check,
             #[trigger] check.ensures((root,),Ok(action)) ==> admitted(root,action),
     ensures out matches Ok(validation) ==> validation.root == Some(root.object)
         && validation.summary == root.summary
+        && (exists|stacks:Seq<Seq<Visit>>,states:Seq<catalog::CatalogState>|
+            #[trigger] admitted_trace(root,stacks,states,admitted))
         && exists|initial:EntryDriver<Check>,finished:EntryDriver<Check>|
             #[trigger] catalog::accepted_root(root,initial,finished)
             && initial.check == check && initial.state.seen() == Set::<ObjectId>::empty()
@@ -125,6 +138,14 @@ fn validate<Check>(root:CatalogRoot,check:Check,
                 assert(next.check == check);
                 prove_admitted_visit(prior,next,stacks[i].last(),stacks[i].drop_last(),stacks[i+1],admitted);
             };
+            let projected = Seq::new(states.len(), |i:int| states[i].state);
+            assert forall|i:int| 0 <= i && i + 1 < stacks.len() implies
+                admitted_visit(&(#[trigger] projected[i]),&projected[i+1],
+                    stacks[i].last(),stacks[i].drop_last(),stacks[i+1],admitted) by {
+                assert(projected[i] == states[i].state);
+                assert(projected[i+1] == states[i+1].state);
+            };
+            assert(admitted_trace(root,stacks,projected,admitted));
         }
     }
     out

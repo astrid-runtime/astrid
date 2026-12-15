@@ -6,6 +6,7 @@ use vstd::prelude::*;
 mod captured_source;
 mod leaf_visit;
 mod driver_trace;
+mod scoped_trace;
 
 verus! {
 fn extend(branch: CatalogSummary, name: &[u8], logical: u64) -> (out: Option<CatalogSummary>)
