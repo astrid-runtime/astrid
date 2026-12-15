@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "journal-backed cold header drops the recovered root map",
+        Path("verification/hosted_workspace_references.rs"),
+        lambda source: replace_once(
+            source,
+            "    cold_recovered_header(&recovered.roots,owner,decode)",
+            "    cold_recovered_header(&std::collections::BTreeMap::new(),owner,decode)",
+        ),
+    )
+    yield (
         "cold header decode ignores the recovered owner root",
         Path("verification/hosted_workspace_references.rs"),
         lambda source: replace_once(

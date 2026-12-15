@@ -177,6 +177,24 @@ fn cold_recovered_header<H,E,D>(
     crate::header_cache::read(owner,root,lookup,decode)
 }
 
+/// The recovered header uses the owner's replayed journal root.
+fn cold_header_from_journal<H,E,D>(
+    recovered:&crate::hosted_recovered_roots::Loaded<u64>, owner:&u64, decode:D,
+    image:Ghost<Seq<u8>>, index:Ghost<Map<ObjectId,crate::ArenaLocation>>, scheme:crate::root_wire::Scheme,
+) -> (out:Result<H,E>)
+    where D:FnOnce(&u64,Option<crate::RootState>)->Result<H,E>,
+    requires crate::hosted_recovered_roots::retained(recovered,image@,index@,scheme),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        forall|p:&u64,r:Option<crate::RootState>| #[trigger] decode.requires((p,r)),
+    ensures ({
+        let history = recovered.history@;
+        let root = if history.contains_key(*owner) { Some(history[*owner].0) } else { None };
+        decode.ensures((owner,root),out)
+    }),
+{
+    cold_recovered_header(&recovered.roots,owner,decode)
+}
+
 /// A cache offer preserves the catalog attached to this owner and committed root.
 fn retain_sampled_catalog<S>(
     owner:&u64, published:crate::RootState, catalog:Option<ObjectId>, store:S,
