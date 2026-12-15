@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "retained read retry loop addresses a different object",
+        Path("verification/hosted_recovered_roots.rs"),
+        lambda source: replace_once(
+            source,
+            "    crate::read_admission::read_until_current(owner,id,state,probe,read)",
+            "    crate::read_admission::read_until_current(owner,ObjectId::new([0;32]),state,probe,read)",
+        ),
+    )
+    yield (
         "cold arena snapshot captures a different object",
         Path("verification/hosted_recovered_roots.rs"),
         lambda source: replace_once(

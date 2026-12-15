@@ -160,6 +160,27 @@ fn capture_retained_snapshot<M,H,I>(
     read_retained_snapshot(recovered,reader,index,owner,snapshot,current,format,hash,identify)
 }
 
+/// Any terminal reply from the point-read loop preserves the recovered row,
+/// provided later probes and retries continue to refine the same immutable object.
+fn read_retained_until_current<S,Probe,Read,E>(
+    recovered:&Loaded<u64>,owner:&u64,id:ObjectId,state:S,probe:Probe,read:Read,
+) -> (out:Result<Option<std::sync::Arc<ObjectRecord>>,E>)
+    where Probe:Fn(S,&u64,ObjectId)->Result<(S,Option<std::sync::Arc<ObjectRecord>>),E>,
+        Read:Fn(S,&u64,ObjectId)->Result<(S,crate::read_admission::Attempt<std::sync::Arc<ObjectRecord>>),E>,
+    requires recovered.records@.contains_key(id),
+        forall|s:S| #[trigger] probe.requires((s,owner,id)),
+        forall|s:S| #[trigger] read.requires((s,owner,id)),
+        forall|before:S,after:S,row:std::sync::Arc<ObjectRecord>|
+            #[trigger] probe.ensures((before,owner,id),Ok((after,Some(row)))) ==>
+                row.same_contents(&recovered.records@[id]),
+        forall|before:S,after:S,row:std::sync::Arc<ObjectRecord>|
+            #[trigger] read.ensures((before,owner,id),Ok((after,crate::read_admission::Attempt::Found(row)))) ==>
+                row.same_contents(&recovered.records@[id]),
+    ensures out matches Ok(Some(row)) ==> row.same_contents(&recovered.records@[id]),
+{
+    crate::read_admission::read_until_current(owner,id,state,probe,read)
+}
+
 /// Reopen a native journal and read the closure of precisely its recovered
 /// roots from a distinct arena. Even an arbitrary index must pass the reads,
 /// record checks, graph validation and checked root projection.
