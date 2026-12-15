@@ -1322,6 +1322,7 @@ fn append_intent_survives_abrupt_exit_on_hosted_audit_projection() {
         let stage = match std::env::var(CHILD_STAGE).as_deref() {
             Ok("Sequence") => AppendFailureStage::Sequence,
             Ok("EntryHead") => AppendFailureStage::EntryHead,
+            Ok("Metadata") => AppendFailureStage::Metadata,
             Ok("Global") => AppendFailureStage::Global,
             stage => panic!("unexpected audit restart fixture stage: {stage:?}"),
         };
@@ -1366,7 +1367,7 @@ fn append_intent_survives_abrupt_exit_on_hosted_audit_projection() {
         });
     }
 
-    for stage in ["Sequence", "EntryHead", "Global"] {
+    for stage in ["Sequence", "EntryHead", "Metadata", "Global"] {
         let directory = tempfile::tempdir().unwrap();
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", TEST, "--nocapture"])
