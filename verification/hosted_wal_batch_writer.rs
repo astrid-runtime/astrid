@@ -216,7 +216,10 @@ proof fn selection_members(rows:Seq<Record>,kind:WalRecordKind,r:Record)
     }
 }
 
-struct Released<M> { media:M, marker:CheckedMarker, objects:Vec<Captured>, roots:Vec<Captured> }
+struct Released<M> {
+    media:M, marker:CheckedMarker, descriptor:commit_wire::WalCommitDescriptor,
+    objects:Vec<Captured>, roots:Vec<Captured>,
+}
 
 spec fn released_rows(c:Seq<Captured>,rows:Seq<Record>,base:u64,image:Seq<u8>) -> bool {
     &&& c.len()==rows.len()
@@ -296,17 +299,22 @@ fn submit_frames<S:crate::group_frontier::BufferedWal>(sink:S,stream:&[u8],ends:
 
 #[verifier::spinoff_prover]
 #[verifier::rlimit(30)]
-fn scan_released<'a,M:crate::positional_read::Media,H,F>(media:M,bytes:&'a [u8],base:u64,chunk_size:usize,
+fn scan_released<'a,M:crate::positional_read::Media,H,F>(media:M,bytes:&'a [u8],base:u64,commit_at:usize,marker:commit_wire::Marker,chunk_size:usize,
     hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>,finish:F,digest:Ghost<spec_fn(Seq<u8>)->[u8;32]>,
     Ghost(layout):Ghost<Layout<'a>>,Ghost(prior):Ghost<Seq<u8>>) -> (out:Released<M>)
     where H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,F:Fn(&[u8])->[u8;32]+Copy,
     requires complete(layout,bytes@,0,u64::MAX,checksum@,digest@),prefix_rows(bytes@,layout.rows,layout.states,checksum@),
         media.image()==prior+bytes@,prior.len()==base,base as int+bytes.len()<=u64::MAX,
+        0<layout.rows.len(),commit_at==layout.rows.last().next,commit_at<layout.commit.next<=bytes.len(),
+        marker==(commit_wire::Marker{counts:layout.states.last(),digest:(digest@)(transcript(layout.rows))}),
         forall|m:[u8;8],n:u64,p:&[u8]| #[trigger] hash.requires((m,n,p)),
         forall|p:&[u8],v:[u8;32]| #[trigger] hash.ensures((physical::MAGIC,p.len() as u64,p),v) ==> v==(checksum@)(p@),
         forall|p:&[u8]| #[trigger] finish.requires((p,)),
         forall|p:&[u8],v:[u8;32]| #[trigger] finish.ensures((p,),v) ==> v==(digest@)(p@),
-    ensures out.media==media,out.marker.marker()==(commit_wire::Marker{counts:layout.states.last(),digest:(digest@)(transcript(layout.rows))}),
+    ensures out.media==media,
+        out.descriptor.begin==base && out.descriptor.offset as int==base as int+commit_at &&
+            out.descriptor.length as int==layout.commit.next-commit_at && out.descriptor.marker==out.marker.marker(),
+        out.marker.marker()==(commit_wire::Marker{counts:layout.states.last(),digest:(digest@)(transcript(layout.rows))}),
         released_rows(out.objects@,selected(layout.rows,WalRecordKind::Object),base,media.image()),
         released_rows(out.roots@,selected(layout.rows,WalRecordKind::Root),base,media.image()),
 {
@@ -326,7 +334,10 @@ fn scan_released<'a,M:crate::positional_read::Media,H,F>(media:M,bytes:&'a [u8],
         located(layout.rows,layout.states,WalRecordKind::Object,os@,base,prior,bytes@,checksum@);
         located(layout.rows,layout.states,WalRecordKind::Root,rs@,base,prior,bytes@,checksum@);
     }
-    Released{media,marker:got.marker,objects:os,roots:rs}
+    let descriptor=commit_wire::WalCommitDescriptor{
+        begin:base,offset:base+commit_at as u64,length:(got.end-commit_at) as u64,marker,
+    };
+    Released{media,marker:got.marker,descriptor,objects:os,roots:rs}
 }
 
 fn commit_frame<H>(stream:&mut Vec<u8>,marker:&commit_wire::Marker,hash:H,checksum:Ghost<spec_fn(Seq<u8>)->[u8;32]>)
@@ -415,6 +426,8 @@ impl<'a> Prefix<'a> {
             out.media.image().len()==base+self.stream.len()+144,
             out.media.image().subrange(base as int,base as int+self.stream.len())==self.stream@,
             out.marker.marker()==(commit_wire::Marker{counts:self.counts,digest:(digest@)(transcript(self.rows@))}),
+            out.descriptor.begin==base && out.descriptor.offset as int==base as int+self.stream.len() &&
+                out.descriptor.length==144 && out.descriptor.marker==out.marker.marker(),
             released_rows(out.objects@,selected(self.rows@,WalRecordKind::Object),base,out.media.image()),
             released_rows(out.roots@,selected(self.rows@,WalRecordKind::Root),base,out.media.image()),
     {
@@ -441,7 +454,8 @@ impl<'a> Prefix<'a> {
             assert(media.image().take(base as int) =~= prior);
             assert(media.image().subrange(base as int,base as int+old.stream.len()) =~= old.stream@);
         }
-        scan_released(media,&bytes,base,chunk_size,hash,checksum,finish,digest,Ghost(layout),Ghost(prior))
+        assert(layout.rows.last().next==start_of_commit);
+        scan_released(media,&bytes,base,start_of_commit,marker,chunk_size,hash,checksum,finish,digest,Ghost(layout),Ghost(prior))
     }
 }
 
@@ -574,6 +588,8 @@ fn write_group<M:crate::positional_read::Media,S:crate::group_frontier::Buffered
     ensures (target@)(r.media)==sink.wal_target(),r.media.image().take(base as int)==sink.buffered_image(),
         r.media.image().len()==base as int+288+begin.len()+extent(objects@,objects.len() as nat)+root.len(),
         r.marker.marker().counts.sequence==sequence,r.marker.marker().counts.objects==objects.len(),r.marker.marker().counts.roots==1,
+        r.descriptor.begin==base && r.descriptor.offset as int+r.descriptor.length==r.media.image().len() &&
+            r.descriptor.length==144 && r.descriptor.marker==r.marker.marker(),
         r.marker.marker().counts.logical as int==objects.len()+2,r.marker.marker().digest==(digest@)(group_transcript(sequence,begin@,objects@,root@)),
         r.objects.len()==objects.len(),r.roots.len()==1,r.roots@[0].flags==0,r.roots@[0].body@==root@,
         r.roots@[0].start as int==base as int+72+begin.len()+extent(objects@,objects.len() as nat),

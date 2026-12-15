@@ -7,6 +7,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "flushed WAL publication substitutes Begin for its physical Commit offset",
+        Path("verification/hosted_wal_batch_writer.rs"),
+        lambda s: replace_once(s, "begin:base,offset:base+commit_at as u64,", "begin:base,offset:base,"),
+    )
+    yield (
         "durable acknowledgement discards WAL publication",
         Path("crates/astrid-storage/src/engine/commit_outcome.rs"),
         lambda s: replace_once(s, "{ Self { outcome, publication } }", "{ Self { outcome, publication:None } }"),

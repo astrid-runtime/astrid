@@ -171,6 +171,8 @@ fn submit<M:crate::positional_read::Media,S:crate::group_frontier::BufferedWal,H
                 forall|at:u64,e:M::Error| base<=at ==> !#[trigger] m.io_error(at,e),
     ensures out matches Ok(r) ==> {
         &&& (target@)(r.media)==sink.wal_target() && r.media.image().take(base as int)==sink.buffered_image()
+        &&& r.descriptor.begin==base && r.descriptor.offset as int+r.descriptor.length==r.media.image().len()
+        &&& r.descriptor.marker==r.marker.marker()
         &&& ordered(rows@,rows.len() as nat) && r.objects.len()==rows.len() && r.roots.len()==1
         &&& r.marker.marker().counts.sequence==sequence && r.marker.marker().counts.objects==rows.len() && r.marker.marker().counts.roots==1
         &&& r.roots@[0].body@==root@ && r.media.image().subrange(r.roots@[0].start as int+72,r.roots@[0].start as int+72+root.len())==root@
@@ -275,6 +277,8 @@ fn publish_fresh<M:crate::positional_read::Media,S:crate::group_frontier::Buffer
         let r=p.group;
         let replacement=graph.selected.binding().2;
         &&& (target@)(r.media)==sink.wal_target() && r.media.image().take(base as int)==sink.buffered_image()
+        &&& r.descriptor.begin==base && r.descriptor.offset as int+r.descriptor.length==r.media.image().len()
+        &&& r.descriptor.marker==r.marker.marker()
         &&& p.wal_target@==sink.wal_target() && ordered(p.rows@,p.rows@.len())
         &&& p.journal.principal@==owner.bytes() && p.journal.expected==expected && p.journal.replacement==replacement
         &&& r.marker.marker().counts.sequence==sequence && r.marker.marker().counts.objects==graph.records.len() && r.marker.marker().counts.roots==1
