@@ -614,6 +614,79 @@ async fn append_failure_after_global_accounting_reopens_canonical() {
     assert_single_append_stage_reopens_canonical(AppendFailureStage::Global, 1).await;
 }
 
+#[tokio::test]
+async fn interrupted_fallback_append_replays_once_after_disk_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("audit-db");
+    let keypair = Arc::new(KeyPair::generate());
+    let session = SessionId::new();
+    let disk = Arc::new(astrid_storage::SurrealKvStore::open(&path).unwrap());
+    let fault_store = Arc::new(FailAfterAppendStageStore {
+        inner: disk.clone(),
+        stage: AppendFailureStage::EntryHead,
+        fired: AtomicBool::new(false),
+    });
+    let log = crate::AuditLog::with_test_storage(
+        Box::new(KvAuditStorage {
+            store: fault_store.clone(),
+        }),
+        Arc::clone(&keypair),
+    );
+    let result = log
+        .append(
+            session.clone(),
+            AuditAction::ConfigReloaded,
+            AuthorizationProof::System {
+                reason: "interrupted fallback append".into(),
+            },
+            AuditOutcome::success(),
+        )
+        .await;
+    assert!(result.is_err());
+    assert!(fault_store.fired.load(Ordering::SeqCst));
+    drop(log);
+    drop(fault_store);
+    disk.close().await.unwrap();
+    drop(disk);
+
+    let disk = Arc::new(astrid_storage::SurrealKvStore::open(&path).unwrap());
+    assert!(
+        disk.get(NS_APPEND_INTENTS, "current")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let storage = KvAuditStorage {
+        store: disk.clone(),
+    };
+    session_sequence::recover_with_stale_append(&storage, &session, &keypair).await;
+    assert!(
+        disk.get(NS_APPEND_INTENTS, "current")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let recovered = snapshot_namespaces(disk.as_ref()).await;
+    session_sequence::recover_with_stale_append(&storage, &session, &keypair).await;
+    assert_eq!(snapshot_namespaces(disk.as_ref()).await, recovered);
+
+    let log = crate::AuditLog::with_test_storage(Box::new(storage), keypair);
+    let entries = log.get_session_entries(&session).await.unwrap();
+    let [entry] = entries.as_slice() else {
+        panic!(
+            "expected exactly one recovered entry, got {}",
+            entries.len()
+        );
+    };
+    let head = log.chain_stats(&session, None).await.unwrap().unwrap();
+    assert_eq!(head.head.as_ref(), Some(&entry.id));
+    assert_eq!(head.head_hash, entry.content_hash());
+    assert!(log.verify_chain(&session).await.unwrap().valid);
+    drop(log);
+    disk.close().await.unwrap();
+}
+
 /// Every row in every audit namespace, ordered, so a test can compare whole
 /// stores.
 async fn snapshot_namespaces(store: &dyn KvStore) -> Vec<(String, String, Vec<u8>)> {
