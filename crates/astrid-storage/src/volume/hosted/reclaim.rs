@@ -220,26 +220,33 @@ pub(super) fn reclaim_locked(
         rebuilt
             .regions
             .insert(region.clone(), RegionState::default());
-        if source.length != 0 {
-            let mut reader = RegionReader {
-                file: &mut state.file,
-                region: source,
-                offset: 0,
-            };
-            let (physical, _) = super::stream::append_from(
-                &mut rebuilt,
-                Operation::Write,
-                region,
-                0,
-                source.length,
-                &mut reader,
-            )?;
+        if let Some((length, physical)) = super::reclaim_region::copy_region(
+            region,
+            source,
+            source.length,
+            |key, selected, length| {
+                let mut reader = RegionReader {
+                    file: &mut state.file,
+                    region: selected,
+                    offset: 0,
+                };
+                super::stream::append_from(
+                    &mut rebuilt,
+                    Operation::Write,
+                    key,
+                    0,
+                    length,
+                    &mut reader,
+                )
+                .map(|(physical, _)| physical)
+            },
+        )? {
             let destination = rebuilt
                 .regions
                 .get_mut(region)
                 .ok_or_else(|| io::Error::other("rebuilt volume region disappeared"))?;
-            overlay_extent(&mut destination.extents, 0, source.length, physical);
-            destination.length = source.length;
+            overlay_extent(&mut destination.extents, 0, length, physical);
+            destination.length = length;
         }
     }
     HostedFileVolume::make_durable(&mut rebuilt)?;

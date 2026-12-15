@@ -24,6 +24,7 @@ mod footer;
 mod footer_overwrite_tests;
 mod open;
 mod reclaim;
+mod reclaim_region;
 mod record;
 mod recover;
 mod region_io;

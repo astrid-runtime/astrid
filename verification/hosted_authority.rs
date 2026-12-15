@@ -494,6 +494,8 @@ mod group_receipt;
 mod group_frontier;
 #[path = "../crates/astrid-storage/src/volume/hosted/footer.rs"]
 mod hosted_volume_footer;
+#[path = "../crates/astrid-storage/src/volume/hosted/reclaim_region.rs"]
+mod hosted_volume_reclaim_region;
 use group_frontier::Published;
 use group_frontier as frontier;
 #[path = "../crates/astrid-storage/src/engine/durable/wal/commit_wire.rs"]

@@ -7,6 +7,11 @@ from .common import replace_once
 
 
 def consumer_defects():
+    yield (
+        "volume reclaim loses the copied extent offset",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "Ok(Some((length,at)))", "Ok(Some((length,0)))"),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),
