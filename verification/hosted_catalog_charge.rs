@@ -320,6 +320,22 @@ fn catalog_record_lookup<Load,Decode>(
     out
 }
 
+spec fn fetched_catalog_path<Fetch>(
+    fetch: Fetch, owner: &u64, name: &crate::ContentName,
+    root: crate::ObjectId, leaf: crate::ObjectId, hops: Seq<BranchHop>,
+) -> bool
+    where Fetch: Fn(&u64,crate::ObjectId)->Result<Option<crate::ObjectRecord>,()>,
+{
+    &&& if hops.len() == 0 { root == leaf } else { hops[0].0 == root && hops.last().2 == leaf }
+    &&& forall|i:int| 0 <= i < hops.len() ==> {
+        let hop = #[trigger] hops[i];
+        &&& (i > 0 ==> hops[i-1].2 == hop.0 && hops[i-1].1 < hop.1)
+        &&& exists|record:crate::ObjectRecord| #[trigger] fetch.ensures((owner,hop.0),Ok(Some(record)))
+            && catalog_route(record,name,hop.2)
+            && hop.1 == vstd::bytes::spec_u64_from_le_bytes(record.contents().2.subrange(1,9))
+    }
+}
+
 /// Connect model lookup to the required-record adapter used by native storage.
 fn catalog_lookup_from_scoped_records<Fetch,Decode>(
     owner: &u64, root: crate::ObjectId, name: &crate::ContentName,
@@ -332,9 +348,11 @@ fn catalog_lookup_from_scoped_records<Fetch,Decode>(
         forall|bytes:&[u8],key:crate::ContentName|
             #[trigger] decode.ensures((bytes,),Some(key)) ==>
                 vstd::utf8::encode_utf8(key.spelling()) == bytes@,
-    ensures out matches Some((leaf,file)) ==> exists|record:crate::ObjectRecord|
-        #[trigger] fetch.ensures((owner,leaf),Ok(Some(record)))
-        && catalog_leaf_file(record,name,file),
+    ensures out matches Some((leaf,file)) ==> {
+        &&& exists|record:crate::ObjectRecord| #[trigger] fetch.ensures((owner,leaf),Ok(Some(record)))
+            && catalog_leaf_file(record,name,file)
+        &&& exists|hops:Seq<BranchHop>| #[trigger] fetched_catalog_path(fetch,owner,name,root,leaf,hops)
+    },
 {
     let load = |principal:&u64,id:crate::ObjectId| -> (record: Option<crate::ObjectRecord>)
         requires principal == owner,
@@ -349,7 +367,26 @@ fn catalog_lookup_from_scoped_records<Fetch,Decode>(
             |_| (),
         ).ok()
     };
-    catalog_record_lookup(owner,root,name,load,decode)
+    let out = catalog_record_lookup(owner,root,name,load,decode);
+    proof {
+        if let Some((leaf,_)) = out {
+            let hops = choose|hops:Seq<BranchHop>| #[trigger] recorded_catalog_path(load,owner,name,root,leaf,hops);
+            assert forall|i:int| 0 <= i < hops.len() implies {
+                let hop = #[trigger] hops[i];
+                exists|record:crate::ObjectRecord| #[trigger] fetch.ensures((owner,hop.0),Ok(Some(record)))
+                    && catalog_route(record,name,hop.2)
+                    && hop.1 == vstd::bytes::spec_u64_from_le_bytes(record.contents().2.subrange(1,9))
+            } by {
+                let hop = hops[i];
+                let record = choose|record:crate::ObjectRecord| #[trigger] load.ensures((owner,hop.0),Some(record))
+                    && catalog_route(record,name,hop.2)
+                    && hop.1 == vstd::bytes::spec_u64_from_le_bytes(record.contents().2.subrange(1,9));
+                assert(fetch.ensures((owner,hop.0),Ok(Some(record))));
+            };
+            assert(fetched_catalog_path(fetch,owner,name,root,leaf,hops));
+        }
+    }
+    out
 }
 
 }

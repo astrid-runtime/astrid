@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "scoped catalog walk starts at a different root",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "    let out = catalog_record_lookup(owner,root,name,load,decode);",
+            "    let out = catalog_record_lookup(owner,crate::ObjectId::new([0;32]),name,load,decode);",
+        ),
+    )
+    yield (
         "catalog model load substitutes an object at the native adapter",
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(
