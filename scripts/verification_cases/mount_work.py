@@ -222,6 +222,15 @@ def consumer_defects():
         ),
     )
     yield (
+        "catalog final validation ignores pending visits",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "    if !pending.is_empty() { return Err(RootValidationError::Incomplete); }\n",
+            "",
+        ),
+    )
+    yield (
         "catalog validation accepts an unfinished traversal",
         Path("crates/astrid-storage/src/content/catalog/summary.rs"),
         lambda source: replace_once(

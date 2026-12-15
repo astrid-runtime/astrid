@@ -8,7 +8,9 @@ use crate::storage_model::{
 
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
-use super::leaf_reference::{BranchChildren, BranchExitError, LookupStep, lookup_step};
+use super::leaf_reference::{
+    BranchChildren, BranchExitError, LookupStep, RootValidationError, lookup_step,
+};
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
 const CATALOG_VERSION: ObjectFormatVersion = match ObjectFormatVersion::new(2) {
@@ -423,10 +425,16 @@ fn validate_catalog_root(
             |(_, _, values, _), object, children| validate_exit(object, children, values),
         )?;
     }
-    let validated = super::leaf_reference::take_validation(&mut values, root.object)
-        .ok_or_else(|| invalid(root.object, "content catalog root was not validated"))?;
-    root.finish_validation(values.is_empty(), validated.summary)
-        .ok_or_else(|| invalid(root.object, "content catalog validation is incomplete"))
+    super::leaf_reference::finish_catalog_validation(&stack, &mut values, root).map_err(|error| {
+        match error {
+            RootValidationError::MissingRoot => {
+                invalid(root.object, "content catalog root was not validated")
+            },
+            RootValidationError::Incomplete => {
+                invalid(root.object, "content catalog validation is incomplete")
+            },
+        }
+    })
 }
 
 fn validate_enter(

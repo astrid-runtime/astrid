@@ -511,24 +511,6 @@ fn fold_catalog_ranges<T>(
     true
 }
 
-/// A branch can publish validation once its join is the only outstanding row.
-fn finish_catalog_range<T>(
-    results:&mut std::collections::BTreeMap<crate::ObjectId,crate::catalog_summary::ValidatedRange<T>>,
-    root:crate::catalog_summary::CatalogRoot,
-) -> (out:Option<crate::catalog_summary::CatalogValidation>)
-    requires vstd::std_specs::btree::btree_map_inv(old(results)),
-        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
-    ensures vstd::std_specs::btree::btree_map_inv(final(results)),
-        final(results)@ == old(results)@.remove(root.object),
-        out == if old(results)@.dom() == Set::empty().insert(root.object)
-                && old(results)@[root.object].summary == root.summary {
-            Some(crate::catalog_summary::CatalogValidation {root:Some(root.object),summary:root.summary})
-        } else { None },
-{
-    let range = crate::catalog_leaf_reference::take_validation(results,root.object)?;
-    root.finish_validation(results.is_empty(),range.summary)
-}
-
 /// Account a named catalog leaf only after its exact file descriptor agrees.
 fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
     leaf:&crate::ObjectRecord,name:&crate::ContentName,version:crate::ObjectFormatVersion,
@@ -608,23 +590,6 @@ fn check_catalog_step<S,R,N,T,E,F,G>(
     };
     assert(out == step_result(result));
     out
-}
-
-/// A validation can finish only after exhausting all scheduled visits.
-fn finish_after_visits<R,N,T>(
-    stack:&mut Vec<crate::catalog_leaf_reference::ValidationVisit<R,N>>,
-    results:&mut std::collections::BTreeMap<crate::ObjectId,crate::catalog_summary::ValidatedRange<T>>,
-    root:crate::catalog_summary::CatalogRoot,
-) -> (out:Option<crate::catalog_summary::CatalogValidation>)
-    requires vstd::std_specs::btree::btree_map_inv(old(results)),
-        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
-    ensures vstd::std_specs::btree::btree_map_inv(final(results)),
-        out.is_some() ==> old(stack)@.len() == 0 && old(results)@.dom() == Set::empty().insert(root.object)
-            && old(results)@[root.object].summary == root.summary,
-        old(stack)@.len() > 0 ==> out.is_none() && final(results)@ == old(results)@,
-{
-    if crate::catalog_leaf_reference::next_validation(stack).is_some() { return None; }
-    finish_catalog_range(results,root)
 }
 
 /// Successful postorder events preserve the exact pending stack at each step.

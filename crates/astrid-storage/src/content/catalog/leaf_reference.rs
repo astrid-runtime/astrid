@@ -1,5 +1,5 @@
 //! Resolve the owning file edge of a decoded catalog leaf.
-use super::summary::{CatalogRoot, ValidatedRange, child_summaries_match};
+use super::summary::{CatalogRoot, CatalogValidation, ValidatedRange, child_summaries_match};
 use super::{ContentName, ObjectId, ObjectRecord};
 use vstd::prelude::*;
 
@@ -374,6 +374,40 @@ pub(super) fn take_validation<V>(
         out == if old(results)@.contains_key(id) {Some(old(results)@[id])} else {None},
 {
     results.remove(&id)
+}
+
+pub(super) enum RootValidationError {
+    MissingRoot,
+    Incomplete,
+}
+
+/// Accept the selected root only after all pending visits and child rows are consumed.
+pub(super) fn finish_catalog_validation<V,T>(
+    pending:&[V],
+    results:&mut std::collections::BTreeMap<ObjectId,ValidatedRange<T>>,
+    root:CatalogRoot,
+) -> (out:Result<CatalogValidation,RootValidationError>)
+    requires vstd::std_specs::btree::btree_map_inv(old(results)),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures vstd::std_specs::btree::btree_map_inv(final(results)),
+        if pending@.len() != 0 {
+            out == Err(RootValidationError::Incomplete) && final(results)@ == old(results)@
+        } else {
+            &&& final(results)@ == old(results)@.remove(root.object)
+            &&& out == if !old(results)@.contains_key(root.object) {
+                Err(RootValidationError::MissingRoot)
+            } else if old(results)@.dom() == Set::empty().insert(root.object)
+                && old(results)@[root.object].summary == root.summary {
+                Ok(CatalogValidation {root:Some(root.object),summary:root.summary})
+            } else {
+                Err(RootValidationError::Incomplete)
+            }
+        },
+{
+    if !pending.is_empty() { return Err(RootValidationError::Incomplete); }
+    let range = take_validation(results,root.object).ok_or(RootValidationError::MissingRoot)?;
+    root.finish_validation(results.is_empty(),range.summary)
+        .ok_or(RootValidationError::Incomplete)
 }
 
 pub(super) enum BranchExitError {
