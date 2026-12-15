@@ -12,7 +12,7 @@ use crate::engine::wasm::bindings::astrid::approval::host::{
 use crate::engine::wasm::host::util;
 use crate::engine::wasm::host_state::HostState;
 use astrid_approval::action::SensitiveAction;
-use astrid_approval::{Allowance, AllowanceId, AllowancePattern, AllowanceStore};
+use astrid_approval::{Allowance, AllowanceId, AllowancePattern, AllowanceStore, ApprovalResult};
 use astrid_core::principal::PrincipalId;
 use astrid_core::profile::CommandApprovalLocation;
 use astrid_core::types::Timestamp;
@@ -286,7 +286,7 @@ fn escape_glob_metacharacters(action: &str) -> String {
     escaped
 }
 
-/// Create a session-scoped allowance from an approval decision.
+/// Return whether the decision produced an installed allowance.
 fn create_allowance_from_decision(
     store: &AllowanceStore,
     principal: &PrincipalId,
@@ -294,17 +294,17 @@ fn create_allowance_from_decision(
     decision: &str,
     workspace_root: Option<std::path::PathBuf>,
     capsule_id: &str,
-) {
+) -> ApprovalResult<bool> {
     let session_only = match decision {
         "approve_session" => true,
         "approve_always" => false,
-        _ => return,
+        _ => return Ok(false),
     };
 
     // Layer 1: strip control characters, enforce length cap.
     let sanitized_action = sanitize_action_for_pattern(action, capsule_id);
     if sanitized_action.is_empty() {
-        return;
+        return Ok(false);
     }
     // Layer 2: escape glob metacharacters so wildcards match literally.
     let escaped_action = escape_glob_metacharacters(&sanitized_action);
@@ -326,9 +326,8 @@ fn create_allowance_from_decision(
         signature: keypair.sign(b"plugin-approval"),
     };
 
-    if let Err(e) = store.add_allowance(allowance) {
-        tracing::warn!("Failed to add approval allowance: {e}");
-    }
+    store.add_allowance(allowance)?;
+    Ok(true)
 }
 
 /// Map the JSON-string decision in `IpcPayload::ApprovalResponse` to the
@@ -582,6 +581,24 @@ impl approval::Host for HostState {
                                     audit.granted(HostApprovalScope::Once, "user");
                                 },
                                 ApprovalDecision::ApprovedSession => {
+                                    let stored = allowance_store.as_ref().ok_or(ErrorCode::StoreUnavailable)
+                                        .and_then(|store| {
+                                            create_allowance_from_decision(
+                                                store, &principal, &request.action, decision,
+                                                Some(workspace_root.clone()), &capsule_id,
+                                            )
+                                            .map_err(|error| {
+                                                tracing::warn!(%error, "Failed to add approval allowance");
+                                                ErrorCode::StoreUnavailable
+                                            })
+                                        });
+                                    if !matches!(stored, Ok(true)) {
+                                        audit.denied(
+                                            "allowance",
+                                            "could not store session approval",
+                                        );
+                                        return Err(ErrorCode::StoreUnavailable);
+                                    }
                                     audit.granted(HostApprovalScope::Session, "user");
                                 },
                                 ApprovalDecision::ApprovedAlways => {
@@ -589,29 +606,6 @@ impl approval::Host for HostState {
                                 },
                                 _ => audit.denied("user", "denied by user"),
                             }
-                            let approved = matches!(
-                                typed,
-                                ApprovalDecision::Approved
-                                    | ApprovalDecision::ApprovedSession
-                                    | ApprovalDecision::ApprovedAlways
-                            );
-
-                            // Persistent choices were saved above; keep temporary
-                            // allowances in the session store only.
-                            if approved
-                                && decision != "approve_always"
-                                && let Some(ref store) = allowance_store
-                            {
-                                create_allowance_from_decision(
-                                    store,
-                                    &principal,
-                                    &request.action,
-                                    decision,
-                                    Some(workspace_root.clone()),
-                                    &capsule_id,
-                                );
-                            }
-
                             tracing::info!(
                                 plugin = %capsule_id,
                                 action = %request.action,
