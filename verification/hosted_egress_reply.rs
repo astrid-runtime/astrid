@@ -296,6 +296,52 @@ fn receipt_with_guarded_session<P,C,S>(
     egress_reply::apply(authority,wire,grants.profile_devices.is_some(),target,grants)
 }
 
+/// Audit delivery retains the exact prompt and reflects the selected writer
+/// result. The first explicit outcome consumes the audit slot.
+fn audit_guarded_egress_reply<P,C,S>(
+    authority:&consent_reply::ReplyAuthority<P,C,S>, wire:&[u8],
+    target:SessionTarget, grants:&mut GuardedGrants, prompt:u64,
+) -> (out:(Result<(u64,Decision),u64>,bool))
+    ensures ({
+        let decision = consent_reply::scope(wire@);
+        let store = egress_reply::destination(decision,old(grants).profile_devices.is_some());
+        let prior = old(grants).history@;
+        &&& final(grants).history@ == match store {
+            None => prior,
+            Some(s) => prior.push((s,target)),
+        }
+        &&& out.0 == match store {
+            Some(Store::Session) if !session_devices_current(old(grants).profile_devices) => Err(3),
+            Some(Store::Session) if old(grants).retired==Some(target.principal) => Err(1),
+            Some(Store::Session) if old(grants).write_fails => Err(2),
+            _ => Ok((prompt,decision)),
+        }
+        &&& !out.1
+    }),
+{
+    let written = receipt_with_guarded_session(authority,wire,target,grants);
+    let mut recorded = false;
+    let claimed = consent_reply::claim_decision(&mut recorded);
+    assert(claimed);
+    let audit = consent_reply::finish_write(written,
+        |reply:Result<Decision,&u64>| -> (sent:(u64,Decision))
+            ensures sent == (prompt,match reply { Ok(decision) => decision, Err(_) => Decision::Deny }),
+        {
+            let selected = match reply { Ok(decision) => decision, Err(_) => Decision::Deny };
+            consent_reply::record_decision(true,Some(prompt),selected,
+                |decision:Decision, receipt:u64| -> (out:(u64,Decision))
+                    ensures out == (receipt,decision),
+                { (receipt,decision) },
+                |decision:Decision| -> (out:(u64,Decision))
+                    ensures out == (0,decision),
+                { (0,decision) },
+            )
+        },
+    );
+    let fallback = consent_reply::claim_decision(&mut recorded);
+    (audit,fallback)
+}
+
 /// The guarded form refuses an unavailable or closed retirement observation.
 fn guarded_session_egress(principal:u64, guard:Option<u64>, retired:Option<u64>,
     request:(u64,u64,u16), owner:u64, grant:(u64,u64,Option<u16>), available:bool,
