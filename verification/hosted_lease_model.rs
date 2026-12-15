@@ -7,6 +7,27 @@ use crate::storage_filesystem::StorageFilesystemOperationV1;
 
 verus! {
 
+// Compose the two production transitions over an arbitrary patch and cursor.
+fn mount_patch_span_preserves_input_bytes(
+    original: u64, replacement: u64, offset: u64, data: &[u8], at: u64, capacity: usize,
+) -> (result: Option<&[u8]>)
+    requires offset as int + data@.len() <= u64::MAX as int,
+    ensures result matches Some(bytes) ==>
+        offset <= at && 0 < bytes@.len() <= capacity
+        && at as int + bytes@.len() <= replacement
+        && bytes@ == data@.subrange(at as int - offset as int,
+            at as int - offset as int + bytes@.len()),
+{
+    match storage_callback::replacement_span(original, replacement, offset, data.len(), at, capacity) {
+        storage_callback::ReplacementSpan::Patch(start, count) => {
+            let bytes = storage_callback::patch_bytes(data, start, count);
+            assert(bytes@.len() == count);
+            Some(bytes)
+        },
+        _ => None,
+    }
+}
+
 fn refused_mount_payload_never_reaches_dispatch<E>(
     request: u64, supplied_token: u64, operation: StorageFilesystemOperationV1, error: E,
 ) -> (result: Option<(u64, u64, StorageFilesystemOperationV1)>)

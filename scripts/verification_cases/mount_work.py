@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount patch source attribution loses exact slice equality",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "    ensures bytes@ == data@.subrange(start as int, start as int + count as int),",
+            "    ensures bytes@.len() == count,",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
         "mount drain may release the selected worker's permits with unrelated work",
         Path("verification/hosted_runtime_work.rs"),
         lambda source: replace_once(
