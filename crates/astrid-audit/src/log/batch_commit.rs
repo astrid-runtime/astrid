@@ -26,6 +26,45 @@ pub(super) fn complete(acknowledgements: &[bool], expected: usize) -> (committed
     true
 }
 
+/// Number of records that fit a fixed overhead and per-record operation cost.
+#[allow(clippy::arithmetic_side_effects, reason = "the verified overhead and divisor bounds prevent overflow")]
+pub(crate) const fn bounded_audit_records(
+    maximum:usize, overhead:usize, per_record:usize, entry_limit:usize,
+) -> (records:usize)
+    requires maximum >= overhead, per_record > 0,
+    ensures records <= entry_limit,
+        records as int * per_record as int + overhead as int <= maximum as int,
+        records < entry_limit ==>
+            (records as int + 1) * per_record as int + overhead as int > maximum as int,
+{
+    let available = maximum - overhead;
+    let budget = available / per_record;
+    proof {
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(available as int,per_record as int);
+        vstd::arithmetic::div_mod::lemma_mod_bound(available as int,per_record as int);
+        let q = budget as int;
+        let d = per_record as int;
+        let rem = available as int % d;
+        assert(available as int == d*q + rem);
+        assert(q*d == d*q) by(nonlinear_arith);
+        assert(q*d <= available as int);
+        assert((q+1)*d == q*d+d) by(nonlinear_arith);
+        assert((q+1)*d > available as int);
+    }
+    if budget < entry_limit {
+        budget
+    } else {
+        proof {
+            let limit = entry_limit as int;
+            let q = budget as int;
+            let d = per_record as int;
+            assert(limit*d <= q*d) by(nonlinear_arith)
+                requires limit <= q, d > 0;
+        }
+        entry_limit
+    }
+}
+
 /// Select the atomic path only when the batch fits and the backend supports it.
 pub(crate) fn use_atomic_batch<Supports:FnOnce()->bool>(
     count:usize, limit:usize, supports:Supports,

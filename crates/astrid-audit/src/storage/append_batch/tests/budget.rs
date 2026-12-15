@@ -90,13 +90,15 @@ async fn assert_sealing_http_batch_fits(
         .collect();
     let prepared = storage.prepare_batch(&requests).await.unwrap().unwrap();
     let batch = prepared.into_mutation_batch().unwrap();
-    let operations = batch.conditions().len() + batch.mutations().len();
+    let operations = batch.conditions().len().strict_add(batch.mutations().len());
     assert_eq!(
         operations,
-        operations_per_entry * requests.len() + shared_operations
+        operations_per_entry
+            .strict_mul(requests.len())
+            .strict_add(shared_operations)
     );
     assert!(operations <= MAX_KV_BATCH_OPERATIONS);
-    assert!(operations + operations_per_entry > MAX_KV_BATCH_OPERATIONS);
+    assert!(operations.strict_add(operations_per_entry) > MAX_KV_BATCH_OPERATIONS);
     assert_eq!(
         storage.append_batch_if_heads(&requests).await.unwrap(),
         vec![true; requests.len()]

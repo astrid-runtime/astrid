@@ -20,24 +20,22 @@ const MAX_ATOMIC_BATCH_ENTRIES: usize = 128;
 // Each entry can introduce a chain (four operations), three entry/index rows,
 // one sealed-segment row, and one pending HTTP index mutation. One session
 // sequence and global metadata add two operations each for the entire batch.
-const MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES: usize = {
-    let budget = (MAX_KV_BATCH_OPERATIONS - 4) / 9;
-    if budget < MAX_ATOMIC_BATCH_ENTRIES {
-        budget
-    } else {
-        MAX_ATOMIC_BATCH_ENTRIES
-    }
-};
+const MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES: usize =
+    crate::log::batch_commit::bounded_audit_records(
+        MAX_KV_BATCH_OPERATIONS,
+        4,
+        9,
+        MAX_ATOMIC_BATCH_ENTRIES,
+    );
 
 // Restart pages may contain distinct sessions as well as distinct chains.
-const MAX_MULTI_SESSION_ATOMIC_BATCH_ENTRIES: usize = {
-    let budget = (MAX_KV_BATCH_OPERATIONS - 2) / 11;
-    if budget < MAX_ATOMIC_BATCH_ENTRIES {
-        budget
-    } else {
-        MAX_ATOMIC_BATCH_ENTRIES
-    }
-};
+const MAX_MULTI_SESSION_ATOMIC_BATCH_ENTRIES: usize =
+    crate::log::batch_commit::bounded_audit_records(
+        MAX_KV_BATCH_OPERATIONS,
+        2,
+        11,
+        MAX_ATOMIC_BATCH_ENTRIES,
+    );
 
 impl crate::AuditLog {
     /// Largest single-session batch that always fits the KV operation budget.

@@ -166,6 +166,18 @@ fn atomic_audit_route(count:usize, limit:usize, supported:bool) -> (atomic:bool)
         || -> (capable:bool) ensures capable == supported, { supported })
 }
 
+/// The two hosted callers keep the KV count within its ceiling, including
+/// the pending-index mutation and a segment seal for each record.
+fn hosted_audit_record_limits() -> (out:(usize,usize))
+    ensures out.0 as int * 9 + 4 <= 1024, out.1 as int * 11 + 2 <= 1024,
+        (out.0 as int + 1) * 9 + 4 > 1024,
+        (out.1 as int + 1) * 11 + 2 > 1024,
+{
+    let live = crate::audit_batch_commit::bounded_audit_records(1024,4,9,128);
+    let restart = crate::audit_batch_commit::bounded_audit_records(1024,2,11,128);
+    (live,restart)
+}
+
 /// Every fallback append uses the pair at the current ordered result prefix.
 fn audit_fallback_append(entries:&[(u64,Option<u64>)], completed:usize)
     -> (out:Option<(u64,Option<u64>)>)

@@ -158,6 +158,12 @@ def audit_index_binding():
         ),
         consumer,
     )
+    batch_commit = Path("crates/astrid-audit/src/log/batch_commit.rs")
+    yield (
+        "hosted audit batch budget can omit the shared operation overhead", batch_commit,
+        lambda text: replace_once(text, "let available = maximum - overhead;", "let available = maximum;"),
+        batch_commit,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),
