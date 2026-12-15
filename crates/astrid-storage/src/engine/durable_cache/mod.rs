@@ -569,17 +569,17 @@ where
             return false;
         }
 
-        let Some(partition) = self.principals.get_mut(principal) else {
+        let Some(partition) = resident::partition(&mut self.principals, principal) else {
             return false;
         };
-        let Some(entry) = partition.entries.get_mut(&object) else {
-            return false;
-        };
-        let replaced = resident::replace_projection(
-            &mut entry.projections,
+        let Some(replaced) = resident::replace_attached_projection(
+            partition,
+            object,
             key,
             CachedProjection { value, weight },
-        );
+        ) else {
+            return false;
+        };
         partition.charged_bytes = partition
             .charged_bytes
             .saturating_sub(replaced_weight)

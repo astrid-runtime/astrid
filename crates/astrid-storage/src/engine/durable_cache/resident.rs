@@ -325,7 +325,39 @@ pub(super) fn replace_projection<K:Ord,V>(table:&mut BTreeMap<K,V>,key:K,value:V
     table.insert(key,value)
 }
 
-fn partition<'a,P:Ord,V>(map:&'a mut BTreeMap<Arc<P>,V>,p:&P) -> (out:Option<&'a mut V>)
+/// Update one attached object's projection without changing its recency or charge.
+pub(super) fn replace_attached_projection<K:Ord,V>(
+    partition:&mut Partition<BTreeMap<K,V>>, id:ObjectId,key:K,value:V,
+) -> (out:Option<Option<V>>)
+    requires btree_map_inv(&old(partition).entries),
+        obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<K>(), obeys_cmp_concrete_eq::<K>(),
+        old(partition).entries@.contains_key(id) ==>
+            btree_map_inv(&old(partition).entries@[id].projections),
+    ensures btree_map_inv(&final(partition).entries),
+        final(partition).lru == old(partition).lru,
+        final(partition).charged_bytes == old(partition).charged_bytes,
+        match out {
+            None => !old(partition).entries@.contains_key(id)
+                && final(partition).entries@ == old(partition).entries@,
+            Some(replaced) => old(partition).entries@.contains_key(id) && ({
+                let before = old(partition).entries@[id];
+                let after = final(partition).entries@[id];
+                &&& final(partition).entries@ == old(partition).entries@.insert(id,after)
+                &&& after.last_access == before.last_access
+                &&& btree_map_inv(&after.projections)
+                &&& after.projections@ == before.projections@.insert(key,value)
+                &&& replaced == if before.projections@.contains_key(key) {
+                    Some(before.projections@[key])
+                } else { None }
+            }),
+        },
+{
+    let entry = partition.entries.get_mut(&id)?;
+    Some(replace_projection(&mut entry.projections,key,value))
+}
+
+pub(super) fn partition<'a,P:Ord,V>(map:&'a mut BTreeMap<Arc<P>,V>,p:&P) -> (out:Option<&'a mut V>)
     requires btree_map_inv(old(map)),obeys_cmp::<Arc<P>>(),obeys_cmp::<&P>(),obeys_cmp_concrete_eq::<&P>(),obeys_cmp_concrete_eq::<P>(),
         vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<P>,P>(),
     ensures btree_map_inv(final(map)),match out {
