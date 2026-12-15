@@ -107,7 +107,15 @@ def audit_index_binding():
     yield (
         "audit session census can pass the index suffix to the session decoder", binding,
         lambda text: replace_once(
-            text, "return key.split_at(index).0;", "return key.split_at(index).1;",
+            text, "let prefix = key.split_at(index).0;", "let prefix = key.split_at(index).1;",
+        ),
+        binding,
+    )
+    yield (
+        "audit session census can decode a substitute canonical session", binding,
+        lambda text: replace_once(
+            text, "let out = astrid_core::uuid_text::decode_compatible(text,legacy);",
+            "let out = Ok([0u8;16]);",
         ),
         binding,
     )

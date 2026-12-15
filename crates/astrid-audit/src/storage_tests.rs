@@ -1009,6 +1009,31 @@ async fn pending_index_rebuild_continues_after_a_full_indexed_page() {
     );
 }
 
+#[tokio::test]
+async fn session_census_unifies_legacy_sequence_and_chain_indexes() {
+    let storage = KvAuditStorage::in_memory();
+    let legacy = SessionId::new();
+    let indexed = SessionId::new();
+    let headed = SessionId::new();
+    let keys = [
+        (NS_SESSION_INDEX, legacy.0.simple().to_string()),
+        (
+            NS_SESSION_ENTRIES,
+            format!("{}:00000000000000000001:entry", indexed.0),
+        ),
+        (NS_CHAIN_HEADS, format!("{}:principal", headed.0)),
+        (NS_CHAIN_HEADS, format!("{}:another-principal", indexed.0)),
+        (NS_SESSION_INDEX, "invalid:session".to_owned()),
+    ];
+    for (namespace, key) in keys {
+        storage.store.set(namespace, &key, vec![1]).await.unwrap();
+    }
+
+    let mut expected = vec![legacy, indexed, headed];
+    expected.sort_by_key(|session| session.0);
+    assert_eq!(storage.list_sessions().await.unwrap(), expected);
+}
+
 /// Every row in every audit namespace, ordered, so a test can compare whole
 /// stores.
 async fn snapshot_namespaces(store: &dyn KvStore) -> Vec<(String, String, Vec<u8>)> {
