@@ -69,21 +69,25 @@ impl AllowanceStore {
             .retiring_principals
             .read()
             .map_err(|e| ApprovalError::Storage(e.to_string()))?;
-        if retirement::fenced(&retirement, &allowance.principal) {
-            return Err(ApprovalError::Storage(format!(
-                "principal {} is retiring",
-                allowance.principal
-            )));
-        }
-        let mut store = self
-            .allowances
-            .write()
-            .map_err(|e| ApprovalError::Storage(e.to_string()))?;
-        store
-            .entry(allowance.principal.clone())
-            .or_default()
-            .insert(allowance.id.clone(), allowance);
-        Ok(())
+        super::usage::insert_for_owner(
+            &retirement,
+            allowance,
+            |retirement, allowance| retirement::fenced(retirement, &allowance.principal),
+            |allowance| {
+                ApprovalError::Storage(format!("principal {} is retiring", allowance.principal))
+            },
+            |_retirement, allowance| {
+                let mut store = self
+                    .allowances
+                    .write()
+                    .map_err(|e| ApprovalError::Storage(e.to_string()))?;
+                store
+                    .entry(allowance.principal.clone())
+                    .or_default()
+                    .insert(allowance.id.clone(), allowance);
+                Ok(())
+            },
+        )
     }
 
     /// Find the first valid allowance owned by `principal` that matches an action.

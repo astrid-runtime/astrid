@@ -60,4 +60,27 @@ pub(super) fn retirement_lookup<P:Copy,G,R>(principal:P, guard:Option<G>,
     out
 }
 
+/// Forward the exact admitted allowance to insertion under the same guard.
+pub(super) fn insert_for_owner<G,A,R,E>(
+    held: &G, allowance: A,
+    fenced: impl FnOnce(&G,&A) -> bool,
+    refuse: impl FnOnce(&A) -> E,
+    insert: impl FnOnce(&G,A) -> Result<R,E>,
+) -> (out:Result<R,E>)
+    requires fenced.requires((held,&allowance)), refuse.requires((&allowance,)),
+        insert.requires((held,allowance)),
+    ensures (fenced.ensures((held,&allowance),true)
+            && (out matches Err(error) && refuse.ensures((&allowance,),error)))
+        || (fenced.ensures((held,&allowance),false) && insert.ensures((held,allowance),out)),
+{
+    if fenced(held,&allowance) {
+        let error = refuse(&allowance);
+        assert(refuse.ensures((&allowance,),error));
+        return Err(error);
+    }
+    let out = insert(held,allowance);
+    assert(insert.ensures((held,allowance),out));
+    out
+}
+
 }

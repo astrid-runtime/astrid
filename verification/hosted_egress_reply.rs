@@ -169,6 +169,28 @@ fn eligible_session_entry(
         { network_allowance((entry.0,entry.1,entry.2),(target.0,target.1,target.2)) })
 }
 
+type SessionGrant = (u64,(u64,u64,u16));
+
+/// A session grant can only be published for its own unfenced principal.
+fn insert_guarded_session_endpoint(
+    retired:Option<u64>, guard:u64, allowance:SessionGrant,
+    write_fails:bool, fenced_error:u64, write_error:u64,
+) -> (out:Result<(u64,SessionGrant),u64>)
+    ensures out == if retired==Some(allowance.0) { Err(fenced_error) }
+        else if write_fails { Err(write_error) } else { Ok((guard,allowance)) },
+{
+    crate::allowance_usage::insert_for_owner(&guard, allowance,
+        |_:&u64, entry:&SessionGrant| -> (closed:bool)
+            ensures closed==(retired==Some(entry.0)),
+        { retired==Some(entry.0) },
+        |_:&SessionGrant| -> (error:u64) ensures error==fenced_error,
+        { fenced_error },
+        |held:&u64, entry:SessionGrant| -> (result:Result<(u64,SessionGrant),u64>)
+            ensures result==if write_fails { Err(write_error) } else { Ok((*held,entry)) },
+        { if write_fails { Err(write_error) } else { Ok((*held,entry)) } },
+    )
+}
+
 /// The guarded form refuses an unavailable or closed retirement observation.
 fn guarded_session_egress(principal:u64, guard:Option<u64>, retired:Option<u64>,
     request:(u64,u64,u16), owner:u64, grant:(u64,u64,Option<u16>), available:bool,
