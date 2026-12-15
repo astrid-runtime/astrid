@@ -10,8 +10,8 @@ def consumer_defects():
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda source: replace_once(
             source,
-            "    let entry = partition.entries.get_mut(&id)?;",
-            "    let entry = partition.entries.get_mut(&ObjectId::new([0;32]))?;",
+            "    let entry = partition.entries.get_mut(&id).ok_or(())?;",
+            "    let entry = partition.entries.get_mut(&ObjectId::new([0;32])).ok_or(())?;",
         ),
     )
     yield (

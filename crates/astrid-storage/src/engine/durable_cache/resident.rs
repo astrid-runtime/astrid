@@ -328,7 +328,7 @@ pub(super) fn replace_projection<K:Ord,V>(table:&mut BTreeMap<K,V>,key:K,value:V
 /// Update one attached object's projection without changing its recency or charge.
 pub(super) fn replace_attached_projection<K:Ord,V>(
     partition:&mut Partition<BTreeMap<K,V>>, id:ObjectId,key:K,value:V,
-) -> (out:Option<Option<V>>)
+) -> (out:Result<Option<V>,()>)
     requires btree_map_inv(&old(partition).entries),
         obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
         obeys_cmp::<K>(), obeys_cmp_concrete_eq::<K>(),
@@ -338,9 +338,9 @@ pub(super) fn replace_attached_projection<K:Ord,V>(
         final(partition).lru == old(partition).lru,
         final(partition).charged_bytes == old(partition).charged_bytes,
         match out {
-            None => !old(partition).entries@.contains_key(id)
+            Err(()) => !old(partition).entries@.contains_key(id)
                 && final(partition).entries@ == old(partition).entries@,
-            Some(replaced) => old(partition).entries@.contains_key(id) && ({
+            Ok(replaced) => old(partition).entries@.contains_key(id) && ({
                 let before = old(partition).entries@[id];
                 let after = final(partition).entries@[id];
                 &&& final(partition).entries@ == old(partition).entries@.insert(id,after)
@@ -353,8 +353,8 @@ pub(super) fn replace_attached_projection<K:Ord,V>(
             }),
         },
 {
-    let entry = partition.entries.get_mut(&id)?;
-    Some(replace_projection(&mut entry.projections,key,value))
+    let entry = partition.entries.get_mut(&id).ok_or(())?;
+    Ok(replace_projection(&mut entry.projections,key,value))
 }
 
 pub(super) fn partition<'a,P:Ord,V>(map:&'a mut BTreeMap<Arc<P>,V>,p:&P) -> (out:Option<&'a mut V>)

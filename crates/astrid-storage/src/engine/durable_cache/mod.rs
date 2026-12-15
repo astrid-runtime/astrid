@@ -572,7 +572,7 @@ where
         let Some(partition) = resident::partition(&mut self.principals, principal) else {
             return false;
         };
-        let Some(replaced) = resident::replace_attached_projection(
+        let Ok(replaced) = resident::replace_attached_projection(
             partition,
             object,
             key,
