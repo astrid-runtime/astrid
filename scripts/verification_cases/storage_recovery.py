@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import storage_projection
+from . import storage_projection, storage_wal_acknowledgement
 from .common import replace_once
 
 
@@ -86,55 +86,7 @@ def consumer_defects():
             Path("verification/hosted_wal_stream.rs") if contract else dispatch,
         )
 
-    yield (
-        "durable acknowledgement discards WAL publication",
-        Path("crates/astrid-storage/src/engine/commit_outcome.rs"),
-        lambda s: replace_once(s, "{ Self { outcome, publication } }", "{ Self { outcome, publication:None } }"),
-    )
-
-    yield (
-        "WAL descriptor uses the Commit offset as the transaction start",
-        Path("crates/astrid-storage/src/engine/durable/wal/commit_wire.rs"),
-        lambda s: replace_once(s, "{ (self.begin,self.offset.checked_add(self.length),self.marker) }",
-            "{ (self.offset,self.offset.checked_add(self.length),self.marker) }"),
-    )
-
-    yield (
-        "WAL scanner reads its payload from the header position",
-        Path("verification/hosted_wal_physical_model.rs"),
-        lambda s: replace_once(s,
-            "read_payload_at(&mut source,start as u64,",
-            "read_payload_at(&mut source,at as u64,"),
-    )
-
-    member = Path("verification/hosted_committed_wal_root.rs")
-    yield (
-        "acknowledged WAL replay reads the prefix from the wrong offset",
-        member,
-        lambda s: replace_once(s,
-            "crate::positional_read::exact(media,0,buffer.as_mut_slice())",
-            "crate::positional_read::exact(media,1,buffer.as_mut_slice())"),
-    )
-    for label, old, new in [
-        ("transaction cursor", "scan_transaction(stream,start,limit,chunk_size", "scan_transaction(stream,0,limit,chunk_size"),
-        ("publication media", "if identify(media) != expected_media {return None;}",
-         "if false {return None;}"),
-        ("publication start", "if start as u64 != publication.0 {return None;}",
-         "if false {return None;}"),
-        ("publication end", "if publication.1 != Some(scan.end as u64) {return None;}",
-         "if false {return None;}"),
-        ("publication marker", "if !scan.marker.matches_publication(&publication.2) {return None;}",
-         "if false {return None;}"),
-        ("released index", "replay_member(history,&scan,index,Ghost(stream@)", "replay_member(history,&scan,0,Ghost(stream@)"),
-        ("start", "offset as u64,decoded,encoded", "r.next as u64,decoded,encoded"),
-        ("bytes", "history,r.body,scheme", "history,&[],scheme"),
-        ("application", "Some(resolve_and_fold(history,r.body,scheme,name,prior,next,offset as u64,decoded,encoded))",
-         "Some(Replay::UnknownPrincipal)"),
-    ]:
-        yield (
-            f"committed WAL member loses {label}", member,
-            lambda s, a=old, b=new: replace_once(s, a, b), member,
-        )
+    yield from storage_wal_acknowledgement.consumer_defects()
 
     frontier = Path("crates/astrid-storage/src/engine/durable/frontier.rs")
     for label, clause, weaker in [
