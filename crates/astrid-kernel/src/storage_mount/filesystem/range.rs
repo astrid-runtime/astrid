@@ -49,7 +49,9 @@ struct Replacement<'a, F> {
 
 impl<F: CallbackFilesystem> Read for Replacement<'_, F> {
     fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
-        use super::super::lease_authority::callback::{ReplacementSpan, replacement_span};
+        use super::super::lease_authority::callback::{
+            ReplacementSpan, patch_bytes, replacement_span,
+        };
 
         let capacity = output
             .len()
@@ -64,7 +66,7 @@ impl<F: CallbackFilesystem> Read for Replacement<'_, F> {
         ) {
             ReplacementSpan::Done => return Ok(0),
             ReplacementSpan::Patch(start, count) => {
-                output[..count].copy_from_slice(&self.data[start..start.strict_add(count)]);
+                output[..count].copy_from_slice(patch_bytes(self.data, start, count));
                 count
             },
             ReplacementSpan::Original(count) => {

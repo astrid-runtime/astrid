@@ -112,6 +112,23 @@ pub(crate) fn replacement_span(
     }
 }
 
+/// Borrow the exact patch bytes selected for the next stream span.
+#[expect(clippy::arithmetic_side_effects, reason = "Verus checks the slice end fits in usize")]
+pub(crate) fn patch_bytes(data: &[u8], start: usize, count: usize) -> (bytes: &[u8])
+    requires start as int + count as int <= data@.len(),
+    ensures bytes@ == data@.subrange(start as int, start as int + count as int),
+{
+    proof {
+        assert(data.len() as int == data@.len());
+        assert(data.len() <= usize::MAX);
+    }
+    assert(start as int + count as int <= usize::MAX);
+    let end = start + count;
+    let selected = vstd::slice::slice_subrange(data, start, end);
+    assert(selected@ =~= data@.subrange(start as int, end as int));
+    selected
+}
+
 /// Render the selected result through its matching wire adapter.
 pub(crate) fn render_result<S, E, Reply, Success, Failure>(
     result: Result<S, E>, success: Success, failure: Failure,

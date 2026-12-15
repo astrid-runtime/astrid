@@ -961,5 +961,14 @@ def defects():
                 "ReplacementSpan::Patch(0, count as usize)",
             ),
         ),
+        (
+            "mount replacement copies the wrong patch slice",
+            LEASE_CALLBACK,
+            lambda source: replace_once(
+                source,
+                "let selected = vstd::slice::slice_subrange(data, start, end);",
+                "let selected = vstd::slice::slice_subrange(data, 0, count);",
+            ),
+        ),
         *mount_callback_defects.defects(),
     ]
