@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount journal replay replaces the catalog observation with the held identity",
+        Path("verification/hosted_decoded_wal_root.rs"),
+        lambda source: replace_once(
+            source,
+            "history,*owner,held,observed,body,scheme,name,encoded,prior,replacement,offset,",
+            "history,*owner,held,Some(held),body,scheme,name,encoded,prior,replacement,offset,",
+        ),
+    )
+    yield (
         "mount file observation decodes without the journal predecessor",
         Path("verification/hosted_decoded_wal_root.rs"),
         lambda source: replace_once(
