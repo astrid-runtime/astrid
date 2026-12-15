@@ -809,16 +809,16 @@ pub(super) async fn stream_read_chunk(
     // The audit exchange hashes each delivered chunk and is completed at end
     // of body or on a read error. A per-chunk timeout leaves it open: the
     // guest may read again.
-    let Some(result) = result else {
-        complete_stream(&audit, false, HostAuditOutcome::Failed("authority retired")).await;
-        return Err(ErrorCode::Closed);
-    };
-    let bytes_result: Result<Vec<u8>, ErrorCode> = match result {
-        None => {
+    let bytes_result = match super::body::pending_read(result) {
+        super::body::PendingRead::OpeningRetired => {
+            complete_stream(&audit, false, HostAuditOutcome::Failed("authority retired")).await;
+            return Err(ErrorCode::Closed);
+        },
+        super::body::PendingRead::Cancelled => {
             complete_stream(&audit, false, HostAuditOutcome::Failed("cancelled")).await;
             Ok(Vec::new())
         },
-        Some(observation) => {
+        super::body::PendingRead::Observed(observation) => {
             let publication = stream
                 .lifetime
                 .access_with(

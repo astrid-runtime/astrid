@@ -453,6 +453,14 @@ def defects():
         hop_trace,
     )
     body = Path("crates/astrid-capsule/src/engine/wasm/host/http/body.rs")
+    yield (
+        "HTTP stream treats a retired opening as cancelled", body,
+        lambda s: replace_once(
+            s, "        None => PendingRead::OpeningRetired,\n        Some(None) => PendingRead::Cancelled,\n        Some(Some(observation)) => PendingRead::Observed(observation),\n    }\n}",
+            "        None => PendingRead::Cancelled,\n        Some(None) => PendingRead::Cancelled,\n        Some(Some(observation)) => PendingRead::Observed(observation),\n    }\n}",
+        ),
+        body,
+    )
     for name, original, changed in [
         ("loses its captured origin", "read.parts() == (source, outcome)", "read.parts().1 == outcome"),
         ("loses the captured payload", "read.parts() == (source, outcome)", "read.parts().0 == source"),

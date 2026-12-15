@@ -18,6 +18,23 @@ pub(super) fn finish<E>(body: Vec<u8>, read: Option<Option<Result<(), E>>>, clos
     }
 }
 
+/// Distinguish an opening retirement from a cancelled read or an observation.
+pub(super) enum PendingRead<T> { OpeningRetired, Cancelled, Observed(T) }
+
+pub(super) fn pending_read<T>(read:Option<Option<T>>) -> (out:PendingRead<T>)
+    ensures out == match read {
+        None => PendingRead::OpeningRetired,
+        Some(None) => PendingRead::Cancelled,
+        Some(Some(observation)) => PendingRead::Observed(observation),
+    },
+{
+    match read {
+        None => PendingRead::OpeningRetired,
+        Some(None) => PendingRead::Cancelled,
+        Some(Some(observation)) => PendingRead::Observed(observation),
+    }
+}
+
 /// Compare the reader alias and pinned UID with the opening identity.
 pub(super) fn same_owner(reader: &str, creator: &str, expected: Option<&[u8; 32]>, owner: &[u8; 32])
     -> (matches: bool)

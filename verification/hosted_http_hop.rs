@@ -223,6 +223,22 @@ fn buffered_receipt(
     crate::http_body::finish(body,observed,closed)
 }
 
+/// Only an observed read can reach the later stream-publication gate.
+fn stream_poll_observation(reader_retired:bool, opening:Option<Option<u64>>)
+    -> (out:Option<crate::http_body::PendingRead<u64>>)
+    ensures out == if reader_retired { None } else {
+        Some(match opening {
+            None => crate::http_body::PendingRead::OpeningRetired,
+            Some(None) => crate::http_body::PendingRead::Cancelled,
+            Some(Some(chunk)) => crate::http_body::PendingRead::Observed(chunk),
+        })
+    },
+{
+    let result = crate::device_session_phase::poll_live(reader_retired,
+        || -> (result:Option<Option<u64>>) ensures result == opening, { opening })?;
+    Some(crate::http_body::pending_read(result))
+}
+
 fn pinned_metadata(reader: &str, creator: &str, expected: Option<&[u8; 32]>, owner: &[u8; 32],
     opening: bool, reading: bool, status: u16) -> (result: Option<u16>)
     ensures result == if reader@ == creator@ && opening && reading &&
