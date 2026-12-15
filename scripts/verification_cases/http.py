@@ -428,6 +428,14 @@ def defects():
         ),
         hop_trace,
     )
+    yield (
+        "HTTP send can release headers after cancellation", hop,
+        lambda s: replace_once(
+            s, "ensures out == match observed {\n        Some(Some(result)) => result,\n        _ => Err(closed),",
+            "ensures match observed {\n        Some(Some(result)) => out == result,\n        _ => true,",
+        ),
+        hop_trace,
+    )
     body = Path("crates/astrid-capsule/src/engine/wasm/host/http/body.rs")
     for name, original, changed in [
         ("loses its captured origin", "read.parts() == (source, outcome)", "read.parts().1 == outcome"),

@@ -337,11 +337,7 @@ impl HostState {
                 Err(_elapsed) => Err(ErrorCode::Timeout),
             }
         });
-        let sent = authority
-            .while_live(send)
-            .await
-            .flatten()
-            .unwrap_or(Err(ErrorCode::Closed));
+        let sent = super::hop::send_outcome(authority.while_live(send).await, ErrorCode::Closed);
         let response = match sent {
             Ok(response) => response,
             Err(error) => {

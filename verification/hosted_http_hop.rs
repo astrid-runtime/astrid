@@ -165,6 +165,16 @@ fn observed_dns_handoff(socket:u128, exempt:bool, blocked:bool)
         })
 }
 
+/// Cancellation and lost authority cannot produce a usable header response.
+fn live_header_result(observed:Option<Option<Result<u64,u8>>>, closed:u8)
+    -> (out:Result<u64,u8>)
+    ensures out matches Ok(response) ==> observed == Some(Some(Ok(response))),
+        observed.is_none() || observed == Some(None) ==> out == Err(closed),
+        forall|error:u8| observed == Some(Some(Err(error))) ==> out == Err(error),
+{
+    http_hop::send_outcome(observed,closed)
+}
+
 fn buffered_receipt(body: Vec<u8>, device_live: bool, invocation_live: bool,
     transport: Result<(),u8>, closed:u8) -> (out:Result<Vec<u8>,u8>)
     ensures

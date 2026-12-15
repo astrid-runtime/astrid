@@ -163,6 +163,20 @@ pub(super) fn finish_dns_lookup<I,A,Filter:FnOnce(I,bool)->(Vec<A>,bool)>(
     resolved_addresses(selected,dropped)
 }
 
+/// Release headers only from a send that completed under live authority.
+pub(super) fn send_outcome<R,E>(observed:Option<Option<Result<R,E>>>, closed:E)
+    -> (out:Result<R,E>)
+    ensures out == match observed {
+        Some(Some(result)) => result,
+        _ => Err(closed),
+    },
+{
+    match observed {
+        Some(Some(result)) => result,
+        _ => Err(closed),
+    }
+}
+
 /// Allow an audited hop to proceed only with the entry ID supplied by its sink.
 pub(super) fn require_audit_entry<I, E>(entry: Option<I>, unavailable: E)
     -> (out: Result<I, E>)
