@@ -7,6 +7,14 @@ from .common import replace_once
 def defects():
     admission = Path("crates/astrid-kernel/src/audit_sink/admission_state.rs")
     yield (
+        "HTTP completion can retain a failed append observer", admission,
+        lambda s: replace_once(
+            s, "ensures taken == *old(observer), final(observer).is_none(),",
+            "ensures taken == *old(observer),",
+        ),
+        Path("verification/hosted_guest_audit.rs"),
+    )
+    yield (
         "HTTP completion waiter ignores a closed audit lane", admission,
         lambda s: replace_once(s, "    if closed || queued >= capacity {", "    if queued >= capacity {"),
         admission,

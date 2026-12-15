@@ -386,9 +386,13 @@ impl Writer<'_> {
             // completion for the writer's retry.
             for slot in &mut slots {
                 if let SlotKind::HttpCompletion { committed, .. } = &mut slot.kind {
-                    completion_ack(committed.take(), false, |waiter| {
-                        let _ = waiter.send(());
-                    });
+                    completion_ack(
+                        super::admission_state::take_completion_observer(committed),
+                        false,
+                        |waiter| {
+                            let _ = waiter.send(());
+                        },
+                    );
                 }
             }
             self.refuse_admissions(&mut slots, &error);

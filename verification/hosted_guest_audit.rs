@@ -39,6 +39,16 @@ fn http_completion_lane(
     }
 }
 
+/// Failed append releases exactly the original observer without acknowledgement.
+fn failed_http_completion(observer:Option<u64>) -> (out:(Option<u64>,Option<u64>,bool))
+    ensures out == (observer,None,false),
+{
+    use crate::audit_admission_state::{completion_ack,take_completion_observer};
+    let mut pending = observer;
+    let taken = take_completion_observer(&mut pending);
+    (taken,pending,completion_ack(taken,false,|_:u64| ()))
+}
+
 fn audit_admission_abandonment_is_terminal(written: Result<(), String>) -> (next: Option<crate::audit_admission_state::AdmitState>)
     ensures next.is_none(),
 {

@@ -260,6 +260,13 @@ impl<L> PreparedAudit<L> {
     { self.0 }
 }
 
+/// Release observer custody without consuming the queued record.
+pub(super) fn take_completion_observer<T>(observer:&mut Option<T>) -> (taken:Option<T>)
+    ensures taken == *old(observer), final(observer).is_none(),
+{
+    observer.take()
+}
+
 /// Only a durable append can acknowledge a completion. A retry can keep the
 /// record while releasing its original waiter.
 pub(super) fn completion_ack<T, Notify: FnOnce(T)>(

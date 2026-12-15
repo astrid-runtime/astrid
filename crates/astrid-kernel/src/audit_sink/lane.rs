@@ -749,7 +749,7 @@ impl Lanes {
         for lane in self.chains.values_mut() {
             for slot in &mut lane.fifo {
                 if let SlotKind::HttpCompletion { committed, .. } = &mut slot.kind {
-                    committed.take();
+                    super::admission_state::take_completion_observer(committed);
                 }
             }
         }
