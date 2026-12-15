@@ -672,13 +672,14 @@ fn flush_serialized_mount_write<V1,V2>(
         |_| String::new(),
     );
     let (listener,envelope) = storage_callback::BoundReply::new(lease,reply).into_parts();
-    let (prefix,framed) = match storage_callback::encode_reply_frame(envelope,v1,v2,limit) {
+    let (requires_live,prefix,framed) = match storage_callback::encode_reply_frame(envelope,"stale-lease",v1,v2,limit) {
         Ok(frame) => frame,
         Err(storage_callback::EncodeReplyError::Serialize(error)) =>
             return (Err(error),Ghost(Seq::empty())),
         Err(storage_callback::EncodeReplyError::Frame(_)) =>
             return (Err(0),Ghost(Seq::empty())),
     };
+    assert(requires_live);
     let (flushed,sent) = flush_mount_reply_wakes(gate,deadline,&prefix,framed.as_slice(),writes,flushes);
     let ghost frame = storage_callback::frame_prefix(framed@.len() as u32) + framed@;
     assert(frame == prefix@ + framed@);

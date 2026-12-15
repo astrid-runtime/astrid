@@ -151,9 +151,9 @@ pub(super) async fn write_response<W: AsyncWrite + Unpin>(
     response: BoundReply<&StorageMountLeaseState, CallbackResponse>,
 ) -> Result<(), io::Error> {
     let (lease, response) = response.into_parts();
-    let requires_live = response.requires_live_lease(STALE_LEASE);
-    let (prefix, bytes) = encode_reply_frame(
+    let (requires_live, prefix, bytes) = encode_reply_frame(
         response,
+        STALE_LEASE,
         |response| serde_json::to_vec(&response),
         |response| serde_json::to_vec(&response),
         MAX_CALLBACK_FRAME_BYTES,

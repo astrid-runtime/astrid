@@ -812,12 +812,7 @@ def consumer_defects():
         Path("crates/astrid-core/src/storage_filesystem/reply.rs"),
         lambda source: replace_once(
             source,
-            "        ensures live == match self {\n"
-            "            Self::V1(frame) => !(frame.outcome matches StorageFilesystemOutcomeV1::Failure(error)\n"
-            '                && error.code@ == "stale-lease"@ && error.message@ == stale_message@),\n'
-            "            Self::V2(frame) => !(frame.outcome matches StorageFilesystemOutcomeV2::Failure(error)\n"
-            '                && error.code@ == "stale-lease"@ && error.message@ == stale_message@),\n'
-            "        },",
+            "        ensures live == self.needs_live_lease(stale_message),",
             "        ensures true,",
         ),
         Path("verification/hosted_shutdown_collection.rs"),

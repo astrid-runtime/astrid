@@ -457,15 +457,16 @@ pub(crate) enum EncodeReplyError<E> { Serialize(E), Frame(ReplyFrameError) }
 
 /// Use the selected protocol serializer and keep its exact bytes in the frame.
 pub(crate) fn encode_reply_frame<E,V1,V2>(
-    reply:StorageFilesystemReply, v1:V1, v2:V2, limit:usize,
-) -> (out:Result<([u8;4],Vec<u8>),EncodeReplyError<E>>)
+    reply:StorageFilesystemReply, stale_message:&str, v1:V1, v2:V2, limit:usize,
+) -> (out:Result<(bool,[u8;4],Vec<u8>),EncodeReplyError<E>>)
     where V1:FnOnce(StorageFilesystemResponseV1)->Result<Vec<u8>,E>,
         V2:FnOnce(StorageFilesystemResponseV2)->Result<Vec<u8>,E>,
     requires match reply {
         StorageFilesystemReply::V1(frame) => v1.requires((frame,)),
         StorageFilesystemReply::V2(frame) => v2.requires((frame,)),
     },
-    ensures out matches Ok((prefix,body)) ==> body@.len() <= limit
+    ensures out matches Ok((live,prefix,body)) ==> live == reply.needs_live_lease(stale_message)
+        && body@.len() <= limit
         && body@.len() <= u32::MAX as int
         && prefix@ == frame_prefix(body@.len() as u32)
         && match reply {
@@ -473,6 +474,7 @@ pub(crate) fn encode_reply_frame<E,V1,V2>(
             StorageFilesystemReply::V2(frame) => v2.ensures((frame,),Ok(body)),
         },
 {
+    let live = reply.requires_live_lease(stale_message);
     let body = match reply.serialize_with(v1,v2) {
         Ok(body) => body,
         Err(error) => return Err(EncodeReplyError::Serialize(error)),
@@ -483,7 +485,7 @@ pub(crate) fn encode_reply_frame<E,V1,V2>(
             assert(serialized@ == framed@);
             // The framing helper returns its original vector.
             assert(serialized == framed);
-            Ok((prefix,framed))
+            Ok((live,prefix,framed))
         },
         Err(error) => Err(EncodeReplyError::Frame(error)),
     }

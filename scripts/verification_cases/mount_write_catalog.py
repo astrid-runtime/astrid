@@ -7,6 +7,15 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount frame marks a successful reply exempt from the lease check",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
+        lambda source: replace_once(
+            source,
+            "    let live = reply.requires_live_lease(stale_message);",
+            "    let live = false;",
+        ),
+    )
+    yield (
         "cancelled mount reply substitutes unrelated bytes for accepted progress",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(

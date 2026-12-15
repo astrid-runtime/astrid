@@ -169,15 +169,20 @@ impl StorageFilesystemReply {
         }
     }
 
-    /// Require a live lease for every envelope except the exact stale notice.
-    #[must_use]
-    pub fn requires_live_lease(&self, stale_message: &str) -> (live: bool)
-        ensures live == match self {
+    /// The exact stale notice is the only envelope exempt from live lease checks.
+    pub open spec fn needs_live_lease(&self, stale_message: &str) -> bool {
+        match self {
             Self::V1(frame) => !(frame.outcome matches StorageFilesystemOutcomeV1::Failure(error)
                 && error.code@ == "stale-lease"@ && error.message@ == stale_message@),
             Self::V2(frame) => !(frame.outcome matches StorageFilesystemOutcomeV2::Failure(error)
                 && error.code@ == "stale-lease"@ && error.message@ == stale_message@),
-        },
+        }
+    }
+
+    /// Require a live lease for every envelope except the exact stale notice.
+    #[must_use]
+    pub fn requires_live_lease(&self, stale_message: &str) -> (live: bool)
+        ensures live == self.needs_live_lease(stale_message),
     {
         match self {
             Self::V1(frame) => frame.outcome.requires_live_lease(stale_message),
