@@ -225,6 +225,42 @@ fn windows_endpoint_wait_witness<E, Elapsed>(
     )
 }
 
+// A finite prefix of the bounded wait either reaches the first terminal
+// observation or has seen only presence. In the latter case it has no receipt.
+fn windows_endpoint_probe_prefix(
+    samples: &[Result<Result<bool, u8>, u8>], lease: u64, join_error: u8,
+) -> (out: Option<(usize, Result<u64, u8>)>)
+    ensures
+        match out {
+            None => forall|i: int| 0 <= i < samples.len() ==> #[trigger] samples@[i] == Ok(Ok(true)),
+            Some((terminal, result)) => {
+                &&& terminal < samples.len()
+                &&& forall|i: int| 0 <= i < terminal ==> #[trigger] samples@[i] == Ok(Ok(true))
+                &&& match samples@[terminal as int] {
+                    Ok(Ok(false)) => result == Ok(lease),
+                    Ok(Err(error)) => result == Err(error),
+                    Err(_) => result == Err(join_error),
+                    Ok(Ok(true)) => false,
+                }
+            },
+        },
+{
+    let mut i = 0;
+    while i < samples.len()
+        invariant
+            i <= samples.len(),
+            forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true)),
+        decreases samples.len() - i,
+    {
+        match windows_blocking_probe_hands_off_absence(samples[i], lease, join_error) {
+            Ok(Some(witness)) => return Some((i, Ok(witness))),
+            Err(error) => return Some((i, Err(error))),
+            Ok(None) => { i += 1; },
+        }
+    }
+    None
+}
+
 // The Windows pre-cleanup observation passes the exact listener and
 // connection evidence on success. A timeout or probe error stops the adapter.
 fn windows_endpoint_observation_preserves_drain(

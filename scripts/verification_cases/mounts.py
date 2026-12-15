@@ -356,6 +356,15 @@ def defects():
             ),
         ),
         (
+            "Windows endpoint probe sequence continues after a terminal error",
+            Path("verification/hosted_mount_admission.rs"),
+            lambda text: replace_once(
+                text,
+                "Err(error) => return Some((i, Err(error))),",
+                "Err(_) => { i += 1; },",
+            ),
+        ),
+        (
             "Windows endpoint retirement treats a failed worker as absence",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(
