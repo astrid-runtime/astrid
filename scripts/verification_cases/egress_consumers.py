@@ -42,12 +42,25 @@ def defects():
     )
 
     command_reply = Path("crates/astrid-capsule/src/engine/wasm/host/consent_reply.rs")
-    yield (
-        "command session reply ignores storage refusal", command_reply,
-        lambda s: replace_once(
-            s,
+    for name, original, weakened in [
+        (
+            "ignores storage refusal",
             "SessionRoute::Unstamped => direct(install),",
             "SessionRoute::Unstamped => { let _ = direct(install); Ok(()) },",
         ),
-        command_reply,
-    )
+        (
+            "ignores profile-checked storage refusal",
+            "SessionRoute::CheckProfile => profiled(install),",
+            "SessionRoute::CheckProfile => { let _ = profiled(install); Ok(()) },",
+        ),
+        (
+            "selects the unstamped writer for a profile-checked session",
+            "SessionRoute::CheckProfile => profiled(install),",
+            "SessionRoute::CheckProfile => direct(install),",
+        ),
+    ]:
+        yield (
+            f"command session reply {name}", command_reply,
+            lambda s, before=original, after=weakened: replace_once(s, before, after),
+            command_reply,
+        )
