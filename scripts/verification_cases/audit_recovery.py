@@ -54,6 +54,14 @@ def audit_index_binding():
     consumer = Path("verification/hosted_audit_index.rs")
     census = Path("crates/astrid-audit/src/storage/binding/census.rs")
     yield (
+        "audit index version can publish before mixed page settlement", consumer,
+        lambda text: replace_once(
+            text, "publish_rebuilt_pending_index(rebuilt.map(|_| ()))",
+            "publish_rebuilt_pending_index(Ok(()))",
+        ),
+        consumer,
+    )
+    yield (
         "audit index can suppress a row absent from the legacy replay set", consumer,
         lambda text: replace_once(
             text, "{ legacy.contains(id) },",

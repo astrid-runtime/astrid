@@ -450,6 +450,25 @@ fn settle_index_page(rows:Vec<(u64,usize)>,writes:&[Result<(),u8>],legacy:&std::
     }
 }
 
+/// One session's legacy replay and indexed page both have to settle before
+/// startup can reach the version write. IDs are shared by the two indexes.
+fn settle_mixed_index_before_version(
+    legacy_rows:&[(usize,Option<Result<(),u8>>)],
+    indexed_rows:Vec<(u64,usize)>,writes:&[Result<(),u8>],
+) -> (out:Result<u8,u8>)
+    requires indexed_rows.len() == writes.len(),
+        forall|i:int| 0 <= i < indexed_rows.len() ==> #[trigger] indexed_rows@[i].1 == i,
+    ensures match applied_legacy_prefix(legacy_rows@,legacy_rows.len() as int) {
+        Err(error) => out == Err(error),
+        Ok(legacy) => out matches Ok(marker) ==> marker == b'1'
+            && forall|i:int| 0 <= i < writes.len() ==> #[trigger] writes@[i].is_ok() || legacy.contains(i as usize),
+    },
+{
+    let legacy = replayed_legacy_receipts(legacy_rows)?;
+    let rebuilt = settle_index_page(indexed_rows,writes,&legacy);
+    publish_rebuilt_pending_index(rebuilt.map(|_| ()))
+}
+
 /// A positive-size continuation reports end-of-index exactly after the
 /// final key in the supplied snapshot has been processed.
 proof fn indexed_continuation_exhausted(
@@ -955,8 +974,8 @@ fn apply_addressed_legacy_row<'a>(
         |row:Record<'a>| -> (selected:Record<'a>) ensures selected == row, { row })
 }
 
-spec fn applied_legacy_prefix(rows:Seq<(u128,Option<Result<(),u8>>)>, n:int)
-    -> Result<Set<u128>,u8>
+spec fn applied_legacy_prefix(rows:Seq<(usize,Option<Result<(),u8>>)>, n:int)
+    -> Result<Set<usize>,u8>
     decreases n,
 {
     if n <= 0 {
@@ -982,10 +1001,11 @@ spec fn applied_legacy_prefix(rows:Seq<(u128,Option<Result<(),u8>>)>, n:int)
 
 /// The replay set is precisely the successful present receipts in the
 /// observed prefix. Absent receipts and duplicate visits add nothing.
-fn replayed_legacy_receipts(rows:&[(u128,Option<Result<(),u8>>)])
-    -> (out:Result<std::collections::HashSet<u128>,u8>)
+fn replayed_legacy_receipts(rows:&[(usize,Option<Result<(),u8>>)])
+    -> (out:Result<std::collections::HashSet<usize>,u8>)
     ensures match out {
-        Ok(seen) => applied_legacy_prefix(rows@,rows.len() as int) == Ok(seen@),
+        Ok(seen) => vstd::std_specs::hash::hash_set_inv(&seen)
+            && applied_legacy_prefix(rows@,rows.len() as int) == Ok(seen@),
         Err(error) => applied_legacy_prefix(rows@,rows.len() as int) == Err(error),
     },
 {
@@ -1015,7 +1035,7 @@ fn replayed_legacy_receipts(rows:&[(u128,Option<Result<(),u8>>)])
 }
 
 proof fn legacy_failure_persists(
-    rows:Seq<(u128,Option<Result<(),u8>>)>, first:int, end:int,error:u8,
+    rows:Seq<(usize,Option<Result<(),u8>>)>, first:int, end:int,error:u8,
 )
     requires 0 < first <= end <= rows.len(), applied_legacy_prefix(rows,first) == Err(error),
     ensures applied_legacy_prefix(rows,end) == Err(error),
