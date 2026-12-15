@@ -102,3 +102,67 @@ async fn restart_reconciles_across_pages_without_duplicating_responses() {
         assert!(request.is_completed_by_http_response(response));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn native_boot_refuses_an_unsupported_pending_index_version() {
+    use astrid_core::SessionId;
+    use astrid_core::dirs::{AstridHome, WorkspaceLayout};
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(temp.path().join("runtime"));
+    let executor = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    let boot = || {
+        crate::Kernel::boot_configured_in_home(
+            home.clone(),
+            SessionId::new(),
+            temp.path().to_owned(),
+            std::collections::HashMap::new(),
+            WorkspaceLayout::default(),
+            |_| Ok(Default::default()),
+        )
+    };
+    let version_key = "audit:http_pending_meta:version";
+    let first = executor();
+    first.block_on(async {
+        let (kernel, _) = boot().await.unwrap();
+        let audit = kernel
+            .principal_store
+            .as_ref()
+            .unwrap()
+            .system_control_kv("audit")
+            .unwrap();
+        audit
+            .set(version_key, b"unsupported".to_vec())
+            .await
+            .unwrap();
+        drop(audit);
+        kernel.shutdown(None).await;
+    });
+    drop(first);
+
+    executor().block_on(async {
+        let error = match boot().await {
+            Ok((kernel, _)) => {
+                kernel.shutdown(None).await;
+                panic!("boot admitted an unsupported audit index version");
+            },
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        assert!(
+            message.contains("Recover HTTP audit exchanges"),
+            "{message}"
+        );
+        assert!(
+            message.contains("unsupported HTTP audit index version"),
+            "{message}"
+        );
+    });
+}
