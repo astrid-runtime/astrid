@@ -1,0 +1,412 @@
+# Hosted principal retirement and native lease lifetime
+
+This continues the [native security contract](hosted-native-security-contract.md).
+
+Native lease issue registers a reservation before checking the requester's live
+directory binding, profile and retirement fence. Registered requesters are
+matched by durable UID. Profile-only management requesters are matched by
+alias. Disable, deletion and failed initialization close matching reservations
+and issued leases. Publication and retirement share a lock. Re-enable requires
+a fresh lease. The disable handler captures the requester before saving the
+alias-keyed profile. It runs the checked profile-save gate under the directory
+read lock, so a mismatched binding prevents the write. The same checked
+comparison selects the scope for retirement. A changed binding with a captured
+UID retires that UID's mounts without including a replacement UID or an
+alias-only management replacement. A matching binding includes the alias's
+management mounts, as deletion does. A captured management-only identity
+continues to match by alias. The proof composes profile-save refusal with
+selection of the captured registered UID and rejection of both replacement
+forms. The native handler test rebinds the alias before the profile commit and
+confirms that the old leases close, the replacement lease survives and the
+replacement profile stays enabled. The pre-drain sample and final directory
+recheck are observations. Enumeration and signalling under the native mount
+locks still need refinement against a concurrent directory change.
+
+The production reservation transitions are checked. A matching retirement
+closes a reservation; a publication claim consumes it. A closed reservation
+cannot publish. The runtime checks that the issue belongs to the current
+kernel and that the issued mount ID and requester match the reserved scope
+before claiming publication. The checked claim releases the selected
+lease only on success. Registry insertion and listener startup take that
+same allocation while the issue lock is held. A rejected issue is dropped.
+Requester retirement uses the checked selection to pass affected live leases
+to sealing and retain those same allocations for drain. Disable acknowledges
+only if cleanup completes, the captured and observed identities agree
+before drain, and the post-drain observation still agrees. A cleanup
+failure leaves the affected lease sealed and available for retry. These observations do not establish
+continuous directory stability between samples.
+Under the issue lock, the verified cleanup consumer selects the same
+drained allocation, forwards it to native resource cleanup, and releases
+its registry slot only after successful cleanup. On failure the sealed lease
+remains registered for retry. Shutdown continues draining the remaining
+leases and records cleanup errors in the same storage custody used for
+finalization. The production adapter applies the same checked sequencing
+step between endpoint, manifest and directory cleanup. Windows also retires
+the manifest transaction lock through that checked sequence, before removing
+the manifest. Each later stage receives the exact selected resource directory.
+A failure returns the preceding error unchanged and skips the next adapter.
+The checked retry step treats a path classified as missing as already cleaned.
+The composed proof preserves the first other error. A Windows regression
+checks that a pending transaction leaves the lock, recovery journal and
+manifest available, and that cleanup can complete after the journal is removed. The cleanup and acknowledgement
+use the same checked subject. A successful acknowledgement identifies the
+drained lease, and the selected registry entry requires both native cleanup
+and exact removal to succeed. The checked removal adapter forwards the mount
+key and allocation to conditional removal. If the registry reports no
+removal, it preserves the refusal and no receipt is issued. Registry
+exclusion, filesystem cleanup and the platform's error classification remain
+native adapter obligations.
+The orderly shutdown proof consumer drains the issuance gate, then seals
+the callback and connection gates of every lease in the snapshot before
+draining any lease. It establishes that no new issuance can enter and
+that both gates on every supplied lease are sealed and empty. The hosted
+runtime makes the mount reservation own its lifecycle work permit through
+publication or rollback. Shutdown requires drain evidence from the same
+kernel gate before collecting the live lease snapshot. The native registry
+uses the reservation lock for publication, removal and snapshot iteration.
+A lease removed before the snapshot has already drained, and no new
+reservation can enter after shutdown seals admission. Verus checks that
+the selection callback receives the kernel carried by the drain consumer.
+The native adapter checks gate identity before invoking it. Its checked snapshot
+consumer passes every selected allocation to callback sealing and forwards
+that same sequence to async retirement. The listener task owns the native
+handle and the only completion sender. It drops the pending accept future,
+seals admission, and joins all connection tasks before dropping the handle
+and releasing the sender. Every accepted connection also carries a
+permit on its own lease's connection gate. The checked admission adapter
+forwards the original accepted stream only with the issuing kernel and the
+permit returned by that gate. The checked start adapter passes those same
+operands and the selected lease to task creation after matching the permit
+against that lease's connection gate. The task owns the matched lease through
+its dispatch loop. A refused stream is passed to the close adapter
+before the listener exits its accept loop. A connection owns its socket ahead
+of that permit in Rust drop order and calls the checked close sequence on
+orderly exit. The checked seal sequence requires the callback gate and the
+connection gate to seal on the same lease before signalling shutdown.
+Revocation waits for drained
+callbacks, listener completion and all connection permits before removing
+the registry entry. The wait takes the receiver selected from the exact lease
+and carries the same allocation into the closure witness. The cleanup transition consumes both drain observations
+and checks their gate identities against the same lease allocation. The
+checked close sequence passes the close adapter's completion value into
+the permit release or listener exit adapter. Native lock coverage, OS handle
+close semantics, Tokio task-join semantics and eventual completion of
+admitted workers remain adapter obligations.
+The corresponding main-side shutdown fix is #2627.
+The lease trace model represents preparation, publication,
+callback admission, explicit revoke, requester retirement and restart for one
+mount identity. Revocation, matching retirement and restart permanently close
+that identity in the model. A verified consumer takes a runtime phase equal to
+the trace prefix and proves the composed dispatcher returns no effect after
+closure, even for authenticated writable access. Establishing that phase
+relation under concurrency is a production refinement obligation.
+The callback refinement uses the production liveness
+and operation admission functions and preserves the supplied lease and operation.
+The callback executor consumes a checked destination choice from the issued
+lease and derives the store from the backing returned with that choice.
+The scope fixes the mount ID, requester identity and logical target at issuance. The backing captures the principal store,
+runtime home and mutation lock at issue. Volume queries use that home.
+Filesystem operations preserve the issued target, lease, operation and access
+class. The checked backend selector routes only writes on the system owner root to
+the admin projection. All other filesystem calls keep the exact issued owner,
+workspace branch or subtree target. The production admin projection uses the
+captured runtime home. The checked backend handoff retains the exact
+backing supplied with that lease and pairs it with the selected operation.
+The system projection's live and recovery paths share a checked namespace
+predicate. On the spelling supplied by the platform adapter it rejects
+noncanonical paths, excluded paths, and ancestors or descendants of the
+protected component names. Platform case folding, exclusion classification,
+and directory-handle operations remain adapter obligations.
+The production receipt publication checks the exact pending edit marker
+when replacing it with the active receipt. The checked sequencing returns
+success only after replacement and flush both succeed. Crash durability still
+depends on the exact-match catalog operation, flush semantics and replay.
+For non-rename recovery the checked receipt decision stops before host repair
+or intent retirement if the observed catalog transition is unexpected. An
+unchanged edit only clears its intent. A repaired edit publishes the active
+receipt for that intent after the native repair completes.
+Directory removal recovery uses a checked selector for the observed native
+operand. A mismatch with the recorded directory identity withholds that
+operand. Unix pathname stability until removal and Windows captured-handle
+deletion semantics remain native obligations.
+Recovery staging cleanup uses a checked decision that withholds any operand
+still catalogued as durable content and preserves the exact uncatalogued
+operand supplied by the native enumeration. Staging scope enforcement and
+catalog stability across removal remain adapter obligations.
+Rename recovery invokes the host move only after the checked catalog
+classifier observes the committed source and destination identities. The
+checked host handoff reports success only after the adapter succeeds for
+the supplied operands. The native adapter's checked branch only selects a
+move with the captured source handle and an unchanged destination. It
+recognizes an already-completed move only when the source is absent and
+the destination has its stamp. Identity observation, path stability during
+the syscall, and the move itself remain adapter obligations.
+On Unix, a checked sequence requires successful syncs of both captured
+parent directories after a new move or recognition of an earlier move.
+The filesystem's sync semantics remain a durability assumption.
+Owner conversion, filesystem construction, confinement,
+host filesystem operations and worker completion require further refinement.
+
+The remaining proof must establish that publication, enumeration of affected
+leases, profile transitions, callback observations and worker completion refine
+those events under concurrency. Restart in this model discards process-local
+authority; recovery must prove that no old listener, worker or credential can
+admit an effect in the replacement daemon. The backing volume described by
+`VolumeInfo` is a distinct target from the mounted subtree.
+
+Status, sync and revoke use the same checked management lease selector.
+The management dispatcher also uses a checked capability combination:
+read-only grants permit cross-owner status and read-only issue, while sync,
+revoke and writable issue need write or full mount authority for cross-owner use.
+It preserves the observed lease and requires either cross-owner authority
+or matching immutable requester identities. An unresolved requester
+confers no owner-local authority. The directory lookup and the capability
+observation still require production refinement. Explicit revoke seals its
+`RuntimeWork` gate. The gate counts admission under a mutex. The close
+future registers for notification before observing the drained state.
+Administrative sync and filesystem callback dispatch move their owned
+callback permit into the same worker as the selected effect and its
+serialization guard. The checked worker contract preserves that pair
+through invocation of the sink. Volume queries carry the callback permit
+with the issued backing and use no serialization guard. The checked worker
+composition returns that exact backing to the volume reader only when the
+retained callback permit and fresh effect permit match the selected lease.
+Callback and backend entry sample expiry under the same work-gate mutex
+that counts admission. The checked transition preserves the count when the
+gate is sealed or the lease has expired. All three workers use checked
+dispatch that invokes the selected target
+only while holding a fresh effect permit from the same lease. The
+blocking closure owns the lease allocation. Both the effect payload and
+the admission call borrow that one allocation. At backend entry, the
+worker checks that the permit belongs to the gate in the payload's lease.
+The verified dispatch invokes the backend only when that comparison
+succeeds. A mismatch produces the stale-lease response.
+The composition with the checked state gate rejects a queued sink after
+sealing. If sealing follows backend admission, the checked composition
+allows the selected sink to finish while both admissions remain counted.
+Neither sealing nor release of the effect permit alone produces drain
+evidence. If other permits remain, releasing this worker leaves their
+count unchanged and withholds the acknowledgement until they drain.
+Dropping the async waiter leaves the guards with the worker. When the
+scheduler discards the queued callback after sealing, its counted release
+leaves peer permits in place and invokes the drain notifier if it is last.
+Mutation accounting is released before its counted callback permit.
+Revocation waits for the counted work before conditionally
+removing the same lease instance from the registry. The checked gate
+produces a drain observation only when it is sealed and empty. The
+checked worker composition uses the runtime's release transition for both
+permits. When no peer remains, the final callback permit release invokes
+the drain notification. The runtime uses this checked transition under the
+same mutex as admission and drain observation. Tokio's notification delivery
+remains an assumption.
+The runtime binds the drain observation to the specific gate, and removal
+requires the observation for the lease being retired. The administrative
+success response takes its mount ID from the completed revocation receipt.
+The receipt proof carries the selected listener's raw channel observation
+through exit classification and both drain checks. On Windows the same
+checked decision requires the endpoint absence witness to name the retired
+lease before either drain can authorize cleanup. The native adapter supplies
+the allocation comparison. A channel value cannot
+authorize cleanup, even when both gates are drained. On orderly shutdown
+the listener uses the checked operation that closes the endpoint before
+releasing its exit sender. The native adapter supplies handle destruction,
+the channel result and the gate identity comparisons.
+Administrative sync takes its success ID from the selected lease only after
+the backend reports success. The composed proof acquires fresh admission
+through the production worker before calling the checked flush and receipt
+helper with that lease's target and backing as separate operands.
+The backing lock is checked independently. A backend error propagates
+without an acknowledgement. The proof requires the completion callback
+to run on the exact worker lease for a successful receipt. The native
+callback clears that
+lease's dirty flag and renews it while the worker still owns admission
+and serialization. Native storage completion and atomic updates supply
+those observations.
+The worker composition checks that a missing permit or a refusal from
+the gate identity comparison yields no sync result. A successful receipt
+requires backend success and the completion callback on the same lease.
+Resource cleanup checks that the entry still points to the drained
+allocation while holding the issue lock. A delayed retirement skips both
+path cleanup and registry removal when another allocation occupies the key.
+The checked transition retains the lease and its mount ID through selection
+and cleanup. It releases the registry slot only after cleanup succeeds.
+The drain and restart proof carries the registry observation through that
+same production function. An absent slot completes idempotently and a
+replacement returns the original refusal. Only the selected allocation
+can require either cleanup or removal, and removal is reached only after
+cleanup succeeds.
+The adapter relies on allocation identity and the issue lock covering both
+path cleanup and registry removal.
+
+| Lifecycle boundary | Production binding | Remaining proof obligation |
+| --- | --- | --- |
+| Publish | `Issue::install` holds the issue lock across registry insertion and listener startup. The production scope check requires matching mount, reservation registry and requester identities. The checked reservation transition transfers the exact selected allocation and its prepared listener together on a matching claim. The checked installation step calls the registry adapter before the listener startup adapter with the same allocation. | A refused reservation returns the exact prepared listener and the checked finish step rolls it back before returning the refusal. Checked preparation preserves bind errors and selects directory-only cleanup when no handle was returned. It returns the exact bound handle to rollback after failed endpoint validation or manifest creation. Relate issue lookup, native map and scheduler behavior, and filesystem adapters to the checked publication event. |
+| Admit and finish | `execute_operation`, `execute_volume` and `sync_lease` pass the owned callback permit to the same checked handoff and acquire fresh effect admission inside the checked worker from the payload's selected lease. The checked call requires a matching permit before handing the held guard and destination to the sink. The handoff forwards the original payload to the scheduler adapter. Filesystem operations and administrative sync require the issued backing's mutex for serialized effects. Successful callback writes mark the lease dirty, and successful sync clears it. Reads and backend errors leave the flag unchanged. Administrative sync emits a receipt only after the flush succeeds. `Drop` releases both permit types. | The checked trace assumes that the scheduler adapter keeps the payload with the queued task when the caller drops the join handle. Relate Tokio's queueing, cancellation and Rust destructor behavior to the counted transitions. Relate the backend's completion result and atomic status update to the checked decision. |
+| Acknowledge | `retire_lease` waits for the callback drain, native listener sender closure, and the connection drain. `remove_retired_lease` checks both native drain witnesses against the selected allocation. The listener closes its endpoint before dropping the sender. The checked listener observation rejects channel values and returns the selected lease only on sender closure. Cleanup requires that lease to match both native drain witnesses. The administrative reply takes the receipt's mount ID. A registry miss can acknowledge an already completed retirement, while a replacement allocation refuses acknowledgement and receives no cleanup. A selected registry entry must report successful conditional removal before the runtime can acknowledge it. | Relate Tokio channel and task behavior, endpoint destruction, and registry locking to the checked count and identity conditions through concurrent retirement. |
+| Restart | `new_mount_authority` gives native boot fresh tables. A stale manifest cannot supply an entry, and the fresh listener uses the credential for its newly issued lease. | Relate production boot and the local transport to the model, including old process exit and the credential comparison assumption. |
+
+Process-projection rollback uses the same checked snapshot sealing step as
+shutdown. It captures the branch, owner and shared leases from the rollback
+record, seals every captured lease before awaiting a drain, and attempts
+retirement for each. A failed resource cleanup leaves its exact sealed lease
+available for retry while peer leases are drained. The scheduler, registry
+observations and filesystem operations remain native adapters.
+
+The drain adapter registers its waiter before reading the count. The checked
+release transition calls the supplied notification adapter when it releases
+the last permit on a sealed gate. The Tokio regression observes the actual
+wakes of two waiters after a third waiter cancels, before polling either
+remaining waiter again. The checked drain loop covers any starting permit
+count and invokes the notifier on the final release from a nonempty sealed
+gate. Delivery for arbitrary scheduler interleavings remains a platform
+refinement obligation.
+
+For a successful mount reply, the checked composition passes the original
+lease, request identity and payload to a transport poll only after the open
+gate and current deadline observation permit it. It then forwards the
+transport result unchanged or obtains the terminal refusal from the
+denial adapter. The native caller maps that refusal to permission denied
+and supplies the mapped gate, clock sample and socket poll. The proof
+passes the supplied clock sample and bound reply poll to the same checked
+observe-and-poll operation used by the native expiry adapter under its
+mutex. A sealed gate leaves the deadline untouched. An expired observation on an open gate
+clears the monotonic cutoff and withholds the reply.
+
+The listener cancellation regression holds an admitted filesystem mutation
+inside the native worker, drops the serving future and drains its accepted
+connection while the worker is still held. It checks that the worker
+retains the backing mutex and mutation count and that revocation waits
+until the worker finishes. The Linux native containment job runs the full
+storage mount suite. Both Windows filesystem matrix targets select the
+cancellation regression explicitly.
+
+The replacement kernel and the restart test fixture use the same
+`new_mount_authority` constructor for empty lease and pending issue tables.
+The constructor accepts no persisted mount data. The checked constructor
+gate returns the original tables only after both
+emptiness observations succeed. Boot fails if either observation fails.
+The native map and its emptiness checks supply those observations.
+The restart test checks the successful management revoke response before
+exiting the old process.
+Its management fixture injects a registered device stamp at the management
+router boundary and checks the reply's request ID, request owner, principal,
+and device registration. The signed-wire handshake remains outside this
+fixture. The replacement
+kernel starts through `Kernel::boot_configured_in_home`, the daemon's
+kernel boot entry point. The test leaves an old manifest on disk and
+checks that both tables
+start empty, the old endpoint stays unavailable, and a fresh writable
+lease rejects the old credential. Issuance creates a fresh random token, and callback
+authentication compares its hash against the hash on the issued lease.
+Before publishing a new mount, the restart regression sends status, sync
+and revoke for the old ID through the management router. Each returns the
+correlated missing-mount error, and both mount tables remain empty. The
+same old-ID requests still fail after publication, while a status request
+for the new ID succeeds. Both the production restart regression and the
+composed Verus consumer carry the ID returned in the retirement acknowledgement
+into the new kernel's management lookup. The Verus trace connects the
+empty-table check to refusal before publication.
+The same regression sends all ten supported callback operations using
+the old credential against the replacement listener over both wire
+versions. Each request returns the fixed unauthorized response. A composed
+proof carries the refused request's identity and the failure built by the
+production wire outcome constructor through V2 conversion and lease binding,
+conditional on distinct credential digests. The replacement credential permits sync even
+on the same V1 connection, and the original stored bytes survive.
+The production management lookup passes the exact requested mount ID to
+the live registry adapter. A miss returns no lease before requester
+authorization can run. If the adapter returns an entry, the checked
+helper passes that exact entry to requester authorization. The proof
+assumes that the native registry adapter reports a miss for an absent ID.
+Status and synchronization then require liveness of that authorized
+entry. The checked decision propagates authorization errors, reports a
+missing entry, and refuses a stale entry. A successful result contains
+the same entry whose liveness was checked. Synchronization still requires
+effect admission at the worker boundary.
+Status renews the lease and renders metadata only while the same lease's
+effect permit is held. The checked renderer refuses a missing or
+mismatched permit. JSON construction, native pointer identity and
+transport delivery remain adapter responsibilities.
+Explicit revocation passes the exact authorized registry entry into
+retirement even when the lease is stale. A missing entry or an
+authorization error prevents retirement. The checked selection is
+separate from the subsequent drain and cleanup acknowledgement.
+After retirement completes, explicit revocation uses the same checked
+receipt validator as shutdown. A match preserves the entire receipt
+for the management response. A receipt naming a different mount returns
+an error.
+The management reply adapter invokes its success renderer with that
+confirmed receipt, or its error renderer with the original failure.
+Verus composes both decisions. JSON projection and delivery to the
+requester remain native adapter responsibilities.
+The boot theorem composes that lookup with the emptiness gate. On a
+successful boot, a lookup of a previous ID before the first mount
+publication returns no lease, provided the native lookup agrees with
+the emptiness observation.
+The checked issuance function returns the original token paired with the
+digest computed from that token. The composition proves successful
+admission on a live writable lease when hashing the returned token again
+produces the same digest and comparison accepts equal digests. Checked
+publication passes the selected state and token together to the manifest
+writer. Success preserves the writer's receipt alongside the exact bound
+listener. A failed write returns its error and rolls back that listener. Native
+validation, manifest creation and installation refusal use the same checked
+close sequence before cleaning the selected resource directory and endpoint.
+The checked installation step takes that prepared pair. It returns the
+receipt only when installation reports success. The reservation separately
+proves that retirement before the claim refuses installation and returns the
+same listener. The checked publication step requires the installation
+adapter to return that exact handle on refusal, and proves rollback
+receives the selected listener.
+Native code supplies token encoding, state construction, manifest
+serialization and the filesystem operations.
+The checked callback gate runs that comparison only on a live lease.
+The callback admission function carries the decoded request ID alongside
+its decision for that exact operation and lease. The native dispatcher
+reuses that ID when constructing either wire-version reply. Framing and
+transport delivery remain native adapter obligations.
+Composing the gate with operation admission shows that a mismatch on a
+fresh writable lease cannot admit any operation, including a write.
+The restart argument depends on termination of the old process and its
+in-process workers, and on the token generator and hash assumptions.
+The checked restart composition joins the admitted effect, callback workers
+and connection handlers. It drains callbacks before connections and binds
+both drain observations to the exact retiring mount ID and lease. The
+native adapter also waits for listener exit before observing the connection
+drain. The composition requires cleanup and confirmed removal for that
+lease and rejects the old credential at a replacement listener under
+those assumptions. The production credential check hashes the supplied
+token and compares that digest with the replacement's issued digest. The
+proof obtains the installed digest from the checked issuance helper, then
+follows the original V2 request ID, credential and operation through
+decoding and admission. Distinct digest bytes yield an unauthorized result
+on the live replacement before dispatch chooses an operation. The restart
+consumer also carries the confirmed revocation ID through fresh table
+admission and checks the missing-ID refusal. For the old credential on the
+replacement listener, it calls the shared production reply builder for the
+selected V1 or V2 response. It checks the protocol version, listener and
+request ID, the `unauthorized` code and the exact diagnostic. The native
+reader and proof use the same selector to map the decoded protocol number
+to the request parser and reply version. Every other number is refused
+before dispatch. JSON decoding and transport delivery remain native
+adapter obligations.
+The proof assumes native hash and token generation behavior and correctness
+of the constant-time comparison.
+After acknowledgement, the old gate remains sealed and empty for any
+number of later attempts to admit a backend operation or poll a reply.
+Before sealing, the checked reply classifier permits only the exact fixed
+stale failure to bypass the idle deadline. Other failures, including those
+with the same code and a different message, still require a live lease.
+The production writer classifies both wire envelopes through the shared
+checked method. The restart refusal requires a live replacement lease
+and an open callback gate at each poll. The proof invokes the same
+deadline transition as the native writer, using its sampled monotonic
+and wall-clock observations. A closed callback gate leaves the deadline
+unchanged. An invalid sample at an open gate expires the lease before
+the transport callback can run. The native work guard spans the expiry
+check and synchronous poll, and the expiry guard spans that poll.
+The proof relies on the native mutex and clock adapters, and OS delivery
+remains open.
+Prior filesystem effects and their recovery follow the storage durability
+contract. The remaining refinement connects these runtime observations,
+including worker permit lifetimes, to the verified lease trace.

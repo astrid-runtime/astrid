@@ -1,0 +1,42 @@
+"""Receipt consumers for hosted local egress."""
+
+from pathlib import Path
+
+from .common import replace_once
+
+
+def defects():
+    egress = Path("crates/astrid-capsule/src/engine/wasm/host/egress_reply.rs")
+    egress_trace = Path("verification/hosted_egress_reply.rs")
+    for name, original, changed, target in [
+        ("writes on denial", "_ => {},", "_ => writer.install(Store::Session, target)?,", egress),
+        ("loses a profile failure", "Decision::Always if has_profile => writer.install(Store::Profile, target)?,",
+         "Decision::Always if has_profile => { let _ = writer.install(Store::Profile, target); },", egress),
+        ("routes a cache-free persistent grant to disk", "Decision::Always => writer.install(Store::Session, target)?,",
+         "Decision::Always => writer.install(Store::Profile, target)?,", egress),
+        ("routes a session grant to disk", "Decision::Session => writer.install(Store::Session, target)?,",
+         "Decision::Session => writer.install(Store::Profile, target)?,", egress),
+        ("loses the unchanged history for one shot", "None => final(writer).attempts() == old(writer).attempts() && out == Ok(decision)",
+         "None => out == Ok(decision)", egress_trace),
+        ("loses which endpoint was written", "final(writer).attempts() == old(writer).attempts().push((store,target))\n                &&",
+         "final(writer).attempts().len() == old(writer).attempts().len()+1\n                &&", egress_trace),
+    ]:
+        yield (
+            f"local egress reply {name}", egress,
+            lambda s, a=original, b=changed: replace_once(s, a, b), target,
+        )
+    yield (
+        "local egress reply ignores profile device refusal", egress_trace,
+        lambda s: replace_once(
+            s,
+            "match self.profile_devices {",
+            "match None::<[bool;2]> {",
+        ),
+        egress,
+    )
+    allowance_usage = Path("crates/astrid-approval/src/allowance/usage.rs")
+    yield (
+        "allowance insertion inverts the retirement fence", allowance_usage,
+        lambda s: replace_once(s, "    if fenced(held,&allowance) {", "    if !fenced(held,&allowance) {"),
+        allowance_usage,
+    )

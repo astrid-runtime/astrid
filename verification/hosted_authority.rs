@@ -911,6 +911,7 @@ mod hosted_mount_reply_progress;
 mod hosted_mount_admission;
 mod hosted_shutdown_outcomes;
 mod hosted_shutdown_collection;
+mod hosted_mount_shutdown_errors;
 #[path = "../crates/astrid-kernel/src/kernel_router/install/env_edit.rs"]
 mod install_env_edit;
 #[path = "../crates/astrid-storage/src/capsule_registry/install_attempt/decision.rs"]

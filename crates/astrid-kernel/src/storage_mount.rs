@@ -50,6 +50,11 @@ use lease_authority::{
     LeaseAuthority, LeaseTarget, resolve_owner,
     subtree::{BoundSubtree, Subtree},
 };
+#[cfg(unix)]
+mod private_resources;
+#[cfg(unix)]
+use private_resources::{private_mount_resource_path, private_mount_resource_root};
+
 mod requester_lifecycle;
 use requester_lifecycle::{Issue, Requester};
 pub(crate) use requester_lifecycle::{PendingMountIssues, retire_disabled_alias, retire_requester};
@@ -906,23 +911,6 @@ fn remove_drained_lease(
         },
     )
     .map(|mount_id| MountRevocation { mount_id })
-}
-
-#[cfg(unix)]
-fn private_mount_resource_root() -> PathBuf {
-    #[cfg(target_os = "macos")]
-    let temporary_root = "/private/tmp";
-    #[cfg(not(target_os = "macos"))]
-    let temporary_root = "/tmp";
-    PathBuf::from(temporary_root).join(format!("astrid-mounts-{}", nix::unistd::getuid()))
-}
-
-#[cfg(unix)]
-fn private_mount_resource_path(mount_id: StorageMountId) -> Result<PathBuf, String> {
-    let root = private_mount_resource_root();
-    astrid_core::platform_fs::ensure_private_directory(&root)
-        .map_err(|error| format!("create private mount resource root: {error}"))?;
-    Ok(root.join(mount_id.to_string()))
 }
 
 #[cfg(test)]

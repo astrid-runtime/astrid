@@ -381,6 +381,7 @@ INPUTS = [
     Path("verification/hosted_mount_admission.rs"),
     Path("verification/hosted_shutdown_outcomes.rs"),
     Path("verification/hosted_shutdown_collection.rs"),
+    Path("verification/hosted_mount_shutdown_errors.rs"),
     Path("verification/hosted_projection_diagnostic.rs"),
     Path("crates/astrid-uplink/src/native/transport_identity.rs"),
     Path("crates/astrid-events/src/bus/publication.rs"),

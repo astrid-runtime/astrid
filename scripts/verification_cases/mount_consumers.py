@@ -98,11 +98,11 @@ def consumer_defects():
             "                && *final(index) as int == *old(index) as int + 1,",
             "                && true,",
         ),
-        Path("verification/hosted_shutdown_collection.rs"),
+        Path("verification/hosted_mount_shutdown_errors.rs"),
     )
     yield (
         "retained finalization may reorder or lose sealed mount errors",
-        Path("verification/hosted_shutdown_collection.rs"),
+        Path("verification/hosted_mount_shutdown_errors.rs"),
         lambda text: replace_once(
             text,
             "    ensures failures@ == Seq::new(receipts@.len(), |i: int|\n"
@@ -120,7 +120,7 @@ def consumer_defects():
             "            && both.ensures((error,prior), reported),",
             "            && true,",
         ),
-        Path("verification/hosted_shutdown_collection.rs"),
+        Path("verification/hosted_mount_shutdown_errors.rs"),
     )
     yield (
         "Cancelled Windows retirement may discard the endpoint observation error",
