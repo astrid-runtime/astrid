@@ -482,4 +482,51 @@ fn fold_validated_children<V>(
     true
 }
 
+/// A successful branch exit replaces the two child rows with their exact join.
+fn fold_catalog_ranges<T>(
+    results:&mut std::collections::BTreeMap<crate::ObjectId,crate::catalog_summary::ValidatedRange<T>>,
+    left:crate::ObjectId,right:crate::ObjectId,parent:crate::ObjectId,
+) -> (out:bool)
+    requires vstd::std_specs::btree::btree_map_inv(old(results)),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        left != right,
+    ensures vstd::std_specs::btree::btree_map_inv(final(results)),
+        out ==> ({
+            let before = old(results)@;
+            let l = before[left];
+            let r = before[right];
+            let joined = final(results)@[parent];
+            &&& before.contains_key(left) && before.contains_key(right)
+            &&& final(results)@ == before.remove(right).remove(left).insert(parent,joined)
+            &&& joined.min == l.min && joined.max == r.max
+            &&& joined.summary.logical_bytes == l.summary.logical_bytes + r.summary.logical_bytes
+            &&& joined.summary.quota_bytes == l.summary.quota_bytes + r.summary.quota_bytes
+            &&& joined.summary.entries == l.summary.entries + r.summary.entries
+        }),
+{
+    let Some(r) = crate::catalog_leaf_reference::take_validation(results,right) else {return false};
+    let Some(l) = crate::catalog_leaf_reference::take_validation(results,left) else {return false};
+    let Some(joined) = crate::catalog_summary::ValidatedRange::join(l,r) else {return false};
+    crate::catalog_leaf_reference::record_validation(results,parent,joined);
+    true
+}
+
+/// A branch can publish validation once its join is the only outstanding row.
+fn finish_catalog_range<T>(
+    results:&mut std::collections::BTreeMap<crate::ObjectId,crate::catalog_summary::ValidatedRange<T>>,
+    root:crate::catalog_summary::CatalogRoot,
+) -> (out:Option<crate::catalog_summary::CatalogValidation>)
+    requires vstd::std_specs::btree::btree_map_inv(old(results)),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+    ensures vstd::std_specs::btree::btree_map_inv(final(results)),
+        final(results)@ == old(results)@.remove(root.object),
+        out == if old(results)@.dom() == Set::empty().insert(root.object)
+                && old(results)@[root.object].summary == root.summary {
+            Some(crate::catalog_summary::CatalogValidation {root:Some(root.object),summary:root.summary})
+        } else { None },
+{
+    let range = crate::catalog_leaf_reference::take_validation(results,root.object)?;
+    root.finish_validation(results.is_empty(),range.summary)
+}
+
 }
