@@ -443,8 +443,11 @@ pub(super) fn execute_blocking(
             if current_length == length {
                 return Ok(StorageFilesystemSuccessV1::Written(length));
             }
-            range::replace(filesystem, &path, &original, length, length, &[])?;
-            Ok(StorageFilesystemSuccessV1::Written(length))
+            super::lease_authority::callback::acknowledge_replacement(
+                range::replace(filesystem, &path, &original, length, length, &[]),
+                length,
+                |_, length| StorageFilesystemSuccessV1::Written(length),
+            )
         },
         StorageFilesystemOperationV1::Create { path, kind } => {
             let path = FilesystemPath::new(path)?;
@@ -502,8 +505,11 @@ fn write_range(
     {
         return Ok(StorageFilesystemSuccessV1::Written(end_offset));
     }
-    range::replace(filesystem, &path, &original, updated_length, offset, data)?;
-    Ok(StorageFilesystemSuccessV1::Written(updated_length))
+    super::lease_authority::callback::acknowledge_replacement(
+        range::replace(filesystem, &path, &original, updated_length, offset, data),
+        updated_length,
+        |_, length| StorageFilesystemSuccessV1::Written(length),
+    )
 }
 
 fn map_workspace_error(error: astrid_storage::WorkspaceBranchError) -> FilesystemError {

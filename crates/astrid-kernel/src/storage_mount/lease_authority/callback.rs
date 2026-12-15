@@ -154,6 +154,21 @@ pub(crate) fn publish_replacement<P,R,E,Gap,Publish>(
     publish(path,old,new,offset,data)
 }
 
+/// Render a write acknowledgement only from a successful publication.
+pub(crate) fn acknowledge_replacement<R,E,A,Reply>(
+    publication:Result<R,E>,length:u64,acknowledge:A,
+) -> (out:Result<Reply,E>)
+    where A:FnOnce(R,u64)->Reply,
+    requires publication matches Ok(root) ==> acknowledge.requires((root,length)),
+    ensures match publication {
+        Ok(root) => out matches Ok(reply) && acknowledge.ensures((root,length),reply),
+        Err(error) => out == Err(error),
+    },
+{
+    let root = publication?;
+    Ok(acknowledge(root,length))
+}
+
 /// Borrow the exact patch bytes selected for the next stream span.
 #[expect(clippy::arithmetic_side_effects, reason = "Verus checks the slice end fits in usize")]
 pub(crate) fn patch_bytes(data: &[u8], start: usize, count: usize) -> (bytes: &[u8])

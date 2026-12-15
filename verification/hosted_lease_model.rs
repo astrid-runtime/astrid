@@ -47,18 +47,27 @@ fn replacement_stream_span_advances(
 }
 
 // Publication must acknowledge the exact selected replacement or propagate failure.
-fn mount_replacement_reports_publication<P,R>(
-    path:&P,held:crate::ObjectId,span:(u64,u64,u64),data:&[u8],budget:u64,result:Result<R,u8>,
-) -> (out:Result<R,u8>)
+fn mount_replacement_reports_publication<P>(
+    path:&P,held:crate::ObjectId,span:(u64,u64,u64),data:&[u8],budget:u64,
+    result:Result<crate::RootState,u8>,
+) -> (out:Result<(crate::RootState,u64),u8>)
     ensures out == if (if span.2 <= span.1 {span.2} else {span.1}) as int
-        <= span.0 as int + budget as int {result} else {Err(1)},
+        <= span.0 as int + budget as int {
+            match result { Ok(root) => Ok((root,span.1)), Err(error) => Err(error) }
+        } else {Err(1)},
 {
-    storage_callback::publish_replacement(&(path,held),span,data,budget,
+    let receipt = storage_callback::publish_replacement(&(path,held),span,data,budget,
         || -> (error:u8) ensures error == 1 { 1 },
-        |target:&(&P,crate::ObjectId),old:u64,new:u64,offset:u64,patch:&[u8]| -> (out:Result<R,u8>)
+        |target:&(&P,crate::ObjectId),old:u64,new:u64,offset:u64,patch:&[u8]|
+            -> (out:Result<crate::RootState,u8>)
             requires *target == (path,held), (old,new,offset) == span, patch == data,
             ensures out == result,
-        { result })
+        { result });
+    storage_callback::acknowledge_replacement(receipt,span.1,
+        |root:crate::RootState,n:u64| -> (reply:(crate::RootState,u64))
+            ensures reply == (root,n),
+        { (root,n) },
+    )
 }
 
 // The final attempt may publish only over the held object's identity.
