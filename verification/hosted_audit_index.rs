@@ -287,6 +287,39 @@ proof fn indexed_prefix_needs_no_cursor(keys:Seq<String>,cursor:&str,limit:nat)
     assert(page(keys,None,limit) == seq![keys.last()] + page(rest,None,(limit-1) as nat));
 }
 
+/// A positive-size continuation reports end-of-index exactly after the
+/// final key in the supplied snapshot has been processed.
+proof fn indexed_continuation_exhausted(
+    keys:Seq<String>, remaining:int, cursor:&str, limit:nat,
+)
+    requires descending_index(keys), 0 <= remaining < keys.len(), limit > 0,
+        cursor.spec_bytes() == vstd::utf8::encode_utf8(keys[remaining]@),
+    ensures (crate::kv_page::page(keys,Some(cursor),limit).len() == 0) == (remaining == 0),
+{
+    use crate::kv_page::{eligible,page};
+    indexed_page_after_processed_key(keys,remaining,cursor,limit);
+    let rest = keys.take(remaining);
+    if remaining > 0 {
+        assert(eligible(rest.last(),None));
+        assert(page(rest,None,limit)
+            == seq![rest.last()] + page(rest.drop_last(),None,(limit-1) as nat));
+    }
+}
+
+/// With no cursor, a positive-size first page is empty exactly when the
+/// supplied snapshot is empty.
+proof fn indexed_first_page_exhausted(keys:Seq<String>,limit:nat)
+    requires limit > 0,
+    ensures (crate::kv_page::page(keys,None,limit).len() == 0) == (keys.len() == 0),
+{
+    use crate::kv_page::{eligible,page};
+    if keys.len() > 0 {
+        assert(eligible(keys.last(),None));
+        assert(page(keys,None,limit)
+            == seq![keys.last()] + page(keys.drop_last(),None,(limit-1) as nat));
+    }
+}
+
 /// Startup retains every verified receipt in the page and refuses a bad receipt.
 fn verified_pending_receipts(entries:Vec<u64>,bad:u64) -> (out:Result<Vec<u64>,u8>)
     ensures out matches Ok(page) ==> page == entries && !entries@.contains(bad),

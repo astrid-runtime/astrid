@@ -259,8 +259,10 @@ carries the original row and advances its cursor only after the update succeeds.
 A failed replay or rebuild prevents version publication. The proof composes
 these checks over supplied rows and update results. For a supplied strictly
 ordered key snapshot, a continuation page is exactly a page of the remaining
-keys, excluding the last processed key and all its predecessors. The proof
-still needs to bind that snapshot and the legacy enumeration to the complete
+keys, excluding the last processed key and all its predecessors. With a
+positive page limit, the first page is empty exactly for an empty snapshot,
+and a continuation is empty exactly after the final key. The proof still
+needs to bind that snapshot and the legacy enumeration to the complete
 persisted session history.
 
 Pending audit recovery decodes canonical index key text through the checked UUID codec. A legacy spelling is parsed from the same bytes. The runtime carries the decoded identity across the primary receipt lookup and passes it to the checked retention gate. The gate retains the original row only when the receipt ID matches and the request still requires a completion.

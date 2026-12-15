@@ -97,6 +97,13 @@ def audit_index_binding():
         ),
         consumer,
     )
+    yield (
+        "audit index continuation can report exhaustion with one row remaining", consumer,
+        lambda text: replace_once(
+            text, "== (remaining == 0),", "== (remaining <= 1),",
+        ),
+        consumer,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),
