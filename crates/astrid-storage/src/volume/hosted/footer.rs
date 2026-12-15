@@ -32,6 +32,48 @@ impl Boundary {
     }
 }
 
+pub(super) trait Output {
+    type Error;
+    spec fn image(&self) -> Seq<u8>;
+    spec fn position(&self) -> int;
+    spec fn backing(&self) -> int;
+
+    fn truncate(&mut self,end:u64) -> (out:Result<(),Self::Error>)
+        ensures final(self).backing()==old(self).backing(),
+            out.is_ok() && end<=old(self).image().len()
+                ==> final(self).image()==old(self).image().take(end as int);
+
+    fn seek_to(&mut self,end:u64) -> (out:Result<(),Self::Error>)
+        ensures final(self).backing()==old(self).backing(),
+            out.is_ok() ==> final(self).position()==end && final(self).image()==old(self).image();
+
+    fn write_bytes(&mut self,bytes:&[u8]) -> (out:Result<(),Self::Error>)
+        ensures final(self).backing()==old(self).backing(),
+            out.is_ok() && old(self).position()==old(self).image().len()
+                ==> final(self).image()==old(self).image()+bytes@
+                    && final(self).position()==final(self).image().len();
+}
+
+/// Replace the old tail with the footer belonging to the selected boundary.
+pub(super) fn write<S:Output,F:FnOnce(&[u8;32])->[u8;32]>(sink:&mut S,boundary:&Boundary,hash:F)
+    -> (out:Result<(),S::Error>)
+    requires boundary.end<=old(sink).image().len(),
+        forall|prefix:&[u8;32]| #[trigger] hash.requires((prefix,)),
+    ensures final(sink).backing()==old(sink).backing(),
+        out.is_ok() ==> exists|prefix:[u8;32],digest:[u8;32]| #[trigger] hash.ensures((&prefix,),digest)
+            && prefix@==MAGIC@+boundary.fields()
+            && final(sink).image()==old(sink).image().take(boundary.end as int)+prefix@+digest@
+            && final(sink).position()==boundary.end as int+WIDTH,
+{
+    let prefix=boundary.prefix();
+    let digest=hash(&prefix);
+    sink.truncate(boundary.end)?;
+    sink.seek_to(boundary.end)?;
+    sink.write_bytes(&prefix)?;
+    sink.write_bytes(&digest)?;
+    Ok(())
+}
+
 fn word(footer:&[u8;WIDTH],at:usize) -> (out:u64)
     requires at as int+8<=WIDTH,
     ensures out==vstd::bytes::spec_u64_from_le_bytes(footer@.subrange(at as int,at as int+8)),

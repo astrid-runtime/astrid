@@ -12,6 +12,8 @@ def consumer_defects():
         ("position", " || boundary.end!=offset", ""),
         ("checkpoint extent", " || boundary.checkpoint>=boundary.end", ""),
         ("checksum", "footer[32..]!=digest || ", ""),
+        ("write position", "sink.seek_to(boundary.end)?;", "sink.seek_to(0)?;"),
+        ("written checksum", "sink.write_bytes(&digest)?;", "sink.write_bytes(&prefix)?;"),
     ]:
         yield (
             f"hosted volume footer loses {label}", footer,

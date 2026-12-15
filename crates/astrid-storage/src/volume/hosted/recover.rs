@@ -93,18 +93,31 @@ pub(super) fn write_footer(
     if last_commit_offset == 0 {
         return Err(invalid_transition("volume footer has no commit"));
     }
-    let prefix = Boundary {
-        checkpoint: last_commit_offset,
-        end: durable_len,
-        sequence,
+    footer::write(
+        file,
+        &Boundary {
+            checkpoint: last_commit_offset,
+            end: durable_len,
+            sequence,
+        },
+        footer_checksum,
+    )
+}
+
+impl footer::Output for File {
+    type Error = io::Error;
+
+    fn truncate(&mut self, end: u64) -> io::Result<()> {
+        self.set_len(end)
     }
-    .prefix();
-    let checksum = footer_checksum(&prefix);
-    file.set_len(durable_len)?;
-    file.seek(SeekFrom::Start(durable_len))?;
-    file.write_all(&prefix)?;
-    file.write_all(&checksum)?;
-    Ok(())
+
+    fn seek_to(&mut self, end: u64) -> io::Result<()> {
+        self.seek(SeekFrom::Start(end)).map(|_| ())
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.write_all(bytes)
+    }
 }
 
 fn recover_from_footer(file: &File) -> io::Result<Option<Recovery>> {
