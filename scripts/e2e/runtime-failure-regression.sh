@@ -23,8 +23,9 @@ run_forced_failure_staging_regression() {
   mkdir -p "$ASTRID_HOME/log"
   printf 'forced log regression\n' > "$planted_log"
   printf 'forced open-fd regression\n' > "$held_log"
-  # Stand in for a live daemon: a process that keeps an unlinked log open.
-  bash -c 'exec 9<"$1" && rm -f "$1" && exec sleep 60' _ "$held_log" &
+  # Stand in for a live daemon: a process that keeps an unlinked log open
+  # for append, the mode the daemon's tracing log is written in.
+  bash -c 'exec 9>>"$1" && rm -f "$1" && exec sleep 60' _ "$held_log" &
   DAEMON_PID=$!
   # Its exit status is not evidence; only the capture order is under test.
   disown "$DAEMON_PID" 2>/dev/null || true
