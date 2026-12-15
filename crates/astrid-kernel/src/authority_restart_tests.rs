@@ -1,6 +1,6 @@
 //! Capability authority across abrupt exit and reopen of hosted storage.
 
-use astrid_approval::{Allowance, AllowanceId, AllowancePattern, AllowanceStore};
+use astrid_approval::{Allowance, AllowanceId, AllowancePattern, AllowanceStore, SensitiveAction};
 use astrid_capabilities::{
     AuditEntryId, CapabilityError, CapabilityStore, CapabilityToken, ResourcePattern, TokenScope,
 };
@@ -13,6 +13,13 @@ use std::sync::Arc;
 
 const CHILD_HOME: &str = "ASTRID_AUTHORITY_RESTART_TEST_HOME";
 const CRASH_AFTER_COMMIT_EXIT: i32 = 74;
+
+fn process_local_session_action() -> SensitiveAction {
+    SensitiveAction::McpToolCall {
+        server: "test".to_owned(),
+        tool: "session-only".to_owned(),
+    }
+}
 
 #[tokio::test]
 #[ignore = "internal subprocess for the hosted authority restart test"]
@@ -57,6 +64,19 @@ async fn commit_authority_changes_and_exit_without_shutdown() {
         .guard_legacy_alias_deletion(retiring_alias)
         .await
         .unwrap();
+
+    let session_owner = PrincipalId::default();
+    let allowances = AllowanceStore::new();
+    allowances
+        .add_allowance(super::authority_recovery_tests::test_allowance(
+            &session_owner,
+        ))
+        .unwrap();
+    assert!(
+        allowances
+            .find_matching(&session_owner, &process_local_session_action(), None)
+            .is_some()
+    );
 
     let mut stdout = std::io::stdout().lock();
     writeln!(
@@ -136,6 +156,16 @@ async fn hosted_token_revocation_and_consumption_survive_storage_reopen() {
     )
     .unwrap();
     assert_eq!(allowances.count_for(&retiring_alias), 0);
+    assert!(
+        allowances
+            .find_matching_and_consume(
+                &PrincipalId::default(),
+                &process_local_session_action(),
+                None,
+            )
+            .is_none(),
+        "abrupt exit cannot restore authority from a previous session",
+    );
     assert!(allowances.add_allowance(allowance).is_err());
     assert!(reopened.is_principal_retiring(&retiring_alias).await);
     assert!(matches!(
