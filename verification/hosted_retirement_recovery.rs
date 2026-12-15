@@ -379,7 +379,8 @@ verus! {
 // Ownership of both stores must stay inside recovery until replay succeeds.
 struct StartupStores {
     inner:Stores,
-    // Model a store error for this alias after the capability fence has closed.
+    // Select a recovered alias whose allowance access fails after capability fencing.
+    unavailable:Option<u64>,
     failed:Option<u64>,
     calls:Ghost<Seq<(u64,Option<u64>)>>,
 }
@@ -390,7 +391,7 @@ impl RetirementSink<u64> for StartupStores {
     type Bucket = u64;
 
     closed spec fn valid(&self) -> bool {
-        (forall|i:int| 0 <= i < self.calls@.len() && (#[trigger] self.calls@[i]).1.is_some() ==> self.calls@[i].1 == Some(self.calls@[i].0)) && self.inner.valid() && (self.failed.is_some() ==> self.failed == Some(7u64))
+        (forall|i:int| 0 <= i < self.calls@.len() && (#[trigger] self.calls@[i]).1.is_some() ==> self.calls@[i].1 == Some(self.calls@[i].0)) && self.inner.valid()
     }
     closed spec fn failure(&self) -> Option<u64> {self.failed}
     closed spec fn history(&self) -> Seq<(u64,Option<u64>)> {self.calls@}
@@ -398,7 +399,7 @@ impl RetirementSink<u64> for StartupStores {
 
     fn restore(&mut self,k:u64) -> (r:Result<(),u64>) {
         let receipt = crate::principal_fences::restore_capability(&mut self.inner.capabilities,k);
-        let grants = if k == 7 {Err(k)} else {Ok(&mut self.inner.grants)};
+        let grants = if self.unavailable == Some(k) {Err(k)} else {Ok(&mut self.inner.grants)};
         if let Err(e) = crate::principal_fences::restore_accessible_allowances(
             receipt,Ok(&mut self.inner.allowances),grants,
         ) {
@@ -450,7 +451,7 @@ fn publish_startup(read:Result<BTreeMap<u64,Reservation>,u64>,directory:&HashMap
         requires stores.valid(),stores.failed.is_none(),btree_map_wf(&rows),
         ensures match out {
             Ok((cap,pair,devices)) => restored_handles(cap,pair,devices,rows@,directory@,stores),
-            Err(e) => e == 7 && crate::recovery::reserved(rows@,directory@,e),
+            Err(e) => crate::recovery::reserved(rows@,directory@,e),
         },
     {
         let mut active = stores;
@@ -489,7 +490,7 @@ fn publish_startup(read:Result<BTreeMap<u64,Reservation>,u64>,directory:&HashMap
                 assert forall|a:u64| #[trigger] shared_authority(*cap,*pair,devices,a) ==
                     if crate::recovery::reserved(rows@,directory@,a) {(true,true,true,None)} else {private.authority(a)} by {};
             },
-            Err(e)=>{assert(e==7 && crate::recovery::reserved(rows@,directory@,e));},
+            Err(e)=>{assert(crate::recovery::reserved(rows@,directory@,e));},
         }
     } }
 }
@@ -575,7 +576,7 @@ fn published_fresh_boot_refuses_session_egress(
         Err(error) => out == Err(error),
         Ok(rows) => match out {
             Ok(allowed) => !allowed,
-            Err(error) => error == 7 && crate::recovery::reserved(rows@,directory@,error),
+            Err(error) => crate::recovery::reserved(rows@,directory@,error),
         },
     },
 {
@@ -586,7 +587,7 @@ fn published_fresh_boot_refuses_session_egress(
             ensures match restored {
                 Ok((_,allowances,_)) => hash_set_inv(&allowances.0) && hash_map_inv(&allowances.1)
                     && allowances.1@.dom().is_empty(),
-                Err(error) => error == 7 && crate::recovery::reserved(rows@,directory@,error),
+                Err(error) => crate::recovery::reserved(rows@,directory@,error),
             },
         {
             let mut active = stores;
