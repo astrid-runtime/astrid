@@ -203,8 +203,8 @@ def consumer_defects():
         Path("verification/hosted_mount_admission.rs"),
         lambda text: replace_once(
             text,
-            "    ensures receipt == match endpoint {\n        Err(error) => Err(error),\n        Ok(()) =>",
-            "    ensures endpoint.is_ok() ==> receipt == match endpoint {\n        Err(error) => Err(error),\n        Ok(()) =>",
+            "    ensures receipt == match endpoint {\n        Err(error) => Err(error),\n        Ok(endpoint_lease) =>",
+            "    ensures endpoint.is_ok() ==> receipt == match endpoint {\n        Err(error) => Err(error),\n        Ok(endpoint_lease) =>",
         ),
         Path("verification/hosted_shutdown_collection.rs"),
     )

@@ -139,6 +139,31 @@ fn windows_probe_receives_the_selected_lease_endpoint(lease: &(u64, u64)) -> (se
     )
 }
 
+// The completed probe must have been constructed for this lease's callback
+// path before its result can supply an endpoint witness.
+fn windows_endpoint_witness<E>(
+    lease: &(u64, u64), launch: impl FnOnce(u64) -> u64,
+    observe: impl FnOnce(u64) -> Result<(), E>,
+) -> (witness: Result<&(u64, u64), E>)
+    requires
+        launch.requires((lease.1,)),
+        forall|work: u64| #[trigger] launch.ensures((lease.1,), work) ==> observe.requires((work,)),
+    ensures
+        exists|work: u64, outcome: Result<(), E>|
+            #[trigger] launch.ensures((lease.1,), work) && #[trigger] observe.ensures((work,), outcome)
+            && witness == match outcome { Ok(()) => Ok(lease), Err(error) => Err(error) },
+{
+    let (selected, work) = crate::mount_retirement::select_endpoint_probe(
+        lease,
+        |lease: &(u64, u64)| -> (path: u64) ensures path == lease.1 { lease.1 },
+        launch,
+    );
+    assert(launch.ensures((lease.1,), work));
+    let outcome = observe(work);
+    assert(observe.ensures((work,), outcome));
+    crate::mount_retirement::endpoint_observed(outcome, selected)
+}
+
 // An individual probe cannot authorize removal on presence or error.
 fn windows_pipe_probe_hands_off_absence(
     observation: Result<bool,u8>, lease:u64,
@@ -171,7 +196,7 @@ fn windows_endpoint_observation_preserves_drain(
 // Compose the Windows wait gate with the same receipt path used after
 // native drain. Success still requires matching observations for this lease.
 pub(super) fn windows_mount_revocation_receipt<V>(
-    endpoint: Result<(), String>, endpoint_lease: u64, callbacks: &State, connections: &State,
+    endpoint: Result<u64, String>, callbacks: &State, connections: &State,
     callback_matches: bool, connection_matches: bool,
     id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
     drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool,
@@ -179,7 +204,7 @@ pub(super) fn windows_mount_revocation_receipt<V>(
 ) -> (receipt: Result<u64, String>)
     ensures receipt == match endpoint {
         Err(error) => Err(error),
-        Ok(()) => if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
+        Ok(endpoint_lease) => if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
             || !callback_matches || !connection_matches || endpoint_lease != lease || exit.is_ok() || listener != lease {
                 Err(drain_error)
             } else {
@@ -194,8 +219,7 @@ pub(super) fn windows_mount_revocation_receipt<V>(
             },
     },
 {
-    let (listener, connections) =
-        crate::mount_retirement::endpoint_observed(endpoint, (listener, connections))?;
+    let endpoint_lease = endpoint?;
     crate::hosted_runtime_work::native_mount_revocation_receipt(
         callbacks, connections, callback_matches, connection_matches, endpoint_lease == lease, id, lease, listener,
         exit, current, drain_error, replaced, cleanup, removed, removal_error,

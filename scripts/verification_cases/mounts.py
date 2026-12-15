@@ -356,12 +356,21 @@ def defects():
             ),
         ),
         (
+            "Windows endpoint witness disregards the selected probe completion",
+            Path("verification/hosted_mount_admission.rs"),
+            lambda text: replace_once(
+                text,
+                "crate::mount_retirement::endpoint_observed(outcome, selected)",
+                "crate::mount_retirement::endpoint_observed(Ok(()), selected)",
+            ),
+        ),
+        (
             "administrative mount receipt substitutes the selected lease for the endpoint witness",
             Path("verification/hosted_shutdown_collection.rs"),
             lambda text: replace_once(
                 text,
-                "endpoint, endpoint_lease, callbacks, connections, callback_matches, connection_matches,",
-                "endpoint, lease, callbacks, connections, callback_matches, connection_matches,",
+                "Ok(()) => Ok(endpoint_lease),",
+                "Ok(()) => Ok(lease),",
             ),
         ),
         (
