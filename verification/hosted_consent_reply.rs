@@ -434,6 +434,18 @@ fn second_command_write_preserves_first_owner(
     (status,after_next)
 }
 
+/// The proof's audit observation distinguishes a store denial from session approval.
+fn recorded_command_reply(decision:Decision, written:Result<(),Error>)
+    -> (out:Result<Decision,Error>)
+    ensures out == match written { Err(error) => Err(error), Ok(()) => Ok(decision) },
+{
+    consent_reply::finish_session(decision,written,
+        |reply:Result<Decision,&Error>| -> (observed:Decision)
+            ensures observed == match reply { Err(_) => Decision::Deny, Ok(scope) => scope },
+        { match reply { Err(_) => Decision::Deny, Ok(scope) => scope } },
+    )
+}
+
 fn require_exact_approval_wait_event<'a,E>(
     event: &'a E, principal: &[u8], owner: u128, request: &[u8],
     stamp: impl FnOnce(&'a E) -> (Option<&'a [u8]>,Option<u128>,Option<&'a [u8]>),

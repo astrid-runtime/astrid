@@ -82,6 +82,35 @@ pub(super) fn install_command_allowance<P,F,W,A,E>(
     out
 }
 
+/// A session writer failure records a refusal before it can produce a grant.
+pub(super) fn finish_session<D,R,E>(
+    decision:D, written:Result<(),E>,
+    record:impl FnOnce(Result<D,&E>)->R,
+) -> (out:Result<R,E>)
+    requires match written {
+        Err(error) => record.requires((Err(&error),)),
+        Ok(()) => record.requires((Ok(decision),)),
+    },
+    ensures match written {
+        Err(error) => out == Err(error)
+            && exists|value:R| #[trigger] record.ensures((Err(&error),),value),
+        Ok(()) => out matches Ok(value) && record.ensures((Ok(decision),),value),
+    },
+{
+    match written {
+        Err(error) => {
+            let _value = record(Err(&error));
+            assert(record.ensures((Err(&error),),_value));
+            Err(error)
+        },
+        Ok(()) => {
+            let value = record(Ok(decision));
+            assert(record.ensures((Ok(decision),),value));
+            Ok(value)
+        },
+    }
+}
+
 /// Each primitive records exactly one attempted profile write, including
 /// attempts that report a storage error.
 pub(super) trait Writer<P:Copy,A:Copy,W:Copy> {

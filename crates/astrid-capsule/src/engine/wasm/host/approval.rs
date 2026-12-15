@@ -697,52 +697,55 @@ impl approval::Host for HostState {
                                 .inspect_err(|_| {
                                     audit.denied("user", "approve_always could not be persisted");
                                 })?;
-                            grants
-                                .session(outcome, &principal, || {
-                                    let store = allowance_store
-                                        .as_ref()
-                                        .ok_or(ErrorCode::StoreUnavailable)?;
-                                    let installed = create_allowance_from_decision(
-                                        store,
-                                        &principal,
-                                        &request.action,
-                                        decision,
-                                        Some(workspace_root.clone()),
-                                        &capsule_id,
-                                    )
-                                    .map_err(|error| {
-                                        tracing::warn!(%error, "Failed to add approval allowance");
-                                        ErrorCode::StoreUnavailable
-                                    })?;
-                                    if !installed {
-                                        return Err(ErrorCode::StoreUnavailable);
-                                    }
-                                    Ok(())
-                                })
-                                .inspect_err(|_| {
-                                    audit.denied(
-                                        "authority_unavailable",
-                                        "could not establish current session approval authority",
-                                    )
+                            let written = grants.session(outcome, &principal, || {
+                                let store = allowance_store
+                                    .as_ref()
+                                    .ok_or(ErrorCode::StoreUnavailable)?;
+                                let installed = create_allowance_from_decision(
+                                    store,
+                                    &principal,
+                                    &request.action,
+                                    decision,
+                                    Some(workspace_root.clone()),
+                                    &capsule_id,
+                                )
+                                .map_err(|error| {
+                                    tracing::warn!(%error, "Failed to add approval allowance");
+                                    ErrorCode::StoreUnavailable
                                 })?;
-                            let typed = match outcome {
-                                Decision::Once => ApprovalDecision::Approved,
-                                Decision::Session => ApprovalDecision::ApprovedSession,
-                                Decision::Always => ApprovalDecision::ApprovedAlways,
-                                Decision::Deny => ApprovalDecision::Denied,
-                            };
-                            match typed {
-                                ApprovalDecision::Approved => {
-                                    audit.granted(HostApprovalScope::Once, "user");
-                                },
-                                ApprovalDecision::ApprovedSession => {
-                                    audit.granted(HostApprovalScope::Session, "user");
-                                },
-                                ApprovalDecision::ApprovedAlways => {
-                                    audit.granted(HostApprovalScope::Always, "user");
-                                },
-                                _ => audit.denied("user", "denied by user"),
-                            }
+                                if !installed {
+                                    return Err(ErrorCode::StoreUnavailable);
+                                }
+                                Ok(())
+                            });
+                            let typed = consent_reply::finish_session(outcome, written, |reply| {
+                                let typed = match reply {
+                                    Err(_) => {
+                                        audit.denied(
+                                            "authority_unavailable",
+                                            "could not establish current session approval authority",
+                                        );
+                                        return ApprovalDecision::Denied;
+                                    },
+                                    Ok(Decision::Once) => ApprovalDecision::Approved,
+                                    Ok(Decision::Session) => ApprovalDecision::ApprovedSession,
+                                    Ok(Decision::Always) => ApprovalDecision::ApprovedAlways,
+                                    Ok(Decision::Deny) => ApprovalDecision::Denied,
+                                };
+                                match typed {
+                                    ApprovalDecision::Approved => {
+                                        audit.granted(HostApprovalScope::Once, "user")
+                                    },
+                                    ApprovalDecision::ApprovedSession => {
+                                        audit.granted(HostApprovalScope::Session, "user")
+                                    },
+                                    ApprovalDecision::ApprovedAlways => {
+                                        audit.granted(HostApprovalScope::Always, "user")
+                                    },
+                                    _ => audit.denied("user", "denied by user"),
+                                }
+                                typed
+                            })?;
                             tracing::info!(
                                 plugin = %capsule_id,
                                 action = %request.action,

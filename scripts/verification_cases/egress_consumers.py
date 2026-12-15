@@ -74,3 +74,12 @@ def defects():
             lambda s, before=original, after=weakened: replace_once(s, before, after),
             command_reply,
         )
+    yield (
+        "command session audit reports a grant after a failed write", command_reply,
+        lambda s: replace_once(
+            s,
+            "let _value = record(Err(&error));",
+            "let _value = record(Ok(decision));",
+        ),
+        command_reply,
+    )
