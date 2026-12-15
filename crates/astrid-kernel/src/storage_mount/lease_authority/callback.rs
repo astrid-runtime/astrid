@@ -68,6 +68,11 @@ pub(crate) enum ReplacementSpan {
     Zero(usize),
 }
 
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "Verus checks the addition, subtraction, and pointer-width bounds"
+)]
 pub(crate) fn replacement_span(
     old: u64, new: u64, offset: u64, patch_length: usize, at: u64, capacity: usize,
 ) -> (span: ReplacementSpan)
