@@ -35,4 +35,15 @@ pub(super) fn leaf_fields(bytes: &[u8]) -> (fields: Option<(u64,u64)>)
     Some((u64::from_le_bytes(logical),u64::from_le_bytes(name_len)))
 }
 
+/// Select the complete stored filename only when it fills the leaf payload.
+#[expect(clippy::arithmetic_side_effects, reason = "Verus checks the length before subtracting")]
+pub(super) fn leaf_name_bytes(bytes: &[u8], name_len: usize) -> (name: Option<&[u8]>)
+    ensures name.is_some() == (bytes.len() as int == 17 + name_len as int),
+        name matches Some(field) ==> field@ == bytes@.subrange(17,bytes@.len() as int),
+{
+    let length = bytes.len();
+    if length < 17 || length - 17 != name_len { return None; }
+    Some(vstd::slice::slice_subrange(bytes,17,length))
+}
+
 }

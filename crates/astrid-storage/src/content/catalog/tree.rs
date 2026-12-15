@@ -719,12 +719,8 @@ fn decode_leaf(object: ObjectId, record: &ObjectRecord) -> Result<Node, Principa
         .ok_or(PrincipalContentError::AccountingOverflow)?;
     let name_len =
         usize::try_from(name_bytes).map_err(|_| PrincipalContentError::AccountingOverflow)?;
-    if bytes.len() != LEAF_FIXED_BYTES.saturating_add(name_len) {
-        return Err(invalid(
-            object,
-            "content catalog leaf name length disagrees",
-        ));
-    }
+    let name_bytes = super::leaf_reference::leaf_name_bytes(bytes, name_len)
+        .ok_or_else(|| invalid(object, "content catalog leaf name length disagrees"))?;
     let file = super::leaf_reference::file_target(record)
         .ok_or_else(|| invalid(object, "content catalog leaf has invalid file reference"))?;
     if record.logical_bytes() != logical_bytes {
@@ -733,7 +729,7 @@ fn decode_leaf(object: ObjectId, record: &ObjectRecord) -> Result<Node, Principa
             "content catalog leaf logical length disagrees",
         ));
     }
-    let name = ContentName::from_bytes(&bytes[LEAF_FIXED_BYTES..])?;
+    let name = ContentName::from_bytes(name_bytes)?;
     Ok(Node::Leaf {
         name,
         value: CatalogValue {

@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog leaf decoder truncates the stored filename",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(vstd::slice::slice_subrange(bytes,17,length))",
+            "Some(vstd::slice::slice_subrange(bytes,17,17))",
+        ),
+    )
+    yield (
         "catalog leaf decoder swaps logical length and name length",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
