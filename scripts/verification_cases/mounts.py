@@ -356,6 +356,15 @@ def defects():
             ),
         ),
         (
+            "Windows endpoint retirement treats a failed worker as absence",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(
+                text,
+                "assert(join_failed.ensures((error,), refusal));\n            Err(refusal)",
+                "assert(join_failed.ensures((error,), refusal));\n            Ok(false)",
+            ),
+        ),
+        (
             "Windows endpoint retirement treats a timed-out wait as absence",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(

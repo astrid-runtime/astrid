@@ -28,9 +28,11 @@ pub(super) async fn wait_until_absent(path: &Path) -> io::Result<()> {
     wait_for_probe(|| {
         let endpoint = path.to_owned();
         async move {
-            tokio::task::spawn_blocking(move || local_transport::endpoint_is_present(&endpoint))
-                .await
-                .map_err(io::Error::other)?
+            let joined = tokio::task::spawn_blocking(move || {
+                local_transport::endpoint_is_present(&endpoint)
+            })
+            .await;
+            super::lease_authority::retirement::endpoint_probe_result(joined, io::Error::other)
         }
     })
     .await

@@ -180,6 +180,25 @@ fn windows_pipe_probe_hands_off_absence(
     }
 }
 
+// The blocking probe contributes absence only when it completed and the
+// native observation reported absence. Worker and native errors are distinct.
+fn windows_blocking_probe_hands_off_absence<JoinError>(
+    joined: Result<Result<bool, u8>, JoinError>, lease: u64, join_error: u8,
+) -> (witness: Result<Option<u64>, u8>)
+    ensures witness == match joined {
+        Ok(Ok(false)) => Ok(Some(lease)),
+        Ok(Ok(true)) => Ok(None),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(join_error),
+    },
+{
+    let observed = crate::mount_retirement::endpoint_probe_result(
+        joined,
+        |_: JoinError| -> (error: u8) ensures error == join_error { join_error },
+    );
+    windows_pipe_probe_hands_off_absence(observed, lease)
+}
+
 // The outer timeout cannot convert a still-present endpoint or a probe error
 // into the absence evidence that retirement requires.
 fn windows_endpoint_wait_witness<E, Elapsed>(

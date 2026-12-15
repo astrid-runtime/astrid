@@ -114,6 +114,27 @@ pub(crate) fn select_endpoint_probe<L, P, Work, Endpoint, Probe>(
     selected
 }
 
+/// Classify completion of the blocking endpoint probe before reading its observation.
+#[cfg(any(windows, verus_keep_ghost))]
+pub(crate) fn endpoint_probe_result<E, JoinError>(
+    joined: Result<Result<bool, E>, JoinError>, join_failed: impl FnOnce(JoinError) -> E,
+) -> (result: Result<bool, E>)
+    requires joined matches Err(error) ==> join_failed.requires((error,)),
+    ensures match joined {
+        Ok(observed) => result == observed,
+        Err(error) => result matches Err(ref refusal) && join_failed.ensures((error,), *refusal),
+    },
+{
+    match joined {
+        Ok(observed) => observed,
+        Err(error) => {
+            let refusal = join_failed(error);
+            assert(join_failed.ensures((error,), refusal));
+            Err(refusal)
+        },
+    }
+}
+
 /// A Windows probe finishes the wait only when it reports absence.
 #[cfg(any(windows, verus_keep_ghost))]
 pub(crate) fn endpoint_absent<E>(observed: Result<bool,E>) -> (out:Result<bool,E>)
