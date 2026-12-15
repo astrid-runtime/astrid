@@ -318,6 +318,26 @@ fn stored_command_session_reply(
     )
 }
 
+/// The builder receives all original command-scope fields. When its
+/// projection is faithful, the checked store call receives that exact record.
+fn install_built_command_grant(
+    owner:u64, family:u64, workspace:u64, session_only:bool,
+    expected:(u64,u64,u64,bool), refusal:Error,
+) -> (out:Result<(),Error>)
+    ensures out == if expected == (owner,family,workspace,session_only) {
+        Ok(())
+    } else { Err(refusal) },
+{
+    consent_reply::install_command_allowance(owner,family,workspace,session_only,
+        |p:u64, f:u64, w:u64, s:bool| -> (grant:(u64,u64,u64,bool))
+            ensures grant == (p,f,w,s),
+        { (p,f,w,s) },
+        |grant:(u64,u64,u64,bool)| -> (result:Result<(),Error>)
+            ensures result == if grant==expected { Ok(()) } else { Err(refusal) },
+        { if grant==expected { Ok(()) } else { Err(refusal) } },
+    )
+}
+
 fn require_exact_approval_wait_event<'a,E>(
     event: &'a E, principal: &[u8], owner: u128, request: &[u8],
     stamp: impl FnOnce(&'a E) -> (Option<&'a [u8]>,Option<u128>,Option<&'a [u8]>),

@@ -64,6 +64,24 @@ pub(super) fn apply_session<I,R>(
     }
 }
 
+/// Construct and store the same allowance for the selected owner, family and workspace.
+pub(super) fn install_command_allowance<P,F,W,A,E>(
+    owner:P, family:F, workspace:W, session_only:bool,
+    build:impl FnOnce(P,F,W,bool)->A,
+    store:impl FnOnce(A)->Result<(),E>,
+) -> (out:Result<(),E>)
+    requires build.requires((owner,family,workspace,session_only)),
+        forall|allowance:A| #[trigger] build.ensures((owner,family,workspace,session_only),allowance)
+            ==> store.requires((allowance,)),
+    ensures exists|allowance:A| #[trigger] build.ensures((owner,family,workspace,session_only),allowance)
+        && store.ensures((allowance,),out),
+{
+    let allowance = build(owner,family,workspace,session_only);
+    let out = store(allowance);
+    assert(store.ensures((allowance,),out));
+    out
+}
+
 /// Each primitive records exactly one attempted profile write, including
 /// attempts that report a storage error.
 pub(super) trait Writer<P:Copy,A:Copy,W:Copy> {

@@ -396,25 +396,30 @@ fn create_allowance_from_decision(
     }
     // Layer 2: escape glob metacharacters so wildcards match literally.
     let escaped_action = escape_glob_metacharacters(&sanitized_action);
-    let pattern = AllowancePattern::CommandPattern {
-        command: format!("{escaped_action} *"),
-    };
-
-    let keypair = KeyPair::generate();
-    let allowance = Allowance {
-        id: AllowanceId::new(),
-        principal: principal.clone(),
-        action_pattern: pattern,
-        created_at: Timestamp::now(),
-        expires_at: None,
-        max_uses: None,
-        uses_remaining: None,
-        session_only,
+    consent_reply::install_command_allowance(
+        principal,
+        escaped_action,
         workspace_root,
-        signature: keypair.sign(b"plugin-approval"),
-    };
-
-    store.add_allowance(allowance)?;
+        session_only,
+        |owner, family, workspace_root, session_only| {
+            let keypair = KeyPair::generate();
+            Allowance {
+                id: AllowanceId::new(),
+                principal: owner.clone(),
+                action_pattern: AllowancePattern::CommandPattern {
+                    command: format!("{family} *"),
+                },
+                created_at: Timestamp::now(),
+                expires_at: None,
+                max_uses: None,
+                uses_remaining: None,
+                session_only,
+                workspace_root,
+                signature: keypair.sign(b"plugin-approval"),
+            }
+        },
+        |allowance| store.add_allowance(allowance),
+    )?;
     Ok(true)
 }
 
