@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog name decoder discards the stored UTF-8 spelling",
+        Path("crates/astrid-storage/src/content/name.rs"),
+        lambda source: replace_once(
+            source,
+            "let decoded = text.as_bytes();",
+            'let decoded = bytes;',
+        ),
+    )
+    yield (
         "catalog leaf decoder truncates the stored filename",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(

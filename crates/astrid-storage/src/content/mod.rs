@@ -123,10 +123,9 @@ impl ContentName {
     }
 
     pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, PrincipalContentError> {
-        let value = std::str::from_utf8(bytes)
-            .map_err(|_| PrincipalContentError::InvalidName(ContentNameError::InvalidUtf8))?
-            .to_owned();
-        Self::new(value).map_err(PrincipalContentError::InvalidName)
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| PrincipalContentError::InvalidName(ContentNameError::InvalidUtf8))?;
+        Self::from_decoded_bytes(bytes, text).map_err(PrincipalContentError::InvalidName)
     }
 }
 

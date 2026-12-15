@@ -47,6 +47,18 @@ impl ContentName {
         },
     { Self::from_owned(path.to_owned()) }
 
+    /// Accept decoded storage text only when it preserves the stored bytes.
+    pub(crate) fn from_decoded_bytes(bytes: &[u8], text: &str) -> (out: Result<Self,ContentNameError>)
+        ensures out matches Ok(name) ==> vstd::utf8::encode_utf8(name.spelling()) == bytes@,
+    {
+        let decoded = text.as_bytes();
+        if decoded != bytes {
+            return Err(ContentNameError::InvalidUtf8);
+        }
+        assert(decoded@ =~= bytes@);
+        Self::from_path(text)
+    }
+
     /// Borrow the canonical UTF-8 name.
     #[must_use]
     pub fn as_str(&self) -> (text:&str)
