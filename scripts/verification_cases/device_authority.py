@@ -13,6 +13,16 @@ def request_identity_defects():
         Path("crates/astrid-approval/src/allowance/usage.rs"),
     )
     yield (
+        "serialized session dispatch may reuse the original one-use count",
+        Path("verification/hosted_egress_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "principal,second_guard,second_retired,request,principal,grant,false,first.1,",
+            "principal,second_guard,second_retired,request,principal,grant,false,Some(1),",
+        ),
+        Path("verification/hosted_egress_reply.rs"),
+    )
+    yield (
         "guarded session lookup returns without consuming the selected use",
         Path("verification/hosted_egress_reply.rs"),
         lambda text: replace_once(

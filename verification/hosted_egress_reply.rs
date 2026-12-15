@@ -265,4 +265,27 @@ fn dispatch_guarded_egress_consumption(
         })
 }
 
+/// Two serialized dispatches sharing a one-use session entry can admit it
+/// only once. Retirement or a scope mismatch on the first dispatch leaves
+/// the use available to a later eligible dispatch.
+fn dispatch_single_use_egress_twice(
+    principal: u64, first_guard: Option<u64>, second_guard: Option<u64>,
+    first_retired: Option<u64>, second_retired: Option<u64>,
+    request: (u64,u64,u16), grant: (u64,u64,Option<u16>,Option<u64>),
+) -> (out: (bool,bool,Option<u32>))
+    ensures
+        !(out.0 && out.1),
+        out.2 == if out.0 || out.1 { Some(0) } else { Some(1) },
+        out.0 ==> first_guard.is_some() && first_retired != Some(principal),
+        out.1 ==> second_guard.is_some() && second_retired != Some(principal),
+{
+    let first = dispatch_guarded_egress_consumption(
+        principal,first_guard,first_retired,request,principal,grant,false,Some(1),
+    );
+    let second = dispatch_guarded_egress_consumption(
+        principal,second_guard,second_retired,request,principal,grant,false,first.1,
+    );
+    (first.0.is_some(),second.0.is_some(),second.1)
+}
+
 }
