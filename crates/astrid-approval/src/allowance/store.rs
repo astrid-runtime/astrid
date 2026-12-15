@@ -33,6 +33,8 @@ use crate::action::SensitiveAction;
 /// ```
 pub struct AllowanceStore {
     retiring_principals: RwLock<HashSet<PrincipalId>>,
+    #[cfg(test)]
+    before_allowance_lookup: Option<fn(&Self)>,
     /// Two-level map: `principal → allowance id → allowance`.
     ///
     /// Outer key isolates principals; inner map keeps lookups cheap within
@@ -47,6 +49,8 @@ impl AllowanceStore {
     pub fn new() -> Self {
         Self {
             retiring_principals: RwLock::new(HashSet::new()),
+            #[cfg(test)]
+            before_allowance_lookup: None,
             allowances: RwLock::new(HashMap::new()),
         }
     }
@@ -102,12 +106,14 @@ impl AllowanceStore {
         action: &SensitiveAction,
         workspace_root: Option<&Path>,
     ) -> Option<Allowance> {
-        if self
-            .retiring_principals
-            .read()
-            .map_or(true, |retiring| retiring.contains(principal))
-        {
+        // Keep retirement excluded through selection.
+        let retiring = self.retiring_principals.read().ok()?;
+        if retiring.contains(principal) {
             return None;
+        }
+        #[cfg(test)]
+        if let Some(check) = self.before_allowance_lookup {
+            check(self);
         }
         let store = self.allowances.read().unwrap_or_else(|e| {
             tracing::warn!("AllowanceStore read lock poisoned, recovering");
@@ -137,12 +143,14 @@ impl AllowanceStore {
         action: &SensitiveAction,
         workspace_root: Option<&Path>,
     ) -> Option<Allowance> {
-        if self
-            .retiring_principals
-            .read()
-            .map_or(true, |retiring| retiring.contains(principal))
-        {
+        // Keep retirement excluded through selection and any use mutation.
+        let retiring = self.retiring_principals.read().ok()?;
+        if retiring.contains(principal) {
             return None;
+        }
+        #[cfg(test)]
+        if let Some(check) = self.before_allowance_lookup {
+            check(self);
         }
         let mut store = self.allowances.write().unwrap_or_else(|e| {
             tracing::warn!("AllowanceStore lock poisoned, recovering");
@@ -424,11 +432,14 @@ impl fmt::Debug for AllowanceStore {
             .retiring_principals
             .read()
             .map_or(0, |principals| principals.len());
-        f.debug_struct("AllowanceStore")
+        let mut debug = f.debug_struct("AllowanceStore");
+        debug
             .field("principals", &principals)
             .field("count", &total)
-            .field("retiring_principals", &retiring)
-            .finish()
+            .field("retiring_principals", &retiring);
+        #[cfg(test)]
+        debug.field("before_allowance_lookup", &self.before_allowance_lookup);
+        debug.finish()
     }
 }
 
