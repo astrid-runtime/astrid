@@ -176,6 +176,47 @@ fn next_settled_snapshot_page(
     Ok(work)
 }
 
+/// A settled continuation supplies exact global row offsets. The rows in
+/// this page and the next read refer to adjacent portions of one snapshot.
+proof fn settled_continuation_has_exact_offsets(
+    keys:Seq<String>,processed:int,cursor:&str,limit:nat,next:&str,
+)
+    requires super::descending_index(keys),0 < processed < keys.len(),limit > 0,
+        cursor.spec_bytes() == vstd::utf8::encode_utf8(keys[keys.len()-processed]@),
+        next.spec_bytes() == vstd::utf8::encode_utf8(
+            crate::kv_page::page(keys,Some(cursor),limit).last()@),
+    ensures ({
+        let page = crate::kv_page::page(keys,Some(cursor),limit);
+        let following = crate::kv_page::page(keys,Some(next),limit);
+        let offset = processed+page.len();
+        &&& 0 < page.len() && offset <= keys.len()
+        &&& (following.len() == 0) == (offset == keys.len())
+        &&& forall|i:int| 0 <= i < page.len()
+            ==> #[trigger] page[i] == traversal_pages(keys,limit)[processed+i]
+        &&& forall|i:int| 0 <= i < following.len()
+            ==> #[trigger] following[i] == traversal_pages(keys,limit)[offset+i]
+    }),
+{
+    let remaining = keys.len()-processed;
+    every_retained_key_has_a_traversal_position(keys,limit);
+    super::continued_index_page_preserves_every_selected_key(keys,remaining,cursor,limit);
+    super::applied_index_page_advances_exactly(keys,remaining,cursor,limit,next);
+    let page = crate::kv_page::page(keys,Some(cursor),limit);
+    let following = crate::kv_page::page(keys,Some(next),limit);
+    let offset = processed+page.len();
+    let rest = keys.take(keys.len()-offset);
+    super::first_index_page_preserves_every_selected_key(rest,limit);
+    assert forall|i:int| 0 <= i < page.len()
+        implies #[trigger] page[i] == traversal_pages(keys,limit)[processed+i] by {
+        assert(page[i] == keys[remaining-1-i]);
+    }
+    assert forall|i:int| 0 <= i < following.len()
+        implies #[trigger] following[i] == traversal_pages(keys,limit)[offset+i] by {
+        assert(following[i] == rest[rest.len()-1-i]);
+        assert(rest[rest.len()-1-i] == keys[keys.len()-1-offset-i]);
+    }
+}
+
 /// Recover the exact page and row coordinates of a key in a transcript
 /// whose offsets advance by the number of settled rows.
 proof fn locate_settled_snapshot_row(

@@ -73,6 +73,14 @@ def audit_index_binding():
     range_proof = Path("verification/hosted_audit_index/range.rs")
     traversal = Path("verification/hosted_audit_index/traversal.rs")
     yield (
+        "audit continuation transcript can shift its next page offsets", traversal,
+        lambda text: replace_once(
+            text, "==> #[trigger] following[i] == traversal_pages(keys,limit)[offset+i]",
+            "==> #[trigger] following[i] == traversal_pages(keys,limit)[offset+i+1]",
+        ),
+        traversal,
+    )
+    yield (
         "audit snapshot settlement can shift the decoded row offset", traversal,
         lambda text: replace_once(
             text, "let i = j-offsets[last-1];",
