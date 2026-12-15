@@ -26,7 +26,7 @@ fn replay<'a>(ns: &'a str, key: &'a str, prior: Option<&'a [u8]>, desired: &'a [
 }
 /// Recovery advances only if the CAS applied or readback finds the exact
 /// intended bytes. An adapter error is propagated ahead of the next write.
-fn recover_projection<'a>(
+pub(super) fn recover_projection<'a>(
     ns:&'a str, key:&'a str, prior:Option<&'a [u8]>, desired:&'a [u8],
     observed:Result<(bool,Option<&'a [u8]>),u8>, conflict:u8,
 ) -> (out:Result<(),u8>)

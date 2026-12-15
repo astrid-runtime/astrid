@@ -190,6 +190,30 @@ fn settle_atomic_host_audit(entries:Vec<(u64,u64)>, applied:bool)
     settle_host_audit_receipts(entries,&acknowledgements)
 }
 
+/// A conflicting recovery projection prevents startup from reading the index
+/// version. Successful recovery passes the exact version address.
+fn audit_startup_after_projection<'a>(
+    projection_namespace:&'a str, projection_key:&'a str,
+    expected:Option<&'a [u8]>, intended:&'a [u8],
+    observed:Result<(bool,Option<&'a [u8]>),u8>, conflict:u8,
+    index_address:(&'a str,&'a str),
+) -> (out:Result<(&'a str,&'a str),u8>)
+    ensures out == match observed {
+        Err(error) => Err(error),
+        Ok((swapped,current)) =>
+            if swapped || (current matches Some(bytes) && bytes@ == intended@) {
+                Ok(index_address)
+            } else { Err(conflict) },
+    },
+{
+    let recovered = crate::hosted_audit_replay::recover_projection(
+        projection_namespace,projection_key,expected,intended,observed,conflict,
+    );
+    crate::audit_binding::after_write(index_address,recovered,
+        |address:(&'a str,&'a str)| -> (read:(&'a str,&'a str))
+            ensures read == address, { address })
+}
+
 /// Restart advances to the selected page cursor only after a complete append.
 fn reconciled_audit_page(results:Vec<Result<(),u8>>,count:usize,last:u64)
     -> (out:Result<Option<u64>,u8>)

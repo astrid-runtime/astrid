@@ -9,6 +9,13 @@ from .common import replace_once
 
 
 def audit_append_replay():
+    guest_audit = Path("verification/hosted_guest_audit.rs")
+    yield (
+        "audit startup can ignore a failed projection",
+        guest_audit,
+        lambda s: replace_once(s, "after_write(index_address,recovered,", "after_write(index_address,Ok(()),"),
+        guest_audit,
+    )
     replay = Path("crates/astrid-audit/src/storage/replay.rs")
     consumer = Path("verification/hosted_audit_replay.rs")
     replay = Path("crates/astrid-audit/src/storage/replay.rs")
