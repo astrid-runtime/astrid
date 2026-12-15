@@ -494,3 +494,29 @@ fn publish_startup(read:Result<BTreeMap<u64,Reservation>,u64>,directory:&HashMap
     } }
 }
 }
+
+verus! {
+
+// Replay consumes a fresh session store. Recovered authority can close
+// additional principals, but it cannot create an allowance bucket.
+fn replay_keeps_fresh_session_grants_empty(
+    rows: &BTreeMap<u64,Reservation>, directory: &HashMap<u64,u64>, private: &mut Stores,
+) -> (out: Result<(),()>)
+    requires btree_map_wf(rows), hash_map_inv(directory), old(private).valid(),
+        old(private).grants@.dom().is_empty(),
+    ensures out.is_ok(), final(private).grants@.dom().is_empty(),
+{
+    let out = crate::recovery::replay(rows,directory,private);
+    assert(out.is_ok());
+    assert forall|owner:u64| #[trigger] private.grants@.dom().contains(owner)
+        implies false by {
+        assert(private.authority(owner).3 == if crate::recovery::reserved(rows@,directory@,owner) {
+            None
+        } else {
+            old(private).authority(owner).3
+        });
+        assert(old(private).authority(owner).3.is_none());
+    }
+    out
+}
+}
