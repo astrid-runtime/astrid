@@ -153,6 +153,9 @@ where
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
 {
+    volume
+        .check_backing()
+        .map_err(|source| io_error("validate recovery volume backing", source))?;
     let mut arena = super::File::volume(Arc::clone(volume), ARENA_FILE, true)?;
     let mut roots = super::File::volume(Arc::clone(volume), ROOT_FILE, true)?;
     let mut index_cache = super::File::volume(Arc::clone(volume), INDEX_FILE, true).ok();

@@ -862,6 +862,42 @@ fn transaction_wal_lives_on_an_astrid_volume_region() {
 }
 
 #[test]
+fn hosted_volume_recovery_rejects_a_detached_container() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("astrid.volume");
+    let volume = crate::volume::HostedFileVolume::open(&path).unwrap();
+    let engine =
+        DurableEngine::open_volume(volume, TestIdentity, Utf8Codec, limits(), wal_policy())
+            .unwrap();
+    let (commit, transaction) = transaction("alice", None, b"hosted-wal-backing");
+    engine.commit(transaction).unwrap();
+
+    let detached = directory.path().join("original.volume");
+    std::fs::rename(&path, &detached).unwrap();
+    std::fs::copy(&detached, &path).unwrap();
+    engine
+        .lifecycle
+        .store(LIFECYCLE_REQUIRES_RECOVERY, Ordering::Release);
+    for _ in 0..2 {
+        assert!(matches!(
+            engine.recover_if_required(),
+            Err(DurableError::Io {
+                operation: "validate recovery volume backing",
+                ..
+            })
+        ));
+    }
+
+    std::fs::remove_file(&path).unwrap();
+    std::fs::rename(&detached, &path).unwrap();
+    assert!(engine.recover_if_required().unwrap());
+    assert_eq!(
+        engine.root(&"alice".to_owned()).unwrap().unwrap().commit,
+        commit
+    );
+}
+
+#[test]
 fn transaction_wal_shared_batch_reads_match_single_before_fold() {
     let directory = tempfile::tempdir().unwrap();
     let engine = DurableEngine::open_with_policy(

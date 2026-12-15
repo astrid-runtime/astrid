@@ -438,6 +438,10 @@ impl Drop for HostedFileVolume {
 }
 
 impl AstridVolume for HostedFileVolume {
+    fn check_backing(&self) -> io::Result<()> {
+        self.require_current_binding(&self.path)
+    }
+
     fn create_region(&self, region: &VolumeRegion, create_new: bool) -> io::Result<()> {
         let mut state = self.state.lock();
         if state.regions.contains_key(region) {

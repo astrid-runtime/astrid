@@ -84,6 +84,16 @@ pub enum VolumeMetadataMutation {
 /// Implementations must serialize mutations, preserve exact byte offsets, and
 /// make all preceding mutations durable when [`Self::sync`] succeeds.
 pub trait AstridVolume: fmt::Debug + Send + Sync {
+    /// Check that this provider still owns its configured backing.
+    ///
+    /// Providers with an external namespace should reject a detached or
+    /// replaced backing. A provider without one can use the default.
+    /// # Errors
+    /// Returns the provider's binding or I/O error.
+    fn check_backing(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Ensure a region exists, optionally rejecting an existing region.
     ///
     /// # Errors
