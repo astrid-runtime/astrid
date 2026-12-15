@@ -504,7 +504,7 @@ fn replay_keeps_fresh_session_grants_empty(
 ) -> (out: Result<(),()>)
     requires btree_map_wf(rows), hash_map_inv(directory), old(private).valid(),
         old(private).grants@.dom().is_empty(),
-    ensures out.is_ok(), final(private).grants@.dom().is_empty(),
+    ensures out.is_ok(), final(private).valid(), final(private).grants@.dom().is_empty(),
 {
     let out = crate::recovery::replay(rows,directory,private);
     assert(out.is_ok());
@@ -519,4 +519,41 @@ fn replay_keeps_fresh_session_grants_empty(
     }
     out
 }
+// The first session lookup after replay gets neither an inherited grant
+// nor a selection from another owner. The persistent profile is separate.
+fn fresh_boot_refuses_session_egress(
+    rows: &BTreeMap<u64,Reservation>, directory: &HashMap<u64,u64>, private: &mut Stores,
+    owner:u64, endpoint:(u64,u64,u16),
+) -> (allowed:bool)
+    requires btree_map_wf(rows), hash_map_inv(directory), old(private).valid(),
+        old(private).grants@.dom().is_empty(),
+    ensures !allowed, final(private).grants@.dom().is_empty(),
+{
+    let result = replay_keeps_fresh_session_grants_empty(rows,directory,private);
+    assert(result.is_ok());
+    let grants = &private.grants;
+    let closed = &private.allowances;
+    crate::egress_reply::session_lookup(owner,endpoint,
+        |capsule:u64,host:u64,port:u16| -> (action:(u64,u64,u16))
+            ensures action == (capsule,host,port),
+        { (capsule,host,port) },
+        |selected:u64,_action:&(u64,u64,u16)| -> (matched:bool)
+            requires selected == owner,
+            ensures !matched,
+        {
+            let result = crate::allowance_usage::retirement_lookup(selected,Some(closed),
+                |held:&&HashSet<u64>,principal:u64| -> (fenced:bool)
+                    requires hash_set_inv(*held),
+                { crate::principal_fences::fenced(*held,&principal) },
+                |principal:u64,_held:&&HashSet<u64>| -> (entry:Option<u64>)
+                    ensures entry.is_none(),
+                {
+                    assert(!grants@.dom().contains(principal));
+                    match grants.get(&principal) { Some(entry) => Some(*entry), None => None }
+                },
+            );
+            result.is_some()
+        })
+}
+
 }
