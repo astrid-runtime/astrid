@@ -598,21 +598,25 @@ fn flush_committed_mount_reply(
 }
 
 // Select the decoded journal owner's entry from the retained startup table.
-fn recovered_mount_owner_root<P:Ord,K:FnOnce(&[u8])->P>(
-    loaded:&crate::hosted_recovered_roots::Loaded<P>, name:&[u8], key_of:K,
+fn recovered_mount_owner_root<P:Ord,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>>(
+    loaded:&crate::hosted_recovered_roots::Loaded<P>, name:&[u8], decode:D, recode:C,
     Ghost(owner):Ghost<P>,
 ) -> (root:Option<crate::RootState>)
     requires
         vstd::std_specs::btree::btree_map_inv(&loaded.roots),
         vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
-        key_of.requires((name,)),
-        forall|key:P| #[trigger] key_of.ensures((name,),key) ==> key == owner,
+        decode.requires((name,)), recode.requires((&owner,)),
+        forall|decoded:Option<P>| #[trigger] decode.ensures((name,),decoded) ==> decoded == Some(owner),
+        forall|bytes:Vec<u8>| #[trigger] recode.ensures((&owner,),bytes) ==> bytes@ == name@,
         loaded.roots@ == loaded.history@.map_values(|entry:(crate::RootState,u64)| entry.0),
     ensures root == if loaded.history@.contains_key(owner) {
         Some(loaded.history@[owner].0)
     } else { None },
 {
-    let key = key_of(name);
+    let Some(key) = crate::journal_history::principal(name,decode,recode) else {
+        assert(false);
+        unreached()
+    };
     match loaded.roots.get(&key) {
         Some(root) => Some(*root),
         None => None,
@@ -620,7 +624,7 @@ fn recovered_mount_owner_root<P:Ord,K:FnOnce(&[u8])->P>(
 }
 
 /// Build, serialize and frame a written reply before admitting its flush.
-fn flush_serialized_mount_write<P:Ord,K:FnOnce(&[u8])->P,V1,V2,
+fn flush_serialized_mount_write<P:Ord,V1,V2,
     D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,H:Fn([u8;8],u64,&[u8])->[u8;32]>(
     gate:&mut crate::runtime_work_state::State,
     deadline:storage_callback::IdleDeadline<u64>,lease:u64,correlation:u64,
@@ -628,9 +632,10 @@ fn flush_serialized_mount_write<P:Ord,K:FnOnce(&[u8])->P,V1,V2,
     interrupted:bool,extent:u64,
     held:crate::ObjectId, observed:Option<crate::ObjectId>,
     prior:crate::RootState,loaded:&crate::hosted_recovered_roots::Loaded<P>,
-    key_of:K,Ghost(owner):Ghost<P>,
+    Ghost(owner):Ghost<P>,
+    decode:D,recode:C,
     journal:Option<(&[u8],&[u8],crate::root_wire::Scheme)>,
-    Ghost(scan):Ghost<(Seq<crate::frame_scan::Call>,Seq<Map<P,(crate::RootState,u64)>>,Seq<u8>,u64,D,C,H)>,
+    Ghost(scan):Ghost<(Seq<crate::frame_scan::Call>,Seq<Map<P,(crate::RootState,u64)>>,Seq<u8>,u64,H)>,
     Ghost(frame_index):Ghost<int>,
     version:crate::mount_wire_reply::StorageFilesystemReplyVersion,request:String,
     v1:V1,v2:V2,limit:usize,writes:&[MountReplyWake<usize>],flushes:&[MountReplyWake<()>],
@@ -641,13 +646,15 @@ fn flush_serialized_mount_write<P:Ord,K:FnOnce(&[u8])->P,V1,V2,
         vstd::std_specs::btree::btree_map_inv(&loaded.roots),
         vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
         loaded.roots@ == loaded.history@.map_values(|entry:(crate::RootState,u64)| entry.0),
-        forall|name:&[u8]| (journal matches Some((_,expected,_)) && name@ == expected@)
-            ==> #[trigger] key_of.requires((name,)),
-        forall|name:&[u8],key:P| #[trigger] key_of.ensures((name,),key)
-            && (journal matches Some((_,expected,_)) && name@ == expected@) ==> key == owner,
+        forall|name:&[u8]| #[trigger] decode.requires((name,)),
+        recode.requires((&owner,)),
+        forall|name:&[u8],key:Option<P>| #[trigger] decode.ensures((name,),key)
+            && (journal matches Some((_,expected,_)) && name@ == expected@) ==> key == Some(owner),
+        forall|bytes:Vec<u8>| #[trigger] recode.ensures((&owner,),bytes)
+            && journal.is_some() ==> bytes@ == journal.unwrap().1@,
         journal matches Some((body,_,scheme)) ==> {
             &&& crate::hosted_journal_scan::reconstructs(
-                scan.0,scan.1,loaded.history@,scan.2,loaded.end,scan.3,scheme,scan.4,scan.5,scan.6,
+                scan.0,scan.1,loaded.history@,scan.2,loaded.end,scan.3,scheme,decode,recode,scan.4,
             )
             &&& 0 <= frame_index < scan.0.len()
             &&& scan.0[frame_index].1 == body@
@@ -667,7 +674,7 @@ fn flush_serialized_mount_write<P:Ord,K:FnOnce(&[u8])->P,V1,V2,
         out.2.is_some() ==> (journal matches Some((body,_,_))
             && crate::frame_scan::authentic(
                 scan.2,scan.0[frame_index].0,body@,crate::arena_frame::ROOT_MAGIC,
-                crate::arena_frame::FRAME_VERSION,scan.3,scan.6,
+                crate::arena_frame::FRAME_VERSION,scan.3,scan.4,
             )),
         out.2 matches Some(decision) ==> {
             let recovered = if loaded.history@.contains_key(owner) {
@@ -730,14 +737,14 @@ fn flush_serialized_mount_write<P:Ord,K:FnOnce(&[u8])->P,V1,V2,
                 proof {
                     assert(crate::frame_scan::authentic(
                         scan.2,scan.0[frame_index].0,body@,crate::arena_frame::ROOT_MAGIC,
-                        crate::arena_frame::FRAME_VERSION,scan.3,scan.6,
+                        crate::arena_frame::FRAME_VERSION,scan.3,scan.4,
                     ));
                 }
                 let decoded = crate::hosted_acknowledged_root::parse_written(
                     body,name,scheme,Some(prior),receipt.root(),
                 );
                 let recovered = recovered_mount_owner_root(
-                    loaded,decoded.principal.as_slice(),key_of,Ghost(owner),
+                    loaded,decoded.principal.as_slice(),decode,recode,Ghost(owner),
                 );
                 crate::lease_model::replay::mount_root_replay_preserves_the_admitted_transition(
                     held,observed,decoded.expected.unwrap(),receipt,recovered,
