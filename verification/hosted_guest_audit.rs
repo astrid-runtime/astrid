@@ -159,6 +159,20 @@ fn settle_host_audit_receipts(entries:Vec<(u64,u64)>, acknowledgements:&[bool])
     Some((settled,output))
 }
 
+/// For a nonempty atomic batch, the backend's apply result is the
+/// necessary and sufficient observation for writer settlement.
+fn settle_atomic_host_audit(entries:Vec<(u64,u64)>, applied:bool)
+    -> (out:Option<(Vec<(u64,u64)>,Vec<Result<u64,u8>>)>)
+    requires entries@.len() > 0,
+    ensures out.is_some() == applied,
+        out matches Some((settled,ids)) ==> settled@ == entries@ && ids@.len() == entries@.len()
+            && forall|i:int| 0 <= i < ids@.len() ==> #[trigger] ids@[i] == Ok(entries@[i].1),
+{
+    let acknowledgements = crate::audit_batch_commit::atomic_acknowledgements(entries.len(),applied);
+    assert(acknowledgements@[0] == applied);
+    settle_host_audit_receipts(entries,&acknowledgements)
+}
+
 /// Restart advances to the selected page cursor only after a complete append.
 fn reconciled_audit_page(results:Vec<Result<(),u8>>,count:usize,last:u64)
     -> (out:Result<Option<u64>,u8>)

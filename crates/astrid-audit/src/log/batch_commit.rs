@@ -26,6 +26,22 @@ pub(super) fn complete(acknowledgements: &[bool], expected: usize) -> (committed
     true
 }
 
+/// Project the single atomic mutation result onto every submitted entry.
+pub(crate) fn atomic_acknowledgements(count:usize, applied:bool) -> (out:Vec<bool>)
+    ensures out@.len() == count,
+        forall|i:int| 0 <= i < count ==> #[trigger] out@[i] == applied,
+{
+    let mut out = Vec::with_capacity(count);
+    while out.len() < count
+        invariant out@.len() <= count,
+            forall|i:int| 0 <= i < out@.len() ==> #[trigger] out@[i] == applied,
+        decreases count - out@.len(),
+    {
+        out.push(applied);
+    }
+    out
+}
+
 /// Return one receipt per signed entry, in the original submission order.
 pub(super) fn receipts<Entry, Id, Error, Project: Fn(Entry) -> Id>(
     entries: Vec<Entry>, project: Project,

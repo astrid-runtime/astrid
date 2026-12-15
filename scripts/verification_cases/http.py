@@ -6,6 +6,12 @@ from .common import replace_once
 
 def defects():
     admission = Path("crates/astrid-kernel/src/audit_sink/admission_state.rs")
+    batch_commit = Path("crates/astrid-audit/src/log/batch_commit.rs")
+    yield (
+        "atomic HTTP audit storage acknowledgement loses the apply result", batch_commit,
+        lambda s: replace_once(s, "        out.push(applied);", "        out.push(true);"),
+        batch_commit,
+    )
     guest_audit = Path("verification/hosted_guest_audit.rs")
     yield (
         "HTTP audit settlement accepts an incomplete storage acknowledgement", guest_audit,

@@ -133,7 +133,10 @@ impl KvAuditStorage {
             .apply_batch(&batch)
             .await
             .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        Ok(vec![outcome.applied; entries.len()])
+        Ok(crate::log::batch_commit::atomic_acknowledgements(
+            entries.len(),
+            outcome.applied,
+        ))
     }
 
     async fn append_batch_with_cas(
