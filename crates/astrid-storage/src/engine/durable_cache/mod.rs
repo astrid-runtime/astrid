@@ -341,7 +341,7 @@ where
             return None;
         }
         let Some(entry) = resident::projections(&state.principals, principal, object)
-            .and_then(|projections| projections.get(&key))
+            .and_then(|projections| resident::projection_at(projections, &key))
         else {
             state.projection_misses = state.projection_misses.saturating_add(1);
             return None;
@@ -575,9 +575,11 @@ where
         let Some(entry) = partition.entries.get_mut(&object) else {
             return false;
         };
-        let replaced = entry
-            .projections
-            .insert(key, CachedProjection { value, weight });
+        let replaced = resident::replace_projection(
+            &mut entry.projections,
+            key,
+            CachedProjection { value, weight },
+        );
         partition.charged_bytes = partition
             .charged_bytes
             .saturating_sub(replaced_weight)

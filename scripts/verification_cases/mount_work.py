@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "projection cache drops a write instead of retaining it",
+        Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
+        lambda source: replace_once(
+            source,
+            "    table.insert(key,value)",
+            "    None",
+        ),
+    )
+    yield (
         "projection cache selects a different object association",
         Path("crates/astrid-storage/src/engine/durable_cache/resident.rs"),
         lambda source: replace_once(

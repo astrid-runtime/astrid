@@ -306,6 +306,25 @@ pub(super) fn projections<'a,P:Ord,V>(map:&'a BTreeMap<Arc<P>,Partition<V>>,owne
     Some(&entry.projections)
 }
 
+/// Select the projection value under the requested key.
+pub(super) fn projection_at<'a,K:Ord,V>(table:&'a BTreeMap<K,V>,key:&K) -> (out:Option<&'a V>)
+    requires btree_map_inv(table), obeys_cmp::<K>(), obeys_cmp_concrete_eq::<K>(),
+    ensures out matches Some(value) ==> table@.contains_key(*key) && *value == table@[*key],
+        out.is_none() ==> !table@.contains_key(*key),
+{
+    table.get(key)
+}
+
+/// Replace exactly one projection value and return the displaced entry.
+pub(super) fn replace_projection<K:Ord,V>(table:&mut BTreeMap<K,V>,key:K,value:V)
+    -> (out:Option<V>)
+    requires btree_map_inv(old(table)), obeys_cmp::<K>(), obeys_cmp_concrete_eq::<K>(),
+    ensures btree_map_inv(final(table)), final(table)@ == old(table)@.insert(key,value),
+        out == if old(table)@.contains_key(key) { Some(old(table)@[key]) } else { None },
+{
+    table.insert(key,value)
+}
+
 fn partition<'a,P:Ord,V>(map:&'a mut BTreeMap<Arc<P>,V>,p:&P) -> (out:Option<&'a mut V>)
     requires btree_map_inv(old(map)),obeys_cmp::<Arc<P>>(),obeys_cmp::<&P>(),obeys_cmp_concrete_eq::<&P>(),obeys_cmp_concrete_eq::<P>(),
         vstd::std_specs::cmp::borrowed_key_ordering_matches::<Arc<P>,P>(),
