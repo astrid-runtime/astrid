@@ -137,7 +137,7 @@ fn admitted_write_acknowledgement_replays(
 type StorageResult = Result<CommitOutcome,u64>;
 
 /// Observe the selected result through the storage receipt's one-shot transitions.
-fn poll_mount_receipt(selected:u64,row:(u64,StorageResult),interrupted:bool)
+pub(crate) fn poll_mount_receipt(selected:u64,row:(u64,StorageResult),interrupted:bool)
     -> (out:Option<StorageResult>)
     ensures out == if selected == row.0 && !interrupted { Some(row.1) } else { None },
 {

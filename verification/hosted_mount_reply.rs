@@ -478,11 +478,12 @@ fn flush_committed_mount_reply(
 
 /// Build, serialize and frame a written reply before admitting its flush.
 fn flush_serialized_mount_write<V1,V2>(
-    gate:&crate::runtime_work_state::State,lease:u64,correlation:u64,
+    gate:&mut crate::runtime_work_state::State,
+    deadline:&mut storage_callback::IdleDeadline<u64>,lease:u64,correlation:u64,
     row:(u64,Result<crate::commit_outcome::CommitOutcome,u64>),selected:u64,
-    interrupted:bool,live_at_flush:bool,extent:u64,stale_message:&str,
+    interrupted:bool,extent:u64,
     version:crate::mount_wire_reply::StorageFilesystemReplyVersion,request:String,
-    v1:V1,v2:V2,limit:usize,counts:&[usize],
+    v1:V1,v2:V2,limit:usize,writes:&[MountReplyWake],flush:&MountReplyWake,
 ) -> (out:Result<Option<((u64,u64,crate::RootState,u64),Ghost<Seq<u8>>)>,u8>)
     where V1:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV1)->Result<Vec<u8>,u8>,
         V2:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV2)->Result<Vec<u8>,u8>,
@@ -492,7 +493,12 @@ fn flush_serialized_mount_write<V1,V2>(
         forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV2|
             #[trigger] v2.requires((frame,)),
     ensures out matches Ok(Some((ack,sent))) ==> {
-        &&& !gate.parts().0 && live_at_flush && !interrupted && selected == row.0
+        &&& !old(gate).parts().0 && !final(gate).parts().0
+        &&& !interrupted && selected == row.0
+        &&& old(deadline).monotonic.is_some()
+        &&& flush.permits(old(deadline).epoch_secs)
+        &&& forall|i:int| 0 <= i < writes@.len()
+            ==> (#[trigger] writes@[i]).permits(old(deadline).epoch_secs)
         &&& row.1 matches Ok(receipt) && ack == (lease,correlation,receipt.binding().0,extent)
         &&& exists|body:Vec<u8>| #![trigger storage_callback::frame_prefix(body@.len() as u32)]
             storage_callback::frame_prefix(body@.len() as u32) + body@ == sent@ && body@.len() <= limit && body@.len() <= u32::MAX
@@ -513,29 +519,33 @@ fn flush_serialized_mount_write<V1,V2>(
                     },),Ok(body)),
             }
     },
+        interrupted || selected != row.0 || row.1.is_err() ==> out == Ok(None),
 {
     use crate::mount_wire_reply::{
         StorageFilesystemOutcomeV1,StorageFilesystemReply,StorageFilesystemSuccessV1,
     };
+    let Some(Ok(receipt)) = crate::lease_model::replay::poll_mount_receipt(selected,row,interrupted)
+    else { return Ok(None); };
+    let root = receipt.root();
+    let ack = storage_callback::acknowledge_write(Ok::<_,u64>(root),extent,
+        |committed:crate::RootState,n:u64| -> (out:(crate::RootState,u64))
+            ensures out == (committed,n),
+        { (committed,n) },
+    );
+    let Ok((root,written)) = ack else { assert(false); unreached() };
     let reply = StorageFilesystemReply::for_request(
-        version,request,StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(extent)),
+        version,request,StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(written)),
         |_| String::new(),
     );
     let (listener,envelope) = storage_callback::BoundReply::new(lease,reply).into_parts();
     let body = envelope.serialize_with(v1,v2)?;
     let ghost serialized = body;
     let Ok((prefix,framed)) = storage_callback::prepare_reply_frame(body,limit) else { return Err(0); };
-    let out = flush_committed_mount_reply(
-        gate,listener,correlation,row,selected,interrupted,live_at_flush,extent,stale_message,
-        &prefix,framed.as_slice(),counts,
-    );
-    proof {
-        if let Some((_,sent)) = out {
-            assert(serialized@ == framed@);
-            assert(storage_callback::frame_prefix(serialized@.len() as u32) + serialized@ == sent@);
-        }
-    }
-    Ok(out)
+    let Some(sent) = flush_mount_reply_wakes(gate,deadline,&prefix,framed.as_slice(),writes,flush)
+    else { return Ok(None); };
+    assert(serialized@ == framed@);
+    assert(storage_callback::frame_prefix(serialized@.len() as u32) + serialized@ == sent@);
+    Ok(Some(((listener,correlation,root,written),sent)))
 }
 
 fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)

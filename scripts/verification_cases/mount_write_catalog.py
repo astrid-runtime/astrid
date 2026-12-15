@@ -7,6 +7,15 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mounted reply prepares success after its receipt waiter is interrupted",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "poll_mount_receipt(selected,row,interrupted)",
+            "poll_mount_receipt(selected,row,false)",
+        ),
+    )
+    yield (
         "mounted committed reply bypasses the selected serializer",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
