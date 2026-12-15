@@ -7,12 +7,15 @@ use vstd::{std_specs::iter::IteratorSpec, string::StringSliceAdditionalSpecFns};
 mod census;
 #[path = "binding/rebuild_page.rs"]
 mod rebuild_page;
+#[path = "binding/session_page.rs"]
+mod session_page;
 pub(super) use census::{
     SESSION_CENSUS_NAMESPACES, census_sessions, session_census_id, session_census_namespace,
 };
 pub(super) use rebuild_page::{
     RebuildPage, RebuildPageStep, continue_rebuild, request_rebuild_page,
 };
+pub(super) use session_page::{SessionPage, SessionPageStep};
 
 verus! {
 broadcast use vstd::std_specs::hash::group_hash_axioms;
@@ -823,6 +826,7 @@ pub(super) fn read_session_index_page<'a,W,Read>(
 }
 
 /// Keep the original index key paired with the lookup of its decoded receipt.
+#[cfg(verus_keep_ghost)]
 pub(super) fn load_session_index_row<K,Id,R,E,Read:FnOnce(Id)->R>(
     key:K, decoded:Result<Id,E>, read:Read,
 ) -> (out:Result<(K,R),E>)

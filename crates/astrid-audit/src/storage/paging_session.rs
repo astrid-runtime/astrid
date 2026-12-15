@@ -76,23 +76,23 @@ impl KvAuditStorage {
         )
         .await
         .map_err(|error| AuditError::StorageError(error.to_string()))?;
-        let mut page = Vec::with_capacity(keys.len());
-        for key in keys {
+        let mut page = super::binding::SessionPage::start(keys);
+        loop {
+            let selected = match page.next() {
+                super::binding::SessionPageStep::Complete(rows) => return Ok(rows),
+                super::binding::SessionPageStep::Key(selected) => selected,
+            };
+            let key = selected.key();
             let (_, encoded_id) = key.rsplit_once(':').ok_or_else(|| {
                 AuditError::StorageError(format!("invalid audit session index key: {key}"))
             })?;
-            let decoded = uuid::Uuid::parse_str(encoded_id)
+            let id = uuid::Uuid::parse_str(encoded_id)
                 .map(AuditEntryId)
-                .map_err(|error| AuditError::StorageError(error.to_string()));
-            let (key, lookup) =
-                super::binding::load_session_index_row(key, decoded, |id| async move {
-                    self.session_entry(session_id, &id).await?.ok_or_else(|| {
-                        AuditError::StorageError(format!("audit page points to missing entry {id}"))
-                    })
-                })?;
-            let entry = lookup.await?;
-            page.push((key, entry));
+                .map_err(|error| AuditError::StorageError(error.to_string()))?;
+            let entry = self.session_entry(session_id, &id).await?.ok_or_else(|| {
+                AuditError::StorageError(format!("audit page points to missing entry {id}"))
+            })?;
+            page = selected.accept(entry);
         }
-        Ok(page)
     }
 }
