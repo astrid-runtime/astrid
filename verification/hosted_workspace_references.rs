@@ -402,6 +402,14 @@ fn cold_file_from_arena<M,H,I,F,Q,Fetch,Decode>(
     out
 }
 
+spec fn retained_path_ids(
+    records:Map<ObjectId,crate::ObjectRecord>,root:ObjectId,leaf:ObjectId,
+    hops:Seq<crate::hosted_catalog_charge::BranchHop>,
+) -> bool {
+    &&& if hops.len() == 0 {root == leaf} else {hops[0].0 == root && hops.last().2 == leaf}
+    &&& forall|i:int| 0 <= i < hops.len() ==> records.contains_key((#[trigger] hops[i]).0)
+}
+
 /// Tie the successful branch and leaf loads to retained arena records.
 fn cold_file_from_retained_arena<M,H,I,F,Q,Decode>(
     recovered:&crate::hosted_recovered_roots::Loaded<u64>,owner:&u64,name:&crate::ContentName,
@@ -425,9 +433,14 @@ fn cold_file_from_retained_arena<M,H,I,F,Q,Decode>(
         forall|bytes:&[u8]| #[trigger] decode.requires((bytes,)),
         forall|bytes:&[u8],key:crate::ContentName| #[trigger] decode.ensures((bytes,),Some(key)) ==>
             vstd::utf8::encode_utf8(key.spelling()) == bytes@,
-    ensures out matches Some((leaf,file)) ==> recovered.records@.contains_key(leaf)
-        && exists|record:crate::ObjectRecord| #[trigger] crate::hosted_catalog_charge::catalog_leaf_file(record,name,file)
-            && record.same_contents(&recovered.records@[leaf]),
+    ensures out matches Some((leaf,file)) ==> {
+        &&& recovered.records@.contains_key(leaf)
+        &&& exists|record:crate::ObjectRecord| #[trigger] crate::hosted_catalog_charge::catalog_leaf_file(record,name,file)
+            && record.same_contents(&recovered.records@[leaf])
+        &&& exists|root:ObjectId,hops:Seq<crate::hosted_catalog_charge::BranchHop>|
+            #[trigger] retained_path_ids(recovered.records@,root,leaf,hops)
+            && recovered_catalog_edge(recovered,owner,catalog,root)
+    },
 {
     let fetch = |p:&u64,id:ObjectId| -> (out:Result<Option<crate::ObjectRecord>,()>)
         ensures out matches Ok(Some(record)) ==> recovered.records@.contains_key(id)
@@ -454,7 +467,17 @@ fn cold_file_from_retained_arena<M,H,I,F,Q,Decode>(
             Err(_) => Err(()),
         }
     };
-    cold_file_from_arena(recovered,owner,name,version,reader,index,format,hash,identify,catalog,charge,fetch,decode)
+    let out = cold_file_from_arena(recovered,owner,name,version,reader,index,format,hash,identify,catalog,charge,fetch,decode);
+    proof {
+        if let Some((leaf,_)) = out {
+            let (root,hops) = choose|root:ObjectId,hops:Seq<crate::hosted_catalog_charge::BranchHop>|
+                #[trigger] crate::hosted_catalog_charge::fetched_catalog_path(fetch,owner,name,root,leaf,hops)
+                && recovered_catalog_edge(recovered,owner,catalog,root);
+            crate::hosted_catalog_charge::fetched_path_records(fetch,owner,name,root,leaf,hops,recovered.records@);
+            assert(retained_path_ids(recovered.records@,root,leaf,hops));
+        }
+    }
+    out
 }
 
 /// A cache offer preserves the catalog attached to this owner and committed root.

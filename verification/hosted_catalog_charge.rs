@@ -75,7 +75,7 @@ fn promotion(components:u64,catalog:u64,branch:u64,merged:u64,limit:u64) -> (out
 {
     quota_transition::promote(components,catalog,branch,merged,limit)
 }
-spec fn catalog_route(record: crate::ObjectRecord, name: &crate::ContentName,
+pub(super) open spec fn catalog_route(record: crate::ObjectRecord, name: &crate::ContentName,
     child: crate::ObjectId) -> bool {
     let r = record.contents();
     let bit = vstd::bytes::spec_u64_from_le_bytes(r.2.subrange(1,9));
@@ -334,6 +334,38 @@ pub(super) closed spec fn fetched_catalog_path<Fetch>(
             && catalog_route(record,name,hop.2)
             && hop.1 == vstd::bytes::spec_u64_from_le_bytes(record.contents().2.subrange(1,9))
     }
+}
+
+/// Every source record in an authenticated path belongs to the retained table.
+pub(super) proof fn fetched_path_records<Fetch>(
+    fetch:Fetch,owner:&u64,name:&crate::ContentName,root:crate::ObjectId,
+    leaf:crate::ObjectId,hops:Seq<BranchHop>,records:Map<crate::ObjectId,crate::ObjectRecord>,
+)
+    where Fetch:Fn(&u64,crate::ObjectId)->Result<Option<crate::ObjectRecord>,()>,
+    requires fetched_catalog_path(fetch,owner,name,root,leaf,hops),
+        forall|id:crate::ObjectId,record:crate::ObjectRecord|
+            #[trigger] fetch.ensures((owner,id),Ok(Some(record))) ==>
+                records.contains_key(id) && record.same_contents(&records[id]),
+    ensures if hops.len() == 0 {root == leaf} else {hops[0].0 == root && hops.last().2 == leaf},
+        forall|i:int| 0 <= i < hops.len() ==> {
+        let hop = #[trigger] hops[i];
+        records.contains_key(hop.0)
+        && exists|record:crate::ObjectRecord| #[trigger] fetch.ensures((owner,hop.0),Ok(Some(record)))
+            && record.same_contents(&records[hop.0]) && catalog_route(record,name,hop.2)
+    },
+{
+    assert forall|i:int| 0 <= i < hops.len() implies {
+        let hop = #[trigger] hops[i];
+        records.contains_key(hop.0)
+        && exists|record:crate::ObjectRecord| #[trigger] fetch.ensures((owner,hop.0),Ok(Some(record)))
+            && record.same_contents(&records[hop.0]) && catalog_route(record,name,hop.2)
+    } by {
+        let hop = hops[i];
+        let record = choose|record:crate::ObjectRecord| #[trigger] fetch.ensures((owner,hop.0),Ok(Some(record)))
+            && catalog_route(record,name,hop.2)
+            && hop.1 == vstd::bytes::spec_u64_from_le_bytes(record.contents().2.subrange(1,9));
+        assert(record.same_contents(&records[hop.0]));
+    };
 }
 
 /// Connect model lookup to the required-record adapter used by native storage.
