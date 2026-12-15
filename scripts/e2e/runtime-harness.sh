@@ -35,6 +35,9 @@ cleanup() {
   local status=${ASTRID_E2E_CLEANUP_STATUS:-$?}
   trap - EXIT INT TERM
   cleanup_daemon_for_status "$status" || status=1
+  if [[ "$status" -ne 0 ]]; then
+    snapshot_daemon_logs "$SECONDARY_DAEMON_PID" "$SECONDARY_HOME" secondary
+  fi
   terminate_pid "$SECONDARY_DAEMON_PID"
   terminate_pid "$FAKE_PID"
   if [[ "$status" -ne 0 && -d "$ASTRID_HOME/log" ]]; then mkdir -p "$ARTIFACTS/astrid-log" && cp -a "$ASTRID_HOME/log/." "$ARTIFACTS/astrid-log/" 2>/dev/null || true; fi
@@ -66,12 +69,34 @@ cleanup() {
 trap cleanup EXIT INT TERM
 run_forced_failure_staging_regression() {
   printf 'forced staging regression\n' > "$ARTIFACTS/cli-transcript.log"
+  local planted_log="$ASTRID_HOME/log/forced-log-regression.log"
+  local held_log="$ARTIFACTS/forced-open-fd.log"
+  local staged="$REDACTED_UPLOAD/artifacts/daemon-failure/primary"
+  mkdir -p "$ASTRID_HOME/log"
+  printf 'forced log regression\n' > "$planted_log"
+  printf 'forced open-fd regression\n' > "$held_log"
+  # Stand in for a live daemon: a process that keeps an unlinked log open.
+  bash -c 'exec 9<"$1" && rm -f "$1" && exec sleep 60' _ "$held_log" &
+  DAEMON_PID=$!
+  # Its exit status is not evidence; only the capture order is under test.
+  disown "$DAEMON_PID" 2>/dev/null || true
   if ASTRID_E2E_CLEANUP_STATUS=1 cleanup; then
+    terminate_pid "$DAEMON_PID"
     return 1
   fi
+  DAEMON_PID=""
+  rm -f "$planted_log"
+  rmdir "$ASTRID_HOME/log" 2>/dev/null || true
+  # Nothing genuine has written these yet; keep forced evidence out of a later
+  # real failure upload.
+  rm -rf "$ARTIFACTS/daemon-failure" "$ARTIFACTS/astrid-log" "$ARTIFACTS/daemon.log"
   [[ -f "$REDACTED_UPLOAD/artifacts/cli-transcript.log" ]] || return 1
   grep -q 'forced staging regression' \
     "$REDACTED_UPLOAD/artifacts/cli-transcript.log" || return 1
+  grep -q 'forced log regression' "$staged/home-log/forced-log-regression.log" || return 1
+  if [[ -d /proc/self/fd ]]; then
+    grep -q 'forced open-fd regression' "$staged/open-fd/9-forced-open-fd.log" || return 1
+  fi
   printf '==> forced failure staged redacted artifacts successfully\n'
 }
 . "$SCRIPT_DIR/runtime-json-asserts.sh"
