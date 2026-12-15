@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount replacement accepts a short original span",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "if bytes.len() == count { Ok(Some(bytes)) } else { Ok(None) }",
+            "if bytes.len() <= count { Ok(Some(bytes)) } else { Ok(None) }",
+        ),
+    )
+    yield (
         "mount publication uses the earlier catalog observation",
         Path("verification/hosted_lease_model.rs"),
         lambda source: replace_once(

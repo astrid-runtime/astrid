@@ -54,7 +54,8 @@ struct Replacement<'a, F> {
 impl<F: CallbackFilesystem> Read for Replacement<'_, F> {
     fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
         use super::super::lease_authority::callback::{
-            ReplacementSpan, advance_replacement_cursor, patch_bytes, replacement_span,
+            ReplacementSpan, advance_replacement_cursor, patch_bytes, read_original_span,
+            replacement_span,
         };
 
         let capacity = output
@@ -74,16 +75,19 @@ impl<F: CallbackFilesystem> Read for Replacement<'_, F> {
                 count
             },
             ReplacementSpan::Original(count) => {
-                let bytes = self
-                    .filesystem
-                    .read(self.path, self.position, count as u64)
-                    .map_err(|error| std::io::Error::other(error.to_string()))?;
-                if bytes.len() != count {
-                    return Err(std::io::Error::new(
+                let bytes = read_original_span(
+                    &(self.filesystem, self.path),
+                    self.position,
+                    count,
+                    |(filesystem, path), offset, length| filesystem.read(path, offset, length),
+                )
+                .map_err(|error| std::io::Error::other(error.to_string()))?
+                .ok_or_else(|| {
+                    std::io::Error::new(
                         std::io::ErrorKind::UnexpectedEof,
-                        "mounted file changed during replacement",
-                    ));
-                }
+                        "original mount file returned a short or oversized span",
+                    )
+                })?;
                 output[..count].copy_from_slice(&bytes);
                 count
             },
@@ -101,6 +105,23 @@ impl<F: CallbackFilesystem> Read for Replacement<'_, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn original_span_requires_the_exact_read_length() {
+        use super::super::super::lease_authority::callback::read_original_span;
+
+        for (bytes, expected) in [
+            (b"ab".as_slice(), Some(b"ab".to_vec())),
+            (b"a".as_slice(), None),
+            (b"abc".as_slice(), None),
+        ] {
+            let result = read_original_span(&bytes, 7, 2, |source, position, length| {
+                assert_eq!((position, length), (7, 2));
+                Ok::<_, std::io::Error>(source.to_vec())
+            });
+            assert_eq!(result.unwrap(), expected);
+        }
+    }
 
     #[tokio::test]
     async fn mounted_materialized_gaps_reject_before_publication() {

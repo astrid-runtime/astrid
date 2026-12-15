@@ -118,7 +118,9 @@ selects a contiguous patch, original-file or zero-filled span. The Verus
 consumer composes span selection with patch slicing to check the original
 request bytes, and composes span selection with cursor advancement to
 check progress and the final extent. The production reader uses those
-checked functions. Original-byte retrieval and atomic publication against
+checked functions. The original-span adapter forwards the selected source,
+cursor and length to the read and returns bytes only if the returned length
+matches exactly. Original-byte provenance and atomic publication against
 the same immutable file still require refinement.
 The system projection's live and recovery paths share a checked namespace
 predicate. On the spelling supplied by the platform adapter it rejects

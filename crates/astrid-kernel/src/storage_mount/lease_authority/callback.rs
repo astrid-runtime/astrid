@@ -154,6 +154,25 @@ pub(crate) fn patch_bytes(data: &[u8], start: usize, count: usize) -> (bytes: &[
     selected
 }
 
+/// Read the requested original span from the supplied source.
+pub(crate) fn read_original_span<F, E, Read>(
+    source: &F, position: u64, count: usize, read: Read,
+) -> (result: Result<Option<Vec<u8>>, E>)
+    where Read: FnOnce(&F, u64, u64) -> Result<Vec<u8>, E>,
+    requires read.requires((source, position, count as u64)),
+    ensures match result {
+        Ok(Some(bytes)) => bytes@.len() == count
+            && read.ensures((source, position, count as u64), Ok(bytes)),
+        Ok(None) => exists|bytes: Vec<u8>|
+            #[trigger] read.ensures((source, position, count as u64), Ok(bytes))
+            && bytes@.len() != count,
+        Err(error) => read.ensures((source, position, count as u64), Err(error)),
+    },
+{
+    let bytes = read(source, position, count as u64)?;
+    if bytes.len() == count { Ok(Some(bytes)) } else { Ok(None) }
+}
+
 /// Render the selected result through its matching wire adapter.
 pub(crate) fn render_result<S, E, Reply, Success, Failure>(
     result: Result<S, E>, success: Success, failure: Failure,
