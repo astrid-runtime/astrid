@@ -2,6 +2,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use vstd::prelude::*;
+use vstd::string::StringSliceAdditionalSpecFns;
 use crate::{
     ObjectFormatVersion,ObjectId,ObjectRecord,
     checkpoint_range::Page,checkpoint_totals::NodeTotals,
@@ -81,6 +82,48 @@ fn scan_captured_checkpoint<S:Copy,Probe,Read,F>(
         assert(crate::hosted_checkpoint_walk::image(fetch,present,target,start@,end@));
     }
     crate::hosted_checkpoint_walk::scan_interval(root,start,end,fetch)
+}
+
+
+/// Project a retained key after resolving checkpoint pages through the
+/// captured owner's durable reader and applying the captured overlay.
+fn project_captured_audit_range<Decode>(
+    map:Result<BTreeMap<Vec<u8>,bool>,u8>,
+    overlay:Option<&Arc<crate::traversal::Node>>,
+    scope:&[u8],namespace:&str,prefix:&str,full_prefix:&str,
+    start:&[u8],end:&[u8],
+    Ghost(logical):Ghost<Seq<u8>>,decode:Decode,
+) -> (out:Result<Vec<String>,u8>)
+    where Decode:Copy+Fn(&[u8])->Result<String,u8>,
+    requires
+        crate::traversal::ordered(crate::traversal::deref_option(overlay)),
+        vstd::laws_cmp::obeys_cmp::<Vec<u8>>(),
+        vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        scope.len()<usize::MAX,
+        forall|tail:&[u8]| #[trigger] decode.requires((tail,)),
+        full_prefix.spec_bytes() == namespace.spec_bytes()+prefix.spec_bytes(),
+        prefix.spec_bytes().len() <= logical.len(),
+        logical.take(prefix.spec_bytes().len() as int) == prefix.spec_bytes(),
+        vstd::utf8::is_char_boundary(namespace.spec_bytes()+logical,namespace.spec_bytes().len() as int),
+        ({
+            let address = scope@+seq![0u8]+(namespace.spec_bytes()+logical);
+            &&& crate::encoding::range_contains(start@,end@,address)
+            &&& map matches Ok(keys) ==> vstd::std_specs::btree::btree_map_inv(&keys)
+                && match crate::traversal::lookup_spec(crate::traversal::deref_option(overlay),address) {
+                    Some(value) => value.is_some(),
+                    None => keys.deep_view().get(address) == Some(true),
+                }
+        }),
+    ensures match out {
+        Ok(rows) => rows@.map_values(|k:String| vstd::utf8::encode_utf8(k@)).contains(logical),
+        Err(error) => map.is_err() ==> map == Err(error),
+    },
+{
+    let mut keys = map?;
+    let ghost address = scope@+seq![0u8]+(namespace.spec_bytes()+logical);
+    crate::hosted_overlay_range::apply_snapshot(overlay,start,end,&mut keys);
+    assert(keys.deep_view().get(address) == Some(true));
+    super::collect_visible_audit_index_key(&keys,scope,namespace,prefix,full_prefix,Ghost(logical),decode)
 }
 
 }
