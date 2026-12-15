@@ -58,6 +58,32 @@ exit "$status"
         self.assertIn("pid= killed=true", result.stdout)
 
 
+    def test_terminate_and_wait_preserves_signal_and_natural_exit_status(self):
+        helper = Path(__file__).parent / "e2e/runtime-process-helpers.sh"
+        for scenario, expected in [("natural", 42), ("forced", 137)]:
+            with self.subTest(scenario=scenario):
+                result = subprocess.run(
+                    ["bash", "-c", """
+set -euo pipefail
+source "$1"
+scenario=$2
+killed=false
+kill() {
+  if [[ $1 == -KILL ]]; then killed=true; return 0; fi
+  if [[ $1 == -0 ]]; then [[ $scenario == forced ]]; return; fi
+  return 0
+}
+sleep() { :; }
+wait() { if [[ $killed == true ]]; then return 137; else return 42; fi; }
+code=0
+_terminate_and_wait 12345 || code=$?
+printf 'status=%s killed=%s\n' "$code" "$killed"
+""", "reaper-test", str(helper), scenario],
+                    capture_output=True, text=True, check=False, timeout=5,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"status={expected} killed={str(scenario == 'forced').lower()}\n")
+
     def test_failure_cleanup_records_daemon_exit_status(self):
         helper = Path(__file__).parent / "e2e/runtime-process-helpers.sh"
         with TemporaryDirectory() as artifacts:
