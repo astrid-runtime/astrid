@@ -6,6 +6,51 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog validation reenters a previously seen node",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "    seen.insert(id)",
+            "    { let _ = seen.insert(id); true }",
+        ),
+    )
+    yield (
+        "catalog validation schedules a branch before its children",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "    stack.push(exit);\n    stack.push(right);\n    stack.push(left);",
+            "    stack.push(right);\n    stack.push(left);\n    stack.push(exit);",
+        ),
+    )
+    yield (
+        "catalog split skips the first set bit of a difference byte",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "            return Some(i);",
+            "            return Some(i.saturating_add(1));",
+        ),
+    )
+    yield (
+        "catalog split skips the first differing byte",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "        if xor != 0 { return Some((i,xor)); }",
+            "        if xor != 0 { return Some((i.saturating_add(1),xor)); }",
+        ),
+    )
+    yield (
+        "catalog branch validation accepts a noncanonical split",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "    ordered && !left[0] && !left[1] && right[0] && right[1] && first_difference == split",
+            "    ordered && !left[0] && !left[1] && right[0] && right[1]",
+        ),
+    )
+    yield (
         "catalog routing validation substitutes a bit within the byte",
         Path("crates/astrid-storage/src/content/name.rs"),
         lambda source: replace_once(

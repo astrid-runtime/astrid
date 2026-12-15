@@ -451,7 +451,7 @@ fn validate_enter(
     stack: &mut Vec<ValidationVisit>,
     values: &mut BTreeMap<ObjectId, ValidatedRange>,
 ) -> Result<(), PrincipalContentError> {
-    if !seen.insert(current.object) {
+    if !super::leaf_reference::enter_node(seen, current.object) {
         return Err(invalid(
             current.object,
             "content catalog reuses a node or contains a cycle",
@@ -485,9 +485,12 @@ fn validate_enter(
                     "content catalog branch bits do not increase",
                 ));
             }
-            stack.push(ValidationVisit::Exit(current.object, node.clone()));
-            stack.push(ValidationVisit::Enter(*right, Some(*bit)));
-            stack.push(ValidationVisit::Enter(*left, Some(*bit)));
+            super::leaf_reference::push_branch(
+                stack,
+                ValidationVisit::Enter(*left, Some(*bit)),
+                ValidationVisit::Enter(*right, Some(*bit)),
+                ValidationVisit::Exit(current.object, node.clone()),
+            );
         },
     }
     Ok(())
@@ -537,13 +540,24 @@ fn validate_partition(
     left: &ValidatedRange,
     right: &ValidatedRange,
 ) -> Result<(), PrincipalContentError> {
-    if left.max >= right.min
-        || key_bit(&left.min, bit)?
-        || key_bit(&left.max, bit)?
-        || !key_bit(&right.min, bit)?
-        || !key_bit(&right.max, bit)?
-        || first_differing_bit(&left.max, &right.min)? != bit
-    {
+    let ordered = left.max < right.min;
+    // Preserve the existing short circuit before reading the first difference.
+    let left_min = ordered && key_bit(&left.min, bit)?;
+    let left_max = ordered && !left_min && key_bit(&left.max, bit)?;
+    let right_min = ordered && !left_min && !left_max && key_bit(&right.min, bit)?;
+    let right_max = right_min && key_bit(&right.max, bit)?;
+    let first_difference = if right_max {
+        first_differing_bit(&left.max, &right.min)?
+    } else {
+        bit
+    };
+    if !super::leaf_reference::partition_routes(
+        ordered,
+        [left_min, left_max],
+        [right_min, right_max],
+        first_difference,
+        bit,
+    ) {
         return Err(invalid(object, "content catalog branch is not canonical"));
     }
     Ok(())
@@ -802,37 +816,13 @@ fn first_differing_bit(
     left: &ContentName,
     right: &ContentName,
 ) -> Result<u64, PrincipalContentError> {
-    let limit = left
-        .as_str()
-        .len()
-        .max(right.as_str().len())
-        .checked_add(1)
-        .ok_or(PrincipalContentError::AccountingOverflow)?;
-    for byte_index in 0..limit {
-        let left_byte = terminated_byte(left, byte_index);
-        let right_byte = terminated_byte(right, byte_index);
-        let difference = left_byte ^ right_byte;
-        if difference != 0 {
-            let leading = u64::from(difference.leading_zeros());
-            let byte_bits = u64::try_from(byte_index)
-                .map_err(|_| PrincipalContentError::AccountingOverflow)?
-                .checked_mul(8)
-                .ok_or(PrincipalContentError::AccountingOverflow)?;
-            return byte_bits
-                .checked_add(leading)
-                .ok_or(PrincipalContentError::AccountingOverflow);
-        }
-    }
-    Err(PrincipalContentError::AccountingOverflow)
+    super::leaf_reference::first_key_difference(left.as_str().as_bytes(), right.as_str().as_bytes())
+        .ok_or(PrincipalContentError::AccountingOverflow)
 }
 
 fn key_bit(name: &ContentName, bit: u64) -> Result<bool, PrincipalContentError> {
     name.catalog_bit(bit)
         .ok_or(PrincipalContentError::AccountingOverflow)
-}
-
-fn terminated_byte(name: &ContentName, index: usize) -> u8 {
-    name.as_str().as_bytes().get(index).copied().unwrap_or(0)
 }
 
 fn invalid(object: ObjectId, detail: &'static str) -> PrincipalContentError {

@@ -83,11 +83,152 @@ pub(super) fn branch_bit(bytes: &[u8]) -> (bit: Option<u64>)
     Some(u64::from_le_bytes(field))
 }
 
+pub(super) open spec fn padded_byte(bytes:Seq<u8>,index:int) -> u8 {
+    if 0 <= index < bytes.len() { bytes[index] } else { 0 }
+}
+
+fn byte_at(bytes:&[u8],index:usize) -> (out:u8)
+    ensures out == padded_byte(bytes@,index as int),
+{
+    if index < bytes.len() { bytes[index] } else { 0 }
+}
+
+/// Locate the earliest differing byte under the catalog's zero padding.
+pub(super) fn first_differing_byte(left:&[u8],right:&[u8]) -> (out:Option<(usize,u8)>)
+    ensures match out {
+        Some((i,xor)) => (i < left.len() || i < right.len())
+            && xor == padded_byte(left@,i as int) ^ padded_byte(right@,i as int) && xor != 0
+            && (forall|j:int| 0 <= j < i ==> #[trigger] padded_byte(left@,j) == padded_byte(right@,j)),
+        None => forall|j:int| 0 <= j ==> #[trigger] padded_byte(left@,j) == padded_byte(right@,j),
+    },
+{
+    let limit = if left.len() >= right.len() { left.len() } else { right.len() };
+    let mut i = 0usize;
+    while i < limit
+        invariant i <= limit, limit == if left.len() >= right.len() { left.len() } else { right.len() },
+            forall|j:int| 0 <= j < i ==> #[trigger] padded_byte(left@,j) == padded_byte(right@,j),
+        decreases limit-i,
+    {
+        let l = byte_at(left,i);
+        let r = byte_at(right,i);
+        let xor = l ^ r;
+        if xor != 0 { return Some((i,xor)); }
+        assert(l == r) by (bit_vector) requires l ^ r == 0;
+        i = i.saturating_add(1);
+    }
+    None
+}
+
+/// Index the most significant set bit of a nonzero difference byte.
+#[expect(clippy::arithmetic_side_effects, reason = "Verus checks the bounded shift and index")]
+pub(super) fn first_difference_in_byte(xor:u8) -> (out:Option<u8>)
+    ensures out.is_some() == (xor != 0),
+        out matches Some(i) ==> i < 8 && xor & (0x80u8 >> i) != 0
+            && (forall|j:u8| j < i ==> xor & (#[trigger] (0x80u8 >> j)) == 0),
+{
+    let mut i = 0u8;
+    while i < 8
+        invariant i <= 8, forall|j:u8| j < i ==> xor & (#[trigger] (0x80u8 >> j)) == 0,
+        decreases 8-i,
+    {
+        if xor & (0x80u8 >> i) != 0 {
+            assert(xor != 0) by (bit_vector) requires xor & (0x80u8 >> i) != 0;
+            return Some(i);
+        }
+        i += 1;
+    }
+    proof {
+        assert(xor & (0x80u8 >> 0u8) == 0);
+        assert(xor & 0x80u8 == 0) by (bit_vector)
+            requires xor & (0x80u8 >> 0u8) == 0;
+        assert(xor & (0x80u8 >> 1u8) == 0);
+        assert(xor & 0x40u8 == 0) by (bit_vector)
+            requires xor & (0x80u8 >> 1u8) == 0;
+        assert(xor & (0x80u8 >> 2u8) == 0);
+        assert(xor & 0x20u8 == 0) by (bit_vector)
+            requires xor & (0x80u8 >> 2u8) == 0;
+        assert(xor & (0x80u8 >> 3u8) == 0);
+        assert(xor & 0x10u8 == 0) by (bit_vector)
+            requires xor & (0x80u8 >> 3u8) == 0;
+        assert(xor & (0x80u8 >> 4u8) == 0);
+        assert(xor & 0x08u8 == 0) by (bit_vector)
+            requires xor & (0x80u8 >> 4u8) == 0;
+        assert(xor & (0x80u8 >> 5u8) == 0);
+        assert(xor & 0x04u8 == 0) by (bit_vector)
+            requires xor & (0x80u8 >> 5u8) == 0;
+        assert(xor & (0x80u8 >> 6u8) == 0);
+        assert(xor & 0x02u8 == 0) by (bit_vector)
+            requires xor & (0x80u8 >> 6u8) == 0;
+        assert(xor & (0x80u8 >> 7u8) == 0);
+        assert(xor & 0x01u8 == 0) by (bit_vector)
+            requires xor & (0x80u8 >> 7u8) == 0;
+        assert(xor == 0) by (bit_vector)
+            requires xor & 0x80u8 == 0, xor & 0x40u8 == 0,
+                xor & 0x20u8 == 0, xor & 0x10u8 == 0, xor & 0x08u8 == 0,
+                xor & 0x04u8 == 0, xor & 0x02u8 == 0, xor & 0x01u8 == 0;
+    }
+    None
+}
+
+/// Return the earliest differing bit in the padded key stream.
+pub(super) fn first_key_difference(left:&[u8],right:&[u8]) -> (out:Option<u64>)
+    ensures out matches Some(bit) ==> {
+        let byte = bit as int / 8;
+        let within = (bit % 8) as u8;
+        let xor = padded_byte(left@,byte) ^ padded_byte(right@,byte);
+        &&& xor & (0x80u8 >> within) != 0
+        &&& forall|j:int| 0 <= j < byte ==> #[trigger] padded_byte(left@,j) == padded_byte(right@,j)
+        &&& forall|j:u8| j < within ==> xor & (#[trigger] (0x80u8 >> j)) == 0
+    },
+{
+    let (byte, xor) = first_differing_byte(left,right)?;
+    let within = first_difference_in_byte(xor)?;
+    let prefix = u64::try_from(byte).ok()?.checked_mul(8)?;
+    let bit = prefix.checked_add(u64::from(within))?;
+    assert(bit as int / 8 == byte as int && bit % 8 == within as u64) by (nonlinear_arith)
+        requires within < 8, bit as int == byte as int * 8 + within as int;
+    Some(bit)
+}
+
+/// Test the four boundary routes and canonical split of a validated branch.
+pub(super) fn partition_routes(
+    ordered:bool,left:[bool;2],right:[bool;2],
+    first_difference:u64,split:u64,
+) -> (out:bool)
+    ensures out == (ordered && !left[0] && !left[1] && right[0] && right[1]
+        && first_difference == split),
+{
+    ordered && !left[0] && !left[1] && right[0] && right[1] && first_difference == split
+}
+
 /// A validated Patricia descent uses strictly increasing bit positions.
 pub(super) fn advances_bit(parent: Option<u64>, next: u64) -> (advances: bool)
     ensures advances == (parent matches Some(previous) ==> previous < next),
 {
     match parent { Some(previous) => previous < next, None => true }
+}
+
+/// Refuse a catalog node that this traversal has already entered.
+pub(super) fn enter_node(
+    seen:&mut std::collections::BTreeSet<ObjectId>,id:ObjectId,
+) -> (fresh:bool)
+    requires vstd::std_specs::btree::btree_set_inv(old(seen)),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures vstd::std_specs::btree::btree_set_inv(final(seen)),
+        fresh == !old(seen)@.contains(id), final(seen)@ == old(seen)@.insert(id),
+{
+    seen.insert(id)
+}
+
+/// Schedule both children before the branch's postorder validation.
+pub(super) fn push_branch<C>(
+    stack:&mut Vec<C>, left:C,right:C,exit:C,
+)
+    ensures final(stack)@ == old(stack)@.push(exit).push(right).push(left),
+{
+    stack.push(exit);
+    stack.push(right);
+    stack.push(left);
 }
 
 /// A completed lookup returns its result; a branch supplies the next object.
