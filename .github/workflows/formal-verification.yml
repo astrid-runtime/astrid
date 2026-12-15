@@ -138,6 +138,8 @@ jobs:
             "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_partial_mount_refusal_body"
             "storage_mount::tests::callback_revocation_tests::expiry_allows_only_the_fixed_stale_notice_until_sealed"
             "storage_mount::tests::callback_revocation_tests::dropping_the_revocation_waiter_leaves_retirement_with_the_listener"
+            "storage_mount::tests::callback_revocation_tests::admin_revocation_acknowledges_only_after_an_admitted_write_finishes"
+            "storage_mount::tests::callback_revocation_tests::admin_revocation_drains_an_admitted_write_with_a_cancelled_waiter"
             "storage_mount::tests::callback_revocation_tests::cancelled_revocation_still_drains_an_admitted_read"
             "storage_mount::tests::restart_tests::reopening_after_acknowledged_revocation_rejects_the_old_credential"
             "storage_mount::tests::restart_tests::reopening_after_cancelled_revocation_rejects_the_old_credential"

@@ -120,6 +120,8 @@ $RequiredMountTests = @(
     "storage_mount::process_broker::process_cleanup::tests::failed_fleet_stop_keeps_all_projection_leases_for_retry",
     "storage_mount::process_broker::process_cache_tests::saturated_projection_reference_count_refuses_another_handle",
     "storage_mount::process_broker::pending_mount::tests::undelivered_mount_cleanup_survives_owning_runtime_drop",
+    "storage_mount::tests::callback_revocation_tests::admin_revocation_acknowledges_only_after_an_admitted_write_finishes",
+    "storage_mount::tests::callback_revocation_tests::admin_revocation_drains_an_admitted_write_with_a_cancelled_waiter",
     "storage_mount::tests::callback_revocation_tests::cancelled_revocation_still_drains_an_admitted_read",
     "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_pending_mount_refusal_flush",
     "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_partial_mount_refusal",

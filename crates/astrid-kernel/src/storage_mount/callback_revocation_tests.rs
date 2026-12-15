@@ -167,6 +167,43 @@ async fn check_admin_revoke_drains_admitted_write(cancel_waiter: bool) {
     assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 0);
     assert!(state.dirty.load(Ordering::Acquire));
     assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
+
+    let replacement = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        astrid_core::storage_filesystem::StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("replacement"),
+    )
+    .await
+    .unwrap();
+    for (path, expected_present) in [("admitted.txt", true), ("late.txt", false)] {
+        let observed = callback(
+            &replacement,
+            &replacement.lease_token,
+            StorageFilesystemOperationV1::Stat {
+                path: path.to_owned(),
+            },
+        )
+        .await;
+        if expected_present {
+            assert!(matches!(
+                observed,
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Entry(_))
+            ));
+        } else {
+            assert!(
+                matches!(observed, StorageFilesystemOutcomeV1::Failure(error)
+                if error.code == "not-found")
+            );
+        }
+    }
+    revoke_lease(&kernel, &caller, false, replacement.mount_id)
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
