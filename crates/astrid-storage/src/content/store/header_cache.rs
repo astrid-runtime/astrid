@@ -23,6 +23,15 @@ fn select<P,H,L>(owner:&P, root:Option<RootState>, lookup:L) -> (out:Option<H>)
     None
 }
 
+/// Retain the supplied header under the exact owner and commit it describes.
+pub(super) fn retain<P,H,S>(owner:&P,root:RootState,header:H,store:S) -> (retained:bool)
+    where S:FnOnce(&P,ObjectId,H)->bool,
+    requires store.requires((owner,root.commit,header)),
+    ensures store.ensures((owner,root.commit,header),retained),
+{
+    store(owner,root.commit,header)
+}
+
 /// Decode against the same sample when selection cannot supply a current header.
 pub(super) fn read<P,H,E,L,D>(owner:&P,root:Option<RootState>,lookup:L,decode:D) -> (out:Result<H,E>)
     where L:FnOnce(&P,ObjectId)->Option<(Option<RootState>,H)>, D:FnOnce(&P,Option<RootState>)->Result<H,E>,

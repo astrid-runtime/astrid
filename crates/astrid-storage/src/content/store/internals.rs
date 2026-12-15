@@ -48,11 +48,18 @@ where
                     return Ok(Arc::new(header));
                 };
                 let header = Arc::new(header);
-                let _ = self.engine.retain_projection_cache(
+                let _ = super::header_cache::retain(
                     principal,
-                    root.commit,
-                    super::DECODED_HEADER_CACHE_KEY,
-                    super::ProjectionCacheEntry::from_shared(Arc::clone(&header)),
+                    root,
+                    &header,
+                    |owner, commit, header| {
+                        self.engine.retain_projection_cache(
+                            owner,
+                            commit,
+                            super::DECODED_HEADER_CACHE_KEY,
+                            super::ProjectionCacheEntry::from_shared(Arc::clone(header)),
+                        )
+                    },
                 );
                 Ok(header)
             },
@@ -85,12 +92,14 @@ where
         // A header is an accelerator, governed by the same budget as its
         // authenticated commit. Do not retain an uncharged per-UID duplicate.
         let _ = self.engine.load_shared_object_for(principal, root.commit);
-        let _ = self.engine.retain_projection_cache(
-            principal,
-            root.commit,
-            super::DECODED_HEADER_CACHE_KEY,
-            crate::engine::ProjectionCacheEntry::new(header),
-        );
+        let _ = super::header_cache::retain(principal, root, header, |owner, commit, header| {
+            self.engine.retain_projection_cache(
+                owner,
+                commit,
+                super::DECODED_HEADER_CACHE_KEY,
+                super::ProjectionCacheEntry::new(header),
+            )
+        });
     }
 
     pub(super) fn decode_header(

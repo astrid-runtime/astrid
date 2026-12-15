@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "decoded header retention substitutes the cache commit",
+        Path("crates/astrid-storage/src/content/store/header_cache.rs"),
+        lambda source: replace_once(
+            source,
+            "    store(owner,root.commit,header)",
+            "    store(owner,ObjectId::new([0;32]),header)",
+        ),
+    )
+    yield (
         "published catalog edge targets a different object",
         Path("crates/astrid-storage/src/content/store/commit_candidate.rs"),
         lambda source: replace_once(
