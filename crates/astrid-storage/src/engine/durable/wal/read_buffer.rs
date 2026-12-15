@@ -138,4 +138,58 @@ pub(super) fn length_at<S:Positioned>(source:&mut S,restore:u64) -> (out:Result<
     match source.seek_start(restore) {Ok(())=>Ok(length),Err(e)=>Err(LengthError::Restore(e))}
 }
 
+/// Capture the payload from an already positioned cursor.
+pub(super) fn read_payload_at<S:Source,H:FnOnce([u8;8],u64,&[u8])->[u8;32]>(
+    source:&mut S, _start:u64, destination:&mut [u8], envelope:Envelope, hash:H,
+) -> (out:Result<Payload,S::Error>)
+    requires _start<=old(source).image().len(),
+        old(source).remaining()==old(source).image().skip(_start as int),
+        forall|size:u64,p:&[u8]| #[trigger] hash.requires((MAGIC,size,p)),
+    ensures final(destination).len()==old(destination).len(),
+        out matches Err(e) ==> exists|at:int| 0<=at<old(destination).len() && at<=old(source).remaining().len() &&
+            #[trigger] S::failed(old(source).remaining().skip(at),e),
+        out.is_ok() ==> {
+            let n=if old(destination).len()>old(source).remaining().len() {
+                old(source).remaining().len() as int
+            } else { old(destination).len() as int };
+            &&& final(source).image()==old(source).image()
+            &&& final(destination)@.take(n)==old(source).remaining().take(n)
+            &&& (out matches Ok(Payload::Short))==(n<old(destination).len())
+        },
+        out matches Ok(Payload::BadChecksum) ==> final(destination).len()!=envelope.size ||
+            exists|p:&[u8],sum:[u8;32]| p@==final(destination)@ && sum@!=envelope.checksum@ &&
+                #[trigger] hash.ensures((MAGIC,envelope.size,p),sum),
+        out matches Ok(Payload::Complete) ==> {
+            &&& final(destination).len()==envelope.size
+            &&& _start as int+envelope.size<=old(source).image().len()
+            &&& final(destination)@==old(source).image().subrange(_start as int,_start as int+envelope.size)
+            &&& final(source).remaining()==old(source).image().skip(_start as int+envelope.size)
+            &&& exists|p:&[u8]| p@==final(destination)@ && #[trigger] hash.ensures((MAGIC,envelope.size,p),envelope.checksum)
+        },
+{
+    let ghost image=source.image();
+    let ghost remaining=source.remaining();
+    let result=match read_payload(source,destination,envelope,hash) {
+        Ok(result)=>result,
+        Err(e)=>{
+            proof {
+                let at=choose|at:int| 0<=at<old(destination).len() && at<=remaining.len() &&
+                    #[trigger] S::failed(remaining.skip(at),e);
+                assert(S::failed(old(source).remaining().skip(at),e));
+            };
+            return Err(e);
+        }
+    };
+    if matches!(result,Payload::Complete) {
+        proof {
+            assert(destination.len()<=remaining.len());
+            assert(_start as int+destination.len()<=image.len());
+            assert(remaining.take(destination.len() as int) =~= image.subrange(_start as int,_start as int+destination.len()));
+            assert(destination@ =~= destination@.take(destination.len() as int));
+            assert(source.remaining() =~= image.skip(_start as int+destination.len()));
+        };
+    }
+    Ok(result)
+}
+
 }

@@ -197,8 +197,9 @@ where
             .map_err(|_| WalError::Encoding("WAL record allocation failed"))?;
         payload.resize(payload_size, 0);
         input.purpose = ReadPurpose::Payload;
-        let integrity = super::read_buffer::read_payload(
+        let integrity = super::read_buffer::read_payload_at(
             &mut input,
+            payload_start,
             &mut payload,
             physical,
             super::super::format::frame_checksum,

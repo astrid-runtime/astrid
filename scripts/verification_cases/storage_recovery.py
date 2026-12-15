@@ -99,6 +99,14 @@ def consumer_defects():
             "{ (self.offset,self.offset.checked_add(self.length),self.marker) }"),
     )
 
+    yield (
+        "WAL scanner reads its payload from the header position",
+        Path("verification/hosted_wal_physical_model.rs"),
+        lambda s: replace_once(s,
+            "read_payload_at(&mut source,start as u64,",
+            "read_payload_at(&mut source,at as u64,"),
+    )
+
     member = Path("verification/hosted_committed_wal_root.rs")
     yield (
         "acknowledged WAL replay reads the prefix from the wrong offset",

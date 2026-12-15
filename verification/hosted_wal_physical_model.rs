@@ -85,7 +85,7 @@ pub(super) fn read_at<'a,F>(stream:&'a [u8], at:usize, limit:u64, hash:F,
     let mut buffer = vec![0u8;end-start];
     let ghost available = source.remaining();
     assert(available =~= stream@.skip(start as int));
-    let integrity = read_buffer::read_payload(&mut source,buffer.as_mut_slice(),header,hash).ok()?;
+    let integrity = read_buffer::read_payload_at(&mut source,start as u64,buffer.as_mut_slice(),header,hash).ok()?;
     assert(buffer@.take(buffer.len() as int) == available.take(buffer.len() as int));
     assert(available.take(buffer.len() as int) =~= payload@);
     assert(buffer@ =~= payload@);
