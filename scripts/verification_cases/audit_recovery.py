@@ -89,6 +89,14 @@ def audit_index_binding():
         ),
         consumer,
     )
+    yield (
+        "audit index continuation can include the already processed key", consumer,
+        lambda text: replace_once(
+            text, "== crate::kv_page::page(keys.take(processed),None,limit),",
+            "== crate::kv_page::page(keys.take(processed+1),None,limit),",
+        ),
+        consumer,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

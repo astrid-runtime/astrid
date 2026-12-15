@@ -1,6 +1,7 @@
 //! Session-index lookup binds both the primary identifier and the session to the returned payload.
 use crate::audit_binding::{Coordinates, Index};
 use vstd::prelude::*;
+use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
 struct Record<'a> {
@@ -215,6 +216,75 @@ fn continue_rebuilt_page(
         |session:u128,cursor:Option<u64>| -> (address:(u128,Option<u64>))
             ensures address == (session,cursor),
         { (session,cursor) }))
+}
+
+spec fn descending_index(keys:Seq<String>) -> bool {
+    forall|low:int, high:int| 0 <= high < low < keys.len() ==>
+        #[trigger] crate::byte_order::below(
+            vstd::utf8::encode_utf8(keys[low]@),vstd::utf8::encode_utf8(keys[high]@))
+}
+
+/// The exact ordered snapshot page after a processed key equals a page of
+/// the unprocessed prefix. The selected key and all earlier rows are excluded.
+proof fn indexed_page_after_processed_key(
+    keys:Seq<String>, processed:int, cursor:&str, limit:nat,
+)
+    requires descending_index(keys), 0 <= processed < keys.len(),
+        cursor.spec_bytes() == vstd::utf8::encode_utf8(keys[processed]@),
+    ensures crate::kv_page::page(keys,Some(cursor),limit)
+        == crate::kv_page::page(keys.take(processed),None,limit),
+    decreases keys.len(),
+{
+    use crate::kv_page::{eligible,page};
+    if limit == 0 {
+        return;
+    }
+    let bytes = vstd::utf8::encode_utf8(keys.last()@);
+    let rest = keys.drop_last();
+    if processed == keys.len()-1 {
+        assert(bytes == cursor.spec_bytes());
+        crate::byte_order::strict_order(bytes,bytes);
+        assert(!eligible(keys.last(),Some(cursor)));
+        assert(rest =~= keys.take(processed));
+        assert forall|i:int| 0 <= i < rest.len() implies #[trigger] eligible(rest[i],Some(cursor)) by {
+            assert(rest[i] == keys[i]);
+            assert(crate::byte_order::below(cursor.spec_bytes(),vstd::utf8::encode_utf8(keys[i]@)));
+        }
+        indexed_prefix_needs_no_cursor(rest,cursor,limit);
+    } else {
+        assert(crate::byte_order::below(bytes,cursor.spec_bytes()));
+        crate::byte_order::strict_order(bytes,cursor.spec_bytes());
+        assert(!eligible(keys.last(),Some(cursor)));
+        assert(descending_index(rest)) by {
+            assert forall|low:int,high:int| 0 <= high < low < rest.len() implies
+                #[trigger] crate::byte_order::below(
+                    vstd::utf8::encode_utf8(rest[low]@),vstd::utf8::encode_utf8(rest[high]@)) by {
+                assert(rest[low] == keys[low] && rest[high] == keys[high]);
+            }
+        }
+        assert(rest.take(processed) =~= keys.take(processed));
+        indexed_page_after_processed_key(rest,processed,cursor,limit);
+    }
+    assert(page(keys,Some(cursor),limit) == page(rest,Some(cursor),limit));
+}
+
+proof fn indexed_prefix_needs_no_cursor(keys:Seq<String>,cursor:&str,limit:nat)
+    requires forall|i:int| 0 <= i < keys.len() ==> #[trigger] crate::kv_page::eligible(keys[i],Some(cursor)),
+    ensures crate::kv_page::page(keys,Some(cursor),limit) == crate::kv_page::page(keys,None,limit),
+    decreases keys.len(),
+{
+    use crate::kv_page::{eligible,page};
+    if keys.len() == 0 || limit == 0 {
+        return;
+    }
+    assert(eligible(keys.last(),Some(cursor)));
+    let rest = keys.drop_last();
+    assert forall|i:int| 0 <= i < rest.len() implies #[trigger] eligible(rest[i],Some(cursor)) by {
+        assert(rest[i] == keys[i]);
+    }
+    indexed_prefix_needs_no_cursor(rest,cursor,(limit-1) as nat);
+    assert(page(keys,Some(cursor),limit) == seq![keys.last()] + page(rest,Some(cursor),(limit-1) as nat));
+    assert(page(keys,None,limit) == seq![keys.last()] + page(rest,None,(limit-1) as nat));
 }
 
 /// Startup retains every verified receipt in the page and refuses a bad receipt.
