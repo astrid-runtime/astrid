@@ -227,10 +227,12 @@ fn flush_mount_reply_wakes(
     gate: &mut crate::runtime_work_state::State,
     initial_deadline: storage_callback::IdleDeadline<u64>,
     prefix: &[u8; 4], body: &[u8], writes: &[MountReplyWake<usize>], flushes: &[MountReplyWake<()>],
-) -> (result: Result<Option<Ghost<Seq<u8>>>,u8>)
+) -> (result: (Result<bool,u8>,Ghost<Seq<u8>>))
     ensures
-        result matches Ok(Some(sent)) ==> {
-            &&& sent@ == prefix@ + body@
+        result.1@ == (prefix@ + body@).take(result.1@.len() as int),
+        result.1@.len() <= (prefix@ + body@).len(),
+        result.0 == Ok(true) ==> {
+            &&& result.1@ == prefix@ + body@
             &&& !old(gate).parts().0 && !final(gate).parts().0
             &&& initial_deadline.monotonic.is_some()
             &&& flushes@.len() > 0
@@ -241,7 +243,7 @@ fn flush_mount_reply_wakes(
                 ==> (#[trigger] writes@[i]).permits()
                     && !(writes@[i].ready matches Some(Err(_)))
         },
-        result matches Err(error) ==>
+        result.0 matches Err(error) ==>
             (exists|i:int| 0 <= i < writes@.len()
                 && (#[trigger] writes@[i]).permits() && writes@[i].ready == Some(Err(error)))
             || (exists|i:int| 0 <= i < flushes@.len()
@@ -254,6 +256,9 @@ fn flush_mount_reply_wakes(
     for i in 0..writes.len()
         invariant
             sent + cursor.remaining() == frame,
+            frame == prefix@ + body@,
+            sent == frame.take(sent.len() as int),
+            sent.len() <= frame.len(),
             !gate.parts().0 || i == 0,
             deadline.monotonic.is_some() || i == 0,
             deadline.monotonic.is_some() ==> initial_deadline.monotonic.is_some(),
@@ -263,18 +268,21 @@ fn flush_mount_reply_wakes(
     {
         let wake = &writes[i];
         renew_mount_reply_deadline(&mut deadline,wake.renewals.as_slice());
-        if wake.cancelled { return Ok(None); }
+        if wake.cancelled { return (Ok(false),Ghost(sent)); }
         if wake.sealed { gate.close(); }
-        let Some(offered) = cursor.next() else { return Ok(None); };
+        let Some(offered) = cursor.next() else { return (Ok(false),Ghost(sent)); };
         let Some((count,held)) = poll_mount_reply_wake(gate,deadline,wake)
-        else { return Ok(None); };
+        else { return (Ok(false),Ghost(sent)); };
         deadline = held;
         assert(!wake.sealed);
         assert(wake.permits());
         if let Some(count) = count {
-            let count = count?;
+            let count = match count {
+                Ok(count) => count,
+                Err(error) => return (Err(error),Ghost(sent)),
+            };
             let ghost previous = cursor.remaining();
-            let Ok(advanced) = cursor.accept_write(count) else { return Ok(None); };
+            let Ok(advanced) = cursor.accept_write(count) else { return (Ok(false),Ghost(sent)); };
             assert(count <= offered.len());
             assert(offered@.len() == offered.len());
             assert(offered@.len() <= previous.len());
@@ -288,15 +296,19 @@ fn flush_mount_reply_wakes(
             proof {
                 sent = sent + offered@.take(count as int);
                 assert(sent + advanced.remaining() =~= frame);
+                assert(sent.len() <= frame.len());
+                assert(sent =~= frame.take(sent.len() as int));
             }
             cursor = advanced;
         }
     }
-    if cursor.next().is_some() { return Ok(None); }
+    if cursor.next().is_some() { return (Ok(false),Ghost(sent)); }
     assert(sent =~= frame);
+    assert(sent =~= (prefix@ + body@).take(sent.len() as int));
     for i in 0..flushes.len()
         invariant
             sent == prefix@ + body@,
+            sent == (prefix@ + body@).take(sent.len() as int),
             !gate.parts().0 ==> !old(gate).parts().0,
             deadline.monotonic.is_some() ==> initial_deadline.monotonic.is_some(),
             forall|j: int| 0 <= j < writes@.len()
@@ -307,16 +319,23 @@ fn flush_mount_reply_wakes(
     {
         let flush = &flushes[i];
         renew_mount_reply_deadline(&mut deadline,flush.renewals.as_slice());
-        if flush.cancelled { return Ok(None); }
+        if flush.cancelled { return (Ok(false),Ghost(sent)); }
         if flush.sealed { gate.close(); }
         let Some((ready,held)) = poll_mount_reply_wake(gate,deadline,flush)
-        else { return Ok(None); };
+        else { return (Ok(false),Ghost(sent)); };
         deadline = held;
         assert(!flush.sealed);
         assert(flush.permits());
         if let Some(completed) = ready {
-            completed?;
-            if i + 1 != flushes.len() { return Ok(None); }
+            let value = match completed {
+                Ok(value) => value,
+                Err(error) => return (Err(error),Ghost(sent)),
+            };
+            assert(value == ());
+            assert(completed == Ok(value));
+            assert(flush.ready == Some(completed));
+            assert(flushes@[i as int] == *flush);
+            if i + 1 != flushes.len() { return (Ok(false),Ghost(sent)); }
             assert(!gate.parts().0 && !old(gate).parts().0);
             assert(deadline.monotonic.is_some() && initial_deadline.monotonic.is_some());
             assert(flushes@.len() == flushes.len());
@@ -337,10 +356,10 @@ fn flush_mount_reply_wakes(
                 (#[trigger] writes@[j]).permits() && !(writes@[j].ready matches Some(Err(_))) by {
                 assert(writes@[j].permits());
             }
-            return Ok(Some(Ghost(sent)));
+            return (Ok(true),Ghost(sent));
         }
     }
-    Ok(None)
+    (Ok(false),Ghost(sent))
 }
 
 // Even a completely written frame still needs an open work gate at flush.
@@ -646,8 +665,8 @@ fn flush_serialized_mount_write<V1,V2>(
     let body = envelope.serialize_with(v1,v2)?;
     let ghost serialized = body;
     let Ok((prefix,framed)) = storage_callback::prepare_reply_frame(body,limit) else { return Err(0); };
-    let Some(sent) = flush_mount_reply_wakes(gate,deadline,&prefix,framed.as_slice(),writes,flushes)?
-    else { return Ok(None); };
+    let (flushed,sent) = flush_mount_reply_wakes(gate,deadline,&prefix,framed.as_slice(),writes,flushes);
+    if !flushed? { return Ok(None); }
     assert(serialized@ == framed@);
     assert(storage_callback::frame_prefix(serialized@.len() as u32) + serialized@ == sent@);
     Ok(Some(((listener,correlation,root,written),sent)))

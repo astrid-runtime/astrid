@@ -7,12 +7,21 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "cancelled mount reply substitutes unrelated bytes for accepted progress",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "        if wake.cancelled { return (Ok(false),Ghost(sent)); }",
+            "        if wake.cancelled { return (Ok(false),Ghost(Seq::new(1, |_:int| 255u8))); }",
+        ),
+    )
+    yield (
         "mounted reply swallows a transport flush error",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
             source,
-            "            completed?;",
-            "            let _ = completed;",
+            "                Err(error) => return (Err(error),Ghost(sent)),\n            };\n            assert(value == ());",
+            "                Err(_) => (),\n            };\n            assert(value == ());",
         ),
     )
     yield (
