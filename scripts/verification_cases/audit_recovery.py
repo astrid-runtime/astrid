@@ -54,6 +54,14 @@ def audit_index_binding():
     consumer = Path("verification/hosted_audit_index.rs")
     census = Path("crates/astrid-audit/src/storage/binding/census.rs")
     yield (
+        "audit checkpoint decoder can read another owner during a durable retry", consumer,
+        lambda text: replace_once(
+            text, "read_captured_audit_object(p,key,state,probe,read,Ghost(records))",
+            "read_captured_audit_object(&0u64,key,state,probe,read,Ghost(records))",
+        ),
+        consumer,
+    )
+    yield (
         "audit durable read can discard its selected record", consumer,
         lambda text: replace_once(
             text, "crate::read_admission::owned_read(shared)",

@@ -643,6 +643,78 @@ fn load_captured_audit_checkpoint<F,Load>(
     result
 }
 
+/// Drive the scheduled page decoder through the actual durable retry and
+/// owned-read functions, preserving the source record's canonical fields.
+fn decode_durable_audit_checkpoint<S,Probe,Read,F>(
+    staged:&std::collections::BTreeMap<crate::ObjectId,crate::ObjectRecord>,
+    owner:&u64,
+    page:&crate::checkpoint_range::Page<crate::ObjectId,crate::checkpoint_totals::NodeTotals>,
+    id:crate::ObjectId,state:S,probe:Probe,read:Read,version:crate::ObjectFormatVersion,validate:F,
+    Ghost(records):Ghost<Map<(u64,crate::ObjectId),crate::ObjectRecord>>,
+) -> (out:Result<crate::checkpoint_walk::Contents<crate::ObjectId,
+        crate::checkpoint_totals::NodeTotals,crate::checkpoint_value::ValueSlot>,
+    crate::checkpoint_record::ScheduledError<u8>>)
+    where
+        Probe:Fn(S,&u64,crate::ObjectId)->Result<(S,Option<std::sync::Arc<crate::ObjectRecord>>),u8>,
+        Read:Fn(S,&u64,crate::ObjectId)->Result<(S,crate::read_admission::Attempt<std::sync::Arc<crate::ObjectRecord>>),u8>,
+        F:Fn(&[u8])->Result<(),u8>+Copy,
+    requires
+        vstd::std_specs::btree::btree_map_inv(staged),staged@.dom().is_empty(),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        vstd::laws_eq::obeys_concrete_eq::<crate::ObjectId>(),
+        vstd::laws_eq::obeys_concrete_eq::<crate::checkpoint_totals::NodeTotals>(),
+        forall|key:&[u8]| #[trigger] validate.requires((key,)),
+        id == crate::checkpoint_page::object(*page),
+        ({
+            &&& forall|s:S| #[trigger] probe.requires((s,owner,id))
+            &&& forall|s:S| #[trigger] read.requires((s,owner,id))
+            &&& forall|before:S,after:S,row:std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] probe.ensures((before,owner,id),Ok((after,Some(row))))
+                ==> records.get((*owner,id)) == Some(*row)
+            &&& forall|before:S,after:S,row:std::sync::Arc<crate::ObjectRecord>|
+                #[trigger] read.ensures((before,owner,id),Ok((after,crate::read_admission::Attempt::Found(row))))
+                ==> records.get((*owner,id)) == Some(*row)
+            &&& forall|before:S,after:S|
+                #[trigger] read.ensures((before,owner,id),Ok((after,crate::read_admission::Attempt::Missing)))
+                ==> !records.contains_key((*owner,id))
+        }),
+    ensures ({
+        let address = (*owner,crate::checkpoint_page::object(*page));
+        out matches Ok(_) ==> exists|owned:crate::ObjectRecord|
+            #[trigger] crate::checkpoint_record::scheduled_result(page,&owned,version,validate,out)
+            && records.contains_key(address) && owned.same_contents(&records[address])
+    }),
+{
+    let fetch = |p:&u64,key:crate::ObjectId| -> (result:Result<Option<crate::ObjectRecord>,u8>)
+        requires p == owner, key == id,
+        ensures match result {
+            Ok(Some(owned)) => records.contains_key((*p,key)) && owned.same_contents(&records[(*p,key)]),
+            Ok(None) => !records.contains_key((*p,key)),
+            Err(_) => true,
+        },
+    {
+        assert forall|s:S| #[trigger] probe.requires((s,p,key)) by {
+            assert(probe.requires((s,owner,id)));
+        }
+        assert forall|s:S| #[trigger] read.requires((s,p,key)) by {
+            assert(read.requires((s,owner,id)));
+        }
+        read_captured_audit_object(p,key,state,probe,read,Ghost(records))
+    };
+    let out = crate::checkpoint_record::owner_page(staged,owner,page,version,fetch,
+        |_:crate::ObjectId| -> (error:u8) ensures error == 1u8 { 1u8 },validate);
+    proof {
+        if out.is_ok() {
+            let owned = choose|r:crate::ObjectRecord| #[trigger] fetch.ensures((owner,id),Ok(Some(r)))
+                && crate::checkpoint_record::scheduled_result(page,&r,version,validate,out);
+            assert(records.contains_key((*owner,id)));
+            assert(owned.same_contents(&records[(*owner,id)]));
+        }
+    }
+    out
+}
+
 /// Carry a retained checkpoint or overlay key through the exact range
 /// selection, overlay merge, text collection and audit scope projection.
 fn scan_retained_audit_index_key<I,T,V,Read,Decode>(
