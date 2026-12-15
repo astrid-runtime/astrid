@@ -150,12 +150,12 @@ def consumer_defects():
         ),
     )
     yield (
-        "cold catalog branch reads a different retained object",
+        "cold catalog traversal reads a different retained object",
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(
             source,
-            "            recovered,reader,index,principal,id,format,hash,identify,",
-            "            recovered,reader,index,principal,crate::ObjectId::new([0;32]),format,hash,identify,",
+            "            recovered,reader,index,owner,id,format,hash,identify,",
+            "            recovered,reader,index,owner,crate::ObjectId::new([0;32]),format,hash,identify,",
         ),
     )
     yield (

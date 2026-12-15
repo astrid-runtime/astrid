@@ -1,24 +1,30 @@
 //! Preserve the selected catalog record through the captured live read routes.
-use crate::{ArenaLocation, ObjectId, ObjectRecord, overlay_object, read_admission};
+use super::scoped_trace;
+use crate::{ArenaLocation, ObjectFormatVersion, ObjectId, ObjectRecord,
+    catalog_leaf_reference as catalog, catalog_summary::{CatalogRoot, CatalogValidation},
+    overlay_object, read_admission};
 use read_admission::Attempt;
-use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
-use vstd::{prelude::*, laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq}, std_specs::btree::{btree_map_inv, btree_set_inv}};
+use std::{collections::BTreeMap, sync::Arc};
+use vstd::{prelude::*, laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq}, std_specs::btree::btree_map_inv};
 
 verus! {
 
-/// Use the scoped cache and pending-WAL attempt before the certified arena fallback.
-fn enter_captured_catalog_branch<D,A>(
-    stack:&mut Vec<super::CatalogVisit<super::BranchChildren>>, seen:&mut BTreeSet<ObjectId>,
-    owner:&u64, version:crate::ObjectFormatVersion, lifecycle:u8, recovery:Result<(),u8>,
+/// Use one scoped cache, pending WAL and certified arena provider for the full walk.
+fn validate_captured_catalog<D,A,Decode,Profile,P>(
+    root:CatalogRoot,owner:&u64,version:ObjectFormatVersion,file_version:ObjectFormatVersion,
+    lifecycle:u8,recovery:Result<(),u8>,
     warm:&Option<(u64,ObjectId,Arc<ObjectRecord>)>,
     pending:&BTreeMap<ObjectId,overlay_object::Object<Arc<ObjectRecord>,ArenaLocation,D>>,
     index:&BTreeMap<ObjectId,ArenaLocation>, current_pending:&BTreeMap<ObjectId,u64>,
     current_index:&BTreeMap<ObjectId,ArenaLocation>, generations:(u64,u64),
-    arena:A, records:&BTreeMap<ObjectId,ObjectRecord>,
-) -> (out:bool)
+    arena:A,records:&BTreeMap<ObjectId,ObjectRecord>,decode:Decode,profile:Profile,
+) -> (out:Result<CatalogValidation,catalog::ValidationError<catalog::VisitError<u8>>>)
     where A:Fn(&u64,ObjectId)->Result<Option<ObjectRecord>,u8> + Copy,
-    requires old(stack)@.len() > 0, old(stack)@.last() is Enter,
-        btree_set_inv(old(seen)), btree_map_inv(records), btree_map_inv(pending), btree_map_inv(index),
+        Decode:for<'a> Fn(&'a [u8])->Option<&'a str> + Copy,
+        Profile:Fn(u32,u32,u32,u64)->Result<P,u8> + Copy,
+    requires btree_map_inv(records), btree_map_inv(pending), btree_map_inv(index),
+        forall|bytes:&[u8]| #[trigger] decode.requires((bytes,)),
+        forall|a:u32,b:u32,c:u32,d:u64| #[trigger] profile.requires((a,b,c,d)),
         btree_map_inv(current_pending), btree_map_inv(current_index),
         obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
         obeys_cmp::<Arc<u64>>(), obeys_cmp_concrete_eq::<Arc<u64>>(),
@@ -33,8 +39,9 @@ fn enter_captured_catalog_branch<D,A>(
         forall|id:ObjectId| #[trigger] arena.requires((owner,id)),
         forall|id:ObjectId,row:ObjectRecord| #[trigger] arena.ensures((owner,id),Ok(Some(row))) ==>
             records@.contains_key(id) && row.same_contents(&records@[id]),
-    ensures btree_set_inv(final(seen)),
-        out ==> super::retained_branch_visit(old(stack)@,final(stack)@,records@,version),
+    ensures out matches Ok(validation) ==> validation.root == Some(root.object)
+        && validation.summary == root.summary
+        && scoped_trace::retained_catalog_trace(root,records@,version,file_version),
 {
     let probe = |_:(),p:&u64,key:ObjectId| -> (out:Result<((),Option<ObjectRecord>),u8>)
         requires p == owner,
@@ -88,7 +95,12 @@ fn enter_captured_catalog_branch<D,A>(
         if !records.contains_key(&id) { return Ok(None); }
         read_admission::read_until_current(principal,id,(),probe,read)
     };
-    super::enter_recorded_catalog_branch(stack,seen,owner,fetch,version,253u8,Ghost(records@))
+    let required = |id:ObjectId| -> (out:Result<ObjectRecord,u8>)
+        ensures out matches Ok(row) ==> scoped_trace::retained_record(records@,id,row),
+    {
+        catalog::required_record(owner,id,fetch,|_| 253u8)
+    };
+    scoped_trace::validate_scoped_catalog(root,required,decode,profile,version,file_version,Ghost(records@))
 }
 
 }

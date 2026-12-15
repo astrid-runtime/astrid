@@ -8,13 +8,13 @@ use vstd::{laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq}, prelude::*};
 
 verus! {
 
-spec fn retained_record(
+pub(super) open spec fn retained_record(
     records:Map<ObjectId,ObjectRecord>, id:ObjectId, record:ObjectRecord,
 ) -> bool {
     records.contains_key(id) && record.same_contents(&records[id])
 }
 
-spec fn retained_file(
+pub(super) open spec fn retained_file(
     records:Map<ObjectId,ObjectRecord>, id:ObjectId, len:u64, version:ObjectFormatVersion,
 ) -> bool {
     exists|row:ObjectRecord,header:file_wire::Header|
@@ -24,7 +24,7 @@ spec fn retained_file(
         && header.wire() == row.contents().2 && header.logical == len
 }
 
-spec fn retained_entry(
+pub(super) open spec fn retained_entry(
     records:Map<ObjectId,ObjectRecord>, root:CatalogRoot, version:ObjectFormatVersion,
     file_version:ObjectFormatVersion, action:catalog::CheckedEnter,
 ) -> bool {
@@ -77,7 +77,17 @@ fn check_scoped_entry<F,D,A,P>(
     }
 }
 
-fn validate_scoped_catalog<F,D,A,P>(
+pub(super) open spec fn retained_catalog_trace(
+    root:CatalogRoot,records:Map<ObjectId,ObjectRecord>,
+    version:ObjectFormatVersion,file_version:ObjectFormatVersion,
+) -> bool {
+    let admitted = |node:CatalogRoot,action:catalog::CheckedEnter|
+        retained_entry(records,node,version,file_version,action);
+    exists|stacks:Seq<Seq<Visit>>,states:Seq<catalog::CatalogState>|
+        #[trigger] driver_trace::admitted_trace(root,stacks,states,admitted)
+}
+
+pub(super) fn validate_scoped_catalog<F,D,A,P>(
     root:CatalogRoot, fetch:F, decode:D, profile:A,
     version:ObjectFormatVersion, file_version:ObjectFormatVersion,
     Ghost(records):Ghost<Map<ObjectId,ObjectRecord>>,
@@ -93,12 +103,7 @@ fn validate_scoped_catalog<F,D,A,P>(
         forall|a:u32,b:u32,c:u32,d:u64| #[trigger] profile.requires((a,b,c,d)),
     ensures out matches Ok(validation) ==> validation.root == Some(root.object)
         && validation.summary == root.summary
-        && {
-            let admitted = |node:CatalogRoot,action:catalog::CheckedEnter|
-                retained_entry(records,node,version,file_version,action);
-            exists|stacks:Seq<Seq<Visit>>,states:Seq<catalog::CatalogState>|
-                #[trigger] driver_trace::admitted_trace(root,stacks,states,admitted)
-        },
+        && retained_catalog_trace(root,records,version,file_version),
 {
     let table = &Ghost(records);
     let check = |node:CatalogRoot| -> (out:Result<catalog::CheckedEnter,u8>)

@@ -255,6 +255,7 @@ INPUTS = [
     Path("verification/hosted_catalog_charge/captured_source.rs"),
     Path("verification/hosted_catalog_charge/leaf_visit.rs"),
     Path("verification/hosted_catalog_charge/driver_trace.rs"),
+    Path("verification/hosted_catalog_charge/scoped_trace.rs"),
     Path("crates/astrid-storage/src/content/store/quota_transition.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/io/splice.rs"),
     Path("crates/astrid-capsule/src/engine/wasm/host/io/dispatch.rs"),

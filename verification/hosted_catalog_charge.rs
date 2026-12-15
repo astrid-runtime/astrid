@@ -826,54 +826,63 @@ proof fn preserve_record_contents(first:&crate::ObjectRecord,middle:&crate::Obje
     };
 }
 
-/// Schedule a retained catalog branch using the checked cold arena read.
-fn enter_recovered_catalog_branch<M,H,I>(
-    stack:&mut Vec<CatalogVisit<BranchChildren>>, seen:&mut std::collections::BTreeSet<crate::ObjectId>,
+/// Revalidate the full catalog after reopening the retained arena.
+fn validate_recovered_catalog<M,H,I,D,A,P>(
+    root:crate::catalog_summary::CatalogRoot,
     recovered:&crate::hosted_recovered_roots::Loaded<u64>,
     reader:&crate::read_admission::Reader<M>,
     index:&std::collections::BTreeMap<crate::ObjectId,crate::ArenaLocation>,
-    owner:&u64,format:crate::indexed_frame::Format,hash:H,identify:I,version:crate::ObjectFormatVersion,
-) -> (out:bool)
+    owner:&u64,format:crate::indexed_frame::Format,hash:H,identify:I,
+    version:crate::ObjectFormatVersion,file_version:crate::ObjectFormatVersion,decode:D,profile:A,
+) -> (out:Result<crate::catalog_summary::CatalogValidation,
+    crate::catalog_leaf_reference::ValidationError<crate::catalog_leaf_reference::VisitError<u8>>>)
     where M:crate::positional_read::Media,
         H:Fn([u8;8],u64,&[u8])->[u8;32] + Copy, I:Fn(&crate::ObjectRecord)->[u8;32] + Copy,
-    requires old(stack)@.len() > 0, old(stack)@.last() is Enter,
+        D:for<'a> Fn(&'a [u8])->Option<&'a str> + Copy,
+        A:Fn(u32,u32,u32,u64)->Result<P,u8> + Copy,
+    requires
         crate::hosted_recovered_roots::retained(recovered,reader.file.image(),index@,format.scheme),
-        vstd::std_specs::btree::btree_map_inv(index),vstd::std_specs::btree::btree_set_inv(old(seen)),
-        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        vstd::std_specs::btree::btree_map_inv(index),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
         forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
-    ensures vstd::std_specs::btree::btree_set_inv(final(seen)),
-        out ==> retained_branch_visit(old(stack)@,final(stack)@,recovered.records@,version),
+        forall|b:&[u8]| #[trigger] decode.requires((b,)),
+        forall|a:u32,b:u32,c:u32,d:u64| #[trigger] profile.requires((a,b,c,d)),
+    ensures out matches Ok(validation) ==> validation.root == Some(root.object)
+        && validation.summary == root.summary
+        && scoped_trace::retained_catalog_trace(root,recovered.records@,version,file_version),
 {
-    let fetch = |principal:&u64,id:crate::ObjectId| -> (out:Result<Option<crate::ObjectRecord>,
-        crate::indexed_frame::SingleError<M::Error>>)
-        ensures out matches Ok(Some(row)) ==>
-            recovered.records@.contains_key(id) && row.same_contents(&recovered.records@[id]),
+    let fetch = |id:crate::ObjectId| -> (out:Result<crate::ObjectRecord,u8>)
+        ensures out matches Ok(row) ==> scoped_trace::retained_record(recovered.records@,id,row),
     {
-        if !recovered.records.contains_key(&id) { return Ok(None); }
+        if !recovered.records.contains_key(&id) { return Err(1); }
         proof {
             assert(recovered.known@.contains(id));
             assert(index@.contains_key(id));
         }
         let shared = crate::hosted_recovered_roots::cold_read_retained(
-            recovered,reader,index,principal,id,format,hash,identify,
+            recovered,reader,index,owner,id,format,hash,identify,
         );
         let ghost selected = shared;
         let out = crate::read_admission::owned_read(shared);
-        proof {
-            if let Ok(Some(row)) = &out {
-                assert(selected is Ok && selected->Ok_0 is Some);
-                let cached = selected->Ok_0->Some_0;
-                assert(row.same_contents(&*cached));
-                let retained = recovered.records@[id];
-                assert(cached.same_contents(&retained));
-                preserve_record_contents(row,&*cached,&retained);
-            }
+        match out {
+            Ok(Some(row)) => {
+                proof {
+                    assert(selected is Ok && selected->Ok_0 is Some);
+                    let cached = selected->Ok_0->Some_0;
+                    assert(row.same_contents(&*cached));
+                    let retained = recovered.records@[id];
+                    assert(cached.same_contents(&retained));
+                    preserve_record_contents(&row,&*cached,&retained);
+                }
+                Ok(row)
+            },
+            Ok(None) => Err(1),
+            Err(_) => Err(2),
         }
-        out
     };
-    enter_recorded_catalog_branch(
-        stack,seen,owner,fetch,version,crate::indexed_frame::SingleError::Placement,Ghost(recovered.records@),
+    scoped_trace::validate_scoped_catalog(
+        root,fetch,decode,profile,version,file_version,Ghost(recovered.records@),
     )
 }
 
