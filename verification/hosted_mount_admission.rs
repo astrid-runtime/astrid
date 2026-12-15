@@ -263,11 +263,14 @@ fn windows_endpoint_probe_prefix(
 
 // Interpret a captured wait trace through the same timeout and witness
 // decisions as the runtime. A still-present prefix can only expire.
-fn windows_endpoint_witness_from_prefix<'a>(
+pub(super) fn windows_endpoint_witness_from_prefix<'a>(
     samples: &[Result<Result<bool, u8>, u8>], lease: &'a (u64, u64),
     join_error: u8, timeout_error: u8,
 ) -> (witness: Result<&'a (u64, u64), u8>)
     ensures
+        witness.is_ok() ==> witness == Ok(lease) && exists|i: int|
+            0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
+            && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true))),
         (forall|i: int| 0 <= i < samples.len() ==> #[trigger] samples@[i] == Ok(Ok(true)))
             ==> witness == Err(timeout_error),
         forall|i: int| 0 <= i < samples.len()
@@ -287,8 +290,16 @@ fn windows_endpoint_witness_from_prefix<'a>(
     };
     let witness = windows_endpoint_wait_witness(lease, wait, timeout_error);
     proof {
-        if let Some((j, _)) = terminal {
+        if let Some((j, result)) = terminal {
             assert(samples@[j as int] != Ok(Ok(true)));
+            if witness.is_ok() {
+                assert(result.is_ok());
+                assert(samples@[j as int] == Ok(Ok(false)));
+                assert(exists|i: int| 0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
+                    && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true)))) by {
+                    assert(samples@[j as int] == Ok(Ok(false)));
+                }
+            }
         }
         assert forall|i: int| 0 <= i < samples.len()
             && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true)))

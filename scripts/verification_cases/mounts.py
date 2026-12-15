@@ -356,6 +356,11 @@ def defects():
             ),
         ),
         (
+            "Windows revoke reply substitutes the lease named by the request for the probe lease",
+            Path("verification/hosted_shutdown_collection.rs"),
+            lambda text: replace_once(text, "Ok(witness) => (Ok(()), witness.0),", "Ok(_) => (Ok(()), selected.0),"),
+        ),
+        (
             "Windows endpoint probe accepts a present-only trace",
             Path("verification/hosted_mount_admission.rs"),
             lambda text: replace_once(text, "        None => Err(()),\n    };", "        None => Ok(Ok(())),\n    };"),

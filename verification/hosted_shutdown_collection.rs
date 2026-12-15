@@ -234,6 +234,38 @@ fn listener_retires_after_waiter_cancellation<V>(
     )
 }
 
+// Compose an observed Windows probe trace with the administrative reply.
+// Even valid drain and registry evidence cannot turn a probe failure into success.
+fn render_windows_revocation_from_probe_trace<V>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requested: u64, selected: &(u64, u64), probe_lease: &(u64, u64),
+    samples: &[Result<Result<bool, u8>, u8>], join_error: u8, timeout_error: u8,
+    listener: u64, exit: &Result<V, ()>, callback_matches: bool,
+    connection_matches: bool, current: Option<u64>, cleanup: Result<(), String>,
+    removed: bool,
+) -> (reply: Result<u64, String>)
+    ensures
+        (forall|i: int| 0 <= i < samples.len() ==> #[trigger] samples@[i] == Ok(Ok(true)))
+            ==> reply.is_err(),
+        reply.is_ok() ==> reply == Ok(requested) && selected.0 == probe_lease.0
+            && exists|i: int| 0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
+                && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true))),
+{
+    let observed = crate::hosted_mount_admission::windows_endpoint_witness_from_prefix(
+        samples, probe_lease, join_error, timeout_error,
+    );
+    let (endpoint, identity) = match observed {
+        Ok(witness) => (Ok(()), witness.0),
+        Err(_) => (Err(String::new()), 0),
+    };
+    render_native_revocation(
+        callbacks, connections, requested, selected.0, listener, exit,
+        callback_matches, connection_matches, removed, current,
+        String::new(), String::new(), cleanup, String::new(), endpoint, identity,
+    )
+}
+
 // If the initial registry lookup cannot select a lease, the response carries
 // its refusal. An absent lookup never invokes the authorization adapter.
 fn render_revocation_lookup_refusal<L, Authorize>(
