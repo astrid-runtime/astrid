@@ -11,11 +11,13 @@ use vstd::{prelude::*, laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq}, std_specs::
 verus! {
 
 /// Use one scoped cache, pending WAL and certified arena provider for the full walk.
+/// The witness retries an initial stale generation against the supplied current view.
 fn validate_captured_catalog<D,M,H,I,Decode,Profile,P>(
     root:CatalogRoot,owner:&u64,version:ObjectFormatVersion,file_version:ObjectFormatVersion,
     lifecycle:u8,recovery:Result<(),u8>,
     warm:&Option<(u64,ObjectId,Arc<ObjectRecord>)>,
     pending:&BTreeMap<ObjectId,overlay_object::Object<Arc<ObjectRecord>,ArenaLocation,D>>,
+    fresh_pending:&BTreeMap<ObjectId,overlay_object::Object<Arc<ObjectRecord>,ArenaLocation,D>>,
     index:&BTreeMap<ObjectId,ArenaLocation>, current_pending:&BTreeMap<ObjectId,u64>,
     current_index:&BTreeMap<ObjectId,ArenaLocation>, generations:(u64,u64),
     recovered:&Loaded<u64>,reader:&read_admission::Reader<M>,format:indexed_frame::Format,
@@ -27,7 +29,7 @@ fn validate_captured_catalog<D,M,H,I,Decode,Profile,P>(
         Decode:for<'a> Fn(&'a [u8])->Option<&'a str> + Copy,
         Profile:Fn(u32,u32,u32,u64)->Result<P,u8> + Copy,
     requires hosted_recovered_roots::retained(recovered,reader.file.image(),index@,format.scheme),
-        btree_map_inv(pending), btree_map_inv(index),
+        btree_map_inv(pending), btree_map_inv(fresh_pending), btree_map_inv(index),
         forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
         forall|row:&ObjectRecord| #[trigger] identify.requires((row,)),
         forall|bytes:&[u8]| #[trigger] decode.requires((bytes,)),
@@ -43,14 +45,17 @@ fn validate_captured_catalog<D,M,H,I,Decode,Profile,P>(
         },
         forall|id:ObjectId| #[trigger] pending@.contains_key(id) ==>
             recovered.records@.contains_key(id) && pending@[id].record.same_contents(&recovered.records@[id]),
+        forall|id:ObjectId| #[trigger] fresh_pending@.contains_key(id) ==>
+            recovered.records@.contains_key(id) && fresh_pending@[id].record.same_contents(&recovered.records@[id]),
     ensures out matches Ok(validation) ==> validation.root == Some(root.object)
         && validation.summary == root.summary
         && scoped_trace::retained_catalog_trace(root,recovered.records@,version,file_version),
 {
     let records = &recovered.records;
-    let probe = |_:(),p:&u64,key:ObjectId| -> (out:Result<((),Option<ObjectRecord>),u8>)
+    let probe = |fresh:bool,p:&u64,key:ObjectId| -> (out:Result<(bool,Option<ObjectRecord>),u8>)
         requires p == owner,
-        ensures out matches Ok(((),Some(row))) ==> records@.contains_key(key) && row.same_contents(&records@[key]),
+        ensures out matches Ok((next,selected)) ==> next == fresh
+            && (selected matches Some(row) ==> records@.contains_key(key) && row.same_contents(&records@[key])),
     {
         if let Some((cache_owner,cache_key,cached)) = warm {
             let selected = crate::hosted_batch_slots::attached_cache_read_preserves_record(
@@ -62,33 +67,42 @@ fn validate_captured_catalog<D,M,H,I,Decode,Profile,P>(
                     super::preserve_record_contents(row,&*cached,&records@[key]);
                 }
             }
-            Ok(((),selected))
+            Ok((fresh,selected))
         } else if lifecycle == read_admission::LIFECYCLE_CLOSED {
             Err(255u8)
         } else {
             if lifecycle != read_admission::LIFECYCLE_USABLE { recovery?; }
-            Ok(((),None))
+            Ok((fresh,None))
         }
     };
-    let read = |_:(),p:&u64,key:ObjectId| -> (out:Result<((),Attempt<ObjectRecord>),u8>)
+    let initial = generations;
+    let read = |fresh:bool,p:&u64,key:ObjectId| -> (out:Result<(bool,Attempt<ObjectRecord>),u8>)
         requires p == owner, records@.contains_key(key),
-        ensures out matches Ok(((),Attempt::Found(row))) ==>
+        ensures out matches Ok((next,Attempt::Retry)) ==> !fresh && next,
+            out matches Ok((next,Attempt::Found(row))) ==>
             records@.contains_key(key) && row.same_contents(&records@[key])
-            && generations.0 == generations.1
+            && next == fresh && (fresh || initial.0 == initial.1)
             && (current_index@.contains_key(key) || current_pending@.contains_key(key))
-            && (!pending@.contains_key(key) ==> generations.0 == reader.generation),
+            && (!(if fresh {fresh_pending@.contains_key(key)} else {pending@.contains_key(key)})
+                ==> (if fresh {initial.1} else {initial.0}) == reader.generation),
     {
-        if pending.contains_key(&key) {
+        let generations = (if fresh {initial.1} else {initial.0},initial.1);
+        let selected_pending = if fresh {fresh_pending} else {pending};
+        if selected_pending.contains_key(&key) {
             let attempt = crate::hosted_batch_slots::pending_attempt_preserves_owned_record(
-                p,key,generations.0,generations.1,pending,index,current_pending,current_index,
+                p,key,generations.0,generations.1,selected_pending,index,current_pending,current_index,
             )?;
             match attempt {
                 Attempt::Found((_,_,row)) => {
-                    proof { super::preserve_record_contents(&row,&*pending@[key].record,&records@[key]); }
-                    Ok(((),Attempt::Found(row)))
+                    proof {
+                        if fresh { assert(fresh_pending@.contains_key(key)); }
+                        else { assert(pending@.contains_key(key)); }
+                        super::preserve_record_contents(&row,&*selected_pending@[key].record,&records@[key]);
+                    }
+                    Ok((fresh,Attempt::Found(row)))
                 },
-                Attempt::Missing => Ok(((),Attempt::Missing)),
-                // A captured state cannot supply a newer snapshot after this refusal.
+                Attempt::Missing => Ok((fresh,Attempt::Missing)),
+                Attempt::Retry if !fresh => Ok((true,Attempt::Retry)),
                 Attempt::Retry => Err(254u8),
             }
         } else {
@@ -107,12 +121,15 @@ fn validate_captured_catalog<D,M,H,I,Decode,Profile,P>(
                             ensures out == record,
                         { record },
                     );
-                    let Some(kept) = kept else { return Err(254u8); };
+                    let Some(kept) = kept else {
+                        return if fresh { Err(254u8) } else { Ok((true,Attempt::Retry)) };
+                    };
                     let row = kept.owned_record();
                     proof { super::preserve_record_contents(&row,&*kept,&records@[key]); }
-                    Ok(((),Attempt::Found(row)))
+                    Ok((fresh,Attempt::Found(row)))
                 },
-                Attempt::Missing => Ok(((),Attempt::Missing)),
+                Attempt::Missing => Ok((fresh,Attempt::Missing)),
+                Attempt::Retry if !fresh => Ok((true,Attempt::Retry)),
                 Attempt::Retry => Err(254u8),
             }
         }
@@ -122,7 +139,7 @@ fn validate_captured_catalog<D,M,H,I,Decode,Profile,P>(
         ensures out matches Ok(Some(row)) ==> records@.contains_key(id) && row.same_contents(&records@[id]),
     {
         if !records.contains_key(&id) { return Ok(None); }
-        read_admission::read_until_current(principal,id,(),probe,read)
+        read_admission::read_until_current(principal,id,false,probe,read)
     };
     let required = |id:ObjectId| -> (out:Result<ObjectRecord,u8>)
         ensures out matches Ok(row) ==> scoped_trace::retained_record(records@,id,row),

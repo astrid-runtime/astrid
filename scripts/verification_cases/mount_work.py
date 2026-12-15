@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog retry reuses the stale snapshot",
+        Path("verification/hosted_catalog_charge/captured_source.rs"),
+        lambda source: replace_once(
+            source,
+            "return if fresh { Err(254u8) } else { Ok((true,Attempt::Retry)) };",
+            "return if fresh { Err(254u8) } else { Ok((false,Attempt::Retry)) };",
+        ),
+    )
+    yield (
         "catalog arena retention checks captured membership",
         Path("verification/hosted_catalog_charge/captured_source.rs"),
         lambda source: replace_once(
