@@ -18,6 +18,19 @@ run_forced_failure_staging_regression() {
   DAEMON_PID=$!
   # Its exit status is not evidence; only the capture order is under test.
   disown "$DAEMON_PID" 2>/dev/null || true
+  # The stand-in unlinks the log only after opening it, so its absence proves
+  # the descriptor exists. Without this wait a slow runner could run cleanup
+  # before the stand-in has opened anything.
+  local waited=0
+  while [[ -e "$held_log" ]]; do
+    if (( waited >= 100 )); then
+      terminate_pid "$DAEMON_PID"
+      DAEMON_PID=""
+      return 1
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
   if ASTRID_E2E_CLEANUP_STATUS=1 cleanup; then
     terminate_pid "$DAEMON_PID"
     return 1
