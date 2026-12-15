@@ -8,7 +8,7 @@
 
 use super::super::{File, arena_frame, frontier::JournalFlush};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufWriter, Read, Seek, SeekFrom};
+use std::io::{BufWriter, Read, Seek};
 
 use crate::storage_model::{ModelError, ObjectId, ObjectRecord, RootState};
 
@@ -18,7 +18,7 @@ use super::codec::{
 };
 use super::folded_roots::FoldedRoots;
 use super::root_history::{self, BatchError, preparation, publication};
-use super::scan::WalScanner;
+use super::scan::{WalScanner, seek_start_exact};
 use super::transaction::{self, Batch, Event, Step};
 use super::types::{WalEvent, WalObjectDescriptor, WalRootDescriptor};
 use super::{WalLimits, durable_error};
@@ -121,23 +121,21 @@ where
         .map_err(|source| io_error("clone ASTWAL2 probe reader", source))?;
     let mut scanner =
         WalScanner::new(reader, identity.clone(), codec.clone(), limits).map_err(durable_error)?;
-    let mut payload_reader = scanner
-        .reader()
-        .try_clone()
-        .map_err(|source| io_error("clone ASTWAL2 probe payload reader", source))?;
     let mut committed = BTreeSet::new();
     let mut roots = root_history.clone();
     while let Some(transaction) = next_transaction(&mut scanner)? {
-        let mut object_ids = BTreeSet::new();
-        for descriptor in transaction.objects() {
-            let (id, _record, _payload) =
-                read_object_record(&mut payload_reader, *descriptor, &identity, limits)?;
-            if id != descriptor.id() {
-                return Err(corrupt_wal("WAL object descriptor identity mismatch"));
+        let object_ids = scanner.with_payload_reader(|payload_reader| {
+            let mut object_ids = BTreeSet::new();
+            for descriptor in transaction.objects() {
+                let (id, _record, _payload) =
+                    read_object_record(payload_reader, *descriptor, &identity, limits)?;
+                if id != descriptor.id() {
+                    return Err(corrupt_wal("WAL object descriptor identity mismatch"));
+                }
+                object_ids.insert(id);
             }
-            object_ids.insert(id);
-        }
-        scanner.restore_cursor().map_err(durable_error)?;
+            Ok(object_ids)
+        })?;
         let mut next_roots = roots.clone();
         let mut root_conflict = false;
         for descriptor in transaction.roots() {
@@ -197,27 +195,24 @@ where
     let replay_codec = codec.clone();
     let mut folded = FoldedRoots::capture(roots)?;
     let mut scanner = WalScanner::new(wal, identity, codec, limits).map_err(durable_error)?;
-    let mut payload_reader = scanner
-        .reader()
-        .try_clone()
-        .map_err(|source| io_error("clone ASTWAL2 replay reader", source))?;
     let mut representations = representations;
     while let Some(transaction) = next_transaction(&mut scanner)? {
-        replay_transaction(
-            transaction,
-            &mut payload_reader,
-            arena,
-            roots,
-            &mut folded,
-            index,
-            validated,
-            &mut root_history,
-            representations.as_deref_mut(),
-            &replay_identity,
-            &replay_codec,
-            limits,
-        )?;
-        scanner.restore_cursor().map_err(durable_error)?;
+        scanner.with_payload_reader(|payload_reader| {
+            replay_transaction(
+                transaction,
+                payload_reader,
+                arena,
+                roots,
+                &mut folded,
+                index,
+                validated,
+                &mut root_history,
+                representations.as_deref_mut(),
+                &replay_identity,
+                &replay_codec,
+                limits,
+            )
+        })?;
     }
 
     // Resume at the committed boundary after the canonical file flushes below.
@@ -400,7 +395,7 @@ fn read_object_record<I: PersistentObjectIdentity>(
     identity: &I,
     limits: WalLimits,
 ) -> Result<(ObjectId, ObjectRecord, Vec<u8>), DurableError> {
-    wal.seek(SeekFrom::Start(descriptor.offset().get()))
+    seek_start_exact(wal, descriptor.offset().get())
         .map_err(|source| io_error("seek ASTWAL2 object replay", source))?;
     let mut header = [0_u8; PHYSICAL_HEADER_LEN];
     wal.read_exact(&mut header)

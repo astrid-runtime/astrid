@@ -64,6 +64,42 @@ fn short_reads_preserve_every_transaction_descriptor_and_restore_the_payload_cur
 }
 
 #[test]
+fn admitted_payload_reread_restores_the_same_scanner_handle() {
+    let first = raw_transaction(1, Some(object_id(1)), b"alice", true);
+    let second = raw_transaction(2, None, b"bob", true);
+    let mut bytes = first.clone();
+    bytes.extend_from_slice(&second);
+    let mut scanner = WalScanner::new(
+        Cursor::new(&bytes),
+        TestIdentity,
+        TestCodec,
+        RecoveryLimits::process_addressable(),
+    )
+    .unwrap();
+
+    let batch = replay::next_transaction(&mut scanner).unwrap().unwrap();
+    assert_eq!(batch.objects.len(), 1);
+    let scan_handle = std::ptr::from_ref(scanner.reader());
+    scanner
+        .with_payload_reader(|reader| {
+            assert_eq!(std::ptr::from_ref(reader), scan_handle);
+            reader.seek(SeekFrom::Start(0)).unwrap();
+            let mut header = [0; codec::PHYSICAL_HEADER_LEN];
+            reader.read_exact(&mut header).unwrap();
+            assert_eq!(header.as_slice(), &first[..header.len()]);
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(
+        scanner.reader().position(),
+        u64::try_from(first.len()).unwrap()
+    );
+    let batch = replay::next_transaction(&mut scanner).unwrap().unwrap();
+    assert_eq!(batch.roots[0].transition().principal(), b"bob");
+}
+
+#[test]
 fn length_probe_rejects_successful_seek_to_another_position() {
     let bytes = raw_transaction(1, None, b"alice", true);
     let reader = ShortReads {

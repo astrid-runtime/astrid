@@ -79,20 +79,25 @@ where
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
 {
-    /// Borrow the scanner's source stream before converting it into a resume
-    /// token. Replay clones this stream to reread object bodies by descriptor
-    /// while retaining the scanner-owned sink for writer resumption.
+    #[cfg(test)]
     pub(super) fn reader(&self) -> &R {
         &self.reader
     }
 
-    /// Restore the source cursor after a replay reader that shares the same
-    /// underlying file descriptor has sought to an object descriptor.
-    pub(super) fn restore_cursor(&mut self) -> Result<(), WalError> {
-        seek_start_exact(&mut self.reader, self.offset).map_err(|source| WalError::Io {
-            operation: "restore ASTWAL2 scanner cursor",
-            source,
-        })
+    /// Reread admitted data on the scanner's own handle and restore its cursor
+    /// before scanning the next transaction.
+    pub(super) fn with_payload_reader<T>(
+        &mut self,
+        read: impl FnOnce(&mut R) -> Result<T, super::super::DurableError>,
+    ) -> Result<T, super::super::DurableError> {
+        let result = read(&mut self.reader)?;
+        seek_start_exact(&mut self.reader, self.offset)
+            .map_err(|source| WalError::Io {
+                operation: "restore ASTWAL2 scanner cursor",
+                source,
+            })
+            .map_err(super::durable_error)?;
+        Ok(result)
     }
 
     /// Construct a scanner positioned at the beginning of a WAL stream.
@@ -550,7 +555,7 @@ impl<R: Read + Seek> super::read_buffer::Positioned for FrameInput<'_, R> {
     }
 }
 
-fn seek_start_exact(reader: &mut impl Seek, offset: u64) -> std::io::Result<()> {
+pub(super) fn seek_start_exact(reader: &mut impl Seek, offset: u64) -> std::io::Result<()> {
     let actual = reader.seek(SeekFrom::Start(offset))?;
     if !super::read_buffer::restored_offset(offset, actual) {
         return Err(std::io::Error::other(
