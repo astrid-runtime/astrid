@@ -466,6 +466,22 @@ fn command_reply_claims_audit_once(decision:Decision, written:Result<(),Error>)
     (response,fallback)
 }
 
+/// Committed and queued deliveries both retain the exact selected outcome.
+fn command_audit_delivery(
+    allowed_to_block:bool, receipt:Option<u64>, decision:Decision,
+) -> (out:(Option<u64>,Decision))
+    ensures out == if allowed_to_block { (receipt,decision) } else { (None,decision) },
+{
+    consent_reply::record_decision(allowed_to_block,receipt,decision,
+        |selected:Decision, prompt:u64| -> (r:(Option<u64>,Decision))
+            ensures r == (Some(prompt),selected),
+        { (Some(prompt),selected) },
+        |selected:Decision| -> (r:(Option<u64>,Decision))
+            ensures r == (None,selected),
+        { (None,selected) },
+    )
+}
+
 fn require_exact_approval_wait_event<'a,E>(
     event: &'a E, principal: &[u8], owner: u128, request: &[u8],
     stamp: impl FnOnce(&'a E) -> (Option<&'a [u8]>,Option<u128>,Option<&'a [u8]>),

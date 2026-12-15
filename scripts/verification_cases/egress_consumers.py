@@ -92,3 +92,12 @@ def defects():
         ),
         command_reply,
     )
+    yield (
+        "approval audit queues a decision with a committed prompt", command_reply,
+        lambda s: replace_once(
+            s,
+            "Some(prompt) if may_block => {",
+            "Some(prompt) if false => {",
+        ),
+        command_reply,
+    )

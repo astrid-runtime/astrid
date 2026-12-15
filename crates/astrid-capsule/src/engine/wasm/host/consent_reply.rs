@@ -122,6 +122,34 @@ pub(super) fn claim_decision(decided:&mut bool) -> (claimed:bool)
     true
 }
 
+/// Commit a decision synchronously only when blocking is allowed and the
+/// original request has a receipt. Otherwise queue the same decision.
+pub(super) fn record_decision<D,P,R>(
+    may_block:bool, receipt:Option<P>, decision:D,
+    commit:impl FnOnce(D,P)->R,
+    queue:impl FnOnce(D)->R,
+) -> (out:R)
+    requires forall|prompt:P| receipt==Some(prompt) && may_block ==> commit.requires((decision,prompt)),
+        (!may_block || receipt.is_none()) ==> queue.requires((decision,)),
+    ensures match receipt {
+        Some(prompt) if may_block => commit.ensures((decision,prompt),out),
+        _ => queue.ensures((decision,),out),
+    },
+{
+    match receipt {
+        Some(prompt) if may_block => {
+            let out = commit(decision,prompt);
+            assert(commit.ensures((decision,prompt),out));
+            out
+        },
+        _ => {
+            let out = queue(decision);
+            assert(queue.ensures((decision,),out));
+            out
+        },
+    }
+}
+
 /// Each primitive records exactly one attempted profile write, including
 /// attempts that report a storage error.
 pub(super) trait Writer<P:Copy,A:Copy,W:Copy> {

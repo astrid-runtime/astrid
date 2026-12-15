@@ -100,23 +100,38 @@ impl ApprovalAudit {
         let Some(sink) = self.sink.as_ref() else {
             return;
         };
-        let event = HostAuditEvent::ApprovalDecided(HostApprovalDecision {
+        let decision = HostApprovalDecision {
             request_id: self.request_id.as_deref(),
             request: self.request.as_ref(),
             action: &self.action,
             resource: &self.resource,
             scope,
             via,
-        });
-        if may_block && self.request.is_some() {
-            util::bounded_block_on(
-                &self.runtime_handle,
-                &self.blocking_semaphore,
-                sink.commit(&self.principal, event, outcome),
-            );
-        } else {
-            sink.record(&self.principal, event, outcome);
-        }
+        };
+        super::consent_reply::record_decision(
+            may_block,
+            self.request.as_ref(),
+            decision,
+            |mut decision, request| {
+                decision.request = Some(request);
+                util::bounded_block_on(
+                    &self.runtime_handle,
+                    &self.blocking_semaphore,
+                    sink.commit(
+                        &self.principal,
+                        HostAuditEvent::ApprovalDecided(decision),
+                        outcome,
+                    ),
+                );
+            },
+            |decision| {
+                sink.record(
+                    &self.principal,
+                    HostAuditEvent::ApprovalDecided(decision),
+                    outcome,
+                )
+            },
+        );
     }
 }
 
