@@ -314,4 +314,21 @@ fn dispatch_finite_egress_batch(
     (accepted,remaining)
 }
 
+/// Apply the store's retention rule to the cleared owner's selected entry.
+/// A cleared session entry can no longer authorize or spend an egress use.
+fn dispatch_after_owner_session_clear(
+    principal:u64, guard:Option<u64>, retired:Option<u64>,
+    request:(u64,u64,u16), grant:(u64,u64,Option<u16>,Option<u64>),
+    session_only:bool, expired:bool, remaining:Option<u32>,
+) -> (out:(Option<(u64,Option<u32>)>,Option<u32>))
+    ensures session_only ==> out == (None,remaining),
+{
+    if !crate::allowance_usage::retain_after_session_clear(session_only) {
+        return (None,remaining);
+    }
+    dispatch_guarded_egress_consumption(
+        principal,guard,retired,request,principal,grant,expired,remaining,
+    )
+}
+
 }

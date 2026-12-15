@@ -20,6 +20,13 @@ pub(super) fn consume(remaining:&mut Option<u32>)
     }
 }
 
+/// Keep durable and workspace allowances when clearing session state.
+pub(super) fn retain_after_session_clear(session_only: bool) -> (retain: bool)
+    ensures retain == !session_only,
+{
+    !session_only
+}
+
 /// Reject expired or exhausted entries before testing the workspace and action.
 pub(super) fn admits<T,U:Copy>(entry:&T, expired:bool, remaining:Option<u32>, request:U,
     workspace:impl FnOnce(&T,U)->bool,

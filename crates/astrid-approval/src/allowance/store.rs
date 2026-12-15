@@ -240,7 +240,7 @@ impl AllowanceStore {
             e.into_inner()
         });
         if let Some(principal_map) = store.get_mut(principal) {
-            principal_map.retain(|_, a| !a.session_only);
+            principal_map.retain(|_, a| super::usage::retain_after_session_clear(a.session_only));
             if principal_map.is_empty() {
                 store.remove(principal);
             }
@@ -321,7 +321,7 @@ impl AllowanceStore {
             e.into_inner()
         });
         for principal_map in store.values_mut() {
-            principal_map.retain(|_, a| !a.session_only);
+            principal_map.retain(|_, a| super::usage::retain_after_session_clear(a.session_only));
         }
         store.retain(|_, m| !m.is_empty());
     }
