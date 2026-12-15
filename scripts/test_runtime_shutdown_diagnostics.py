@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 
 
@@ -55,6 +56,36 @@ exit "$status"
             r"pid=12345 elapsed_seconds=\d+ exit_status=137 forced_kill=true",
         )
         self.assertIn("pid= killed=true", result.stdout)
+
+
+    def test_failure_cleanup_distinguishes_existing_daemon_exit(self):
+        helper = Path(__file__).parent / "e2e/runtime-process-helpers.sh"
+        with TemporaryDirectory() as artifacts:
+            for scenario, expected in [
+                ("exited", "daemon exited before harness cleanup: pid=12345 exit_status=7 harness_status=28"),
+                ("running", "daemon still running at harness failure: pid=12345 harness_status=28"),
+            ]:
+                with self.subTest(scenario=scenario):
+                    log = Path(artifacts) / "daemon.log"
+                    log.write_text("")
+                    result = subprocess.run(
+                        ["bash", "-c", """
+set -euo pipefail
+source "$1"
+ARTIFACTS=$2
+scenario=$3
+DAEMON_PID=12345
+kill() { [[ $1 == -0 && $scenario == running ]]; }
+wait() { return 7; }
+terminate_pid() { printf 'terminated %s\n' "$1"; }
+cleanup_daemon_for_status 28
+[[ -z "$DAEMON_PID" ]]
+""", "cleanup-test", str(helper), artifacts, scenario],
+                        capture_output=True, text=True, check=False, timeout=5,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(expected, log.read_text())
+                    self.assertEqual(result.stdout, "terminated 12345\n" if scenario == "running" else "")
 
 
 if __name__ == "__main__":

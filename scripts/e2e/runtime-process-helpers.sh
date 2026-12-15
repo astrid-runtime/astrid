@@ -96,11 +96,20 @@ stop_daemon() {
 }
 
 cleanup_daemon_for_status() {
-  local status=$1
-  if [[ "$status" -eq 0 && -n "$DAEMON_PID" ]]; then
+  local status=$1 pid=$DAEMON_PID
+  [[ -n "$pid" ]] || return 0
+
+  if [[ "$status" -eq 0 ]]; then
     stop_daemon
   else
-    terminate_pid "$DAEMON_PID"
+    if kill -0 "$pid" 2>/dev/null; then
+      printf '\ndaemon still running at harness failure: pid=%s harness_status=%s\n'         "$pid" "$status" >> "$ARTIFACTS/daemon.log"
+      terminate_pid "$pid"
+    else
+      local exit_status=0
+      wait "$pid" 2>/dev/null || exit_status=$?
+      printf '\ndaemon exited before harness cleanup: pid=%s exit_status=%s harness_status=%s\n'         "$pid" "$exit_status" "$status" >> "$ARTIFACTS/daemon.log"
+    fi
     DAEMON_PID=""
   fi
 }
