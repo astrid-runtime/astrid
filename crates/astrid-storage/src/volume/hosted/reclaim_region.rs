@@ -17,6 +17,54 @@ pub(super) trait StreamOutput {
             out.is_ok() ==> final(self).written()==old(self).written()+bytes@;
 }
 
+pub(super) trait StreamInput {
+    type Error;
+    spec fn remaining(&self) -> Seq<u8>;
+
+    fn fill(&mut self,buffer:&mut [u8]) -> (out:Result<(),Self::Error>)
+        ensures final(buffer).len()==old(buffer).len(),
+            out.is_ok() ==> old(buffer).len()<=old(self).remaining().len()
+                && final(buffer)@==old(self).remaining().take(old(buffer).len() as int)
+                && final(self).remaining()==old(self).remaining().skip(old(buffer).len() as int);
+}
+
+/// Copy the specified prefix in order, using the same stream for the checksum.
+pub(super) fn copy_stream<I:StreamInput,S:StreamOutput<Error=I::Error>>(
+    source:&mut I,sink:&mut S,length:u64,buffer:&mut [u8],
+) -> (out:Result<(),I::Error>)
+    requires length==0 || 0<old(buffer).len()<=u64::MAX,
+    ensures out.is_ok() ==> length<=old(source).remaining().len()
+        && final(source).remaining()==old(source).remaining().skip(length as int)
+        && final(sink).hashed()==old(sink).hashed()+old(source).remaining().take(length as int)
+        && final(sink).written()==old(sink).written()+old(source).remaining().take(length as int),
+{
+    let ghost input=old(source).remaining();
+    let ghost hashed=old(sink).hashed();
+    let ghost written=old(sink).written();
+    let mut remaining=length;
+    while remaining!=0
+        invariant remaining<=length,buffer.len()==old(buffer).len(),
+            length==0 || 0<buffer.len()<=u64::MAX,
+            length as int-remaining<=input.len(),
+            source.remaining()==input.skip(length as int-remaining),
+            sink.hashed()==hashed+input.take(length as int-remaining),
+            sink.written()==written+input.take(length as int-remaining),
+        decreases remaining,
+    {
+        let amount=remaining.min(buffer.len() as u64);
+        let count=usize::try_from(amount).unwrap_or(buffer.len());
+        let ghost prior=source.remaining();
+        let part=&mut buffer[..count];
+        source.fill(part)?;
+        hash_and_write(sink,part)?;
+        let ghost start=length as int-remaining;
+        remaining=remaining.saturating_sub(amount);
+        assert(prior.skip(count as int) =~= input.skip(length as int-remaining));
+        assert(input.take(start)+part@ =~= input.take(length as int-remaining));
+    }
+    Ok(())
+}
+
 /// Hash and submit the same initialized slice, propagating the write outcome.
 pub(super) fn hash_and_write<S:StreamOutput>(sink:&mut S,bytes:&[u8])
     -> (out:Result<(),S::Error>)

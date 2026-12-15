@@ -214,7 +214,6 @@ fn copy_and_hash(
     payload_len: u64,
     hasher: &mut blake3::Hasher,
 ) -> io::Result<()> {
-    let mut remaining = payload_len;
     let capacity = usize::try_from(payload_len.min(STREAM_BUFFER_BYTES as u64))
         .map_err(|_| io::Error::other("volume stream copy length overflow"))?;
     let mut buffer = vec![0_u8; capacity];
@@ -224,16 +223,22 @@ fn copy_and_hash(
         destination,
         hasher,
     };
-    while remaining != 0 {
-        let want = usize::try_from(remaining.min(STREAM_BUFFER_BYTES as u64))
-            .map_err(|_| io::Error::other("volume stream copy length overflow"))?;
-        source.read_exact(&mut buffer[..want])?;
-        super::reclaim_region::hash_and_write(&mut output, &buffer[..want])?;
-        remaining = remaining
-            .checked_sub(want as u64)
-            .ok_or_else(|| io::Error::other("volume stream copy length overflow"))?;
+    super::reclaim_region::copy_stream(
+        &mut ExactInput(source),
+        &mut output,
+        payload_len,
+        &mut buffer,
+    )
+}
+
+struct ExactInput<'a>(&'a mut dyn Read);
+
+impl super::reclaim_region::StreamInput for ExactInput<'_> {
+    type Error = io::Error;
+
+    fn fill(&mut self, buffer: &mut [u8]) -> io::Result<()> {
+        self.0.read_exact(buffer)
     }
-    Ok(())
 }
 
 struct HashedOutput<'a> {
