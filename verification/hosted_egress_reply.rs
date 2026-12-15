@@ -297,7 +297,8 @@ fn receipt_with_guarded_session<P,C,S>(
 }
 
 /// Audit delivery retains the exact prompt and reflects the selected writer
-/// result. The first explicit outcome consumes the audit slot.
+/// result, including a refused one-shot profile check. The first explicit
+/// outcome consumes the audit slot.
 fn audit_guarded_egress_reply<P,C,S>(
     authority:&consent_reply::ReplyAuthority<P,C,S>, wire:&[u8],
     target:SessionTarget, grants:&mut GuardedGrants, prompt:u64,
@@ -311,6 +312,8 @@ fn audit_guarded_egress_reply<P,C,S>(
             Some(s) => prior.push((s,target)),
         }
         &&& out.0 == match store {
+            None if decision == Decision::Once
+                && !session_devices_current(old(grants).profile_devices) => Err(4),
             Some(Store::Session) if !session_devices_current(old(grants).profile_devices) => Err(3),
             Some(Store::Session) if old(grants).retired==Some(target.principal) => Err(1),
             Some(Store::Session) if old(grants).write_fails => Err(2),
@@ -319,7 +322,14 @@ fn audit_guarded_egress_reply<P,C,S>(
         &&& !out.1
     }),
 {
-    let written = receipt_with_guarded_session(authority,wire,target,grants);
+    let profile_devices = grants.profile_devices;
+    let written = match receipt_with_guarded_session(authority,wire,target,grants) {
+        Ok(Decision::Once) => match check_one_shot_profile(profile_devices,4) {
+            Ok(()) => Ok(Decision::Once),
+            Err(error) => Err(error),
+        },
+        result => result,
+    };
     let mut recorded = false;
     let claimed = consent_reply::claim_decision(&mut recorded);
     assert(claimed);

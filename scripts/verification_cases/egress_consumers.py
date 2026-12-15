@@ -43,6 +43,15 @@ def defects():
         ),
         egress,
     )
+    yield (
+        "local egress audit treats a refused one-shot reply as approved", egress_trace,
+        lambda s: replace_once(
+            s,
+            "            Err(error) => Err(error),\n        },\n        result => result,",
+            "            Err(_) => Ok(Decision::Once),\n        },\n        result => result,",
+        ),
+        egress_trace,
+    )
     allowance_usage = Path("crates/astrid-approval/src/allowance/usage.rs")
     yield (
         "allowance insertion inverts the retirement fence", allowance_usage,
