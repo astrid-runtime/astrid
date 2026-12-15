@@ -58,18 +58,18 @@ pub(crate) fn observe_listener_exit<L, V>(
     }
 }
 
-/// Use the selected listener's exit evidence before consulting either drain.
+/// Bind listener exit and any required endpoint observation before consulting the drains.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn acknowledge_listener_drain<T, Drain>(
-    listener_matches: bool, subject: T, drain: Drain,
+    listener_matches: bool, endpoint_matches: bool, subject: T, drain: Drain,
 ) -> (confirmed: Option<T>)
     where Drain: FnOnce(T) -> Option<T>,
-    requires listener_matches ==> drain.requires((subject,)),
+    requires listener_matches && endpoint_matches ==> drain.requires((subject,)),
     ensures
-        !listener_matches ==> confirmed.is_none(),
-        listener_matches ==> drain.ensures((subject,), confirmed),
+        !listener_matches || !endpoint_matches ==> confirmed.is_none(),
+        listener_matches && endpoint_matches ==> drain.ensures((subject,), confirmed),
 {
-    if listener_matches { drain(subject) } else { None }
+    if listener_matches && endpoint_matches { drain(subject) } else { None }
 }
 
 /// Continue retirement only with drain evidence bound to the lease.

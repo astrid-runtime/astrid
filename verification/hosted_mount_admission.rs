@@ -171,7 +171,7 @@ fn windows_endpoint_observation_preserves_drain(
 // Compose the Windows wait gate with the same receipt path used after
 // native drain. Success still requires matching observations for this lease.
 pub(super) fn windows_mount_revocation_receipt<V>(
-    endpoint: Result<(), String>, callbacks: &State, connections: &State,
+    endpoint: Result<(), String>, endpoint_lease: u64, callbacks: &State, connections: &State,
     callback_matches: bool, connection_matches: bool,
     id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
     drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool,
@@ -180,7 +180,7 @@ pub(super) fn windows_mount_revocation_receipt<V>(
     ensures receipt == match endpoint {
         Err(error) => Err(error),
         Ok(()) => if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
-            || !callback_matches || !connection_matches || exit.is_ok() || listener != lease {
+            || !callback_matches || !connection_matches || endpoint_lease != lease || exit.is_ok() || listener != lease {
                 Err(drain_error)
             } else {
                 match current {
@@ -197,7 +197,7 @@ pub(super) fn windows_mount_revocation_receipt<V>(
     let (listener, connections) =
         crate::mount_retirement::endpoint_observed(endpoint, (listener, connections))?;
     crate::hosted_runtime_work::native_mount_revocation_receipt(
-        callbacks, connections, callback_matches, connection_matches, id, lease, listener,
+        callbacks, connections, callback_matches, connection_matches, endpoint_lease == lease, id, lease, listener,
         exit, current, drain_error, replaced, cleanup, removed, removal_error,
     )
 }

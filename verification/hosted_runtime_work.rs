@@ -470,11 +470,12 @@ fn refuse_mismatched_mount_drain<T>(callback_gate: &State, connection_gate: &Sta
 // identity, cleanup and confirmed removal under the issue lock.
 pub(super) fn native_mount_revocation_receipt<V>(
     callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
+    endpoint_matches: bool,
     id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
     drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool, removal_error: String,
 ) -> (receipt: Result<u64, String>)
     ensures receipt == if callbacks.parts() != (true, 0usize) || connections.parts() != (true, 0usize)
-        || !callback_matches || !connection_matches || exit.is_ok() || listener != lease { Err(drain_error) } else {
+        || !callback_matches || !connection_matches || !endpoint_matches || exit.is_ok() || listener != lease { Err(drain_error) } else {
         match current {
             None => Ok(id),
             Some(other) if other != lease => Err(replaced),
@@ -493,7 +494,7 @@ pub(super) fn native_mount_revocation_receipt<V>(
         |_: &u64| -> (observed: &Result<V, ()>) ensures observed == exit { exit });
     let evidence = observe_listener_exit(*listener, observed);
     let drained = crate::mount_retirement::acknowledge_listener_drain(
-        evidence == Some(lease), (id, lease),
+        evidence == Some(lease), endpoint_matches, (id, lease),
         |subject: (u64, u64)| -> (result: Option<(u64, u64)>)
             requires subject == (id, lease),
             ensures result == if callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)

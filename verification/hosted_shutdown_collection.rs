@@ -125,7 +125,7 @@ fn render_native_revocation<V>(
     },
 {
     let receipt = crate::hosted_mount_admission::windows_mount_revocation_receipt(
-        endpoint, callbacks, connections, callback_matches, connection_matches,
+        endpoint, lease, callbacks, connections, callback_matches, connection_matches,
         requested, lease, listener, exit, current,
         drain_error, replaced, cleanup, removed, removal_error,
     );

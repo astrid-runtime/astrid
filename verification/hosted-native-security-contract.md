@@ -792,7 +792,10 @@ The runtime binds the drain observation to the specific gate, and removal
 requires the observation for the lease being retired. The administrative
 success response takes its mount ID from the completed revocation receipt.
 The receipt proof carries the selected listener's raw channel observation
-through exit classification and both drain checks. A channel value cannot
+through exit classification and both drain checks. On Windows the same
+checked decision requires the endpoint absence witness to name the retired
+lease before either drain can authorize cleanup. The native adapter supplies
+the allocation comparison. A channel value cannot
 authorize cleanup, even when both gates are drained. On orderly shutdown
 the listener uses the checked operation that closes the endpoint before
 releasing its exit sender. The native adapter supplies handle destruction,

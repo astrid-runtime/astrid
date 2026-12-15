@@ -820,14 +820,15 @@ impl MountDrain<'_> {
         state: &Arc<StorageMountLeaseState>,
     ) -> Option<(StorageMountId, &Arc<StorageMountLeaseState>)> {
         let subject = (state.issued.scope.id, state);
-        #[cfg(windows)]
-        if !std::ptr::eq(self.endpoint, state.as_ref()) {
-            return None;
-        }
         #[cfg(any(unix, windows))]
         {
+            #[cfg(windows)]
+            let endpoint_matches = std::ptr::eq(self.endpoint, state.as_ref());
+            #[cfg(unix)]
+            let endpoint_matches = true;
             lease_authority::retirement::acknowledge_listener_drain(
                 std::ptr::eq(self.listener, state.as_ref()),
+                endpoint_matches,
                 subject,
                 |subject| {
                     self.connections.acknowledge_matching(

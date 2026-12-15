@@ -342,8 +342,17 @@ def defects():
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(
                 text,
+                "if listener_matches && endpoint_matches { drain(subject) } else { None }",
+                "if listener_matches && endpoint_matches { drain(subject) } else { Some(subject) }",
+            ),
+        ),
+        (
+            "Windows mount receipt accepts endpoint evidence for another lease",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(
+                text,
+                "if listener_matches && endpoint_matches { drain(subject) } else { None }",
                 "if listener_matches { drain(subject) } else { None }",
-                "if listener_matches { drain(subject) } else { Some(subject) }",
             ),
         ),
         (
@@ -368,7 +377,7 @@ def defects():
         (
             "mount cleanup accepts another listener's exit",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
-            lambda text: replace_once(text, "    if listener_matches { drain(subject) } else { None }", "    drain(subject)"),
+            lambda text: replace_once(text, "    if listener_matches && endpoint_matches { drain(subject) } else { None }", "    drain(subject)"),
         ),
         (
             "mount listener notification is accepted as exit",
