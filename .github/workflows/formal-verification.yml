@@ -289,6 +289,26 @@ jobs:
             "$test_binary" --exact "$test"
           done
 
+      - name: Check hosted audit index replay before startup
+        run: |
+          test_binary=$(cargo test --locked -p astrid-audit --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_audit)
+          discovered=$("$test_binary" --list)
+          tests=(
+            "storage::tests::append_intent_survives_abrupt_exit_on_hosted_audit_projection"
+            "storage::tests::conflicting_append_projection_blocks_pending_index_startup"
+            "storage::tests::failed_pending_index_rebuild_can_retry_before_publishing_version"
+            "storage::tests::pending_index_rebuild_replays_partial_row_update_before_publishing_version"
+            "storage::tests::pending_index_rebuild_preserves_legacy_requests_in_mixed_sessions"
+          )
+          for test in "${tests[@]}"; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required hosted audit startup test was not discovered: $test"
+              exit 1
+            fi
+            "$test_binary" --exact "$test"
+          done
+
       - name: Check identity snapshots and recovery after process exit
         run: |
           test_binary=$(cargo test --locked -p astrid-storage --lib --no-run --message-format=json |
