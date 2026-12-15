@@ -166,12 +166,8 @@ impl AllowanceStore {
                 let selected = principal_map
                     .values_mut()
                     .find(|allowance| allowance_matches(allowance, action, workspace_root))?;
-                let (snapshot, remaining) = super::usage::take_selected(
-                    selected,
-                    selected.uses_remaining,
-                    Allowance::clone,
-                );
-                selected.uses_remaining = remaining;
+                let snapshot = selected.clone();
+                super::usage::consume(&mut selected.uses_remaining);
                 Some(snapshot)
             },
         )

@@ -146,10 +146,7 @@ fn consume_session_endpoint(
     if principal != owner || !eligible_session_entry(&grant,request,expired,*remaining) {
         return false;
     }
-    let (selected, next) = crate::allowance_usage::take_selected(&grant,*remaining,
-        |entry:&(u64,u64,Option<u16>,Option<u64>)| -> (r:(u64,u64,Option<u16>,Option<u64>)) ensures r==*entry { *entry });
-    assert(selected==grant);
-    *remaining=next;
+    crate::allowance_usage::consume(remaining);
     true
 }
 

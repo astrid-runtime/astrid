@@ -33,12 +33,6 @@ def request_identity_defects():
         Path("verification/hosted_egress_reply.rs"),
     )
     yield (
-        "selected allowance may report its prior count without consuming",
-        Path("crates/astrid-approval/src/allowance/usage.rs"),
-        lambda text: replace_once(text, "    (observation,next)", "    (observation,remaining)"),
-        Path("crates/astrid-approval/src/allowance/usage.rs"),
-    )
-    yield (
         "allowance use may ignore the selected workspace",
         Path("crates/astrid-approval/src/allowance/usage.rs"),
         lambda text: replace_once(text, "&& workspace(entry,request) && action(entry,request)", "&& action(entry,request)"),
