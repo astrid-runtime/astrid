@@ -178,6 +178,11 @@ def audit_index_binding():
         ),
         admission,
     )
+    yield (
+        "hosted restart can read with an unacknowledged cursor", admission,
+        lambda text: replace_once(text, "    read(after,limit)", "    read(None,limit)"),
+        admission,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

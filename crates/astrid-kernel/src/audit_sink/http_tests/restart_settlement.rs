@@ -42,3 +42,59 @@ fn restart_cursor_requires_every_submitted_response_to_be_acknowledged() {
         Ok(Some(22))
     );
 }
+
+#[tokio::test]
+async fn restart_reconciles_across_pages_without_duplicating_responses() {
+    use astrid_audit::{AuditAction, AuditOutcome, AuthorizationProof};
+    use astrid_core::{PrincipalId, SessionId};
+    use astrid_crypto::{ContentHash, KeyPair};
+
+    let log = AuditLog::in_memory(KeyPair::generate());
+    let principal = PrincipalId::default();
+    let count = AuditLog::MAX_MULTI_SESSION_ATOMIC_BATCH_ENTRIES.strict_add(1);
+    let mut requests = Vec::new();
+    for _ in 0..count {
+        let session = SessionId::new();
+        let id = log
+            .append_with_principal(
+                session.clone(),
+                principal.clone(),
+                AuditAction::HttpRequest {
+                    sequence: 1,
+                    run_id: "restart-page".into(),
+                    method: "GET".into(),
+                    host: "example.com".into(),
+                    port: 443,
+                    path_hash: ContentHash::zero(),
+                    headers_hash: ContentHash::zero(),
+                    body_hash: ContentHash::zero(),
+                    body_len: 0,
+                    redirect_hop: 0,
+                    injected_secrets: Vec::new(),
+                    actor: None,
+                },
+                AuthorizationProof::System {
+                    reason: "test".into(),
+                },
+                AuditOutcome::success(),
+            )
+            .await
+            .unwrap();
+        requests.push((session, id));
+    }
+
+    super::super::http_recovery::reconcile(&log).await.unwrap();
+    super::super::http_recovery::reconcile(&log).await.unwrap();
+    assert!(log.http_pending_page(None, count).await.unwrap().is_empty());
+    for (session, id) in requests {
+        let rows = log
+            .get_principal_entries(&session, Some(&principal))
+            .await
+            .unwrap();
+        let [request, response] = rows.as_slice() else {
+            panic!("expected one request and one response for {session}");
+        };
+        assert_eq!(request.id, id);
+        assert!(request.is_completed_by_http_response(response));
+    }
+}

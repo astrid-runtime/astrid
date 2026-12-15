@@ -44,10 +44,10 @@ fn request(host: &str) -> HostHttpRequest<'_> {
     }
 }
 
-/// `commit` returns only after the entry is in the log, numbers requests per
-/// principal from 1, and stamps the capsule identity of the handle.
 mod restart_settlement;
 
+/// `commit` returns only after the entry is in the log, numbers requests per
+/// principal from 1, and stamps the capsule identity of the handle.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn precommit_is_durable_on_return_and_numbered_per_principal() {
     let log = Arc::new(AuditLog::in_memory(KeyPair::generate()));

@@ -84,7 +84,12 @@ pub(crate) async fn reconcile(log: &AuditLog) -> AuditResult<()> {
     log.prepare_http_pending_index().await?;
     let mut after = None;
     loop {
-        let page = log.http_pending_page(after.as_ref(), READ_PAGE).await?;
+        let page = super::admission_state::read_recovery_page(
+            after.as_ref(),
+            READ_PAGE,
+            |cursor, limit| log.http_pending_page(cursor, limit),
+        )
+        .await?;
         let page = super::admission_state::bound_recovery_page(page, READ_PAGE, || {
             AuditError::StorageError(
                 "HTTP recovery page exceeds the atomic audit batch limit".into(),

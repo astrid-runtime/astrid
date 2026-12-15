@@ -415,6 +415,29 @@ fn settled_restart_batch(page:Vec<u64>,results:Vec<Result<(),u8>>)
     append.acknowledge(results,|| -> (error:u8) ensures error == 1, { 1 })
 }
 
+/// Only a fully acknowledged page supplies the exact cursor and proven
+/// record bound to the next hosted restart read.
+fn next_restart_read(page:Vec<u64>,results:Vec<Result<(),u8>>)
+    -> (out:Result<Option<(Option<u64>,usize)>,u8>)
+    ensures if page.len() == 0 { out == Ok(None) } else {
+        (out.is_ok() == (results.len() == page.len()
+            && forall|i:int| 0 <= i < results@.len() ==> (#[trigger] results@[i]).is_ok()))
+        && (out matches Ok(next) ==> next == Some((Some(page@.last()),92usize)))
+    },
+{
+    let cursor = settled_restart_batch(page,results)?;
+    if cursor.is_none() {
+        return Ok(None);
+    }
+    let limits = hosted_audit_record_limits();
+    assert(limits.1 == 92) by(nonlinear_arith)
+        requires limits.1 as int * 11 + 2 <= 1024,
+            (limits.1 as int + 1) * 11 + 2 > 1024;
+    Ok(Some(crate::audit_admission_state::read_recovery_page(cursor,limits.1,
+        |after:Option<u64>,limit:usize| -> (out:(Option<u64>,usize))
+            ensures out == (after,limit), { (after,limit) })))
+}
+
 /// The selected cursor comes from the last receipt and requires all appends.
 fn recovered_audit_page(page:&[u64],results:Vec<Result<(),u8>>) -> (out:Result<Option<u64>,u8>)
     ensures if page.len() == 0 { out == Ok(None) } else {

@@ -175,6 +175,16 @@ pub(super) open spec fn recovery_prepare_failed<R,O,E,F: Fn(R)->Result<O,E>>(
     exists|i:int| 0 <= i < page.len() && #[trigger] prepare.ensures((page[i],),Err(error))
 }
 
+/// Issue the page read with the exact acknowledged cursor and batch bound.
+pub(super) fn read_recovery_page<C,W,Read:FnOnce(Option<C>,usize)->W>(
+    after:Option<C>,limit:usize,read:Read,
+) -> (out:W)
+    requires read.requires((after,limit)),
+    ensures read.ensures((after,limit),out),
+{
+    read(after,limit)
+}
+
 /// Preserve an entire recovery page only when it fits the atomic append bound.
 pub(super) fn bound_recovery_page<R,E,Oversize:FnOnce()->E>(
     page:Vec<R>,limit:usize,oversize:Oversize,
