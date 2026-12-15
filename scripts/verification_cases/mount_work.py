@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog enter checks the record for a different visit",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "    match check(root) {",
+            "    match check(CatalogRoot::from_summary(ObjectId::new([0;32]),root.summary)) {",
+        ),
+    )
+    yield (
         "catalog driver records the leaf under a different object",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(

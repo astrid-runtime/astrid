@@ -10,8 +10,9 @@ use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
 use super::leaf_reference::{
     BRANCH_BYTES, BRANCH_TAG, BranchChildren, BranchDecodeError, BranchExitError, CatalogDriver,
-    CatalogState, LEAF_FIXED_BYTES, LEAF_TAG, LeafDecodeError, LookupStep, RootValidationError,
-    ValidationDriver, ValidationError, lookup_step, validate_from_driver,
+    CatalogState, CheckedEnter, EnterError, LEAF_FIXED_BYTES, LEAF_TAG, LeafDecodeError,
+    LookupStep, RootValidationError, ValidationDriver, ValidationError, apply_catalog_enter,
+    lookup_step, validate_from_driver,
 };
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
@@ -468,12 +469,26 @@ fn validate_enter(
     state: &mut CatalogState,
     stack: &mut Vec<ValidationVisit>,
 ) -> Result<(), PrincipalContentError> {
-    if !state.enter(current) {
-        return Err(invalid(
+    apply_catalog_enter(state, stack, current, parent_bit, |root| {
+        check_enter(root, load)
+    })
+    .map_err(|error| match error {
+        EnterError::Repeated => invalid(
             current.object,
             "content catalog reuses a node or contains a cycle",
-        ));
-    }
+        ),
+        EnterError::Check(error) => error,
+        EnterError::Split => invalid(
+            current.object,
+            "content catalog branch bits do not increase",
+        ),
+    })
+}
+
+fn check_enter(
+    current: CatalogRoot,
+    load: &mut impl FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
+) -> Result<CheckedEnter, PrincipalContentError> {
     let node =
         super::leaf_reference::load_validation_node(current, &mut *load, |object, record| {
             decode_node(object, &record)
@@ -502,7 +517,7 @@ fn validate_enter(
                 },
                 ContentName::duplicate,
             )?;
-            state.record_leaf(current, range);
+            Ok(CheckedEnter::Leaf(range))
         },
         Node::Branch {
             bit, left, right, ..
@@ -515,17 +530,9 @@ fn validate_enter(
                     "content catalog parent summary disagrees",
                 ));
             }
-            if !super::leaf_reference::schedule_validation_branch(
-                stack, current, parent_bit, *left, *right, *bit,
-            ) {
-                return Err(invalid(
-                    current.object,
-                    "content catalog branch bits do not increase",
-                ));
-            }
+            Ok(CheckedEnter::Branch((*left, *right, *bit)))
         },
     }
-    Ok(())
 }
 
 fn validate_exit(

@@ -745,6 +745,66 @@ impl CatalogState {
     }
 }
 
+pub(super) enum CheckedEnter {
+    Leaf(Range),
+    Branch(BranchChildren),
+}
+
+pub(super) enum EnterError<E> {
+    Repeated,
+    Check(E),
+    Split,
+}
+
+/// Admit a fresh node, then apply only the result checked for that exact visit.
+pub(super) fn apply_catalog_enter<E,Check>(
+    state:&mut CatalogState,pending:&mut Vec<CatalogVisit>,root:CatalogRoot,parent_bit:Option<u64>,
+    check:Check,
+) -> (out:Result<(),EnterError<E>>)
+    where Check:FnOnce(CatalogRoot)->Result<CheckedEnter,E>,
+    requires old(state).valid(), vstd::laws_cmp::obeys_cmp::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        !old(state).seen().contains(root.object) ==> check.requires((root,)),
+    ensures final(state).valid(),
+        final(state).seen() == old(state).seen().insert(root.object),
+        match out {
+            Ok(()) => !old(state).seen().contains(root.object) && (
+                (exists|range:Range| #[trigger] check.ensures((root,),Ok(CheckedEnter::Leaf(range)))
+                    && final(state).results() == old(state).results().insert(root.object,range)
+                    && final(pending)@ == old(pending)@)
+                || (exists|left:CatalogRoot,right:CatalogRoot,bit:u64|
+                    #[trigger] check.ensures((root,),Ok(CheckedEnter::Branch((left,right,bit))))
+                    && (parent_bit matches Some(previous) ==> previous < bit)
+                    && final(state).results() == old(state).results()
+                    && final(pending)@ == old(pending)@.push(ValidationVisit::Exit(root.object,(left,right,bit)))
+                        .push(ValidationVisit::Enter(right,Some(bit))).push(ValidationVisit::Enter(left,Some(bit))))
+            ),
+            Err(error) => final(state).results() == old(state).results() && final(pending)@ == old(pending)@
+                && match error {
+                    EnterError::Repeated => old(state).seen().contains(root.object),
+                    EnterError::Check(reason) => !old(state).seen().contains(root.object) && check.ensures((root,),Err(reason)),
+                    EnterError::Split => !old(state).seen().contains(root.object)
+                        && exists|left:CatalogRoot,right:CatalogRoot,bit:u64|
+                            #[trigger] check.ensures((root,),Ok(CheckedEnter::Branch((left,right,bit))))
+                            && (parent_bit matches Some(previous) && previous >= bit),
+                },
+        },
+{
+    if !state.enter(root) { return Err(EnterError::Repeated); }
+    match check(root) {
+        Err(error) => return Err(EnterError::Check(error)),
+        Ok(CheckedEnter::Leaf(range)) => {
+            state.record_leaf(root,range);
+        },
+        Ok(CheckedEnter::Branch((left,right,bit))) => {
+            if !schedule_validation_branch(pending,root,parent_bit,left,right,bit) {
+                return Err(EnterError::Split);
+            }
+        },
+    }
+    Ok(())
+}
+
 pub(super) enum ValidationError<E> {
     Visit(E),
     Root(RootValidationError),
