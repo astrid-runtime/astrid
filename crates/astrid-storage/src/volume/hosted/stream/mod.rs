@@ -220,17 +220,37 @@ fn copy_and_hash(
     let mut buffer = vec![0_u8; capacity];
     #[cfg(test)]
     STREAM_COPY_BUFFER_CAPACITY.with(|cell| cell.set(cell.get().max(buffer.len())));
+    let mut output = HashedOutput {
+        destination,
+        hasher,
+    };
     while remaining != 0 {
         let want = usize::try_from(remaining.min(STREAM_BUFFER_BYTES as u64))
             .map_err(|_| io::Error::other("volume stream copy length overflow"))?;
         source.read_exact(&mut buffer[..want])?;
-        hasher.update(&buffer[..want]);
-        HostedFileVolume::write_append_bytes(destination, &buffer[..want])?;
+        super::reclaim_region::hash_and_write(&mut output, &buffer[..want])?;
         remaining = remaining
             .checked_sub(want as u64)
             .ok_or_else(|| io::Error::other("volume stream copy length overflow"))?;
     }
     Ok(())
+}
+
+struct HashedOutput<'a> {
+    destination: &'a mut File,
+    hasher: &'a mut blake3::Hasher,
+}
+
+impl super::reclaim_region::StreamOutput for HashedOutput<'_> {
+    type Error = io::Error;
+
+    fn hash(&mut self, bytes: &[u8]) {
+        self.hasher.update(bytes);
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        HostedFileVolume::write_append_bytes(self.destination, bytes)
+    }
 }
 
 /// Test helper: `(region, payload_len)` for every on-disk Write record.

@@ -8,6 +8,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume streaming writes bytes different from the checksum input",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "sink.write(bytes)", "sink.write(&[])"),
+    )
+    yield (
         "volume reclaim repeats the first logical interval",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "let result=read(start,length);", "let result=read(0,length);"),

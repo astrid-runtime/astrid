@@ -3,6 +3,30 @@ use vstd::prelude::*;
 
 verus! {
 
+pub(super) trait StreamOutput {
+    type Error;
+    spec fn hashed(&self) -> Seq<u8>;
+    spec fn written(&self) -> Seq<u8>;
+
+    fn hash(&mut self,bytes:&[u8])
+        ensures final(self).hashed()==old(self).hashed()+bytes@,
+            final(self).written()==old(self).written();
+
+    fn write(&mut self,bytes:&[u8]) -> (out:Result<(),Self::Error>)
+        ensures final(self).hashed()==old(self).hashed(),
+            out.is_ok() ==> final(self).written()==old(self).written()+bytes@;
+}
+
+/// Hash and submit the same initialized slice, propagating the write outcome.
+pub(super) fn hash_and_write<S:StreamOutput>(sink:&mut S,bytes:&[u8])
+    -> (out:Result<(),S::Error>)
+    ensures final(sink).hashed()==old(sink).hashed()+bytes@,
+        out.is_ok() ==> final(sink).written()==old(sink).written()+bytes@,
+{
+    sink.hash(bytes);
+    sink.write(bytes)
+}
+
 /// Read exactly the next bounded logical interval and advance only on success.
 pub(super) fn read_next<E,F>(offset:&mut u64,end:u64,capacity:usize,read:F)
     -> (out:Result<usize,E>)
