@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::content_dag::{ChunkingProfile, FORMAT_VERSION, file_wire};
 use crate::storage_model::{
@@ -10,8 +10,8 @@ use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
 use super::leaf_reference::{
     BRANCH_BYTES, BRANCH_TAG, BranchChildren, BranchDecodeError, BranchExitError, CatalogDriver,
-    LEAF_FIXED_BYTES, LEAF_TAG, LeafDecodeError, LookupStep, RootValidationError, ValidationDriver,
-    ValidationError, lookup_step, validate_from_driver,
+    CatalogState, LEAF_FIXED_BYTES, LEAF_TAG, LeafDecodeError, LookupStep, RootValidationError,
+    ValidationDriver, ValidationError, lookup_step, validate_from_driver,
 };
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
@@ -412,8 +412,7 @@ fn validate_catalog_root(
     load: &mut impl FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
 ) -> Result<CatalogValidation, PrincipalContentError> {
     let driver = CatalogValidator {
-        seen: BTreeSet::new(),
-        values: BTreeMap::new(),
+        state: CatalogState::new(),
         load,
     };
     validate_from_driver(root, driver).map_err(|error| match error {
@@ -428,8 +427,7 @@ fn validate_catalog_root(
 }
 
 struct CatalogValidator<'a, Load> {
-    seen: BTreeSet<ObjectId>,
-    values: BTreeMap<ObjectId, ValidatedRange>,
+    state: CatalogState,
     load: &'a mut Load,
 }
 
@@ -445,11 +443,11 @@ where
         pending: &mut Vec<ValidationVisit>,
     ) -> Result<(), Self::Error> {
         visit.dispatch(
-            (&mut self.seen, pending, &mut self.values, &mut *self.load),
-            |(seen, pending, values, load), current, parent_bit| {
-                validate_enter(current, parent_bit, load, seen, pending, values)
+            (&mut self.state, pending, &mut *self.load),
+            |(state, pending, load), current, parent_bit| {
+                validate_enter(current, parent_bit, load, state, pending)
             },
-            |(_, _, values, _), object, children| validate_exit(object, children, values),
+            |(state, _, _), object, children| validate_exit(object, children, state),
         )
     }
 }
@@ -459,7 +457,7 @@ where
     Load: FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
 {
     fn into_results(self) -> BTreeMap<ObjectId, ValidatedRange> {
-        self.values
+        self.state.into_results()
     }
 }
 
@@ -467,11 +465,10 @@ fn validate_enter(
     current: CatalogRoot,
     parent_bit: Option<u64>,
     load: &mut impl FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
-    seen: &mut BTreeSet<ObjectId>,
+    state: &mut CatalogState,
     stack: &mut Vec<ValidationVisit>,
-    values: &mut BTreeMap<ObjectId, ValidatedRange>,
 ) -> Result<(), PrincipalContentError> {
-    if !super::leaf_reference::enter_node(seen, current.object) {
+    if !state.enter(current) {
         return Err(invalid(
             current.object,
             "content catalog reuses a node or contains a cycle",
@@ -505,7 +502,7 @@ fn validate_enter(
                 },
                 ContentName::duplicate,
             )?;
-            super::leaf_reference::record_validation(values, current.object, range);
+            state.record_leaf(current, range);
         },
         Node::Branch {
             bit, left, right, ..
@@ -533,11 +530,12 @@ fn validate_enter(
 
 fn validate_exit(
     object: ObjectId,
-    (left, right, bit): BranchChildren,
-    values: &mut BTreeMap<ObjectId, ValidatedRange>,
+    children: BranchChildren,
+    state: &mut CatalogState,
 ) -> Result<(), PrincipalContentError> {
-    super::leaf_reference::finish_catalog_branch(values, object, left, right, bit).map_err(
-        |error| match error {
+    state
+        .finish_branch(object, children)
+        .map_err(|error| match error {
             BranchExitError::MissingRight => {
                 invalid(object, "content catalog right child is missing")
             },
@@ -551,8 +549,7 @@ fn validate_exit(
                 invalid(object, "content catalog branch is not canonical")
             },
             BranchExitError::Overflow => PrincipalContentError::AccountingOverflow,
-        },
-    )
+        })
 }
 
 fn validate_file_length(

@@ -674,6 +674,77 @@ pub(super) trait CatalogDriver: ValidationDriver<CatalogRoot,BranchChildren> {
         ensures vstd::std_specs::btree::btree_map_inv(&results), results@ == self.completed();
 }
 
+/// State shared by the checked traversal driver and the native visit handlers.
+pub(super) struct CatalogState {
+    seen:std::collections::BTreeSet<ObjectId>,
+    results:std::collections::BTreeMap<ObjectId,Range>,
+}
+
+impl CatalogState {
+    pub(super) closed spec fn seen(&self) -> Set<ObjectId> { self.seen@ }
+    pub(super) closed spec fn results(&self) -> Map<ObjectId,Range> { self.results@ }
+    pub(super) closed spec fn valid(&self) -> bool {
+        vstd::std_specs::btree::btree_set_inv(&self.seen)
+            && vstd::std_specs::btree::btree_map_inv(&self.results)
+    }
+
+    pub(super) fn new() -> (state:Self)
+        ensures state.valid(), state.seen() == Set::<ObjectId>::empty(),
+            state.results() == Map::<ObjectId,Range>::empty(),
+    {
+        Self { seen:std::collections::BTreeSet::new(), results:std::collections::BTreeMap::new() }
+    }
+
+    pub(super) fn enter(&mut self,root:CatalogRoot) -> (fresh:bool)
+        requires old(self).valid(), vstd::laws_cmp::obeys_cmp::<ObjectId>(),
+            vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        ensures final(self).valid(), final(self).seen() == old(self).seen().insert(root.object),
+            final(self).results() == old(self).results(), fresh == !old(self).seen().contains(root.object),
+    {
+        enter_node(&mut self.seen,root.object)
+    }
+
+    pub(super) fn record_leaf(&mut self,root:CatalogRoot,range:Range)
+        requires old(self).valid(), vstd::laws_cmp::obeys_cmp::<ObjectId>(),
+            vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        ensures final(self).valid(), final(self).seen() == old(self).seen(),
+            final(self).results() == old(self).results().insert(root.object,range),
+    {
+        record_validation(&mut self.results,root.object,range);
+    }
+
+    pub(super) fn finish_branch(&mut self,parent:ObjectId,(left,right,bit):BranchChildren)
+        -> (out:Result<(),BranchExitError>)
+        requires old(self).valid(), vstd::laws_cmp::obeys_cmp::<ObjectId>(),
+            vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        ensures final(self).valid(), final(self).seen() == old(self).seen(),
+            out is Ok ==> {
+                let before = old(self).results();
+                let l = before[left.object];
+                let r = before[right.object];
+                let joined = final(self).results()[parent];
+                &&& left.object != right.object
+                &&& before.contains_key(left.object) && before.contains_key(right.object)
+                &&& l.summary == left.summary && r.summary == right.summary
+                &&& canonical_partition(bit,&l,&r)
+                &&& final(self).results() == before.remove(right.object).remove(left.object).insert(parent,joined)
+                &&& joined.min == l.min && joined.max == r.max
+                &&& joined.summary.logical_bytes == l.summary.logical_bytes + r.summary.logical_bytes
+                &&& joined.summary.quota_bytes == l.summary.quota_bytes + r.summary.quota_bytes
+                &&& joined.summary.entries == l.summary.entries + r.summary.entries
+            },
+    {
+        finish_catalog_branch(&mut self.results,parent,left,right,bit)
+    }
+
+    pub(super) fn into_results(self) -> (results:std::collections::BTreeMap<ObjectId,Range>)
+        requires self.valid(),
+        ensures vstd::std_specs::btree::btree_map_inv(&results), results@ == self.results(),
+    {
+        self.results
+    }
+}
+
 pub(super) enum ValidationError<E> {
     Visit(E),
     Root(RootValidationError),
