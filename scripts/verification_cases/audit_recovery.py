@@ -75,6 +75,13 @@ def audit_index_binding():
         ),
         binding,
     )
+    yield (
+        "audit index rebuild can suppress a receipt after a failed legacy update", consumer,
+        lambda text: replace_once(
+            text, "after_write(legacy,legacy_result,", "after_write(legacy,Ok::<(),u8>(()),",
+        ),
+        consumer,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

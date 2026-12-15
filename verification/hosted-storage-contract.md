@@ -249,6 +249,17 @@ The default KV prefix page sorts the keys returned by the backend and invokes th
 
 The hosted system audit adapter passes the backend page through the checked namespace projection. The projection removes exactly the encoded logical namespace from each matching key, preserves the requested prefix and order, and cannot add keys. It starts with the page returned by the backend.
 
+Hosted startup completes append-intent replay before reading the pending
+index version. With no version marker, it clears the pending projection,
+replays the retained legacy session rows, and then visits the newer
+sequence-indexed rows. The checked legacy update hands back the exact receipt
+identity only on success. The checked duplicate decision suppresses that
+receipt when the newer index lists it again. For an unseen receipt, replay
+carries the original row and advances its cursor only after the update succeeds.
+A failed replay or rebuild prevents version publication. The proof composes
+these checks over supplied rows and update results. It still needs to derive
+complete enumeration of both indexes from the persisted session snapshot.
+
 Pending audit recovery decodes canonical index key text through the checked UUID codec. A legacy spelling is parsed from the same bytes. The runtime carries the decoded identity across the primary receipt lookup and passes it to the checked retention gate. The gate retains the original row only when the receipt ID matches and the request still requires a completion.
 
 The pending audit page driver reads the next key in backend order and carries it through decoding and one primary lookup. Only accepting that key’s original pending receipt makes the remaining page available. A successful page has one row per supplied key in order. Decode, lookup or retention errors propagate before completion.

@@ -119,6 +119,22 @@ fn rebuild_mixed_row(row:(u64,u128), legacy_id:Option<u128>, applied:Result<(),u
     crate::audit_binding::pending_rebuild_cursor(update.0,result)
 }
 
+/// Only a successfully applied legacy receipt can suppress the same indexed
+/// receipt. A failed legacy update stops replay before the indexed row.
+fn legacy_update_before_mixed_row(
+    legacy:u128, legacy_result:Result<(),u8>, row:(u64,u128), indexed_result:Result<(),u8>,
+) -> (out:Result<Option<u64>,u8>)
+    ensures out == match legacy_result {
+        Err(error) => Err(error),
+        Ok(()) if legacy == row.1 => Ok(Some(row.0)),
+        Ok(()) => match indexed_result { Ok(()) => Ok(Some(row.0)), Err(error) => Err(error) },
+    },
+{
+    let applied = crate::audit_binding::after_write(legacy,legacy_result,
+        |id:u128| -> (selected:u128) ensures selected == id, { id })?;
+    rebuild_mixed_row(row,Some(applied),indexed_result)
+}
+
 /// A fresh index publishes its version only after clearing and replaying an
 /// addressed row. Each failure is carried to startup without publication.
 fn rebuild_row_before_version(

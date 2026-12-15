@@ -153,8 +153,9 @@ impl KvAuditStorage {
             if !replayed.contains(&id)
                 && let Some(entry) = self.session_entry(session, &id).await?
             {
-                self.apply_http_pending_change(&entry).await?;
-                replayed.insert(id);
+                let updated = self.apply_http_pending_change(&entry).await;
+                let applied = super::binding::after_write(id, updated, std::convert::identity)?;
+                replayed.insert(applied);
             }
         }
         Ok(replayed)
