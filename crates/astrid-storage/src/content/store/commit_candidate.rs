@@ -88,6 +88,23 @@ fn label(bytes:&[u8]) -> (out:ReferenceLabel)
     ReferenceLabel::new(owned)
 }
 
+/// Add the published catalog as the state record's owning content edge.
+pub(super) fn state_with_catalog(mut refs:Vec<ObjectReference>, catalog:Option<ObjectId>)
+    -> (out:Vec<ObjectReference>)
+    ensures match catalog {
+        None => out@ == refs@,
+        Some(id) => out.len() == refs.len() + 1 && out@.take(refs.len() as int) == refs@
+            && out@.last().fields() == (super::component_labels::CONTENT@,id,ReferenceKind::Owns),
+    },
+{
+    let ghost original = refs@;
+    if let Some(id) = catalog {
+        refs.push(ObjectReference::owns(label(super::component_labels::CONTENT),id));
+        assert(refs@.take(original.len() as int) =~= original);
+    }
+    refs
+}
+
 impl<P> Candidate<P> {
     pub(super) closed spec fn parts(&self) -> (P,Option<RootState>,Vec<ObjectReference>) {
         (self.owner,self.expected,self.refs)

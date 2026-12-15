@@ -417,7 +417,13 @@ fn lookup_decoded_predecessor<L,F,Q,Fetch,Decode>(
     },
 {
     let root = crate::hosted_header_components::predecessor_content_catalog(owner,prior,version,load,catalog,charge)?;
-    catalog_lookup_from_scoped_records(owner,root,name,fetch,decode)
+    let out = catalog_lookup_from_scoped_records(owner,root,name,fetch,decode);
+    proof {
+        if let Some((leaf,_)) = out {
+            assert(exists|hops:Seq<BranchHop>| #[trigger] fetched_catalog_path(fetch,owner,name,root,leaf,hops));
+        }
+    }
+    out
 }
 
 }

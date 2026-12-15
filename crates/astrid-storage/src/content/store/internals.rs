@@ -1,13 +1,13 @@
 use super::components::{self, Charge};
 use super::workspace::workspace_branch_quota;
 use super::{
-    Arc, BTreeMap, BuiltContent, CONTENT_COMPONENT_LABEL, CatalogRoot, CatalogSummary,
-    CatalogValue, ContentBatchExpectation, ContentError, ContentHeader, ContentName,
+    Arc, BTreeMap, BuiltContent, CatalogRoot, CatalogSummary, CatalogValue,
+    ContentBatchExpectation, ContentError, ContentHeader, ContentName,
     LEGACY_PRINCIPAL_GRAPH_VERSION, ModelError, ObjectId, ObjectKind, ObjectRecord,
     ObjectReference, PARENT_LABEL, PRINCIPAL_GRAPH_VERSION, PrincipalContentError,
     PrincipalContentStore, PrincipalKvAdapter, PrincipalProjectionEngine, PrincipalProjectionError,
-    ReferenceLabel, RootState, RootTransaction, STATE_LABEL, invalid, lookup, root_from_record,
-    validate_catalog, validated_projection_quota,
+    RootState, RootTransaction, STATE_LABEL, invalid, lookup, root_from_record, validate_catalog,
+    validated_projection_quota,
 };
 use crate::content::catalog::prefix_exists as catalog_prefix_exists;
 
@@ -349,13 +349,10 @@ where
         for (_, record) in catalog_records {
             self.insert(&mut records, record)?;
         }
-        let mut state_references = header.preserved_state;
-        if let Some(catalog) = header.catalog {
-            state_references.push(ObjectReference::owns(
-                ReferenceLabel::new(CONTENT_COMPONENT_LABEL.to_vec()),
-                catalog.object,
-            ));
-        }
+        let mut state_references = super::commit_candidate::state_with_catalog(
+            header.preserved_state,
+            header.catalog.map(|catalog| catalog.object),
+        );
         state_references.sort();
         let state =
             self.stage_metadata(&mut records, ObjectKind::PrincipalState, state_references)?;

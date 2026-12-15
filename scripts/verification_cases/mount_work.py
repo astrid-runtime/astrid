@@ -6,12 +6,21 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "published catalog edge targets a different object",
+        Path("crates/astrid-storage/src/content/store/commit_candidate.rs"),
+        lambda source: replace_once(
+            source,
+            "refs.push(ObjectReference::owns(label(super::component_labels::CONTENT),id));",
+            "refs.push(ObjectReference::owns(label(super::component_labels::CONTENT),ObjectId::new([0;32])));",
+        ),
+    )
+    yield (
         "decoded predecessor lookup bypasses the owning content edge",
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(
             source,
-            "    catalog_lookup_from_scoped_records(owner,root,name,fetch,decode)",
-            "    catalog_lookup_from_scoped_records(owner,prior.commit,name,fetch,decode)",
+            "    let out = catalog_lookup_from_scoped_records(owner,root,name,fetch,decode);",
+            "    let out = catalog_lookup_from_scoped_records(owner,prior.commit,name,fetch,decode);",
         ),
     )
     yield (
