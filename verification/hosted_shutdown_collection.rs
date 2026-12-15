@@ -248,7 +248,7 @@ fn render_windows_revocation_from_probe_trace<V>(
     ensures
         (forall|i: int| 0 <= i < samples.len() ==> #[trigger] samples@[i] == Ok(Ok(true)))
             ==> reply.is_err(),
-        reply.is_ok() ==> reply == Ok(requested) && selected.0 == probe_lease.0
+        reply.is_ok() ==> reply == Ok(requested) && *selected == *probe_lease
             && exists|i: int| 0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
                 && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true))),
 {
@@ -256,7 +256,8 @@ fn render_windows_revocation_from_probe_trace<V>(
         samples, probe_lease, join_error, timeout_error,
     );
     let (endpoint, identity) = match observed {
-        Ok(witness) => (Ok(()), witness.0),
+        Ok(witness) if witness.1 == selected.1 => (Ok(()), witness.0),
+        Ok(_) => (Err(String::new()), 0),
         Err(_) => (Err(String::new()), 0),
     };
     render_native_revocation(
@@ -287,7 +288,7 @@ fn render_authorized_windows_revocation_from_probe_trace<V>(
                 || (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@))
             ==> reply == Err(denied),
         reply.is_ok() ==> reply == Ok(requested)
-            && (initial matches Some(lease) && lease.0 == probe_lease.0)
+            && (initial matches Some(lease) && lease == *probe_lease)
             && (grants.full || grants.write
                 || (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@))
             && exists|i: int| 0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))

@@ -366,9 +366,23 @@ def defects():
             ),
         ),
         (
+            "Windows revoke reply accepts a different callback path under the selected lease identity",
+            Path("verification/hosted_shutdown_collection.rs"),
+            lambda text: replace_once(
+                text,
+                "        Ok(witness) if witness.1 == selected.1 => (Ok(()), witness.0),\n"
+                "        Ok(_) => (Err(String::new()), 0),",
+                "        Ok(witness) => (Ok(()), witness.0),",
+            ),
+        ),
+        (
             "Windows revoke reply substitutes the lease named by the request for the probe lease",
             Path("verification/hosted_shutdown_collection.rs"),
-            lambda text: replace_once(text, "Ok(witness) => (Ok(()), witness.0),", "Ok(_) => (Ok(()), selected.0),"),
+            lambda text: replace_once(
+                text,
+                "Ok(witness) if witness.1 == selected.1 => (Ok(()), witness.0),",
+                "Ok(witness) if witness.1 == selected.1 => (Ok(()), selected.0),",
+            ),
         ),
         (
             "Windows endpoint probe accepts a present-only trace",
