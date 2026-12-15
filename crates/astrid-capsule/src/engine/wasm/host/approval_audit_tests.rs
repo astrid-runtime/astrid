@@ -175,6 +175,52 @@ async fn session_approval_store_failure_commits_one_linked_denial() {
     }
 }
 
+/// Exercise the finalizer directly because the guest boundary rejects an
+/// empty sanitized action before committing a prompt.
+#[tokio::test]
+async fn empty_session_action_commits_one_invalid_input_denial() {
+    let home = tempfile::tempdir().unwrap();
+    let mut state = persistent_test_state(home.path());
+    let sink = audited(&mut state);
+    let store = AllowanceStore::new();
+    let principal = PrincipalId::default();
+    let action = "\u{0007}";
+    let mut audit = ApprovalAudit::new(&state, &principal, action, "git push");
+
+    let result = tokio::task::spawn_blocking(move || {
+        audit.requested("session-prompt");
+        let result = grant_session_approval(
+            Some(&store),
+            &principal,
+            action,
+            home.path(),
+            "test-capsule",
+            &mut audit,
+        );
+        assert_eq!(store.count(), 0);
+        result
+    })
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(ErrorCode::InvalidInput)));
+
+    let requests = sink.requests.lock().unwrap();
+    let [(request_id, entry_id)] = requests.as_slice() else {
+        panic!("expected one committed prompt");
+    };
+    assert_eq!(
+        sink.decisions.lock().unwrap().as_slice(),
+        [Decision {
+            request_id: Some(request_id.clone()),
+            request_entry_id: Some(entry_id.clone()),
+            scope: None,
+            via: "invalid_input".to_owned(),
+            denied: true,
+            durable: true,
+        }],
+    );
+}
+
 /// The prompt a user sees was committed first: its id is the committed one.
 #[tokio::test]
 async fn prompt_is_committed_before_it_is_published() {

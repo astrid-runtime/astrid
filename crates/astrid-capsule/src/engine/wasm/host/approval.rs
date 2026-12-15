@@ -9,7 +9,7 @@ use crate::audit_sink::HostApprovalScope;
 use crate::engine::wasm::bindings::astrid::approval::host::{
     self as approval, ApprovalDecision, ApprovalRequest, ApprovalResponse, ErrorCode,
 };
-use crate::engine::wasm::host::util;
+use crate::engine::wasm::host::{approval_audit::ApprovalAudit, util};
 use crate::engine::wasm::host_state::HostState;
 use astrid_approval::action::SensitiveAction;
 use astrid_approval::{Allowance, AllowanceId, AllowancePattern, AllowanceStore, ApprovalResult};
@@ -287,6 +287,9 @@ fn escape_glob_metacharacters(action: &str) -> String {
 }
 
 /// Return whether the decision produced an installed allowance.
+///
+/// A decision without an allowance or an empty sanitized action returns
+/// `Ok(false)`. An unsuccessful store write returns its error.
 fn create_allowance_from_decision(
     store: &AllowanceStore,
     principal: &PrincipalId,
@@ -328,6 +331,51 @@ fn create_allowance_from_decision(
 
     store.add_allowance(allowance)?;
     Ok(true)
+}
+
+/// Finalize a session reply only after installing its allowance.
+fn grant_session_approval(
+    store: Option<&AllowanceStore>,
+    principal: &PrincipalId,
+    action: &str,
+    workspace_root: &std::path::Path,
+    capsule_id: &str,
+    audit: &mut ApprovalAudit,
+) -> Result<(), ErrorCode> {
+    let stored = store.ok_or(ErrorCode::StoreUnavailable).and_then(|store| {
+        create_allowance_from_decision(
+            store,
+            principal,
+            action,
+            "approve_session",
+            Some(workspace_root.to_path_buf()),
+            capsule_id,
+        )
+        .map_err(|error| {
+            tracing::warn!(
+                security_event = true,
+                %principal,
+                %capsule_id,
+                %error,
+                "Failed to add approval allowance"
+            );
+            ErrorCode::StoreUnavailable
+        })
+    });
+    match stored {
+        Ok(true) => {
+            audit.granted(HostApprovalScope::Session, "user");
+            Ok(())
+        },
+        Ok(false) => {
+            audit.denied("invalid_input", "could not construct session approval");
+            Err(ErrorCode::InvalidInput)
+        },
+        Err(error) => {
+            audit.denied("allowance", "could not store session approval");
+            Err(error)
+        },
+    }
 }
 
 /// Map the JSON-string decision in `IpcPayload::ApprovalResponse` to the
@@ -444,12 +492,8 @@ impl approval::Host for HostState {
         );
 
         let ws_path = Some(workspace_root.as_path());
-        let mut audit = super::approval_audit::ApprovalAudit::new(
-            self,
-            &principal,
-            &request.action,
-            &request.target_resource,
-        );
+        let mut audit =
+            ApprovalAudit::new(self, &principal, &request.action, &request.target_resource);
 
         if exact_resource && check_persisted_allowance(self, &principal, &request.target_resource)?
         {
@@ -581,35 +625,14 @@ impl approval::Host for HostState {
                                     audit.granted(HostApprovalScope::Once, "user");
                                 },
                                 ApprovalDecision::ApprovedSession => {
-                                    let stored = allowance_store.as_ref().ok_or(ErrorCode::StoreUnavailable)
-                                        .and_then(|store| {
-                                            create_allowance_from_decision(
-                                                store, &principal, &request.action, decision,
-                                                Some(workspace_root.clone()), &capsule_id,
-                                            )
-                                            .map_err(|error| {
-                                                tracing::warn!(%error, "Failed to add approval allowance");
-                                                ErrorCode::StoreUnavailable
-                                            })
-                                        });
-                                    match stored {
-                                        Ok(true) => {},
-                                        Ok(false) => {
-                                            audit.denied(
-                                                "invalid_input",
-                                                "could not construct session approval",
-                                            );
-                                            return Err(ErrorCode::InvalidInput);
-                                        },
-                                        Err(error) => {
-                                            audit.denied(
-                                                "allowance",
-                                                "could not store session approval",
-                                            );
-                                            return Err(error);
-                                        },
-                                    }
-                                    audit.granted(HostApprovalScope::Session, "user");
+                                    grant_session_approval(
+                                        allowance_store.as_deref(),
+                                        &principal,
+                                        &request.action,
+                                        &workspace_root,
+                                        &capsule_id,
+                                        &mut audit,
+                                    )?;
                                 },
                                 ApprovalDecision::ApprovedAlways => {
                                     audit.granted(HostApprovalScope::Always, "user");
