@@ -7,7 +7,7 @@ use astrid_audit::{
 use astrid_core::{PrincipalId, PrincipalUid, SessionId};
 
 /// Bound each disk read independently of the number of retained records.
-const READ_PAGE: usize = 128;
+const READ_PAGE: usize = AuditLog::MAX_MULTI_SESSION_ATOMIC_BATCH_ENTRIES;
 const UNKNOWN_OUTCOME: &str = "HTTP outcome unknown after runtime restart";
 
 struct Pending {

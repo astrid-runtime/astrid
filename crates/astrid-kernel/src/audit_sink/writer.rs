@@ -347,9 +347,9 @@ impl Writer<'_> {
     /// shutdown gave up on a failing batch.
     ///
     /// Retrying the whole batch relies on the append being all-or-nothing.
-    /// It is on the audit backends the kernel uses: the batch is at most
-    /// `host_batch_max` (128) entries, which the audit log commits as one
-    /// atomic KV batch. A backend without atomic batches can report an error
+    /// It is on the audit backends the kernel uses: each batch uses one session and
+    /// is capped at the audit log's single-session atomic operation budget.
+    /// A backend without atomic batches can report an error
     /// after committing a prefix; a retry then writes that prefix twice, which
     /// over-reports but never drops or hides a call.
     fn persist(&mut self, mut slots: Vec<Slot>) -> bool {

@@ -337,7 +337,7 @@ fn validate_audit(config: &Config) -> ConfigResult<()> {
         return Err(ConfigError::ValidationError {
             field: "audit.host_batch_max".to_owned(),
             message: format!(
-                "host_batch_max {} is out of range; must be between 8 and 128 (durable atomic batch cap)",
+                "host_batch_max {} is out of range; must be between 8 and 128",
                 audit.host_batch_max
             ),
         });
