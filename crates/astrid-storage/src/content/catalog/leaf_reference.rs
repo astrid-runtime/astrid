@@ -397,13 +397,17 @@ pub(super) fn next_validation<V>(stack:&mut Vec<V>) -> (out:Option<V>)
 pub(super) trait ValidationDriver<R,N> {
     type Error;
 
+    spec fn ready(&self) -> bool;
+
     spec fn step(&self, prior:&Self, visit:ValidationVisit<R,N>,
         pending:Seq<ValidationVisit<R,N>>, next:Seq<ValidationVisit<R,N>>,
         out:Result<(),Self::Error>) -> bool;
 
     fn visit(&mut self, visit:ValidationVisit<R,N>, pending:&mut Vec<ValidationVisit<R,N>>)
         -> (out:Result<(),Self::Error>)
-        ensures final(self).step(old(self),visit,old(pending)@,final(pending)@,out);
+        requires old(self).ready(),
+        ensures out is Ok ==> final(self).ready(),
+            final(self).step(old(self),visit,old(pending)@,final(pending)@,out);
 }
 
 pub(super) open spec fn accepted_visit<R,N,D:ValidationDriver<R,N>>(
@@ -443,12 +447,15 @@ pub(super) open spec fn drained_validation<R,N,D:ValidationDriver<R,N>>(
 pub(super) fn drain_validation<R,N,D:ValidationDriver<R,N>>(
     pending:&mut Vec<ValidationVisit<R,N>>, driver:&mut D,
 ) -> (out:Result<(),D::Error>)
-    ensures drained_validation(old(pending)@,*old(driver),final(pending)@,*final(driver),out),
+    requires old(driver).ready(),
+    ensures out is Ok ==> final(driver).ready(),
+        drained_validation(old(pending)@,*old(driver),final(pending)@,*final(driver),out),
 {
     let ghost mut stacks = seq![pending@];
     let ghost mut states = seq![*driver];
     loop
         invariant
+            driver.ready(),
             accepted_visits::<R,N,D>(stacks,states),
             stacks[0] == old(pending)@ && states[0] == *old(driver),
             stacks.last() == pending@ && states.last() == *driver,
@@ -642,6 +649,7 @@ pub(super) trait CatalogDriver: ValidationDriver<CatalogRoot,BranchChildren> {
     spec fn completed(&self) -> Map<ObjectId,Range>;
 
     fn into_results(self) -> (results:std::collections::BTreeMap<ObjectId,Range>)
+        requires self.ready(),
         ensures vstd::std_specs::btree::btree_map_inv(&results), results@ == self.completed();
 }
 
@@ -834,6 +842,41 @@ pub(super) enum VisitError<E> {
     Exit(ObjectId,BranchExitError),
 }
 
+pub(super) open spec fn catalog_visit_effect<Check,E>(
+    prior:&CatalogState,next:&CatalogState,visit:CatalogVisit,pending:Seq<CatalogVisit>,after:Seq<CatalogVisit>,
+    check:Check,
+) -> bool where Check:FnOnce(CatalogRoot)->Result<CheckedEnter,E> {
+    match visit {
+            ValidationVisit::Enter(root,parent_bit) =>
+                !prior.seen().contains(root.object)
+                && next.seen() == prior.seen().insert(root.object)
+                && ((exists|range:Range| #[trigger] check.ensures((root,),Ok(CheckedEnter::Leaf(range)))
+                    && next.results() == prior.results().insert(root.object,range)
+                    && after == pending)
+                || (exists|left:CatalogRoot,right:CatalogRoot,bit:u64|
+                    #[trigger] check.ensures((root,),Ok(CheckedEnter::Branch((left,right,bit))))
+                    && (parent_bit matches Some(previous) ==> previous < bit)
+                    && next.results() == prior.results()
+                    && after == pending.push(ValidationVisit::Exit(root.object,(left,right,bit)))
+                        .push(ValidationVisit::Enter(right,Some(bit))).push(ValidationVisit::Enter(left,Some(bit))))),
+            ValidationVisit::Exit(parent,(left,right,bit)) => {
+                let before = prior.results();
+                let l = before[left.object];
+                let r = before[right.object];
+                let joined = next.results()[parent];
+                &&& after == pending && next.seen() == prior.seen()
+                &&& left.object != right.object && before.contains_key(left.object) && before.contains_key(right.object)
+                &&& l.summary == left.summary && r.summary == right.summary
+                &&& canonical_partition(bit,&l,&r)
+                &&& next.results() == before.remove(right.object).remove(left.object).insert(parent,joined)
+                &&& joined.min == l.min && joined.max == r.max
+                &&& joined.summary.logical_bytes == l.summary.logical_bytes + r.summary.logical_bytes
+                &&& joined.summary.quota_bytes == l.summary.quota_bytes + r.summary.quota_bytes
+                &&& joined.summary.entries == l.summary.entries + r.summary.entries
+            },
+    }
+}
+
 /// Apply the state transition for the exact visit selected by the driver.
 pub(super) fn apply_catalog_visit<E,Check>(
     state:&mut CatalogState,pending:&mut Vec<CatalogVisit>,visit:CatalogVisit,check:Check,
@@ -847,35 +890,7 @@ pub(super) fn apply_catalog_visit<E,Check>(
             ValidationVisit::Exit(_,_) => true,
         },
     ensures final(state).valid(),
-        out is Ok ==> match visit {
-            ValidationVisit::Enter(root,parent_bit) =>
-                !old(state).seen().contains(root.object)
-                && final(state).seen() == old(state).seen().insert(root.object)
-                && ((exists|range:Range| #[trigger] check.ensures((root,),Ok(CheckedEnter::Leaf(range)))
-                    && final(state).results() == old(state).results().insert(root.object,range)
-                    && final(pending)@ == old(pending)@)
-                || (exists|left:CatalogRoot,right:CatalogRoot,bit:u64|
-                    #[trigger] check.ensures((root,),Ok(CheckedEnter::Branch((left,right,bit))))
-                    && (parent_bit matches Some(previous) ==> previous < bit)
-                    && final(state).results() == old(state).results()
-                    && final(pending)@ == old(pending)@.push(ValidationVisit::Exit(root.object,(left,right,bit)))
-                        .push(ValidationVisit::Enter(right,Some(bit))).push(ValidationVisit::Enter(left,Some(bit))))),
-            ValidationVisit::Exit(parent,(left,right,bit)) => {
-                let before = old(state).results();
-                let l = before[left.object];
-                let r = before[right.object];
-                let joined = final(state).results()[parent];
-                &&& final(pending)@ == old(pending)@ && final(state).seen() == old(state).seen()
-                &&& left.object != right.object && before.contains_key(left.object) && before.contains_key(right.object)
-                &&& l.summary == left.summary && r.summary == right.summary
-                &&& canonical_partition(bit,&l,&r)
-                &&& final(state).results() == before.remove(right.object).remove(left.object).insert(parent,joined)
-                &&& joined.min == l.min && joined.max == r.max
-                &&& joined.summary.logical_bytes == l.summary.logical_bytes + r.summary.logical_bytes
-                &&& joined.summary.quota_bytes == l.summary.quota_bytes + r.summary.quota_bytes
-                &&& joined.summary.entries == l.summary.entries + r.summary.entries
-            },
-        },
+        out is Ok ==> catalog_visit_effect(old(state),final(state),visit,old(pending)@,final(pending)@,check),
 {
     match visit {
         ValidationVisit::Enter(root,bit) => match apply_catalog_enter(state,pending,root,bit,check) {
@@ -904,7 +919,7 @@ pub(super) open spec fn accepted_root<D:CatalogDriver>(root:CatalogRoot,initial:
 
 pub(super) fn validate_from_driver<D:CatalogDriver>(root:CatalogRoot,mut driver:D)
     -> (out:Result<CatalogValidation,ValidationError<D::Error>>)
-    requires vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+    requires driver.ready(), vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
     ensures out matches Ok(validated) ==>
         validated.root == Some(root.object) && validated.summary == root.summary
         && exists|finished:D| #[trigger] accepted_root(root,driver,finished),
