@@ -36,6 +36,21 @@ pub(crate) fn use_atomic_batch<Supports:FnOnce()->bool>(
     count <= limit && supports()
 }
 
+/// Start the next append using the entry and head at the result prefix length.
+pub(crate) fn next_fallback_append<Entry:Copy,Head:Copy,R,Append:FnOnce(Entry,Head)->R>(
+    entries:&[(Entry,Head)], completed:usize, append:Append,
+) -> (out:Option<R>)
+    requires completed < entries@.len() ==> append.requires((entries@[completed as int].0,entries@[completed as int].1)),
+    ensures if completed < entries@.len() {
+        out matches Some(pending) &&
+            append.ensures((entries@[completed as int].0,entries@[completed as int].1),pending)
+    } else { out.is_none() },
+{
+    if completed >= entries.len() { return None; }
+    let (entry,head) = entries[completed];
+    Some(append(entry,head))
+}
+
 /// Project the single atomic mutation result onto every submitted entry.
 pub(crate) fn atomic_acknowledgements(count:usize, applied:bool) -> (out:Vec<bool>)
     ensures out@.len() == count,

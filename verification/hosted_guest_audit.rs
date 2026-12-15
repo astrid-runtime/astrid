@@ -166,6 +166,16 @@ fn atomic_audit_route(count:usize, limit:usize, supported:bool) -> (atomic:bool)
         || -> (capable:bool) ensures capable == supported, { supported })
 }
 
+/// Every fallback append uses the pair at the current ordered result prefix.
+fn audit_fallback_append(entries:&[(u64,Option<u64>)], completed:usize)
+    -> (out:Option<(u64,Option<u64>)>)
+    ensures out == if completed < entries@.len() { Some(entries@[completed as int]) } else { None },
+{
+    crate::audit_batch_commit::next_fallback_append(entries,completed,
+        |entry:u64, head:Option<u64>| -> (out:(u64,Option<u64>))
+            ensures out == (entry,head), { (entry,head) })
+}
+
 /// For a nonempty atomic batch, the backend's apply result is the
 /// necessary and sufficient observation for writer settlement.
 fn settle_atomic_host_audit(entries:Vec<(u64,u64)>, applied:bool)

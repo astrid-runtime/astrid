@@ -142,8 +142,12 @@ impl KvAuditStorage {
         entries: &[(&AuditEntry, Option<&AuditEntryId>)],
     ) -> AuditResult<Vec<bool>> {
         let mut results = Vec::with_capacity(entries.len());
-        for (entry, expected) in entries {
-            results.push(self.append_if_head_durable(entry, *expected).await?);
+        while let Some(append) = crate::log::batch_commit::next_fallback_append(
+            entries,
+            results.len(),
+            |entry, expected| self.append_if_head_durable(entry, expected),
+        ) {
+            results.push(append.await?);
         }
         Ok(results)
     }
