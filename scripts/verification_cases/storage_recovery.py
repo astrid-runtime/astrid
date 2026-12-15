@@ -8,6 +8,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume reclaim repeats the first logical interval",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "let result=read(start,length);", "let result=read(0,length);"),
+    )
+    yield (
         "volume reclaim loses the copied extent offset",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "Ok(Some((length,at)))", "Ok(Some((length,0)))"),

@@ -363,15 +363,15 @@ struct RegionReader<'a> {
 
 impl Read for RegionReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let remaining = self.region.length.saturating_sub(self.offset);
-        let length = usize::try_from(remaining.min(buffer.len() as u64))
-            .map_err(|_| io::Error::other("volume reclaim read length overflow"))?;
-        if length == 0 {
-            return Ok(0);
-        }
-        super::region_io::read(self.file, self.region, self.offset, &mut buffer[..length])?;
-        self.offset = self.offset.strict_add(length as u64);
-        Ok(length)
+        super::reclaim_region::read_next(
+            &mut self.offset,
+            self.region.length,
+            buffer.len(),
+            |offset, length| {
+                super::region_io::read(self.file, self.region, offset, &mut buffer[..length])
+                    .map(|_| ())
+            },
+        )
     }
 }
 

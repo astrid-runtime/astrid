@@ -3,6 +3,40 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Read exactly the next bounded logical interval and advance only on success.
+pub(super) fn read_next<E,F>(offset:&mut u64,end:u64,capacity:usize,read:F)
+    -> (out:Result<usize,E>)
+    where F:FnOnce(u64,usize)->Result<(),E>,
+    requires capacity<=u64::MAX,
+        forall|count:usize| 0<count<=capacity ==> #[trigger] read.requires((*old(offset),count)),
+    ensures match out {
+        Ok(count)=>count as int==(if *old(offset)>=end {0int}
+            else if end as int-*old(offset)<capacity {end as int-*old(offset)}
+            else {capacity as int})
+            && (count>0 ==> read.ensures((*old(offset),count),Ok(()))),
+        Err(_)=>*final(offset)==*old(offset),
+    }, out matches Ok(count) ==> *final(offset)==*old(offset) as int+count,
+{
+    let remaining=end.saturating_sub(*offset);
+    let length=usize::try_from(remaining.min(capacity as u64)).unwrap_or(capacity);
+    if length==0 {
+        return Ok(0);
+    }
+    let start=*offset;
+    let result=read(start,length);
+    assert(read.ensures((start,length),result));
+    match result {
+        Err(error)=>return Err(error),
+        Ok(_value)=>{
+            assert(result==Ok(_value));
+            assert(_value==());
+            assert(read.ensures((start,length),Ok(())));
+        },
+    }
+    *offset=start.saturating_add(length as u64);
+    Ok(length)
+}
+
 /// Leave an empty region empty. Install nonempty bytes using the exact
 /// destination offset returned by copying the selected source.
 pub(super) fn copy_region<K,S,E,C>(key:&K,source:&S,length:u64,copy:C)
