@@ -30,6 +30,8 @@ enum AppendFailureStage {
     Global,
     /// The pending HTTP index cannot be cleared for a rebuild.
     PendingIndexClear,
+    /// A pending receipt is written, then rebuilding observes a failure.
+    PendingIndexRow,
 }
 
 struct FailAfterAppendStageStore {
@@ -62,10 +64,12 @@ impl KvStore for FailAfterAppendStageStore {
 
     async fn set(&self, namespace: &str, key: &str, value: Vec<u8>) -> StorageResult<()> {
         self.inner.set(namespace, key, value).await?;
-        if matches!(self.stage, AppendFailureStage::Segment)
-            && namespace == NS_SEGMENT_INDEX
-            && self.should_fire()
-        {
+        let fail_after = match self.stage {
+            AppendFailureStage::Segment => namespace == NS_SEGMENT_INDEX,
+            AppendFailureStage::PendingIndexRow => namespace == http_pending::NS_HTTP_PENDING,
+            _ => false,
+        };
+        if fail_after && self.should_fire() {
             return Err(Self::injected(self.stage));
         }
         Ok(())
@@ -127,7 +131,8 @@ impl KvStore for FailAfterAppendStageStore {
             AppendFailureStage::Sequence
             | AppendFailureStage::EntryHead
             | AppendFailureStage::Segment
-            | AppendFailureStage::PendingIndexClear => false,
+            | AppendFailureStage::PendingIndexClear
+            | AppendFailureStage::PendingIndexRow => false,
         };
         if fail_after && self.should_fire() {
             return Err(Self::injected(self.stage));
@@ -787,6 +792,73 @@ async fn failed_pending_index_rebuild_can_retry_before_publishing_version() {
             .unwrap(),
         Some(vec![b'1']),
     );
+}
+
+#[tokio::test]
+async fn pending_index_rebuild_replays_partial_row_update_before_publishing_version() {
+    let backing = Arc::new(MemoryKvStore::new());
+    let baseline = KvAuditStorage {
+        store: backing.clone(),
+    };
+    let key = Arc::new(test_keypair());
+    let log = crate::AuditLog::with_test_storage(Box::new(baseline), key);
+    let receipt = log
+        .append_with_principal(
+            SessionId::new(),
+            astrid_core::PrincipalId::default(),
+            AuditAction::HttpRequest {
+                sequence: 1,
+                run_id: "rebuild".into(),
+                method: "GET".into(),
+                host: "example.com".into(),
+                port: 443,
+                path_hash: ContentHash::zero(),
+                headers_hash: ContentHash::zero(),
+                body_hash: ContentHash::zero(),
+                body_len: 0,
+                redirect_hop: 0,
+                injected_secrets: Vec::new(),
+                actor: None,
+            },
+            AuthorizationProof::System {
+                reason: "test".into(),
+            },
+            AuditOutcome::success(),
+        )
+        .await
+        .unwrap();
+
+    let storage = KvAuditStorage {
+        store: Arc::new(FailAfterAppendStageStore {
+            inner: backing.clone(),
+            stage: AppendFailureStage::PendingIndexRow,
+            fired: AtomicBool::new(false),
+        }),
+    };
+    let error = storage.prepare_http_pending_index().await.unwrap_err();
+    assert!(error.to_string().contains("PendingIndexRow"));
+    assert_eq!(
+        backing
+            .get(http_pending::NS_HTTP_PENDING_META, "version")
+            .await
+            .unwrap(),
+        None
+    );
+    let partial = storage.http_pending_page(None, 8).await.unwrap();
+    assert_eq!(partial.len(), 1);
+    assert_eq!(partial[0].id, receipt);
+
+    storage.prepare_http_pending_index().await.unwrap();
+    assert_eq!(
+        backing
+            .get(http_pending::NS_HTTP_PENDING_META, "version")
+            .await
+            .unwrap(),
+        Some(vec![b'1'])
+    );
+    let rebuilt = storage.http_pending_page(None, 8).await.unwrap();
+    assert_eq!(rebuilt.len(), 1);
+    assert_eq!(rebuilt[0].id, receipt);
 }
 
 /// Every row in every audit namespace, ordered, so a test can compare whole
