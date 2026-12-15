@@ -10,21 +10,22 @@ type Target<'a> = egress_reply::GrantTarget<&'a str,&'a str,&'a str>;
 struct Grants<'a> {
     history:Vec<(Store,Target<'a>)>,
     profile_error:Option<u8>,
+    session_error:Option<u8>,
 }
 
 impl<'a> Writer<Target<'a>> for Grants<'a> {
     type Error = u8;
     closed spec fn attempts(&self) -> Seq<(Store,Target<'a>)> { self.history@ }
     closed spec fn result(&self,store:Store,_target:Target<'a>,r:Result<(),u8>) -> bool {
-        r == match (store,self.profile_error) {
-            (Store::Profile,Some(e)) => Err(e),
+        r == match (store,self.profile_error,self.session_error) {
+            (Store::Profile,Some(e),_) | (Store::Session,_,Some(e)) => Err(e),
             _ => Ok(()),
         }
     }
     fn install(&mut self,store:Store,target:Target<'a>) -> Result<(),u8> {
         self.history.push((store,target));
-        match (store,self.profile_error) {
-            (Store::Profile,Some(e)) => Err(e),
+        match (store,self.profile_error,self.session_error) {
+            (Store::Profile,Some(e),_) | (Store::Session,_,Some(e)) => Err(e),
             _ => Ok(()),
         }
     }
@@ -41,8 +42,9 @@ fn receipt<'a,P,C,S>(authority:&consent_reply::ReplyAuthority<P,C,S>,wire:&[u8],
             Decision::Session | Decision::Always => history.push((Store::Session,target)),
             _ => history,
         }
-        &&& out == match (d,profile,old(grants).profile_error) {
-            (Decision::Always,true,Some(e)) => Err(e),
+        &&& out == match (d,profile,old(grants).profile_error,old(grants).session_error) {
+            (Decision::Always,true,Some(e),_) => Err(e),
+            (Decision::Session,_,_,Some(e)) | (Decision::Always,false,_,Some(e)) => Err(e),
             _ => Ok(d),
         }
     }),
