@@ -5,7 +5,8 @@
 # daemon evidence before the daemon is terminated. The daemon-failure
 # directory, the planted log and the held log are removed afterwards so forced
 # evidence never reaches a later real failure upload. The transcript line below
-# stays in cli-transcript.log until the next staging replaces it, as on main.
+# stays in cli-transcript.log for the rest of the run and is copied into every
+# later staging, as on main.
 #
 # Every failure prints its reason: the harness runs this under `set -e`, so a
 # bare `return 1` would only stop the job.

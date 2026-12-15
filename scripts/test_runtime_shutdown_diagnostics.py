@@ -154,6 +154,9 @@ mkdir -p "$ARTIFACTS" "$ASTRID_HOME"
 export ARTIFACTS ASTRID_HOME
 DAEMON_PID=12345
 kill() { [[ $1 == -0 ]]; }
+# The log snapshot has its own regression in runtime-failure-regression.sh.
+# Leaving it out keeps this test from reading whatever process 12345 is.
+snapshot_daemon_logs() { :; }
 _terminate_and_wait() { printf 'terminate\n' >> "$scratch/order"; return 7; }
 bounded_principal_cli() {
   printf 'roster %s\n' "$4 $5 $6 $7" >> "$scratch/order"
