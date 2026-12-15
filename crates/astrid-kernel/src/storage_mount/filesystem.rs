@@ -5,7 +5,7 @@ use super::{
     STORAGE_FILESYSTEM_MAX_IO_BYTES, StorageFilesystemEntryKindV1, StorageFilesystemOperationV1,
     StorageFilesystemSuccessV1, entry,
 };
-use astrid_storage::storage_model::ObjectId;
+use astrid_storage::storage_model::{ObjectId, RootState};
 use std::io::Read;
 
 mod range;
@@ -64,7 +64,7 @@ pub(super) trait CallbackFilesystem {
         path: &FilesystemPath,
         expected: ObjectId,
         source: impl Read,
-    ) -> Result<(), FilesystemError>;
+    ) -> Result<RootState, FilesystemError>;
     fn create_dir(&self, path: &FilesystemPath) -> Result<(), FilesystemError>;
     fn remove(&self, path: &FilesystemPath) -> Result<(), FilesystemError>;
     fn rename(
@@ -123,7 +123,7 @@ where
         path: &FilesystemPath,
         expected: ObjectId,
         source: impl Read,
-    ) -> Result<(), FilesystemError> {
+    ) -> Result<RootState, FilesystemError> {
         AstridFilesystem::replace_streaming(self, path, expected, source)
     }
 
@@ -190,7 +190,7 @@ where
         path: &FilesystemPath,
         expected: ObjectId,
         source: impl Read,
-    ) -> Result<(), FilesystemError> {
+    ) -> Result<RootState, FilesystemError> {
         self.replace_streaming(path, expected, source)
             .map_err(map_workspace_error)
     }
@@ -269,7 +269,7 @@ where
         path: &FilesystemPath,
         expected: ObjectId,
         source: impl Read,
-    ) -> Result<(), FilesystemError> {
+    ) -> Result<RootState, FilesystemError> {
         OwnerSubtreeFilesystem::replace_streaming(self, path, expected, source)
     }
 
@@ -364,7 +364,7 @@ impl<F: CallbackFilesystem> CallbackFilesystem for PrefixedFilesystem<F> {
         path: &FilesystemPath,
         expected: ObjectId,
         source: impl Read,
-    ) -> Result<(), FilesystemError> {
+    ) -> Result<RootState, FilesystemError> {
         self.inner
             .replace_streaming(&self.path(path)?, expected, source)
     }

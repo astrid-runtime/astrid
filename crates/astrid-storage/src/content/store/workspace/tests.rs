@@ -123,9 +123,24 @@ fn workspace_streaming_replacement_checks_original_object_after_staging() {
 
     let mut replaced = false;
     let reader = &b"next"[..];
-    branches
+    let committed = branches
         .replace_streaming(&owner, id, &name, original, reader)
         .unwrap();
+    assert_eq!(content.header(&owner).unwrap().root, Some(committed));
+    let unchanged = branches
+        .replace_streaming(
+            &owner,
+            id,
+            &name,
+            branches
+                .describe_name(&owner, id, &name)
+                .unwrap()
+                .unwrap()
+                .file(),
+            &b"next"[..],
+        )
+        .unwrap();
+    assert_eq!(unchanged, committed);
     let current = branches
         .describe_name(&owner, id, &name)
         .unwrap()

@@ -177,7 +177,7 @@ where
         path: &FilesystemPath,
         expected: crate::storage_model::ObjectId,
         source: R,
-    ) -> Result<(), WorkspaceBranchError> {
+    ) -> Result<crate::storage_model::RootState, WorkspaceBranchError> {
         self.require_parent(path)?;
         if self.directory_exists(path)? {
             return Err(FilesystemError::IsDirectory(path.clone()).into());

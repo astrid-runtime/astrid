@@ -254,7 +254,7 @@ impl<F: CallbackFilesystem> CallbackFilesystem for ReadBoundarySpy<F> {
         path: &FilesystemPath,
         expected: astrid_storage::storage_model::ObjectId,
         source: impl std::io::Read,
-    ) -> Result<(), FilesystemError> {
+    ) -> Result<astrid_storage::storage_model::RootState, FilesystemError> {
         self.writes.fetch_add(1, Ordering::AcqRel);
         self.inner.replace_streaming(path, expected, source)
     }

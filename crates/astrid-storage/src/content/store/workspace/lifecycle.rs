@@ -387,7 +387,7 @@ where
         id: WorkspaceUid,
         built: Option<&BuiltContent>,
         mutate: F,
-    ) -> Result<(), WorkspaceBranchError>
+    ) -> Result<crate::storage_model::RootState, WorkspaceBranchError>
     where
         F: Fn(
             Option<CatalogRoot>,
@@ -403,7 +403,8 @@ where
             }
             let working = mutate(branch.working, &mut records)?;
             if working == branch.working {
-                return Ok(Step::Done(()));
+                let observed = header.root.ok_or(WorkspaceBranchError::NotFound(id))?;
+                return Ok(Step::Done(observed));
             }
             let new_quota = working.map_or(0, |root| root.summary.quota_bytes);
             self.enforce_quota_change(owner, &header, old_quota, new_quota)?;
@@ -433,7 +434,7 @@ where
                 self.content
                     .encode_transaction(owner.clone(), next, None, records)?;
             match self.content.engine.commit_root(transaction) {
-                Ok(_) => Ok(Step::Done(())),
+                Ok(outcome) => Ok(outcome.complete(|root, _| Step::Done(root))),
                 Err(PrincipalProjectionError::Model(ModelError::RootConflict { .. })) => {
                     Ok(Step::Conflict)
                 },

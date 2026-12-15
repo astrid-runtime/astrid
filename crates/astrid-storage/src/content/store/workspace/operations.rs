@@ -567,6 +567,7 @@ where
             records.extend(mutation.records);
             Ok(mutation.root)
         })
+        .map(|_| ())
     }
 
     /// Publish streamed bytes after branch quota authorization.
@@ -582,6 +583,7 @@ where
         source: R,
     ) -> Result<(), WorkspaceBranchError> {
         self.write_streaming_inner(owner, id, name, source, None)
+            .map(|_| ())
     }
 
     /// Publish a streamed replacement only over the expected immutable file.
@@ -596,7 +598,7 @@ where
         name: &ContentName,
         expected_file: ObjectId,
         source: R,
-    ) -> Result<(), WorkspaceBranchError> {
+    ) -> Result<crate::storage_model::RootState, WorkspaceBranchError> {
         self.write_streaming_inner(owner, id, name, source, Some(expected_file))
     }
 
@@ -607,7 +609,7 @@ where
         name: &ContentName,
         source: R,
         expected_file: Option<ObjectId>,
-    ) -> Result<(), WorkspaceBranchError> {
+    ) -> Result<crate::storage_model::RootState, WorkspaceBranchError> {
         // Defer admission until the existing branch transaction checks quota.
         let profile = crate::content_dag::ChunkingProfile::ASTRID_V1;
         let (verified, staged) =

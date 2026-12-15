@@ -138,10 +138,10 @@ pub(crate) fn replacement_gap_fits(
 }
 
 /// Bind the replacement publication to the selected path and exact stream inputs.
-pub(crate) fn publish_replacement<P,E,Gap,Publish>(
+pub(crate) fn publish_replacement<P,R,E,Gap,Publish>(
     path:&P,span:(u64,u64,u64),data:&[u8],budget:u64,gap:Gap,publish:Publish,
-) -> (out:Result<(),E>)
-    where Gap:FnOnce()->E, Publish:FnOnce(&P,u64,u64,u64,&[u8])->Result<(),E>,
+) -> (out:Result<R,E>)
+    where Gap:FnOnce()->E, Publish:FnOnce(&P,u64,u64,u64,&[u8])->Result<R,E>,
     requires gap.requires(()),
         (if span.2 <= span.1 { span.2 } else { span.1 }) as int <= span.0 as int + budget as int
         ==> publish.requires((path,span.0,span.1,span.2,data)),

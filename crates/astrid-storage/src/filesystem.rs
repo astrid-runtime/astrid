@@ -360,7 +360,7 @@ where
         path: &FilesystemPath,
         expected: ObjectId,
         source: R,
-    ) -> Result<(), FilesystemError> {
+    ) -> Result<RootState, FilesystemError> {
         self.inner
             .replace_streaming(&self.path(path)?, expected, source)
     }
@@ -640,7 +640,7 @@ where
         path: &FilesystemPath,
         expected: ObjectId,
         source: R,
-    ) -> Result<(), FilesystemError> {
+    ) -> Result<RootState, FilesystemError> {
         self.require_parent(path)?;
         if self.directory_exists(path)? {
             return Err(FilesystemError::IsDirectory(path.clone()));
@@ -650,7 +650,7 @@ where
             .replace_streaming(&self.owner, &path.file_name()?, expected, source)?
             .principal_root();
         self.remember_directory_at(&path.parent(), published);
-        Ok(())
+        Ok(published)
     }
 
     /// Attempt append against the exact previously opened file.

@@ -14,7 +14,7 @@ pub(super) fn replace(
     new_length: u64,
     offset: u64,
     data: &[u8],
-) -> Result<(), FilesystemError> {
+) -> Result<astrid_storage::storage_model::RootState, FilesystemError> {
     let old_length = original.logical_bytes();
     // Gaps are currently materialized, not sparse. Bound generated zeros by the
     // per-callback byte budget: a tiny resize must not hold the shared mutation
