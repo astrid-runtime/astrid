@@ -228,6 +228,29 @@ fn answer_with_session_write<'a>(
     }
 }
 
+/// The selected command allowance is forwarded without substituting its
+/// owner, command family, or workspace, under the original retirement guard.
+fn install_command_session_grant(
+    owner:u64, family:u64, workspace:u64, guard:u64, retired:Option<u64>,
+    write:Result<(),Error>,
+) -> (out:Result<(u64,(u64,u64,u64)),Error>)
+    ensures out == if retired==Some(owner) { Err(Error::Retired) }
+        else { match write {
+            Ok(()) => Ok((guard,(owner,family,workspace))),
+            Err(e) => Err(e),
+        } },
+{
+    crate::allowance_usage::insert_for_owner(&guard,(owner,family,workspace),
+        |_:&u64, grant:&(u64,u64,u64)| -> (closed:bool) ensures closed == (retired==Some(grant.0)),
+        { retired==Some(grant.0) },
+        |_:&(u64,u64,u64)| -> (error:Error) ensures error == Error::Retired,
+        { Error::Retired },
+        |held:&u64, grant:(u64,u64,u64)| -> (stored:Result<(u64,(u64,u64,u64)),Error>)
+            ensures stored == match write { Ok(()) => Ok((*held,grant)), Err(e) => Err(e) },
+        { match write { Ok(()) => Ok((*held,grant)), Err(e) => Err(e) } },
+    )
+}
+
 fn require_exact_approval_wait_event<'a,E>(
     event: &'a E, principal: &[u8], owner: u128, request: &[u8],
     stamp: impl FnOnce(&'a E) -> (Option<&'a [u8]>,Option<u128>,Option<&'a [u8]>),
