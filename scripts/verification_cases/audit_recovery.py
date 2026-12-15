@@ -55,6 +55,14 @@ def audit_index_binding():
     census = Path("crates/astrid-audit/src/storage/binding/census.rs")
     scan = Path("verification/hosted_audit_index/checkpoint_scan.rs")
     yield (
+        "audit key enumeration can skip the selected checkpoint scan", scan,
+        lambda text: replace_once(
+            text, "root,&start,&end,staged,owner,state,probe,read,version,validate,source,Ghost(target),present,",
+            "None,&start,&end,staged,owner,state,probe,read,version,validate,source,Ghost(target),present,",
+        ),
+        scan,
+    )
+    yield (
         "audit checkpoint projection can substitute an empty result", scan,
         lambda text: replace_once(
             text, "super::collect_visible_audit_index_key(&keys,scope,namespace,prefix,full_prefix,Ghost(logical),decode)",
