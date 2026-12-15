@@ -7,6 +7,15 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount replay accepts journal bytes detached from the selected startup frame",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "            &&& scan.0[frame_index].1 == body@",
+            "",
+        ),
+    )
+    yield (
         "mount replay ignores the decoded owner's retained root",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
