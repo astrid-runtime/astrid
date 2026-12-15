@@ -288,6 +288,40 @@ async fn local_socket_approve_session_permits_and_caches_grant() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn local_socket_consent_denies_when_session_grant_cannot_be_stored() {
+    for decision in ["approve_session", "approve_always"] {
+        let rt = tokio::runtime::Handle::current();
+        let mut state = minimal_host_state(rt);
+        let sink = Arc::new(ConsentSink::default());
+        state.audit_sink = Some(sink.clone());
+        let store = Arc::new(AllowanceStore::new());
+        let principal = PrincipalId::new("alice").unwrap();
+        store.begin_principal_retirement(&principal).unwrap();
+        state.allowance_store = Some(Arc::clone(&store));
+        set_caller(&mut state, MessageOrigin::LocalSocket, "alice");
+        spawn_responder(state.event_bus.clone(), decision);
+
+        let permitted =
+            tokio::task::block_in_place(|| state.consent_local_egress("127.0.0.1", 1234));
+        assert!(!permitted, "{decision} must fail when the grant is refused");
+        assert_eq!(store.count_for(&principal), 0);
+        let prompts = sink.prompts.lock().unwrap();
+        let [prompt] = prompts.as_slice() else {
+            panic!("{decision} must record one prompt");
+        };
+        assert_eq!(
+            sink.decisions.lock().unwrap().as_slice(),
+            [ConsentDecision {
+                request_id: Some(prompt.clone()),
+                linked: true,
+                via: "allowance".to_owned(),
+                storage_denial: true,
+            }],
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn local_socket_consent_ignores_cross_principal_and_unstamped_responses() {
     let rt = tokio::runtime::Handle::current();
     let mut state = minimal_host_state(rt);
@@ -669,7 +703,15 @@ async fn local_socket_existing_grant_short_circuits_without_eliciting() {
 #[derive(Default)]
 struct ConsentSink {
     prompts: std::sync::Mutex<Vec<String>>,
-    decisions: std::sync::Mutex<Vec<(Option<String>, bool, String)>>,
+    decisions: std::sync::Mutex<Vec<ConsentDecision>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ConsentDecision {
+    request_id: Option<String>,
+    linked: bool,
+    via: String,
+    storage_denial: bool,
 }
 
 impl crate::audit_sink::HostAuditSink for ConsentSink {
@@ -677,14 +719,18 @@ impl crate::audit_sink::HostAuditSink for ConsentSink {
         &self,
         _principal: &PrincipalId,
         event: crate::audit_sink::HostAuditEvent<'_>,
-        _outcome: crate::audit_sink::HostAuditOutcome<'_>,
+        outcome: crate::audit_sink::HostAuditOutcome<'_>,
     ) {
         if let crate::audit_sink::HostAuditEvent::ApprovalDecided(decision) = event {
-            self.decisions.lock().unwrap().push((
-                decision.request_id.map(str::to_owned),
-                decision.request.and_then(|r| r.entry_id.clone()).is_some(),
-                decision.via.to_owned(),
-            ));
+            self.decisions.lock().unwrap().push(ConsentDecision {
+                request_id: decision.request_id.map(str::to_owned),
+                linked: decision.request.and_then(|r| r.entry_id.clone()).is_some(),
+                via: decision.via.to_owned(),
+                storage_denial: matches!(
+                    outcome,
+                    crate::audit_sink::HostAuditOutcome::Denied("could not cache egress approval")
+                ),
+            });
         }
     }
 
@@ -740,10 +786,20 @@ async fn consent_prompt_and_decisions_are_audited() {
     let prompts = sink.prompts.lock().unwrap().clone();
     assert_eq!(prompts.len(), 1, "only the first request prompts");
     assert_eq!(
-        sink.decisions.lock().unwrap().clone(),
-        vec![
-            (Some(prompts[0].clone()), true, "user".to_owned()),
-            (None, false, "session_grant".to_owned()),
+        sink.decisions.lock().unwrap().as_slice(),
+        [
+            ConsentDecision {
+                request_id: Some(prompts[0].clone()),
+                linked: true,
+                via: "user".to_owned(),
+                storage_denial: false,
+            },
+            ConsentDecision {
+                request_id: None,
+                linked: false,
+                via: "session_grant".to_owned(),
+                storage_denial: false,
+            },
         ]
     );
 }
