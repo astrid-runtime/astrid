@@ -374,6 +374,67 @@ async fn mount_reply_stops_writing_after_expiry_or_revocation() {
 }
 
 #[tokio::test]
+async fn cancelled_mount_write_reply_leaves_only_the_selected_frame_prefix() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        false,
+        StorageProviderViewV1::Principal(caller.clone()),
+        StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadOnly,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    for version in [
+        StorageFilesystemReplyVersion::V1,
+        StorageFilesystemReplyVersion::V2,
+    ] {
+        let response = || {
+            build_response(
+                version,
+                "cancelled-write-reply".to_owned(),
+                StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(23)),
+            )
+        };
+        let expected_body = response()
+            .serialize_with(
+                |reply| serde_json::to_vec(&reply),
+                |reply| serde_json::to_vec(&reply),
+            )
+            .unwrap();
+        let prefix = u32::try_from(expected_body.len()).unwrap().to_be_bytes();
+        let mut writer = PendingReplyWriter {
+            partial_at: Some(2),
+            ..PendingReplyWriter::default()
+        };
+        {
+            let mut write = std::pin::pin!(write_response(
+                &mut writer,
+                lease_authority::callback::BoundReply::new(state.as_ref(), response()),
+            ));
+            std::future::poll_fn(|cx| {
+                assert!(write.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+        }
+        assert_eq!(writer.bytes, [&prefix[..], &expected_body[..1]].concat());
+        assert_eq!(writer.write_polls, 3);
+        assert_eq!(writer.flush_polls, 0);
+    }
+    revoke_lease(&kernel, &caller, false, lease.mount_id)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn revocation_refuses_to_resume_a_pending_mount_reply_flush() {
     check_pending_mount_reply(ReplyFence::Revocation).await;
 }
