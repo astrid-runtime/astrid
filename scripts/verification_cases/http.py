@@ -436,6 +436,13 @@ def defects():
         ),
         hop_trace,
     )
+    yield (
+        "HTTP header gate ignores responder retirement", hop_trace,
+        lambda s: replace_once(
+            s, "poll_live(responder_retired,", "poll_live(false,",
+        ),
+        hop_trace,
+    )
     body = Path("crates/astrid-capsule/src/engine/wasm/host/http/body.rs")
     for name, original, changed in [
         ("loses its captured origin", "read.parts() == (source, outcome)", "read.parts().1 == outcome"),

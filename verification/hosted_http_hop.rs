@@ -175,12 +175,24 @@ fn live_header_result(observed:Option<Option<Result<u64,u8>>>, closed:u8)
     http_hop::send_outcome(observed,closed)
 }
 
-/// A ready retirement observation closes the header gate at the poll boundary.
-fn retired_header_result(closed:u8) -> (out:Result<u64,u8>)
-    ensures out == Err(closed),
+/// Either registered device can close the header gate at the poll boundary.
+fn guarded_header_result(
+    caller_retired:bool, responder_retired:bool, send:Option<Result<u64,u8>>, closed:u8,
+) -> (out:Result<u64,u8>)
+    ensures out == if caller_retired || responder_retired {
+        Err(closed)
+    } else {
+        match send { Some(result) => result, None => Err(closed) }
+    },
 {
-    let observed = crate::device_session_phase::poll_live(true,
-        || -> (result:Option<Result<u64,u8>>) { None });
+    let caller = crate::device_session_phase::poll_live(caller_retired,
+        || -> (result:Option<Option<Result<u64,u8>>>)
+            ensures result == if responder_retired { None } else { Some(send) },
+        {
+            crate::device_session_phase::poll_live(responder_retired,
+                || -> (result:Option<Result<u64,u8>>) ensures result == send, { send })
+        });
+    let observed = match caller { Some(result) => result, None => None };
     http_hop::send_outcome(observed,closed)
 }
 
