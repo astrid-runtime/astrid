@@ -42,6 +42,15 @@ def consumer_defects():
         ),
     )
     yield (
+        "catalog name admission accepts text with different bytes",
+        Path("crates/astrid-storage/src/content/name.rs"),
+        lambda source: replace_once(
+            source,
+            "        if decoded != bytes {\n            return Err(ContentNameError::InvalidUtf8);\n        }\n        assert(decoded@ =~= bytes@);\n",
+            "",
+        ),
+    )
+    yield (
         "catalog leaf admission substitutes a different file ID",
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(

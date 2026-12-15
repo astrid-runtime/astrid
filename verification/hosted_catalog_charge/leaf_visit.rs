@@ -14,7 +14,7 @@ fn enter_recorded_leaf<N,L,F,D,P,A,E>(
 ) -> (out:Result<bool,E>)
     where L:Fn(ObjectId)->Result<ObjectRecord,E> + Copy,
         F:Fn(ObjectId)->Result<ObjectRecord,E> + Copy,
-        D:Fn(&[u8])->Option<ContentName> + Copy,
+        D:for<'a> Fn(&'a [u8])->Option<&'a str> + Copy,
         A:Fn(u32,u32,u32,u64)->Result<P,E> + Copy, E:Copy,
     requires old(stack)@.len() > 0, old(stack)@.last() is Enter,
         btree_set_inv(old(seen)), btree_map_inv(old(results)),
@@ -22,8 +22,6 @@ fn enter_recorded_leaf<N,L,F,D,P,A,E>(
         forall|id:ObjectId| #[trigger] leaf.requires((id,)),
         forall|id:ObjectId| #[trigger] file.requires((id,)),
         forall|b:&[u8]| #[trigger] decode.requires((b,)),
-        forall|b:&[u8],key:ContentName| #[trigger] decode.ensures((b,),Some(key)) ==>
-            vstd::utf8::encode_utf8(key.spelling()) == b@,
         forall|a:u32,b:u32,c:u32,d:u64| #[trigger] profile.requires((a,b,c,d)),
     ensures btree_set_inv(final(seen)), btree_map_inv(final(results)),
         final(stack)@ == old(stack)@.drop_last(),

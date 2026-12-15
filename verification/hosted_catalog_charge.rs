@@ -514,12 +514,10 @@ fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
     leaf:&crate::ObjectRecord,catalog_version:crate::ObjectFormatVersion,version:crate::ObjectFormatVersion,
     expected:CatalogSummary,decode:Decode,load:Load,profile:Profile,
 ) -> (out:Option<(crate::ObjectId,crate::catalog_summary::ValidatedRange<crate::ContentName>)>)
-    where Decode:FnOnce(&[u8])->Option<crate::ContentName>,
+    where Decode:for<'a> FnOnce(&'a [u8])->Option<&'a str>,
         Load:FnOnce(crate::ObjectId)->Result<crate::ObjectRecord,E>,
         Profile:FnOnce(u32,u32,u32,u64)->Result<P,E>,
     requires forall|b:&[u8]| #[trigger] decode.requires((b,)),
-        forall|b:&[u8],key:crate::ContentName| #[trigger] decode.ensures((b,),Some(key)) ==>
-            vstd::utf8::encode_utf8(key.spelling()) == b@,
         forall|id:crate::ObjectId| #[trigger] load.requires((id,)),
         forall|a:u32,b:u32,c:u32,d:u64| #[trigger] profile.requires((a,b,c,d)),
     ensures out matches Some((file,range)) ==> {
@@ -541,7 +539,7 @@ fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
     let Ok(crate::catalog_leaf_reference::NodeFields::Leaf(spelling,file,logical)) =
         crate::catalog_leaf_reference::decode_node_fields(leaf,catalog_version)
         else { return None; };
-    let name = decode(spelling)?;
+    let name = crate::ContentName::from_encoded_bytes(spelling,decode).ok()?;
     assert(catalog_leaf_file(*leaf,&name,file));
     let check = |id:crate::ObjectId,len:u64| -> (out:Result<(),crate::file_wire::LengthError<E,E>>)
         requires id == file, len == logical,
