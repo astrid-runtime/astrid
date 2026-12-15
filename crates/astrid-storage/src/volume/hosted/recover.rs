@@ -137,21 +137,21 @@ fn recover_footer_at(
     physical_len: u64,
     footer_present: bool,
 ) -> io::Result<Option<Recovery>> {
-    if physical_len.saturating_sub(footer_offset) < FOOTER_BYTES as u64 {
-        return Ok(None);
-    }
-    let mut footer = [0_u8; FOOTER_BYTES];
-    read_exact_at(file, footer_offset, &mut footer)?;
     let Some(Boundary {
         checkpoint: last_commit_offset,
         end: durable_len,
         sequence,
-    }) = footer::admit(
-        &footer,
+    }) = footer::read(
         footer_offset,
+        physical_len,
         VOLUME_MAGIC.len() as u64,
+        |offset| -> io::Result<[u8; FOOTER_BYTES]> {
+            let mut bytes = [0_u8; FOOTER_BYTES];
+            read_exact_at(file, offset, &mut bytes)?;
+            Ok(bytes)
+        },
         footer_checksum,
-    )
+    )?
     else {
         return Ok(None);
     };

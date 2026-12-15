@@ -132,4 +132,24 @@ pub(super) fn admit<F:FnOnce(&[u8;32])->[u8;32]>(footer:&[u8;WIDTH],offset:u64,f
     Some(boundary)
 }
 
+/// Read and check the footer at the selected physical offset.
+pub(super) fn read<R,E,H>(offset:u64,physical_len:u64,first:u64,read_at:R,hash:H)
+    -> (out:Result<Option<Boundary>,E>)
+    where R:FnOnce(u64)->Result<[u8;WIDTH],E>, H:FnOnce(&[u8;32])->[u8;32],
+    requires physical_len as int-offset>=WIDTH ==> read_at.requires((offset,)),
+        forall|prefix:&[u8;32]| #[trigger] hash.requires((prefix,)),
+    ensures physical_len as int-offset<WIDTH ==> out matches Ok(None),
+        out matches Err(error) ==> read_at.ensures((offset,),Err(error)),
+        out matches Ok(Some(b)) ==> b.end==offset && first<=b.checkpoint<b.end
+            && offset as int+WIDTH<=physical_len
+            && exists|bytes:[u8;WIDTH]| #[trigger] read_at.ensures((offset,),Ok(bytes))
+                && bytes@.take(32)==MAGIC@+b.fields(),
+{
+    if physical_len.saturating_sub(offset)<WIDTH as u64 {
+        return Ok(None);
+    }
+    let bytes=read_at(offset)?;
+    Ok(admit(&bytes,offset,first,hash))
+}
+
 }

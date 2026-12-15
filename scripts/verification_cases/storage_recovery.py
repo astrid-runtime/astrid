@@ -15,6 +15,7 @@ def consumer_defects():
         ("write position", "sink.seek_to(boundary.end)?;", "sink.seek_to(0)?;"),
         ("written checksum", "sink.write_bytes(&digest)?;", "sink.write_bytes(&prefix)?;"),
         ("flush failure", "flush(backing)?;", "let _=flush(backing);"),
+        ("read offset", "let bytes=read_at(offset)?;", "let bytes=read_at(0)?;"),
     ]:
         yield (
             f"hosted volume footer loses {label}", footer,
