@@ -516,6 +516,13 @@ impl AuditLog {
         .await
     }
 
+    /// Largest single-session batch that always fits the KV operation budget.
+    ///
+    /// The bound allows distinct principal chains and a segment seal on every
+    /// entry. The separate KV payload limit still applies.
+    pub const MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES: usize =
+        crate::storage::MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES;
+
     /// Append a bounded group of principal-stamped entries in queue order.
     ///
     /// This is the narrow ingestion hook used by the kernel host-audit sink.

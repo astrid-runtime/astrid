@@ -25,6 +25,12 @@ fn policy(coalesce_ms: u64, batch: u64, capacity: u64) -> HostAuditPolicy {
     })
 }
 
+#[test]
+fn host_audit_policy_caps_a_flush_at_the_atomic_operation_budget() {
+    assert_eq!(policy(10, 128, 4096).max_batch, 127);
+    assert_eq!(policy(10, 32, 4096).max_batch, 32);
+}
+
 fn test_policy() -> HostAuditPolicy {
     policy(10, 128, 4096)
 }

@@ -15,6 +15,7 @@ use std::sync::Arc;
 mod anchor_marks;
 mod append;
 mod append_batch;
+pub(crate) use append_batch::MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES;
 pub(crate) mod blind_move;
 mod census;
 #[cfg(test)]

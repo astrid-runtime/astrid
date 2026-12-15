@@ -16,9 +16,8 @@ pub struct AuditConfig {
     /// calls share one volume persist. Layout-2 signing plus `sync_volume`
     /// is on-CPU; 50ms left a 27-capsule home at 100% and starved `GetStatus`.
     pub host_coalesce_ms: u64,
-    /// Max signed host-audit entries per writer flush. Capped at the
-    /// durable audit atomic-batch size (128) so one persist stays one
-    /// `apply_batch` instead of falling back to per-entry CAS.
+    /// Requested maximum signed host-audit entries per writer flush. The
+    /// writer caps this at the durable single-session KV operation budget.
     pub host_batch_max: u64,
     /// In-memory host-audit queue. Producers never block the WASM/tokio
     /// workers: overflow folds into a pending count instead of `send()`.
