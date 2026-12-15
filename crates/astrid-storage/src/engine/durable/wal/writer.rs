@@ -114,6 +114,7 @@ pub(crate) struct WalWriter<S, I, C, P> {
 }
 
 struct ActiveWrite {
+    begin: WalOffset,
     scheme: IdentityScheme,
     counts: super::commit_wire::Counts,
     digest: blake3::Hasher,
@@ -251,8 +252,9 @@ where
             })?;
         let mut digest = new_digest();
         let (encoded, counts) = write_measured(measured, self.limits, &mut digest)?;
-        self.append_encoded(&encoded)?;
+        let begin = self.append_encoded(&encoded)?;
         self.active = Some(ActiveWrite {
+            begin,
             scheme,
             counts,
             digest,
@@ -409,6 +411,7 @@ where
                 .ok_or(WalError::CountOverflow {
                     field: "pending publications",
                 })?;
+        let begin = active.begin;
         let digest = finish_digest(&active.digest);
         let marker = super::commit_wire::Marker {
             counts: active.counts,
@@ -418,6 +421,7 @@ where
         let encoded_length = encoded_length(&encoded)?;
         let offset = self.append_encoded(&encoded)?;
         let descriptor = WalCommitDescriptor {
+            begin,
             offset,
             length: encoded_length,
             sequence,

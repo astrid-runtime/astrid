@@ -89,7 +89,9 @@ def consumer_defects():
     member = Path("verification/hosted_committed_wal_root.rs")
     for label, old, new in [
         ("transaction cursor", "scan_transaction(stream,start,limit,chunk_size", "scan_transaction(stream,0,limit,chunk_size"),
-        ("publication marker", "if !scan.marker.matches_publication(&publication) {return None;}",
+        ("publication start", "if start as u64 != publication.0 {return None;}",
+         "if false {return None;}"),
+        ("publication marker", "if !scan.marker.matches_publication(&publication.1) {return None;}",
          "if false {return None;}"),
         ("released index", "replay_member(history,&scan,index,Ghost(stream@)", "replay_member(history,&scan,0,Ghost(stream@)"),
         ("start", "offset as u64,decoded,encoded", "r.next as u64,decoded,encoded"),

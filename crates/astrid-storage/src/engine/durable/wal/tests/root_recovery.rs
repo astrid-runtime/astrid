@@ -201,6 +201,39 @@ fn prepared_payload_must_identify_the_live_transaction_before_append() {
     let descriptor = writer.finish_commit().unwrap();
     assert_eq!(descriptor.root_count.get(), 1);
     assert_eq!(writer.publish().unwrap(), 1);
+
+    writer.begin(sequence(2), None).unwrap();
+    writer
+        .append_prepared_root(&owner, Some(replacement), next, &updated)
+        .unwrap();
+    let second = writer.finish_commit().unwrap();
+    assert_eq!(writer.publish().unwrap(), 1);
+
+    let bytes = writer.into_inner().bytes;
+    let mut commits =
+        scan_events(bytes.clone())
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event {
+                WalEvent::Commit(commit) => Some(commit),
+                _ => None,
+            });
+    assert!(descriptor.begin < second.begin);
+    for written in [descriptor, second] {
+        let observed = commits.next().unwrap();
+        let (begin, marker) = observed.commit.parts();
+        assert_eq!(begin, written.begin.get());
+        assert_eq!(observed.offset, written.offset);
+        assert_eq!(observed.length, written.length);
+        assert_eq!(marker.counts().sequence, written.sequence.get());
+        assert_eq!(marker.counts().logical, written.logical_count.get());
+        assert_eq!(marker.counts().objects, written.object_count.get());
+        assert_eq!(marker.counts().roots, written.root_count.get());
+        assert_eq!(marker.counts().bytes, written.logical_bytes.get());
+        let end = usize::try_from(written.offset.get() + written.length.get()).unwrap();
+        assert_eq!(&bytes[end - 32..end], written.digest.as_bytes());
+    }
+    assert!(commits.next().is_none());
 }
 
 #[test]

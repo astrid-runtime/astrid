@@ -263,6 +263,7 @@ pub(crate) use super::root_descriptor::WalRootDescriptor;
 /// Descriptor emitted when one complete transaction commits.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct WalCommitDescriptor {
+    pub(super) begin: WalOffset,
     pub(super) offset: WalOffset,
     pub(super) length: WalLength,
     pub(super) sequence: WalSequence,
