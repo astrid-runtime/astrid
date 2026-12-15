@@ -122,8 +122,9 @@ pub(super) fn filter_safe_addrs(
     let mut safe = Vec::new();
     let mut saw_unsafe = false;
     for addr in addrs {
-        saw_unsafe |=
-            !super::hop::retain_address(&mut safe, addr, |address| is_safe_ip(address.ip()));
+        saw_unsafe |= !super::hop::retain_address(&mut safe, addr, *SSRF_BYPASS, |address| {
+            astrid_core::net::ip_is_blocked(address.ip())
+        });
     }
     (safe, saw_unsafe)
 }

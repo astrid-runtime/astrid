@@ -46,16 +46,15 @@ pub(super) fn admit<M:Copy,U:Copy,G,E,F:FnOnce(M,U)->Result<G,E>>(
 }
 
 /// Retain one exact address only when policy admits it, preserving the prefix.
-pub(super) fn retain_address<A:Copy,Safe:FnOnce(A)->bool>(
-    selected:&mut Vec<A>, address:A, safe:Safe,
+pub(super) fn retain_address<A:Copy,Blocked:FnOnce(A)->bool>(
+    selected:&mut Vec<A>, address:A, bypass:bool, blocked:Blocked,
 ) -> (retained:bool)
-    requires safe.requires((address,)),
+    requires !bypass ==> blocked.requires((address,)),
     ensures
-        safe.ensures((address,),retained),
+        if bypass { retained } else { blocked.ensures((address,),!retained) },
         final(selected)@ == if retained { old(selected)@.push(address) } else { old(selected)@ },
 {
-    let permitted = safe(address);
-    assert(safe.ensures((address,),permitted));
+    let permitted = allow_address(bypass,address,blocked);
     if permitted {
         selected.push(address);
     }

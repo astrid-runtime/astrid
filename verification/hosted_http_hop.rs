@@ -52,11 +52,41 @@ fn filter_dns_pair(first:u128, first_safe:bool, second:u128, second_safe:bool)
     } else { out == Err(1u8) },
 {
     let mut selected = Vec::new();
-    let kept_first = http_hop::retain_address(&mut selected,first,
-        |_:u128| -> (keep:bool) ensures keep == first_safe, { first_safe });
-    let kept_second = http_hop::retain_address(&mut selected,second,
-        |_:u128| -> (keep:bool) ensures keep == second_safe, { second_safe });
+    let kept_first = http_hop::retain_address(&mut selected,first,false,
+        |_:u128| -> (blocked:bool) ensures blocked == !first_safe, { !first_safe });
+    let kept_second = http_hop::retain_address(&mut selected,second,false,
+        |_:u128| -> (blocked:bool) ensures blocked == !second_safe, { !second_safe });
     dns_handoff(selected,!kept_first || !kept_second)
+}
+
+/// The production IPv4 policy determines whether the exact socket is retained.
+fn ipv4_dns_candidate(socket:([u8;4],u16), bypass:bool)
+    -> (out:Result<Vec<([u8;4],u16)>,http_hop::DnsRefusal>)
+    ensures if bypass || !crate::ipv4_policy::blocked_prefix(socket.0@[0],socket.0@[1]) {
+        out matches Ok(addresses) && addresses@ == seq![socket]
+    } else { out == Err(http_hop::DnsRefusal::Blocked) },
+{
+    let mut addresses = Vec::new();
+    let retained = http_hop::retain_address(&mut addresses,socket,bypass,
+        |selected:([u8;4],u16)| -> (blocked:bool)
+            ensures blocked == crate::ipv4_policy::blocked_prefix(selected.0@[0],selected.0@[1]),
+        { crate::ipv4_policy::blocked(selected.0) });
+    http_hop::resolved_addresses(addresses,!retained)
+}
+
+/// The normalized IPv6 policy, including embedded IPv4, controls retention.
+fn ipv6_dns_candidate(socket:([u16;8],u16), bypass:bool)
+    -> (out:Result<Vec<([u16;8],u16)>,http_hop::DnsRefusal>)
+    ensures if bypass || !crate::ipv6_policy::blocked_segments(socket.0@) {
+        out matches Ok(addresses) && addresses@ == seq![socket]
+    } else { out == Err(http_hop::DnsRefusal::Blocked) },
+{
+    let mut addresses = Vec::new();
+    let retained = http_hop::retain_address(&mut addresses,socket,bypass,
+        |selected:([u16;8],u16)| -> (blocked:bool)
+            ensures blocked == crate::ipv6_policy::blocked_segments(selected.0@),
+        { crate::ipv6_policy::blocked(selected.0) });
+    http_hop::resolved_addresses(addresses,!retained)
 }
 
 fn buffered_receipt(body: Vec<u8>, device_live: bool, invocation_live: bool,

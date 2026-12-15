@@ -391,6 +391,13 @@ def defects():
         ),
         hop,
     )
+    yield (
+        "HTTP resolver retention loses the native block decision", hop,
+        lambda s: replace_once(
+            s, "if bypass { retained } else { blocked.ensures((address,),!retained) },", "bypass ==> retained,",
+        ),
+        hop_trace,
+    )
     body = Path("crates/astrid-capsule/src/engine/wasm/host/http/body.rs")
     for name, original, changed in [
         ("loses its captured origin", "read.parts() == (source, outcome)", "read.parts().1 == outcome"),
