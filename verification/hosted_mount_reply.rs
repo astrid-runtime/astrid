@@ -711,7 +711,8 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
     prior:crate::RootState,loaded:&crate::hosted_recovered_roots::Loaded<P>,
     Ghost(owner):Ghost<P>,
     decode:D,recode:C,
-    reader:&mut R,at:u64,scan_limit:u64,hash:H,
+    reader:&mut R,issued:Option<crate::hosted_acknowledged_root::JournalCommit>,
+    scan_limit:u64,hash:H,
     journal:Option<(&[u8],&[u8],crate::root_wire::Scheme)>,
     Ghost(scan):Ghost<(Seq<crate::frame_scan::Call>,Seq<Map<P,(crate::RootState,u64)>>,Seq<u8>)>,
     version:crate::mount_wire_reply::StorageFilesystemReplyVersion,request:String,
@@ -733,7 +734,10 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
         forall|n:u64,a:&[u8],b:&[u8],d:[u8;32],e:[u8;32]| a@==b@ &&
             #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,n,a),d) &&
             #[trigger] hash.ensures((crate::arena_frame::ROOT_MAGIC,n,b),e) ==> d==e,
+        journal.is_some() ==> issued.is_some() && row.1 == Ok(issued.unwrap().outcome),
         journal matches Some((body,_,scheme)) ==> {
+            let at = issued.unwrap().offset;
+            &&& old(reader).target() == issued.unwrap().target@
             &&& old(reader).image() == scan.2
             &&& loaded.journal@ == Some((old(reader).target(),scan.2))
             &&& loaded.end == scan.2.len()
@@ -762,11 +766,11 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
         out.2 matches Ok(Some(_)) ==> (journal matches Some((body,_,_))
             && loaded.journal@ == Some((final(reader).target(),scan.2))
             && crate::frame_scan::authentic(
-                scan.2,at,body@,crate::arena_frame::ROOT_MAGIC,
+                scan.2,issued.unwrap().offset,body@,crate::arena_frame::ROOT_MAGIC,
                 crate::arena_frame::FRAME_VERSION,scan_limit,hash,
             )),
         out.2 matches Ok(Some(_)) ==> (journal matches Some((body,_,_))
-            && forall|i:int| 0 <= i < scan.0.len() && (#[trigger] scan.0[i]).0 == at
+            && forall|i:int| 0 <= i < scan.0.len() && (#[trigger] scan.0[i]).0 == issued.unwrap().offset
                 ==> scan.0[i].1 == body@),
         out.2 matches Ok(Some(decision)) ==> {
             let recovered = if loaded.history@.contains_key(owner) {
@@ -824,8 +828,9 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
     };
     // Replay consumes durable storage state independently of reply delivery.
     let replay = if selected == row.0 {
-        match (row.1,journal) {
-            (Ok(receipt),Some((body,name,scheme))) => {
+        match (row.1,journal,issued) {
+            (Ok(receipt),Some((body,name,scheme)),Some(committed)) => {
+                let at = committed.offset;
                 let ghost frame_index = select_mount_scan_frame(scan.0,at,body@);
                 proof {
                     assert(crate::frame_scan::authentic(

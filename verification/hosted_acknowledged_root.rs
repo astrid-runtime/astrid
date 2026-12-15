@@ -301,12 +301,19 @@ fn read_group_transition<'a,T:'a,F:Fn(&'a T)->&'a [u8],H:Fn([u8;8],u64,&[u8])->[
 
 pub(crate) fn select_body<'a>(body:&'a &'a [u8]) -> (out:&'a [u8]) ensures out@==(*body)@ { *body }
 
+/// Model evidence for the journal-backed publication at its written offset.
+pub(crate) struct JournalCommit {
+    pub(crate) outcome:crate::commit_outcome::CommitOutcome,
+    pub(crate) offset:u64,
+    pub(crate) target:Ghost<(int,Seq<u8>)>,
+}
+
 /// The prior recovered history is independent of the live writer. A stale history must reject
 /// the otherwise intact frame and leave every owner unchanged.
 fn legacy_replay_published<J:crate::group_frontier::JournalSink,M:crate::positional_read::Media,Open:FnOnce(&J)->M,V:FnOnce(&J::Container)->M,A:FnOnce()->Result<(),J::Error>,P:Ord+Copy,K:FnOnce(Owner)->P,N:Fn(&P)->Owner+Copy,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy>(writer:&mut BTreeMap<P,RootState>,
     recovered:&mut BTreeMap<P,(RootState,u64)>,owner:Owner,key:P,key_of:K,name_of:N,expected:Option<RootState>,next:RootState,
     prefix:Vec<u8>,base:u64,magic:[u8;8],version:u16,scheme:root_wire::Scheme,hash:H,sink:&mut J,reopen:Open,reopen_volume:V,advance:A,target:Ghost<spec_fn(M)->(int,Seq<u8>)>,digest:Ghost<spec_fn([u8;8],u64,Seq<u8>)->[u8;32]>)
-    -> (out:Result<(RootState,bool,M),Failure<J::Error>>)
+    -> (out:Result<(JournalCommit,bool,M),Failure<J::Error>>)
     requires btree_map_inv(old(writer)),btree_map_inv(old(recovered)),obeys_cmp::<P>(),
         obeys_cmp_concrete_eq::<P>(),obeys_clone_eq::<P>(),
         name_of.requires((&key,)),forall|o:Owner| #[trigger] name_of.ensures((&key,),o) ==> o.bytes()==owner.bytes(),
@@ -337,10 +344,13 @@ fn legacy_replay_published<J:crate::group_frontier::JournalSink,M:crate::positio
         }
     }),
         out.is_err() ==> final(writer)@==old(writer)@ && final(recovered)@==old(recovered)@,
-        out matches Ok((ack,applied,media)) ==> ({
+        out matches Ok((committed,applied,media)) ==> ({
+        let ack=committed.outcome.binding().0;
         let actual=if old(recovered)@.contains_key(key) {Some(old(recovered)@[key].0)} else {None};
         let generation=match actual {None=>0int,Some(r)=>r.generation.value() as int+1};
-        &&& (target@)(media)==old(sink).journal_target()
+        &&& committed.target@ == old(sink).journal_target()
+        &&& committed.offset == base as int + prefix.len()
+        &&& (target@)(media)==committed.target@
         &&& crate::storage_fields::at(media.image(),base as int+prefix.len(),
             stored(owner.bytes(),scheme,expected,next,magic,version,digest@))
         &&& ack==next
@@ -412,6 +422,7 @@ fn legacy_replay_published<J:crate::group_frontier::JournalSink,M:crate::positio
     {Some(key_of(owner_codec::decode(n).unwrap()))};
     let recode=|p:&P| -> (r:Vec<u8>) requires *p==key, ensures r@==owner.bytes(), {name_of(p).encode()};
     let result=parsed.replay(recovered,scheme,frame.offset,&observed[52..],decode,recode);
-    Ok((ack,result.is_ok(),media))
+    let committed = JournalCommit { outcome,offset:frame.offset,target:Ghost(sink.journal_target()) };
+    Ok((committed,result.is_ok(),media))
 }
 }

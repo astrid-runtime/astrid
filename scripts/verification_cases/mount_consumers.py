@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "journal commit evidence reports an offset other than the written frame",
+        Path("verification/hosted_acknowledged_root.rs"),
+        lambda source: replace_once(
+            source,
+            "let committed = JournalCommit { outcome,offset:frame.offset,",
+            "let committed = JournalCommit { outcome,offset:base,",
+        ),
+    )
+    yield (
         "mount replay accepts a reader for a different journal with the same image",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
