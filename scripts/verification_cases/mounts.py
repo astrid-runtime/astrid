@@ -366,6 +366,16 @@ def defects():
             ),
         ),
         (
+            "Windows fresh boot lookup follows a refused revocation",
+            Path("verification/hosted_shutdown_collection.rs"),
+            lambda text: replace_once(
+                text,
+                "    let confirmed = receipt?;\n    Ok(confirmed_mount_id_is_missing_on_fresh_boot(",
+                "    let confirmed = match receipt { Ok(confirmed) => confirmed, Err(_) => requested };\n"
+                "    Ok(confirmed_mount_id_is_missing_on_fresh_boot(",
+            ),
+        ),
+        (
             "Windows probe-to-reply composition replaces failed cleanup with success",
             Path("verification/hosted_shutdown_collection.rs"),
             lambda text: replace_once(

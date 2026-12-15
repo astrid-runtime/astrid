@@ -381,6 +381,42 @@ fn confirmed_mount_id_is_missing_on_fresh_boot<L, Authorize>(
     Some(render_revocation_lookup_refusal(confirmed, true, missing, missing, authorize))
 }
 
+// Windows restart consumes the acknowledged mount ID. A refused endpoint
+// wait cannot enter fresh-boot lookup, even with otherwise valid drain evidence.
+fn windows_probe_trace_refuses_old_id_after_restart<V>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requested: u64, lease: &(u64, u64), samples: &[Result<Result<bool, u8>, u8>],
+    join_error: u8, timeout_error: u8, exit: &Result<V, ()>,
+    pending: Option<u64>, live: Option<u64>, missing: u64,
+) -> (result: Result<Option<Result<u64, u64>>, String>)
+    requires callbacks.parts() == (true, 0usize),
+        connections.parts() == (true, 0usize), exit.is_err(),
+    ensures
+        (forall|i: int| 0 <= i < samples.len() ==> #[trigger] samples@[i] == Ok(Ok(true)))
+            ==> result.is_err(),
+        result.is_ok() ==> result == Ok(if pending.is_none() && live.is_none() {
+            Some(Err(missing))
+        } else { None })
+            && exists|i: int| 0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
+                && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true))),
+{
+    let owner = [0u8; 32];
+    let grants = crate::mount_management_authority::MountGrants {
+        full: false, read: false, write: false,
+    };
+    let receipt = render_authorized_windows_revocation_from_probe_trace(
+        callbacks, connections, requested, Some(*lease), lease, Some(owner), Some(owner),
+        &grants, samples, join_error, timeout_error, lease.0, exit, true, true,
+        Some(lease.0), Ok(()), true, String::new(), String::new(),
+    );
+    let confirmed = receipt?;
+    Ok(confirmed_mount_id_is_missing_on_fresh_boot(
+        confirmed, pending, live, missing,
+        |entry: u64| -> (result: Result<u64, u64>) ensures result == Ok(entry) { Ok(entry) },
+    ))
+}
+
 // Cancellation transfers retirement to the listener. Only its actual
 // receipt can supply the old ID to the fresh-boot lookup.
 fn cancelled_mount_revocation_refuses_old_id_after_restart<V>(
