@@ -26,6 +26,25 @@ fn admitted_audited_request(method: u8, url: u64, entry: Option<u128>, unavailab
         ensures out == (m, u, id), { (m, u, id) })
 }
 
+/// A lookup starts for the exact name on which the exemption was decided.
+fn named_dns_lookup<'a>(approved:Option<&[u8]>, queried:&'a [u8])
+    -> (out:(&'a [u8],bool))
+    ensures out.0@ == queried@,
+        out.1 == match approved {
+            Some(host) => http_hop::same_dns_name(host@,queried@),
+            None => false,
+        },
+{
+    http_hop::begin_dns_lookup(queried,
+        |name:&[u8]| -> (exempt:bool)
+            ensures exempt == match approved {
+                Some(host) => http_hop::same_dns_name(host@,name@),
+                None => false,
+            },
+        { http_hop::dns_exemption(approved,name) },
+        |name:&'a [u8]| -> (selected:&'a [u8]) ensures selected@ == name@, { name })
+}
+
 /// The resolver supplies every selected address to the connector in the
 /// original order, or distinguishes which kind of empty answer it observed.
 fn dns_handoff(addresses:Vec<u128>, dropped:bool)

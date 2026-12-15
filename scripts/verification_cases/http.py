@@ -406,6 +406,14 @@ def defects():
         ),
         hop,
     )
+    yield (
+        "HTTP connector loses the lookup name binding", hop,
+        lambda s: replace_once(
+            s, "ensures lookup.ensures((name,),out.0), check.ensures((name,),out.1),",
+            "ensures check.ensures((name,),out.1),",
+        ),
+        hop_trace,
+    )
     body = Path("crates/astrid-capsule/src/engine/wasm/host/http/body.rs")
     for name, original, changed in [
         ("loses its captured origin", "read.parts() == (source, outcome)", "read.parts().1 == outcome"),

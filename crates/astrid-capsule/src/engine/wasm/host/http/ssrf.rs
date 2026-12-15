@@ -53,12 +53,19 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
         let name_str = name.as_str().to_string();
         let tripped = self.tripped.clone();
         let dns_failed = self.dns_failed.clone();
-        let exempt = super::hop::dns_exemption(
-            self.exempt_host.as_deref().map(str::as_bytes),
-            name_str.as_bytes(),
-        );
+        let approved_host = self.exempt_host.clone();
         Box::pin(async move {
-            let addrs = match tokio::net::lookup_host((name_str.as_str(), 0)).await {
+            let (pending, exempt) = super::hop::begin_dns_lookup(
+                name_str.as_str(),
+                |name| {
+                    super::hop::dns_exemption(
+                        approved_host.as_deref().map(str::as_bytes),
+                        name.as_bytes(),
+                    )
+                },
+                |name| tokio::net::lookup_host((name, 0)),
+            );
+            let addrs = match pending.await {
                 Ok(addrs) => addrs,
                 Err(e) => {
                     // Only a genuine host-not-found (NXDOMAIN) is `dns-error`,

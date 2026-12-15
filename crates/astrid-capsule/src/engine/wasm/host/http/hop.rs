@@ -97,6 +97,18 @@ pub(super) fn dns_exemption(approved:Option<&[u8]>, queried:&[u8]) -> (out:bool)
     true
 }
 
+/// Bind the exemption and the lookup to the same resolver name.
+pub(super) fn begin_dns_lookup<N:Copy,R,Check:FnOnce(N)->bool,Lookup:FnOnce(N)->R>(
+    name:N, check:Check, lookup:Lookup,
+) -> (out:(R,bool))
+    requires check.requires((name,)), lookup.requires((name,)),
+    ensures lookup.ensures((name,),out.0), check.ensures((name,),out.1),
+{
+    let exempt = check(name);
+    let pending = lookup(name);
+    (pending,exempt)
+}
+
 /// Retain one exact address only when policy admits it, preserving the prefix.
 pub(super) fn retain_address<A:Copy,Blocked:FnOnce(A)->bool>(
     selected:&mut Vec<A>, address:A, bypass:bool, blocked:Blocked,
