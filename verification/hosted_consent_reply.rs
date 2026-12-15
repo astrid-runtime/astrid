@@ -338,6 +338,21 @@ fn install_built_command_grant(
     )
 }
 
+/// Inserting the admitted command grant changes only its owner and allowance key.
+fn store_command_bucket(
+    grant:(u64,u64,u64,u64), prior:Ghost<Map<(u64,u64),(u64,u64,u64,u64)>>,
+) -> (after:Ghost<Map<(u64,u64),(u64,u64,u64,u64)>>)
+    ensures after@ == prior@.insert((grant.0,grant.1),grant),
+{
+    crate::allowance_usage::insert_selected(grant,
+        |entry:&(u64,u64,u64,u64)| -> (key:(u64,u64)) ensures key==(entry.0,entry.1),
+        { (entry.0,entry.1) },
+        |key:(u64,u64), entry:(u64,u64,u64,u64)| -> (updated:Ghost<Map<(u64,u64),(u64,u64,u64,u64)>>)
+            ensures updated@ == prior@.insert(key,entry),
+        { Ghost(prior@.insert(key,entry)) },
+    )
+}
+
 fn require_exact_approval_wait_event<'a,E>(
     event: &'a E, principal: &[u8], owner: u128, request: &[u8],
     stamp: impl FnOnce(&'a E) -> (Option<&'a [u8]>,Option<u128>,Option<&'a [u8]>),

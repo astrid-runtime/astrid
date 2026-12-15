@@ -81,10 +81,13 @@ impl AllowanceStore {
                     .allowances
                     .write()
                     .map_err(|e| ApprovalError::Storage(e.to_string()))?;
-                store
-                    .entry(allowance.principal.clone())
-                    .or_default()
-                    .insert(allowance.id.clone(), allowance);
+                super::usage::insert_selected(
+                    allowance,
+                    |entry| (entry.principal.clone(), entry.id.clone()),
+                    |(principal, id), entry| {
+                        store.entry(principal).or_default().insert(id, entry);
+                    },
+                );
                 Ok(())
             },
         )

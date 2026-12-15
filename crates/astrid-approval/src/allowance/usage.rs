@@ -83,4 +83,20 @@ pub(super) fn insert_for_owner<G,A,R,E>(
     out
 }
 
+/// Use the keys selected from this allowance for the nested map insertion.
+pub(super) fn insert_selected<A,K,R>(
+    allowance:A, keys:impl FnOnce(&A)->K,
+    insert:impl FnOnce(K,A)->R,
+) -> (out:R)
+    requires keys.requires((&allowance,)),
+        forall|key:K| #[trigger] keys.ensures((&allowance,),key) ==> insert.requires((key,allowance)),
+    ensures exists|key:K| #[trigger] keys.ensures((&allowance,),key)
+        && insert.ensures((key,allowance),out),
+{
+    let key = keys(&allowance);
+    let out = insert(key,allowance);
+    assert(insert.ensures((key,allowance),out));
+    out
+}
+
 }

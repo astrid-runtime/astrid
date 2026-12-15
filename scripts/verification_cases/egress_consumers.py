@@ -41,6 +41,16 @@ def defects():
         allowance_usage,
     )
 
+    grant_consumer = Path("verification/hosted_consent_reply.rs")
+    yield (
+        "command allowance insertion selects the wrong owner bucket", grant_consumer,
+        lambda s: replace_once(
+            s,
+            "{ (entry.0,entry.1) },",
+            "{ (entry.1,entry.1) },",
+        ),
+        grant_consumer,
+    )
     command_reply = Path("crates/astrid-capsule/src/engine/wasm/host/consent_reply.rs")
     for name, original, weakened in [
         (
