@@ -236,12 +236,21 @@ impl<'a, W> ScopedWriter<'a, W> {
         operation: impl FnOnce(&mut W) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
         match &self.authority {
-            WriteAuthority::Standalone(_) if capability.is_some() => refused(),
+            WriteAuthority::Standalone(_) if capability.is_some() => {
+                trace_refusal("standalone audit");
+                refused()
+            },
             WriteAuthority::Standalone(None) => operation(&mut self.writer),
             WriteAuthority::Standalone(Some(session)) => session
                 .with_live_poll(|| operation(&mut self.writer))
-                .unwrap_or_else(refused),
-            WriteAuthority::Refused => refused(),
+                .unwrap_or_else(|| {
+                    trace_refusal("standalone device session");
+                    refused()
+                }),
+            WriteAuthority::Refused => {
+                trace_refusal("unbound connection");
+                refused()
+            },
             WriteAuthority::Bound {
                 principal,
                 uid,
@@ -259,6 +268,7 @@ impl<'a, W> ScopedWriter<'a, W> {
                 };
                 if let Some(capability) = capability {
                     let Some(audit_scope) = audit_scope else {
+                        trace_refusal("missing audit scope");
                         return refused();
                     };
                     audit_scope(principal, *uid, *stamp, capability, &mut poll);
@@ -266,11 +276,11 @@ impl<'a, W> ScopedWriter<'a, W> {
                     scope(principal, *uid, *stamp, &mut poll);
                 }
                 if outcome.is_none() {
-                    tracing::debug!(
-                        %principal,
-                        authority = if operation.is_some() { "kernel" } else { "device session" },
-                        "native reply poll refused"
-                    );
+                    trace_refusal(if operation.is_some() {
+                        "kernel scope"
+                    } else {
+                        "bound device session"
+                    });
                 }
                 outcome.unwrap_or_else(refused)
             },
@@ -385,6 +395,10 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for PromptWriter<'_, '_, W> {
 
 pub(super) fn prompt_retired() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "private prompt retired")
+}
+
+fn trace_refusal(authority: &'static str) {
+    tracing::warn!(authority, "native reply poll refused");
 }
 
 fn refused<T>() -> Poll<io::Result<T>> {
