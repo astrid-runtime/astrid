@@ -205,7 +205,9 @@ impl StorageFilesystemReply {
                 && frame.protocol_version == STORAGE_FILESYSTEM_PROTOCOL_V2
                 && frame.request_id == request_id
                 && (outcome matches StorageFilesystemOutcomeV1::Failure(error)
-                    ==> frame.outcome == StorageFilesystemOutcomeV2::Failure(error)),
+                    ==> frame.outcome == StorageFilesystemOutcomeV2::Failure(error))
+                && (outcome matches StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
+                    ==> frame.outcome == StorageFilesystemOutcomeV2::Success(StorageFilesystemSuccessV2::Written(length))),
         },
     {
         match version {

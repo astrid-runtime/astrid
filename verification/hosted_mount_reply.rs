@@ -388,6 +388,68 @@ fn flush_committed_mount_reply(
     Some((ack,sent))
 }
 
+/// Build, serialize and frame a written reply before admitting its flush.
+fn flush_serialized_mount_write<V1,V2>(
+    gate:&crate::runtime_work_state::State,lease:u64,correlation:u64,
+    row:(u64,Result<crate::commit_outcome::CommitOutcome,u64>),selected:u64,
+    interrupted:bool,live_at_flush:bool,extent:u64,stale_message:&str,
+    version:crate::mount_wire_reply::StorageFilesystemReplyVersion,request:String,
+    v1:V1,v2:V2,limit:usize,counts:&[usize],
+) -> (out:Result<Option<((u64,u64,crate::RootState,u64),Ghost<Seq<u8>>)>,u8>)
+    where V1:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV1)->Result<Vec<u8>,u8>,
+        V2:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV2)->Result<Vec<u8>,u8>,
+    requires
+        forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV1|
+            #[trigger] v1.requires((frame,)),
+        forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV2|
+            #[trigger] v2.requires((frame,)),
+    ensures out matches Ok(Some((ack,sent))) ==> {
+        &&& !gate.parts().0 && live_at_flush && !interrupted && selected == row.0
+        &&& row.1 matches Ok(receipt) && ack == (lease,correlation,receipt.binding().0,extent)
+        &&& exists|body:Vec<u8>| #![trigger storage_callback::frame_prefix(body@.len() as u32)]
+            storage_callback::frame_prefix(body@.len() as u32) + body@ == sent@ && body@.len() <= limit && body@.len() <= u32::MAX
+            && match version {
+                crate::mount_wire_reply::StorageFilesystemReplyVersion::V1 =>
+                    v1.ensures((crate::mount_wire_reply::StorageFilesystemResponseV1 {
+                        protocol_version:crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V1,
+                        request_id:request,
+                        outcome:crate::mount_wire_reply::StorageFilesystemOutcomeV1::Success(
+                            crate::mount_wire_reply::StorageFilesystemSuccessV1::Written(extent)),
+                    },),Ok(body)),
+                crate::mount_wire_reply::StorageFilesystemReplyVersion::V2 =>
+                    v2.ensures((crate::mount_wire_reply::StorageFilesystemResponseV2 {
+                        protocol_version:crate::mount_wire_reply::STORAGE_FILESYSTEM_PROTOCOL_V2,
+                        request_id:request,
+                        outcome:crate::mount_wire_reply::StorageFilesystemOutcomeV2::Success(
+                            crate::mount_wire_reply::StorageFilesystemSuccessV2::Written(extent)),
+                    },),Ok(body)),
+            }
+    },
+{
+    use crate::mount_wire_reply::{
+        StorageFilesystemOutcomeV1,StorageFilesystemReply,StorageFilesystemSuccessV1,
+    };
+    let reply = StorageFilesystemReply::for_request(
+        version,request,StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(extent)),
+        |_| String::new(),
+    );
+    let (listener,envelope) = storage_callback::BoundReply::new(lease,reply).into_parts();
+    let body = envelope.serialize_with(v1,v2)?;
+    let ghost serialized = body;
+    let Ok((prefix,framed)) = storage_callback::prepare_reply_frame(body,limit) else { return Err(0); };
+    let out = flush_committed_mount_reply(
+        gate,listener,correlation,row,selected,interrupted,live_at_flush,extent,stale_message,
+        &prefix,framed.as_slice(),counts,
+    );
+    proof {
+        if let Some((_,sent)) = out {
+            assert(serialized@ == framed@);
+            assert(storage_callback::frame_prefix(serialized@.len() as u32) + serialized@ == sent@);
+        }
+    }
+    Ok(out)
+}
+
 fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)
     ensures accepted == if length <= limit && length as int <= u32::MAX as int {
         Some(length)
