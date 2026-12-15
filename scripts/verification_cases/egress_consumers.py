@@ -83,3 +83,12 @@ def defects():
         ),
         command_reply,
     )
+    yield (
+        "approval audit may claim the same decision twice", command_reply,
+        lambda s: replace_once(
+            s,
+            "    *decided = true;\n    true\n",
+            "    true\n",
+        ),
+        command_reply,
+    )

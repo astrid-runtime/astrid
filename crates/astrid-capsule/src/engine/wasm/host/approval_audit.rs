@@ -94,10 +94,9 @@ impl ApprovalAudit {
         outcome: HostAuditOutcome<'_>,
         may_block: bool,
     ) {
-        if self.decided {
+        if !super::consent_reply::claim_decision(&mut self.decided) {
             return;
         }
-        self.decided = true;
         let Some(sink) = self.sink.as_ref() else {
             return;
         };

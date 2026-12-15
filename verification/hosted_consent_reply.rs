@@ -446,6 +446,26 @@ fn recorded_command_reply(decision:Decision, written:Result<(),Error>)
     )
 }
 
+/// The explicit command outcome owns the only audit slot; a later
+/// fallback cannot claim it regardless of the writer's result.
+fn command_reply_claims_audit_once(decision:Decision, written:Result<(),Error>)
+    -> (out:(Result<(Decision,bool),Error>,bool))
+    ensures out.0 == match written {
+        Ok(()) => Ok((decision,true)),
+        Err(error) => Err(error),
+    }, !out.1,
+{
+    let mut decided = false;
+    let claimed = consent_reply::claim_decision(&mut decided);
+    let response = consent_reply::finish_session(decision,written,
+        |reply:Result<Decision,&Error>| -> (observed:(Decision,bool))
+            ensures observed == (match reply { Err(_) => Decision::Deny, Ok(scope) => scope },claimed),
+        { (match reply { Err(_) => Decision::Deny, Ok(scope) => scope },claimed) },
+    );
+    let fallback = consent_reply::claim_decision(&mut decided);
+    (response,fallback)
+}
+
 fn require_exact_approval_wait_event<'a,E>(
     event: &'a E, principal: &[u8], owner: u128, request: &[u8],
     stamp: impl FnOnce(&'a E) -> (Option<&'a [u8]>,Option<u128>,Option<&'a [u8]>),

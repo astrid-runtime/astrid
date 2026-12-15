@@ -111,6 +111,17 @@ pub(super) fn finish_session<D,R,E>(
     }
 }
 
+/// Only the first decision can consume an audit slot.
+pub(super) fn claim_decision(decided:&mut bool) -> (claimed:bool)
+    ensures claimed == !*old(decided), *final(decided),
+{
+    if *decided {
+        return false;
+    }
+    *decided = true;
+    true
+}
+
 /// Each primitive records exactly one attempted profile write, including
 /// attempts that report a storage error.
 pub(super) trait Writer<P:Copy,A:Copy,W:Copy> {
