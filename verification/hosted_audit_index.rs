@@ -473,6 +473,34 @@ proof fn indexed_first_page_exhausted(keys:Seq<String>,limit:nat)
     }
 }
 
+/// A complete physical key for the requested audit prefix reaches the logical
+/// scan with its entire logical suffix, including the session prefix.
+proof fn scoped_index_retains_physical_key(
+    namespace:&str,prefix:&str,full_prefix:&str,key:Seq<u8>,suffix:Seq<u8>,
+)
+    requires
+        full_prefix.spec_bytes() == namespace.spec_bytes()+prefix.spec_bytes(),
+        key == namespace.spec_bytes()+suffix,
+        prefix.spec_bytes().len() <= suffix.len(),
+        suffix.take(prefix.spec_bytes().len() as int) == prefix.spec_bytes(),
+        vstd::utf8::is_char_boundary(key,namespace.spec_bytes().len() as int),
+    ensures crate::audit_binding::projected_key(
+        key,namespace.spec_bytes(),full_prefix.spec_bytes()) == Some(suffix),
+{
+    let ns = namespace.spec_bytes();
+    let requested = prefix.spec_bytes();
+    assert(key.take(ns.len() as int) =~= ns);
+    assert(key.skip(ns.len() as int) =~= suffix);
+    assert(key.take((ns.len()+requested.len()) as int) =~= full_prefix.spec_bytes()) by {
+        assert forall|i:int| 0 <= i < ns.len()+requested.len() implies
+            key.take((ns.len()+requested.len()) as int)[i] == full_prefix.spec_bytes()[i] by {
+            if i >= ns.len() {
+                assert(suffix[i-ns.len()] == requested[i-ns.len()]);
+            }
+        }
+    }
+}
+
 /// Full census reads project the exact requested namespace, retaining only
 /// original backend keys with that prefix and keeping their order.
 fn capture_census_source(index:usize, keys:Vec<String>) -> (out:Vec<String>)

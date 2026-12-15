@@ -30,11 +30,6 @@ impl AuditSystemNamespace {
             .map_err(|error| AuditError::StorageError(error.to_string()))?;
         Ok(Self { scoped })
     }
-
-    fn strip_namespace(namespace: &str, key: &str) -> Option<String> {
-        key.strip_prefix(&system_key(namespace, ""))
-            .map(ToOwned::to_owned)
-    }
 }
 
 #[async_trait]
@@ -71,15 +66,10 @@ impl KvStore for AuditSystemNamespace {
         namespace: &str,
         prefix: &str,
     ) -> StorageResult<Vec<String>> {
+        let namespace_prefix = system_key(namespace, "");
         let full_prefix = system_key(namespace, prefix);
-        Ok(self
-            .scoped
-            .list_keys_with_prefix(&full_prefix)
-            .await?
-            .into_iter()
-            .filter_map(|key| Self::strip_namespace(namespace, &key))
-            .filter(|key| key.starts_with(prefix))
-            .collect())
+        let keys = self.scoped.list_keys_with_prefix(&full_prefix).await?;
+        Ok(project_system_page(keys, &namespace_prefix, &full_prefix))
     }
 
     async fn list_keys_with_prefix_page(

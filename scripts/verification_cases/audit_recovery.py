@@ -54,6 +54,14 @@ def audit_index_binding():
     consumer = Path("verification/hosted_audit_index.rs")
     census = Path("crates/astrid-audit/src/storage/binding/census.rs")
     yield (
+        "audit scope can lose the first byte of a matching logical key", consumer,
+        lambda text: replace_once(
+            text, "key,namespace.spec_bytes(),full_prefix.spec_bytes()) == Some(suffix),",
+            "key,namespace.spec_bytes(),full_prefix.spec_bytes()) == Some(suffix.skip(1)),",
+        ),
+        consumer,
+    )
+    yield (
         "audit index loop can disregard a failed row acknowledgement", consumer,
         lambda text: replace_once(
             text, "let acknowledged = pending.acknowledge(observed);",
