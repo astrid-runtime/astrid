@@ -7,8 +7,6 @@ use vstd::prelude::*;
 
 #[path = "leaf_reference/node.rs"]
 mod node;
-#[cfg(verus_keep_ghost)]
-pub(super) use node::check_node_entry;
 pub(super) use node::{
     LoadEntryError, NodeDecodeError, NodeEntryError, NodeFields, decode_node_fields,
     load_node_entry,
@@ -652,25 +650,6 @@ pub(super) fn finish_catalog_branch(
     let joined = ValidatedRange::join(l,r).ok_or(BranchExitError::Overflow)?;
     record_validation(results,parent,joined);
     Ok(())
-}
-
-/// Read and decode the exact object selected by the pending catalog visit.
-#[cfg(verus_keep_ghost)]
-pub(super) fn load_validation_node<N,E,Load,Decode>(
-    root:CatalogRoot,load:Load,decode:Decode,
-) -> (out:Result<N,E>)
-    where Load:FnOnce(ObjectId)->Result<ObjectRecord,E>,
-        Decode:FnOnce(ObjectId,ObjectRecord)->Result<N,E>,
-    requires load.requires((root.object,)),
-        forall|record:ObjectRecord| #[trigger] load.ensures((root.object,),Ok(record))
-            ==> decode.requires((root.object,record)),
-    ensures (out matches Err(error) && load.ensures((root.object,),Err(error)))
-        || exists|record:ObjectRecord|
-            #[trigger] load.ensures((root.object,),Ok(record))
-            && decode.ensures((root.object,record),out),
-{
-    let record = load(root.object)?;
-    decode(root.object,record)
 }
 
 type CatalogVisit = ValidationVisit<CatalogRoot,BranchChildren>;

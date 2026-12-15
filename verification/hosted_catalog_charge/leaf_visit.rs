@@ -59,14 +59,25 @@ fn enter_recorded_leaf<N,L,F,D,P,A,E>(
                 && h.wire() == descriptor.contents().2 && h.logical == root.summary.logical_bytes
                 && profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p)),
     {
-        let row = catalog::load_validation_node(root,leaf,
-            |_:ObjectId,record:ObjectRecord| -> (out:Result<ObjectRecord,E>)
-                ensures out == Ok(record),
-            { Ok(record) },
-        )?;
-        assert(leaf.ensures((root.object,),Ok(row)));
-        let (_,range) = super::validate_catalog_leaf(&row,catalog_version,file_version,root,decode,file,profile)
-            .ok_or(missing)?;
+        let read = |_:(),id:ObjectId| -> (out:Result<((),ObjectRecord),E>)
+            ensures out matches Ok(((),row)) ==> leaf.ensures((id,),Ok(row)),
+        { Ok(((),leaf(id)?)) };
+        let check_file = |_:(),id:ObjectId,len:u64| -> (out:Result<(),E>)
+            ensures out.is_ok() ==> exists|descriptor:ObjectRecord,h:file_wire::Header,p:P|
+                #![trigger file.ensures((id,),Ok(descriptor)),h.wire(),
+                    profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p))]
+                file.ensures((id,),Ok(descriptor)) && file_wire::file_record(descriptor,file_version)
+                && h.wire() == descriptor.contents().2 && h.logical == len
+                && profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p)),
+        {
+            match file_wire::check_length(id,len,file_version,file,profile) {
+                Ok(()) => Ok(()),
+                Err(_) => Err(missing),
+            }
+        };
+        let Ok(catalog::CheckedEnter::Leaf(range)) =
+            catalog::load_node_entry(root,(),catalog_version,read,decode,check_file)
+            else { return Err(missing); };
         Ok(range)
     };
     super::enter_catalog_leaf(stack,seen,results,check)

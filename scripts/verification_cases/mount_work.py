@@ -168,15 +168,6 @@ def consumer_defects():
         ),
     )
     yield (
-        "catalog branch visit loads a different owning record",
-        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
-        lambda source: replace_once(
-            source,
-            "    let record = load(root.object)?;",
-            "    let record = load(ObjectId::new([0;32]))?;",
-        ),
-    )
-    yield (
         "catalog branch exit records a different parent",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
@@ -241,11 +232,11 @@ def consumer_defects():
     )
     yield (
         "catalog leaf accounting bypasses the named file length check",
-        Path("verification/hosted_catalog_charge.rs"),
+        Path("verification/hosted_catalog_charge/leaf_visit.rs"),
         lambda source: replace_once(
             source,
-            "    { crate::file_wire::check_length(id,len,version,load,profile) };",
-            "    { Ok(()) };",
+            "            match file_wire::check_length(id,len,file_version,file,profile) {\n                Ok(()) => Ok(()),\n                Err(_) => Err(missing),\n            }",
+            "            Ok(())",
         ),
     )
     yield (

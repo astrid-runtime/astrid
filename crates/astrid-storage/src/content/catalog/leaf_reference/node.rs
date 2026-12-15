@@ -107,7 +107,7 @@ pub(in super::super) open spec fn checked_node_fields(
 }
 
 /// Check the pending entry against the wire fields selected by the node parser.
-pub(in super::super) fn check_node_entry<Decode,File,E>(
+fn check_node_entry<Decode,File,E>(
     root:CatalogRoot,record:&ObjectRecord,version:ObjectFormatVersion,decode:Decode,file_check:File,
 ) -> (out:Result<CheckedEnter,NodeEntryError<E>>)
     where Decode:for<'a> FnOnce(&'a [u8])->Option<&'a str>,

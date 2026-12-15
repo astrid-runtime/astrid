@@ -509,48 +509,6 @@ fn fold_catalog_ranges<T>(
     true
 }
 
-/// Account a named catalog leaf only after its exact file descriptor agrees.
-fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
-    leaf:&crate::ObjectRecord,catalog_version:crate::ObjectFormatVersion,version:crate::ObjectFormatVersion,
-    root:crate::catalog_summary::CatalogRoot,decode:Decode,load:Load,profile:Profile,
-) -> (out:Option<(crate::ObjectId,crate::catalog_summary::ValidatedRange<crate::ContentName>)>)
-    where Decode:for<'a> FnOnce(&'a [u8])->Option<&'a str>,
-        Load:FnOnce(crate::ObjectId)->Result<crate::ObjectRecord,E>,
-        Profile:FnOnce(u32,u32,u32,u64)->Result<P,E>,
-    requires forall|b:&[u8]| #[trigger] decode.requires((b,)),
-        forall|id:crate::ObjectId| #[trigger] load.requires((id,)),
-        forall|a:u32,b:u32,c:u32,d:u64| #[trigger] profile.requires((a,b,c,d)),
-    ensures out matches Some((file,range)) ==> {
-        let logical = leaf.contents().4;
-        &&& leaf.contents().0 is Directory && leaf.contents().1 == catalog_version.number()
-        &&& leaf.contents().5 is Metadata
-        &&& catalog_leaf_file(*leaf,&range.min,file)
-        &&& range.min.spelling() == range.max.spelling()
-        &&& range.summary == root.summary
-        &&& range.summary.logical_bytes == logical && range.summary.entries == 1
-        &&& range.summary.quota_bytes == logical + vstd::utf8::encode_utf8(range.min.spelling()).len()
-        &&& exists|record:crate::ObjectRecord,h:crate::file_wire::Header,p:P|
-            #![trigger load.ensures((file,),Ok(record)),h.wire(),profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p))]
-            load.ensures((file,),Ok(record)) && crate::file_wire::file_record(record,version)
-            && h.wire() == record.contents().2 && h.logical == logical
-            && profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p))
-    },
-{
-    let check = |id:crate::ObjectId,len:u64| -> (out:Result<(),crate::file_wire::LengthError<E,E>>)
-        ensures out.is_ok() ==> exists|r:crate::ObjectRecord,h:crate::file_wire::Header,p:P|
-            #![trigger load.ensures((id,),Ok(r)),h.wire(),profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p))]
-            load.ensures((id,),Ok(r)) && crate::file_wire::file_record(r,version)
-            && h.wire() == r.contents().2 && h.logical == len
-            && profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p)),
-    { crate::file_wire::check_length(id,len,version,load,profile) };
-    let Ok(crate::catalog_leaf_reference::CheckedEnter::Leaf(range)) =
-        crate::catalog_leaf_reference::check_node_entry(root,leaf,catalog_version,decode,check)
-        else { return None; };
-    let file = crate::catalog_leaf_reference::file_target(leaf)?;
-    assert(catalog_leaf_file(*leaf,&range.min,file));
-    Some((file,range))
-}
-
 /// Successful postorder events preserve the exact pending stack at each step.
 ghost enum WalkEvent<R,N> {
     Leaf(R,Option<u64>),
