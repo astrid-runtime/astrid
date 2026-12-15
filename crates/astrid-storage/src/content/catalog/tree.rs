@@ -9,11 +9,10 @@ use crate::storage_model::{
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
 use super::leaf_reference::{
-    BRANCH_BYTES, BRANCH_TAG, BranchChildren, BranchDecodeError, BranchEntryError, BranchExitError,
-    CatalogDriver, CatalogState, CheckedEnter, EnterError, LEAF_FIXED_BYTES, LEAF_TAG,
-    LeafDecodeError, LeafEntryError, LoadEntryError, LookupStep, NodeDecodeError, NodeEntryError,
-    NodeFields, RootValidationError, ValidationDriver, ValidationError, VisitError,
-    apply_catalog_visit, lookup_step, validate_from_driver,
+    BRANCH_BYTES, BRANCH_TAG, BranchDecodeError, BranchEntryError, BranchExitError, CatalogState,
+    CheckedEnter, EnterError, EntryDriver, LEAF_FIXED_BYTES, LEAF_TAG, LeafDecodeError,
+    LeafEntryError, LoadEntryError, LookupStep, NodeDecodeError, NodeEntryError, NodeFields,
+    RootValidationError, ValidationError, VisitError, lookup_step, validate_from_driver,
 };
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
@@ -91,10 +90,6 @@ enum BuildTask {
     Range(usize, usize),
     Join(u64),
 }
-
-type ValidationVisit = super::leaf_reference::ValidationVisit<CatalogRoot, BranchChildren>;
-
-type ValidatedRange = super::summary::ValidatedRange<ContentName>;
 
 pub(crate) fn root_from_record(
     object: ObjectId,
@@ -413,12 +408,20 @@ fn validate_catalog_root(
     root: CatalogRoot,
     load: &mut impl FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
 ) -> Result<CatalogValidation, PrincipalContentError> {
-    let driver = CatalogValidator {
+    let load = std::cell::RefCell::new(load);
+    let driver = EntryDriver {
         state: CatalogState::new(),
-        load,
+        check: |node| check_enter(node, &mut **load.borrow_mut()),
     };
     validate_from_driver(root, driver).map_err(|error| match error {
-        ValidationError::Visit(error) => error,
+        ValidationError::Visit(VisitError::Enter(object, error)) => match error {
+            EnterError::Repeated => {
+                invalid(object, "content catalog reuses a node or contains a cycle")
+            },
+            EnterError::Check(error) => error,
+            EnterError::Split => invalid(object, "content catalog branch bits do not increase"),
+        },
+        ValidationError::Visit(VisitError::Exit(object, error)) => branch_exit_error(object, error),
         ValidationError::Root(RootValidationError::MissingRoot) => {
             invalid(root.object, "content catalog root was not validated")
         },
@@ -426,47 +429,6 @@ fn validate_catalog_root(
             invalid(root.object, "content catalog validation is incomplete")
         },
     })
-}
-
-struct CatalogValidator<'a, Load> {
-    state: CatalogState,
-    load: &'a mut Load,
-}
-
-impl<Load> ValidationDriver<CatalogRoot, BranchChildren> for CatalogValidator<'_, Load>
-where
-    Load: FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
-{
-    type Error = PrincipalContentError;
-
-    fn visit(
-        &mut self,
-        visit: ValidationVisit,
-        pending: &mut Vec<ValidationVisit>,
-    ) -> Result<(), Self::Error> {
-        apply_catalog_visit(&mut self.state, pending, visit, |root| {
-            check_enter(root, &mut *self.load)
-        })
-        .map_err(|error| match error {
-            VisitError::Enter(object, error) => match error {
-                EnterError::Repeated => {
-                    invalid(object, "content catalog reuses a node or contains a cycle")
-                },
-                EnterError::Check(error) => error,
-                EnterError::Split => invalid(object, "content catalog branch bits do not increase"),
-            },
-            VisitError::Exit(object, error) => branch_exit_error(object, error),
-        })
-    }
-}
-
-impl<Load> CatalogDriver for CatalogValidator<'_, Load>
-where
-    Load: FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
-{
-    fn into_results(self) -> BTreeMap<ObjectId, ValidatedRange> {
-        self.state.into_results()
-    }
 }
 
 fn check_enter(

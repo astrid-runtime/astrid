@@ -5,8 +5,11 @@ use super::summary::{
 use super::{ContentName, ObjectId, ObjectRecord};
 use vstd::prelude::*;
 
+#[path = "leaf_reference/driver.rs"]
+mod driver;
 #[path = "leaf_reference/node.rs"]
 mod node;
+pub(super) use driver::EntryDriver;
 pub(super) use node::{
     LoadEntryError, NodeDecodeError, NodeEntryError, NodeFields, decode_node_fields,
     load_node_entry,

@@ -250,6 +250,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/content/catalog/summary.rs"),
     Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
     Path("crates/astrid-storage/src/content/catalog/leaf_reference/node.rs"),
+    Path("crates/astrid-storage/src/content/catalog/leaf_reference/driver.rs"),
     Path("verification/hosted_catalog_charge.rs"),
     Path("verification/hosted_catalog_charge/captured_source.rs"),
     Path("verification/hosted_catalog_charge/leaf_visit.rs"),
