@@ -592,12 +592,22 @@ impl approval::Host for HostState {
                                                 ErrorCode::StoreUnavailable
                                             })
                                         });
-                                    if !matches!(stored, Ok(true)) {
-                                        audit.denied(
-                                            "allowance",
-                                            "could not store session approval",
-                                        );
-                                        return Err(ErrorCode::StoreUnavailable);
+                                    match stored {
+                                        Ok(true) => {},
+                                        Ok(false) => {
+                                            audit.denied(
+                                                "invalid_input",
+                                                "could not construct session approval",
+                                            );
+                                            return Err(ErrorCode::InvalidInput);
+                                        },
+                                        Err(error) => {
+                                            audit.denied(
+                                                "allowance",
+                                                "could not store session approval",
+                                            );
+                                            return Err(error);
+                                        },
                                     }
                                     audit.granted(HostApprovalScope::Session, "user");
                                 },

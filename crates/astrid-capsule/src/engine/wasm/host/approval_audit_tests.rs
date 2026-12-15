@@ -133,7 +133,10 @@ async fn user_decisions_are_linked_to_their_prompt() {
 
 #[tokio::test]
 async fn session_approval_store_failure_commits_one_linked_denial() {
-    for store in [None, Some(Arc::new(AllowanceStore::new()))] {
+    for (scenario, store) in [
+        ("missing store", None),
+        ("retiring owner", Some(Arc::new(AllowanceStore::new()))),
+    ] {
         let home = tempfile::tempdir().unwrap();
         let mut state = persistent_test_state(home.path());
         if let Some(store) = &store {
@@ -143,16 +146,19 @@ async fn session_approval_store_failure_commits_one_linked_denial() {
         }
         state.allowance_store = store.clone();
         let sink = audited(&mut state);
-        assert!(matches!(
-            answer_action_request(state, "approve_session").await,
-            Err(ErrorCode::StoreUnavailable)
-        ));
+        assert!(
+            matches!(
+                answer_action_request(state, "approve_session").await,
+                Err(ErrorCode::StoreUnavailable)
+            ),
+            "{scenario} must return a storage error"
+        );
         if let Some(store) = &store {
             assert_eq!(store.count(), 0);
         }
         let requests = sink.requests.lock().unwrap();
         let [(request_id, entry_id)] = requests.as_slice() else {
-            panic!("expected exactly one committed prompt");
+            panic!("{scenario} must record exactly one committed prompt");
         };
         assert_eq!(
             sink.decisions.lock().unwrap().as_slice(),
@@ -164,6 +170,7 @@ async fn session_approval_store_failure_commits_one_linked_denial() {
                 denied: true,
                 durable: true,
             }],
+            "{scenario} must record one linked denial",
         );
     }
 }
