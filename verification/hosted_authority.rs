@@ -492,6 +492,8 @@ mod hosted_closure_model;
 mod group_receipt;
 #[path = "../crates/astrid-storage/src/engine/durable/frontier.rs"]
 mod group_frontier;
+#[path = "../crates/astrid-storage/src/volume/hosted/footer.rs"]
+mod hosted_volume_footer;
 use group_frontier::Published;
 use group_frontier as frontier;
 #[path = "../crates/astrid-storage/src/engine/durable/wal/commit_wire.rs"]

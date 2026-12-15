@@ -19,6 +19,7 @@ use super::{AstridVolume, MAX_REGION_NAME_BYTES, VolumeMetadataMutation, VolumeR
 #[cfg(test)]
 mod canonical_open_tests;
 mod extent_index;
+mod footer;
 #[cfg(test)]
 mod footer_overwrite_tests;
 mod open;

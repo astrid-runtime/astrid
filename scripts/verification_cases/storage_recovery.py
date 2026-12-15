@@ -7,6 +7,17 @@ from .common import replace_once
 
 
 def consumer_defects():
+    footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
+    for label, old, new in [
+        ("position", " || boundary.end!=offset", ""),
+        ("checkpoint extent", " || boundary.checkpoint>=boundary.end", ""),
+        ("checksum", "footer[32..]!=digest || ", ""),
+    ]:
+        yield (
+            f"hosted volume footer loses {label}", footer,
+            lambda s, a=old, b=new: replace_once(s, a, b),
+        )
+
     decoded = Path("crates/astrid-storage/src/engine/durable/wal/decoded_root.rs")
     folded = Path("verification/hosted_decoded_wal_root.rs")
     for label, old, new, consumer in [

@@ -15,6 +15,7 @@ use super::{
 
 mod index;
 mod snapshot;
+use super::footer::{self, Boundary};
 use snapshot::decode_region_snapshot;
 pub(super) use snapshot::{encode_region_snapshot, snapshot_bytes};
 
@@ -29,8 +30,8 @@ const MAX_METADATA_PAYLOAD_BYTES: u64 = 2 * 1024 * 1024;
 // it is dropped before the recovered namespace is returned.
 pub(super) const MAX_COMMIT_SNAPSHOT_BYTES: u64 = 16 * 1024 * 1024;
 const SNAPSHOT_MAGIC: [u8; 8] = *b"ASTMAP1\0";
-const FOOTER_MAGIC: [u8; 8] = *b"ASTFTR1\0";
-pub(super) const FOOTER_BYTES: usize = FOOTER_MAGIC.len() + 8 + 8 + 8 + 32;
+const FOOTER_MAGIC: [u8; 8] = footer::MAGIC;
+pub(super) const FOOTER_BYTES: usize = footer::WIDTH;
 
 #[cfg(test)]
 thread_local! {
@@ -92,13 +93,16 @@ pub(super) fn write_footer(
     if last_commit_offset == 0 {
         return Err(invalid_transition("volume footer has no commit"));
     }
-    let checksum = footer_checksum(last_commit_offset, durable_len, sequence);
+    let prefix = Boundary {
+        checkpoint: last_commit_offset,
+        end: durable_len,
+        sequence,
+    }
+    .prefix();
+    let checksum = footer_checksum(&prefix);
     file.set_len(durable_len)?;
     file.seek(SeekFrom::Start(durable_len))?;
-    file.write_all(&FOOTER_MAGIC)?;
-    file.write_all(&last_commit_offset.to_le_bytes())?;
-    file.write_all(&durable_len.to_le_bytes())?;
-    file.write_all(&sequence.to_le_bytes())?;
+    file.write_all(&prefix)?;
     file.write_all(&checksum)?;
     Ok(())
 }
@@ -125,20 +129,19 @@ fn recover_footer_at(
     }
     let mut footer = [0_u8; FOOTER_BYTES];
     read_exact_at(file, footer_offset, &mut footer)?;
-    if footer[..FOOTER_MAGIC.len()] != FOOTER_MAGIC {
+    let Some(Boundary {
+        checkpoint: last_commit_offset,
+        end: durable_len,
+        sequence,
+    }) = footer::admit(
+        &footer,
+        footer_offset,
+        VOLUME_MAGIC.len() as u64,
+        footer_checksum,
+    )
+    else {
         return Ok(None);
-    }
-    let last_commit_offset = u64::from_le_bytes(read_array::<8>(&footer[8..16])?);
-    let durable_len = u64::from_le_bytes(read_array::<8>(&footer[16..24])?);
-    let sequence = u64::from_le_bytes(read_array::<8>(&footer[24..32])?);
-    let checksum = &footer[32..64];
-    if checksum != footer_checksum(last_commit_offset, durable_len, sequence).as_slice()
-        || durable_len != footer_offset
-        || last_commit_offset < VOLUME_MAGIC.len() as u64
-        || last_commit_offset >= durable_len
-    {
-        return Ok(None);
-    }
+    };
     let Some((header, payload)) = read_checkpoint(file, last_commit_offset, durable_len)? else {
         return Ok(None);
     };
@@ -779,12 +782,9 @@ fn header_start(header: &RecordHeader) -> io::Result<u64> {
         .ok_or_else(|| io::Error::other("volume record header offset underflow"))
 }
 
-fn footer_checksum(last_commit_offset: u64, durable_len: u64, sequence: u64) -> [u8; 32] {
+fn footer_checksum(prefix: &[u8; 32]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new_derive_key("astrid volume footer v1");
-    hasher.update(&FOOTER_MAGIC);
-    hasher.update(&last_commit_offset.to_le_bytes());
-    hasher.update(&durable_len.to_le_bytes());
-    hasher.update(&sequence.to_le_bytes());
+    hasher.update(prefix);
     *hasher.finalize().as_bytes()
 }
 
