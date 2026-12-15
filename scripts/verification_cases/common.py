@@ -171,6 +171,7 @@ INPUTS = [
     Path("crates/astrid-audit/src/storage/binding/rebuild_page.rs"),
     Path("verification/hosted_audit_index.rs"),
     Path("verification/hosted_audit_index/checkpoint_scan.rs"),
+    Path("verification/hosted_audit_index/range.rs"),
     Path("verification/hosted_audit_index/traversal.rs"),
     Path("crates/astrid-gateway/src/routes/audit/page.rs"),
     Path("crates/astrid-gateway/src/routes/audit/buffer.rs"),

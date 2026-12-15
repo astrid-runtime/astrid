@@ -70,7 +70,7 @@ fn scan_captured_checkpoint<S:Copy,Probe,Read,F>(
             && owned.same_contents(&source@[(*owner,crate::checkpoint_page::object(page))]),
     {
         let id = page.object();
-        match super::decode_durable_audit_checkpoint(
+        match super::range::decode_durable_audit_checkpoint(
             staged,owner,&page,id,state,probe,read,version,validate,source,
         ) {
             Ok(body) => Ok(body),
@@ -124,7 +124,7 @@ fn project_captured_audit_range<Decode>(
     let ghost address = scope@+seq![0u8]+(namespace.spec_bytes()+logical);
     crate::hosted_overlay_range::apply_snapshot(overlay,start,end,&mut keys);
     assert(keys.deep_view().get(address) == Some(true));
-    super::collect_visible_audit_index_key(&keys,scope,namespace,prefix,full_prefix,Ghost(logical),decode)
+    super::range::collect_visible_audit_index_key(&keys,scope,namespace,prefix,full_prefix,Ghost(logical),decode)
 }
 
 /// Carry one retained key from the selected checkpoint and overlay through

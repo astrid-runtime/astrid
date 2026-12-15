@@ -133,6 +133,36 @@ fn settle_all_mixed_pages(
 }
 
 
+/// Recover the exact page and row coordinates of a key in a transcript
+/// whose offsets advance by the number of settled rows.
+proof fn locate_settled_snapshot_row(
+    keys:Seq<String>,pages:Seq<Vec<(u64,usize)>>,offsets:Seq<nat>,
+    limit:nat,receipt:spec_fn(String)->usize,j:int,last:int,
+) -> (where_at:(int,int))
+    requires
+        limit>0,0 < last < offsets.len(),offsets.len() == pages.len()+1,
+        offsets[0] == 0,0 <= j < offsets[last], j < traversal_pages(keys,limit).len(),
+        forall|p:int| 1 <= p < offsets.len() ==> #[trigger] offsets[p] == offsets[p-1]+pages[p-1].len(),
+        forall|p:int,i:int| 0 <= p < pages.len() && 0 <= i < pages[p].len()
+            ==> (#[trigger] pages[p]@[i]).1 == receipt(traversal_pages(keys,limit)[offsets[p]+i]),
+    ensures
+        0 <= where_at.0 < last,
+        0 <= where_at.1 < pages[where_at.0].len(),
+        offsets[where_at.0]+where_at.1 == j,
+        pages[where_at.0]@[where_at.1].1 == receipt(traversal_pages(keys,limit)[j]),
+    decreases last,
+{
+    assert(offsets[last] == offsets[last-1]+pages[last-1].len());
+    if j < offsets[last-1] {
+        assert(last > 1);
+        locate_settled_snapshot_row(keys,pages,offsets,limit,receipt,j,last-1)
+    } else {
+        let i = j-offsets[last-1];
+        assert(0 <= i < pages[last-1].len());
+        assert(pages[last-1]@[i].1 == receipt(traversal_pages(keys,limit)[j]));
+        (last-1,i)
+    }
+}
 
 /// The supplied settled pages must represent the traversal of the same
 /// ordered snapshot. Receipt IDs come from the logical key decoder.
@@ -140,18 +170,16 @@ fn publish_after_snapshot_settlement(
     pages:Vec<Vec<(u64,usize)>>,writes:&[Result<(),u8>],
     legacy_rows:&[(usize,Option<Result<(),u8>>)],
     Ghost(keys):Ghost<Seq<String>>,Ghost(limit):Ghost<nat>,
-    Ghost(receipt):Ghost<spec_fn(String)->usize>,
+    Ghost(receipt):Ghost<spec_fn(String)->usize>,Ghost(offsets):Ghost<Seq<nat>>,
 ) -> (out:Result<u8,u8>)
     requires
         limit > 0,super::descending_index(keys),
         forall|p:int,i:int| 0 <= p < pages.len() && 0 <= i < pages@[p].len()
             ==> #[trigger] pages@[p]@[i].1 < writes.len(),
-        forall|j:int| 0 <= j < traversal_pages(keys,limit).len()
-            ==> ({
-                let id = #[trigger] receipt(traversal_pages(keys,limit)[j]);
-                exists|p:int,i:int| 0 <= p < pages.len() && 0 <= i < pages@[p].len()
-                    && (#[trigger] pages@[p]@[i]).1 == id
-            }),
+        offsets.len() == pages.len()+1,offsets[0] == 0,offsets[pages.len() as int] == keys.len(),
+        forall|p:int| 1 <= p < offsets.len() ==> #[trigger] offsets[p] == offsets[p-1]+pages@[p-1].len(),
+        forall|p:int,i:int| 0 <= p < pages.len() && 0 <= i < pages@[p].len()
+            ==> (#[trigger] pages@[p]@[i]).1 == receipt(traversal_pages(keys,limit)[offsets[p]+i]),
     ensures match super::applied_legacy_prefix(legacy_rows@,legacy_rows.len() as int) {
         Err(error) => out == Err(error),
         Ok(legacy) => out matches Ok(marker) ==> marker == b'1' &&
@@ -176,8 +204,9 @@ fn publish_after_snapshot_settlement(
                 let j = keys.len()-1-i;
                 assert(traversal_pages(keys,limit)[j] == keys[i]);
                 let id = receipt(traversal_pages(keys,limit)[j]);
-                let (p,q) = choose|p:int,q:int| 0 <= p < original.len() && 0 <= q < original[p].len()
-                    && (#[trigger] original[p]@[q]).1 == id;
+                assert(original.len() > 0);
+                let (p,q) = locate_settled_snapshot_row(keys,original,offsets,limit,receipt,j,original.len() as int);
+                assert(original[p]@[q].1 == id);
                 assert(id < writes.len());
                 assert(writes@[id as int].is_ok() || legacy.contains(id));
             }

@@ -70,7 +70,16 @@ def audit_index_binding():
         consumer,
     )
     scan = Path("verification/hosted_audit_index/checkpoint_scan.rs")
+    range_proof = Path("verification/hosted_audit_index/range.rs")
     traversal = Path("verification/hosted_audit_index/traversal.rs")
+    yield (
+        "audit snapshot settlement can shift the decoded row offset", traversal,
+        lambda text: replace_once(
+            text, "let i = j-offsets[last-1];",
+            "let i = j-offsets[last-1]+1;",
+        ),
+        traversal,
+    )
     yield (
         "audit index can publish without settling the snapshot pages", traversal,
         lambda text: replace_once(
@@ -103,7 +112,7 @@ def audit_index_binding():
     yield (
         "audit checkpoint projection can substitute an empty result", scan,
         lambda text: replace_once(
-            text, "super::collect_visible_audit_index_key(&keys,scope,namespace,prefix,full_prefix,Ghost(logical),decode)",
+            text, "super::range::collect_visible_audit_index_key(&keys,scope,namespace,prefix,full_prefix,Ghost(logical),decode)",
             "Ok(Vec::new())",
         ),
         scan,
@@ -116,67 +125,67 @@ def audit_index_binding():
         scan,
     )
     yield (
-        "audit checkpoint decoder can read another owner during a durable retry", consumer,
+        "audit checkpoint decoder can read another owner during a durable retry", range_proof,
         lambda text: replace_once(
             text, "read_captured_audit_object(p,key,state,probe,read,Ghost(records))",
             "read_captured_audit_object(&0u64,key,state,probe,read,Ghost(records))",
         ),
-        consumer,
+        range_proof,
     )
     yield (
-        "audit durable read can discard its selected record", consumer,
+        "audit durable read can discard its selected record", range_proof,
         lambda text: replace_once(
             text, "crate::read_admission::owned_read(shared)",
             "crate::read_admission::owned_read(Ok(None))",
         ),
-        consumer,
+        range_proof,
     )
     yield (
-        "audit checkpoint lookup can substitute a foreign owner", consumer,
+        "audit checkpoint lookup can substitute a foreign owner", range_proof,
         lambda text: replace_once(
             text, "crate::checkpoint_record::owner_page(staged,owner,page,version,load,",
             "crate::checkpoint_record::owner_page(staged,&0u64,page,version,load,",
         ),
-        consumer,
+        range_proof,
     )
     yield (
-        "audit native scan can capture another owner's header", consumer,
+        "audit native scan can capture another owner's header", range_proof,
         lambda text: replace_once(
             text, "crate::root_capture::with_header(owner,capture,read)",
             "crate::root_capture::with_header(0,capture,read)",
         ),
-        consumer,
+        range_proof,
     )
     yield (
-        "audit native range can ignore the recovered overlay", consumer,
+        "audit native range can ignore the recovered overlay", range_proof,
         lambda text: replace_once(
             text, "apply_snapshot(overlay,&start,&end,&mut keys);",
             "apply_snapshot(None,&start,&end,&mut keys);",
         ),
-        consumer,
+        range_proof,
     )
     yield (
-        "audit native text collection can strip the wrong storage scope", consumer,
+        "audit native text collection can strip the wrong storage scope", range_proof,
         lambda text: replace_once(
             text, "collect_text(keys,strip,decode,", "collect_text(keys,0,decode,",
         ),
-        consumer,
+        range_proof,
     )
     yield (
-        "audit scope projection can omit matching retained keys", consumer,
+        "audit scope projection can omit matching retained keys", range_proof,
         lambda text: replace_once(
             text, "crate::audit_binding::project_system_page(keys,namespace,full_prefix)",
             "crate::audit_binding::project_system_page(Vec::new(),namespace,full_prefix)",
         ),
-        consumer,
+        range_proof,
     )
     yield (
-        "audit scope can lose the first byte of a matching logical key", consumer,
+        "audit scope can lose the first byte of a matching logical key", range_proof,
         lambda text: replace_once(
             text, "key,namespace.spec_bytes(),full_prefix.spec_bytes()) == Some(suffix),",
             "key,namespace.spec_bytes(),full_prefix.spec_bytes()) == Some(suffix.skip(1)),",
         ),
-        consumer,
+        range_proof,
     )
     yield (
         "audit index loop can disregard a failed row acknowledgement", consumer,
