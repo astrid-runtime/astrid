@@ -525,11 +525,15 @@ impl HttpExchange {
         complete: bool,
         outcome: HostAuditOutcome<'_>,
     ) -> Option<Completion> {
-        super::body::take_exchange(&mut self.inner)
-            .map(|inner| inner.into_completion(complete, outcome))
+        super::body::finish_exchange(
+            &mut self.inner,
+            complete,
+            outcome,
+            ExchangeInner::into_completion,
+        )
     }
 
-    /// Record the completion and wait until it is durable. Later calls are
+    /// Hand the completion to the sink and wait for admission. Later calls are
     /// no-ops.
     pub(super) async fn finish(&mut self, complete: bool, outcome: HostAuditOutcome<'_>) {
         if let Some(completion) = self.take_completion(complete, outcome) {

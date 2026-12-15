@@ -928,7 +928,7 @@ fn take_stream_completion(
     audit.lock().ok()?.take_completion(complete, outcome)
 }
 
-/// Complete a stream's audit exchange and wait until the record is durable.
+/// Complete a stream's audit exchange and wait for sink admission.
 /// The lock is held only to take the record.
 async fn complete_stream(
     audit: &std::sync::Mutex<HttpExchange>,

@@ -475,6 +475,11 @@ def defects():
         lambda s: replace_once(s, "o.release_for(&selected,", "o.release_for(&source,"),
         hop_trace,
     )
+    yield (
+        "HTTP completion loses its selected audit record", body,
+        lambda s: replace_once(s, "prepare.ensures((exchange,complete,outcome),record)", "true"),
+        hop_trace,
+    )
     for name, original, changed in [
         ("loses its captured origin", "read.parts() == (source, outcome)", "read.parts().1 == outcome"),
         ("loses the captured payload", "read.parts() == (source, outcome)", "read.parts().0 == source"),

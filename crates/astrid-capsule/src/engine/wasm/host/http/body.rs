@@ -136,6 +136,22 @@ pub(super) fn take_exchange<T>(pending:&mut Option<T>) -> (removed:Option<T>)
     pending.take()
 }
 
+/// Take the pending exchange and prepare its only completion.
+pub(super) fn finish_exchange<T,O,R,Prepare:FnOnce(T,bool,O)->R>(
+    pending:&mut Option<T>, complete:bool, outcome:O, prepare:Prepare,
+) -> (out:Option<R>)
+    requires *old(pending) matches Some(exchange) ==> prepare.requires((exchange,complete,outcome)),
+    ensures final(pending).is_none(),
+        match *old(pending) {
+            Some(exchange) => out matches Some(record) &&
+                prepare.ensures((exchange,complete,outcome),record),
+            None => out.is_none(),
+        },
+{
+    let exchange = take_exchange(pending)?;
+    Some(prepare(exchange,complete,outcome))
+}
+
 /// An early close is incomplete even if the stream is still live.
 pub(super) fn early_close<E>(live:bool, retired:E) -> (out:(bool,Option<E>))
     ensures out == (false, if live { None } else { Some(retired) }),

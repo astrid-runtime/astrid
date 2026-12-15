@@ -367,4 +367,19 @@ fn stream_read_publication(
     }
 }
 
+/// The actual completion selector consumes the pending receipt once and
+/// preserves the terminal state requested by the stream path.
+fn finish_stream_audit(receipt:Option<u64>, complete:bool, failure:Option<u8>)
+    -> (out:(Option<(u64,bool,Option<u8>)>,Option<(u64,bool,Option<u8>)>))
+    ensures out.0 == match receipt { Some(id) => Some((id,complete,failure)), None => None },
+        out.1.is_none(),
+{
+    let mut pending = receipt;
+    let prepare = |id:u64, ended:bool, error:Option<u8>| -> (record:(u64,bool,Option<u8>))
+        ensures record == (id,ended,error), { (id,ended,error) };
+    let first = crate::http_body::finish_exchange(&mut pending,complete,failure,prepare);
+    let repeated = crate::http_body::finish_exchange(&mut pending,complete,failure,prepare);
+    (first,repeated)
+}
+
 }
