@@ -89,13 +89,10 @@ where
     /// Restore the source cursor after a replay reader that shares the same
     /// underlying file descriptor has sought to an object descriptor.
     pub(super) fn restore_cursor(&mut self) -> Result<(), WalError> {
-        self.reader
-            .seek(SeekFrom::Start(self.offset))
-            .map(|_| ())
-            .map_err(|source| WalError::Io {
-                operation: "restore ASTWAL2 scanner cursor",
-                source,
-            })
+        seek_start_exact(&mut self.reader, self.offset).map_err(|source| WalError::Io {
+            operation: "restore ASTWAL2 scanner cursor",
+            source,
+        })
     }
 
     /// Construct a scanner positioned at the beginning of a WAL stream.
@@ -105,12 +102,10 @@ where
         codec: C,
         limits: WalLimits,
     ) -> Result<Self, WalError> {
-        reader
-            .seek(SeekFrom::Start(0))
-            .map_err(|source| WalError::Io {
-                operation: "seek ASTWAL2 scan",
-                source,
-            })?;
+        seek_start_exact(&mut reader, 0).map_err(|source| WalError::Io {
+            operation: "seek ASTWAL2 scan",
+            source,
+        })?;
         Ok(Self {
             reader,
             identity,
@@ -551,8 +546,18 @@ impl<R: Read + Seek> super::read_buffer::Positioned for FrameInput<'_, R> {
     }
 
     fn seek_start(&mut self, offset: u64) -> Result<(), Self::SeekError> {
-        self.reader.seek(SeekFrom::Start(offset)).map(|_| ())
+        seek_start_exact(self.reader, offset)
     }
+}
+
+fn seek_start_exact(reader: &mut impl Seek, offset: u64) -> std::io::Result<()> {
+    let actual = reader.seek(SeekFrom::Start(offset))?;
+    if !super::read_buffer::restored_offset(offset, actual) {
+        return Err(std::io::Error::other(
+            "WAL seek returned an unexpected position",
+        ));
+    }
+    Ok(())
 }
 
 fn stream_len_at<R: Read + Seek>(

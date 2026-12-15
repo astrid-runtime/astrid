@@ -4,6 +4,7 @@ struct ShortReads<'a> {
     stream: Cursor<&'a [u8]>,
     chunk: usize,
     fail_seek: Option<SeekFrom>,
+    misdirect_seek: Option<u64>,
 }
 
 impl Read for ShortReads<'_> {
@@ -17,6 +18,11 @@ impl Seek for ShortReads<'_> {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
         if self.fail_seek == Some(position) {
             return Err(io::Error::other("injected WAL seek failure"));
+        }
+        if let SeekFrom::Start(offset) = position
+            && self.misdirect_seek == Some(offset)
+        {
+            return self.stream.seek(SeekFrom::Start(offset + 1));
         }
         self.stream.seek(position)
     }
@@ -37,6 +43,7 @@ fn short_reads_preserve_every_transaction_descriptor_and_restore_the_payload_cur
             stream: Cursor::new(&bytes),
             chunk,
             fail_seek: None,
+            misdirect_seek: None,
         };
         let mut scanner = WalScanner::new(
             input,
@@ -57,6 +64,29 @@ fn short_reads_preserve_every_transaction_descriptor_and_restore_the_payload_cur
 }
 
 #[test]
+fn length_probe_rejects_successful_seek_to_another_position() {
+    let bytes = raw_transaction(1, None, b"alice", true);
+    let reader = ShortReads {
+        stream: Cursor::new(&bytes),
+        chunk: 7,
+        fail_seek: None,
+        misdirect_seek: Some(u64::try_from(codec::PHYSICAL_HEADER_LEN).unwrap()),
+    };
+    let mut scanner = WalScanner::new(
+        reader,
+        TestIdentity,
+        TestCodec,
+        RecoveryLimits::process_addressable(),
+    )
+    .unwrap();
+    assert!(matches!(
+        scanner.next_event(),
+        Err(WalError::Io { operation: "restore ASTWAL2 cursor", source })
+            if source.to_string() == "WAL seek returned an unexpected position"
+    ));
+}
+
+#[test]
 fn length_probe_preserves_the_failed_seek_operation() {
     let bytes = raw_transaction(1, None, b"alice", true);
     let header_end = u64::try_from(codec::PHYSICAL_HEADER_LEN).unwrap();
@@ -68,6 +98,7 @@ fn length_probe_preserves_the_failed_seek_operation() {
             stream: Cursor::new(&bytes),
             chunk: 7,
             fail_seek: Some(seek),
+            misdirect_seek: None,
         };
         let mut scanner = WalScanner::new(
             reader,

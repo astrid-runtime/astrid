@@ -30,6 +30,7 @@ impl Positioned for SliceInput<'_> {
         Ok(self.image.len() as u64)
     }
     fn seek_start(&mut self,offset:u64) -> Result<(),Self::SeekError> {
+        if !read_buffer::restored_offset(offset,offset) {return Err(());}
         self.bytes = if offset <= self.image.len() as u64 {&self.image[offset as usize..]} else {&[]};
         Ok(())
     }

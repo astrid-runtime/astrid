@@ -123,6 +123,11 @@ pub(super) trait Positioned: Source {
             final(self).remaining() == (if offset <= old(self).image().len() {old(self).image().skip(offset as int)} else {Seq::empty()});
 }
 
+/// Require a successful provider seek to report the requested offset.
+pub(super) fn restored_offset(expected:u64,actual:u64) -> (correct:bool)
+    ensures correct==(actual==expected),
+{ actual==expected }
+
 pub(super) enum LengthError<E> { End(E), Restore(E) }
 
 /// The cursor after a successful length probe addresses the requested payload
