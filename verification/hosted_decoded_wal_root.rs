@@ -56,4 +56,41 @@ pub(super) fn resolve_and_fold(history:&mut BTreeMap<u64,(RootState,u64)>,body:&
     }
 }
 
+/// Replay the canonical journal record for a conditional mount replacement.
+/// The file observation is evidence from publication; native replay does not reopen the mount.
+fn replay_conditional_mount_replacement(
+    history: &mut BTreeMap<u64,(RootState,u64)>, owner: u64,
+    held: crate::ObjectId, observed: Option<crate::ObjectId>,
+    body: &[u8], scheme: Scheme, name: &[u8], encoded: Vec<u8>,
+    prior: RootState, replacement: RootState, offset: u64,
+) -> (out: Option<Replay>)
+    requires btree_map_inv(old(history)), name.len() < u64::MAX, encoded@ == name@,
+        body@ == journal_transition::wire(name@,scheme,Some(prior),replacement),
+        replacement.generation.value() as int == prior.generation.value() as int + 1,
+    ensures btree_map_inv(final(history)),
+        ({
+            let original = old(history)@;
+            let actual = if original.contains_key(owner) {Some(original[owner].0)} else {None};
+            match out {
+                None => observed != Some(held) && final(history)@ == original,
+                Some(Replay::Decided(Decision::Applied(bytes))) =>
+                    observed == Some(held) && actual == Some(prior) && bytes@ == body@
+                    && final(history)@ == original.insert(owner,(replacement,offset)),
+                Some(Replay::Decided(Decision::AlreadyPublished)) =>
+                    observed == Some(held) && actual == Some(replacement)
+                    && final(history)@ == original,
+                Some(Replay::Decided(Decision::Conflict(root))) =>
+                    observed == Some(held) && root == actual
+                    && actual != Some(prior) && actual != Some(replacement)
+                    && final(history)@ == original,
+                _ => false,
+            }
+        }),
+{
+    if !RootState::matches_entry(Some(held), observed) {
+        return None;
+    }
+    Some(resolve_and_fold(history,body,scheme,name,Some(prior),replacement,offset,Some(owner),encoded))
+}
+
 }

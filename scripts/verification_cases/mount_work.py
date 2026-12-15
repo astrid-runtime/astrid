@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount journal replay ignores the held file expectation",
+        Path("verification/hosted_decoded_wal_root.rs"),
+        lambda source: replace_once(
+            source,
+            "if !RootState::matches_entry(Some(held), observed) {",
+            "if false {",
+        ),
+    )
+    yield (
         "mount recovery treats a missing root as the expected predecessor",
         Path("verification/hosted_lease_model.rs"),
         lambda source: replace_once(
