@@ -34,10 +34,10 @@ pub(super) fn poll_retirement_first<C, T>(
             && poll_work.ensures((next,),value),
 {
     let (context, ready) = retirement_ready(context);
-    if ready {
-        return None;
-    }
-    Some(poll_work(context))
+    poll_live(ready, || -> (value:T)
+        requires poll_work.requires((context,)),
+        ensures poll_work.ensures((context,),value),
+    { poll_work(context) })
 }
 
 /// Claim this exact connection's drain receipt only before close or retirement.
