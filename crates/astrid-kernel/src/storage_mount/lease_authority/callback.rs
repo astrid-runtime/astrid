@@ -112,6 +112,20 @@ pub(crate) fn replacement_span(
     }
 }
 
+/// Admit only the materialized gap before the patch or resized end.
+pub(crate) fn replacement_gap_fits(
+    old: u64, new: u64, offset: u64, budget: u64,
+) -> (fits: bool)
+    ensures fits == ((if offset <= new { offset } else { new }) as int <= old as int + budget as int),
+{
+    let boundary = if offset <= new { offset } else { new };
+    if boundary <= old { true } else {
+        #[expect(clippy::arithmetic_side_effects, reason = "Verus checks the guarded subtraction")]
+        let gap = boundary - old;
+        gap <= budget
+    }
+}
+
 /// Borrow the exact patch bytes selected for the next stream span.
 #[expect(clippy::arithmetic_side_effects, reason = "Verus checks the slice end fits in usize")]
 pub(crate) fn patch_bytes(data: &[u8], start: usize, count: usize) -> (bytes: &[u8])

@@ -970,5 +970,10 @@ def defects():
                 "let selected = vstd::slice::slice_subrange(data, 0, count);",
             ),
         ),
+        (
+            "mount replacement admits a gap above the byte budget",
+            LEASE_CALLBACK,
+            lambda source: replace_once(source, "        gap <= budget", "        gap >= budget"),
+        ),
         *mount_callback_defects.defects(),
     ]

@@ -17,8 +17,12 @@ pub(super) fn replace(
     // Gaps are currently materialized, not sparse. Bound generated zeros by the
     // per-callback byte budget: a tiny resize must not hold the shared mutation
     // lock while generating unbounded bytes. This is not a total file-size cap.
-    let zero_fill = offset.min(new_length).saturating_sub(old_length);
-    if zero_fill > STORAGE_FILESYSTEM_MAX_IO_BYTES {
+    if !super::super::lease_authority::callback::replacement_gap_fits(
+        old_length,
+        new_length,
+        offset,
+        STORAGE_FILESYSTEM_MAX_IO_BYTES,
+    ) {
         return Err(FilesystemError::InvalidPath(path.as_str().to_owned()));
     }
     // Publication happens only after the reader finishes, so reads still see the
@@ -114,6 +118,14 @@ mod tests {
         );
         let path = FilesystemPath::new("gap.bin").unwrap();
         fs.write(&path, b"seed").unwrap();
+        assert_gap_refusal_preserves_file(&fs, &path);
+        assert_exact_gap_allows_replacement(&fs, &path);
+    }
+
+    fn assert_gap_refusal_preserves_file(
+        filesystem: &impl CallbackFilesystem,
+        path: &FilesystemPath,
+    ) {
         for length in [4 + STORAGE_FILESYSTEM_MAX_IO_BYTES + 1, i64::MAX as u64] {
             for operation in [
                 StorageFilesystemOperationV1::SetLength {
@@ -127,24 +139,41 @@ mod tests {
                 },
             ] {
                 assert!(matches!(
-                    execute_blocking(&fs, operation),
+                    execute_blocking(filesystem, operation),
                     Err(FilesystemError::InvalidPath(_))
                 ));
-                assert_eq!(fs.stat(&path).unwrap().logical_bytes(), 4);
-                assert_eq!(fs.read(&path, 0, 4).unwrap(), b"seed");
+                assert_eq!(filesystem.stat(path).unwrap().logical_bytes(), 4);
+                assert_eq!(filesystem.read(path, 0, 4).unwrap(), b"seed");
             }
         }
-        // Exact budget is allowed even when total length exceeds the ceiling.
-        for length in [4 + STORAGE_FILESYSTEM_MAX_IO_BYTES, 0] {
+    }
+
+    fn assert_exact_gap_allows_replacement(
+        filesystem: &impl CallbackFilesystem,
+        path: &FilesystemPath,
+    ) {
+        let offset = 4 + STORAGE_FILESYSTEM_MAX_IO_BYTES;
+        execute_blocking(
+            filesystem,
+            StorageFilesystemOperationV1::Write {
+                path: path.as_str().into(),
+                offset,
+                data: vec![0x7f],
+            },
+        )
+        .unwrap();
+        assert_eq!(filesystem.stat(path).unwrap().logical_bytes(), offset + 1);
+        assert_eq!(filesystem.read(path, offset - 1, 2).unwrap(), [0, 0x7f]);
+        for length in [4, offset, 0] {
             execute_blocking(
-                &fs,
+                filesystem,
                 StorageFilesystemOperationV1::SetLength {
                     path: path.as_str().into(),
                     length,
                 },
             )
             .unwrap();
-            assert_eq!(fs.stat(&path).unwrap().logical_bytes(), length);
+            assert_eq!(filesystem.stat(path).unwrap().logical_bytes(), length);
         }
     }
 
