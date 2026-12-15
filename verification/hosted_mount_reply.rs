@@ -605,18 +605,23 @@ fn flush_serialized_mount_write<V1,V2>(
     interrupted:bool,extent:u64,
     held:crate::ObjectId, observed:Option<crate::ObjectId>,
     prior:crate::RootState,recovered:Option<crate::RootState>,
+    journal:Option<(&[u8],&[u8],crate::root_wire::Scheme)>,
     version:crate::mount_wire_reply::StorageFilesystemReplyVersion,request:String,
     v1:V1,v2:V2,limit:usize,writes:&[MountReplyWake<usize>],flushes:&[MountReplyWake<()>],
 ) -> (out:(Result<Option<(u64,u64,crate::RootState,u64)>,u8>,Ghost<Seq<u8>>,Option<crate::root_transition::Replay>))
     where V1:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV1)->Result<Vec<u8>,u8>,
         V2:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV2)->Result<Vec<u8>,u8>,
     requires
+        journal matches Some((body,name,scheme)) && row.1 matches Ok(receipt) ==>
+            name.len() < u64::MAX && body@ == crate::journal_transition::wire(
+                name@,scheme,Some(prior),receipt.binding().0,
+            ),
         forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV1|
             #[trigger] v1.requires((frame,)),
         forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV2|
             #[trigger] v2.requires((frame,)),
     ensures
-        out.2.is_some() == (selected == row.0 && observed == Some(held)
+        out.2.is_some() == (journal.is_some() && selected == row.0 && observed == Some(held)
             && (row.1 matches Ok(receipt)
                 && receipt.binding().0.generation.value() as int == prior.generation.value() as int + 1)),
         out.2 matches Some(decision) ==> {
@@ -672,11 +677,16 @@ fn flush_serialized_mount_write<V1,V2>(
     };
     // Replay consumes durable storage state independently of reply delivery.
     let replay = if selected == row.0 {
-        match row.1 {
-            Ok(receipt) => crate::lease_model::replay::mount_root_replay_preserves_the_admitted_transition(
-                held,observed,prior,receipt,recovered,
-            ),
-            Err(_) => None,
+        match (row.1,journal) {
+            (Ok(receipt),Some((body,name,scheme))) => {
+                let decoded = crate::hosted_acknowledged_root::parse_written(
+                    body,name,scheme,Some(prior),receipt.root(),
+                );
+                crate::lease_model::replay::mount_root_replay_preserves_the_admitted_transition(
+                    held,observed,decoded.expected.unwrap(),receipt,recovered,
+                )
+            },
+            _ => None,
         }
     } else {
         None
