@@ -143,6 +143,26 @@ pub(super) fn resolved_addresses<A>(addresses:Vec<A>, dropped:bool)
     else { Err(DnsRefusal::Empty) }
 }
 
+/// Filter the observed answers with the exemption selected for that lookup.
+pub(super) fn finish_dns_lookup<I,A,Filter:FnOnce(I,bool)->(Vec<A>,bool)>(
+    observed:I, exempt:bool, filter:Filter,
+) -> (out:Result<Vec<A>,DnsRefusal>)
+    requires filter.requires((observed,exempt)),
+    ensures exists|selected:Vec<A>, dropped:bool|
+        #[trigger] filter.ensures((observed,exempt),(selected,dropped)) &&
+        (if selected@.len() != 0 {
+            out matches Ok(addresses) && addresses@ == selected@
+        } else if dropped {
+            out == Err(DnsRefusal::Blocked)
+        } else {
+            out == Err(DnsRefusal::Empty)
+        }),
+{
+    let (selected,dropped) = filter(observed,exempt);
+    assert(filter.ensures((observed,exempt),(selected,dropped)));
+    resolved_addresses(selected,dropped)
+}
+
 /// Allow an audited hop to proceed only with the entry ID supplied by its sink.
 pub(super) fn require_audit_entry<I, E>(entry: Option<I>, unavailable: E)
     -> (out: Result<I, E>)

@@ -146,6 +146,25 @@ fn ipv6_lookup_with_exemption(
     ipv6_dns_candidate(socket,exempt)
 }
 
+/// An observed socket and its same-name exemption reach the filter together.
+fn observed_dns_handoff(socket:u128, exempt:bool, blocked:bool)
+    -> (out:Result<Vec<u128>,http_hop::DnsRefusal>)
+    ensures if exempt || !blocked {
+        out matches Ok(addresses) && addresses@ == seq![socket]
+    } else { out == Err(http_hop::DnsRefusal::Blocked) },
+{
+    http_hop::finish_dns_lookup(socket,exempt,
+        |candidate:u128, bypass:bool| -> (chosen:(Vec<u128>,bool))
+            ensures chosen.0@ == if bypass || !blocked { seq![candidate] } else { Seq::<u128>::empty() },
+                chosen.1 == (!bypass && blocked),
+        {
+            let mut selected = Vec::new();
+            let kept = http_hop::retain_address(&mut selected,candidate,bypass,
+                |_:u128| -> (blocked_result:bool) ensures blocked_result == blocked, { blocked });
+            (selected,!kept)
+        })
+}
+
 fn buffered_receipt(body: Vec<u8>, device_live: bool, invocation_live: bool,
     transport: Result<(),u8>, closed:u8) -> (out:Result<Vec<u8>,u8>)
     ensures

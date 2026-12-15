@@ -85,9 +85,7 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
                 },
             };
 
-            let (safe_addrs, saw_unsafe) = filter_safe_addrs(addrs, exempt);
-
-            match super::hop::resolved_addresses(safe_addrs, saw_unsafe) {
+            match super::hop::finish_dns_lookup(addrs, exempt, filter_safe_addrs) {
                 Ok(addresses) => {
                     let iter: reqwest::dns::Addrs = Box::new(addresses.into_iter());
                     Ok(iter)
