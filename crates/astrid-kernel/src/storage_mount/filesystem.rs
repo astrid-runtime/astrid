@@ -425,7 +425,7 @@ pub(super) fn execute_blocking(
             if current_length == length {
                 return Ok(StorageFilesystemSuccessV1::Written(length));
             }
-            range::replace(filesystem, &path, original, length, length, &[])?;
+            range::replace(filesystem, &path, &original, length, length, &[])?;
             Ok(StorageFilesystemSuccessV1::Written(length))
         },
         StorageFilesystemOperationV1::Create { path, kind } => {
@@ -489,7 +489,7 @@ fn write_range(
     range::replace(
         filesystem,
         &path,
-        original,
+        &original,
         current_length.max(end_offset),
         offset,
         data,

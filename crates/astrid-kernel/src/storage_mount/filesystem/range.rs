@@ -10,7 +10,7 @@ use super::{AstridFilesystem, StateOwner, StorageFilesystemOperationV1, execute_
 pub(super) fn replace<F: CallbackFilesystem>(
     filesystem: &F,
     path: &FilesystemPath,
-    original: F::File,
+    original: &F::File,
     new_length: u64,
     offset: u64,
     data: &[u8],
@@ -29,7 +29,7 @@ pub(super) fn replace<F: CallbackFilesystem>(
         path,
         descriptor.file(),
         Replacement {
-            original: &original,
+            original,
             old_length,
             new_length,
             offset,
