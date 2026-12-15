@@ -294,6 +294,12 @@ def consumer_defects():
             f"local egress reply {name}", egress,
             lambda s, a=original, b=changed: replace_once(s, a, b), target,
         )
+    allowance_usage = Path("crates/astrid-approval/src/allowance/usage.rs")
+    yield (
+        "allowance insertion inverts the retirement fence", allowance_usage,
+        lambda s: replace_once(s, "    if fenced(held,&allowance) {", "    if !fenced(held,&allowance) {"),
+        allowance_usage,
+    )
     publication = Path("crates/astrid-capsule/src/profile_cache/command.rs")
     for name, original, changed, target in [
         ("ignores caller retirement", "if current(&profile, devices[0]) &&", "if", publication),
