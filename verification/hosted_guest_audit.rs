@@ -252,6 +252,55 @@ fn changed_audit_batch_after_root_publication(
     Ok(Some(acks))
 }
 
+/// For a changed response batch, restart can advance its cursor only if the
+/// exact storage publication succeeded and the audit store matched its conditions.
+fn restart_cursor_after_atomic_publication(
+    page:Vec<u64>, changes:Vec<u64>, matched:bool, publication:Result<bool,u8>,
+) -> (out:Result<Option<u64>,u8>)
+    requires page.len() > 0, changes.len() > 0,
+    ensures match publication {
+        Err(error) => out == Err(error),
+        Ok(false) => out == Err(1),
+        Ok(true) => if matched { out == Ok(Some(page@.last())) } else { out == Err(1) },
+    },
+{
+    let select = |id:&u64| -> (cursor:u64) ensures cursor == *id, { *id };
+    let prepare = |id:u64| -> (out:Result<(u64,u64),u8>) ensures out == Ok((id,id)), { Ok((id,id)) };
+    let prepared = crate::audit_admission_state::prepare_recovery_batch(page,select,prepare);
+    assert(prepared.is_ok()) by {
+        if let Err(error) = prepared {
+            let i = choose|i:int| 0 <= i < page.len() && #[trigger] prepare.ensures((page@[i],),Err(error));
+            assert(prepare.ensures((page@[i],),Err(error)));
+        }
+    }
+    let batch = prepared.unwrap().unwrap();
+    let (responses,append) = batch.start_append();
+    assert(responses.len() == page.len());
+    assert(append.count() == page.len());
+    assert(append.cursor() == page@[page.len()-1]);
+    assert(page@.last() == page@[page.len()-1]);
+    let Some(acks) = changed_audit_batch_after_root_publication(responses.len(),matched,changes,publication)?
+        else { return Err(1); };
+    assert(acks.len() == responses.len());
+    if matched {
+        assert forall|i:int| 0 <= i < acks.len() implies #[trigger] acks@[i] by {
+            assert(acks@[i] == matched);
+        }
+    } else {
+        assert(!acks@[0]);
+    }
+    let settled = settle_host_audit_receipts(responses,&acks);
+    assert(settled.is_some() == matched);
+    let Some((_,receipts)) = settled else { return Err(1); };
+    assert(receipts.len() == append.count());
+    assert forall|i:int| 0 <= i < receipts.len() implies (#[trigger] receipts@[i]).is_ok() by {
+        assert(receipts@[i].is_ok());
+    }
+    let cursor = append.acknowledge(receipts,|| -> (error:u8) ensures error == 1, { 1 });
+    assert(cursor == Ok(Some(page@.last())));
+    cursor
+}
+
 /// A conflicting recovery projection prevents startup from reading the index
 /// version. Successful recovery passes the exact version address.
 fn audit_startup_after_projection<'a>(

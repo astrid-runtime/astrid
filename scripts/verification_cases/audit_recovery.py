@@ -198,6 +198,15 @@ def audit_index_binding():
         ),
         batch_commit,
     )
+    hosted_audit = Path("verification/hosted_guest_audit.rs")
+    yield (
+        "audit restart can advance after its changed root was refused", hosted_audit,
+        lambda text: replace_once(
+            text, "else { return Err(1); };\n    assert(acks.len() == responses.len());",
+            "else { return Ok(Some(0)); };\n    assert(acks.len() == responses.len());",
+        ),
+        hosted_audit,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),
