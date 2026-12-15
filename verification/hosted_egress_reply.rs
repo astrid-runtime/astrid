@@ -191,6 +191,66 @@ fn insert_guarded_session_endpoint(
     )
 }
 
+type SessionTarget = egress_reply::GrantTarget<u64,u64,u64>;
+
+struct GuardedGrants {
+    history: Vec<(Store,SessionTarget)>,
+    guard: u64,
+    retired: Option<u64>,
+    write_fails: bool,
+}
+
+impl Writer<SessionTarget> for GuardedGrants {
+    type Error = u64;
+
+    closed spec fn attempts(&self) -> Seq<(Store,SessionTarget)> { self.history@ }
+
+    closed spec fn result(&self,store:Store,target:SessionTarget,r:Result<(),u64>) -> bool {
+        r == match store {
+            Store::Profile => Ok(()),
+            Store::Session if self.retired==Some(target.principal) => Err(1),
+            Store::Session if self.write_fails => Err(2),
+            Store::Session => Ok(()),
+        }
+    }
+
+    fn install(&mut self,store:Store,target:SessionTarget) -> Result<(),u64> {
+        self.history.push((store,target));
+        match store {
+            Store::Profile => Ok(()),
+            Store::Session => {
+                let grant = (target.principal,(target.capsule,target.host,target.port));
+                insert_guarded_session_endpoint(self.retired,self.guard,grant,self.write_fails,1,2)?;
+                Ok(())
+            },
+        }
+    }
+}
+
+/// A requested session grant must pass the retirement fence and succeed at
+/// insertion before the reply can report that the operator's decision applied.
+fn receipt_with_guarded_session<P,C,S>(
+    authority:&consent_reply::ReplyAuthority<P,C,S>, wire:&[u8], profile:bool,
+    target:SessionTarget, grants:&mut GuardedGrants,
+) -> (out:Result<Decision,u64>)
+    ensures ({
+        let decision = consent_reply::scope(wire@);
+        let store = egress_reply::destination(decision,profile);
+        let history = old(grants).history@;
+        &&& final(grants).history@ == match store {
+            None => history,
+            Some(s) => history.push((s,target)),
+        }
+        &&& out == match store {
+            Some(Store::Session) if old(grants).retired==Some(target.principal) => Err(1),
+            Some(Store::Session) if old(grants).write_fails => Err(2),
+            _ => Ok(decision),
+        }
+    }),
+{
+    egress_reply::apply(authority,wire,profile,target,grants)
+}
+
 /// The guarded form refuses an unavailable or closed retirement observation.
 fn guarded_session_egress(principal:u64, guard:Option<u64>, retired:Option<u64>,
     request:(u64,u64,u16), owner:u64, grant:(u64,u64,Option<u16>), available:bool,
