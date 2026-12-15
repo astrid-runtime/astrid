@@ -566,24 +566,53 @@ fn lookup_empty_session_egress(
 // Lookup observes the published allowance handle, issued only after
 // successful ownership read and replay of the private startup stores.
 fn published_fresh_boot_refuses_session_egress(
-    read:Result<BTreeMap<u64,Reservation>,()>, directory:&HashMap<u64,u64>, private:Stores,
+    read:Result<BTreeMap<u64,Reservation>,u64>, directory:&HashMap<u64,u64>, private:StartupStores,
     owner:u64, endpoint:(u64,u64,u16),
-) -> (out:Result<bool,()>)
-    requires hash_map_inv(directory), private.valid(), private.grants@.dom().is_empty(),
+) -> (out:Result<bool,u64>)
+    requires hash_map_inv(directory), private.valid(), private.failed.is_none(), private.inner.grants@.dom().is_empty(),
         read matches Ok(rows) ==> btree_map_wf(&rows),
-    ensures out == match read { Ok(_) => Ok(false), Err(error) => Err(error) },
+    ensures match read {
+        Err(error) => out == Err(error),
+        Ok(rows) => match out {
+            Ok(allowed) => !allowed,
+            Err(error) => error == 7 && crate::recovery::reserved(rows@,directory@,error),
+        },
+    },
 {
     let result = crate::retirement_publication::publish(read,private,
-        |rows:BTreeMap<u64,Reservation>, stores:Stores| ->
-            (restored:Result<(HashSet<u64>,PublishedAllowances,HashSet<u64>),()>)
-            requires btree_map_wf(&rows), stores.valid(), stores.grants@.dom().is_empty(),
-            ensures restored matches Ok((_,allowances,_))
-                && hash_set_inv(&allowances.0) && hash_map_inv(&allowances.1)
-                && allowances.1@.dom().is_empty(),
+        |rows:BTreeMap<u64,Reservation>, stores:StartupStores| ->
+            (restored:Result<(HashSet<u64>,PublishedAllowances,HashSet<u64>),u64>)
+            requires btree_map_wf(&rows), stores.valid(), stores.failed.is_none(), stores.inner.grants@.dom().is_empty(),
+            ensures match restored {
+                Ok((_,allowances,_)) => hash_set_inv(&allowances.0) && hash_map_inv(&allowances.1)
+                    && allowances.1@.dom().is_empty(),
+                Err(error) => error == 7 && crate::recovery::reserved(rows@,directory@,error),
+            },
         {
-            let mut stores = stores;
-            replay_keeps_fresh_session_grants_empty(&rows,directory,&mut stores)?;
-            Ok((stores.capabilities,(stores.allowances,stores.grants),stores.devices))
+            let mut active = stores;
+            let ghost prefix = active.history().len();
+            match crate::recovery::replay(&rows,directory,&mut active) {
+                Err(error) => {
+                    let ghost failed = active.history().len() - 1;
+                    assert(prefix <= failed && active.history()[failed].1 == Some(error));
+                    assert(crate::recovery::reserved(rows@,directory@,active.history()[failed].0));
+                    assert(active.valid() && active.failure() == Some(error));
+                    assert(active.history()[failed].0 == error);
+                    Err(error)
+                },
+                Ok(()) => {
+                    assert forall|owner:u64| #[trigger] active.inner.grants@.dom().contains(owner)
+                        implies false by {
+                        assert(active.authority(owner).3 ==
+                            if crate::recovery::reserved(rows@,directory@,owner) {
+                                None
+                            } else { stores.authority(owner).3 });
+                        assert(stores.authority(owner).3.is_none());
+                    }
+                    let stores = active.inner;
+                    Ok((stores.capabilities,(stores.allowances,stores.grants),stores.devices))
+                },
+            }
         });
     match result {
         Ok((_,allowances,_)) => Ok(lookup_empty_session_egress(&allowances.0,&allowances.1,owner,endpoint)),
