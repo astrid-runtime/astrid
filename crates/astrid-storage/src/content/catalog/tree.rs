@@ -827,10 +827,8 @@ fn first_differing_bit(
 }
 
 fn key_bit(name: &ContentName, bit: u64) -> Result<bool, PrincipalContentError> {
-    let byte_index =
-        usize::try_from(bit / 8).map_err(|_| PrincipalContentError::AccountingOverflow)?;
-    let within = u8::try_from(bit % 8).map_err(|_| PrincipalContentError::AccountingOverflow)?;
-    Ok(name.catalog_branch(byte_index, within))
+    name.catalog_bit(bit)
+        .ok_or(PrincipalContentError::AccountingOverflow)
 }
 
 fn terminated_byte(name: &ContentName, index: usize) -> u8 {

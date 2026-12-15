@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog routing validation substitutes a bit within the byte",
+        Path("crates/astrid-storage/src/content/name.rs"),
+        lambda source: replace_once(
+            source,
+            "        Some(self.catalog_branch(byte_index,within))",
+            "        Some(self.catalog_branch(byte_index,0))",
+        ),
+    )
+    yield (
         "catalog validation ignores the right child summary",
         Path("crates/astrid-storage/src/content/catalog/summary.rs"),
         lambda source: replace_once(
@@ -343,8 +352,8 @@ def consumer_defects():
         Path("crates/astrid-storage/src/content/name.rs"),
         lambda source: replace_once(
             source,
-            "Some(if self.catalog_branch(byte_index,within) { right } else { left })",
-            "Some(if self.catalog_branch(byte_index,within) { left } else { right })",
+            "Some(if self.catalog_bit(bit)? { right } else { left })",
+            "Some(if self.catalog_bit(bit)? { left } else { right })",
         ),
     )
     yield (

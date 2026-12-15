@@ -84,6 +84,20 @@ impl ContentName {
         byte & (0x80_u8 >> bit_in_byte) != 0
     }
 
+    /// Return the branch bit using the same addressing as point lookup.
+    pub(crate) fn catalog_bit(&self, bit:u64) -> (out:Option<bool>)
+        ensures out.is_some() == (bit / 8 <= usize::MAX),
+            out matches Some(right) ==> {
+                let key = vstd::utf8::encode_utf8(self.spelling());
+                let byte = if bit / 8 < key.len() { key[(bit / 8) as int] } else { 0u8 };
+                right == (byte & (0x80u8 >> (bit % 8) as u8) != 0)
+            },
+    {
+        let byte_index = usize::try_from(bit / 8).ok()?;
+        let within = u8::try_from(bit % 8).ok()?;
+        Some(self.catalog_branch(byte_index,within))
+    }
+
     /// Choose the child at the persisted bit of the requested catalog key.
     pub(crate) fn catalog_child<T>(&self, bit: u64, left: T, right: T) -> (child: Option<T>)
         ensures child.is_some() == (bit / 8 <= usize::MAX),
@@ -93,9 +107,7 @@ impl ContentName {
                 selected == if byte & (0x80u8 >> (bit % 8) as u8) != 0 { right } else { left }
             },
     {
-        let byte_index = usize::try_from(bit / 8).ok()?;
-        let within = u8::try_from(bit % 8).ok()?;
-        Some(if self.catalog_branch(byte_index,within) { right } else { left })
+        Some(if self.catalog_bit(bit)? { right } else { left })
     }
 
     /// Consume the name and return its UTF-8 representation.
