@@ -14,6 +14,7 @@ use crate::storage_model::{ObjectId, ObjectRecord, RootState};
 use super::super::representations::DirectArenaObject;
 use super::super::root_transition::PreparedRoot;
 use super::super::{ArenaLocation, DurableError, ModelError};
+use super::types::{WalCommitDescriptor, WalError};
 
 #[path = "overlay_object.rs"]
 mod overlay_object;
@@ -53,7 +54,7 @@ impl PendingWalObject {
 #[derive(Debug)]
 pub(in crate::engine::durable) struct PendingWalOverlay<P: Ord> {
     objects: BTreeMap<ObjectId, PendingWalObject>,
-    roots: Vec<PreparedRoot<P, RootState>>,
+    roots: Vec<(PreparedRoot<P, RootState>, WalCommitDescriptor)>,
 }
 
 impl<P: Ord> Default for PendingWalOverlay<P> {
@@ -130,16 +131,31 @@ impl<P: Ord> PendingWalOverlay<P> {
     }
 
     /// Retain one root transition in publication order.
-    pub(in crate::engine::durable) fn retain_root(&mut self, root: &PreparedRoot<P, RootState>)
+    pub(in crate::engine::durable) fn retain_root(
+        &mut self,
+        root: &PreparedRoot<P, RootState>,
+        commit: WalCommitDescriptor,
+    ) -> Result<(), DurableError>
     where
         P: Clone,
     {
-        root.retain(&mut self.roots);
+        if commit.root_count.get() != 1
+            || self.roots.last().is_some_and(|(_, previous)| {
+                previous.sequence.get().checked_add(1) != Some(commit.sequence.get())
+                    || previous.offset.checked_add(previous.length) != Some(commit.begin)
+            })
+        {
+            return Err(super::durable_error(WalError::InvalidTransaction(
+                "published WAL root does not follow the retained transaction frontier",
+            )));
+        }
+        self.roots.push((root.retained_copy(), commit));
+        Ok(())
     }
 
     /// Borrow the journal payloads in the order retained by publication.
     pub(in crate::engine::durable) fn journals(&self) -> Vec<&[u8]> {
-        super::super::frontier::journals(&self.roots, PreparedRoot::journal_bytes)
+        super::super::frontier::journals(&self.roots, |entry| entry.0.journal_bytes())
     }
 
     /// Remove all pending state for one checkpoint fold.

@@ -420,6 +420,7 @@ impl<P,R: Copy> PreparedRoot<P,R> {
     pub(super) fn journal(&self) -> (j: &Vec<u8>) ensures *j == self.binding().3 { &self.journal }
 
     /// Retain the accepted root and its encoded journal together until checkpoint folding.
+    #[cfg(verus_keep_ghost)]
     pub(super) fn retain(&self,pending:&mut Vec<Self>) where P:Clone,
         requires obeys_clone_eq::<P>(),
         ensures final(pending)@.drop_last()==old(pending)@,final(pending).len()==old(pending).len()+1,
@@ -429,13 +430,25 @@ impl<P,R: Copy> PreparedRoot<P,R> {
                 (kept.0,kept.1,kept.2)==(submitted.0,submitted.1,submitted.2) && kept.3@==submitted.3@
             }),
     {
+        pending.push(self.retained_copy());
+        assert(pending@.drop_last() =~= old(pending)@);
+    }
+
+    pub(super) fn retained_copy(&self) -> (copy:Self) where P:Clone,
+        requires obeys_clone_eq::<P>(),
+        ensures ({
+            let (owner,expected,replacement,journal)=self.binding();
+            let (kept_owner,kept_expected,kept_replacement,kept_journal)=copy.binding();
+            (kept_owner,kept_expected,kept_replacement)==(owner,expected,replacement)
+                && kept_journal@==journal@
+        }),
+    {
         proof { reveal(obeys_clone_eq); }
         let owner=self.owner.clone();
         assert(vstd::pervasive::cloned(self.owner,owner));
         let journal=self.journal.clone();
         assert(journal@ =~= self.journal@);
-        pending.push(Self {owner,expected:self.expected,replacement:self.replacement,journal});
-        assert(pending@.drop_last() =~= old(pending)@);
+        Self {owner,expected:self.expected,replacement:self.replacement,journal}
     }
 
     pub(super) fn journal_bytes(&self) -> (bytes:&[u8])

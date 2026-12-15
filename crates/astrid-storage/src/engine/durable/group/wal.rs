@@ -8,7 +8,7 @@ use crate::engine::ProjectionPhase;
 use crate::storage_model::{ModelError, ObjectId};
 
 use super::super::group_publication::{self, Action, Entry};
-use super::super::wal::durable_error as wal_durable_error;
+use super::super::wal::{WalCommitDescriptor, durable_error as wal_durable_error};
 use super::super::{
     ARENA_FILE, DurableEngine, DurableError, DurableInner, FaultPoint, Persisted,
     PersistentObjectIdentity, Prepared, PrincipalCodec, decode_object_frame, encode_object_frame,
@@ -97,9 +97,9 @@ where
             &prepared,
             &staged,
             |group, staged| self.append_wal_transactions(accepted, staged, group),
-            |group, staged, _published_count| {
+            |group, staged, commits| {
                 self.fail_if(FaultPoint::AfterWalPublication)?;
-                self.install_wal_overlay(inner, staged, group)
+                self.install_wal_overlay(inner, staged, group, commits)
             },
         )?;
         let arena_len = live_files_mut(&mut inner.files)?
@@ -119,6 +119,7 @@ where
         inner: &mut DurableInner<P>,
         staged: &BTreeMap<ObjectId, crate::storage_model::ObjectRecord>,
         prepared: &[WalEntry<'_, P>],
+        commits: Vec<WalCommitDescriptor>,
     ) -> Result<(), DurableError> {
         for (id, record) in staged {
             let (location, direct) = super::super::arena_index::placement(
@@ -148,10 +149,10 @@ where
                 inner.pending_wal.insert_prepared(name, retained, record)?;
             }
         }
-        for entry in prepared {
+        for (entry, commit) in prepared.iter().zip(commits) {
             inner
                 .pending_wal
-                .retain_root(&entry.transaction.prepared.root);
+                .retain_root(&entry.transaction.prepared.root, commit)?;
         }
         Ok(())
     }
@@ -161,14 +162,14 @@ where
         accepted: &[AcceptedCommit<P>],
         staged: &BTreeMap<ObjectId, crate::storage_model::ObjectRecord>,
         prepared: &[WalEntry<'_, P>],
-    ) -> Result<u64, DurableError> {
+    ) -> Result<Vec<WalCommitDescriptor>, DurableError> {
         let mut wal = self.wal.lock();
         let writer = wal.as_mut().ok_or(DurableError::Closed)?;
         let empty = BTreeMap::new();
         group_publication::publish(
             prepared,
-            writer,
-            |writer, action| -> Result<_, DurableError> {
+            (writer, Vec::with_capacity(prepared.len())),
+            |(writer, mut commits), action| -> Result<_, DurableError> {
                 match action {
                     Action::Begin => {
                         let sequence = writer.next_sequence().map_err(wal_durable_error)?;
@@ -188,16 +189,26 @@ where
                             .map_err(wal_durable_error)?;
                     },
                     Action::Commit => {
-                        writer.finish_commit().map_err(wal_durable_error)?;
+                        let commit = writer.finish_commit().map_err(wal_durable_error)?;
+                        commits.push(commit);
                     },
                 }
-                Ok(writer)
+                Ok((writer, commits))
             },
-            |writer| {
+            |(writer, commits)| {
                 let started = Instant::now();
                 let published = writer.publish().map_err(wal_durable_error)?;
                 record_group(accepted, ProjectionPhase::Flush, started);
-                Ok(published)
+                if usize::try_from(published) != Ok(commits.len())
+                    || commits.len() != prepared.len()
+                {
+                    return Err(wal_durable_error(
+                        super::super::wal::WalError::InvalidTransaction(
+                            "publication count does not match prepared WAL roots",
+                        ),
+                    ));
+                }
+                Ok(commits)
             },
         )
     }
