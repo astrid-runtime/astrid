@@ -38,8 +38,8 @@ def consumer_defects():
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
             source,
-            "    let body = envelope.serialize_with(v1,v2)?;",
-            "    let body = Vec::new();",
+            "    let body = match envelope.serialize_with(v1,v2) {",
+            "    let body = match Ok::<Vec<u8>,u8>(Vec::new()) {",
         ),
     )
     yield (

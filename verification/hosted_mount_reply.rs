@@ -605,7 +605,7 @@ fn flush_serialized_mount_write<V1,V2>(
     interrupted:bool,extent:u64,
     version:crate::mount_wire_reply::StorageFilesystemReplyVersion,request:String,
     v1:V1,v2:V2,limit:usize,writes:&[MountReplyWake<usize>],flushes:&[MountReplyWake<()>],
-) -> (out:Result<Option<((u64,u64,crate::RootState,u64),Ghost<Seq<u8>>)>,u8>)
+) -> (out:(Result<Option<(u64,u64,crate::RootState,u64)>,u8>,Ghost<Seq<u8>>))
     where V1:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV1)->Result<Vec<u8>,u8>,
         V2:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV2)->Result<Vec<u8>,u8>,
     requires
@@ -613,7 +613,7 @@ fn flush_serialized_mount_write<V1,V2>(
             #[trigger] v1.requires((frame,)),
         forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV2|
             #[trigger] v2.requires((frame,)),
-    ensures out matches Ok(Some((ack,sent))) ==> {
+    ensures out.0 matches Ok(Some(ack)) ==> {
         &&& !old(gate).parts().0 && !final(gate).parts().0
         &&& !interrupted && selected == row.0
         &&& deadline.monotonic.is_some()
@@ -624,8 +624,16 @@ fn flush_serialized_mount_write<V1,V2>(
         &&& forall|i:int| 0 <= i < writes@.len()
             ==> (#[trigger] writes@[i]).permits() && !(writes@[i].ready matches Some(Err(_)))
         &&& row.1 matches Ok(receipt) && ack == (lease,correlation,receipt.binding().0,extent)
+    },
+        out.1@.len() > 0 ==> {
+        &&& !interrupted && selected == row.0 && row.1.is_ok()
         &&& exists|body:Vec<u8>| #![trigger storage_callback::frame_prefix(body@.len() as u32)]
-            storage_callback::frame_prefix(body@.len() as u32) + body@ == sent@ && body@.len() <= limit && body@.len() <= u32::MAX
+            ({
+                let frame = storage_callback::frame_prefix(body@.len() as u32) + body@;
+                out.1@ == frame.take(out.1@.len() as int) && out.1@.len() <= frame.len()
+                    && (out.0 matches Ok(Some(_)) ==> out.1@ == frame)
+                    && body@.len() <= limit && body@.len() <= u32::MAX
+            })
             && match version {
                 crate::mount_wire_reply::StorageFilesystemReplyVersion::V1 =>
                     v1.ensures((crate::mount_wire_reply::StorageFilesystemResponseV1 {
@@ -643,13 +651,15 @@ fn flush_serialized_mount_write<V1,V2>(
                     },),Ok(body)),
             }
     },
-        interrupted || selected != row.0 || row.1.is_err() ==> out == Ok(None),
+        out.0 matches Ok(Some(_)) ==> out.1@.len() >= 4,
+        interrupted || selected != row.0 || row.1.is_err()
+            ==> out.0 == Ok(None) && out.1@.len() == 0,
 {
     use crate::mount_wire_reply::{
         StorageFilesystemOutcomeV1,StorageFilesystemReply,StorageFilesystemSuccessV1,
     };
     let Some(Ok(receipt)) = crate::lease_model::replay::poll_mount_receipt(selected,row,interrupted)
-    else { return Ok(None); };
+    else { return (Ok(None),Ghost(Seq::empty())); };
     let root = receipt.root();
     let ack = storage_callback::acknowledge_write(Ok::<_,u64>(root),extent,
         |committed:crate::RootState,n:u64| -> (out:(crate::RootState,u64))
@@ -662,14 +672,23 @@ fn flush_serialized_mount_write<V1,V2>(
         |_| String::new(),
     );
     let (listener,envelope) = storage_callback::BoundReply::new(lease,reply).into_parts();
-    let body = envelope.serialize_with(v1,v2)?;
+    let body = match envelope.serialize_with(v1,v2) {
+        Ok(body) => body,
+        Err(error) => return (Err(error),Ghost(Seq::empty())),
+    };
     let ghost serialized = body;
-    let Ok((prefix,framed)) = storage_callback::prepare_reply_frame(body,limit) else { return Err(0); };
+    let Ok((prefix,framed)) = storage_callback::prepare_reply_frame(body,limit) else { return (Err(0),Ghost(Seq::empty())); };
     let (flushed,sent) = flush_mount_reply_wakes(gate,deadline,&prefix,framed.as_slice(),writes,flushes);
-    if !flushed? { return Ok(None); }
     assert(serialized@ == framed@);
-    assert(storage_callback::frame_prefix(serialized@.len() as u32) + serialized@ == sent@);
-    Ok(Some(((listener,correlation,root,written),sent)))
+    let ghost frame = storage_callback::frame_prefix(serialized@.len() as u32) + serialized@;
+    assert(frame == prefix@ + framed@);
+    assert(sent@ == frame.take(sent@.len() as int));
+    let outcome = match flushed {
+        Ok(true) => Ok(Some((listener,correlation,root,written))),
+        Ok(false) => Ok(None),
+        Err(error) => Err(error),
+    };
+    (outcome,sent)
 }
 
 fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)
