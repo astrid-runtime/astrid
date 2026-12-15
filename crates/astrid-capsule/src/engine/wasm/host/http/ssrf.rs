@@ -80,30 +80,27 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
 
             let (safe_addrs, saw_unsafe) = filter_safe_addrs(addrs, exempt);
 
-            if safe_addrs.is_empty() {
-                // All resolved addresses failed the airlock: a genuine SSRF
-                // block. Mark `tripped` so the caller can emit the typed
-                // `airlock-rejected` instead of a generic connection error.
-                if saw_unsafe {
+            match super::hop::resolved_addresses(safe_addrs, saw_unsafe) {
+                Ok(addresses) => {
+                    let iter: reqwest::dns::Addrs = Box::new(addresses.into_iter());
+                    Ok(iter)
+                },
+                Err(super::hop::DnsRefusal::Blocked) => {
                     tripped.store(true, Ordering::Relaxed);
-                    return Err(Box::new(std::io::Error::new(
+                    Err(Box::new(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
                         "DNS resolved to an unauthorized private or local IP address",
                     ))
-                        as Box<dyn std::error::Error + Send + Sync>);
-                }
-                // Resolved to an empty address set: an ordinary resolution miss,
-                // not an airlock block — mark `dns_failed`, not `tripped`.
-                dns_failed.store(true, Ordering::Relaxed);
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    "host did not resolve to any address",
-                ))
-                    as Box<dyn std::error::Error + Send + Sync>);
+                        as Box<dyn std::error::Error + Send + Sync>)
+                },
+                Err(super::hop::DnsRefusal::Empty) => {
+                    dns_failed.store(true, Ordering::Relaxed);
+                    Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "host did not resolve to any address",
+                    )))
+                },
             }
-
-            let iter: reqwest::dns::Addrs = Box::new(safe_addrs.into_iter());
-            Ok(iter)
         })
     }
 }

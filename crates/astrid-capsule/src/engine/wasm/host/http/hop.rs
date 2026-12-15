@@ -45,6 +45,24 @@ pub(super) fn admit<M:Copy,U:Copy,G,E,F:FnOnce(M,U)->Result<G,E>>(
     Ok((Admitted { method, url },grant))
 }
 
+/// Distinguish an empty lookup from a lookup whose candidates were all refused.
+pub(super) enum DnsRefusal { Empty, Blocked }
+
+pub(super) fn resolved_addresses<A>(addresses:Vec<A>, dropped:bool)
+    -> (out:Result<Vec<A>,DnsRefusal>)
+    ensures if addresses@.len() != 0 {
+        out matches Ok(selected) && selected@ == addresses@
+    } else if dropped {
+        out == Err(DnsRefusal::Blocked)
+    } else {
+        out == Err(DnsRefusal::Empty)
+    },
+{
+    if !addresses.is_empty() { Ok(addresses) }
+    else if dropped { Err(DnsRefusal::Blocked) }
+    else { Err(DnsRefusal::Empty) }
+}
+
 /// Allow an audited hop to proceed only with the entry ID supplied by its sink.
 pub(super) fn require_audit_entry<I, E>(entry: Option<I>, unavailable: E)
     -> (out: Result<I, E>)

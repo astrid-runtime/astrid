@@ -26,6 +26,21 @@ fn admitted_audited_request(method: u8, url: u64, entry: Option<u128>, unavailab
         ensures out == (m, u, id), { (m, u, id) })
 }
 
+/// The resolver supplies every selected address to the connector in the
+/// original order, or distinguishes which kind of empty answer it observed.
+fn dns_handoff(addresses:Vec<u128>, dropped:bool)
+    -> (out:Result<Vec<u128>,u8>)
+    ensures if addresses@.len() != 0 {
+        out matches Ok(iterated) && iterated@ == addresses@
+    } else { out == Err(if dropped { 1u8 } else { 2u8 }) },
+{
+    match http_hop::resolved_addresses(addresses,dropped) {
+        Ok(selected) => Ok(selected),
+        Err(http_hop::DnsRefusal::Blocked) => Err(1),
+        Err(http_hop::DnsRefusal::Empty) => Err(2),
+    }
+}
+
 fn buffered_receipt(body: Vec<u8>, device_live: bool, invocation_live: bool,
     transport: Result<(),u8>, closed:u8) -> (out:Result<Vec<u8>,u8>)
     ensures

@@ -379,6 +379,11 @@ def defects():
             f"HTTP hop {name}", hop,
             lambda s, a=original, b=changed: replace_once(s, a, b), hop_trace,
         )
+    yield (
+        "HTTP resolver loses the exact ordered answer list", hop,
+        lambda s: replace_once(s, "out matches Ok(selected) && selected@ == addresses@", "out.is_ok()"),
+        hop_trace,
+    )
     body = Path("crates/astrid-capsule/src/engine/wasm/host/http/body.rs")
     for name, original, changed in [
         ("loses its captured origin", "read.parts() == (source, outcome)", "read.parts().1 == outcome"),
