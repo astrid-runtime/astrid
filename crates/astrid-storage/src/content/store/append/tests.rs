@@ -12,7 +12,12 @@ fn unverified_append_leaves_source_untouched_for_streaming_fallback() {
     let owner = "alice".to_owned();
     let name = ContentName::new("file").unwrap();
     store.put(&owner, &name, b"old").unwrap();
-    assert!(!store.try_append(&owner, &name, 3, None, b"new").unwrap());
+    assert!(
+        store
+            .try_append(&owner, &name, 3, None, b"new")
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(store.read(&owner, &name).unwrap().unwrap(), b"old");
 }
 

@@ -155,7 +155,7 @@ pub(crate) fn publish_replacement<P,R,E,Gap,Publish>(
 }
 
 /// Render a write acknowledgement only from a successful publication.
-pub(crate) fn acknowledge_replacement<R,E,A,Reply>(
+pub(crate) fn acknowledge_write<R,E,A,Reply>(
     publication:Result<R,E>,length:u64,acknowledge:A,
 ) -> (out:Result<Reply,E>)
     where A:FnOnce(R,u64)->Reply,
@@ -167,6 +167,22 @@ pub(crate) fn acknowledge_replacement<R,E,A,Reply>(
 {
     let root = publication?;
     Ok(acknowledge(root,length))
+}
+
+/// A cache miss may fall back, while an append failure propagates unchanged.
+pub(crate) fn acknowledge_append<R,E,A,Reply>(
+    publication:Result<Option<R>,E>,length:u64,acknowledge:A,
+) -> (out:Result<Option<Reply>,E>)
+    where A:FnOnce(R,u64)->Reply,
+    requires publication matches Ok(Some(root)) ==> acknowledge.requires((root,length)),
+    ensures match publication {
+        Ok(Some(root)) => out matches Ok(Some(reply)) && acknowledge.ensures((root,length),reply),
+        Ok(None) => out == Ok(None),
+        Err(error) => out == Err(error),
+    },
+{
+    let Some(root) = publication? else { return Ok(None); };
+    Ok(Some(acknowledge_write(Ok(root),length,acknowledge)?))
 }
 
 /// Borrow the exact patch bytes selected for the next stream span.

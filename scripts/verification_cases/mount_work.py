@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount append drops a successful publication receipt",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
+        lambda source: replace_once(
+            source,
+            "    Ok(Some(acknowledge_write(Ok(root),length,acknowledge)?))",
+            "    Ok(None)",
+        ),
+    )
+    yield (
         "mount acknowledgement changes the written length",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
         lambda source: replace_once(

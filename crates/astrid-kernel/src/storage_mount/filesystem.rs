@@ -56,8 +56,8 @@ pub(super) trait CallbackFilesystem {
         _expected: ObjectId,
         _expected_length: u64,
         _bytes: &[u8],
-    ) -> Result<bool, FilesystemError> {
-        Ok(false)
+    ) -> Result<Option<RootState>, FilesystemError> {
+        Ok(None)
     }
     fn replace_streaming(
         &self,
@@ -114,7 +114,7 @@ where
         expected: ObjectId,
         expected_length: u64,
         bytes: &[u8],
-    ) -> Result<bool, FilesystemError> {
+    ) -> Result<Option<RootState>, FilesystemError> {
         AstridFilesystem::try_append_held(self, path, expected, expected_length, bytes)
     }
 
@@ -260,7 +260,7 @@ where
         expected: ObjectId,
         expected_length: u64,
         bytes: &[u8],
-    ) -> Result<bool, FilesystemError> {
+    ) -> Result<Option<RootState>, FilesystemError> {
         OwnerSubtreeFilesystem::try_append_held(self, path, expected, expected_length, bytes)
     }
 
@@ -334,7 +334,7 @@ impl<F: CallbackFilesystem> CallbackFilesystem for PrefixedFilesystem<F> {
         expected: ObjectId,
         expected_length: u64,
         bytes: &[u8],
-    ) -> Result<bool, FilesystemError> {
+    ) -> Result<Option<RootState>, FilesystemError> {
         self.inner
             .try_append(&self.path(path)?, expected, expected_length, bytes)
     }
@@ -443,7 +443,7 @@ pub(super) fn execute_blocking(
             if current_length == length {
                 return Ok(StorageFilesystemSuccessV1::Written(length));
             }
-            super::lease_authority::callback::acknowledge_replacement(
+            super::lease_authority::callback::acknowledge_write(
                 range::replace(filesystem, &path, &original, length, length, &[]),
                 length,
                 |_, length| StorageFilesystemSuccessV1::Written(length),
@@ -501,11 +501,15 @@ fn write_range(
         super::lease_authority::callback::write_extent(current_length, offset, data_length)
             .ok_or_else(|| FilesystemError::InvalidPath(path.as_str().to_owned()))?;
     if offset == current_length
-        && filesystem.try_append(&path, original.object(), current_length, data)?
+        && let Some(reply) = super::lease_authority::callback::acknowledge_append(
+            filesystem.try_append(&path, original.object(), current_length, data),
+            end_offset,
+            |_, length| StorageFilesystemSuccessV1::Written(length),
+        )?
     {
-        return Ok(StorageFilesystemSuccessV1::Written(end_offset));
+        return Ok(reply);
     }
-    super::lease_authority::callback::acknowledge_replacement(
+    super::lease_authority::callback::acknowledge_write(
         range::replace(filesystem, &path, &original, updated_length, offset, data),
         updated_length,
         |_, length| StorageFilesystemSuccessV1::Written(length),

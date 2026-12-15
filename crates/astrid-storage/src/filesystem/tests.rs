@@ -33,11 +33,18 @@ async fn canonical_append_uses_durable_proof_and_survives_reopen() {
     let initial = vec![19; 1024 * 1024];
     let suffix = vec![23; 1024 * 1024];
     filesystem.write(&path, &initial).unwrap();
-    assert!(
-        filesystem
-            .try_append(&path, initial.len() as u64, &suffix)
-            .unwrap()
-    );
+    let original = filesystem.open_read(&path).unwrap();
+    let appended = filesystem
+        .try_append_held(
+            &path,
+            original.descriptor().file(),
+            initial.len() as u64,
+            &suffix,
+        )
+        .unwrap()
+        .expect("canonical append publishes a root");
+    assert_ne!(appended, original.principal_root());
+    drop(original);
     assert!(
         filesystem
             .try_append(&path, initial.len() as u64, b"stale")
@@ -52,6 +59,10 @@ async fn canonical_append_uses_durable_proof_and_survives_reopen() {
     let reopened = AstridFilesystem::new(
         store.content(),
         StateOwner::Principal(PrincipalUid::from_bytes([7; 32])),
+    );
+    assert_eq!(
+        reopened.open_read(&path).unwrap().principal_root(),
+        appended
     );
     let expected: Vec<_> = initial.into_iter().chain(suffix).collect();
     assert_eq!(

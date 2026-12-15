@@ -365,7 +365,7 @@ where
             .replace_streaming(&self.path(path)?, expected, source)
     }
 
-    /// Attempt append against the exact previously opened file.
+    /// Attempt append against the exact previously opened file and return its root.
     ///
     /// # Errors
     /// Returns a path, concurrent-change, quota, or storage error.
@@ -375,7 +375,7 @@ where
         expected: ObjectId,
         expected_length: u64,
         bytes: &[u8],
-    ) -> Result<bool, FilesystemError> {
+    ) -> Result<Option<RootState>, FilesystemError> {
         self.inner
             .try_append_held(&self.path(path)?, expected, expected_length, bytes)
     }
@@ -653,7 +653,7 @@ where
         Ok(published)
     }
 
-    /// Attempt append against the exact previously opened file.
+    /// Attempt append against the exact previously opened file and return its root.
     ///
     /// # Errors
     /// Returns a path, concurrent-change, quota, or storage error.
@@ -663,7 +663,7 @@ where
         expected: ObjectId,
         expected_length: u64,
         bytes: &[u8],
-    ) -> Result<bool, FilesystemError> {
+    ) -> Result<Option<RootState>, FilesystemError> {
         self.try_append_inner(path, expected_length, Some(expected), bytes)
     }
 
@@ -682,6 +682,7 @@ where
         bytes: &[u8],
     ) -> Result<bool, FilesystemError> {
         self.try_append_inner(path, expected_length, None, bytes)
+            .map(|published| published.is_some())
     }
 
     fn try_append_inner(
@@ -690,7 +691,7 @@ where
         expected_length: u64,
         expected: Option<ObjectId>,
         bytes: &[u8],
-    ) -> Result<bool, FilesystemError> {
+    ) -> Result<Option<RootState>, FilesystemError> {
         self.require_parent(path)?;
         if self.directory_exists(path)? {
             return Err(FilesystemError::IsDirectory(path.clone()));

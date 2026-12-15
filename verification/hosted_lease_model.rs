@@ -63,7 +63,23 @@ fn mount_replacement_reports_publication<P>(
             requires *target == (path,held), (old,new,offset) == span, patch == data,
             ensures out == result,
         { result });
-    storage_callback::acknowledge_replacement(receipt,span.1,
+    storage_callback::acknowledge_write(receipt,span.1,
+        |root:crate::RootState,n:u64| -> (reply:(crate::RootState,u64))
+            ensures reply == (root,n),
+        { (root,n) },
+    )
+}
+
+fn mount_append_acknowledges_only_publication(
+    result:Result<Option<crate::RootState>,u8>,length:u64,
+) -> (out:Result<Option<(crate::RootState,u64)>,u8>)
+    ensures out == match result {
+        Ok(Some(root)) => Ok(Some((root,length))),
+        Ok(None) => Ok(None),
+        Err(error) => Err(error),
+    },
+{
+    storage_callback::acknowledge_append(result,length,
         |root:crate::RootState,n:u64| -> (reply:(crate::RootState,u64))
             ensures reply == (root,n),
         { (root,n) },
