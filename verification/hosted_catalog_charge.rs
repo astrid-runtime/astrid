@@ -135,4 +135,37 @@ fn catalog_descent_decreases(parent: u64, child: u64) -> (out: Option<u64>)
     Some(u64::MAX - child)
 }
 
+/// Continue a validated walk under the same owner and with an advancing bit.
+/// The adapter reports the branch bit and child selected by the checked decoder.
+fn catalog_walk<Load>(
+    owner: &u64, root: crate::ObjectId, name: &crate::ContentName, load: Load,
+) -> (out: Option<(crate::ObjectId,crate::ObjectId)>)
+    where Load: Fn(&u64,crate::ObjectId,&crate::ContentName)
+        -> Option<(Option<(u64,crate::ObjectId)>,Option<crate::ObjectId>)>,
+    requires forall|id:crate::ObjectId| #[trigger] load.requires((owner,id,name)),
+    ensures out matches Some((leaf,file)) ==>
+        load.ensures((owner,leaf,name),Some((None,Some(file)))),
+{
+    let mut current = root;
+    let mut parent = None::<u64>;
+    loop
+        invariant forall|id:crate::ObjectId| #[trigger] load.requires((owner,id,name)),
+        decreases match parent { Some(bit) => u64::MAX as int - bit as int, None => u64::MAX as int + 1 },
+    {
+        let (branch,file) = load(owner,current,name)?;
+        match branch {
+            Some((bit,child)) => {
+                if !crate::catalog_leaf_reference::advances_bit(parent,bit) { return None; }
+                proof {
+                    if let Some(previous) = parent { assert(previous < bit); }
+                }
+                parent = Some(bit);
+                current = child;
+            },
+            None => return match file { Some(file) => Some((current,file)), None => None },
+        }
+    }
+}
+
+
 }

@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog walk accepts a branch without advancing the bit position",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "if !crate::catalog_leaf_reference::advances_bit(parent,bit) { return None; }",
+            "if false { return None; }",
+        ),
+    )
+    yield (
         "catalog validation accepts repeated branch bit positions",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
