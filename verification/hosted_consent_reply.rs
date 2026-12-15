@@ -410,6 +410,30 @@ fn apply_command_bucket_write(
     (status,after)
 }
 
+/// The next guarded insertion cannot overwrite a different owner's grant,
+/// whether it succeeds, observes retirement, or reports a write failure.
+fn second_command_write_preserves_first_owner(
+    first:(u64,u64,u64,u64), next:(u64,u64,u64,u64), guard:u64,
+    retired:Option<u64>, prior:Ghost<Map<(u64,u64),(u64,u64,u64,u64)>>,
+    write_error:Option<Error>,
+) -> (out:(Result<(),Error>,Ghost<Map<(u64,u64),(u64,u64,u64,u64)>>))
+    requires first.0 != next.0,
+    ensures out.1@.contains_key((first.0,first.1)),
+        out.1@[(first.0,first.1)] == first,
+        out.0.is_ok() ==> out.1@.contains_key((next.0,next.1))
+            && out.1@[(next.0,next.1)] == next,
+{
+    let (first_status,after_first) = apply_command_bucket_write(first,guard,None,prior,None);
+    assert(first_status.is_ok());
+    let (status,after_next) = apply_command_bucket_write(next,guard,retired,after_first,write_error);
+    proof {
+        assert(after_first@.contains_key((first.0,first.1)));
+        assert(after_next@.contains_key((first.0,first.1)));
+        assert(after_next@[(first.0,first.1)] == after_first@[(first.0,first.1)]);
+    }
+    (status,after_next)
+}
+
 fn require_exact_approval_wait_event<'a,E>(
     event: &'a E, principal: &[u8], owner: u128, request: &[u8],
     stamp: impl FnOnce(&'a E) -> (Option<&'a [u8]>,Option<u128>,Option<&'a [u8]>),
