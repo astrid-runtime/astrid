@@ -534,6 +534,52 @@ fn allowance_lookup_holds_retirement_guard_when_it_enters_the_map() {
 }
 
 #[test]
+fn concurrent_lookups_consume_one_session_allowance_once() {
+    let store = AllowanceStore::new();
+    let owner = alice();
+    let action = SensitiveAction::McpToolCall {
+        server: "scoped".to_owned(),
+        tool: "run".to_owned(),
+    };
+    let mut allowance = make_allowance_for(
+        owner.clone(),
+        AllowancePattern::ServerTools {
+            server: "scoped".to_owned(),
+        },
+        true,
+    );
+    allowance.max_uses = Some(1);
+    allowance.uses_remaining = Some(1);
+    let id = allowance.id.clone();
+    store
+        .add_allowance(allowance)
+        .expect("add one-use allowance");
+
+    let start = std::sync::Barrier::new(2);
+    let outcomes = std::thread::scope(|scope| {
+        let consume = || {
+            start.wait();
+            store.find_matching_and_consume(&owner, &action, None)
+        };
+        let first = scope.spawn(consume);
+        let second = scope.spawn(consume);
+        [
+            first.join().expect("first consumer finished"),
+            second.join().expect("second consumer finished"),
+        ]
+    });
+    let mut winners = outcomes.into_iter().flatten();
+    let winner = winners.next().expect("one consumer receives the grant");
+    assert!(
+        winners.next().is_none(),
+        "only one consumer receives the grant"
+    );
+    assert_eq!(winner.id, id);
+    assert_eq!(winner.uses_remaining, Some(1));
+    assert!(store.find_matching(&owner, &action, None).is_none());
+}
+
+#[test]
 fn retirement_fences_allowance_creation_and_authorization_until_finished() {
     let store = AllowanceStore::new();
     let action = SensitiveAction::McpToolCall {
