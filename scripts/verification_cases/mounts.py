@@ -356,6 +356,16 @@ def defects():
             ),
         ),
         (
+            "Windows revoke reply accepts a probe for a mount without an authorized registry row",
+            Path("verification/hosted_shutdown_collection.rs"),
+            lambda text: replace_once(
+                text,
+                "    let selected = crate::hosted_mount_retirement_receipts::resolve_explicit_revocation_target(\n"
+                "        requested, initial, issued, caller, cross_owner, missing, denied,\n    )?;",
+                "    let selected = *probe_lease;",
+            ),
+        ),
+        (
             "Windows revoke reply substitutes the lease named by the request for the probe lease",
             Path("verification/hosted_shutdown_collection.rs"),
             lambda text: replace_once(text, "Ok(witness) => (Ok(()), witness.0),", "Ok(_) => (Ok(()), selected.0),"),

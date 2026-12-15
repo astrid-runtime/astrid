@@ -266,6 +266,44 @@ fn render_windows_revocation_from_probe_trace<V>(
     )
 }
 
+// Join the initial registry and caller-authorization decision to the exact
+// endpoint probe trace. A later drain or absence cannot authorize a missing
+// or denied request.
+fn render_authorized_windows_revocation_from_probe_trace<V>(
+    callbacks: &crate::runtime_work_state::State,
+    connections: &crate::runtime_work_state::State,
+    requested: u64, initial: Option<(u64, u64)>, probe_lease: &(u64, u64),
+    issued: Option<[u8; 32]>, caller: Option<[u8; 32]>,
+    grants: &crate::mount_management_authority::MountGrants,
+    samples: &[Result<Result<bool, u8>, u8>], join_error: u8, timeout_error: u8,
+    listener: u64, exit: &Result<V, ()>, callback_matches: bool,
+    connection_matches: bool, current: Option<u64>, cleanup: Result<(), String>,
+    removed: bool, missing: String, denied: String,
+) -> (reply: Result<u64, String>)
+    ensures
+        initial.is_none() ==> reply == Err(missing),
+        initial.is_some()
+            && !(grants.full || grants.write
+                || (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@))
+            ==> reply == Err(denied),
+        reply.is_ok() ==> reply == Ok(requested)
+            && (initial matches Some(lease) && lease.0 == probe_lease.0)
+            && (grants.full || grants.write
+                || (issued matches Some(owner) && caller matches Some(uid) && uid@ == owner@))
+            && exists|i: int| 0 <= i < samples.len() && #[trigger] samples@[i] == Ok(Ok(false))
+                && (forall|prior: int| 0 <= prior < i ==> #[trigger] samples@[prior] == Ok(Ok(true))),
+{
+    let cross_owner = grants.allows_cross_owner(true);
+    let selected = crate::hosted_mount_retirement_receipts::resolve_explicit_revocation_target(
+        requested, initial, issued, caller, cross_owner, missing, denied,
+    )?;
+    render_windows_revocation_from_probe_trace(
+        callbacks, connections, requested, &selected, probe_lease,
+        samples, join_error, timeout_error, listener, exit, callback_matches,
+        connection_matches, current, cleanup, removed,
+    )
+}
+
 // If the initial registry lookup cannot select a lease, the response carries
 // its refusal. An absent lookup never invokes the authorization adapter.
 fn render_revocation_lookup_refusal<L, Authorize>(
