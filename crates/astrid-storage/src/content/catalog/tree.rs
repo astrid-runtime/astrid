@@ -90,10 +90,7 @@ enum BuildTask {
     Join(u64),
 }
 
-enum ValidationVisit {
-    Enter(CatalogRoot, Option<u64>),
-    Exit(ObjectId, Node),
-}
+type ValidationVisit = super::leaf_reference::ValidationVisit<CatalogRoot, Node>;
 
 type ValidatedRange = super::summary::ValidatedRange<ContentName>;
 
@@ -418,19 +415,13 @@ fn validate_catalog_root(
     let mut seen = BTreeSet::new();
     let mut values = BTreeMap::<ObjectId, ValidatedRange>::new();
     while let Some(visit) = super::leaf_reference::next_validation(&mut stack) {
-        match visit {
-            ValidationVisit::Enter(current, parent_bit) => validate_enter(
-                current,
-                parent_bit,
-                load,
-                &mut seen,
-                &mut stack,
-                &mut values,
-            )?,
-            ValidationVisit::Exit(object, node) => {
-                validate_exit(object, &node, &mut values)?;
+        visit.dispatch(
+            (&mut seen, &mut stack, &mut values, &mut *load),
+            |(seen, stack, values, load), current, parent_bit| {
+                validate_enter(current, parent_bit, load, seen, stack, values)
             },
-        }
+            |(_, _, values, _), object, node| validate_exit(object, &node, values),
+        )?;
     }
     let validated = super::leaf_reference::take_validation(&mut values, root.object)
         .ok_or_else(|| invalid(root.object, "content catalog root was not validated"))?;

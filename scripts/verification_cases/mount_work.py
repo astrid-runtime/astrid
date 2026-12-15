@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog traversal dispatch changes the exit object",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "            Self::Exit(id,node) => exit(state,id,node),",
+            "            Self::Exit(id,node) => exit(state,ObjectId::new([0;32]),node),",
+        ),
+    )
+    yield (
         "catalog validation skips a pending visit",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(

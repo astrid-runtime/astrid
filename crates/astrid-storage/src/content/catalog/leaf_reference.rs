@@ -220,6 +220,32 @@ pub(super) fn enter_node(
     seen.insert(id)
 }
 
+/// Work on the exact entering or exiting node of catalog validation.
+pub(super) enum ValidationVisit<R,N> {
+    Enter(R,Option<u64>),
+    Exit(ObjectId,N),
+}
+
+impl<R,N> ValidationVisit<R,N> {
+    /// Pass the payload of the selected visit to its phase handler.
+    pub(super) fn dispatch<S,T,E,F,G>(self,state:S,enter:F,exit:G) -> (out:Result<T,E>)
+        where F:FnOnce(S,R,Option<u64>)->Result<T,E>, G:FnOnce(S,ObjectId,N)->Result<T,E>,
+        requires match self {
+            Self::Enter(root,bit) => enter.requires((state,root,bit)),
+            Self::Exit(id,node) => exit.requires((state,id,node)),
+        },
+        ensures match self {
+            Self::Enter(root,bit) => enter.ensures((state,root,bit),out),
+            Self::Exit(id,node) => exit.ensures((state,id,node),out),
+        },
+    {
+        match self {
+            Self::Enter(root,bit) => enter(state,root,bit),
+            Self::Exit(id,node) => exit(state,id,node),
+        }
+    }
+}
+
 /// Take only the next pending visit in the traversal's depth-first order.
 pub(super) fn next_validation<V>(stack:&mut Vec<V>) -> (out:Option<V>)
     ensures match out {
