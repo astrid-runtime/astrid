@@ -107,18 +107,23 @@ fn mount_catalog_expectation_survives_commit_selection(
 // predecessor, recognize an already published successor, or refuse a conflict.
 fn mount_root_replay_preserves_the_admitted_transition(
     held: crate::ObjectId, observed: Option<crate::ObjectId>,
-    prior: crate::RootState, replacement: crate::RootState,
+    prior: crate::RootState, receipt: crate::commit_outcome::CommitOutcome,
     recovered: Option<crate::RootState>,
 ) -> (decision: Option<crate::root_transition::Replay>)
     ensures decision.is_some() == (observed == Some(held)
-        && replacement.generation.value() as int == prior.generation.value() as int + 1),
+        && receipt.binding().0.generation.value() as int == prior.generation.value() as int + 1),
         decision matches Some(result) ==> {
             &&& (result is Apply) == (recovered == Some(prior))
-            &&& (result is AlreadyPublished) == (recovered == Some(replacement))
-            &&& (result is Conflict) == (recovered != Some(prior) && recovered != Some(replacement))
+            &&& (result is AlreadyPublished) == (recovered == Some(receipt.binding().0))
+            &&& (result is Conflict) == (recovered != Some(prior) && recovered != Some(receipt.binding().0))
         },
 {
     use crate::root_transition::{self, matches_root};
+    let replacement = receipt.complete(
+        |root:crate::RootState,_:u64| -> (out:crate::RootState)
+            ensures out == root,
+        { root },
+    );
     if !crate::RootState::matches_entry(Some(held), observed)
         || !root_transition::valid_successor(Some(prior), replacement) {
         return None;

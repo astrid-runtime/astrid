@@ -471,13 +471,11 @@ where
                 self.encode_transaction(principal.clone(), header.clone(), None, records)?;
             match self.engine.commit_root(transaction) {
                 Ok(outcome) => {
-                    self.finish_catalog_commit(principal, header, outcome.root(), epoch);
-                    self.mark_verified(principal, verified);
-                    return Ok(ContentWriteOutcome::new(
-                        descriptor,
-                        outcome.root(),
-                        outcome.objects_inserted(),
-                    ));
+                    return Ok(outcome.complete(|root, objects_inserted| {
+                        self.finish_catalog_commit(principal, header, root, epoch);
+                        self.mark_verified(principal, verified);
+                        ContentWriteOutcome::new(descriptor, root, objects_inserted)
+                    }));
                 },
                 Err(PrincipalProjectionError::Model(ModelError::RootConflict { .. })) => {},
                 Err(error) => return Err(error.into()),

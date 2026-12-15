@@ -25,6 +25,14 @@ impl CommitOutcome {
         }
     }
 
+    /// Complete an upper-layer write using this exact published root and count.
+    pub(crate) fn complete<T,F:FnOnce(RootState,u64)->T>(self,finish:F) -> (out:T)
+        requires finish.requires(self.binding()),
+        ensures finish.ensures(self.binding(),out),
+    {
+        finish(self.root,self.objects_inserted)
+    }
+
     /// Return the newly visible principal root.
     #[must_use]
     pub const fn root(self) -> (root:RootState)

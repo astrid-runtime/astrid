@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "content acknowledgement substitutes the committed object count",
+        Path("crates/astrid-storage/src/engine/commit_outcome.rs"),
+        lambda source: replace_once(
+            source,
+            "        finish(self.root,self.objects_inserted)",
+            "        finish(self.root,0)",
+        ),
+    )
+    yield (
         "mount filesystem completion omits dirty accounting",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
         lambda source: replace_once(
