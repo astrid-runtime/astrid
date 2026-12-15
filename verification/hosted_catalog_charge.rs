@@ -458,4 +458,28 @@ fn lookup_decoded_predecessor<L,F,Q,Fetch,Decode>(
     out
 }
 
+/// Two completed child results collapse to the exact parent's row.
+fn fold_validated_children<V>(
+    results:&mut std::collections::BTreeMap<crate::ObjectId,V>,
+    left:crate::ObjectId,right:crate::ObjectId,parent:crate::ObjectId,
+    combine:impl FnOnce(V,V)->V,
+) -> (out:bool)
+    requires vstd::std_specs::btree::btree_map_inv(old(results)),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        left != right,
+        old(results)@.contains_key(left) && old(results)@.contains_key(right) ==>
+            combine.requires((old(results)@[left],old(results)@[right])),
+    ensures vstd::std_specs::btree::btree_map_inv(final(results)),
+        out == (old(results)@.contains_key(left) && old(results)@.contains_key(right)),
+        out ==> exists|row:V| #[trigger] combine.ensures((old(results)@[left],old(results)@[right]),row)
+            && final(results)@ == old(results)@.remove(right).remove(left).insert(parent,row),
+        !out ==> final(results)@ == old(results)@.remove(right),
+{
+    let Some(r) = crate::catalog_leaf_reference::take_validation(results,right) else {return false};
+    let Some(l) = crate::catalog_leaf_reference::take_validation(results,left) else {return false};
+    let row = combine(l,r);
+    crate::catalog_leaf_reference::record_validation(results,parent,row);
+    true
+}
+
 }
