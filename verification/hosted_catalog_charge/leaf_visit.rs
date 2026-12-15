@@ -65,7 +65,7 @@ fn enter_recorded_leaf<N,L,F,D,P,A,E>(
             { Ok(record) },
         )?;
         assert(leaf.ensures((root.object,),Ok(row)));
-        let (_,range) = super::validate_catalog_leaf(&row,catalog_version,file_version,root.summary,decode,file,profile)
+        let (_,range) = super::validate_catalog_leaf(&row,catalog_version,file_version,root,decode,file,profile)
             .ok_or(missing)?;
         Ok(range)
     };

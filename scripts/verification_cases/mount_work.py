@@ -60,15 +60,6 @@ def consumer_defects():
         ),
     )
     yield (
-        "catalog leaf admission substitutes a different file ID",
-        Path("verification/hosted_catalog_charge.rs"),
-        lambda source: replace_once(
-            source,
-            "        crate::catalog_leaf_reference::check_leaf_entry(expected,&name,file,logical,check)",
-            "        crate::catalog_leaf_reference::check_leaf_entry(expected,&name,crate::ObjectId::new([0;32]),logical,check)",
-        ),
-    )
-    yield (
         "catalog node dispatch skips the typed record check",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference/node.rs"),
         lambda source: replace_once(

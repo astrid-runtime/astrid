@@ -512,7 +512,7 @@ fn fold_catalog_ranges<T>(
 /// Account a named catalog leaf only after its exact file descriptor agrees.
 fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
     leaf:&crate::ObjectRecord,catalog_version:crate::ObjectFormatVersion,version:crate::ObjectFormatVersion,
-    expected:CatalogSummary,decode:Decode,load:Load,profile:Profile,
+    root:crate::catalog_summary::CatalogRoot,decode:Decode,load:Load,profile:Profile,
 ) -> (out:Option<(crate::ObjectId,crate::catalog_summary::ValidatedRange<crate::ContentName>)>)
     where Decode:for<'a> FnOnce(&'a [u8])->Option<&'a str>,
         Load:FnOnce(crate::ObjectId)->Result<crate::ObjectRecord,E>,
@@ -526,7 +526,7 @@ fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
         &&& leaf.contents().5 is Metadata
         &&& catalog_leaf_file(*leaf,&range.min,file)
         &&& range.min.spelling() == range.max.spelling()
-        &&& range.summary == expected
+        &&& range.summary == root.summary
         &&& range.summary.logical_bytes == logical && range.summary.entries == 1
         &&& range.summary.quota_bytes == logical + vstd::utf8::encode_utf8(range.min.spelling()).len()
         &&& exists|record:crate::ObjectRecord,h:crate::file_wire::Header,p:P|
@@ -536,13 +536,7 @@ fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
             && profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p))
     },
 {
-    let Ok(crate::catalog_leaf_reference::NodeFields::Leaf(spelling,file,logical)) =
-        crate::catalog_leaf_reference::decode_node_fields(leaf,catalog_version)
-        else { return None; };
-    let name = crate::ContentName::from_encoded_bytes(spelling,decode).ok()?;
-    assert(catalog_leaf_file(*leaf,&name,file));
     let check = |id:crate::ObjectId,len:u64| -> (out:Result<(),crate::file_wire::LengthError<E,E>>)
-        requires id == file, len == logical,
         ensures out.is_ok() ==> exists|r:crate::ObjectRecord,h:crate::file_wire::Header,p:P|
             #![trigger load.ensures((id,),Ok(r)),h.wire(),profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p))]
             load.ensures((id,),Ok(r)) && crate::file_wire::file_record(r,version)
@@ -550,8 +544,10 @@ fn validate_catalog_leaf<Decode,Load,Profile,P,E>(
             && profile.ensures((h.minimum,h.average,h.maximum,h.seed),Ok(p)),
     { crate::file_wire::check_length(id,len,version,load,profile) };
     let Ok(crate::catalog_leaf_reference::CheckedEnter::Leaf(range)) =
-        crate::catalog_leaf_reference::check_leaf_entry(expected,&name,file,logical,check)
+        crate::catalog_leaf_reference::check_node_entry(root,leaf,catalog_version,decode,check)
         else { return None; };
+    let file = crate::catalog_leaf_reference::file_target(leaf)?;
+    assert(catalog_leaf_file(*leaf,&range.min,file));
     Some((file,range))
 }
 

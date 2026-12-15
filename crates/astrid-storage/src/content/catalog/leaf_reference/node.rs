@@ -94,7 +94,9 @@ pub(in super::super) fn check_node_entry<Decode,File,E>(
                 &&& fields.3[0].fields().0 == b"file"@ && fields.3[0].fields().2 is Owns
                 &&& vstd::utf8::encode_utf8(range.min.spelling()) == bytes.subrange(17,bytes.len() as int)
                 &&& range.min.spelling() == range.max.spelling() && range.summary == root.summary
-                &&& range.summary.logical_bytes == fields.4
+                &&& range.summary.logical_bytes == fields.4 && range.summary.entries == 1
+                &&& range.summary.quota_bytes == fields.4 + vstd::utf8::encode_utf8(range.min.spelling()).len()
+                &&& vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(1,9)) == fields.4
                 &&& file_check.ensures((file,fields.4),Ok(()))
             },
             Ok(CheckedEnter::Branch((left,right,bit))) =>
