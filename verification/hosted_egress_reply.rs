@@ -191,6 +191,29 @@ fn insert_guarded_session_endpoint(
     )
 }
 
+/// The profile's paired-device check must admit both stamps before the
+/// session callback can report an installation result for the selected grant.
+fn insert_under_profile_devices(
+    current_devices:[bool;2], retired:Option<u64>, guard:u64, grant:SessionGrant,
+    write_fails:bool,
+) -> (out:Option<Result<(u64,SessionGrant),u64>>)
+    ensures out == if current_devices[0] && current_devices[1] {
+        Some(if retired==Some(grant.0) { Err(1) }
+            else if write_fails { Err(2) } else { Ok((guard,grant)) })
+    } else { None },
+{
+    crate::profile_command::on_current_profile(
+        current_devices, [false,true],
+        |profile:&[bool;2], responder:bool| -> (current:bool)
+            ensures current == if responder { profile[1] } else { profile[0] },
+        { if responder { profile[1] } else { profile[0] } },
+        |_: [bool;2]| -> (result:Result<(u64,SessionGrant),u64>)
+            ensures result == if retired==Some(grant.0) { Err(1) }
+                else if write_fails { Err(2) } else { Ok((guard,grant)) },
+        { insert_guarded_session_endpoint(retired,guard,grant,write_fails,1,2) },
+    )
+}
+
 type SessionTarget = egress_reply::GrantTarget<u64,u64,u64>;
 
 struct GuardedGrants {
