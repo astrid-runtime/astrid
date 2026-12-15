@@ -208,8 +208,8 @@ def consumer_defects():
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
             source,
-            "            Self::Exit(id,node) => exit(state,id,node),",
-            "            Self::Exit(id,node) => exit(state,ObjectId::new([0;32]),node),",
+            "ValidationVisit::Exit(parent,children) => match state.finish_branch(parent,children)",
+            "ValidationVisit::Exit(parent,children) => match state.finish_branch(ObjectId::new([0;32]),children)",
         ),
     )
     yield (

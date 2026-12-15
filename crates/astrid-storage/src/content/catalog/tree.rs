@@ -12,8 +12,8 @@ use super::leaf_reference::{
     BRANCH_BYTES, BRANCH_TAG, BranchChildren, BranchDecodeError, BranchEntryError, BranchExitError,
     CatalogDriver, CatalogState, CheckedEnter, EnterError, LEAF_FIXED_BYTES, LEAF_TAG,
     LeafDecodeError, LeafEntryError, LoadEntryError, LookupStep, NodeDecodeError, NodeEntryError,
-    NodeFields, RootValidationError, ValidationDriver, ValidationError, apply_catalog_enter,
-    lookup_step, validate_from_driver,
+    NodeFields, RootValidationError, ValidationDriver, ValidationError, VisitError,
+    apply_catalog_visit, lookup_step, validate_from_driver,
 };
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
@@ -444,13 +444,19 @@ where
         visit: ValidationVisit,
         pending: &mut Vec<ValidationVisit>,
     ) -> Result<(), Self::Error> {
-        visit.dispatch(
-            (&mut self.state, pending, &mut *self.load),
-            |(state, pending, load), current, parent_bit| {
-                validate_enter(current, parent_bit, load, state, pending)
+        apply_catalog_visit(&mut self.state, pending, visit, |root| {
+            check_enter(root, &mut *self.load)
+        })
+        .map_err(|error| match error {
+            VisitError::Enter(object, error) => match error {
+                EnterError::Repeated => {
+                    invalid(object, "content catalog reuses a node or contains a cycle")
+                },
+                EnterError::Check(error) => error,
+                EnterError::Split => invalid(object, "content catalog branch bits do not increase"),
             },
-            |(state, _, _), object, children| validate_exit(object, children, state),
-        )
+            VisitError::Exit(object, error) => branch_exit_error(object, error),
+        })
     }
 }
 
@@ -461,29 +467,6 @@ where
     fn into_results(self) -> BTreeMap<ObjectId, ValidatedRange> {
         self.state.into_results()
     }
-}
-
-fn validate_enter(
-    current: CatalogRoot,
-    parent_bit: Option<u64>,
-    load: &mut impl FnMut(ObjectId) -> Result<ObjectRecord, PrincipalContentError>,
-    state: &mut CatalogState,
-    stack: &mut Vec<ValidationVisit>,
-) -> Result<(), PrincipalContentError> {
-    apply_catalog_enter(state, stack, current, parent_bit, |root| {
-        check_enter(root, load)
-    })
-    .map_err(|error| match error {
-        EnterError::Repeated => invalid(
-            current.object,
-            "content catalog reuses a node or contains a cycle",
-        ),
-        EnterError::Check(error) => error,
-        EnterError::Split => invalid(
-            current.object,
-            "content catalog branch bits do not increase",
-        ),
-    })
 }
 
 fn check_enter(
@@ -530,28 +513,14 @@ fn check_enter(
     })
 }
 
-fn validate_exit(
-    object: ObjectId,
-    children: BranchChildren,
-    state: &mut CatalogState,
-) -> Result<(), PrincipalContentError> {
-    state
-        .finish_branch(object, children)
-        .map_err(|error| match error {
-            BranchExitError::MissingRight => {
-                invalid(object, "content catalog right child is missing")
-            },
-            BranchExitError::MissingLeft => {
-                invalid(object, "content catalog left child is missing")
-            },
-            BranchExitError::ChildTotals => {
-                invalid(object, "content catalog child totals disagree")
-            },
-            BranchExitError::Partition => {
-                invalid(object, "content catalog branch is not canonical")
-            },
-            BranchExitError::Overflow => PrincipalContentError::AccountingOverflow,
-        })
+fn branch_exit_error(object: ObjectId, error: BranchExitError) -> PrincipalContentError {
+    match error {
+        BranchExitError::MissingRight => invalid(object, "content catalog right child is missing"),
+        BranchExitError::MissingLeft => invalid(object, "content catalog left child is missing"),
+        BranchExitError::ChildTotals => invalid(object, "content catalog child totals disagree"),
+        BranchExitError::Partition => invalid(object, "content catalog branch is not canonical"),
+        BranchExitError::Overflow => PrincipalContentError::AccountingOverflow,
+    }
 }
 
 fn validate_file_length(

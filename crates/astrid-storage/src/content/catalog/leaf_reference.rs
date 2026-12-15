@@ -376,29 +376,10 @@ pub(super) fn enter_node(
 }
 
 /// Work on the exact entering or exiting node of catalog validation.
+#[derive(Clone,Copy)]
 pub(super) enum ValidationVisit<R,N> {
     Enter(R,Option<u64>),
     Exit(ObjectId,N),
-}
-
-impl<R,N> ValidationVisit<R,N> {
-    /// Pass the payload of the selected visit to its phase handler.
-    pub(super) fn dispatch<S,E,F,G>(self,state:S,enter:F,exit:G) -> (out:Result<(),E>)
-        where F:FnOnce(S,R,Option<u64>)->Result<(),E>, G:FnOnce(S,ObjectId,N)->Result<(),E>,
-        requires match self {
-            Self::Enter(root,bit) => enter.requires((state,root,bit)),
-            Self::Exit(id,node) => exit.requires((state,id,node)),
-        },
-        ensures match self {
-            Self::Enter(root,bit) => enter.ensures((state,root,bit),out),
-            Self::Exit(id,node) => exit.ensures((state,id,node),out),
-        },
-    {
-        match self {
-            Self::Enter(root,bit) => enter(state,root,bit),
-            Self::Exit(id,node) => exit(state,id,node),
-        }
-    }
 }
 
 /// Take only the next pending visit in the traversal's depth-first order.
@@ -607,6 +588,7 @@ pub(super) fn finish_catalog_validation<V,T>(
         .ok_or(RootValidationError::Incomplete)
 }
 
+#[derive(Clone,Copy)]
 pub(super) enum BranchExitError {
     MissingRight,
     MissingLeft,
@@ -845,6 +827,66 @@ pub(super) fn apply_catalog_enter<E,Check>(
         },
     }
     Ok(())
+}
+
+pub(super) enum VisitError<E> {
+    Enter(ObjectId,EnterError<E>),
+    Exit(ObjectId,BranchExitError),
+}
+
+/// Apply the state transition for the exact visit selected by the driver.
+pub(super) fn apply_catalog_visit<E,Check>(
+    state:&mut CatalogState,pending:&mut Vec<CatalogVisit>,visit:CatalogVisit,check:Check,
+) -> (out:Result<(),VisitError<E>>)
+    where Check:FnOnce(CatalogRoot)->Result<CheckedEnter,E>,
+    requires old(state).valid(), vstd::laws_cmp::obeys_cmp::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        match visit {
+            ValidationVisit::Enter(root,_) => !old(state).seen().contains(root.object)
+                ==> check.requires((root,)),
+            ValidationVisit::Exit(_,_) => true,
+        },
+    ensures final(state).valid(),
+        out is Ok ==> match visit {
+            ValidationVisit::Enter(root,parent_bit) =>
+                !old(state).seen().contains(root.object)
+                && final(state).seen() == old(state).seen().insert(root.object)
+                && ((exists|range:Range| #[trigger] check.ensures((root,),Ok(CheckedEnter::Leaf(range)))
+                    && final(state).results() == old(state).results().insert(root.object,range)
+                    && final(pending)@ == old(pending)@)
+                || (exists|left:CatalogRoot,right:CatalogRoot,bit:u64|
+                    #[trigger] check.ensures((root,),Ok(CheckedEnter::Branch((left,right,bit))))
+                    && (parent_bit matches Some(previous) ==> previous < bit)
+                    && final(state).results() == old(state).results()
+                    && final(pending)@ == old(pending)@.push(ValidationVisit::Exit(root.object,(left,right,bit)))
+                        .push(ValidationVisit::Enter(right,Some(bit))).push(ValidationVisit::Enter(left,Some(bit))))),
+            ValidationVisit::Exit(parent,(left,right,bit)) => {
+                let before = old(state).results();
+                let l = before[left.object];
+                let r = before[right.object];
+                let joined = final(state).results()[parent];
+                &&& final(pending)@ == old(pending)@ && final(state).seen() == old(state).seen()
+                &&& left.object != right.object && before.contains_key(left.object) && before.contains_key(right.object)
+                &&& l.summary == left.summary && r.summary == right.summary
+                &&& canonical_partition(bit,&l,&r)
+                &&& final(state).results() == before.remove(right.object).remove(left.object).insert(parent,joined)
+                &&& joined.min == l.min && joined.max == r.max
+                &&& joined.summary.logical_bytes == l.summary.logical_bytes + r.summary.logical_bytes
+                &&& joined.summary.quota_bytes == l.summary.quota_bytes + r.summary.quota_bytes
+                &&& joined.summary.entries == l.summary.entries + r.summary.entries
+            },
+        },
+{
+    match visit {
+        ValidationVisit::Enter(root,bit) => match apply_catalog_enter(state,pending,root,bit,check) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(VisitError::Enter(root.object,error)),
+        },
+        ValidationVisit::Exit(parent,children) => match state.finish_branch(parent,children) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(VisitError::Exit(parent,error)),
+        },
+    }
 }
 
 pub(super) enum ValidationError<E> {
