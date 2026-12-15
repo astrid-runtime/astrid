@@ -170,11 +170,32 @@ struct ReadBoundarySpy<F> {
     writes: Arc<AtomicU64>,
 }
 
+struct ReadBoundaryFile<F> {
+    inner: F,
+    reads: Arc<AtomicU64>,
+}
+
+impl<F: super::filesystem::MountedFile> super::filesystem::MountedFile for ReadBoundaryFile<F> {
+    fn descriptor(&self) -> astrid_storage::content::ContentDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn read_range(&self, _offset: u64, _length: u64) -> Result<Vec<u8>, FilesystemError> {
+        self.reads.fetch_add(1, Ordering::AcqRel);
+        Err(FilesystemError::Staging(
+            "held-file read reached before size preflight".to_owned(),
+        ))
+    }
+}
+
 impl<F: CallbackFilesystem> CallbackFilesystem for ReadBoundarySpy<F> {
-    type File = F::File;
+    type File = ReadBoundaryFile<F::File>;
 
     fn open_read(&self, path: &FilesystemPath) -> Result<Self::File, FilesystemError> {
-        self.inner.open_read(path)
+        Ok(ReadBoundaryFile {
+            inner: self.inner.open_read(path)?,
+            reads: Arc::clone(&self.reads),
+        })
     }
 
     fn stat(&self, path: &FilesystemPath) -> Result<FilesystemEntry, FilesystemError> {

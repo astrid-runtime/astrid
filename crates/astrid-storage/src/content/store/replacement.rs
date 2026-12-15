@@ -25,13 +25,20 @@ where
         source: R,
     ) -> Result<ContentWriteOutcome, PrincipalContentError> {
         let profile = ChunkingProfile::ASTRID_V1;
-        let (verified, records) =
-            if let Some((bound, limit)) = self.quota_staging_bound(principal)? {
-                self.stage_deferred_bounded(source, profile, bound, limit)?
-            } else {
-                self.stage_deferred(source, profile)?
-            };
-        self.publish_deferred_expected(principal, name, verified, &records, Some(expected_file))
+        if let Some((bound, limit)) = self.quota_staging_bound(principal)? {
+            let (verified, records) = self.stage_deferred_bounded(source, profile, bound, limit)?;
+            self.publish_deferred_expected(principal, name, verified, &records, Some(expected_file))
+        } else {
+            let (verified, inserted) = self.stage_streaming(source, profile)?;
+            self.publish(
+                principal,
+                name,
+                verified,
+                None,
+                inserted,
+                Some(expected_file),
+            )
+        }
     }
 
     /// Open one named value for repeated verified reads.

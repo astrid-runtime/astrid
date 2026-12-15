@@ -224,7 +224,14 @@ where
             profile,
             bytes,
         )?;
-        self.publish(principal, name, built.verified_content(), Some(&built), 0)
+        self.publish(
+            principal,
+            name,
+            built.verified_content(),
+            Some(&built),
+            0,
+            None,
+        )
     }
 
     /// Stream bytes under `name` using Astrid's pinned chunking profile.
@@ -269,7 +276,7 @@ where
             self.publish_deferred(principal, name, verified, &records)
         } else {
             let (verified, objects_inserted) = self.stage_streaming(source, profile)?;
-            self.publish(principal, name, verified, None, objects_inserted)
+            self.publish(principal, name, verified, None, objects_inserted, None)
         }
     }
 
@@ -325,12 +332,18 @@ where
         verified: VerifiedContent,
         built: Option<&BuiltContent>,
         staged_objects_inserted: u64,
+        expected_file: Option<ObjectId>,
     ) -> Result<ContentWriteOutcome, PrincipalContentError> {
         let descriptor = verified.descriptor();
         loop {
             let epoch = self.validated_kv.memo_epoch();
             let mut header = self.header_at_epoch(principal, epoch)?.as_ref().clone();
             let previous = self.catalog_lookup(principal, header.catalog, name)?;
+            if let Some(expected) = expected_file
+                && previous.is_none_or(|entry| entry.file != expected)
+            {
+                return Err(PrincipalContentError::BatchPreconditionFailed);
+            }
             if previous.is_some_and(|entry| entry.file == descriptor.file()) {
                 let root = header.root.ok_or_else(|| {
                     invalid(

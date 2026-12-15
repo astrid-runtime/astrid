@@ -88,6 +88,11 @@ fn exact_append_refuses_a_different_file_with_the_same_length() {
 
 #[test]
 fn conditional_stream_replacement_keeps_a_same_length_peer_write() {
+    assert_conditional_stream_replacement(None);
+    assert_conditional_stream_replacement(Some(128));
+}
+
+fn assert_conditional_stream_replacement(quota: Option<u64>) {
     use std::io::{self, Read};
 
     struct OnRead<F, R>(Option<F>, R);
@@ -101,7 +106,13 @@ fn conditional_stream_replacement_keeps_a_same_length_peer_write() {
     }
 
     let engine = Arc::new(InMemoryEngine::new(Blake3ObjectIdentityV1));
-    let store = PrincipalContentStore::from_engine(Arc::clone(&engine));
+    let store = match quota {
+        Some(limit) => PrincipalContentStore::from_engine_with_quota(
+            Arc::clone(&engine),
+            Arc::new(move |_: &String| Ok(Some(limit))),
+        ),
+        None => PrincipalContentStore::from_engine(Arc::clone(&engine)),
+    };
     let owner = "alice".to_owned();
     let name = ContentName::new("file").unwrap();
     store.put(&owner, &name, b"base").unwrap();
