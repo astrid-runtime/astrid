@@ -41,6 +41,24 @@ fn dns_handoff(addresses:Vec<u128>, dropped:bool)
     }
 }
 
+/// Observe two ordered candidates, retaining only those the policy admits.
+fn filter_dns_pair(first:u128, first_safe:bool, second:u128, second_safe:bool)
+    -> (out:Result<Vec<u128>,u8>)
+    ensures if first_safe || second_safe {
+        out matches Ok(selected) && selected@ == (
+            (if first_safe { seq![first] } else { Seq::<u128>::empty() })
+            + (if second_safe { seq![second] } else { Seq::<u128>::empty() })
+        )
+    } else { out == Err(1u8) },
+{
+    let mut selected = Vec::new();
+    let kept_first = http_hop::retain_address(&mut selected,first,
+        |_:u128| -> (keep:bool) ensures keep == first_safe, { first_safe });
+    let kept_second = http_hop::retain_address(&mut selected,second,
+        |_:u128| -> (keep:bool) ensures keep == second_safe, { second_safe });
+    dns_handoff(selected,!kept_first || !kept_second)
+}
+
 fn buffered_receipt(body: Vec<u8>, device_live: bool, invocation_live: bool,
     transport: Result<(),u8>, closed:u8) -> (out:Result<Vec<u8>,u8>)
     ensures

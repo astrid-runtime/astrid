@@ -45,6 +45,23 @@ pub(super) fn admit<M:Copy,U:Copy,G,E,F:FnOnce(M,U)->Result<G,E>>(
     Ok((Admitted { method, url },grant))
 }
 
+/// Retain one exact address only when policy admits it, preserving the prefix.
+pub(super) fn retain_address<A:Copy,Safe:FnOnce(A)->bool>(
+    selected:&mut Vec<A>, address:A, safe:Safe,
+) -> (retained:bool)
+    requires safe.requires((address,)),
+    ensures
+        safe.ensures((address,),retained),
+        final(selected)@ == if retained { old(selected)@.push(address) } else { old(selected)@ },
+{
+    let permitted = safe(address);
+    assert(safe.ensures((address,),permitted));
+    if permitted {
+        selected.push(address);
+    }
+    permitted
+}
+
 /// Distinguish an empty lookup from a lookup whose candidates were all refused.
 pub(super) enum DnsRefusal { Empty, Blocked }
 

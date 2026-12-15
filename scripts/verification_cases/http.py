@@ -384,6 +384,13 @@ def defects():
         lambda s: replace_once(s, "out matches Ok(selected) && selected@ == addresses@", "out.is_ok()"),
         hop_trace,
     )
+    yield (
+        "HTTP resolver can retain an address the policy refused", hop,
+        lambda s: replace_once(
+            s, "if permitted {\n        selected.push(address);", "if !permitted {\n        selected.push(address);",
+        ),
+        hop,
+    )
     body = Path("crates/astrid-capsule/src/engine/wasm/host/http/body.rs")
     for name, original, changed in [
         ("loses its captured origin", "read.parts() == (source, outcome)", "read.parts().1 == outcome"),

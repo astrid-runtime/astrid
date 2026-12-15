@@ -122,11 +122,8 @@ pub(super) fn filter_safe_addrs(
     let mut safe = Vec::new();
     let mut saw_unsafe = false;
     for addr in addrs {
-        if is_safe_ip(addr.ip()) {
-            safe.push(addr);
-        } else {
-            saw_unsafe = true;
-        }
+        saw_unsafe |=
+            !super::hop::retain_address(&mut safe, addr, |address| is_safe_ip(address.ip()));
     }
     (safe, saw_unsafe)
 }
