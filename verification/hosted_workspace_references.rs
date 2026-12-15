@@ -153,6 +153,19 @@ fn sampled_header<P:Ord,H,E,L,D>(roots:&std::collections::BTreeMap<P,crate::Root
     crate::header_cache::read(owner,root,lookup,decode)
 }
 
+/// A cache offer preserves the catalog attached to this owner and committed root.
+fn retain_sampled_catalog<S>(
+    owner:&u64, published:crate::RootState, catalog:Option<ObjectId>, store:S,
+    canonical:Ghost<spec_fn(u64,crate::RootState)->Option<ObjectId>>,
+) -> (out:bool)
+    where S:FnOnce(&u64,ObjectId,(Option<crate::RootState>,Option<ObjectId>))->bool,
+    requires catalog == (canonical@)(*owner,published),
+        store.requires((owner,published.commit,(Some(published),catalog))),
+    ensures store.ensures((owner,published.commit,(Some(published),(canonical@)(*owner,published))),out),
+{
+    crate::header_cache::retain(owner,published,(Some(published),catalog),store)
+}
+
 /// Each attempted mutation immediately follows its own sample. Only an explicit
 /// commit conflict may be followed by another sample in the same operation.
 fn checked_retry<P,I:Copy,H,T,E,B:crate::workspace_retry::Backend<P,I,H,T,E>>(b:&mut B,owner:&P,id:I) -> (out:Result<T,E>)
