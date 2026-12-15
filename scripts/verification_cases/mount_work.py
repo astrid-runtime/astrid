@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog traversal loads the parent instead of the selected child",
+        Path("verification/hosted_catalog_charge.rs"),
+        lambda source: replace_once(
+            source,
+            "let record = load(owner,child)?;",
+            "let record = load(owner,root)?;",
+        ),
+    )
+    yield (
         "catalog branch witness routes using a different bit than stored",
         Path("verification/hosted_catalog_charge.rs"),
         lambda source: replace_once(
