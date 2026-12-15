@@ -631,17 +631,23 @@ fn replay_checkpoint_tail(
             |record| {
                 // Tail headers describe new state. Authenticate write bytes
                 // as well as metadata before trusting their physical offsets.
-                if record.operation == Operation::Write {
-                    verify_tail_write_checksum(file, record, &mut write_buffer)?;
-                }
-                let payload = read_record_payload(file, record)?;
-                if record.operation == Operation::Commit
-                    && payload.as_ref().is_some_and(|bytes| !bytes.is_empty())
-                {
-                    return Err(invalid_transition(
-                        "volume checkpoint tail contains a later snapshot",
-                    ));
-                }
+                let payload = footer::tail_payload(
+                    record,
+                    record.operation == Operation::Commit,
+                    |selected| {
+                        if selected.operation == Operation::Write {
+                            verify_tail_write_checksum(file, selected, &mut write_buffer)?;
+                        }
+                        Ok(())
+                    },
+                    |selected| read_record_payload(file, selected),
+                )
+                .map_err(|error| match error {
+                    footer::PayloadError::Snapshot => {
+                        invalid_transition("volume checkpoint tail contains a later snapshot")
+                    },
+                    footer::PayloadError::Io(error) => error,
+                })?;
                 apply_record(file, regions, record, payload.as_deref())
             },
         )

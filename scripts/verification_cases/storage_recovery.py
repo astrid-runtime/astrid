@@ -19,6 +19,7 @@ def consumer_defects():
         ("tail sequence", "if observed!=previous.saturating_add(1) {", "if observed<previous.saturating_add(1) {"),
         ("tail extent", "if end>limit {", "if end<limit {"),
         ("tail application", "Err(error)=>Err(ReplayError::Apply(error)),", "Err(_)=>Ok((end,sequence)),"),
+        ("tail snapshot refusal", "Some(bytes) if commits && !bytes.is_empty()", "Some(bytes) if !commits && !bytes.is_empty()"),
     ]:
         yield (
             f"hosted volume footer loses {label}", footer,
