@@ -7,11 +7,11 @@ from .common import LEASE_CALLBACK, replace_once
 def consumer_defects():
     yield (
         "recorded catalog branch schedules unrelated exit children",
-        Path("verification/hosted_catalog_charge.rs"),
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(
             source,
-            "    enter_catalog_branch(stack,seen,left,right,(left,right,bit),bit)",
-            "    enter_catalog_branch(stack,seen,left,right,(right,right,bit),bit)",
+            "        ValidationVisit::Exit(parent.object,(left,right,bit)),",
+            "        ValidationVisit::Exit(parent.object,(right,right,bit)),",
         ),
     )
     yield (

@@ -704,9 +704,9 @@ proof fn append_catalog_visit<R,N>(
 type CatalogVisit<N> = crate::catalog_leaf_reference::ValidationVisit<crate::catalog_summary::CatalogRoot,N>;
 
 /// A branch visit enrolls its own object before adding the child work.
-fn enter_catalog_branch<N>(
-    stack:&mut Vec<CatalogVisit<N>>, seen:&mut std::collections::BTreeSet<crate::ObjectId>,
-    left:crate::catalog_summary::CatalogRoot,right:crate::catalog_summary::CatalogRoot,node:N,bit:u64,
+fn enter_catalog_branch(
+    stack:&mut Vec<CatalogVisit<BranchChildren>>, seen:&mut std::collections::BTreeSet<crate::ObjectId>,
+    left:crate::catalog_summary::CatalogRoot,right:crate::catalog_summary::CatalogRoot,bit:u64,
 ) -> (out:bool)
     requires old(stack)@.len() > 0, old(stack)@.last() is Enter,
         vstd::std_specs::btree::btree_set_inv(old(seen)),
@@ -717,7 +717,7 @@ fn enter_catalog_branch<N>(
                 &&& final(seen)@ == old(seen)@.insert(root.object)
                 &&& out == (!old(seen)@.contains(root.object) && (parent matches Some(p) ==> p < bit))
                 &&& if out {
-                    walk_transition(old(stack)@,WalkEvent::Branch(root,parent,left,right,root.object,node,bit),final(stack)@)
+                    walk_transition(old(stack)@,WalkEvent::Branch(root,parent,left,right,root.object,(left,right,bit),bit),final(stack)@)
                 } else { final(stack)@ == old(stack)@.drop_last() }
             },
             _ => false,
@@ -726,14 +726,8 @@ fn enter_catalog_branch<N>(
     let Some(visit) = crate::catalog_leaf_reference::next_validation(stack) else { unreachable!() };
     let crate::catalog_leaf_reference::ValidationVisit::Enter(root,parent) = visit else { unreachable!() };
     if !crate::catalog_leaf_reference::enter_node(seen,root.object) { return false; }
-    if !crate::catalog_leaf_reference::advances_bit(parent,bit) { return false; }
-    crate::catalog_leaf_reference::push_branch(
-        stack,
-        crate::catalog_leaf_reference::ValidationVisit::Enter(left,Some(bit)),
-        crate::catalog_leaf_reference::ValidationVisit::Enter(right,Some(bit)),
-        crate::catalog_leaf_reference::ValidationVisit::Exit(root.object,node),
-    );
-    assert(walk_transition(old(stack)@,WalkEvent::Branch(root,parent,left,right,root.object,node,bit),stack@));
+    if !crate::catalog_leaf_reference::schedule_validation_branch(stack,root,parent,left,right,bit) { return false; }
+    assert(walk_transition(old(stack)@,WalkEvent::Branch(root,parent,left,right,root.object,(left,right,bit),bit),stack@));
     true
 }
 
@@ -783,7 +777,7 @@ fn enter_catalog_leaf<N,Check,E,T>(
     Ok(true)
 }
 
-type BranchChildren = (crate::catalog_summary::CatalogRoot,crate::catalog_summary::CatalogRoot,u64);
+use crate::catalog_leaf_reference::BranchChildren;
 
 /// Finish the exact scheduled parent using its two completed child slots.
 fn exit_catalog_branch(
@@ -877,7 +871,7 @@ fn enter_recorded_catalog_branch<Load>(
     let Some(right_summary) = crate::catalog_summary::decode_summary(bytes,33) else { return false; };
     let left = crate::catalog_summary::CatalogRoot::from_summary(left,left_summary);
     let right = crate::catalog_summary::CatalogRoot::from_summary(right,right_summary);
-    enter_catalog_branch(stack,seen,left,right,(left,right,bit),bit)
+    enter_catalog_branch(stack,seen,left,right,bit)
 }
 
 }

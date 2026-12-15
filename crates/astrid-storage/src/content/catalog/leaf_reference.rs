@@ -327,6 +327,30 @@ pub(super) fn push_branch<C>(
     stack.push(left);
 }
 
+pub(super) type BranchChildren = (CatalogRoot,CatalogRoot,u64);
+
+/// Enqueue exactly the decoded children and the matching postorder exit.
+pub(super) fn schedule_validation_branch(
+    stack:&mut Vec<ValidationVisit<CatalogRoot,BranchChildren>>,
+    parent:CatalogRoot,parent_bit:Option<u64>,left:CatalogRoot,right:CatalogRoot,bit:u64,
+) -> (scheduled:bool)
+    ensures scheduled == (parent_bit matches Some(previous) ==> previous < bit),
+        final(stack)@ == if scheduled {
+            old(stack)@.push(ValidationVisit::Exit(parent.object,(left,right,bit)))
+                .push(ValidationVisit::Enter(right,Some(bit)))
+                .push(ValidationVisit::Enter(left,Some(bit)))
+        } else { old(stack)@ },
+{
+    if !advances_bit(parent_bit,bit) { return false; }
+    push_branch(
+        stack,
+        ValidationVisit::Enter(left,Some(bit)),
+        ValidationVisit::Enter(right,Some(bit)),
+        ValidationVisit::Exit(parent.object,(left,right,bit)),
+    );
+    true
+}
+
 /// Record a completed validation under the node that produced it.
 pub(super) fn record_validation<V>(
     results:&mut std::collections::BTreeMap<ObjectId,V>,id:ObjectId,result:V,

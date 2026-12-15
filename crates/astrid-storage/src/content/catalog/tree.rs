@@ -8,7 +8,7 @@ use crate::storage_model::{
 
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
-use super::leaf_reference::{BranchExitError, LookupStep, lookup_step};
+use super::leaf_reference::{BranchChildren, BranchExitError, LookupStep, lookup_step};
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
 const CATALOG_VERSION: ObjectFormatVersion = match ObjectFormatVersion::new(2) {
@@ -90,7 +90,7 @@ enum BuildTask {
     Join(u64),
 }
 
-type ValidationVisit = super::leaf_reference::ValidationVisit<CatalogRoot, Node>;
+type ValidationVisit = super::leaf_reference::ValidationVisit<CatalogRoot, BranchChildren>;
 
 type ValidatedRange = super::summary::ValidatedRange<ContentName>;
 
@@ -420,7 +420,7 @@ fn validate_catalog_root(
             |(seen, stack, values, load), current, parent_bit| {
                 validate_enter(current, parent_bit, load, seen, stack, values)
             },
-            |(_, _, values, _), object, node| validate_exit(object, &node, values),
+            |(_, _, values, _), object, children| validate_exit(object, children, values),
         )?;
     }
     let validated = super::leaf_reference::take_validation(&mut values, root.object)
@@ -473,18 +473,14 @@ fn validate_enter(
         Node::Branch {
             bit, left, right, ..
         } => {
-            if !super::leaf_reference::advances_bit(parent_bit, *bit) {
+            if !super::leaf_reference::schedule_validation_branch(
+                stack, current, parent_bit, *left, *right, *bit,
+            ) {
                 return Err(invalid(
                     current.object,
                     "content catalog branch bits do not increase",
                 ));
             }
-            super::leaf_reference::push_branch(
-                stack,
-                ValidationVisit::Enter(*left, Some(*bit)),
-                ValidationVisit::Enter(*right, Some(*bit)),
-                ValidationVisit::Exit(current.object, node.clone()),
-            );
         },
     }
     Ok(())
@@ -492,16 +488,10 @@ fn validate_enter(
 
 fn validate_exit(
     object: ObjectId,
-    node: &Node,
+    (left, right, bit): BranchChildren,
     values: &mut BTreeMap<ObjectId, ValidatedRange>,
 ) -> Result<(), PrincipalContentError> {
-    let Node::Branch {
-        bit, left, right, ..
-    } = node
-    else {
-        return Err(invalid(object, "invalid content catalog traversal state"));
-    };
-    super::leaf_reference::finish_catalog_branch(values, object, *left, *right, *bit).map_err(
+    super::leaf_reference::finish_catalog_branch(values, object, left, right, bit).map_err(
         |error| match error {
             BranchExitError::MissingRight => {
                 invalid(object, "content catalog right child is missing")
