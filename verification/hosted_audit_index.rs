@@ -501,6 +501,65 @@ proof fn scoped_index_retains_physical_key(
     }
 }
 
+/// Carry a retained checkpoint or overlay key through the exact range
+/// selection, overlay merge, text collection and audit scope projection.
+fn scan_retained_audit_index_key<I,T,V,Read,Decode>(
+    checkpoint:Option<I>,read:Read,overlay:Option<&std::sync::Arc<crate::traversal::Node>>,
+    scope:&[u8],namespace:&str,prefix:&str,full_prefix:&str,
+    Ghost(logical):Ghost<Seq<u8>>,
+    Ghost(present):Ghost<spec_fn(crate::checkpoint_range::Page<I,T>)->bool>,
+    decode:Decode,
+) -> (out:Result<Vec<String>,u8>)
+    where Read:Fn(crate::checkpoint_range::Page<I,T>)->Result<crate::checkpoint_walk::Contents<I,T,V>,u8>,
+        Decode:Copy+Fn(&[u8])->Result<String,u8>,
+    requires
+        crate::hosted_checkpoint_walk::readable(read),
+        crate::traversal::ordered(crate::traversal::deref_option(overlay)),
+        vstd::laws_cmp::obeys_cmp::<Vec<u8>>(),
+        vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        scope.len() < usize::MAX,
+        forall|tail:&[u8]| #[trigger] decode.requires((tail,)),
+        full_prefix.spec_bytes() == namespace.spec_bytes()+prefix.spec_bytes(),
+        prefix.spec_bytes().len() <= logical.len(),
+        logical.take(prefix.spec_bytes().len() as int) == prefix.spec_bytes(),
+        vstd::utf8::is_char_boundary(namespace.spec_bytes()+logical,namespace.spec_bytes().len() as int),
+        ({
+            let address = scope@+seq![0u8]+(namespace.spec_bytes()+logical);
+            let start = scope@+seq![0u8]+full_prefix.spec_bytes();
+            match crate::traversal::lookup_spec(crate::traversal::deref_option(overlay),address) {
+                Some(value) => value.is_some(),
+                None => checkpoint matches Some(id)
+                    && present(crate::checkpoint_range::Page::Root(id))
+                    && forall|end:Seq<u8>| #[trigger] crate::encoding::exact_interval(start,end)
+                        ==> crate::hosted_checkpoint_walk::image(read,present,address,start,end),
+            }
+        }),
+    ensures out matches Ok(rows) ==> rows@.map_values(|k:String| vstd::utf8::encode_utf8(k@)).contains(logical),
+{
+    let (start,end,_) = crate::encoding::projection_range(scope,full_prefix.as_bytes());
+    let ghost address = scope@+seq![0u8]+(namespace.spec_bytes()+logical);
+    let ghost root = crate::traversal::deref_option(overlay);
+    let mut keys = crate::hosted_checkpoint_walk::scan_interval(checkpoint,&start,&end,read)?;
+    proof {
+        assert(crate::encoding::matches_prefix(address,start@)) by {
+            assert forall|i:int| 0 <= i < start.len() implies address[i] == #[trigger] start@[i] by {
+                let base = scope.len()+1+namespace.spec_bytes().len();
+                if i >= base {
+                    assert(logical[i-base] == prefix.spec_bytes()[i-base]);
+                }
+            }
+        }
+        assert(crate::encoding::range_contains(start@,end@,address));
+        if crate::traversal::lookup_spec(root,address).is_none() {
+            assert(crate::hosted_checkpoint_walk::image(read,present,address,start@,end@));
+            assert(keys.deep_view().get(address) == Some(true));
+        }
+    }
+    crate::hosted_overlay_range::apply_snapshot(overlay,&start,&end,&mut keys);
+    assert(keys.deep_view().get(address) == Some(true));
+    collect_visible_audit_index_key(&keys,scope,namespace,prefix,full_prefix,Ghost(logical),decode)
+}
+
 /// Compose the hosted KV text collector with the audit scope projection.
 /// A visible physical entry in the supplied range map reaches the caller
 /// as the complete logical audit index key.

@@ -54,6 +54,14 @@ def audit_index_binding():
     consumer = Path("verification/hosted_audit_index.rs")
     census = Path("crates/astrid-audit/src/storage/binding/census.rs")
     yield (
+        "audit native range can ignore the recovered overlay", consumer,
+        lambda text: replace_once(
+            text, "apply_snapshot(overlay,&start,&end,&mut keys);",
+            "apply_snapshot(None,&start,&end,&mut keys);",
+        ),
+        consumer,
+    )
+    yield (
         "audit native text collection can strip the wrong storage scope", consumer,
         lambda text: replace_once(
             text, "collect_text(keys,strip,decode,", "collect_text(keys,0,decode,",
