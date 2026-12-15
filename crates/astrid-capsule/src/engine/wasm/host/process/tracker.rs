@@ -16,25 +16,31 @@ const SIGKILL_GRACE_PERIOD: Duration = Duration::from_secs(2);
 
 type TrackedProcesses = HashMap<u32, (astrid_core::PrincipalId, Option<String>)>;
 
-/// The tracked pids whose call id is one of `call_ids`, in pid order.
+/// The tracked pids whose call id is one of `call_ids` and that belong to
+/// `requester`, in pid order.
 ///
 /// A child registered without a call id is never selected. Background
 /// children carry no call id, and one tracker can hold the children of
 /// several principals on a shared runtime, so selecting them would let one
 /// caller's cancel signal another principal's child. They are retired by
 /// [`ProcessTracker::cancel_for_principal`] and by the drop of their handle
-/// when the capsule unloads.
+/// when the capsule unloads. A matching call id selects a child only when it
+/// was registered under `requester`; `None` selects every principal and is
+/// meant for the system publisher, because a guest publish always stamps
+/// the principal it runs for.
 #[must_use]
 fn pids_with_call_id<'a>(
     entries: impl Iterator<Item = (&'a u32, &'a (astrid_core::PrincipalId, Option<String>))>,
     call_ids: &HashSet<&String>,
+    requester: Option<&astrid_core::PrincipalId>,
 ) -> Vec<u32> {
     let mut pids: Vec<u32> = entries
-        .filter_map(|(&pid, (_, stored_call_id))| {
-            stored_call_id
+        .filter_map(|(&pid, (creator, stored_call_id))| {
+            let call_id_matches = stored_call_id
                 .as_ref()
-                .is_some_and(|id| call_ids.contains(id))
-                .then_some(pid)
+                .is_some_and(|id| call_ids.contains(id));
+            let same_caller = requester.is_none_or(|requester| requester == creator);
+            (call_id_matches && same_caller).then_some(pid)
         })
         .collect();
     pids.sort_unstable();
@@ -111,11 +117,18 @@ impl ProcessTracker {
             .remove(&pid);
     }
 
-    /// Cancel processes whose call id is one of the given IDs.
+    /// Cancel the requester's processes whose call id is one of the given IDs.
     ///
-    /// Only an exact call-id match is selected. A child registered without a
-    /// call id is left alone; see [`pids_with_call_id`].
-    pub fn cancel_by_call_ids(&self, call_ids: &[String], handle: &tokio::runtime::Handle) {
+    /// Only an exact call-id match is selected, and only among the children
+    /// registered under `requester`. `None` selects every principal and is
+    /// meant for the system publisher. A child registered without a call id
+    /// is left alone; see [`pids_with_call_id`].
+    pub fn cancel_by_call_ids(
+        &self,
+        call_ids: &[String],
+        requester: Option<&astrid_core::PrincipalId>,
+        handle: &tokio::runtime::Handle,
+    ) {
         if call_ids.is_empty() {
             return;
         }
@@ -126,6 +139,7 @@ impl ProcessTracker {
                 .expect("process tracker lock poisoned")
                 .iter(),
             &call_id_set,
+            requester,
         );
         self.signal_pids(&pids, handle);
     }
@@ -291,12 +305,12 @@ mod tests {
         let call_a = "call-a".to_string();
         let set: HashSet<&String> = [&call_a].into_iter().collect();
         assert_eq!(
-            pids_with_call_id(t.active_pids.lock().unwrap().iter(), &set),
+            pids_with_call_id(t.active_pids.lock().unwrap().iter(), &set, None),
             vec![10]
         );
         let call_c = "call-c".to_string();
         let set: HashSet<&String> = [&call_c].into_iter().collect();
-        assert!(pids_with_call_id(t.active_pids.lock().unwrap().iter(), &set).is_empty());
+        assert!(pids_with_call_id(t.active_pids.lock().unwrap().iter(), &set, None).is_empty());
     }
 
     #[test]
@@ -309,10 +323,21 @@ mod tests {
         let call_x = "call-x".to_string();
         let set: HashSet<&String> = [&call_x].into_iter().collect();
         // Neither background child is selected, whichever principal
-        // registered it. The match on call id does not consult the
-        // principal; that residual is recorded in the hosted register.
+        // registered it.
+        let requester = principal();
         assert_eq!(
-            pids_with_call_id(t.active_pids.lock().unwrap().iter(), &set),
+            pids_with_call_id(t.active_pids.lock().unwrap().iter(), &set, None),
+            vec![19]
+        );
+        // A matching call id selects a child only for the principal that
+        // registered it; the system publisher reaches every principal.
+        assert!(
+            pids_with_call_id(t.active_pids.lock().unwrap().iter(), &set, Some(&requester))
+                .is_empty()
+        );
+        let peer = astrid_core::PrincipalId::new("tracker-peer").unwrap();
+        assert_eq!(
+            pids_with_call_id(t.active_pids.lock().unwrap().iter(), &set, Some(&peer)),
             vec![19]
         );
     }
