@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount replay substitutes the predecessor for the acknowledged root",
+        Path("verification/hosted_lease_replay.rs"),
+        lambda source: replace_once(
+            source,
+            "prior,receipt,Some(root));",
+            "prior,receipt,Some(prior));",
+        ),
+    )
+    yield (
         "mount append drops a successful publication receipt",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
         lambda source: replace_once(
@@ -889,7 +898,7 @@ def consumer_defects():
     )
     yield (
         "mount recovery treats a missing root as the expected predecessor",
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_lease_replay.rs"),
         lambda source: replace_once(
             source,
             "Some(root_transition::replay(actual, Some(expected), next))",
@@ -898,7 +907,7 @@ def consumer_defects():
     )
     yield (
         "mount recovery substitutes the expected root for the recovered root",
-        Path("verification/hosted_lease_model.rs"),
+        Path("verification/hosted_lease_replay.rs"),
         lambda source: replace_once(
             source,
             "Some(root_transition::replay(actual, Some(expected), next))",

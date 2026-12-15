@@ -109,25 +109,7 @@ async fn exit_with_a_published_mount() {
         }
         panic!("expected mkdir subprocess exit, received {outcome:?}");
     }
-    assert_eq!(
-        callback(&lease, &lease.lease_token, create(FILE)).await,
-        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
-    );
-    assert_eq!(
-        callback(
-            &lease,
-            &lease.lease_token,
-            StorageFilesystemOperationV1::Write {
-                path: FILE.to_owned(),
-                offset: 0,
-                data: BYTES.to_vec(),
-            },
-        )
-        .await,
-        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(
-            u64::try_from(BYTES.len()).unwrap()
-        ))
-    );
+    create_and_write_restart_file(&lease).await;
     if interrupt == "unlink" {
         let outcome = callback(
             &lease,
@@ -138,6 +120,9 @@ async fn exit_with_a_published_mount() {
         )
         .await;
         panic!("expected unlink subprocess exit, received {outcome:?}");
+    }
+    if !system && interrupt.is_empty() {
+        record_acknowledged_owner_root(&kernel, &root, &lease).await;
     }
     assert_eq!(
         lease_status(&kernel, &PrincipalId::default(), system, lease.mount_id).unwrap()["dirty"],
@@ -168,6 +153,76 @@ async fn exit_with_a_published_mount() {
         _ => panic!("mount restart subprocess requires a revocation mode"),
     }
     std::process::exit(ISSUED);
+}
+
+async fn create_and_write_restart_file(lease: &StorageMountLeaseV1) {
+    assert_eq!(
+        callback(lease, &lease.lease_token, create(FILE)).await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Done)
+    );
+    assert_eq!(
+        callback(
+            lease,
+            &lease.lease_token,
+            StorageFilesystemOperationV1::Write {
+                path: FILE.to_owned(),
+                offset: 0,
+                data: BYTES.to_vec(),
+            },
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(
+            u64::try_from(BYTES.len()).unwrap()
+        ))
+    );
+}
+
+async fn record_acknowledged_owner_root(kernel: &Kernel, root: &Path, lease: &StorageMountLeaseV1) {
+    // Force a new root through the mounted streaming path, then restore the expected bytes.
+    let previous = owner_file_root(kernel);
+    let length = u64::try_from(BYTES.len()).unwrap();
+    for byte in [BYTES[0] ^ 1, BYTES[0]] {
+        assert_eq!(
+            callback(
+                lease,
+                &lease.lease_token,
+                StorageFilesystemOperationV1::Write {
+                    path: FILE.to_owned(),
+                    offset: 0,
+                    data: vec![byte],
+                },
+            )
+            .await,
+            StorageFilesystemOutcomeV1::Success(StorageFilesystemSuccessV1::Written(length))
+        );
+    }
+    let acknowledged = owner_file_root(kernel);
+    assert_ne!(acknowledged, previous);
+    std::fs::write(root.join("acknowledged-root"), acknowledged).unwrap();
+}
+
+fn owner_file_root(kernel: &Kernel) -> [u8; 40] {
+    let uid = kernel
+        .principal_directory
+        .uid_for(&PrincipalId::default())
+        .unwrap();
+    let root = kernel
+        .principal_store
+        .as_ref()
+        .unwrap()
+        .content()
+        .open_read(
+            &StateOwner::Principal(uid),
+            &astrid_storage::ContentName::new(FILE).unwrap(),
+        )
+        .unwrap()
+        .unwrap()
+        .principal_root();
+    let mut encoded = [0; 40];
+    let (generation, commit) = encoded.split_at_mut(8);
+    generation.copy_from_slice(&root.generation.get().to_le_bytes());
+    commit.copy_from_slice(root.commit.as_bytes());
+    encoded
 }
 
 async fn save_and_revoke_mount(
@@ -561,6 +616,12 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
         write_private_manifest(&old_manifest, &old).unwrap();
     }
     let kernel = reopen_mount_test_kernel(&home, root.path(), revoke).await;
+    if !system && interrupt.is_empty() {
+        assert_eq!(
+            owner_file_root(&kernel).as_slice(),
+            std::fs::read(root.path().join("acknowledged-root")).unwrap(),
+        );
+    }
     assert!(kernel.storage_mounts.is_empty());
     assert!(kernel.pending_mount_issues.lock().is_empty());
     if system {
