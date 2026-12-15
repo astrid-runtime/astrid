@@ -13,6 +13,16 @@ def request_identity_defects():
         Path("crates/astrid-approval/src/allowance/usage.rs"),
     )
     yield (
+        "session cleanup may replace the disconnecting owner",
+        Path("verification/hosted_egress_reply.rs"),
+        lambda text: replace_once(
+            text,
+            "retain_allowance_after_connection_close(previous,disconnecting,owner,session_only)",
+            "retain_allowance_after_connection_close(previous,owner,owner,session_only)",
+        ),
+        Path("verification/hosted_egress_reply.rs"),
+    )
+    yield (
         "serialized session dispatch may reuse the original one-use count",
         Path("verification/hosted_egress_reply.rs"),
         lambda text: replace_once(

@@ -342,4 +342,30 @@ fn retain_allowance_after_connection_close(
         || crate::allowance_usage::retain_after_session_clear(session_only)
 }
 
+/// Carry the owner-scoped last-close decision into lookup of an existing
+/// entry. A peer disconnect cannot revoke this owner's session allowance.
+fn dispatch_after_connection_close(
+    previous:Result<usize,usize>, disconnecting:u64, owner:u64,
+    principal:u64, guard:Option<u64>, retired:Option<u64>,
+    request:(u64,u64,u16), grant:(u64,u64,Option<u16>,Option<u64>),
+    session_only:bool, expired:bool, remaining:Option<u32>,
+) -> (out:(Option<(u64,Option<u32>)>,Option<u32>))
+    ensures out == if !(previous == Ok(1usize) && disconnecting == owner && session_only)
+        && guard.is_some() && retired!=Some(principal) && principal==owner
+        && !expired && remaining!=Some(0) && grant.3.is_none()
+        && grant.0==request.0 && grant.1==request.1
+        && (grant.2.is_none() || grant.2==Some(request.2)) {
+            (Some((guard.unwrap(),remaining)), match remaining {
+                None => None, Some(count) => Some((count - 1) as u32),
+            })
+        } else { (None,remaining) },
+{
+    if !retain_allowance_after_connection_close(previous,disconnecting,owner,session_only) {
+        return (None,remaining);
+    }
+    dispatch_guarded_egress_consumption(
+        principal,guard,retired,request,owner,grant,expired,remaining,
+    )
+}
+
 }
