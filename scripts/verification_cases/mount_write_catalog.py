@@ -35,11 +35,11 @@ def consumer_defects():
     )
     yield (
         "mounted committed reply bypasses the selected serializer",
-        Path("verification/hosted_mount_reply.rs"),
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
         lambda source: replace_once(
             source,
-            "    let body = match envelope.serialize_with(v1,v2) {",
-            "    let body = match Ok::<Vec<u8>,u8>(Vec::new()) {",
+            "    let body = match reply.serialize_with(v1,v2) {",
+            "    let body = match Ok::<Vec<u8>,E>(Vec::new()) {",
         ),
     )
     yield (

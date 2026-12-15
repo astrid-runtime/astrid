@@ -241,6 +241,7 @@ mod storage_subtree;
 pub mod storage_filesystem;
 #[path = "../crates/astrid-core/src/storage_filesystem/reply.rs"]
 mod mount_wire_reply;
+use mount_wire_reply::{StorageFilesystemReply, StorageFilesystemResponseV1, StorageFilesystemResponseV2};
 
 
 #[path = "../crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"]

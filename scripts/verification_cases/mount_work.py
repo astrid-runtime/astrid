@@ -479,7 +479,7 @@ def consumer_defects():
         "mount frame may substitute bytes from another serializer result",
         LEASE_CALLBACK,
         lambda source: replace_once(source,
-            "        Ok((prefix, framed)) => framed@ == body@ && body@.len() <= limit",
+            "        Ok((prefix, framed)) => framed == body && framed@ == body@ && body@.len() <= limit",
             "        Ok((prefix, _)) => body@.len() <= limit"),
         Path("verification/hosted_mount_reply.rs"),
     )

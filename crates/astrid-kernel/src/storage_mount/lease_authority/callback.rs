@@ -2,6 +2,13 @@
 use super::worker::Worker;
 use astrid_core::storage_filesystem::StorageFilesystemOperationV1 as Operation;
 use vstd::prelude::*;
+// Reply types are also supplied by the standalone verification crate.
+#[cfg(verus_keep_ghost)]
+use crate::{StorageFilesystemReply, StorageFilesystemResponseV1, StorageFilesystemResponseV2};
+#[cfg(not(verus_keep_ghost))]
+use astrid_core::storage_filesystem::{
+    StorageFilesystemReply, StorageFilesystemResponseV1, StorageFilesystemResponseV2,
+};
 
 verus! {
 
@@ -435,7 +442,7 @@ pub(crate) fn reply_frame_prefix(length: usize, limit: usize)
 pub(crate) fn prepare_reply_frame(body: Vec<u8>, limit: usize)
     -> (out: Result<([u8; 4], Vec<u8>), ReplyFrameError>)
     ensures match out {
-        Ok((prefix, framed)) => framed@ == body@ && body@.len() <= limit
+        Ok((prefix, framed)) => framed == body && framed@ == body@ && body@.len() <= limit
             && body@.len() <= u32::MAX as int && prefix@ == frame_prefix(body@.len() as u32),
         Err(ReplyFrameError::Limit) => body@.len() > limit,
         Err(ReplyFrameError::Unrepresentable) => body@.len() <= limit && body@.len() > u32::MAX as int,
@@ -443,6 +450,43 @@ pub(crate) fn prepare_reply_frame(body: Vec<u8>, limit: usize)
 {
     let prefix = reply_frame_prefix(body.len(), limit)?;
     Ok((prefix, body))
+}
+
+/// Distinguish serializer failures from an encoded body outside frame limits.
+pub(crate) enum EncodeReplyError<E> { Serialize(E), Frame(ReplyFrameError) }
+
+/// Use the selected protocol serializer and keep its exact bytes in the frame.
+pub(crate) fn encode_reply_frame<E,V1,V2>(
+    reply:StorageFilesystemReply, v1:V1, v2:V2, limit:usize,
+) -> (out:Result<([u8;4],Vec<u8>),EncodeReplyError<E>>)
+    where V1:FnOnce(StorageFilesystemResponseV1)->Result<Vec<u8>,E>,
+        V2:FnOnce(StorageFilesystemResponseV2)->Result<Vec<u8>,E>,
+    requires match reply {
+        StorageFilesystemReply::V1(frame) => v1.requires((frame,)),
+        StorageFilesystemReply::V2(frame) => v2.requires((frame,)),
+    },
+    ensures out matches Ok((prefix,body)) ==> body@.len() <= limit
+        && body@.len() <= u32::MAX as int
+        && prefix@ == frame_prefix(body@.len() as u32)
+        && match reply {
+            StorageFilesystemReply::V1(frame) => v1.ensures((frame,),Ok(body)),
+            StorageFilesystemReply::V2(frame) => v2.ensures((frame,),Ok(body)),
+        },
+{
+    let body = match reply.serialize_with(v1,v2) {
+        Ok(body) => body,
+        Err(error) => return Err(EncodeReplyError::Serialize(error)),
+    };
+    let ghost serialized = body;
+    match prepare_reply_frame(body,limit) {
+        Ok((prefix,framed)) => {
+            assert(serialized@ == framed@);
+            // The framing helper returns its original vector.
+            assert(serialized == framed);
+            Ok((prefix,framed))
+        },
+        Err(error) => Err(EncodeReplyError::Frame(error)),
+    }
 }
 
 /// Decode the four wire bytes in network order.
