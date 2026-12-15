@@ -288,4 +288,33 @@ fn dispatch_single_use_egress_twice(
     (first.0.is_some(),second.0.is_some(),second.1)
 }
 
+/// In a serialized batch against one fixed entry, each admission accounts
+/// for one use and each refusal preserves the remaining count.
+fn dispatch_finite_egress_batch(
+    samples: &[(Option<u64>,Option<u64>,(u64,u64,u16),bool)],
+    principal:u64, owner:u64, grant:(u64,u64,Option<u16>,Option<u64>), initial:u32,
+) -> (out:(usize,u32))
+    ensures out.0 <= samples.len(), out.0 + out.1 == initial,
+{
+    let mut i = 0;
+    let mut accepted = 0;
+    let mut remaining = initial;
+    while i < samples.len()
+        invariant i <= samples.len(), accepted <= i, accepted + remaining == initial,
+        decreases samples.len() - i,
+    {
+        let (guard,retired,request,expired) = samples[i];
+        let (matched,next) = dispatch_guarded_egress_consumption(
+            principal,guard,retired,request,owner,grant,expired,Some(remaining),
+        );
+        if matched.is_some() {
+            assert(remaining > 0);
+            accepted += 1;
+        }
+        remaining = next.unwrap();
+        i += 1;
+    }
+    (accepted,remaining)
+}
+
 }
