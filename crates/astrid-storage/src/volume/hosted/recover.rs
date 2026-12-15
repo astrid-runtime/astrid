@@ -621,19 +621,22 @@ fn replay_checkpoint_tail(
         let Some(header) = read_header(file, offset, durable_len)? else {
             return Err(invalid_transition("truncated volume checkpoint tail"));
         };
-        if header.sequence != sequence.saturating_add(1) {
-            return Err(invalid_transition(
-                "Astrid volume record sequence is not contiguous",
-            ));
-        }
-        let record_end = offset
-            .checked_add(header.total_len)
-            .ok_or_else(|| io::Error::other("volume checkpoint tail overflow"))?;
-        if record_end > durable_len {
-            return Err(invalid_transition(
-                "volume checkpoint tail record overruns durable length",
-            ));
-        }
+        let record_end = footer::step_tail(
+            offset,
+            sequence,
+            header.total_len,
+            header.sequence,
+            durable_len,
+        )
+        .map_err(|error| match error {
+            footer::TailError::Sequence => {
+                invalid_transition("Astrid volume record sequence is not contiguous")
+            },
+            footer::TailError::Overflow => io::Error::other("volume checkpoint tail overflow"),
+            footer::TailError::Extent => {
+                invalid_transition("volume checkpoint tail record overruns durable length")
+            },
+        })?;
         // Unlike snapshot extents, these headers are newly interpreted state.
         // Verify write bytes as well as metadata before trusting their offsets.
         // The enclosing tail bound limits I/O; hashing uses a fixed-size buffer.
@@ -658,7 +661,7 @@ fn replay_checkpoint_tail(
             "volume checkpoint tail does not end at a commit",
         ));
     }
-    if sequence != footer_sequence || offset != durable_len {
+    if !footer::tail_complete(offset, sequence, durable_len, footer_sequence) {
         return Err(invalid_transition(
             "volume footer sequence does not match recovered tail",
         ));

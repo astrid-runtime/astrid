@@ -152,4 +152,35 @@ pub(super) fn read<R,E,H>(offset:u64,physical_len:u64,first:u64,read_at:R,hash:H
     Ok(admit(&bytes,offset,first,hash))
 }
 
+pub(super) enum TailError { Sequence, Overflow, Extent }
+
+/// Check a tail record's sequence and physical interval before applying it.
+pub(super) fn step_tail(offset:u64,previous:u64,length:u64,observed:u64,limit:u64)
+    -> (out:Result<u64,TailError>)
+    ensures match out {
+        Ok(end)=>observed==(if previous==u64::MAX {u64::MAX as int} else {previous as int+1})
+            && end==offset as int+length && end<=limit,
+        Err(TailError::Sequence)=>observed!=(if previous==u64::MAX {u64::MAX as int} else {previous as int+1}),
+        Err(TailError::Overflow)=>offset as int+length>u64::MAX,
+        Err(TailError::Extent)=>offset as int+length>limit,
+    },
+{
+    if observed!=previous.saturating_add(1) {
+        return Err(TailError::Sequence);
+    }
+    let end=offset.checked_add(length).ok_or(TailError::Overflow)?;
+    if end>limit {
+        return Err(TailError::Extent);
+    }
+    Ok(end)
+}
+
+/// Check that the recovered terminal record matches the footer boundary.
+pub(super) fn tail_complete(offset:u64,sequence:u64,end:u64,expected:u64)
+    -> (complete:bool)
+    ensures complete==(offset==end && sequence==expected),
+{
+    offset==end && sequence==expected
+}
+
 }
