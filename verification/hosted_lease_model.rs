@@ -88,6 +88,44 @@ fn mount_catalog_expectation_survives_commit_selection(
     }
 }
 
+// A valid journal transition for an admitted replacement may apply to the
+// predecessor, recognize an already published successor, or refuse a conflict.
+fn mount_root_replay_preserves_the_admitted_transition(
+    held: crate::ObjectId, observed: Option<crate::ObjectId>,
+    prior: crate::RootState, replacement: crate::RootState,
+    recovered: crate::RootState,
+) -> (decision: Option<crate::root_transition::Replay>)
+    ensures decision.is_some() == (observed == Some(held)
+        && replacement.generation.value() as int == prior.generation.value() as int + 1),
+        decision matches Some(result) ==> {
+            &&& (result is Apply) == (recovered == prior)
+            &&& (result is AlreadyPublished) == (recovered == replacement)
+            &&& (result is Conflict) == (recovered != prior && recovered != replacement)
+        },
+{
+    use crate::root_transition::{self, matches_root};
+    if !crate::RootState::matches_entry(Some(held), observed)
+        || !root_transition::valid_successor(Some(prior), replacement) {
+        return None;
+    }
+    let actual = root_transition::version(recovered);
+    let expected = root_transition::version(prior);
+    let next = root_transition::version(replacement);
+    proof {
+        if matches_root(Some(actual), Some(expected)) {
+            recovered.generation.same_value(prior.generation);
+            assert(recovered.commit.digest() =~= prior.commit.digest());
+            crate::ObjectId::same_digest(recovered.commit, prior.commit);
+        }
+        if matches_root(Some(actual), Some(next)) {
+            recovered.generation.same_value(replacement.generation);
+            assert(recovered.commit.digest() =~= replacement.commit.digest());
+            crate::ObjectId::same_digest(recovered.commit, replacement.commit);
+        }
+    }
+    Some(root_transition::replay(Some(actual), Some(expected), next))
+}
+
 fn refused_mount_payload_never_reaches_dispatch<E>(
     request: u64, supplied_token: u64, operation: StorageFilesystemOperationV1, error: E,
 ) -> (result: Option<(u64, u64, StorageFilesystemOperationV1)>)

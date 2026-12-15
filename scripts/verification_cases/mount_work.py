@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount recovery substitutes the expected root for the recovered root",
+        Path("verification/hosted_lease_model.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(root_transition::replay(Some(actual), Some(expected), next))",
+            "Some(root_transition::replay(Some(expected), Some(expected), next))",
+        ),
+    )
+    yield (
         "mount publication commits against the catalog root instead of the sampled root",
         Path("verification/hosted_lease_model.rs"),
         lambda source: replace_once(
