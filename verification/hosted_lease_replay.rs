@@ -6,7 +6,7 @@ verus! {
 
 // A valid journal transition for an admitted replacement may apply to the
 // predecessor, recognize an already published successor, or refuse a conflict.
-pub(super) fn mount_root_replay_preserves_the_admitted_transition(
+pub(crate) fn mount_root_replay_preserves_the_admitted_transition(
     held: crate::ObjectId, observed: Option<crate::ObjectId>,
     prior: crate::RootState, receipt: crate::commit_outcome::CommitOutcome,
     recovered: Option<crate::RootState>,

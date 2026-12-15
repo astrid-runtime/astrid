@@ -7,6 +7,15 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mount recovery drops the committed transition when the reply waiter is interrupted",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "    let replay = if selected == row.0 {",
+            "    let replay = if selected == row.0 && !interrupted {",
+        ),
+    )
+    yield (
         "mount response framing drops the dispatch lease identity",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
         lambda source: replace_once(

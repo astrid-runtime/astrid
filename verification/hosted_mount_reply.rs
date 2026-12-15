@@ -603,9 +603,11 @@ fn flush_serialized_mount_write<V1,V2>(
     deadline:storage_callback::IdleDeadline<u64>,lease:u64,correlation:u64,
     row:(u64,Result<crate::commit_outcome::CommitOutcome,u64>),selected:u64,
     interrupted:bool,extent:u64,
+    held:crate::ObjectId, observed:Option<crate::ObjectId>,
+    prior:crate::RootState,recovered:Option<crate::RootState>,
     version:crate::mount_wire_reply::StorageFilesystemReplyVersion,request:String,
     v1:V1,v2:V2,limit:usize,writes:&[MountReplyWake<usize>],flushes:&[MountReplyWake<()>],
-) -> (out:(Result<Option<(u64,u64,crate::RootState,u64)>,u8>,Ghost<Seq<u8>>))
+) -> (out:(Result<Option<(u64,u64,crate::RootState,u64)>,u8>,Ghost<Seq<u8>>,Option<crate::root_transition::Replay>))
     where V1:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV1)->Result<Vec<u8>,u8>,
         V2:FnOnce(crate::mount_wire_reply::StorageFilesystemResponseV2)->Result<Vec<u8>,u8>,
     requires
@@ -613,7 +615,17 @@ fn flush_serialized_mount_write<V1,V2>(
             #[trigger] v1.requires((frame,)),
         forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV2|
             #[trigger] v2.requires((frame,)),
-    ensures out.0 matches Ok(Some(ack)) ==> {
+    ensures
+        out.2.is_some() == (selected == row.0 && observed == Some(held)
+            && (row.1 matches Ok(receipt)
+                && receipt.binding().0.generation.value() as int == prior.generation.value() as int + 1)),
+        out.2 matches Some(decision) ==> {
+            &&& (decision is Apply) == (recovered == Some(prior))
+            &&& (decision is AlreadyPublished) == (recovered == Some(row.1.unwrap().binding().0))
+            &&& (decision is Conflict) == (recovered != Some(prior)
+                && recovered != Some(row.1.unwrap().binding().0))
+        },
+        out.0 matches Ok(Some(ack)) ==> {
         &&& !old(gate).parts().0 && !final(gate).parts().0
         &&& !interrupted && selected == row.0
         &&& deadline.monotonic.is_some()
@@ -658,8 +670,19 @@ fn flush_serialized_mount_write<V1,V2>(
     use crate::mount_wire_reply::{
         StorageFilesystemOutcomeV1,StorageFilesystemReply,StorageFilesystemSuccessV1,
     };
+    // Replay consumes durable storage state independently of reply delivery.
+    let replay = if selected == row.0 {
+        match row.1 {
+            Ok(receipt) => crate::lease_model::replay::mount_root_replay_preserves_the_admitted_transition(
+                held,observed,prior,receipt,recovered,
+            ),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     let Some(Ok(receipt)) = crate::lease_model::replay::poll_mount_receipt(selected,row,interrupted)
-    else { return (Ok(None),Ghost(Seq::empty())); };
+    else { return (Ok(None),Ghost(Seq::empty()),replay); };
     let root = receipt.root();
     let ack = storage_callback::acknowledge_write(Ok::<_,u64>(root),extent,
         |committed:crate::RootState,n:u64| -> (out:(crate::RootState,u64))
@@ -675,9 +698,9 @@ fn flush_serialized_mount_write<V1,V2>(
     let (listener,requires_live,prefix,framed) = match storage_callback::encode_reply_frame(bound,"stale-lease",v1,v2,limit) {
         Ok(frame) => frame,
         Err(storage_callback::EncodeReplyError::Serialize(error)) =>
-            return (Err(error),Ghost(Seq::empty())),
+            return (Err(error),Ghost(Seq::empty()),replay),
         Err(storage_callback::EncodeReplyError::Frame(_)) =>
-            return (Err(0),Ghost(Seq::empty())),
+            return (Err(0),Ghost(Seq::empty()),replay),
     };
     assert(requires_live);
     let (flushed,sent) = flush_mount_reply_wakes(gate,deadline,&prefix,framed.as_slice(),writes,flushes);
@@ -689,7 +712,7 @@ fn flush_serialized_mount_write<V1,V2>(
         Ok(false) => Ok(None),
         Err(error) => Err(error),
     };
-    (outcome,sent)
+    (outcome,sent,replay)
 }
 
 fn callback_frame_prefix_round_trips(length: usize, limit: usize) -> (accepted: Option<usize>)
