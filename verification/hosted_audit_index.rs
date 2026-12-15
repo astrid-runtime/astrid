@@ -501,6 +501,40 @@ proof fn scoped_index_retains_physical_key(
     }
 }
 
+/// The native read combinators carry a selected header and its derived
+/// context together to a range scan. Capture failure never reaches the reader.
+fn audit_range_at_captured_header<H,C,T,Capture,Context,Scan>(
+    owner:u64,capture:Capture,context:Context,scan:Scan,
+) -> (out:Result<T,u8>)
+    where Capture:FnOnce(u64)->Result<H,u8>,Context:FnOnce(&H)->C,
+        Scan:FnOnce(C,&H)->Result<T,u8>,
+    requires capture.requires((owner,)),
+        forall|header:&H| #[trigger] capture.ensures((owner,),Ok(*header))
+            ==> context.requires((header,)),
+        forall|header:&H,selected:C| #[trigger] capture.ensures((owner,),Ok(*header))
+            && #[trigger] context.ensures((header,),selected) ==> scan.requires((selected,header)),
+    ensures match out {
+        Ok(rows) => exists|header:&H,selected:C|
+            #[trigger] capture.ensures((owner,),Ok(*header))
+            && #[trigger] context.ensures((header,),selected)
+            && scan.ensures((selected,header),Ok(rows)),
+        Err(error) => capture.ensures((owner,),Err(error))
+            || exists|header:&H,selected:C|
+                #[trigger] capture.ensures((owner,),Ok(*header))
+                && #[trigger] context.ensures((header,),selected)
+                && scan.ensures((selected,header),Err(error)),
+    },
+{
+    let read = |header:&H| -> (result:Result<T,u8>)
+        requires capture.ensures((owner,),Ok(*header)),
+        ensures exists|selected:C| #[trigger] context.ensures((header,),selected)
+            && scan.ensures((selected,header),result),
+    {
+        crate::root_capture::with_context(header,context,scan)
+    };
+    crate::root_capture::with_header(owner,capture,read)
+}
+
 /// Carry a retained checkpoint or overlay key through the exact range
 /// selection, overlay merge, text collection and audit scope projection.
 fn scan_retained_audit_index_key<I,T,V,Read,Decode>(

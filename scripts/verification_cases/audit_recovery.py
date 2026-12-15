@@ -54,6 +54,14 @@ def audit_index_binding():
     consumer = Path("verification/hosted_audit_index.rs")
     census = Path("crates/astrid-audit/src/storage/binding/census.rs")
     yield (
+        "audit native scan can capture another owner's header", consumer,
+        lambda text: replace_once(
+            text, "crate::root_capture::with_header(owner,capture,read)",
+            "crate::root_capture::with_header(0,capture,read)",
+        ),
+        consumer,
+    )
+    yield (
         "audit native range can ignore the recovered overlay", consumer,
         lambda text: replace_once(
             text, "apply_snapshot(overlay,&start,&end,&mut keys);",
