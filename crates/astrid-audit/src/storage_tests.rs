@@ -1206,6 +1206,7 @@ fn append_intent_survives_abrupt_exit_on_hosted_audit_projection() {
         "storage::tests::",
         "append_intent_survives_abrupt_exit_on_hosted_audit_projection"
     );
+    const CHILD_STAGE: &str = "ASTRID_HOSTED_AUDIT_REPLAY_FIXTURE_STAGE";
     const INTERRUPTED: i32 = 77;
 
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1216,6 +1217,12 @@ fn append_intent_survives_abrupt_exit_on_hosted_audit_projection() {
     let key = Arc::new(KeyPair::from_secret_key(&[42; 32]).unwrap());
     let session = SessionId::SYSTEM;
     if let Some(path) = std::env::var_os(CHILD_ROOT) {
+        let stage = match std::env::var(CHILD_STAGE).as_deref() {
+            Ok("Sequence") => AppendFailureStage::Sequence,
+            Ok("EntryHead") => AppendFailureStage::EntryHead,
+            Ok("Global") => AppendFailureStage::Global,
+            stage => panic!("unexpected audit restart fixture stage: {stage:?}"),
+        };
         runtime.block_on(async {
             let home = AstridHome::from_path(path);
             let store = open_runtime_principal_store(&home, quota).await.unwrap();
@@ -1223,7 +1230,7 @@ fn append_intent_survives_abrupt_exit_on_hosted_audit_projection() {
             let scoped: Arc<dyn KvStore> = Arc::new(AuditSystemNamespace::new(backend).unwrap());
             let fault = Arc::new(FailAfterAppendStageStore {
                 inner: Arc::clone(&scoped),
-                stage: AppendFailureStage::Sequence,
+                stage,
                 fired: AtomicBool::new(false),
             });
             let log = crate::AuditLog::with_test_storage(
@@ -1244,7 +1251,7 @@ fn append_intent_survives_abrupt_exit_on_hosted_audit_projection() {
             assert!(
                 error
                     .to_string()
-                    .contains("injected single-append failure after Sequence")
+                    .contains(&format!("injected single-append failure after {stage:?}"))
             );
             assert!(
                 scoped
@@ -1257,48 +1264,68 @@ fn append_intent_survives_abrupt_exit_on_hosted_audit_projection() {
         });
     }
 
-    let directory = tempfile::tempdir().unwrap();
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", TEST, "--nocapture"])
-        .env(CHILD_ROOT, directory.path())
-        .output()
-        .unwrap();
-    assert_eq!(
-        child.status.code(),
-        Some(INTERRUPTED),
-        "{}{}",
-        String::from_utf8_lossy(&child.stdout),
-        String::from_utf8_lossy(&child.stderr)
-    );
+    for stage in ["Sequence", "EntryHead", "Global"] {
+        let directory = tempfile::tempdir().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD_ROOT, directory.path())
+            .env(CHILD_STAGE, stage)
+            .output()
+            .unwrap();
+        assert_eq!(
+            child.status.code(),
+            Some(INTERRUPTED),
+            "{stage}: {}{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr)
+        );
 
-    runtime.block_on(async {
-        let home = AstridHome::from_path(directory.path());
-        let store = open_runtime_principal_store(&home, quota).await.unwrap();
-        let backend = store.system_control_kv("audit").unwrap().backend();
-        let scoped = AuditSystemNamespace::new(Arc::clone(&backend)).unwrap();
-        assert!(
-            scoped
-                .get(NS_APPEND_INTENTS, "current")
-                .await
-                .unwrap()
-                .is_some()
-        );
-        let log = crate::AuditLog::open_with_kv_store(Arc::clone(&backend), key).unwrap();
-        log.prepare_http_pending_index().await.unwrap();
-        assert!(
-            scoped
-                .get(NS_APPEND_INTENTS, "current")
-                .await
-                .unwrap()
-                .is_none()
-        );
-        let entries = log.get_session_entries(&session).await.unwrap();
-        assert_eq!(entries.len(), 1);
-        assert!(matches!(
-            &entries[0].authorization,
-            AuthorizationProof::System { reason } if reason == "interrupted append"
-        ));
-        assert!(log.verify_chain(&session).await.unwrap().valid);
-        log.close().await.unwrap();
-    });
+        runtime.block_on(assert_hosted_append_replay(directory.path(), stage, &key));
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn assert_hosted_append_replay(path: &std::path::Path, stage: &str, key: &Arc<KeyPair>) {
+    use astrid_core::dirs::AstridHome;
+    use astrid_storage::{KvQuotaResolver, StateOwner, open_runtime_principal_store};
+
+    let quota: Arc<dyn KvQuotaResolver<StateOwner>> = Arc::new(|_: &StateOwner| Ok(None));
+    let session = SessionId::SYSTEM;
+    let home = AstridHome::from_path(path);
+    let store = open_runtime_principal_store(&home, quota).await.unwrap();
+    let backend = store.system_control_kv("audit").unwrap().backend();
+    let scoped = AuditSystemNamespace::new(Arc::clone(&backend)).unwrap();
+    assert!(
+        scoped
+            .get(NS_APPEND_INTENTS, "current")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let log = crate::AuditLog::open_with_kv_store(Arc::clone(&backend), Arc::clone(key)).unwrap();
+    log.prepare_http_pending_index().await.unwrap();
+    assert!(
+        scoped
+            .get(NS_APPEND_INTENTS, "current")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let entries = log.get_session_entries(&session).await.unwrap();
+    assert_eq!(entries.len(), 1, "{stage}: exactly one recovered entry");
+    assert!(matches!(
+        &entries[0].authorization,
+        AuthorizationProof::System { reason } if reason == "interrupted append"
+    ));
+    let head = log.chain_stats(&session, None).await.unwrap().unwrap();
+    assert_eq!(head.head.as_ref(), Some(&entries[0].id), "{stage}");
+    assert_eq!(head.head_hash, entries[0].content_hash(), "{stage}");
+    log.prepare_http_pending_index().await.unwrap();
+    assert_eq!(
+        log.get_session_entries(&session).await.unwrap().len(),
+        1,
+        "{stage}"
+    );
+    assert!(log.verify_chain(&session).await.unwrap().valid);
+    log.close().await.unwrap();
 }
