@@ -54,6 +54,14 @@ def audit_index_binding():
     consumer = Path("verification/hosted_audit_index.rs")
     census = Path("crates/astrid-audit/src/storage/binding/census.rs")
     yield (
+        "audit checkpoint lookup can substitute a foreign owner", consumer,
+        lambda text: replace_once(
+            text, "crate::checkpoint_record::owner_page(staged,owner,page,version,load,",
+            "crate::checkpoint_record::owner_page(staged,&0u64,page,version,load,",
+        ),
+        consumer,
+    )
+    yield (
         "audit native scan can capture another owner's header", consumer,
         lambda text: replace_once(
             text, "crate::root_capture::with_header(owner,capture,read)",

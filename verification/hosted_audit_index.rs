@@ -535,6 +535,62 @@ fn audit_range_at_captured_header<H,C,T,Capture,Context,Scan>(
     crate::root_capture::with_header(owner,capture,read)
 }
 
+/// Bind a scheduled checkpoint page to its exact record in the captured
+/// owner's backing view, and preserve an absent record as a scan error.
+fn load_captured_audit_checkpoint<F,Load>(
+    staged:&std::collections::BTreeMap<crate::ObjectId,crate::ObjectRecord>,
+    owner:&u64,
+    page:&crate::checkpoint_range::Page<crate::ObjectId,crate::checkpoint_totals::NodeTotals>,
+    version:crate::ObjectFormatVersion,load:Load,validate:F,
+    Ghost(records):Ghost<Map<(u64,crate::ObjectId),crate::ObjectRecord>>,
+) -> (out:Result<crate::checkpoint_walk::Contents<crate::ObjectId,
+        crate::checkpoint_totals::NodeTotals,crate::checkpoint_value::ValueSlot>,
+    crate::checkpoint_record::ScheduledError<u8>>)
+    where F:Fn(&[u8])->Result<(),u8>+Copy,
+        Load:FnOnce(&u64,crate::ObjectId)->Result<Option<crate::ObjectRecord>,u8>,
+    requires
+        vstd::std_specs::btree::btree_map_inv(staged),
+        vstd::laws_cmp::obeys_cmp::<crate::ObjectId>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        vstd::laws_eq::obeys_concrete_eq::<crate::ObjectId>(),
+        vstd::laws_eq::obeys_concrete_eq::<crate::checkpoint_totals::NodeTotals>(),
+        staged@.dom().is_empty(),
+        load.requires((owner,crate::checkpoint_page::object(*page))),
+        forall|p:&u64,id:crate::ObjectId| #[trigger] load.ensures((p,id),Ok(None))
+            ==> !records.contains_key((*p,id)),
+        forall|p:&u64,id:crate::ObjectId,record:crate::ObjectRecord|
+            #[trigger] load.ensures((p,id),Ok(Some(record)))
+            ==> records.get((*p,id)) == Some(record),
+        forall|key:&[u8]| #[trigger] validate.requires((key,)),
+    ensures ({
+        let address = (*owner,crate::checkpoint_page::object(*page));
+        match out {
+            Err(crate::checkpoint_record::ScheduledError::Source(error)) =>
+                load.ensures((owner,address.1),Err(error))
+                || (!records.contains_key(address) && error == 1u8),
+            _ => records.contains_key(address)
+                && crate::checkpoint_record::scheduled_result(page,&records[address],version,validate,out),
+        }
+    }),
+{
+    let result = crate::checkpoint_record::owner_page(staged,owner,page,version,load,
+        |_:crate::ObjectId| -> (error:u8) ensures error == 1u8 { 1u8 },validate);
+    let ghost id = crate::checkpoint_page::object(*page);
+    proof {
+        if let Err(crate::checkpoint_record::ScheduledError::Source(error)) = result {
+            if !load.ensures((owner,id),Err(error)) {
+                assert(load.ensures((owner,id),Ok(None)));
+                assert(!records.contains_key((*owner,id)));
+            }
+        } else {
+            let record = choose|r:crate::ObjectRecord| #[trigger] load.ensures((owner,id),Ok(Some(r)))
+                && crate::checkpoint_record::scheduled_result(page,&r,version,validate,result);
+            assert(records.get((*owner,id)) == Some(record));
+        }
+    }
+    result
+}
+
 /// Carry a retained checkpoint or overlay key through the exact range
 /// selection, overlay merge, text collection and audit scope projection.
 fn scan_retained_audit_index_key<I,T,V,Read,Decode>(
