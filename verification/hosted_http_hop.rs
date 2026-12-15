@@ -127,6 +127,25 @@ fn dns_lookup_with_exemption(
     ipv4_dns_candidate(socket,exempt)
 }
 
+/// The matching-name exception also composes with normalized IPv6 policy,
+/// including addresses that carry an embedded IPv4 endpoint.
+fn ipv6_lookup_with_exemption(
+    approved:Option<&[u8]>, queried:&[u8], socket:([u16;8],u16),
+) -> (out:Result<Vec<([u16;8],u16)>,http_hop::DnsRefusal>)
+    ensures ({
+        let exempt = match approved {
+            Some(host) => http_hop::same_dns_name(host@,queried@),
+            None => false,
+        };
+        if exempt || !crate::ipv6_policy::blocked_segments(socket.0@) {
+            out matches Ok(addresses) && addresses@ == seq![socket]
+        } else { out == Err(http_hop::DnsRefusal::Blocked) }
+    }),
+{
+    let (_,exempt) = named_dns_lookup(approved,queried);
+    ipv6_dns_candidate(socket,exempt)
+}
+
 fn buffered_receipt(body: Vec<u8>, device_live: bool, invocation_live: bool,
     transport: Result<(),u8>, closed:u8) -> (out:Result<Vec<u8>,u8>)
     ensures
