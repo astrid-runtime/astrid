@@ -53,7 +53,9 @@ use lease_authority::{
 #[cfg(unix)]
 mod private_resources;
 #[cfg(unix)]
-use private_resources::{private_mount_resource_path, private_mount_resource_root};
+use private_resources::private_mount_resource_path;
+#[cfg(target_os = "macos")]
+use private_resources::private_mount_resource_root;
 
 mod requester_lifecycle;
 use requester_lifecycle::{Issue, Requester};
