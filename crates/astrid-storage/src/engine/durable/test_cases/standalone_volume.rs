@@ -191,6 +191,34 @@ fn hosted_standalone_persist_crosses_volume_fence_before_drop() {
 }
 
 #[test]
+fn acknowledged_journal_roots_survive_reclaim_and_cold_open_before_drop() {
+    let directory = tempfile::tempdir().unwrap();
+    let (path, volume, engine) = open_recording_engine(&directory);
+    let alice = "alice".to_owned();
+    let bob = "bob".to_owned();
+    let (_, initial) = transaction(&alice, None, b"initial alice");
+    let previous = engine.commit(initial).unwrap().root();
+    let (_, other) = transaction(&bob, None, b"independent bob");
+    let bob_root = engine.commit(other).unwrap().root();
+    let (alice_commit, update) = transaction(&alice, Some(previous), b"acknowledged alice");
+    let alice_root = engine.commit(update).unwrap().root();
+    assert_eq!(alice_root.commit, alice_commit);
+    assert!(!volume.region_exists(&VolumeRegion::new(super::WAL_FILE).unwrap()).unwrap());
+    let expected_object = engine.object(alice_commit).unwrap().unwrap();
+
+    let original = same_file::Handle::from_path(&path).unwrap();
+    volume.reclaim().unwrap();
+    assert_ne!(original, same_file::Handle::from_path(&path).unwrap());
+
+    // Observe the published replacement while the writer still owns it.
+    // Closing the live engine could perform additional persistence work.
+    let recovered = copy_volume_while_live(&path, &directory);
+    assert_eq!(recovered.root(&alice).unwrap(), Some(alice_root));
+    assert_eq!(recovered.root(&bob).unwrap(), Some(bob_root));
+    assert_eq!(recovered.object(alice_commit).unwrap(), Some(expected_object));
+}
+
+#[test]
 fn hosted_standalone_sync_failure_is_not_an_ack() {
     let directory = tempfile::tempdir().unwrap();
     let (path, volume, engine) = open_recording_engine(&directory);
