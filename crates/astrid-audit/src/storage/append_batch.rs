@@ -18,7 +18,7 @@ const MAX_ATOMIC_BATCH_ENTRIES: usize = 128;
 // Each entry can introduce a chain (four operations), three entry/index rows,
 // and one sealed-segment row. One session sequence and global metadata add
 // two operations each for the entire batch.
-pub(crate) const MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES: usize = {
+const MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES: usize = {
     let budget = (MAX_KV_BATCH_OPERATIONS - 4) / 8;
     if budget < MAX_ATOMIC_BATCH_ENTRIES {
         budget
@@ -26,6 +26,15 @@ pub(crate) const MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES: usize = {
         MAX_ATOMIC_BATCH_ENTRIES
     }
 };
+
+impl crate::AuditLog {
+    /// Largest single-session batch that always fits the KV operation budget.
+    ///
+    /// The bound allows distinct principal chains and a segment seal on every
+    /// entry. The separate KV payload limit still applies.
+    pub const MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES: usize =
+        MAX_SINGLE_SESSION_ATOMIC_BATCH_ENTRIES;
+}
 
 type StoredValue = (String, Vec<u8>);
 
