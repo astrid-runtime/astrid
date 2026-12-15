@@ -198,18 +198,17 @@ where
             },
             |(writer, commits)| {
                 let started = Instant::now();
-                let published = writer.publish().map_err(wal_durable_error)?;
+                let published =
+                    super::super::frontier::sync_descriptors(commits, prepared.len(), || {
+                        writer.publish()
+                    })
+                    .map_err(wal_durable_error)?;
                 record_group(accepted, ProjectionPhase::Flush, started);
-                if usize::try_from(published) != Ok(commits.len())
-                    || commits.len() != prepared.len()
-                {
-                    return Err(wal_durable_error(
-                        super::super::wal::WalError::InvalidTransaction(
-                            "publication count does not match prepared WAL roots",
-                        ),
-                    ));
-                }
-                Ok(commits)
+                published.ok_or_else(|| {
+                    wal_durable_error(super::super::wal::WalError::InvalidTransaction(
+                        "publication count does not match prepared WAL roots",
+                    ))
+                })
             },
         )
     }

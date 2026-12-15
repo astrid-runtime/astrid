@@ -352,6 +352,27 @@ pub(super) fn sync_pending<T,E,F>(active: bool, pending: &mut u64, poisoned: &mu
     Ok((count,receipt))
 }
 
+/// Release exactly the descriptors covered by a successful group sync.
+pub(super) fn sync_descriptors<W,E,F:FnOnce()->Result<u64,E>>(
+    descriptors:Vec<W>, accepted:usize, sync:F,
+) -> (out:Result<Option<Vec<W>>,E>)
+    requires sync.requires(()),
+    ensures match out {
+        Err(error)=>sync.ensures((),Err(error)),
+        Ok(None)=>exists|count:u64| #[trigger] sync.ensures((),Ok(count))
+            && (count!=descriptors.len() || descriptors.len()!=accepted),
+        Ok(Some(published))=>published==descriptors && published.len()==accepted
+            && sync.ensures((),Ok(published.len() as u64)),
+    },
+{
+    let count=sync()?;
+    if usize::try_from(count).ok()!=Some(descriptors.len()) || descriptors.len()!=accepted {
+        return Ok(None);
+    }
+    assert(count==descriptors.len());
+    Ok(Some(descriptors))
+}
+
 pub(super) struct PersistedGroup<B, D> {
     batch: B,
     durable: D,
