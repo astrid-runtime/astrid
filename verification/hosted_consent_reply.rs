@@ -386,6 +386,30 @@ fn store_guarded_command_bucket(
     )
 }
 
+/// A writer error leaves the original bucket state in service. A successful
+/// write preserves every other owner/allowance key, including absent keys.
+fn apply_command_bucket_write(
+    grant:(u64,u64,u64,u64), guard:u64, retired:Option<u64>,
+    prior:Ghost<Map<(u64,u64),(u64,u64,u64,u64)>>, write_error:Option<Error>,
+) -> (out:(Result<(),Error>,Ghost<Map<(u64,u64),(u64,u64,u64,u64)>>))
+    ensures ({
+        let key = (grant.0,grant.1);
+        &&& out.0 == if retired==Some(grant.0) { Err(Error::Retired) }
+            else { match write_error { Some(error) => Err(error), None => Ok(()) } }
+        &&& out.1@ == if out.0.is_ok() { prior@.insert(key,grant) } else { prior@ }
+        &&& forall|other:(u64,u64)| other != key ==>
+            #[trigger] out.1@.contains_key(other) == prior@.contains_key(other)
+        &&& forall|other:(u64,u64)| other != key && prior@.contains_key(other) ==>
+            #[trigger] out.1@[other] == prior@[other]
+    }),
+{
+    let (status,after) = match store_guarded_command_bucket(grant,guard,retired,prior,write_error) {
+        Ok(after) => (Ok(()),after),
+        Err(error) => (Err(error),prior),
+    };
+    (status,after)
+}
+
 fn require_exact_approval_wait_event<'a,E>(
     event: &'a E, principal: &[u8], owner: u128, request: &[u8],
     stamp: impl FnOnce(&'a E) -> (Option<&'a [u8]>,Option<u128>,Option<&'a [u8]>),
