@@ -138,6 +138,15 @@ pub enum KernelClientError {
         #[source]
         source: anyhow::Error,
     },
+    /// Encoding or sending the request frame on the socket failed.
+    #[error("failed to send kernel request on {topic}")]
+    Send {
+        /// The topic of the outbound request.
+        topic: String,
+        /// The underlying encoding or transport error.
+        #[source]
+        source: anyhow::Error,
+    },
     /// A frame arrived on the response topic but did not deserialise as a
     /// [`KernelResponse`]. Maps to 500.
     #[error("kernel response on {topic} did not deserialize as KernelResponse")]
@@ -395,10 +404,14 @@ impl KernelClient {
         want_response: Topic,
         max_total: Duration,
     ) -> std::result::Result<KernelResponse, KernelClientError> {
+        let request_topic = msg.topic.clone();
         self.inner
             .send_message(msg)
             .await
-            .map_err(|source| KernelClientError::Build { source })?;
+            .map_err(|source| KernelClientError::Send {
+                topic: request_topic.to_string(),
+                source,
+            })?;
 
         let topic = want_response.as_str();
         let started = Instant::now();
@@ -860,6 +873,22 @@ mod tests {
             "the ceiling timeout must be a typed ceiling Timeout: {err:?}"
         );
         server.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn closed_socket_reports_a_request_send_error() {
+        let (client_stream, server_stream) = tokio::net::UnixStream::pair().unwrap();
+        drop(server_stream);
+        let mut client = test_client(client_stream, Duration::from_secs(5));
+
+        let err = client.request(KernelRequest::GetStatus).await.unwrap_err();
+        assert!(
+            matches!(&err, KernelClientError::Send { topic, .. }
+            if topic.starts_with("astrid.v1.request.status.")),
+            "{err:?}"
+        );
+        assert!(std::error::Error::source(&err).is_some());
     }
 
     /// `ConnectionLost` preserves its underlying [`ReadError`] as a `#[source]`
