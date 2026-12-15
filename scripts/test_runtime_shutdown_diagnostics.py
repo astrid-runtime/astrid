@@ -58,12 +58,12 @@ exit "$status"
         self.assertIn("pid= killed=true", result.stdout)
 
 
-    def test_failure_cleanup_distinguishes_existing_daemon_exit(self):
+    def test_failure_cleanup_records_daemon_exit_status(self):
         helper = Path(__file__).parent / "e2e/runtime-process-helpers.sh"
         with TemporaryDirectory() as artifacts:
             for scenario, expected in [
-                ("exited", "daemon exited before harness cleanup: pid=12345 exit_status=7 harness_status=28"),
-                ("running", "daemon still running at harness failure: pid=12345 harness_status=28"),
+                ("exited", "daemon failure cleanup: pid=12345 pid_present=false exit_status=7 harness_status=28"),
+                ("running", "daemon failure cleanup: pid=12345 pid_present=true exit_status=7 harness_status=28"),
             ]:
                 with self.subTest(scenario=scenario):
                     log = Path(artifacts) / "daemon.log"
@@ -77,7 +77,7 @@ scenario=$3
 DAEMON_PID=12345
 kill() { [[ $1 == -0 && $scenario == running ]]; }
 wait() { return 7; }
-terminate_pid() { printf 'terminated %s\n' "$1"; }
+_terminate_and_wait() { printf 'terminated %s\n' "$1"; return 7; }
 cleanup_daemon_for_status 28
 [[ -z "$DAEMON_PID" ]]
 """, "cleanup-test", str(helper), artifacts, scenario],
@@ -98,7 +98,7 @@ source "$1"
 ARTIFACTS=$2/missing
 DAEMON_PID=12345
 kill() { [[ $1 == -0 ]]; }
-terminate_pid() { printf 'terminated %s\n' "$1"; }
+_terminate_and_wait() { printf 'terminated %s\n' "$1"; return 7; }
 cleanup_daemon_for_status 28
 [[ -z "$DAEMON_PID" ]]
 """, "cleanup-test", str(helper), scratch],
