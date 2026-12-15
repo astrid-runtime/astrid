@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount replacement publishes at a different offset",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/callback.rs"),
+        lambda source: replace_once(
+            source,
+            "    publish(path,old,new,offset,data)",
+            "    publish(path,old,new,0,data)",
+        ),
+    )
+    yield (
         "catalog write proceeds after the held object changes",
         Path("crates/astrid-storage/src/content/store/commit_candidate.rs"),
         lambda source: replace_once(

@@ -137,6 +137,23 @@ pub(crate) fn replacement_gap_fits(
     }
 }
 
+/// Bind the replacement publication to the selected path and exact stream inputs.
+pub(crate) fn publish_replacement<P,E,Gap,Publish>(
+    path:&P,span:(u64,u64,u64),data:&[u8],budget:u64,gap:Gap,publish:Publish,
+) -> (out:Result<(),E>)
+    where Gap:FnOnce()->E, Publish:FnOnce(&P,u64,u64,u64,&[u8])->Result<(),E>,
+    requires gap.requires(()),
+        (if span.2 <= span.1 { span.2 } else { span.1 }) as int <= span.0 as int + budget as int
+        ==> publish.requires((path,span.0,span.1,span.2,data)),
+    ensures if (if span.2 <= span.1 { span.2 } else { span.1 }) as int <= span.0 as int + budget as int {
+        publish.ensures((path,span.0,span.1,span.2,data),out)
+    } else { out matches Err(error) && gap.ensures((),error) },
+{
+    let (old,new,offset) = span;
+    if !replacement_gap_fits(old,new,offset,budget) { return Err(gap()); }
+    publish(path,old,new,offset,data)
+}
+
 /// Borrow the exact patch bytes selected for the next stream span.
 #[expect(clippy::arithmetic_side_effects, reason = "Verus checks the slice end fits in usize")]
 pub(crate) fn patch_bytes(data: &[u8], start: usize, count: usize) -> (bytes: &[u8])

@@ -17,26 +17,25 @@ pub(super) fn replace(
     // Gaps are currently materialized, not sparse. Bound generated zeros by the
     // per-callback byte budget: a tiny resize must not hold the shared mutation
     // lock while generating unbounded bytes. This is not a total file-size cap.
-    if !super::super::lease_authority::callback::replacement_gap_fits(
-        old_length,
-        new_length,
-        offset,
-        STORAGE_FILESYSTEM_MAX_IO_BYTES,
-    ) {
-        return Err(FilesystemError::InvalidPath(path.as_str().to_owned()));
-    }
-    // Publication happens only after the reader finishes, so reads still see the
-    // original file. The mount callback serializes its mutations.
-    filesystem.write_streaming(
+    super::super::lease_authority::callback::publish_replacement(
         path,
-        Replacement {
-            filesystem,
-            path,
-            old_length,
-            new_length,
-            offset,
-            data,
-            position: 0,
+        (old_length, new_length, offset),
+        data,
+        STORAGE_FILESYSTEM_MAX_IO_BYTES,
+        || FilesystemError::InvalidPath(path.as_str().to_owned()),
+        |path, old_length, new_length, offset, data| {
+            filesystem.write_streaming(
+                path,
+                Replacement {
+                    filesystem,
+                    path,
+                    old_length,
+                    new_length,
+                    offset,
+                    data,
+                    position: 0,
+                },
+            )
         },
     )
 }
