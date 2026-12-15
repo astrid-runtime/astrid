@@ -6,11 +6,20 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount recovery treats a missing root as the expected predecessor",
+        Path("verification/hosted_lease_model.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(root_transition::replay(actual, Some(expected), next))",
+            "Some(root_transition::replay(match actual { Some(root) => Some(root), None => Some(expected) }, Some(expected), next))",
+        ),
+    )
+    yield (
         "mount recovery substitutes the expected root for the recovered root",
         Path("verification/hosted_lease_model.rs"),
         lambda source: replace_once(
             source,
-            "Some(root_transition::replay(Some(actual), Some(expected), next))",
+            "Some(root_transition::replay(actual, Some(expected), next))",
             "Some(root_transition::replay(Some(expected), Some(expected), next))",
         ),
     )

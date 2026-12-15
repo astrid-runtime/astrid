@@ -28,7 +28,7 @@ pub(super) fn version(r:RootState) -> (v:Version)
     Version { generation:r.generation.get(), commit:*r.commit.as_bytes() }
 }
 
-fn optional(root:Option<RootState>) -> (v:Option<Version>)
+pub(super) fn optional(root:Option<RootState>) -> (v:Option<Version>)
     ensures match root {
         Some(r) => v matches Some(v) && represents(v,r),
         None => v.is_none(),

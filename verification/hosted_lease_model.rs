@@ -93,14 +93,14 @@ fn mount_catalog_expectation_survives_commit_selection(
 fn mount_root_replay_preserves_the_admitted_transition(
     held: crate::ObjectId, observed: Option<crate::ObjectId>,
     prior: crate::RootState, replacement: crate::RootState,
-    recovered: crate::RootState,
+    recovered: Option<crate::RootState>,
 ) -> (decision: Option<crate::root_transition::Replay>)
     ensures decision.is_some() == (observed == Some(held)
         && replacement.generation.value() as int == prior.generation.value() as int + 1),
         decision matches Some(result) ==> {
-            &&& (result is Apply) == (recovered == prior)
-            &&& (result is AlreadyPublished) == (recovered == replacement)
-            &&& (result is Conflict) == (recovered != prior && recovered != replacement)
+            &&& (result is Apply) == (recovered == Some(prior))
+            &&& (result is AlreadyPublished) == (recovered == Some(replacement))
+            &&& (result is Conflict) == (recovered != Some(prior) && recovered != Some(replacement))
         },
 {
     use crate::root_transition::{self, matches_root};
@@ -108,22 +108,24 @@ fn mount_root_replay_preserves_the_admitted_transition(
         || !root_transition::valid_successor(Some(prior), replacement) {
         return None;
     }
-    let actual = root_transition::version(recovered);
+    let actual = root_transition::optional(recovered);
     let expected = root_transition::version(prior);
     let next = root_transition::version(replacement);
     proof {
-        if matches_root(Some(actual), Some(expected)) {
-            recovered.generation.same_value(prior.generation);
-            assert(recovered.commit.digest() =~= prior.commit.digest());
-            crate::ObjectId::same_digest(recovered.commit, prior.commit);
-        }
-        if matches_root(Some(actual), Some(next)) {
-            recovered.generation.same_value(replacement.generation);
-            assert(recovered.commit.digest() =~= replacement.commit.digest());
-            crate::ObjectId::same_digest(recovered.commit, replacement.commit);
+        if let Some(recovered_root) = recovered {
+            if matches_root(actual, Some(expected)) {
+                recovered_root.generation.same_value(prior.generation);
+                assert(recovered_root.commit.digest() =~= prior.commit.digest());
+                crate::ObjectId::same_digest(recovered_root.commit, prior.commit);
+            }
+            if matches_root(actual, Some(next)) {
+                recovered_root.generation.same_value(replacement.generation);
+                assert(recovered_root.commit.digest() =~= replacement.commit.digest());
+                crate::ObjectId::same_digest(recovered_root.commit, replacement.commit);
+            }
         }
     }
-    Some(root_transition::replay(Some(actual), Some(expected), next))
+    Some(root_transition::replay(actual, Some(expected), next))
 }
 
 fn refused_mount_payload_never_reaches_dispatch<E>(
