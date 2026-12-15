@@ -9,8 +9,8 @@ use crate::storage_model::{
 use super::super::{ContentEntry, ContentName, PrincipalContentError};
 
 use super::leaf_reference::{
-    BranchChildren, BranchExitError, LookupStep, RootValidationError, ValidationDriver,
-    drain_validation, lookup_step,
+    BRANCH_BYTES, BRANCH_TAG, BranchChildren, BranchDecodeError, BranchExitError, LookupStep,
+    RootValidationError, ValidationDriver, drain_validation, lookup_step,
 };
 use super::{CatalogRoot, CatalogSummary, CatalogValidation};
 
@@ -19,9 +19,7 @@ const CATALOG_VERSION: ObjectFormatVersion = match ObjectFormatVersion::new(2) {
     None => unreachable!(),
 };
 const LEAF_TAG: u8 = 0;
-const BRANCH_TAG: u8 = 1;
 const LEAF_FIXED_BYTES: usize = 17;
-const BRANCH_BYTES: usize = 57;
 const FILE_LABEL: &[u8] = b"file";
 const LEFT_LABEL: &[u8] = b"left";
 const RIGHT_LABEL: &[u8] = b"right";
@@ -730,40 +728,19 @@ fn decode_leaf(object: ObjectId, record: &ObjectRecord) -> Result<Node, Principa
 }
 
 fn decode_branch(object: ObjectId, record: &ObjectRecord) -> Result<Node, PrincipalContentError> {
-    let bytes = record.canonical_bytes();
-    if bytes.len() != BRANCH_BYTES || record.references().len() != 2 {
-        return Err(invalid(object, "invalid content catalog branch"));
-    }
-    let (left_target, right_target) =
-        super::leaf_reference::branch_targets(record).ok_or_else(|| {
-            invalid(
+    let (left, right, bit) =
+        super::leaf_reference::decode_branch_record(record).map_err(|error| match error {
+            BranchDecodeError::Shape => invalid(object, "invalid content catalog branch"),
+            BranchDecodeError::References => invalid(
                 object,
                 "content catalog branch has invalid child references",
-            )
+            ),
+            BranchDecodeError::Overflow => PrincipalContentError::AccountingOverflow,
+            BranchDecodeError::VisibleBytes => {
+                invalid(object, "content catalog branch contributes visible bytes")
+            },
         })?;
-    let bit = super::leaf_reference::branch_bit(bytes)
-        .ok_or(PrincipalContentError::AccountingOverflow)?;
-    let left_summary = decode_summary(bytes, 9)?;
-    let right_summary = decode_summary(bytes, 33)?;
-    CatalogSummary::join(left_summary, right_summary)
-        .ok_or(PrincipalContentError::AccountingOverflow)?;
-    if record.logical_bytes() != 0 {
-        return Err(invalid(
-            object,
-            "content catalog branch contributes visible bytes",
-        ));
-    }
-    Ok(Node::Branch {
-        bit,
-        left: CatalogRoot {
-            object: left_target,
-            summary: left_summary,
-        },
-        right: CatalogRoot {
-            object: right_target,
-            summary: right_summary,
-        },
-    })
+    Ok(Node::Branch { bit, left, right })
 }
 
 fn leaf_summary(
@@ -778,10 +755,6 @@ fn encode_summary(bytes: &mut Vec<u8>, summary: CatalogSummary) {
     bytes.extend_from_slice(&summary.logical_bytes.to_le_bytes());
     bytes.extend_from_slice(&summary.quota_bytes.to_le_bytes());
     bytes.extend_from_slice(&summary.entries.to_le_bytes());
-}
-
-fn decode_summary(bytes: &[u8], offset: usize) -> Result<CatalogSummary, PrincipalContentError> {
-    super::summary::decode_summary(bytes, offset).ok_or(PrincipalContentError::AccountingOverflow)
 }
 
 fn first_differing_bit(

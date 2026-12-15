@@ -1,5 +1,5 @@
 //! Resolve the owning file edge of a decoded catalog leaf.
-use super::summary::{CatalogRoot, CatalogValidation, ValidatedRange, child_summaries_match};
+use super::summary::{CatalogRoot, CatalogValidation, ValidatedRange, child_summaries_match, decode_summary};
 use super::{ContentName, ObjectId, ObjectRecord};
 use vstd::prelude::*;
 
@@ -96,6 +96,57 @@ pub(super) fn branch_bit(bytes: &[u8]) -> (bit: Option<u64>)
     let mut cursor = 1;
     let field = crate::storage_fields::fixed::<8>(bytes,&mut cursor).ok()?;
     Some(u64::from_le_bytes(field))
+}
+
+pub(super) const BRANCH_TAG:u8 = 1;
+pub(super) const BRANCH_BYTES:usize = 57;
+
+pub(super) enum BranchDecodeError {
+    Shape,
+    References,
+    Overflow,
+    VisibleBytes,
+}
+
+pub(super) open spec fn persisted_child(bytes:Seq<u8>,at:int) -> super::summary::CatalogSummary {
+    super::summary::CatalogSummary {
+        logical_bytes: vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(at,at+8)),
+        quota_bytes: vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(at+8,at+16)),
+        entries: vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(at+16,at+24)),
+    }
+}
+
+/// Decode the branch after the common node kind and version check.
+pub(super) fn decode_branch_record(record:&ObjectRecord) -> (out:Result<BranchChildren,BranchDecodeError>)
+    ensures out matches Ok((left,right,bit)) ==> {
+        let fields = record.contents();
+        let bytes = fields.2;
+        &&& bytes.len() == BRANCH_BYTES && bytes[0] == BRANCH_TAG && fields.4 == 0
+        &&& fields.3.len() == 2
+        &&& fields.3[0].fields().0 == b"left"@ && fields.3[0].fields().1 == left.object
+        &&& fields.3[0].fields().2 is Owns
+        &&& fields.3[1].fields().0 == b"right"@ && fields.3[1].fields().1 == right.object
+        &&& fields.3[1].fields().2 is Owns
+        &&& bit == vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(1,9))
+        &&& left.summary == persisted_child(bytes,9) && right.summary == persisted_child(bytes,33)
+        &&& left.summary.logical_bytes + right.summary.logical_bytes <= u64::MAX
+        &&& left.summary.quota_bytes + right.summary.quota_bytes <= u64::MAX
+        &&& left.summary.entries + right.summary.entries <= u64::MAX
+    },
+{
+    let bytes = record.canonical_bytes();
+    if bytes.len() != BRANCH_BYTES || bytes[0] != BRANCH_TAG || record.references().len() != 2 {
+        return Err(BranchDecodeError::Shape);
+    }
+    let (left,right) = branch_targets(record).ok_or(BranchDecodeError::References)?;
+    let bit = branch_bit(bytes).ok_or(BranchDecodeError::Overflow)?;
+    let left_summary = decode_summary(bytes,9).ok_or(BranchDecodeError::Overflow)?;
+    let right_summary = decode_summary(bytes,33).ok_or(BranchDecodeError::Overflow)?;
+    super::summary::CatalogSummary::join(left_summary,right_summary).ok_or(BranchDecodeError::Overflow)?;
+    if record.logical_bytes() != 0 {
+        return Err(BranchDecodeError::VisibleBytes);
+    }
+    Ok((CatalogRoot::from_summary(left,left_summary),CatalogRoot::from_summary(right,right_summary),bit))
 }
 
 pub(super) open spec fn padded_byte(bytes:Seq<u8>,index:int) -> u8 {

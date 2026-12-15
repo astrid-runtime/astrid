@@ -746,13 +746,7 @@ fn exit_catalog_branch(
     out
 }
 
-spec fn persisted_child(bytes:Seq<u8>,at:int) -> CatalogSummary {
-    CatalogSummary {
-        logical_bytes: vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(at,at+8)),
-        quota_bytes: vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(at+8,at+16)),
-        entries: vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(at+16,at+24)),
-    }
-}
+use crate::catalog_leaf_reference::persisted_child;
 
 spec fn retained_branch_visit(
     before:Seq<CatalogVisit<BranchChildren>>,after:Seq<CatalogVisit<BranchChildren>>,
@@ -856,18 +850,12 @@ fn enter_recorded_catalog_branch<Fetch,E>(
         else { return false; };
     assert(fetch.ensures((owner,root.object),Ok(Some(record))));
     assert(records.contains_key(root.object) && record.same_contents(&records[root.object]));
-    if !crate::catalog_leaf_reference::catalog_node_type(&record,version) || record.logical_bytes() != 0 { return false; }
-    let bytes = record.canonical_bytes();
-    if bytes.len() != 57 || bytes[0] != 1 { return false; }
-    let Some(bit) = crate::catalog_leaf_reference::branch_bit(bytes) else { return false; };
-    let Some((left,right)) = crate::catalog_leaf_reference::branch_targets(&record) else { return false; };
-    let Some(left_summary) = crate::catalog_summary::decode_summary(bytes,9) else { return false; };
-    let Some(right_summary) = crate::catalog_summary::decode_summary(bytes,33) else { return false; };
-    if crate::catalog_summary::matches_branch_summary(root.summary,left_summary,right_summary) != Some(true) {
+    if !crate::catalog_leaf_reference::catalog_node_type(&record,version) { return false; }
+    let Ok((left,right,bit)) = crate::catalog_leaf_reference::decode_branch_record(&record)
+        else { return false; };
+    if crate::catalog_summary::matches_branch_summary(root.summary,left.summary,right.summary) != Some(true) {
         return false;
     }
-    let left = crate::catalog_summary::CatalogRoot::from_summary(left,left_summary);
-    let right = crate::catalog_summary::CatalogRoot::from_summary(right,right_summary);
     enter_catalog_branch(stack,seen,left,right,bit)
 }
 
