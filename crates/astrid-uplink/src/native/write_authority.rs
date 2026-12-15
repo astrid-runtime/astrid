@@ -265,6 +265,13 @@ impl<'a, W> ScopedWriter<'a, W> {
                 } else {
                     scope(principal, *uid, *stamp, &mut poll);
                 }
+                if outcome.is_none() {
+                    tracing::debug!(
+                        %principal,
+                        authority = if operation.is_some() { "kernel" } else { "device session" },
+                        "native reply poll refused"
+                    );
+                }
                 outcome.unwrap_or_else(refused)
             },
         }
