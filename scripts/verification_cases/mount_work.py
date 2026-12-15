@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "cold arena snapshot captures a different object",
+        Path("verification/hosted_recovered_roots.rs"),
+        lambda source: replace_once(
+            source,
+            "    let snapshot = crate::overlay_object::read_snapshot(&pending,index,generation,id);",
+            "    let snapshot = crate::overlay_object::read_snapshot(&pending,index,generation,ObjectId::new([0;32]));",
+        ),
+    )
+    yield (
         "retained snapshot bypasses the retention generation",
         Path("verification/hosted_recovered_roots.rs"),
         lambda source: replace_once(

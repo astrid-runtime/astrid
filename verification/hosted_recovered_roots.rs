@@ -135,6 +135,31 @@ fn read_retained_snapshot<M,H,I>(
     crate::read_admission::attempt_snapshot(owner,snapshot,read,keep)
 }
 
+/// Capture a cold arena read with the same index selector as the native engine.
+fn capture_retained_snapshot<M,H,I>(
+    recovered:&Loaded<u64>, reader:&crate::read_admission::Reader<M>,
+    index:&BTreeMap<ObjectId,ArenaLocation>,owner:&u64,id:ObjectId,
+    generation:u64,current:u64,format:crate::indexed_frame::Format,hash:H,identify:I,
+) -> (out:Result<crate::read_admission::Attempt<std::sync::Arc<ObjectRecord>>,
+    crate::indexed_frame::SingleError<M::Error>>)
+    where M:positional_read::Media,H:FnOnce([u8;8],u64,&[u8])->[u8;32],
+        I:FnOnce(&ObjectRecord)->[u8;32],
+    requires retained(recovered,reader.file.image(),index@,format.scheme),
+        btree_map_inv(index), obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        recovered.records@.contains_key(id), index@.contains_key(id),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((format.magic,n,b)),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok(crate::read_admission::Attempt::Found(record)) ==>
+        generation == current && generation == reader.generation
+        && record.same_contents(&recovered.records@[id]),
+        generation != reader.generation ==> out == Ok(crate::read_admission::Attempt::Retry),
+{
+    let pending = BTreeMap::<ObjectId,crate::overlay_object::Object<
+        std::sync::Arc<ObjectRecord>,ArenaLocation,()>>::new();
+    let snapshot = crate::overlay_object::read_snapshot(&pending,index,generation,id);
+    read_retained_snapshot(recovered,reader,index,owner,snapshot,current,format,hash,identify)
+}
+
 /// Reopen a native journal and read the closure of precisely its recovered
 /// roots from a distinct arena. Even an arbitrary index must pass the reads,
 /// record checks, graph validation and checked root projection.
