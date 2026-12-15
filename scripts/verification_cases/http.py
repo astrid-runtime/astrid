@@ -461,6 +461,11 @@ def defects():
         ),
         body,
     )
+    yield (
+        "HTTP stream publication loses the qualified read identity", hop_trace,
+        lambda s: replace_once(s, "o.release_for(&selected,", "o.release_for(&source,"),
+        hop_trace,
+    )
     for name, original, changed in [
         ("loses its captured origin", "read.parts() == (source, outcome)", "read.parts().1 == outcome"),
         ("loses the captured payload", "read.parts() == (source, outcome)", "read.parts().0 == source"),

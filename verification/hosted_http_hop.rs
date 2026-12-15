@@ -288,10 +288,10 @@ type ReadObservation = crate::http_body::Observation<u64, Option<Result<Option<V
 
 /// A successful disclosure requires the directory binding, both live admissions,
 /// and a match between the observed and selected response identities.
-fn guarded_eof(
+fn guarded_read(
     alias: &[u8], owner: &[u8;32], forward: Option<&[u8;32]>, reverse: Option<&[u8]>,
     reader: &str, creator: &str, expected: Option<&[u8;32]>, opening: bool, reading: bool,
-    source: u64, selected: u64, receipt: u64,
+    source: u64, selected: u64, receipt: u64, read:Option<Result<Option<Vec<u8>>,u8>>,
 ) -> (out: Option<(Result<Vec<u8>,u8>,Option<u64>)>)
     ensures ({
         let allowed = (forward matches Some(f) && f@ == owner@)
@@ -299,13 +299,17 @@ fn guarded_eof(
             && (match expected { Some(uid) => uid@ == owner@, None => true })
             && opening && reading && source == selected;
         if allowed {
-            out matches Some(v) && v.0 matches Ok(bytes) && bytes@.len() == 0 && v.1 == Some(receipt)
+            out matches Some(v) && match read {
+                Some(Ok(Some(data))) => v.0 matches Ok(bytes) && bytes@ == data@ && v.1.is_none(),
+                Some(Ok(None)) => v.0 matches Ok(bytes) && bytes@.len() == 0 && v.1 == Some(receipt),
+                Some(Err(error)) => v == (Err(error),Some(receipt)),
+                None => v == (Err(0u8),None),
+            }
         } else { out.is_none() }
     }),
 {
     let same_owner = crate::http_body::same_owner(reader,creator,expected,owner);
-    let eof: Option<Result<Option<Vec<u8>>,u8>> = Some(Ok(None));
-    let observed = crate::http_body::Observation::new(source,eof);
+    let observed = crate::http_body::Observation::new(source,read);
     let bound = crate::principal_binding::with_pair(alias,owner,forward,reverse,observed,
         |o: ReadObservation|
             -> (v: ReadObservation) ensures v == o, {o});
