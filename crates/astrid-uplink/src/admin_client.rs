@@ -33,6 +33,14 @@ use uuid::Uuid;
 
 use crate::socket_client::SocketClient;
 
+/// A request was sent, but no correlated outcome was received.
+#[derive(Debug, thiserror::Error)]
+#[error("Admin request was sent, but its outcome is unknown. Check its result before retrying.")]
+pub struct AdminOutcomeUnknown {
+    #[source]
+    source: anyhow::Error,
+}
+
 /// Stable wire-name suffix for an [`AdminRequestKind`].
 ///
 /// Mirrors `admin_request_method` on the kernel side — the suffix is
@@ -180,7 +188,16 @@ impl AdminClient {
         let msg = IpcMessage::new(topic, IpcPayload::RawJson(payload), Uuid::nil())
             .with_principal(self.caller.to_string());
         self.inner.send_message(msg).await?;
+        self.wait_for_response(want_response, request_id)
+            .await
+            .map_err(|source| AdminOutcomeUnknown { source }.into())
+    }
 
+    async fn wait_for_response(
+        &mut self,
+        want_response: Topic,
+        request_id: String,
+    ) -> Result<AdminResponseBody> {
         let deadline = tokio::time::Instant::now()
             .checked_add(self.timeout)
             .unwrap_or_else(tokio::time::Instant::now);
@@ -303,6 +320,24 @@ pub fn into_result(body: AdminResponseBody) -> Result<AdminResponseBody> {
 mod tests {
     use super::*;
     use astrid_core::PrincipalId;
+
+    #[test]
+    fn unknown_admin_outcome_preserves_the_receive_error() {
+        let error = anyhow::Error::new(AdminOutcomeUnknown {
+            source: std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into(),
+        });
+        assert!(error.downcast_ref::<AdminOutcomeUnknown>().is_some());
+        assert!(
+            error
+                .to_string()
+                .contains("Check its result before retrying")
+        );
+        assert!(error.chain().any(|source| {
+            source
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof)
+        }));
+    }
 
     #[test]
     fn topic_suffixes_match_kernel_constants() {
