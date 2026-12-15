@@ -140,7 +140,9 @@ pub(crate) fn lookup(
             Node::Branch {
                 bit, left, right, ..
             } => {
-                current = if key_bit(name, bit)? { right } else { left };
+                current = name
+                    .catalog_child(bit, left, right)
+                    .ok_or(PrincipalContentError::AccountingOverflow)?;
             },
         }
     }

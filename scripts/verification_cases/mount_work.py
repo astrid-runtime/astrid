@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog lookup follows the child opposite the requested bit",
+        Path("crates/astrid-storage/src/content/name.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(if self.catalog_branch(byte_index,within) { right } else { left })",
+            "Some(if self.catalog_branch(byte_index,within) { left } else { right })",
+        ),
+    )
+    yield (
         "catalog branch bit comes from the following summary word",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(

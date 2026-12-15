@@ -84,6 +84,20 @@ impl ContentName {
         byte & (0x80_u8 >> bit_in_byte) != 0
     }
 
+    /// Choose the child at the persisted bit of the requested catalog key.
+    pub(crate) fn catalog_child<T>(&self, bit: u64, left: T, right: T) -> (child: Option<T>)
+        ensures child.is_some() == (bit / 8 <= usize::MAX),
+            child matches Some(selected) ==> {
+                let key = vstd::utf8::encode_utf8(self.spelling());
+                let byte = if bit / 8 < key.len() { key[(bit / 8) as int] } else { 0u8 };
+                selected == if byte & (0x80u8 >> (bit % 8) as u8) != 0 { right } else { left }
+            },
+    {
+        let byte_index = usize::try_from(bit / 8).ok()?;
+        let within = u8::try_from(bit % 8).ok()?;
+        Some(if self.catalog_branch(byte_index,within) { right } else { left })
+    }
+
     /// Consume the name and return its UTF-8 representation.
     #[must_use]
     pub fn into_inner(self) -> (text:String)
