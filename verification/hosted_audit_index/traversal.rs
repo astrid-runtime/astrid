@@ -133,6 +133,49 @@ fn settle_all_mixed_pages(
 }
 
 
+/// A settled page's exact last cursor selects the next page. Only an
+/// exhausted page returns no continuation.
+fn next_settled_snapshot_page(
+    session:u128,keys:Vec<String>,remaining:usize,previous:&str,limit:usize,
+    settled:Result<Option<String>,u8>,
+) -> (out:Result<Option<(u128,Vec<String>)>,u8>)
+    requires
+        super::descending_index(keys@),0 <= remaining < keys.len(),limit > 0,
+        previous.spec_bytes() == vstd::utf8::encode_utf8(keys@[remaining as int]@),
+        settled matches Ok(cursor) ==> {
+            let page = crate::kv_page::page(keys@,Some(previous),limit as nat);
+            cursor == if page.len() == 0 { None } else { Some(page.last()) }
+        },
+    ensures match settled {
+        Err(error) => out == Err(error),
+        Ok(None) => out == Ok(None) && remaining == 0,
+        Ok(Some(_)) => out matches Ok(Some((owner,rows))) && owner == session
+            && rows@ == crate::kv_page::page(keys@.take(
+                remaining-crate::kv_page::page(keys@,Some(previous),limit as nat).len()
+            ),None,limit as nat),
+    },
+{
+    let cursor = settled?;
+    proof { super::indexed_continuation_exhausted(keys@,remaining as int,previous,limit as nat); }
+    let cursor = match &cursor {
+        Some(key) => { let text:&str = key; Some(text) },
+        None => None,
+    };
+    let ghost snapshot = keys@;
+    let work = crate::audit_binding::continue_rebuild(session,cursor,
+        |owner:u128,after:&str| -> (next:(u128,Vec<String>))
+            requires cursor == Some(after),
+            ensures next.0 == owner,
+                next.1@ == crate::kv_page::page(snapshot,Some(after),limit as nat),
+        { (owner,crate::kv_page::select(keys,Some(after),limit)) });
+    proof {
+        if let Some(after) = cursor {
+            super::applied_index_page_advances_exactly(snapshot,remaining as int,previous,limit as nat,after);
+        }
+    }
+    Ok(work)
+}
+
 /// Recover the exact page and row coordinates of a key in a transcript
 /// whose offsets advance by the number of settled rows.
 proof fn locate_settled_snapshot_row(

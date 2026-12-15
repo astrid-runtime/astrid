@@ -33,6 +33,20 @@ impl<C,R> ApplyingRebuildRow<C,R> {
     }
 }
 
+/// Start the next read only when the just-settled page returned a cursor.
+pub(in super::super) fn continue_rebuild<S,C,W,Read:FnOnce(S,C)->W>(
+    session:S,cursor:Option<C>,read:Read,
+) -> (out:Option<W>)
+    requires cursor matches Some(key) ==> read.requires((session,key)),
+    ensures match cursor {
+        None => out.is_none(),
+        Some(key) => out matches Some(work) && read.ensures((session,key),work),
+    },
+{
+    let key = cursor?;
+    Some(read(session,key))
+}
+
 pub(in super::super) struct RebuildPageRow<C,R> {
     page: RebuildPage<C,R>,
     row: (C,R),

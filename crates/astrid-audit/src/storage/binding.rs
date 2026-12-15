@@ -10,7 +10,7 @@ mod rebuild_page;
 pub(super) use census::{
     SESSION_CENSUS_NAMESPACES, census_sessions, session_census_id, session_census_namespace,
 };
-pub(super) use rebuild_page::{RebuildPage, RebuildPageStep};
+pub(super) use rebuild_page::{RebuildPage, RebuildPageStep, continue_rebuild};
 
 verus! {
 broadcast use vstd::std_specs::hash::group_hash_axioms;

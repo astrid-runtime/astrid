@@ -116,17 +116,15 @@ impl KvAuditStorage {
         let sessions = super::binding::after_write((), cleared, |()| self.list_sessions())?.await?;
         for session in sessions {
             let legacy = self.rebuild_legacy_pending_rows(&session).await?;
-            let mut after = None;
-            loop {
-                let page = super::binding::pending_rebuild_read(
-                    &session,
-                    after.as_deref(),
-                    |session, cursor| self.load_indexed_session_entries_page(session, cursor, 128),
-                )
+            let mut page =
+                super::binding::pending_rebuild_read(&session, None, |session, cursor| {
+                    self.load_indexed_session_entries_page(session, cursor, 128)
+                })
                 .await?;
-                let mut page = super::binding::RebuildPage::start(page);
-                after = loop {
-                    match page.next() {
+            loop {
+                let mut rebuilding = super::binding::RebuildPage::start(page);
+                let cursor = loop {
+                    match rebuilding.next() {
                         super::binding::RebuildPageStep::Complete(cursor) => break cursor,
                         super::binding::RebuildPageStep::Apply(row) => {
                             let (applying, update) = row.apply(
@@ -138,13 +136,20 @@ impl KvAuditStorage {
                                     }
                                 },
                             );
-                            page = applying.acknowledge(update.await)?;
+                            rebuilding = applying.acknowledge(update.await)?;
                         },
                     }
                 };
-                if after.is_none() {
+                let Some(next_page) = super::binding::continue_rebuild(
+                    &session,
+                    cursor.as_deref(),
+                    |session, cursor| {
+                        self.load_indexed_session_entries_page(session, Some(cursor), 128)
+                    },
+                ) else {
                     break;
-                }
+                };
+                page = next_page.await?;
             }
         }
         Ok(())

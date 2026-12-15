@@ -197,6 +197,11 @@ def audit_index_binding():
     )
     page = Path("crates/astrid-audit/src/storage/binding/rebuild_page.rs")
     yield (
+        "audit index can silently stop despite a settled continuation cursor", page,
+        lambda text: replace_once(text, "Some(read(session,key))", "None"),
+        page,
+    )
+    yield (
         "audit index can resume a page after a failed write", page,
         lambda text: replace_once(text, "        result?;", "        let _ = result;"),
         page,
