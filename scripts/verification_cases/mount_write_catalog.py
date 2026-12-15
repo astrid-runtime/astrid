@@ -7,6 +7,15 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "mounted reply swallows a transport flush error",
+        Path("verification/hosted_mount_reply.rs"),
+        lambda source: replace_once(
+            source,
+            "            completed?;",
+            "            let _ = completed;",
+        ),
+    )
+    yield (
         "mounted reply prepares success after its receipt waiter is interrupted",
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(

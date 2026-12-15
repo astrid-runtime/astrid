@@ -12,8 +12,8 @@ def consumer_defects():
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
             source,
-            "    gate.while_open(|| -> (out:Option<(Option<T>,",
-            "    crate::runtime_work_state::State::new().while_open(|| -> (out:Option<(Option<T>,",
+            "    gate.while_open(|| -> (out:Option<(Option<Result<T,u8>>,",
+            "    crate::runtime_work_state::State::new().while_open(|| -> (out:Option<(Option<Result<T,u8>>,",
         ),
     )
     yield (
@@ -39,8 +39,8 @@ def consumer_defects():
         Path("verification/hosted_mount_reply.rs"),
         lambda source: replace_once(
             source,
-            "        if ready.is_some() {",
-            "        if true {",
+            "        if let Some(completed) = ready {",
+            "        if let Some(completed) = Some(ready.unwrap_or(Ok(()))) {",
         ),
     )
     yield (
