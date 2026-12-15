@@ -6,6 +6,24 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog validation records a result under a different node",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "    let _ = results.insert(id,result);",
+            "    let _ = results.insert(ObjectId::new([0;32]),result);",
+        ),
+    )
+    yield (
+        "catalog validation consumes a different completed node",
+        Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
+        lambda source: replace_once(
+            source,
+            "    results.remove(&id)",
+            "    results.remove(&ObjectId::new([0;32]))",
+        ),
+    )
+    yield (
         "catalog validation reenters a previously seen node",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(

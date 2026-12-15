@@ -231,6 +231,31 @@ pub(super) fn push_branch<C>(
     stack.push(left);
 }
 
+/// Record a completed validation under the node that produced it.
+pub(super) fn record_validation<V>(
+    results:&mut std::collections::BTreeMap<ObjectId,V>,id:ObjectId,result:V,
+)
+    requires vstd::std_specs::btree::btree_map_inv(old(results)),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures vstd::std_specs::btree::btree_map_inv(final(results)),
+        final(results)@ == old(results)@.insert(id,result),
+{
+    let _ = results.insert(id,result);
+}
+
+/// Take the completed result for the exact scheduled object.
+pub(super) fn take_validation<V>(
+    results:&mut std::collections::BTreeMap<ObjectId,V>,id:ObjectId,
+) -> (out:Option<V>)
+    requires vstd::std_specs::btree::btree_map_inv(old(results)),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+    ensures vstd::std_specs::btree::btree_map_inv(final(results)),
+        final(results)@ == old(results)@.remove(id),
+        out == if old(results)@.contains_key(id) {Some(old(results)@[id])} else {None},
+{
+    results.remove(&id)
+}
+
 /// A completed lookup returns its result; a branch supplies the next object.
 pub(super) enum LookupStep<C,V> {
     Done(Option<V>),

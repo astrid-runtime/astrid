@@ -436,8 +436,7 @@ fn validate_catalog_root(
             },
         }
     }
-    let validated = values
-        .remove(&root.object)
+    let validated = super::leaf_reference::take_validation(&mut values, root.object)
         .ok_or_else(|| invalid(root.object, "content catalog root was not validated"))?;
     root.finish_validation(values.is_empty(), validated.summary)
         .ok_or_else(|| invalid(root.object, "content catalog validation is incomplete"))
@@ -467,7 +466,8 @@ fn validate_enter(
     match &node {
         Node::Leaf { name, value } => {
             validate_file_length(*value, load)?;
-            values.insert(
+            super::leaf_reference::record_validation(
+                values,
                 current.object,
                 ValidatedRange {
                     summary: current.summary,
@@ -507,11 +507,9 @@ fn validate_exit(
     else {
         return Err(invalid(object, "invalid content catalog traversal state"));
     };
-    let right_value = values
-        .remove(&right.object)
+    let right_value = super::leaf_reference::take_validation(values, right.object)
         .ok_or_else(|| invalid(object, "content catalog right child is missing"))?;
-    let left_value = values
-        .remove(&left.object)
+    let left_value = super::leaf_reference::take_validation(values, left.object)
         .ok_or_else(|| invalid(object, "content catalog left child is missing"))?;
     if !super::summary::child_summaries_match(
         left.summary,
@@ -522,7 +520,8 @@ fn validate_exit(
         return Err(invalid(object, "content catalog child totals disagree"));
     }
     validate_partition(object, *bit, &left_value, &right_value)?;
-    values.insert(
+    super::leaf_reference::record_validation(
+        values,
         object,
         ValidatedRange {
             summary: CatalogSummary::join(left_value.summary, right_value.summary)
