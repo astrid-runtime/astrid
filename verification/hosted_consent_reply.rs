@@ -439,7 +439,7 @@ fn recorded_command_reply(decision:Decision, written:Result<(),Error>)
     -> (out:Result<Decision,Error>)
     ensures out == match written { Err(error) => Err(error), Ok(()) => Ok(decision) },
 {
-    consent_reply::finish_session(decision,written,
+    consent_reply::finish_write(match written { Ok(()) => Ok(decision), Err(error) => Err(error) },
         |reply:Result<Decision,&Error>| -> (observed:Decision)
             ensures observed == match reply { Err(_) => Decision::Deny, Ok(scope) => scope },
         { match reply { Err(_) => Decision::Deny, Ok(scope) => scope } },
@@ -457,7 +457,7 @@ fn command_reply_claims_audit_once(decision:Decision, written:Result<(),Error>)
 {
     let mut decided = false;
     let claimed = consent_reply::claim_decision(&mut decided);
-    let response = consent_reply::finish_session(decision,written,
+    let response = consent_reply::finish_write(match written { Ok(()) => Ok(decision), Err(error) => Err(error) },
         |reply:Result<Decision,&Error>| -> (observed:(Decision,bool))
             ensures observed == (match reply { Err(_) => Decision::Deny, Ok(scope) => scope },claimed),
         { (match reply { Err(_) => Decision::Deny, Ok(scope) => scope },claimed) },
@@ -495,7 +495,7 @@ fn command_reply_commits_its_observed_outcome(
     let mut decided = false;
     let claimed = consent_reply::claim_decision(&mut decided);
     assert(claimed);
-    let response = consent_reply::finish_session(decision,written,
+    let response = consent_reply::finish_write(match written { Ok(()) => Ok(decision), Err(error) => Err(error) },
         |reply:Result<Decision,&Error>| -> (recorded:(Option<u64>,Decision))
             ensures recorded == (Some(receipt),match reply {
                 Ok(scope) => scope,

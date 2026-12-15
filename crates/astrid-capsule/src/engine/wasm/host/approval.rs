@@ -718,34 +718,37 @@ impl approval::Host for HostState {
                                 }
                                 Ok(())
                             });
-                            let typed = consent_reply::finish_session(outcome, written, |reply| {
-                                let typed = match reply {
-                                    Err(_) => {
-                                        audit.denied(
+                            let typed = consent_reply::finish_write(
+                                written.map(|()| outcome),
+                                |reply| {
+                                    let typed = match reply {
+                                        Err(_) => {
+                                            audit.denied(
                                             "authority_unavailable",
                                             "could not establish current session approval authority",
                                         );
-                                        return ApprovalDecision::Denied;
-                                    },
-                                    Ok(Decision::Once) => ApprovalDecision::Approved,
-                                    Ok(Decision::Session) => ApprovalDecision::ApprovedSession,
-                                    Ok(Decision::Always) => ApprovalDecision::ApprovedAlways,
-                                    Ok(Decision::Deny) => ApprovalDecision::Denied,
-                                };
-                                match typed {
-                                    ApprovalDecision::Approved => {
-                                        audit.granted(HostApprovalScope::Once, "user")
-                                    },
-                                    ApprovalDecision::ApprovedSession => {
-                                        audit.granted(HostApprovalScope::Session, "user")
-                                    },
-                                    ApprovalDecision::ApprovedAlways => {
-                                        audit.granted(HostApprovalScope::Always, "user")
-                                    },
-                                    _ => audit.denied("user", "denied by user"),
-                                }
-                                typed
-                            })?;
+                                            return ApprovalDecision::Denied;
+                                        },
+                                        Ok(Decision::Once) => ApprovalDecision::Approved,
+                                        Ok(Decision::Session) => ApprovalDecision::ApprovedSession,
+                                        Ok(Decision::Always) => ApprovalDecision::ApprovedAlways,
+                                        Ok(Decision::Deny) => ApprovalDecision::Denied,
+                                    };
+                                    match typed {
+                                        ApprovalDecision::Approved => {
+                                            audit.granted(HostApprovalScope::Once, "user")
+                                        },
+                                        ApprovalDecision::ApprovedSession => {
+                                            audit.granted(HostApprovalScope::Session, "user")
+                                        },
+                                        ApprovalDecision::ApprovedAlways => {
+                                            audit.granted(HostApprovalScope::Always, "user")
+                                        },
+                                        _ => audit.denied("user", "denied by user"),
+                                    }
+                                    typed
+                                },
+                            )?;
                             tracing::info!(
                                 plugin = %capsule_id,
                                 action = %request.action,

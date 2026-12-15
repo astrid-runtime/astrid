@@ -75,11 +75,11 @@ def defects():
             command_reply,
         )
     yield (
-        "command session audit reports a grant after a failed write", command_reply,
+        "command session audit omits a failed write", command_reply,
         lambda s: replace_once(
             s,
-            "let _value = record(Err(&error));",
-            "let _value = record(Ok(decision));",
+            "let _value = record(Err(&error));\n            assert(record.ensures((Err(&error),),_value));",
+            "",
         ),
         command_reply,
     )

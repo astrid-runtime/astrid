@@ -579,27 +579,29 @@ impl HostState {
             store: &store,
             profile: admitted_profile,
         };
-        let outcome = match super::egress_reply::apply(
+        let written = super::egress_reply::apply(
             &authority,
             decision.as_bytes(),
             writer.profile.is_some(),
             target,
             &mut writer,
-        ) {
-            Ok(outcome) => outcome,
+        );
+        let outcome = super::consent_reply::finish_write(written, |reply| match reply {
+            Ok(outcome) => Some(outcome),
             Err(GrantWriteError::Allowance(error)) => {
                 tracing::warn!(security_event = true, %principal, %endpoint, %error,
                     "local-egress consent: failed to cache runtime grant");
                 audit.denied("allowance", "could not cache egress approval");
-                return None;
+                None
             },
             Err(GrantWriteError::Profile(error)) => {
                 tracing::warn!(security_event = true, %principal, %endpoint, %error,
                     "could not persist local egress approval");
                 audit.denied("profile", "could not persist egress approval");
-                return None;
+                None
             },
-        };
+        })
+        .ok()??;
         match outcome {
             Decision::Deny => {
                 audit.denied("user", "not approved");
