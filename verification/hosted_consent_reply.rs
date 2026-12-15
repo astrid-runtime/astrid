@@ -482,6 +482,34 @@ fn command_audit_delivery(
     )
 }
 
+/// The command result and audit path agree for every reply. The committed
+/// record carries the original prompt receipt, even when the write fails.
+fn command_reply_commits_its_observed_outcome(
+    decision:Decision, written:Result<(),Error>, receipt:u64,
+) -> (out:(Result<(Option<u64>,Decision),Error>,bool))
+    ensures out.0 == match written {
+        Ok(()) => Ok((Some(receipt),decision)),
+        Err(error) => Err(error),
+    }, !out.1,
+{
+    let mut decided = false;
+    let claimed = consent_reply::claim_decision(&mut decided);
+    assert(claimed);
+    let response = consent_reply::finish_session(decision,written,
+        |reply:Result<Decision,&Error>| -> (recorded:(Option<u64>,Decision))
+            ensures recorded == (Some(receipt),match reply {
+                Ok(scope) => scope,
+                Err(_) => Decision::Deny,
+            }),
+        {
+            let observed = match reply { Ok(scope) => scope, Err(_) => Decision::Deny };
+            command_audit_delivery(true,Some(receipt),observed)
+        },
+    );
+    let fallback = consent_reply::claim_decision(&mut decided);
+    (response,fallback)
+}
+
 fn require_exact_approval_wait_event<'a,E>(
     event: &'a E, principal: &[u8], owner: u128, request: &[u8],
     stamp: impl FnOnce(&'a E) -> (Option<&'a [u8]>,Option<u128>,Option<&'a [u8]>),
