@@ -749,7 +749,8 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
                 && scan.0[i].1 == body@
         },
         journal matches Some((body,name,scheme)) && row.1 matches Ok(receipt) ==>
-            name.len() < u64::MAX && body@ == crate::journal_transition::wire(
+            name.len() < u64::MAX && body@ == issued.unwrap().payload@
+            && issued.unwrap().payload@ == crate::journal_transition::wire(
                 name@,scheme,Some(prior),receipt.binding().0,
             ),
         forall|frame:crate::mount_wire_reply::StorageFilesystemResponseV1|
@@ -765,6 +766,7 @@ fn flush_serialized_mount_write<P:Ord,V1,V2,R:crate::frame_repair::FrameReader,
                 && receipt.binding().0.generation.value() as int == prior.generation.value() as int + 1))),
         out.2 matches Ok(Some(_)) ==> (journal matches Some((body,_,_))
             && loaded.journal@ == Some((final(reader).target(),scan.2))
+            && body@ == issued.unwrap().payload@
             && crate::frame_scan::authentic(
                 scan.2,issued.unwrap().offset,body@,crate::arena_frame::ROOT_MAGIC,
                 crate::arena_frame::FRAME_VERSION,scan_limit,hash,

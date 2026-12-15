@@ -7,6 +7,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "journal commit evidence drops the written payload",
+        Path("verification/hosted_acknowledged_root.rs"),
+        lambda source: replace_once(
+            source,
+            "payload:Ghost(payload@) };",
+            "payload:Ghost(Seq::empty()) };",
+        ),
+    )
+    yield (
         "stable WAL writer substitutes the prior root for the receipt successor",
         Path("verification/hosted_wal_writer_trace.rs"),
         lambda source: replace_once(

@@ -198,6 +198,7 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
         &&& media.stable_image()==Seq::<u8>::empty() && image==final(file).image()
         &&& committed.outcome==receipt && committed.offset==loc.offset
         &&& committed.target@==media.roots_target()
+        &&& committed.payload@==crate::journal_transition::wire(owner.bytes(),scheme,prior,next)
         &&& ack==next && installed@==writer@.insert(key,ack)
         &&& image.take(old(file).image().len() as int)==old(file).image()
         &&& loc.offset as int+crate::arena_frame::WIDTH+loc.payload_len==image.len()
@@ -338,6 +339,7 @@ fn checkpoint_retained_roots<File,Hash,S,Bind,A,R,J,V,Seek,Read,Open,Name,Key>(s
     }
     let committed = crate::hosted_acknowledged_root::JournalCommit {
         outcome:receipt,offset:rows[rows.len()-1].offset,target:Ghost(media.roots_target()),
+        payload:Ghost(wire),
     };
     Ok((media,installed,committed,rows,replayed,native))
 }

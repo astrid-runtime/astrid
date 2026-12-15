@@ -306,6 +306,7 @@ pub(crate) struct JournalCommit {
     pub(crate) outcome:crate::commit_outcome::CommitOutcome,
     pub(crate) offset:u64,
     pub(crate) target:Ghost<(int,Seq<u8>)>,
+    pub(crate) payload:Ghost<Seq<u8>>,
 }
 
 /// The prior recovered history is independent of the live writer. A stale history must reject
@@ -350,6 +351,7 @@ fn legacy_replay_published<J:crate::group_frontier::JournalSink,M:crate::positio
         let generation=match actual {None=>0int,Some(r)=>r.generation.value() as int+1};
         &&& committed.target@ == old(sink).journal_target()
         &&& committed.offset == base as int + prefix.len()
+        &&& committed.payload@ == journal::wire(owner.bytes(),scheme,expected,ack)
         &&& (target@)(media)==committed.target@
         &&& crate::storage_fields::at(media.image(),base as int+prefix.len(),
             stored(owner.bytes(),scheme,expected,next,magic,version,digest@))
@@ -422,7 +424,8 @@ fn legacy_replay_published<J:crate::group_frontier::JournalSink,M:crate::positio
     {Some(key_of(owner_codec::decode(n).unwrap()))};
     let recode=|p:&P| -> (r:Vec<u8>) requires *p==key, ensures r@==owner.bytes(), {name_of(p).encode()};
     let result=parsed.replay(recovered,scheme,frame.offset,&observed[52..],decode,recode);
-    let committed = JournalCommit { outcome,offset:frame.offset,target:Ghost(sink.journal_target()) };
+    let committed = JournalCommit { outcome,offset:frame.offset,target:Ghost(sink.journal_target()),
+        payload:Ghost(payload@) };
     Ok((committed,result.is_ok(),media))
 }
 }
