@@ -775,6 +775,9 @@ spec fn retained_branch_visit(
             &&& fields.4 == 0 && bytes.len() == 57 && bytes[0] == 1 && fields.3.len() == 2
             &&& fields.3[0].fields() == (b"left"@,left.object,crate::ReferenceKind::Owns)
             &&& fields.3[1].fields() == (b"right"@,right.object,crate::ReferenceKind::Owns)
+            &&& root.summary.logical_bytes == left.summary.logical_bytes + right.summary.logical_bytes
+            &&& root.summary.quota_bytes == left.summary.quota_bytes + right.summary.quota_bytes
+            &&& root.summary.entries == left.summary.entries + right.summary.entries
             &&& walk_transition(before,WalkEvent::Branch(root,parent,left,right,root.object,
                 (left,right,bit),bit),after)
         },
@@ -860,6 +863,9 @@ fn enter_recorded_catalog_branch<Fetch,E>(
     let Some((left,right)) = crate::catalog_leaf_reference::branch_targets(&record) else { return false; };
     let Some(left_summary) = crate::catalog_summary::decode_summary(bytes,9) else { return false; };
     let Some(right_summary) = crate::catalog_summary::decode_summary(bytes,33) else { return false; };
+    if crate::catalog_summary::matches_branch_summary(root.summary,left_summary,right_summary) != Some(true) {
+        return false;
+    }
     let left = crate::catalog_summary::CatalogRoot::from_summary(left,left_summary);
     let right = crate::catalog_summary::CatalogRoot::from_summary(right,right_summary);
     enter_catalog_branch(stack,seen,left,right,bit)

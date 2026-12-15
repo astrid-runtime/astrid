@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog branch admits a different parent summary",
+        Path("crates/astrid-storage/src/content/catalog/summary.rs"),
+        lambda source: replace_once(
+            source,
+            "    Some(CatalogSummary::join(left,right)?.matches(parent))",
+            "    let _ = CatalogSummary::join(left,right)?;\n    Some(true)",
+        ),
+    )
+    yield (
         "recorded catalog branch schedules unrelated exit children",
         Path("crates/astrid-storage/src/content/catalog/leaf_reference.rs"),
         lambda source: replace_once(

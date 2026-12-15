@@ -478,14 +478,14 @@ fn validate_enter(
         super::leaf_reference::load_validation_node(current, &mut *load, |object, record| {
             decode_node(object, &record)
         })?;
-    if node.summary()? != current.summary {
-        return Err(invalid(
-            current.object,
-            "content catalog parent summary disagrees",
-        ));
-    }
     match &node {
         Node::Leaf { name, value } => {
+            if !leaf_summary(name, *value)?.matches(current.summary) {
+                return Err(invalid(
+                    current.object,
+                    "content catalog parent summary disagrees",
+                ));
+            }
             let range = super::summary::check_leaf(
                 name,
                 current.summary,
@@ -507,6 +507,14 @@ fn validate_enter(
         Node::Branch {
             bit, left, right, ..
         } => {
+            if !super::summary::matches_branch_summary(current.summary, left.summary, right.summary)
+                .ok_or(PrincipalContentError::AccountingOverflow)?
+            {
+                return Err(invalid(
+                    current.object,
+                    "content catalog parent summary disagrees",
+                ));
+            }
             if !super::leaf_reference::schedule_validation_branch(
                 stack, current, parent_bit, *left, *right, *bit,
             ) {

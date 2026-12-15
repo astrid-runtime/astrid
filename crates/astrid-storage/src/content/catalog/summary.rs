@@ -45,6 +45,20 @@ impl CatalogRoot {
     }
 }
 
+/// Compare the pending parent's charge to the sum of its decoded child charges.
+pub(super) fn matches_branch_summary(
+    parent:CatalogSummary,left:CatalogSummary,right:CatalogSummary,
+) -> (out:Option<bool>)
+    ensures (out is Some) == (left.logical_bytes + right.logical_bytes <= u64::MAX
+        && left.quota_bytes + right.quota_bytes <= u64::MAX
+        && left.entries + right.entries <= u64::MAX),
+        out == Some(true) <==> (parent.logical_bytes == left.logical_bytes + right.logical_bytes
+            && parent.quota_bytes == left.quota_bytes + right.quota_bytes
+            && parent.entries == left.entries + right.entries),
+{
+    Some(CatalogSummary::join(left,right)?.matches(parent))
+}
+
 /// A validated range carries exact accounting and its extreme keys.
 pub(super) struct ValidatedRange<T> {
     pub(super) summary: CatalogSummary,
