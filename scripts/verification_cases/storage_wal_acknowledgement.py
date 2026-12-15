@@ -7,6 +7,13 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "WAL root acknowledgement omits the durably published descriptor",
+        Path("verification/hosted_wal_prepared_batch.rs"),
+        lambda s: replace_once(s,
+            "Acknowledged::new(outcome,Some(publication.group.descriptor))",
+            "Acknowledged::new(outcome,None)"),
+    )
+    yield (
         "flushed WAL publication substitutes Begin for its physical Commit offset",
         Path("verification/hosted_wal_batch_writer.rs"),
         lambda s: replace_once(s, "begin:base,offset:base+commit_at as u64,", "begin:base,offset:base,"),

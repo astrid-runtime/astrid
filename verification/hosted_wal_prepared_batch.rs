@@ -330,6 +330,28 @@ fn publish_fresh<M:crate::positional_read::Media,S:crate::group_frontier::Buffer
     Ok(Publication{wal_target:Ghost(wal_target),group:r,journal,rows:Ghost(rows@)})
 }
 
+/// Publish the exact prepared root whose journal was released by the WAL flush.
+fn acknowledge_published_root<M:crate::positional_read::Media>(
+    publication:&Publication<M>, prepared:&crate::root_transition::PreparedRoot<u64,RootState>,
+    owner_name:Ghost<spec_fn(u64)->Seq<u8>>,
+    writer:&mut BTreeMap<u64,RootState>, objects_inserted:u64,
+) -> (out:crate::commit_outcome::Acknowledged<commit_wire::WalCommitDescriptor>)
+    requires btree_map_inv(old(writer)),obeys_cmp::<u64>(),obeys_cmp_concrete_eq::<u64>(),
+        vstd::pervasive::obeys_clone_eq::<u64>(),
+        (owner_name@)(prepared.binding().0)==publication.journal.principal@,
+        prepared.binding().1==publication.journal.expected,
+        prepared.binding().2==publication.journal.replacement,
+        publication.group.roots.len()==1,
+        prepared.binding().3@==publication.group.roots@[0].body@,
+    ensures btree_map_inv(final(writer)),
+        out.binding().0.binding()==(publication.journal.replacement,objects_inserted),
+        out.binding().1==Some(publication.group.descriptor),
+        final(writer)@==old(writer)@.insert(prepared.binding().0,publication.journal.replacement),
+{
+    let (outcome,())=prepared.publish_outcome(writer,objects_inserted,|_,_,_|(),|_,_,_|());
+    crate::commit_outcome::Acknowledged::new(outcome,Some(publication.group.descriptor))
+}
+
 enum RecoveryError<E,A> { Arena(ArenaError<A>), Compression(usize,E), References(usize), Closure(crate::frontier::JournalFlush<()>,crate::closure_walk::Failure<ObjectId,ObjectId>) }
 
 spec fn codec_failure<E,D:Fn(&[u8],usize)->Result<Vec<u8>,E>>(block:Seq<u8>,size:usize,decode:D,error:E) -> bool {
