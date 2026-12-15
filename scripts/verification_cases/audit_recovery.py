@@ -149,6 +149,15 @@ def audit_index_binding():
         lambda text: replace_once(text, "    replayed.insert(id);", "    let _ = id;"),
         binding,
     )
+    yield (
+        "audit legacy census can address a different session",
+        consumer,
+        lambda text: replace_once(
+            text, 'intent_address("audit:session_index",key,',
+            'intent_address("audit:session_index","other-session",',
+        ),
+        consumer,
+    )
     exact = "out == if self.matches(at) { Ok(row) } else { Err(()) }"
     for label, weakened in [
         ("may substitute an admitted row", "out.is_ok() == self.matches(at)"),

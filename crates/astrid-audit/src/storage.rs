@@ -384,7 +384,10 @@ impl KvAuditStorage {
         session_id: &SessionId,
     ) -> AuditResult<Vec<AuditEntryId>> {
         let session_key = session_id.0.to_string();
-        let read = self.store.get(NS_SESSION_INDEX, &session_key).await;
+        let read = binding::intent_address(NS_SESSION_INDEX, &session_key, |namespace, key| {
+            self.store.get(namespace, key)
+        })
+        .await;
         let entries = binding::decode_intent_read(
             read,
             |error| AuditError::StorageError(error.to_string()),

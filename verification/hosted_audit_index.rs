@@ -454,6 +454,19 @@ proof fn legacy_failure_persists(
     }
 }
 
+/// The legacy index reads the exact requested session key in the legacy
+/// namespace and forwards the read without substituting its result.
+fn legacy_census_read<'a>(key:&'a str, observed:Result<Option<Vec<u8>>,u8>)
+    -> (out:Result<Option<Vec<u8>>,u8>)
+    ensures out == observed,
+{
+    crate::audit_binding::intent_address("audit:session_index",key,
+        |namespace:&str, session:&str| -> (read:Result<Option<Vec<u8>>,u8>)
+            requires namespace == "audit:session_index", session == key,
+            ensures read == observed,
+        { observed })
+}
+
 /// Startup retains every verified receipt in the page and refuses a bad receipt.
 fn verified_pending_receipts(entries:Vec<u64>,bad:u64) -> (out:Result<Vec<u64>,u8>)
     ensures out matches Ok(page) ==> page == entries && !entries@.contains(bad),
