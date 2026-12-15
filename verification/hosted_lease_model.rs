@@ -69,10 +69,10 @@ fn mount_catalog_expectation_survives_commit_selection(
     ensures admitted == (observed == Some(held) && sampled_root == catalog_root
         && sampled_root.generation.value() < u64::MAX),
 {
-    if !crate::RootState::matches_entry(Some(held), observed) {
-        return false;
-    }
-    let expected = crate::root_transition::version(catalog_root);
+    let Ok(Some(expected_root)) = crate::commit_candidate::catalog_write_root(
+        Some(catalog_root), Some(held), observed,
+    ) else { return false; };
+    let expected = crate::root_transition::version(expected_root);
     let actual = crate::root_transition::version(sampled_root);
     let decision = crate::root_transition::advance(Some(actual), Some(expected));
     proof {

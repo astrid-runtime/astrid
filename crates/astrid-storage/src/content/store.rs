@@ -409,11 +409,12 @@ where
             let epoch = self.validated_kv.memo_epoch();
             let mut header = self.header_at_epoch(principal, epoch)?.as_ref().clone();
             let previous = self.catalog_lookup(principal, header.catalog, name)?;
-            if let Some(expected) = expected_file
-                && !RootState::matches_entry(Some(expected), previous.map(|entry| entry.file))
-            {
-                return Err(PrincipalContentError::BatchPreconditionFailed);
-            }
+            header.root = commit_candidate::catalog_write_root(
+                header.root,
+                expected_file,
+                previous.map(|entry| entry.file),
+            )
+            .map_err(|_| PrincipalContentError::BatchPreconditionFailed)?;
             if previous.is_some_and(|entry| entry.file == descriptor.file()) {
                 let root = header.root.ok_or_else(|| {
                     invalid(

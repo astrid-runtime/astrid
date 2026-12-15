@@ -74,6 +74,18 @@ pub(super) fn stage_metadata<F:FnOnce(&ObjectRecord)->ObjectId>(
     }
 }
 
+pub(super) struct CatalogWriteConflict;
+
+/// Bind an optional held-file requirement to the root used for this write attempt.
+pub(super) fn catalog_write_root(
+    root:Option<RootState>,held:Option<ObjectId>,observed:Option<ObjectId>,
+) -> (out:Result<Option<RootState>,CatalogWriteConflict>)
+    ensures out == if held.is_none() || held == observed { Ok(root) } else { Err(CatalogWriteConflict) },
+{
+    if held.is_some() && !RootState::matches_entry(held,observed) { return Err(CatalogWriteConflict); }
+    Ok(root)
+}
+
 pub(super) struct Candidate<P> {
     owner: P,
     expected: Option<RootState>,

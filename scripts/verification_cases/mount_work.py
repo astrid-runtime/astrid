@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "catalog write proceeds after the held object changes",
+        Path("crates/astrid-storage/src/content/store/commit_candidate.rs"),
+        lambda source: replace_once(
+            source,
+            "    if held.is_some() && !RootState::matches_entry(held,observed) { return Err(CatalogWriteConflict); }\n",
+            "",
+        ),
+    )
+    yield (
         "catalog retry reuses the stale snapshot",
         Path("verification/hosted_catalog_charge/captured_source.rs"),
         lambda source: replace_once(
