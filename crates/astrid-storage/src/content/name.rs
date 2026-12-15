@@ -53,6 +53,13 @@ impl ContentName {
         ensures text@ == self.spelling(),
     { self.0.as_str() }
 
+    /// Return a catalog leaf's value only for the exact requested name.
+    pub(crate) fn select_value<T>(&self, requested: &Self, value: T) -> (out: Option<T>)
+        ensures out == if self.spelling() == requested.spelling() { Some(value) } else { None },
+    {
+        if self.as_str() == requested.as_str() { Some(value) } else { None }
+    }
+
     /// Consume the name and return its UTF-8 representation.
     #[must_use]
     pub fn into_inner(self) -> (text:String)

@@ -6,6 +6,15 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount catalog lookup accepts a different leaf name",
+        Path("crates/astrid-storage/src/content/name.rs"),
+        lambda source: replace_once(
+            source,
+            "if self.as_str() == requested.as_str() { Some(value) } else { None }",
+            "if self.as_str().len() == requested.as_str().len() { Some(value) } else { None }",
+        ),
+    )
+    yield (
         "mount predecessor catalog folds a detached state reference list",
         Path("verification/hosted_header_components.rs"),
         lambda source: replace_once(

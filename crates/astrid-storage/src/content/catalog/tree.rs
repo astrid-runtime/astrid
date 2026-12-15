@@ -136,7 +136,7 @@ pub(crate) fn lookup(
             Node::Leaf {
                 name: existing,
                 value,
-            } => return Ok((existing == *name).then_some(value)),
+            } => return Ok(existing.select_value(name, value)),
             Node::Branch {
                 bit, left, right, ..
             } => {

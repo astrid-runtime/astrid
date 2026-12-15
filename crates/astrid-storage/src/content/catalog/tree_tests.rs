@@ -76,6 +76,28 @@ fn apply_order(names: &[&str]) -> (CatalogRoot, BTreeMap<ObjectId, ObjectRecord>
 }
 
 #[test]
+fn lookup_requires_the_exact_leaf_name() {
+    let (root, objects) = apply_order(&["notes/a"]);
+    let mut load = |object| {
+        objects
+            .get(&object)
+            .cloned()
+            .ok_or_else(|| invalid(object, "test object is missing"))
+    };
+
+    assert!(
+        lookup(Some(root), &ContentName::new("notes/a").unwrap(), &mut load)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        lookup(Some(root), &ContentName::new("notes/b").unwrap(), &mut load)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn format_two_catalog_discriminants_are_stable() {
     assert_eq!(CATALOG_VERSION.get(), 2);
     assert_eq!(LEAF_TAG, 0);
