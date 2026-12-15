@@ -6,6 +6,16 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "mount replacement cursor loses exact progress",
+        LEASE_CALLBACK,
+        lambda source: replace_once(
+            source,
+            "next matches Some(end) ==> end as int == position as int + produced as int,",
+            "next matches Some(end) ==> end <= extent,",
+        ),
+        Path("verification/hosted_lease_model.rs"),
+    )
+    yield (
         "mount patch source attribution loses exact slice equality",
         LEASE_CALLBACK,
         lambda source: replace_once(

@@ -28,6 +28,24 @@ fn mount_patch_span_preserves_input_bytes(
     }
 }
 
+// Each production span advances the stream by a positive amount within the
+// final extent, or reports exhaustion. This is the per-read progress step.
+fn replacement_stream_span_advances(
+    old: u64, extent: u64, offset: u64, patch_length: usize, at: u64, capacity: usize,
+) -> (next: Option<u64>)
+    requires offset as int + patch_length as int <= u64::MAX as int,
+    ensures next.is_some() == (at < extent && capacity > 0),
+        next matches Some(end) ==> at < end <= extent && end as int <= at as int + capacity,
+{
+    let count = match storage_callback::replacement_span(old, extent, offset, patch_length, at, capacity) {
+        storage_callback::ReplacementSpan::Done => return None,
+        storage_callback::ReplacementSpan::Patch(_, count)
+        | storage_callback::ReplacementSpan::Original(count)
+        | storage_callback::ReplacementSpan::Zero(count) => count,
+    };
+    storage_callback::advance_replacement_cursor(at, count, extent)
+}
+
 fn refused_mount_payload_never_reaches_dispatch<E>(
     request: u64, supplied_token: u64, operation: StorageFilesystemOperationV1, error: E,
 ) -> (result: Option<(u64, u64, StorageFilesystemOperationV1)>)

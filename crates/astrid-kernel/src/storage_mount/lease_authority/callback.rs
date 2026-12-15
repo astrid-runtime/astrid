@@ -112,6 +112,17 @@ pub(crate) fn replacement_span(
     }
 }
 
+/// Advance a replacement reader only by bytes actually produced in the current span.
+pub(crate) fn advance_replacement_cursor(
+    position: u64, produced: usize, extent: u64,
+) -> (next: Option<u64>)
+    ensures next.is_some() == (position as int + produced as int <= extent),
+        next matches Some(end) ==> end as int == position as int + produced as int,
+{
+    let end = position.checked_add(produced as u64)?;
+    if end <= extent { Some(end) } else { None }
+}
+
 /// Admit only the materialized gap before the patch or resized end.
 pub(crate) fn replacement_gap_fits(
     old: u64, new: u64, offset: u64, budget: u64,

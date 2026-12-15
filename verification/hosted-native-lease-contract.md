@@ -112,6 +112,14 @@ the admin projection. All other filesystem calls keep the exact issued owner,
 workspace branch or subtree target. The production admin projection uses the
 captured runtime home. The checked backend handoff retains the exact
 backing supplied with that lease and pairs it with the selected operation.
+The streaming range-write adapter checks the admitted extent and bounds
+materialized zero fill by the callback byte budget. Each replacement read
+selects a contiguous patch, original-file or zero-filled span. The Verus
+consumer composes span selection with patch slicing to check the original
+request bytes, and composes span selection with cursor advancement to
+check progress and the final extent. The production reader uses those
+checked functions. Original-byte retrieval and atomic publication against
+the same immutable file still require refinement.
 The system projection's live and recovery paths share a checked namespace
 predicate. On the spelling supplied by the platform adapter it rejects
 noncanonical paths, excluded paths, and ancestors or descendants of the

@@ -54,7 +54,7 @@ struct Replacement<'a, F> {
 impl<F: CallbackFilesystem> Read for Replacement<'_, F> {
     fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
         use super::super::lease_authority::callback::{
-            ReplacementSpan, patch_bytes, replacement_span,
+            ReplacementSpan, advance_replacement_cursor, patch_bytes, replacement_span,
         };
 
         let capacity = output
@@ -92,7 +92,8 @@ impl<F: CallbackFilesystem> Read for Replacement<'_, F> {
                 count
             },
         };
-        self.position = self.position.strict_add(count as u64);
+        self.position = advance_replacement_cursor(self.position, count, self.new_length)
+            .ok_or_else(|| std::io::Error::other("replacement cursor exceeds file extent"))?;
         Ok(count)
     }
 }
