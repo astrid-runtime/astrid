@@ -146,10 +146,10 @@ fn session_reply_result(
 
 /// A stamped command reply runs the store operation only after both
 /// device observations admit the same profile.
-fn profiled_session_reply_result(
+fn profiled_session_reply_result<E:Copy>(
     wire:&[u8], caller:(Option<u64>,Option<u128>), responder:(Option<u64>,Option<u128>),
-    current:[bool;2], write:Result<(),u64>, rejected:u64,
-) -> (out:Result<Decision,u64>)
+    current:[bool;2], write:Result<(),E>, rejected:E,
+) -> (out:Result<Decision,E>)
     ensures ({
         let decision = crate::consent_reply::scope(wire@);
         let stamped = caller.0.is_some() || caller.1.is_some()
@@ -164,8 +164,8 @@ fn profiled_session_reply_result(
     let decision = crate::consent_reply::classify(wire);
     let route = crate::consent_reply::session_route(decision,caller,responder);
     crate::consent_reply::apply_session(route, write,
-        |install:Result<(),u64>| -> (r:Result<(),u64>) ensures r == install { install },
-        |install:Result<(),u64>| -> (r:Result<(),u64>)
+        |install:Result<(),E>| -> (r:Result<(),E>) ensures r == install { install },
+        |install:Result<(),E>| -> (r:Result<(),E>)
             ensures r == if current[0] && current[1] { install } else { Err(rejected) },
         {
             let written = crate::profile_command::on_current_profile(
@@ -173,7 +173,7 @@ fn profiled_session_reply_result(
                 |profile:&[bool;2], second:bool| -> (ok:bool)
                     ensures ok == if second { profile[1] } else { profile[0] },
                 { if second { profile[1] } else { profile[0] } },
-                |_: [bool;2]| -> (result:Result<(),u64>) ensures result == install { install },
+                |_: [bool;2]| -> (result:Result<(),E>) ensures result == install { install },
             );
             match written {
                 Some(result) => result,
@@ -182,6 +182,50 @@ fn profiled_session_reply_result(
         },
     )?;
     Ok(decision)
+}
+
+/// A matched and admitted command reply preserves the chosen session outcome.
+fn answer_with_session_write<'a>(
+    principal:&'a [u8], owner:u128, stamped:Option<&[u8]>, stamped_owner:Option<u128>,
+    request:&[u8], response:Option<&[u8]>, wire:&[u8],
+    owner_guard:Result<(),()>, caller:Result<Option<u128>,()>, responder:Result<Option<u128>,()>,
+    action:&'a [u8], target:Result<Destination<&'a [u8]>,Error>, profile:&mut Profile<'a>,
+    session_stamps:((Option<u64>,Option<u128>),(Option<u64>,Option<u128>)),
+    current:[bool;2], write:Result<(),Error>,
+) -> (out:Option<Result<Decision,Error>>)
+    ensures ({
+        let matched = stamped matches Some(p) && p@ == principal@ && stamped_owner == Some(owner)
+            && (response matches Some(actual) && actual@ == request@);
+        let live = owner_guard.is_ok() && caller.is_ok() && responder.is_ok();
+        let decision = consent_reply::scope(wire@);
+        let has_stamp = session_stamps.0.0.is_some() || session_stamps.0.1.is_some()
+            || session_stamps.1.0.is_some() || session_stamps.1.1.is_some();
+        &&& final(profile).calls@ == match target {
+            Ok(d) if matched && live && decision == Decision::Always =>
+                old(profile).calls@.push((principal,action,d)),
+            _ => old(profile).calls@,
+        }
+        &&& out == if !matched { None } else if !live { Some(Err(Error::Retired)) }
+            else { Some(match decision {
+                Decision::Session if has_stamp && !(current[0] && current[1]) => Err(Error::Retired),
+                Decision::Session => match write { Ok(()) => Ok(decision), Err(e) => Err(e) },
+                Decision::Always => match target {
+                    Err(e) => Err(e),
+                    Ok(d) => match old(profile).result(principal,action,d) {
+                        Ok(()) => Ok(decision), Err(e) => Err(e),
+                    },
+                },
+                _ => Ok(decision),
+            }) }
+    }),
+{
+    match answer(principal,owner,stamped,stamped_owner,request,response,wire,
+        owner_guard,caller,responder,action,target,profile) {
+        Some(Ok(Decision::Session)) => Some(profiled_session_reply_result(
+            wire,session_stamps.0,session_stamps.1,current,write,Error::Retired,
+        )),
+        other => other,
+    }
 }
 
 fn require_exact_approval_wait_event<'a,E>(
