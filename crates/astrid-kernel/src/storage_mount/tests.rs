@@ -20,7 +20,7 @@ use super::*;
 #[path = "cleanup_tests.rs"]
 mod cleanup_tests;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[path = "restart_tests.rs"]
 mod restart_tests;
 
