@@ -943,5 +943,14 @@ def defects():
                 "    read(path, 0, length)",
             ),
         ),
+        (
+            "mount range write may shrink the retained file extent",
+            LEASE_CALLBACK,
+            lambda source: replace_once(
+                source,
+                "    let length = if end > old { end } else { old };",
+                "    let length = end;",
+            ),
+        ),
         *mount_callback_defects.defects(),
     ]

@@ -45,6 +45,21 @@ pub(crate) open spec fn selected_read_length(size: u64, offset: u64, requested: 
     if requested <= available { requested } else { available }
 }
 
+/// Bind a nonempty write to its end offset and the resulting file extent.
+pub(crate) fn write_extent(
+    old: u64, offset: u64, count: u64,
+) -> (extent: Option<(u64, u64)>)
+    ensures
+        extent.is_some() == (offset as int + count as int <= i64::MAX as int
+            && old <= i64::MAX as u64),
+        extent matches Some((end, length)) ==> end as int == offset as int + count as int
+            && length == if end > old { end } else { old },
+{
+    let end = offset.checked_add(count)?;
+    let length = if end > old { end } else { old };
+    if length > i64::MAX as u64 { None } else { Some((end, length)) }
+}
+
 /// Render the selected result through its matching wire adapter.
 pub(crate) fn render_result<S, E, Reply, Success, Failure>(
     result: Result<S, E>, success: Success, failure: Failure,

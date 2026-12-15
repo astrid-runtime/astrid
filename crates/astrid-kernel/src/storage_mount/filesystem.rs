@@ -427,12 +427,9 @@ fn write_range(
     if data.is_empty() {
         return Ok(StorageFilesystemSuccessV1::Written(current_length));
     }
-    let end_offset = offset
-        .checked_add(data_length)
-        .ok_or_else(|| FilesystemError::InvalidPath(path.as_str().to_owned()))?;
-    if current_length.max(end_offset) > i64::MAX as u64 {
-        return Err(FilesystemError::InvalidPath(path.as_str().to_owned()));
-    }
+    let (end_offset, updated_length) =
+        super::lease_authority::callback::write_extent(current_length, offset, data_length)
+            .ok_or_else(|| FilesystemError::InvalidPath(path.as_str().to_owned()))?;
     if offset == current_length && filesystem.try_append(&path, current_length, data)? {
         return Ok(StorageFilesystemSuccessV1::Written(end_offset));
     }
@@ -440,13 +437,11 @@ fn write_range(
         filesystem,
         &path,
         current_length,
-        current_length.max(end_offset),
+        updated_length,
         offset,
         data,
     )?;
-    Ok(StorageFilesystemSuccessV1::Written(
-        current_length.max(end_offset),
-    ))
+    Ok(StorageFilesystemSuccessV1::Written(updated_length))
 }
 
 fn require_file(
