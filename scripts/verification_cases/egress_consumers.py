@@ -34,6 +34,15 @@ def defects():
         ),
         egress,
     )
+    yield (
+        "local egress one-shot approval ignores profile refusal", egress,
+        lambda s: replace_once(
+            s,
+            "let out = check(profile);\n    assert(check.ensures((profile,),out));",
+            "let _ = check(profile);\n    let out = Ok(());",
+        ),
+        egress,
+    )
     allowance_usage = Path("crates/astrid-approval/src/allowance/usage.rs")
     yield (
         "allowance insertion inverts the retirement fence", allowance_usage,

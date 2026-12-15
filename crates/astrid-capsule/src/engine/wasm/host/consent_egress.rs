@@ -616,10 +616,10 @@ impl HostState {
                 None
             },
             Decision::Once => {
-                if let Some((cache, snapshot)) = &writer.profile
-                    && cache
-                        .with_session_devices(&principal, writer.devices, Some(snapshot), || {})
-                        .is_err()
+                if super::egress_reply::check_once(writer.profile.as_ref(), |(cache, snapshot)| {
+                    cache.with_session_devices(&principal, writer.devices, Some(snapshot), || {})
+                })
+                .is_err()
                 {
                     audit.denied(
                         "authority_unavailable",

@@ -58,6 +58,22 @@ pub(super) fn apply<P,C,S,T:Copy, W:Writer<T>>(_authority:&consent_reply::ReplyA
     Ok(decision)
 }
 
+/// One-shot consent with a profile requires the live paired-device check.
+pub(super) fn check_once<P,E>(
+    profile:Option<P>, check:impl FnOnce(P)->Result<(),E>,
+) -> (out:Result<(),E>)
+    requires profile matches Some(p) ==> check.requires((p,)),
+    ensures match profile {
+        None => out == Ok(()),
+        Some(p) => check.ensures((p,),out),
+    },
+{
+    let Some(profile) = profile else { return Ok(()); };
+    let out = check(profile);
+    assert(check.ensures((profile,),out));
+    out
+}
+
 /// Look for the requested endpoint only in the bucket selected for its capsule.
 pub(super) fn remembered<'a,P,E:'a,H:Copy,Q:Copy,K:Copy>(profile:&'a P, capsule:K, host:H, port:Q,
     bucket:impl FnOnce(&'a P,K)->Option<&'a E>,

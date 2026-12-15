@@ -342,6 +342,32 @@ fn audit_guarded_egress_reply<P,C,S>(
     (audit,fallback)
 }
 
+/// A profile-backed one-shot reply fails if either device is no longer
+/// current. With no profile there is no native profile callback.
+fn check_one_shot_profile(profile:Option<[bool;2]>, refusal:u64) -> (out:Result<(),u64>)
+    ensures out == match profile {
+        Some(current) if !current[0] || !current[1] => Err(refusal),
+        _ => Ok(()),
+    },
+{
+    egress_reply::check_once(profile,
+        |current:[bool;2]| -> (checked:Result<(),u64>)
+            ensures checked == if current[0] && current[1] { Ok(()) } else { Err(refusal) },
+        {
+            match crate::profile_command::on_current_profile(
+                current,[false,true],
+                |profile:&[bool;2], responder:bool| -> (ok:bool)
+                    ensures ok == if responder { profile[1] } else { profile[0] },
+                { if responder { profile[1] } else { profile[0] } },
+                |_: [bool;2]| -> (out:()) ensures out == () { () },
+            ) {
+                Some(()) => Ok(()),
+                None => Err(refusal),
+            }
+        },
+    )
+}
+
 /// The guarded form refuses an unavailable or closed retirement observation.
 fn guarded_session_egress(principal:u64, guard:Option<u64>, retired:Option<u64>,
     request:(u64,u64,u16), owner:u64, grant:(u64,u64,Option<u16>), available:bool,
