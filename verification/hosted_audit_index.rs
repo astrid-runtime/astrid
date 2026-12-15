@@ -374,6 +374,72 @@ proof fn applied_index_page_advances_exactly(
     indexed_continuation_exhausted(keys,next_remaining,next,limit);
 }
 
+/// Drive the production page state with indexed outcomes in the order in
+/// which the async startup loop awaits its updates.
+fn settle_index_page(rows:Vec<(u64,usize)>,writes:&[Result<(),u8>])
+    -> (out:Result<Option<u64>,u8>)
+    requires rows.len() == writes.len(),
+        forall|i:int| 0 <= i < rows.len() ==> #[trigger] rows@[i].1 == i,
+    ensures out matches Ok(cursor) ==> {
+        &&& cursor == if rows.len() == 0 { None } else { Some(rows@.last().0) }
+        &&& forall|i:int| 0 <= i < writes.len() ==> #[trigger] writes@[i].is_ok()
+    },
+{
+    use crate::audit_binding::{RebuildPage,RebuildPageStep};
+    let ghost input = rows@;
+    let mut page = RebuildPage::start(rows);
+    let mut left = writes.len();
+    loop
+        invariant page.settled(), page.input() == input, input == rows@,
+            page.rows_left() == left, left <= input.len(),
+            input.len() == writes.len(),
+            forall|i:int| 0 <= i < input.len() ==> #[trigger] input[i].1 == i,
+            forall|i:int| 0 <= i < input.len()-left
+                ==> #[trigger] writes@[i].is_ok(),
+        decreases left,
+    {
+        let ghost previous_left = left;
+        let ghost index = input.len()-left;
+        let ghost before = page.rows_left();
+        match page.next() {
+            RebuildPageStep::Complete(cursor) => {
+                assert(before == 0);
+                assert(cursor == if input.len() == 0 { None } else { Some(input.last().0) });
+                assert forall|i:int| 0 <= i < writes.len() implies #[trigger] writes@[i].is_ok() by {
+                    assert(i < input.len()-previous_left);
+                }
+                return Ok(cursor);
+            },
+            RebuildPageStep::Apply(row) => {
+                assert(row.row() == input[index]);
+                let (pending,observed) = row.apply(
+                    |_:&usize| -> (seen:bool) ensures !seen { false },
+                    |id:Option<usize>| -> (write:Result<(),u8>)
+                        requires id matches Some(n) && n < writes.len(),
+                        ensures id matches Some(n) && write == writes@[n as int],
+                    { writes[id.unwrap()] },
+                );
+                assert(observed == writes@[index]);
+                let acknowledged = pending.acknowledge(observed);
+                assert(acknowledged.is_ok() == observed.is_ok());
+                page = match acknowledged {
+                    Ok(settled) => settled,
+                    Err(error) => return Err(error),
+                };
+                assert(observed.is_ok());
+                left -= 1;
+                assert forall|i:int| 0 <= i < input.len()-left implies #[trigger] writes@[i].is_ok() by {
+                    if i < input.len()-previous_left {
+                        assert(writes@[i].is_ok());
+                    } else {
+                        assert(i == index);
+                    }
+                }
+            },
+        }
+    }
+}
+
 /// A positive-size continuation reports end-of-index exactly after the
 /// final key in the supplied snapshot has been processed.
 proof fn indexed_continuation_exhausted(

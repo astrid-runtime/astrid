@@ -25,7 +25,8 @@ impl<C,R> ApplyingRebuildRow<C,R> {
 
     pub(in super::super) fn acknowledge<E>(self,result:Result<(),E>) -> (out:Result<RebuildPage<C,R>,E>)
         requires self.page().settled(),
-        ensures out == match result { Ok(()) => Ok(self.page()), Err(error) => Err(error) },
+        ensures out.is_ok() == result.is_ok(),
+            out == match result { Ok(()) => Ok(self.page()), Err(error) => Err(error) },
     {
         result?;
         Ok(self.0)
@@ -41,6 +42,11 @@ impl<C,R> RebuildPage<C,R> {
     pub(in super::super) closed spec fn input(&self) -> Seq<(C,R)> { self._input@ }
 
     #[verifier::prophetic]
+    pub(in super::super) closed spec fn rows_left(&self) -> nat {
+        self.remaining.remaining().len()
+    }
+
+    #[verifier::prophetic]
     pub(in super::super) closed spec fn settled(&self) -> bool {
         let left = self.remaining.remaining();
         let done = self.input().len()-left.len();
@@ -50,7 +56,7 @@ impl<C,R> RebuildPage<C,R> {
     }
 
     pub(in super::super) fn start(rows:Vec<(C,R)>) -> (page:Self)
-        ensures page.input() == rows@, page.settled(),
+        ensures page.input() == rows@, page.rows_left() == rows.len(), page.settled(),
     {
         let ghost original = rows@;
         let remaining = rows.into_iter();
@@ -61,10 +67,13 @@ impl<C,R> RebuildPage<C,R> {
     pub(in super::super) fn next(mut self) -> (step:RebuildPageStep<C,R>)
         requires self.settled(),
         ensures match step {
-            RebuildPageStep::Complete(cursor) => cursor == if self.input().len() == 0 {
+            RebuildPageStep::Complete(cursor) => self.rows_left() == 0 && cursor == if self.input().len() == 0 {
                 None
             } else { Some(self.input().last().0) },
-            RebuildPageStep::Apply(row) => row.waiting() && row.input() == self.input(),
+            RebuildPageStep::Apply(row) => row.waiting() && row.input() == self.input()
+                && 0 < self.rows_left() <= self.input().len()
+                && row.row() == self.input()[self.input().len()-self.rows_left()]
+                && row.rows_left_after_write()+1 == self.rows_left(),
         },
     {
         let ghost original = self.input();
@@ -87,11 +96,16 @@ impl<C,R> RebuildPageRow<C,R> {
     pub(in super::super) closed spec fn row(&self) -> (C,R) { self.row }
 
     #[verifier::prophetic]
+    pub(in super::super) closed spec fn rows_left_after_write(&self) -> nat {
+        self.page.rows_left()
+    }
+
+    #[verifier::prophetic]
     pub(in super::super) closed spec fn waiting(&self) -> bool {
         let left = self.page.remaining.remaining();
         let done = self.input().len()-left.len()-1;
         &&& 0 <= done < self.input().len()
-        &&& self.row == self.input()[done]
+        &&& self.row() == self.input()[done]
         &&& left == self.input().skip(done+1)
     }
 
@@ -101,6 +115,7 @@ impl<C,R> RebuildPageRow<C,R> {
             seen.ensures((&self.row().1,),true) ==> apply.requires((None,)),
             seen.ensures((&self.row().1,),false) ==> apply.requires((Some(self.row().1),)),
         ensures out.0.page().input() == self.input(), out.0.page().settled(),
+            out.0.page().rows_left() == self.rows_left_after_write(),
             (seen.ensures((&self.row().1,),true) && apply.ensures((None,),out.1))
             || (seen.ensures((&self.row().1,),false) && apply.ensures((Some(self.row().1),),out.1)),
     {

@@ -53,6 +53,14 @@ def audit_index_binding():
     binding = Path("crates/astrid-audit/src/storage/binding.rs")
     consumer = Path("verification/hosted_audit_index.rs")
     census = Path("crates/astrid-audit/src/storage/binding/census.rs")
+    yield (
+        "audit index loop can disregard a failed row acknowledgement", consumer,
+        lambda text: replace_once(
+            text, "let acknowledged = pending.acknowledge(observed);",
+            "let acknowledged = pending.acknowledge(Ok::<(),u8>(()));",
+        ),
+        consumer,
+    )
     page = Path("crates/astrid-audit/src/storage/binding/rebuild_page.rs")
     yield (
         "audit index can resume a page after a failed write", page,
