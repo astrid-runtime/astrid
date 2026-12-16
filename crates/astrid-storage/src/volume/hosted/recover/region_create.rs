@@ -481,6 +481,165 @@ pub(super) fn append_snapshot_region(
     Ok(())
 }
 
+pub(super) enum SnapshotCatalogueEncodeError {
+    RegionCount,
+    Region(SnapshotEncodeError),
+    Bound,
+}
+
+pub(super) open spec fn encoded_catalogue_entry<'a,K,Page,N>(
+    bytes:Seq<u8>,at:usize,next:usize,key:&'a K,state:RegionState<Page>,name:N,
+) -> bool where N:Fn(&'a K)->&'a [u8] {
+    exists|encoded:&'a [u8]| #[trigger] name.ensures((key,),encoded)
+        && snapshot_region_matches(bytes,at,next,encoded@,state.length,state.extents@)
+}
+
+proof fn preserve_encoded_region(
+    prefix:Seq<u8>,bytes:Seq<u8>,at:usize,next:usize,name:Seq<u8>,length:u64,extents:Map<u64,Extent>,
+)
+    requires snapshot_region_matches(prefix,at,next,name,length,extents),
+        prefix.len()<=bytes.len(), bytes.take(prefix.len() as int)==prefix,
+    ensures snapshot_region_matches(bytes,at,next,name,length,extents),
+{
+    assert forall|start:int,end:int| 0<=start<=end<=prefix.len() implies
+        #[trigger] bytes.subrange(start,end)==prefix.subrange(start,end) by {
+        assert forall|i:int| 0<=i<end-start implies
+            #[trigger] bytes.subrange(start,end)[i]==prefix.subrange(start,end)[i] by {
+            assert(bytes.take(prefix.len() as int)[start+i]==prefix[start+i]);
+        }
+        assert(bytes.subrange(start,end) =~= prefix.subrange(start,end));
+    }
+    let shape=at as int+2+vstd::bytes::spec_u16_from_le_bytes(prefix.subrange(at as int,at as int+2));
+    let count=vstd::bytes::spec_u32_from_le_bytes(prefix.subrange(shape+8,shape+12));
+    assert forall|i:int| 0<=i<count implies
+        #[trigger] extent_row(bytes,shape+12+24*i)==extent_row(prefix,shape+12+24*i) by {
+        let row=shape+12+24*i;
+        assert(bytes.subrange(row,row+8)==prefix.subrange(row,row+8));
+        assert(bytes.subrange(row+8,row+16)==prefix.subrange(row+8,row+16));
+        assert(bytes.subrange(row+16,row+24)==prefix.subrange(row+16,row+24));
+    }
+    assert forall|i:int| 0<=i<count implies {
+        let (start,end,physical)=#[trigger] extent_row(bytes,shape+12+24*i);
+        extents.contains_key(start) && extents[start]==(Extent {logical_end:end,physical_offset:physical})
+    } by {
+        let row=extent_row(prefix,shape+12+24*i);
+        assert(extents.contains_key(row.0));
+    }
+    assert forall|start:u64| #[trigger] extents.contains_key(start) implies exists|i:int|
+        0<=i<count && (#[trigger] extent_row(bytes,shape+12+24*i)).0==start
+    by {
+        let i=choose|i:int| 0<=i<count && (#[trigger] extent_row(prefix,shape+12+24*i)).0==start;
+        assert(extent_row(bytes,shape+12+24*i).0==start);
+    }
+}
+
+/// Encode every source region with contiguous recovery intervals after the catalogue header.
+#[expect(clippy::redundant_closure, reason = "Verus requires an explicit closure for enum constructors")]
+pub(super) fn encode_snapshot_catalogue<'a,K:Ord,Page,N>(
+    magic:[u8;8],regions:&'a BTreeMap<K,RegionState<Page>>,limit:u64,name:N,
+) -> (out:Result<Vec<u8>,SnapshotCatalogueEncodeError>)
+    where N:Fn(&'a K)->&'a [u8],
+    requires vstd::std_specs::btree::btree_map_inv(regions), vstd::laws_cmp::obeys_cmp::<K>(),
+        forall|key:&'a K| #[trigger] name.requires((key,)),
+        forall|key:K| #[trigger] regions@.contains_key(key) ==>
+            vstd::std_specs::btree::btree_map_inv(&regions@[key].extents),
+    ensures out matches Ok(bytes) ==> {
+        let count=regions@.len();
+        &&& bytes.len()>=12
+        &&& bytes@.take(8)==magic@
+        &&& vstd::bytes::spec_u32_from_le_bytes(bytes@.subrange(8,12)) as int==count
+        &&& exists|refs:Seq<(&'a K,&'a RegionState<Page>)>,positions:Seq<usize>|
+            #![trigger refs.unref().to_set(), positions.len()]
+            refs.unref().to_set()==regions@.kv_pairs()
+            && refs.len()==count && positions.len()==count+1
+            && positions[0]==12 && positions[count as int]==bytes.len()
+            && forall|i:int| 0<=i<count ==> {
+                #[trigger] encoded_catalogue_entry(bytes@,positions[i],positions[i+1],refs[i].0,*refs[i].1,name)
+            }
+    },
+{
+    #[cfg(verus_keep_ghost)]
+    use vstd::std_specs::iter::IteratorSpec;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let Ok(count)=u32::try_from(regions.len()) else {
+        return Err(SnapshotCatalogueEncodeError::RegionCount);
+    };
+    let mut output=Vec::new();
+    output.extend_from_slice(&magic);
+    output.extend_from_slice(&vstd::bytes::u32_to_le_bytes(count));
+    let ghost header=output@;
+    proof {
+        vstd::bytes::lemma_auto_spec_u32_to_from_le_bytes();
+        assert(header.take(8) =~= magic@);
+        assert(header.subrange(8,12) =~= vstd::bytes::spec_u32_to_le_bytes(count));
+    }
+    let mut iter=regions.iter();
+    let ghost refs=iter.remaining();
+    let ghost index=0int;
+    let ghost positions=seq![12usize];
+    loop
+        invariant
+            0<=index<=count, count as int==regions@.len(), refs.len()==count,
+            refs.unref().to_set()==regions@.kv_pairs(), iter.remaining()==refs.skip(index),
+            positions.len()==index+1, positions[0]==12, positions[index]==output.len(),
+            header.len()==12, header.take(8)==magic@,
+            vstd::bytes::spec_u32_from_le_bytes(header.subrange(8,12))==count,
+            output.len()>=12, output@.take(12)==header,
+            forall|key:&'a K| #[trigger] name.requires((key,)),
+            forall|key:K| #[trigger] regions@.contains_key(key) ==>
+                vstd::std_specs::btree::btree_map_inv(&regions@[key].extents),
+            forall|i:int| 0<=i<count ==> regions@.contains_key(*refs[i].0)
+                && regions@[*refs[i].0]==*refs[i].1,
+            forall|i:int| 0<=i<index ==> {
+                #[trigger] encoded_catalogue_entry(output@,positions[i],positions[i+1],refs[i].0,*refs[i].1,name)
+            },
+        decreases count-index,
+    {
+        let Some((key,state))=iter.next() else {
+            assert(refs.skip(index).len()==0);
+            assert(index==count);
+            assert forall|i:int| 0<=i<12 implies #[trigger] output@[i]==header[i] by {
+                assert(output@.take(12)[i]==header[i]);
+            }
+            assert(output@.take(8) =~= magic@);
+            assert(output@.subrange(8,12) =~= header.subrange(8,12));
+            return Ok(output);
+        };
+        assert((key,state)==refs[index]);
+        assert(regions@.contains_key(*key) && regions@[*key]==*state);
+        let encoded=name(key);
+        let ghost prefix=output@;
+        append_snapshot_region(&mut output,encoded,state.length,&state.extents)
+            .map_err(|error| SnapshotCatalogueEncodeError::Region(error))?;
+        if output.len() as u64>limit { return Err(SnapshotCatalogueEncodeError::Bound); }
+        proof {
+            let prior=positions;
+            positions=positions.push(output.len());
+            assert(output.len()>=prefix.len());
+            assert forall|i:int| 0<=i<12 implies #[trigger] output@[i]==header[i] by {
+                assert(output@.take(prefix.len() as int)[i]==prefix[i]);
+                assert(prefix.take(12)[i]==header[i]);
+            }
+            assert(output@.take(12) =~= header);
+            assert forall|i:int| 0<=i<index+1 implies {
+                #[trigger] encoded_catalogue_entry(output@,positions[i],positions[i+1],refs[i].0,*refs[i].1,name)
+            } by {
+                if i<index {
+                    let (key,state)=refs[i];
+                    assert(encoded_catalogue_entry(prefix,prior[i],prior[i+1],key,*state,name));
+                    let encoded=choose|encoded:&'a [u8]| #[trigger] name.ensures((key,),encoded)
+                        && snapshot_region_matches(prefix,prior[i],prior[i+1],encoded@,state.length,state.extents@);
+                    preserve_encoded_region(prefix,output@,prior[i],prior[i+1],encoded@,state.length,state.extents@);
+                } else {
+                    assert(name.ensures((key,),encoded));
+                    assert(snapshot_region_matches(output@,positions[i],positions[i+1],encoded@,state.length,state.extents@));
+                }
+            }
+            index=index+1;
+        };
+    }
+}
+
 /// Decode the region key, shape and extents from one contiguous wire interval.
 pub(super) fn read_snapshot_region<'a,K,E,F>(
     bytes:&'a [u8], at:usize, physical_limit:u64, name_key:F,

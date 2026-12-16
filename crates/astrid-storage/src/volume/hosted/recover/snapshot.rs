@@ -1,8 +1,9 @@
 //! Canonical legacy extent-map snapshot encoding and validation.
 
 use super::region_create::{
-    CatalogueError, SnapshotEncodeError, SnapshotExtentError, SnapshotRegionError,
-    append_snapshot_region, read_legacy_snapshot_with_names, read_snapshot_count,
+    CatalogueError, SnapshotCatalogueEncodeError, SnapshotEncodeError, SnapshotExtentError,
+    SnapshotRegionError, encode_snapshot_catalogue, read_legacy_snapshot_with_names,
+    read_snapshot_count,
 };
 use super::{
     BTreeMap, MAX_COMMIT_SNAPSHOT_BYTES, RegionState, SNAPSHOT_MAGIC, VolumeRegion,
@@ -39,28 +40,26 @@ pub(in crate::volume::hosted) fn encode_region_snapshot(
     if snapshot_bytes(regions)? > MAX_COMMIT_SNAPSHOT_BYTES {
         return Err(invalid_transition("commit snapshot exceeds format bound"));
     }
-    let region_count = u32::try_from(regions.len())
-        .map_err(|_| invalid_transition("too many regions in commit snapshot"))?;
-    let mut output = Vec::new();
-    output.extend_from_slice(&SNAPSHOT_MAGIC);
-    output.extend_from_slice(&region_count.to_le_bytes());
-    for (region, state) in regions {
-        let name = region.as_str().as_bytes();
-        append_snapshot_region(&mut output, name, state.length, &state.extents).map_err(
-            |error| match error {
-                SnapshotEncodeError::NameLength => {
-                    invalid_transition("commit snapshot region name too long")
-                },
-                SnapshotEncodeError::ExtentCount => {
-                    invalid_transition("too many extents in commit snapshot")
-                },
-            },
-        )?;
-        if output.len() as u64 > MAX_COMMIT_SNAPSHOT_BYTES {
-            return Err(invalid_transition("commit snapshot exceeds format bound"));
-        }
-    }
-    Ok(output)
+    encode_snapshot_catalogue(
+        SNAPSHOT_MAGIC,
+        regions,
+        MAX_COMMIT_SNAPSHOT_BYTES,
+        region_name_bytes,
+    )
+    .map_err(|error| match error {
+        SnapshotCatalogueEncodeError::RegionCount => {
+            invalid_transition("too many regions in commit snapshot")
+        },
+        SnapshotCatalogueEncodeError::Region(SnapshotEncodeError::NameLength) => {
+            invalid_transition("commit snapshot region name too long")
+        },
+        SnapshotCatalogueEncodeError::Region(SnapshotEncodeError::ExtentCount) => {
+            invalid_transition("too many extents in commit snapshot")
+        },
+        SnapshotCatalogueEncodeError::Bound => {
+            invalid_transition("commit snapshot exceeds format bound")
+        },
+    })
 }
 
 pub(super) fn decode_region_snapshot(
