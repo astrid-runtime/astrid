@@ -347,6 +347,90 @@ pub(super) fn replay_record<T,E,F:FnOnce(&T)->Result<(),E>>(
     }
 }
 
+pub(super) enum PrefixError<E> { Read(E), Truncated, Boundary(TailError), Apply(E), Overrun }
+
+pub(super) open spec fn prefix_trace<T,S,E,R,A>(
+    trace:Seq<(u64,u64,S)>,first:u64,initial:S,end:u64,read:R,apply:A,
+) -> bool
+    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>, A:Fn(S,T)->Result<S,E>,
+{
+    &&& trace.len()>0 && trace[0]==(first,0,initial)
+    &&& trace.last().0==end
+    &&& forall|i:int| 0<=i<trace.len()-1 ==> {
+        let (offset,sequence,state)=#[trigger] trace[i];
+        let (next,next_sequence,next_state)=trace[i+1];
+        &&& offset<next && next<=end
+        &&& next_sequence as int==(if sequence==u64::MAX {u64::MAX as int} else {sequence as int+1})
+        &&& exists|record:T,length:u64|
+            #[trigger] read.ensures((offset,end),Ok(Some((record,length,next_sequence))))
+            && offset as int+length==next && apply.ensures((state,record),Ok(next_state))
+    }
+}
+
+/// Replay each record in the committed interval into a private namespace.
+pub(super) fn replay_committed_prefix<T,S,E,R,A>(
+    first:u64,end:u64,initial:S,read:R,apply:A,
+) -> (out:Result<S,PrefixError<E>>)
+    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>, A:Fn(S,T)->Result<S,E>,
+    requires
+        forall|offset:u64| offset<end ==> #[trigger] read.requires((offset,end)),
+        forall|offset:u64,record:T,length:u64,sequence:u64| offset<end
+            && #[trigger] read.ensures((offset,end),Ok(Some((record,length,sequence)))) ==> length>0,
+        forall|state:S,record:T| #[trigger] apply.requires((state,record)),
+    ensures out matches Ok(state) ==> exists|trace:Seq<(u64,u64,S)>|
+        #[trigger] prefix_trace(trace,first,initial,end,read,apply) && trace.last().2==state,
+{
+    let mut offset=first;
+    let mut sequence=0u64;
+    let mut state=initial;
+    let ghost mut trace=seq![(first,0u64,initial)];
+    while offset<end
+        invariant
+            offset<=end || offset==first,
+            trace.len()>0, trace[0]==(first,0,initial), trace.last()==(offset,sequence,state),
+            forall|at:u64| at<end ==> #[trigger] read.requires((at,end)),
+            forall|at:u64,record:T,length:u64,seq:u64| at<end
+                && #[trigger] read.ensures((at,end),Ok(Some((record,length,seq)))) ==> length>0,
+            forall|s:S,r:T| #[trigger] apply.requires((s,r)),
+            forall|i:int| 0<=i<trace.len()-1 ==> {
+                let (start,previous,old_state)=#[trigger] trace[i];
+                let (next,next_sequence,next_state)=trace[i+1];
+                &&& start<next && next<=end
+                &&& next_sequence as int==(if previous==u64::MAX {u64::MAX as int} else {previous as int+1})
+                &&& exists|record:T,length:u64|
+                    #[trigger] read.ensures((start,end),Ok(Some((record,length,next_sequence))))
+                    && start as int+length==next && apply.ensures((old_state,record),Ok(next_state))
+            },
+        decreases end as int-offset,
+    {
+        let (record,length,observed)=match read(offset,end) {
+            Ok(Some(row))=>row,
+            Ok(None)=>return Err(PrefixError::Truncated),
+            Err(error)=>return Err(PrefixError::Read(error)),
+        };
+        let next=match step_tail(offset,sequence,length,observed,end) {
+            Ok(next)=>next,
+            Err(error)=>return Err(PrefixError::Boundary(error)),
+        };
+        let ghost old_state=state;
+        state=match apply(state,record) {
+            Ok(state)=>state,
+            Err(error)=>return Err(PrefixError::Apply(error)),
+        };
+        assert(exists|r:T,n:u64|
+            #[trigger] read.ensures((offset,end),Ok(Some((r,n,observed))))
+            && offset as int+n==next && apply.ensures((old_state,r),Ok(state)));
+        proof { trace=trace.push((next,observed,state)); }
+        offset=next;
+        sequence=observed;
+    }
+    if offset!=end {
+        return Err(PrefixError::Overrun);
+    }
+    assert(prefix_trace(trace,first,initial,end,read,apply));
+    Ok(state)
+}
+
 /// Check that the recovered terminal record matches the footer boundary.
 pub(super) fn tail_complete(offset:u64,sequence:u64,end:u64,expected:u64)
     -> (complete:bool)

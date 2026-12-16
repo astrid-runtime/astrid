@@ -235,6 +235,12 @@ def consumer_defects():
     )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     yield (
+        "volume committed-prefix replay leaves its cursor behind",
+        footer,
+        lambda s: replace_once(s, "        offset=next;\n        sequence=observed;",
+                               "        sequence=observed;"),
+    )
+    yield (
         "volume fallback replays the uncommitted end instead of the committed prefix",
         footer,
         lambda s: replace_once(s, "        replay(committed_end)", "        replay(offset)"),

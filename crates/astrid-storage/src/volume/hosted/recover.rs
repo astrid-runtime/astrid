@@ -307,26 +307,36 @@ fn replay_committed_namespace(
     file: &File,
     committed_end: u64,
 ) -> io::Result<BTreeMap<VolumeRegion, RegionState>> {
-    let mut regions = BTreeMap::new();
-    let mut offset = VOLUME_MAGIC.len() as u64;
-    let mut sequence = 0_u64;
-    while offset < committed_end {
-        let header = read_header(file, offset, committed_end)?
-            .ok_or_else(|| invalid_transition("truncated committed volume prefix"))?;
-        if header.sequence != sequence.saturating_add(1) {
-            return Err(invalid_transition("non-contiguous committed volume prefix"));
-        }
-        let payload = read_record_payload(file, &header)?;
-        apply_record(file, &mut regions, &header, payload.as_deref())?;
-        sequence = header.sequence;
-        offset = offset
-            .checked_add(header.total_len)
-            .ok_or_else(|| invalid_transition("committed volume prefix offset overflow"))?;
-    }
-    if offset != committed_end {
-        return Err(invalid_transition("committed volume prefix overrun"));
-    }
-    Ok(regions)
+    footer::replay_committed_prefix(
+        VOLUME_MAGIC.len() as u64,
+        committed_end,
+        BTreeMap::new(),
+        |offset, end| {
+            Ok(read_header(file, offset, end)?.map(|header| {
+                let length = header.total_len;
+                let sequence = header.sequence;
+                (header, length, sequence)
+            }))
+        },
+        |mut regions, header| {
+            let payload = read_record_payload(file, &header)?;
+            apply_record(file, &mut regions, &header, payload.as_deref())?;
+            Ok(regions)
+        },
+    )
+    .map_err(|error| match error {
+        footer::PrefixError::Read(error) | footer::PrefixError::Apply(error) => error,
+        footer::PrefixError::Truncated => invalid_transition("truncated committed volume prefix"),
+        footer::PrefixError::Boundary(footer::TailError::Sequence) => {
+            invalid_transition("non-contiguous committed volume prefix")
+        },
+        footer::PrefixError::Boundary(footer::TailError::Overflow) => {
+            invalid_transition("committed volume prefix offset overflow")
+        },
+        footer::PrefixError::Boundary(footer::TailError::Extent) | footer::PrefixError::Overrun => {
+            invalid_transition("committed volume prefix overrun")
+        },
+    })
 }
 
 fn apply_write_record(
