@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume repair truncate can discard previously acknowledged bytes",
+        Path("verification/hosted_volume_append_crash.rs"),
+        lambda s: replace_once(s, "RepairCut::Truncating=>retains_prefix(observed,records)",
+                               "RepairCut::Truncating=>true"),
+    )
+    yield (
         "volume synced append reads the footer at the first record rather than EOF",
         Path("verification/hosted_volume_append_crash.rs"),
         lambda s: replace_once(s, "let bytes=read_footer_bytes(media,at)?;",

@@ -94,6 +94,14 @@ and the exact tested commit and tool versions. The runner reports kernel,
 mount options and replay entry numbers. The formal verification workflow
 runs this on a Linux runner and retains the resulting trace and log for
 the tested run. Replay checks cover the logged ordering and chosen cuts.
+The repair-cut induction preserves the acknowledged record prefix through
+any finite sequence of interrupted truncations and footer writes, assuming
+each repair selects an end at or beyond that prefix and the retained image
+honors the corresponding storage contract. A synchronized truncate yields
+the exact prefix selected for repair. A synchronized footer adds the exact
+footer to that prefix. The repair-cut proof leaves selection correctness
+and the platform retention premises to the recovery and media contracts.
+
 A separate control remounts the acknowledged image, truncates the last footer to a partial suffix, and interrupts
 canonical open twice immediately before the replacement footer write.
 Two subsequent opens must recover the exact acknowledged data. This

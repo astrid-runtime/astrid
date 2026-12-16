@@ -220,4 +220,69 @@ pub(crate) proof fn append_retries_preserve_acknowledged_prefix(
     }
 }
 
+/// A cold-open repair may shorten at the selected committed boundary and
+/// retry footer publication there. On a completed truncate barrier the
+/// recovered image is exactly the selected prefix. An interruption before
+/// that barrier may preserve extra tail bytes.
+pub(crate) enum RepairCut {
+    Truncating,
+    TruncateSynced,
+    WritingFooter,
+    FooterSynced,
+}
+
+pub(crate) open spec fn retained_at_repair_cut(
+    cut:RepairCut,before:Seq<u8>,end:int,footer:Seq<u8>,observed:Seq<u8>,
+) -> bool {
+    let records=before.take(end);
+    match cut {
+        RepairCut::Truncating=>retains_prefix(observed,records),
+        RepairCut::TruncateSynced=>observed==records,
+        RepairCut::WritingFooter=>retains_prefix(observed,records) && observed.len()<=records.len()+WIDTH,
+        RepairCut::FooterSynced=>observed==records+footer,
+    }
+}
+
+/// Compose arbitrary append and repair observations through the same
+/// acknowledged record prefix, including repeated loss during repair.
+pub(crate) proof fn recovery_retries_preserve_acknowledged_records(
+    acknowledged:Seq<u8>,images:Seq<Seq<u8>>,ends:Seq<int>,footers:Seq<Seq<u8>>,
+    cuts:Seq<RepairCut>,
+)
+    requires images.len()>0, ends.len()+1==images.len(),
+        footers.len()==ends.len(), cuts.len()==ends.len(),
+        retains_prefix(images[0],acknowledged),
+        forall|i:int| 0<=i<ends.len() ==> acknowledged.len()<=#[trigger] ends[i]<=images[i].len(),
+        forall|i:int| 0<=i<ends.len() ==> (#[trigger] footers[i]).len()==WIDTH,
+        forall|i:int| 0<=i<ends.len() ==> #[trigger] retained_at_repair_cut(
+            cuts[i],images[i],ends[i],footers[i],images[i+1]),
+    ensures retains_prefix(images.last(),acknowledged),
+        ends.len()>0 && cuts.last() is TruncateSynced ==> images.last()==images[images.len()-2].take(ends.last()),
+        ends.len()>0 && cuts.last() is FooterSynced ==> images.last()==images[images.len()-2].take(ends.last())+footers.last(),
+{
+    broadcast use vstd::seq::group_seq_lemmas;
+    assert forall|i:int| 0<=i<ends.len() implies
+        #[trigger] retains_prefix(images[i+1],images[i].take(ends[i])) by {
+        let records=images[i].take(ends[i]);
+        assert(retained_at_repair_cut(cuts[i],images[i],ends[i],footers[i],images[i+1]));
+        match cuts[i] {
+            RepairCut::Truncating=>{ assert(retains_prefix(images[i+1],records)); },
+            RepairCut::TruncateSynced=>{
+                assert(images[i+1]==records);
+                assert(records.take(records.len() as int) =~= records);
+            },
+            RepairCut::WritingFooter=>{ assert(retains_prefix(images[i+1],records)); },
+            RepairCut::FooterSynced=>{
+                assert(images[i+1]==records+footers[i]);
+                assert(images[i+1].take(records.len() as int) =~= records);
+            },
+        }
+    }
+    append_retries_preserve_acknowledged_prefix(acknowledged,images,ends);
+    if ends.len()>0 {
+        let i=ends.len()-1;
+        assert(retained_at_repair_cut(cuts[i],images[i],ends[i],footers[i],images[i+1]));
+    }
+}
+
 }
