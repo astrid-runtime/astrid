@@ -5,6 +5,18 @@ verus! {
 
 pub(crate) enum Reservation<R> { Preparing(R), Closed }
 
+/// Reserve an ID only if neither registry has it. Query the live registry
+/// only when the pending registry did not already rule out publication.
+pub(crate) fn mount_id_available<K, Live>(id: &K, pending: bool, live: Live)
+    -> (available: bool)
+    where Live: FnOnce(&K) -> bool,
+    requires !pending ==> live.requires((id,)),
+    ensures pending ==> !available,
+        !pending ==> live.ensures((id,), !available),
+{
+    !pending && !live(id)
+}
+
 /// Continue publication only while a reservation for this ID is present.
 pub(crate) fn publish_reserved<L, R, Publish>(reservation: Option<R>, candidate: L, publish: Publish)
     -> (result: Result<(), L>)

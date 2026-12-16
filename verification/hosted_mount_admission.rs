@@ -395,6 +395,22 @@ fn refuse_missing_mount_management<L>(
     (live, revoke)
 }
 
+// The reservation's pending and live checks select the same requested ID.
+fn reserve_absent_mount_id(
+    id: u64, pending: bool, live: bool,
+) -> (allowed: bool)
+    ensures allowed == (!pending && !live),
+{
+    crate::mount_reservation::mount_id_available(
+        &id,
+        pending,
+        |key: &u64| -> (present: bool)
+            requires *key == id,
+            ensures present == live,
+        { live },
+    )
+}
+
 // A restored registry begins empty. Publishing any number of different
 // keys leaves the retired key absent, regardless of replacement order.
 spec fn publish_mount_keys<L>(mounts: Map<u64,L>, published: Seq<(u64,L)>) -> Map<u64,L>

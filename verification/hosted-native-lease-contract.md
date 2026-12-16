@@ -405,7 +405,12 @@ publications under other keys preserves the retired key's absence. It
 uses the production install-before-listener-start helper and the two
 management selectors for the lookup after the last publication. The
 native registry adapter must still agree with the modeled insertion and
-lookup. The restart regression exercises the kernel router before and
+lookup. While holding the pending-reservation lock, the production allocator
+uses the checked availability decision for the exact requested ID. A
+pending entry rejects the ID before the live lookup. A live entry also
+rejects it. These checks prevent simultaneous reuse of a pending or live
+ID. The restart claim separately assumes the UUID generator does not
+reissue an ID whose old registry entries disappeared when the daemon exited. The restart regression exercises the kernel router before and
 after the first publication.
 
 For the old credential on the replacement listener, the proof calls the
