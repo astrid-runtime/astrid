@@ -795,6 +795,56 @@ pub(crate) fn first_replay_readback(
     installed
 }
 
+/// A decoded legacy checkpoint row for a rebuilt region denotes exactly
+/// the written singleton extent, or the empty region advertised by its name.
+pub(crate) proof fn reclaimed_legacy_row_matches_installed_extent(
+    bytes:Seq<u8>, at:usize, next:usize, name:Seq<u8>,
+    length:u64, physical:u64, rows:Map<u64,crate::hosted_volume_reclaim_region::Extent>,
+)
+    requires
+        crate::hosted_volume_region_create::snapshot_region_matches(bytes,at,next,name,length,rows),
+        ({
+            let start=at as int;
+            let name_len=vstd::bytes::spec_u16_from_le_bytes(bytes.subrange(start,start+2));
+            let shape=start+2+name_len;
+            &&& shape+12<=bytes.len()
+            &&& vstd::bytes::spec_u32_from_le_bytes(bytes.subrange(shape+8,shape+12))
+                ==(if length==0 {0u32} else {1u32})
+            &&& length>0 ==> crate::hosted_volume_region_create::extent_row(bytes,shape+12)
+                == (0u64,length,physical)
+        }),
+    ensures rows==if length==0 { Map::empty() } else {
+        Map::empty().insert(0,crate::hosted_volume_reclaim_region::Extent{
+            logical_end:length,physical_offset:physical,
+        })
+    },
+{
+    use crate::hosted_volume_region_create::extent_row;
+    use crate::hosted_volume_reclaim_region::Extent;
+    let start=at as int;
+    let name_len=vstd::bytes::spec_u16_from_le_bytes(bytes.subrange(start,start+2));
+    let shape=start+2+name_len;
+    let count=vstd::bytes::spec_u32_from_le_bytes(bytes.subrange(shape+8,shape+12));
+    assert(crate::hosted_volume_region_create::snapshot_region_matches(bytes,at,next,name,length,rows));
+    if length==0 {
+        assert(count==0);
+        assert(rows =~= Map::<u64,Extent>::empty());
+    } else {
+        assert(count==1);
+        assert(0<=0< count);
+        assert(extent_row(bytes,shape+12+24*0)==(0u64,length,physical));
+        assert(rows.contains_key(0));
+        assert forall|key:u64| #[trigger] rows.contains_key(key) implies key==0 by {
+            let index=choose|index:int| 0<=index<1
+                && (#[trigger] extent_row(bytes,shape+12+24*index)).0==key;
+            assert(index==0);
+        }
+        assert(rows =~= Map::<u64,Extent>::empty().insert(0,Extent{
+            logical_end:length,physical_offset:physical,
+        }));
+    }
+}
+
 /// Decode an empty region or read a copied extent at logical offset zero.
 pub(crate) open spec fn readback_region(image:Seq<u8>,extent:Option<(u64,u64)>) -> Seq<u8> {
     match extent {
