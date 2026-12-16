@@ -386,4 +386,42 @@ pub(super) fn cleanup_confirmed<T,E,B,S,A,R>(
     }
 }
 
+/// At any cut during deletion, each sibling independently survives or is
+/// absent. Cleanup is permitted only with a confirmed complete active image.
+pub(crate) open spec fn cleanup_cut(confirmed: Names, observed: Names) -> bool {
+    confirmed.active.complete()
+        && observed.active == confirmed.active
+        && (observed.previous == confirmed.previous || observed.previous is Missing)
+        && (observed.staging == confirmed.staging || observed.staging is Missing)
+}
+
+/// Carry exact backing identity and the acknowledged certificate across
+/// either deletion, including a crash between the two directory updates.
+pub(crate) proof fn recover_after_cleanup<Key, Root, Objects>(
+    confirmed: Names,
+    observed: Names,
+    stable: StableReclaim,
+    reopened: VolumeImage,
+    decode: spec_fn(Seq<u8>) -> JournalRegions,
+    roots: Map<Key, Root>,
+    objects: Objects,
+    recovers: spec_fn(Seq<u8>, Seq<u8>, Map<Key, Root>, Objects) -> bool,
+)
+    requires
+        cleanup_cut(confirmed, observed),
+        reopened_selected(observed, RecoveryArtifact::Active, stable, reopened),
+        decode(stable.rebuilt.bytes).journal == decode(stable.original.bytes).journal,
+        decode(stable.rebuilt.bytes).arena == decode(stable.original.bytes).arena,
+        recovers(decode(stable.original.bytes).journal, decode(stable.original.bytes).arena, roots, objects),
+    ensures
+        recovery_restart(confirmed, observed),
+        can_resume(observed),
+        recovers(decode(reopened.bytes).journal, decode(reopened.bytes).arena, roots, objects),
+{
+    recover_reopened_journal(
+        Cut::ActiveNameSynced, observed, RecoveryArtifact::Active, stable,
+        reopened, decode, roots, objects, recovers,
+    );
+}
+
 }

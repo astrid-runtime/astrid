@@ -150,6 +150,12 @@ def consumer_defects():
             "",
         ),
     )
+    yield (
+        "volume recovery cleanup may replace the confirmed active image",
+        Path("verification/hosted_reclaim_crash.rs"),
+        lambda s: replace_once(s, "&& observed.active == confirmed.active",
+                               "&& observed.active.complete()"),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),
