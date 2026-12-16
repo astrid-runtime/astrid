@@ -1,5 +1,5 @@
 //! Namespace publication for a verified paged checkpoint.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use vstd::prelude::*;
 
 verus! {
@@ -93,6 +93,88 @@ pub(super) fn validate_catalogue<'a,K:Ord,V,W,E,F,C>(
             index=index+1;
         };
     }
+}
+
+pub(super) enum ClaimError { Overflow, Overlap }
+
+pub(super) open spec fn disjoint_pages(offsets:Set<u64>,width:u64) -> bool {
+    forall|left:u64,right:u64| #[trigger] offsets.contains(left) && #[trigger] offsets.contains(right)
+        && left<right ==> left as int+width<=right
+}
+
+pub(super) open spec fn adjacent_pages(
+    offsets:Set<u64>,start:u64,previous:Option<u64>,next:Option<u64>,
+) -> bool {
+    &&& match previous {
+        Some(p)=>p<=start && offsets.contains(p)
+            && forall|prior:u64| #[trigger] offsets.contains(prior) && prior<=start ==> prior<=p,
+        None=>forall|prior:u64| #[trigger] offsets.contains(prior) ==> prior>start,
+    }
+    &&& match next {
+        Some(n)=>n>=start && offsets.contains(n)
+            && forall|prior:u64| #[trigger] offsets.contains(prior) && prior>=start ==> prior>=n,
+        None=>forall|prior:u64| #[trigger] offsets.contains(prior) ==> prior<start,
+    }
+}
+
+/// Check the adjacent starts reported by the ordered set before claiming a page.
+pub(super) fn claim_page<N>(
+    offsets:&mut BTreeSet<u64>,start:u64,width:u64,neighbors:N,
+) -> (out:Result<(),ClaimError>)
+    where N:Fn(&BTreeSet<u64>,u64)->(Option<u64>,Option<u64>),
+    requires width>0, vstd::std_specs::btree::btree_set_inv(old(offsets)),
+        disjoint_pages(old(offsets)@,width),
+        forall|prior:u64| #[trigger] old(offsets)@.contains(prior) ==> prior as int+width<=u64::MAX,
+        forall|set:&BTreeSet<u64>| #[trigger] neighbors.requires((set,start)),
+        forall|set:&BTreeSet<u64>,observed:(Option<u64>,Option<u64>)|
+            #[trigger] neighbors.ensures((set,start),observed) ==>
+                adjacent_pages(set@,start,observed.0,observed.1),
+    ensures
+        vstd::std_specs::btree::btree_set_inv(final(offsets)),
+        disjoint_pages(final(offsets)@,width),
+        forall|prior:u64| #[trigger] final(offsets)@.contains(prior) ==> prior as int+width<=u64::MAX,
+        out.is_err() ==> final(offsets)@==old(offsets)@,
+        out.is_ok() ==> final(offsets)@==old(offsets)@.insert(start)
+            && !old(offsets)@.contains(start),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let Some(end)=start.checked_add(width) else { return Err(ClaimError::Overflow); };
+    let (previous,next)=neighbors(offsets,start);
+    if match previous { Some(p)=>p.saturating_add(width)>start, None=>false } {
+        return Err(ClaimError::Overlap);
+    }
+    if match next { Some(n)=>n<end, None=>false } {
+        return Err(ClaimError::Overlap);
+    }
+    proof {
+        assert(adjacent_pages(offsets@,start,previous,next));
+        assert forall|prior:u64| #[trigger] offsets@.contains(prior) implies
+            prior as int+width<=start || end<=prior by {
+            if prior<=start {
+                assert(previous is Some);
+                let p=previous->Some_0;
+                assert(prior<=p && offsets@.contains(p));
+                assert(p as int+width<=u64::MAX);
+            } else {
+                assert(next is Some);
+                assert(prior>=next->Some_0);
+            }
+        }
+        assert(!offsets@.contains(start));
+    }
+    offsets.insert(start);
+    proof {
+        assert forall|a:u64,b:u64| #[trigger] offsets@.contains(a) && #[trigger] offsets@.contains(b)
+            && a<b implies a as int+width<=b by {
+            if a==start { assert(old(offsets)@.contains(b)); }
+            else if b==start { assert(old(offsets)@.contains(a)); }
+            else {
+                assert(old(offsets)@.contains(a));
+                assert(old(offsets)@.contains(b));
+            }
+        }
+    }
+    Ok(())
 }
 
 }

@@ -65,31 +65,28 @@ pub(super) fn decode_checkpoint(
 // neither page bodies nor a second runtime index survive namespace publication.
 struct CheckpointPages<'a> {
     reader: RecordReader<'a>,
-    offsets: RefCell<BTreeSet<RecordOffset>>,
+    offsets: RefCell<BTreeSet<u64>>,
 }
 
 impl CheckpointPages<'_> {
     fn claim(&self, start: RecordOffset) -> io::Result<()> {
-        let end = start
-            .get()
-            .checked_add(INDEX_PAGE_RECORD_BYTES)
-            .ok_or_else(|| invalid_transition("extent-index record interval overflow"))?;
-        let mut offsets = self.offsets.borrow_mut();
-        let overlaps_previous = offsets.range(..=start).next_back().is_some_and(|previous| {
-            // All admitted offsets have already passed the checked addition.
-            previous.get().strict_add(INDEX_PAGE_RECORD_BYTES) > start.get()
-        });
-        let overlaps_next = offsets
-            .range(start..)
-            .next()
-            .is_some_and(|next| next.get() < end);
-        if overlaps_previous || overlaps_next {
-            return Err(invalid_transition(
-                "shared or overlapping extent-index page",
-            ));
-        }
-        offsets.insert(start);
-        Ok(())
+        use super::paged_catalogue::{ClaimError, claim_page};
+
+        claim_page(
+            &mut self.offsets.borrow_mut(),
+            start.get(),
+            INDEX_PAGE_RECORD_BYTES,
+            |offsets, start| {
+                (
+                    offsets.range(..=start).next_back().copied(),
+                    offsets.range(start..).next().copied(),
+                )
+            },
+        )
+        .map_err(|error| match error {
+            ClaimError::Overflow => invalid_transition("extent-index record interval overflow"),
+            ClaimError::Overlap => invalid_transition("shared or overlapping extent-index page"),
+        })
     }
 }
 

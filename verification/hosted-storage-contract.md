@@ -86,7 +86,10 @@ validates the payload and summary. The paged catalogue publication loop
 proves that it returns exactly the source keys and that every returned state
 passed the region callback for its source value. The native callback verifies
 the tree at the region root before building the replacement state and shares
-the page ownership set across regions. The loop assumes that cloning preserves
+the page ownership set across regions. The production page claim preserves
+disjoint physical record intervals and rejects duplicate starts and arithmetic
+overflow. The proof assumes the ordered-set adapter reports the immediate
+predecessor and successor. A failed claim leaves the set unchanged. The loop assumes that cloning preserves
 key identity and that the callback implements that validation. Wire-name
 validation and ordering, whole-tree correctness, and durable page readback
 remain open.
