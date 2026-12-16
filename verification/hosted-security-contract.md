@@ -79,6 +79,15 @@ The [guest host effect register](hosted-guest-effect-register.md) maps every res
 
 ## Hosted HTTP gateway inventory
 
+A contended exact-profile read can defer one already produced HTTP body
+frame. The gateway retains the frame and its capability label while the
+retry timer is pending. When the timer fires, the checked transition
+revalidates the original caller and passes the same frame to the normal
+authorization and fence checks. A denied or expired caller cannot reach
+that handoff. Contention on the retry ends the attempt for that frame.
+The async timer, frame storage, and OS delivery are native adapter
+obligations.
+
 The gateway registers 57 explicit method and path pairs. Of these, 50 require a bearer, two redeem a supplied token, and five serve public discovery or operational data. The [HTTP scenario manifest](../e2e/http-scenarios.toml) names the admission class, scenario and target obligation for every pair. The obligation includes the recipient when the effect is disclosure.
 
 The gateway integration tests compare the route declarations in `astrid-gateway/src/routes/mod.rs` with OpenAPI and the scenario manifest, including chained HTTP methods on session resources. A dispatch test checks the methods advertised by the composed router for each registered path. A separate test checks refusal without credentials on every bearer route, including implicit HEAD requests to protected GET routes. With no bearer, the five public GET routes reach their public responses, and the two redemption routes reach JSON extraction. Successful redemption and token checks have separate obligations. The configured CORS layer can serve preflights. The endpoint count excludes those framework behaviors. Authentication at dispatch is one boundary. Authorizing the actual downstream effect still requires tracing kernel requests, local workspace reads and writes, token redemption, and each disclosure or publication across a long-lived stream.

@@ -111,10 +111,17 @@ impl HttpBody for AuthorizedBody {
                 body.pending = Some(pending);
                 return Poll::Pending;
             }
-            if body.caller.check_lifetime(&body.state).is_err() {
-                return body.deny();
-            }
-            return body.release_frame(pending.frame, pending.capability, false, cx);
+            let resumed = frame_poll::resume_frame(
+                &body.caller,
+                (pending.frame, pending.capability),
+                |caller: &CallerContext| caller.check_lifetime(&body.state).is_ok(),
+            );
+            return match resumed {
+                BodyStep::Frame((frame, capability)) => {
+                    body.release_frame(frame, capability, false, cx)
+                },
+                _ => body.deny(),
+            };
         }
         let live = |caller: &CallerContext| caller.check_lifetime(&body.state).is_ok();
         match frame_poll::drive(

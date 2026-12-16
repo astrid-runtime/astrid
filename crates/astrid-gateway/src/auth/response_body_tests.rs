@@ -78,13 +78,16 @@ async fn contended_response_frame_is_rechecked_once_before_release() {
     use crate::state::ResponseAuthorization;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    for revoke_before_retry in [false, true] {
+    for (revoke_before_retry, continued_contention) in
+        [(false, false), (true, false), (false, true)]
+    {
         let mut state = test_state();
         let attempts = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&attempts);
         Arc::get_mut(&mut state).unwrap().response_authority =
             Some(Arc::new(move |_, _, release| {
-                if observed.fetch_add(1, Ordering::Relaxed) == 1 {
+                let attempt = observed.fetch_add(1, Ordering::Relaxed);
+                if attempt == 1 || (attempt == 2 && continued_contention) {
                     return ResponseAuthorization::ProfileContended;
                 }
                 release();
@@ -112,6 +115,9 @@ async fn contended_response_frame_is_rechecked_once_before_release() {
         if revoke_before_retry {
             assert!(frame.is_err());
             assert_eq!(attempts.load(Ordering::Relaxed), 2);
+        } else if continued_contention {
+            assert!(frame.is_err());
+            assert_eq!(attempts.load(Ordering::Relaxed), 3);
         } else {
             assert_eq!(frame.unwrap().into_data().unwrap(), "private");
             assert_eq!(attempts.load(Ordering::Relaxed), 3);

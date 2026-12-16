@@ -68,4 +68,17 @@ pub(super) fn retry_contention(contended: bool, first_attempt: bool, retained: b
     contended && first_attempt && retained
 }
 
+/// A deferred frame must recheck its original caller before another handoff.
+pub(super) fn resume_frame<C,T,Live>(caller:&C, frame:T, live:Live)
+    -> (step:BodyStep<T>)
+    where Live:FnOnce(&C)->bool,
+    requires live.requires((caller,)),
+    ensures
+        step matches BodyStep::Frame(retained) ==> retained==frame && live.ensures((caller,),true),
+        step is Denied ==> live.ensures((caller,),false),
+        step is Frame || step is Denied,
+{
+    if live(caller) { BodyStep::Frame(frame) } else { BodyStep::Denied }
+}
+
 }

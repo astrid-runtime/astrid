@@ -145,7 +145,7 @@ impl Kernel {
     }
 
     /// Distinguish transient profile contention without releasing any response.
-    /// The callback follows the same rules as [Self::with_gateway_response_authority].
+    /// The callback follows the same rules as [`Self::with_gateway_response_authority`].
     pub fn check_gateway_response_authority(
         &self,
         principal: &PrincipalId,
