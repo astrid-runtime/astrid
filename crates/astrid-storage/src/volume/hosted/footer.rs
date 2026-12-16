@@ -561,6 +561,40 @@ pub(super) proof fn partial_footer_cannot_publish<R,E,H>(
     assert(candidate<record_end);
 }
 
+/// After the record barrier, a crash can preserve any footer bytes, including
+/// a full-width torn footer. An admitted EOF footer cannot put any of those
+/// bytes inside the record interval it publishes.
+pub(super) proof fn retained_footer_keeps_checkpoint_in_records<R,E,H>(
+    stable:Seq<u8>, recovered:Seq<u8>, record_end:u64, physical_len:u64, first:u64,
+    read_at:R, hash:H, eof_read:Result<Option<Boundary>,E>,
+)
+    where R:FnOnce(u64)->Result<[u8;WIDTH],E>, H:FnOnce(&[u8;32])->[u8;32],
+    requires
+        record_end<=stable.len(),
+        record_end<=physical_len,
+        WIDTH<=physical_len,
+        physical_len as int<=record_end as int+WIDTH,
+        recovered.len()==physical_len,
+        recovered.take(record_end as int)==stable.take(record_end as int),
+        read.ensures(((physical_len as int-WIDTH) as u64,physical_len,first,read_at,hash),eof_read),
+    ensures eof_read matches Ok(Some(b)) ==> b.end<=record_end
+        && recovered.subrange(b.checkpoint as int,b.end as int)
+            ==stable.subrange(b.checkpoint as int,b.end as int),
+{
+    if let Ok(Some(b))=eof_read {
+        let candidate=(physical_len as int-WIDTH) as u64;
+        assert(candidate as int+WIDTH==physical_len);
+        assert(b.end==candidate && b.end<=record_end);
+        assert forall|i:int| b.checkpoint<=i<b.end implies
+            #[trigger] recovered[i]==stable[i] by {
+            assert(recovered.take(record_end as int)[i]==recovered[i]);
+            assert(stable.take(record_end as int)[i]==stable[i]);
+        }
+        assert(recovered.subrange(b.checkpoint as int,b.end as int)
+            =~= stable.subrange(b.checkpoint as int,b.end as int));
+    }
+}
+
 pub(super) enum TailError { Sequence, Overflow, Extent }
 
 pub(super) enum ReplayError<E> { Boundary(TailError), Apply(E) }

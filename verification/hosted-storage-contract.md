@@ -82,7 +82,13 @@ footer attempts at the retained boundary. The checked footer reader rejects
 a short suffix at that boundary. If EOF offers a different complete candidate
 while the new suffix is short, any accepted candidate must declare its own
 earlier physical offset. This prevents a partial footer from publishing the
-new record boundary. Two successful committed-prefix replays produce the
+new record boundary. If the record prefix survives and the recovered extent
+ends at most one footer width past it, even a full-width torn footer cannot
+include any footer bytes in the record interval it publishes. An accepted EOF
+candidate's checkpoint-to-end interval contains exactly the corresponding
+bytes of the retained record image. The proof allows arbitrary bytes in that
+suffix. It assumes the platform preserves the prefix and bounds the recovered
+extent. Two successful committed-prefix replays produce the
 same namespace when they begin from the same state, reach the same boundary,
 observe identical records, and apply a deterministic state transition. The
 proof compares every replay step. Native read and transition contracts must
