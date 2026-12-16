@@ -165,6 +165,47 @@ pub(super) open spec fn truncated_prefix(
     }
 }
 
+/// When selection is faithful and covers the clipped suffix, each key is
+/// removed at or beyond the new end or preserves its clipped old extent.
+pub(super) proof fn truncate_map_key(
+    initial:Map<u64,Extent>,selected:Seq<ReadExtent>,count:nat,length:u64,key:u64,
+)
+    requires
+        count<=selected.len(),
+        forall|i:int| 0<=i<count ==> initial.contains_key((#[trigger] selected[i]).start)
+            && initial[selected[i].start].logical_end==selected[i].stop
+            && initial[selected[i].start].physical_offset==selected[i].physical,
+        initial.contains_key(key) && (key>=length || initial[key].logical_end>length)
+            ==> exists|i:int| 0<=i<count && (#[trigger] selected[i]).start==key,
+    ensures
+        truncated_prefix(initial,selected,count,length).contains_key(key)
+            == (initial.contains_key(key) && key<length),
+        initial.contains_key(key) && key<length ==>
+            truncated_prefix(initial,selected,count,length)[key]==(Extent{
+                logical_end:if initial[key].logical_end<length {initial[key].logical_end} else {length},
+                physical_offset:initial[key].physical_offset,
+            }),
+    decreases count,
+{
+    if count==0 {
+        assert(initial.contains_key(key) ==> key<length && initial[key].logical_end<=length);
+    } else {
+        let last=selected[count-1];
+        if last.start==key {
+            assert(initial.contains_key(key));
+        } else {
+            assert(initial.contains_key(key) && (key>=length || initial[key].logical_end>length)
+                ==> exists|i:int| 0<=i<count-1 && (#[trigger] selected[i]).start==key) by {
+                if initial.contains_key(key) && (key>=length || initial[key].logical_end>length) {
+                    let i=choose|i:int| 0<=i<count && (#[trigger] selected[i]).start==key;
+                    assert(i<count-1);
+                }
+            }
+            truncate_map_key(initial,selected,(count-1) as nat,length,key);
+        }
+    }
+}
+
 /// Remove the selected suffix entries and retain only their clipped prefixes.
 pub(super) fn truncate_selected(rows:&mut BTreeMap<u64,Extent>,selected:&[ReadExtent],length:u64)
     requires vstd::std_specs::btree::btree_map_inv(old(rows)), vstd::laws_cmp::obeys_cmp::<u64>(),
@@ -172,6 +213,13 @@ pub(super) fn truncate_selected(rows:&mut BTreeMap<u64,Extent>,selected:&[ReadEx
         forall|i:int| 0<=i<selected.len() ==> (#[trigger] selected@[i]).start<selected@[i].stop,
     ensures vstd::std_specs::btree::btree_map_inv(final(rows)),
         final(rows)@==truncated_prefix(old(rows)@,selected@,selected.len() as nat,length),
+        (forall|i:int| 0<=i<selected.len() ==> old(rows)@.contains_key((#[trigger] selected@[i]).start)
+            && old(rows)@[selected@[i].start].logical_end==selected@[i].stop
+            && old(rows)@[selected@[i].start].physical_offset==selected@[i].physical)
+        ==> (forall|key:u64|
+            (old(rows)@.contains_key(key) && (key>=length || old(rows)@[key].logical_end>length)
+                ==> exists|i:int| 0<=i<selected.len() && (#[trigger] selected@[i]).start==key)
+            ==> (#[trigger] final(rows)@.contains_key(key)) == (old(rows)@.contains_key(key) && key<length)),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut index=0usize;
@@ -189,6 +237,16 @@ pub(super) fn truncate_selected(rows:&mut BTreeMap<u64,Extent>,selected:&[ReadEx
         }
         index=index.saturating_add(1);
     }
+    assert forall|key:u64|
+        ((forall|i:int| 0<=i<selected.len() ==> old(rows)@.contains_key((#[trigger] selected@[i]).start)
+            && old(rows)@[selected@[i].start].logical_end==selected@[i].stop
+            && old(rows)@[selected@[i].start].physical_offset==selected@[i].physical)
+        && (old(rows)@.contains_key(key) && (key>=length || old(rows)@[key].logical_end>length)
+            ==> exists|i:int| 0<=i<selected.len() && (#[trigger] selected@[i]).start==key))
+        implies (#[trigger] rows@.contains_key(key))==(old(rows)@.contains_key(key) && key<length)
+    by {
+        truncate_map_key(old(rows)@,selected@,selected.len() as nat,length,key);
+    };
 }
 
 /// A truncate followed by growth cannot enlarge the original base visibility.
