@@ -329,8 +329,7 @@ fn apply_write_record(
     if payload.is_some() || header.payload_len == 0 {
         return Err(invalid_transition("write retained an unexpected payload"));
     }
-    let region_state = regions
-        .get_mut(&header.name)
+    let region_state = region_create::select_recovered_region(regions, &header.name)
         .ok_or_else(|| invalid_transition("write before create"))?;
     region_create::apply_recovered_write(
         region_state.length,
@@ -386,8 +385,7 @@ fn apply_record(
             if payload.is_some_and(|payload| !payload.is_empty()) {
                 return Err(invalid_transition("truncate has payload"));
             }
-            let region_state = regions
-                .get_mut(&header.name)
+            let region_state = region_create::select_recovered_region(regions, &header.name)
                 .ok_or_else(|| invalid_transition("truncate before create"))?;
             truncate_extents(&mut region_state.extents, header.logical_offset);
             region_state.base_limit = super::reclaim_region::truncate_base(
@@ -398,7 +396,7 @@ fn apply_record(
         },
         Operation::Remove => {
             if payload.is_some_and(|payload| !payload.is_empty())
-                || regions.remove(&header.name).is_none()
+                || !region_create::remove_recovered_region(regions, &header.name)
             {
                 return Err(invalid_transition("invalid remove"));
             }

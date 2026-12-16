@@ -173,6 +173,11 @@ def consumer_defects():
         lambda s: replace_once(s, "    install(start,end,physical,length)",
                                "    install(start,end,0,length)"),
     )
+    yield (
+        "volume cold replay cannot find an existing region",
+        Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
+        lambda s: replace_once(s, "    regions.get_mut(name)", "    None"),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),

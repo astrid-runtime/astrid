@@ -1,4 +1,4 @@
-//! Checked creation of an empty region during container replay.
+//! Checked region updates during container replay.
 use std::collections::BTreeMap;
 use vstd::prelude::*;
 
@@ -51,6 +51,39 @@ pub(super) fn apply_recovered_write<E,F,O>(
 {
     let (end,length)=recovered_write_bounds(old_length,start,width).ok_or_else(overflow)?;
     install(start,end,physical,length)
+}
+
+/// Lend only the region named in the decoded record.
+pub(super) fn select_recovered_region<'a,K:Ord,V>(
+    regions:&'a mut BTreeMap<K,V>,name:&K,
+) -> (selected:Option<&'a mut V>)
+    requires vstd::std_specs::btree::btree_map_inv(old(regions)),
+        vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+    ensures
+        match selected {
+            None => !old(regions)@.contains_key(*name) && final(regions)@==old(regions)@,
+            Some(region) => old(regions)@.contains_key(*name)
+                && *region==old(regions)@[*name]
+                && final(regions)@==old(regions)@.insert(*name,*final(region)),
+        },
+        vstd::std_specs::btree::btree_map_inv(final(regions)),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    regions.get_mut(name)
+}
+
+/// A replayed Remove deletes exactly the recorded region and preserves every other region.
+pub(super) fn remove_recovered_region<K:Ord,V>(
+    regions:&mut BTreeMap<K,V>,name:&K,
+) -> (removed:bool)
+    requires vstd::std_specs::btree::btree_map_inv(old(regions)),
+        vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+    ensures removed==old(regions)@.contains_key(*name),
+        final(regions)@==old(regions)@.remove(*name),
+        vstd::std_specs::btree::btree_map_inv(final(regions)),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    regions.remove(name).is_some()
 }
 
 }
