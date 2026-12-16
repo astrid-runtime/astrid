@@ -4,6 +4,7 @@ use std::{cell::RefCell, collections::BTreeSet};
 
 use super::super::extent_index::{
     INDEX_PAGE_RECORD_BYTES, INDEX_PAGE_REGION,
+    checkpoint_wire::read_referenced_page,
     codec::{PAGE_BYTES, Page},
     reference::{PageRef, RecordOffset, RecordSequence},
 };
@@ -107,16 +108,26 @@ pub(in crate::volume::hosted) fn read_index_page(
     commit_sequence: RecordSequence,
 ) -> io::Result<Page> {
     reference.require_before(published_before, commit_sequence)?;
-    let header = read_header(file, reference.offset().get(), published_before.get())?
-        .ok_or_else(|| invalid_transition("truncated extent-index record"))?;
-    if header.sequence != reference.sequence().get() || header.checksum != *reference.checksum() {
-        return Err(invalid_transition("extent-index record identity mismatch"));
-    }
-    require_envelope(&header)?;
-    let payload = read_record_payload(file, &header)?;
-    let page = validate_index_page(&header, payload.as_deref())?;
-    page.validate_reference(reference)?;
-    Ok(page)
+    read_referenced_page(
+        reference.offset().get(),
+        reference.sequence().get(),
+        reference.checksum(),
+        |offset| {
+            let header = read_header(file, offset, published_before.get())?
+                .ok_or_else(|| invalid_transition("truncated extent-index record"))?;
+            let sequence = header.sequence;
+            let checksum = header.checksum;
+            Ok((header, sequence, checksum))
+        },
+        |header| {
+            require_envelope(&header)?;
+            let payload = read_record_payload(file, &header)?;
+            let page = validate_index_page(&header, payload.as_deref())?;
+            page.validate_reference(reference)?;
+            Ok(page)
+        },
+        || invalid_transition("extent-index record identity mismatch"),
+    )
 }
 
 pub(super) fn validate_index_page(

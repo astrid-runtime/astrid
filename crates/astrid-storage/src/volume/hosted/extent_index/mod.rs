@@ -3,7 +3,7 @@
 mod assembly;
 mod builder;
 pub(super) mod checkpoint;
-mod checkpoint_wire;
+pub(super) mod checkpoint_wire;
 pub(super) mod codec;
 pub(super) mod publication;
 pub(super) mod records;

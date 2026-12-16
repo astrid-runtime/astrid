@@ -142,4 +142,37 @@ pub(super) fn reference_precedes(
     }
 }
 
+/// Bind the header and the decoded page to the exact checkpoint reference.
+/// The callbacks retain the backing file and implement I/O and page validation.
+pub(crate) fn read_referenced_page<H,P,E,R,D,M>(
+    offset:u64,sequence:u64,checksum:&[u8;32],read:R,decode:D,mismatch:M,
+) -> (out:Result<P,E>)
+    where R:FnOnce(u64)->Result<(H,u64,[u8;32]),E>,
+        D:FnOnce(H)->Result<P,E>, M:FnOnce()->E,
+    requires read.requires((offset,)), mismatch.requires(()),
+        forall|header:H,observed_sequence:u64,observed_checksum:[u8;32]|
+            #[trigger] read.ensures((offset,),Ok((header,observed_sequence,observed_checksum)))
+            && observed_sequence==sequence && observed_checksum@==checksum@
+                ==> decode.requires((header,)),
+    ensures out matches Ok(page) ==> exists|header:H,observed_checksum:[u8;32]|
+        #[trigger] read.ensures((offset,),Ok((header,sequence,observed_checksum)))
+        && observed_checksum@==checksum@ && decode.ensures((header,),Ok(page)),
+{
+    let loaded=read(offset);
+    let (header,observed_sequence,observed_checksum)=loaded?;
+    let mut index=0usize;
+    if observed_sequence!=sequence { return Err(mismatch()); }
+    while index<32
+        invariant index<=32, observed_sequence==sequence, mismatch.requires(()),
+            read.ensures((offset,),Ok((header,observed_sequence,observed_checksum))),
+            forall|i:int| 0<=i<index ==> observed_checksum@[i]==checksum@[i],
+        decreases 32-index,
+    {
+        if observed_checksum[index]!=checksum[index] { return Err(mismatch()); }
+        index=index.saturating_add(1);
+    }
+    assert(observed_checksum@ =~= checksum@);
+    decode(header)
+}
+
 }
