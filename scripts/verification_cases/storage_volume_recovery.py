@@ -122,6 +122,12 @@ def consumer_defects():
         lambda s: replace_once(s, "rows.insert(0,Extent{logical_end:length,physical_offset:at});",
                                "rows.insert(1,Extent{logical_end:length,physical_offset:at});"),
     )
+    yield (
+        "volume record prefix omits the header bytes",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "file.write_prefix_bytes(header)?;",
+                               "file.write_prefix_bytes(&[])?;"),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),

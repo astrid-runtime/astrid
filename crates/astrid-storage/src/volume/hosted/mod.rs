@@ -155,6 +155,14 @@ impl fmt::Debug for HostedFileVolume {
             .finish_non_exhaustive()
     }
 }
+impl reclaim_region::RecordPrefixWriter for File {
+    type Error = io::Error;
+
+    fn write_prefix_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        HostedFileVolume::write_append_bytes(self, bytes)
+    }
+}
+
 impl HostedFileVolume {
     /// Check the expected path against the currently owned container handle.
     /// Reclaim can replace this handle, so callers must not cache its inode.
@@ -301,8 +309,7 @@ impl HostedFileVolume {
             payload_len,
             &checksum,
         );
-        Self::write_append_bytes(&mut state.file, &header)?;
-        Self::write_append_bytes(&mut state.file, name)?;
+        reclaim_region::write_record_prefix(&mut state.file, &header, name)?;
         let physical_payload = reclaim_region::record_payload_start(
             state.valid_len,
             u64::try_from(RECORD_FIXED_BYTES).unwrap_or(u64::MAX),

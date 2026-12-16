@@ -830,4 +830,21 @@ pub(super) fn record_payload_start(start:u64,fixed:u64,name:u16) -> (at:Option<u
     }
 }
 
+pub(super) trait RecordPrefixWriter {
+    type Error;
+    spec fn cursor(&self) -> int;
+
+    fn write_prefix_bytes(&mut self,bytes:&[u8]) -> (result:Result<(),Self::Error>)
+        ensures result.is_ok() ==> final(self).cursor()==old(self).cursor()+bytes.len();
+}
+
+/// The two successful writes leave the handle at the recorded payload start.
+pub(super) fn write_record_prefix<W:RecordPrefixWriter>(file:&mut W,header:&[u8],name:&[u8])
+    -> (result:Result<(),W::Error>)
+    ensures result.is_ok() ==> final(file).cursor()==old(file).cursor()+header.len()+name.len(),
+{
+    file.write_prefix_bytes(header)?;
+    file.write_prefix_bytes(name)
+}
+
 }

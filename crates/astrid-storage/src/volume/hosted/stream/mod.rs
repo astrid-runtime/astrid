@@ -183,8 +183,7 @@ fn append_from_inner(
         payload_len,
         &[0_u8; 32],
     );
-    HostedFileVolume::write_append_bytes(&mut state.file, &header)?;
-    HostedFileVolume::write_append_bytes(&mut state.file, name)?;
+    super::reclaim_region::write_record_prefix(&mut state.file, &header, name)?;
     let physical_payload = super::reclaim_region::record_payload_start(
         state.valid_len,
         u64::try_from(RECORD_FIXED_BYTES).unwrap_or(u64::MAX),
