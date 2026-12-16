@@ -235,6 +235,11 @@ def consumer_defects():
     )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     yield (
+        "volume suffix search protects a non-write record without authenticating it",
+        footer,
+        lambda s: replace_once(s, "    if is_write(&header) {", "    if !is_write(&header) {"),
+    )
+    yield (
         "volume suffix search reads the next byte instead of the current chunk",
         footer,
         lambda s: replace_once(s, "        buffer=read(offset,length,buffer)?;",

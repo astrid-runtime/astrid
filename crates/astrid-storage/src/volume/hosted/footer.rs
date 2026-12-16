@@ -176,6 +176,43 @@ pub(super) fn next_record_chunk(start:u64,length:usize) -> (next:u64)
     start.saturating_add(length.saturating_sub(7) as u64)
 }
 
+/// Decide whether the candidate conservatively protects later bytes from truncation.
+pub(super) fn protects_suffix<H,E,R,W,P>(
+    at:u64,end:u64,read_header:R,is_write:W,read_payload:P,
+) -> (out:Result<bool,E>)
+    where R:FnOnce(u64,u64)->Result<Option<H>,E>, W:FnOnce(&H)->bool,
+        P:FnOnce(&H)->Result<Option<Vec<u8>>,E>,
+    requires read_header.requires((at,end)),
+        forall|header:H| read_header.ensures((at,end),Ok(Some(header)))
+            ==> #[trigger] is_write.requires((&header,)),
+        forall|header:H| read_header.ensures((at,end),Ok(Some(header)))
+            && is_write.ensures((&header,),false) ==> #[trigger] read_payload.requires((&header,)),
+    ensures match out {
+        Ok(true)=>exists|header:H| #[trigger] read_header.ensures((at,end),Ok(Some(header)))
+            && (is_write.ensures((&header,),true) || is_write.ensures((&header,),false)
+                && exists|payload:Vec<u8>| #[trigger] read_payload.ensures((&header,),Ok(Some(payload)))),
+        Ok(false)=>read_header.ensures((at,end),Ok(None))
+            || (exists|header:H| #[trigger] read_header.ensures((at,end),Ok(Some(header)))
+                && is_write.ensures((&header,),false) && read_payload.ensures((&header,),Ok(None))),
+        Err(error)=>read_header.ensures((at,end),Err(error))
+            || (exists|header:H| #[trigger] read_header.ensures((at,end),Ok(Some(header)))
+                && is_write.ensures((&header,),false) && read_payload.ensures((&header,),Err(error))),
+    },
+{
+    let Some(header)=read_header(at,end)? else { return Ok(false); };
+    if is_write(&header) {
+        return Ok(true);
+    }
+    match read_payload(&header) {
+        Ok(Some(_payload))=>{
+            assert(read_payload.ensures((&header,),Ok(Some(_payload))));
+            Ok(true)
+        },
+        Ok(None)=>Ok(false),
+        Err(error)=>Err(error),
+    }
+}
+
 /// Search every eligible start using overlapping reads of one image.
 pub(super) fn search_record_suffix<E,R,F>(
     start:u64,end:u64,mut buffer:Vec<u8>,magic:[u8;8],read:R,candidate:F,_image:Ghost<Seq<u8>>,

@@ -739,17 +739,13 @@ fn has_physically_valid_record_after(file: &File, start: u64, end: u64) -> io::R
 }
 
 fn physically_valid_record_at(file: &File, offset: u64, end: u64) -> io::Result<bool> {
-    let Some(header) = read_header_without_tail_scan(file, offset, end)? else {
-        return Ok(false);
-    };
-    if header.operation == Operation::Write {
-        return Ok(true);
-    }
-    let Some(payload) = read_record_payload(file, &header)? else {
-        return Ok(false);
-    };
-    let _ = payload;
-    Ok(true)
+    footer::protects_suffix(
+        offset,
+        end,
+        |offset, end| read_header_without_tail_scan(file, offset, end),
+        |header| header.operation == Operation::Write,
+        |header| read_record_payload(file, header),
+    )
 }
 
 fn read_header_without_tail_scan(
