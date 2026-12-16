@@ -80,7 +80,9 @@ and a new trace output path. The runner creates disposable ext4 loop
 devices, traces formatting and journal activity through
 [dm-log-writes](https://docs.kernel.org/admin-guide/device-mapper/log-writes.html),
 then replays each recorded prefix from the seed through the completed reclaim
-onto a fresh scratch image. Every cut after acknowledgement must retain the
+onto a fresh scratch image. Before mounting, the runner checks the replay
+reported every requested entry and flushes the replay device. Every cut
+after acknowledgement must retain the
 exact successor, including cuts during staging and replacement. The runner
 mounts each image twice. Each pass opens the already-existing canonical
 volume through the same native open used by daemon recovery, checks the

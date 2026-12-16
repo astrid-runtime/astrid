@@ -98,6 +98,23 @@ def trace_limits(replay_log, trace):
     yield "interrupted repair", after + 1
 
 
+def replay_prefix(replay_log, trace, device, limit):
+    # xfstests also returns success when it reaches EOF before --limit.
+    # Verbose mode reports the zero-based entry even for a mark or flush.
+    report = output(
+        replay_log, "--log", trace, "--replay", device, "--limit", str(limit), "-vv"
+    )
+    entries = [
+        (match[1], int(match[2]))
+        for match in re.finditer(r"^(replaying|skipping) ([0-9]+)@[0-9]+:", report, re.M)
+    ]
+    if entries != [("replaying", entry) for entry in range(limit)]:
+        raise RuntimeError(f"expected replay entries 0..{limit - 1}; observed {entries!r}")
+    # The replayer's own final fsync return value is unchecked. Require a
+    # successful flush of the replay device before filesystem recovery.
+    run("blockdev", "--flushbufs", device)
+
+
 def sparse_file(path, size):
     with path.open("xb") as file:
         file.truncate(size)
@@ -131,7 +148,7 @@ def qualify(binary, replay_log, trace, scratch):
         sparse_file(copy, source.stat().st_size)
         try:
             with loop_device(copy) as device:
-                run(replay_log, "--log", trace, "--replay", device, "--limit", str(limit))
+                replay_prefix(replay_log, trace, device, limit)
                 if phase == "interrupted repair":
                     with mounted(device, mountpoint):
                         fixture(binary, mountpoint, "tear-footer")
