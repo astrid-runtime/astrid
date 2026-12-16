@@ -226,8 +226,16 @@ writer, the production record barrier and footer confirmation, then reopens
 and uses the positioned header, name and payload readers. If the reopened
 image retains the confirmed prefix and the reads
 and checksum check succeed, the checksum callback received the exact emitted
-payload. The native file adapter and crash evidence still have to establish
-prefix retention at each supported cut. Metadata payloads
+payload. For an in-place append, the checked crash model distinguishes a cut
+during record writes, a cut after the record barrier while writing the footer,
+and a cut after footer sync. Under the respective platform retention contracts,
+the old prefix survives all three, the new record survives either post-barrier
+cut, and a completed footer sync retains the exact committed EOF. An admitted
+footer after an interrupted footer write can only select checkpoint bytes
+within the retained record prefix. Repeated interrupted appends preserve an
+acknowledged prefix if each retry starts beyond it. The native file adapter
+and crash evidence still have to establish those retention contracts.
+Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

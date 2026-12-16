@@ -1,0 +1,119 @@
+//! Byte-retention obligations at in-place append and footer crash cuts.
+
+use crate::hosted_volume_footer::WIDTH;
+use crate::hosted_volume_record::overlay_record;
+use crate::storage_fields;
+use vstd::prelude::*;
+
+verus! {
+
+/// A cut before the record barrier may retain any combination of new tail
+/// bytes. After that barrier, only the footer area may be torn. A completed
+/// footer sync also retains the exact footer and its committed EOF.
+pub(crate) enum AppendCut {
+    WritingRecord,
+    WritingFooter,
+    FooterSynced,
+}
+
+pub(crate) open spec fn retains_prefix(observed:Seq<u8>,prefix:Seq<u8>) -> bool {
+    observed.len()>=prefix.len() && observed.take(prefix.len() as int)==prefix
+}
+
+pub(crate) open spec fn retained_at_append_cut(
+    cut:AppendCut,previous:Seq<u8>,records:Seq<u8>,footer:Seq<u8>,observed:Seq<u8>,
+) -> bool {
+    match cut {
+        AppendCut::WritingRecord=>retains_prefix(observed,previous),
+        AppendCut::WritingFooter=>retains_prefix(observed,records) && observed.len()<=records.len()+WIDTH,
+        AppendCut::FooterSynced=>observed==records+footer,
+    }
+}
+
+/// Derive the old and, once synchronized, new record intervals from the
+/// production append image. No constraint on unconfirmed bytes is needed.
+pub(crate) proof fn append_cut_preserves_record_bytes(
+    cut:AppendCut,before:Seq<u8>,start:int,record:Seq<u8>,footer:Seq<u8>,observed:Seq<u8>,
+)
+    requires 0<=start<=before.len(), footer.len()==WIDTH,
+        retained_at_append_cut(cut,before.take(start),
+            overlay_record(before,start,record).take(start+record.len()),footer,observed),
+    ensures retains_prefix(observed,before.take(start)),
+        !(cut is WritingRecord) ==> storage_fields::at(observed,start,record),
+        cut is WritingFooter ==> observed.len()<=start+record.len()+WIDTH,
+        cut is FooterSynced ==> observed==before.take(start)+record+footer,
+{
+    broadcast use vstd::seq::group_seq_lemmas;
+    let records=overlay_record(before,start,record).take(start+record.len());
+    assert(records =~= before.take(start)+record);
+    if !(cut is WritingRecord) {
+        if cut is FooterSynced {
+            assert(observed==records+footer);
+            assert(observed.take(records.len() as int) =~= records);
+        }
+        assert(retains_prefix(observed,records));
+        storage_fields::subfield(observed,0,records,0,start);
+        storage_fields::subfield(observed,0,records,start,record.len() as int);
+        assert(records.take(start) =~= before.take(start));
+        assert(records.subrange(start,records.len() as int) =~= record);
+    }
+}
+
+/// The EOF footer probe only admits a checkpoint wholly within retained records.
+pub(crate) proof fn append_footer_cut_keeps_checkpoint_in_records<R,E,H>(
+    before:Seq<u8>,start:int,record:Seq<u8>,footer:Seq<u8>,observed:Seq<u8>,
+    record_end:u64,physical_len:u64,first:u64,read_at:R,hash:H,
+    eof_read:Result<Option<crate::hosted_volume_footer::Boundary>,E>,
+)
+    where R:FnOnce(u64)->Result<[u8;WIDTH],E>, H:FnOnce(&[u8;32])->[u8;32],
+    requires 0<=start<=before.len(), footer.len()==WIDTH, record_end as int==start+record.len(),
+        physical_len==observed.len(), WIDTH<=physical_len,
+        retained_at_append_cut(AppendCut::WritingFooter,before.take(start),
+            overlay_record(before,start,record).take(record_end as int),footer,observed),
+        crate::hosted_volume_footer::read.ensures(((physical_len as int-WIDTH) as u64,physical_len,first,read_at,hash),eof_read),
+    ensures eof_read matches Ok(Some(boundary)) ==> boundary.end<=record_end
+        && observed.subrange(boundary.checkpoint as int,boundary.end as int)
+            ==overlay_record(before,start,record).subrange(boundary.checkpoint as int,boundary.end as int),
+{
+    let written=overlay_record(before,start,record);
+    assert(written.len()>=record_end);
+    crate::hosted_volume_footer::retained_footer_keeps_checkpoint_in_records(
+        written,observed,record_end,physical_len,first,read_at,hash,eof_read,
+    );
+}
+
+/// A retry starts at or beyond the acknowledged record. Induct through
+/// any number of retries, each of which can stop before its own record sync.
+pub(crate) proof fn append_retries_preserve_acknowledged_prefix(
+    acknowledged:Seq<u8>,images:Seq<Seq<u8>>,starts:Seq<int>,
+)
+    requires images.len()>0, starts.len()+1==images.len(),
+        retains_prefix(images[0],acknowledged),
+        forall|i:int| 0<=i<starts.len() ==> acknowledged.len()<=#[trigger] starts[i]<=images[i].len(),
+        forall|i:int| 0<=i<starts.len() ==> #[trigger] retains_prefix(images[i+1],images[i].take(starts[i])),
+    ensures retains_prefix(images.last(),acknowledged),
+    decreases starts.len(),
+{
+    broadcast use vstd::seq::group_seq_lemmas;
+    if starts.len()>0 {
+        let prior=images.drop_last();
+        let prior_starts=starts.drop_last();
+        assert forall|i:int| 0<=i<prior_starts.len() implies
+            acknowledged.len()<=#[trigger] prior_starts[i]<=prior[i].len() by {
+            assert(prior_starts[i]==starts[i] && prior[i]==images[i]);
+        }
+        assert forall|i:int| 0<=i<prior_starts.len() implies
+            #[trigger] retains_prefix(prior[i+1],prior[i].take(prior_starts[i])) by {
+            assert(prior[i+1]==images[i+1] && prior[i]==images[i] && prior_starts[i]==starts[i]);
+        }
+        append_retries_preserve_acknowledged_prefix(acknowledged,prior,prior_starts);
+        let i=starts.len()-1;
+        assert(prior.last()==images[i]);
+        let preserved=images[i].take(starts[i]);
+        assert(retains_prefix(images[i+1],preserved));
+        assert(preserved.take(acknowledged.len() as int) =~= acknowledged);
+        assert(images.last().take(acknowledged.len() as int) =~= acknowledged);
+    }
+}
+
+}

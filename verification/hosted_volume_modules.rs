@@ -20,6 +20,8 @@ mod hosted_volume_operation;
 #[path = "../crates/astrid-storage/src/volume/hosted/record/mod.rs"]
 mod hosted_volume_record;
 
+mod hosted_volume_append_crash;
+
 #[path = "../crates/astrid-storage/src/volume/hosted/region_move.rs"]
 mod hosted_volume_region_move;
 

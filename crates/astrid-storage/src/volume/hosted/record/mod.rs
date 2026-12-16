@@ -11,6 +11,9 @@ mod tests;
 mod write;
 
 #[cfg(verus_keep_ghost)]
+pub(crate) use write::overlay_record;
+
+#[cfg(verus_keep_ghost)]
 #[path = "readback.rs"]
 mod readback;
 

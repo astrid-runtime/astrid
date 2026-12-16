@@ -277,6 +277,12 @@ def consumer_defects():
                                "read_checked_payload(media,start,payload.len(),verify)"),
     )
     yield (
+        "volume footer crash retains only the pre-append record prefix",
+        Path("verification/hosted_volume_append_crash.rs"),
+        lambda s: replace_once(s, "AppendCut::WritingFooter=>retains_prefix(observed,records)",
+                               "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
+    )
+    yield (
         "shared recovery exact read repeats its initial offset after a short read",
         Path("crates/astrid-storage/src/engine/durable/format/positional_read.rs"),
         lambda s: replace_once(s, "media.read_at(position,part)", "media.read_at(offset,part)"),

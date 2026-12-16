@@ -29,7 +29,7 @@ pub(in super::super) trait RecordPrefixWriter {
 }
 
 /// Cursor writes replace the covered interval and retain any suffix after it.
-pub(in super::super) open spec fn overlay_record(image:Seq<u8>,start:int,record:Seq<u8>) -> Seq<u8> {
+pub(crate) open spec fn overlay_record(image:Seq<u8>,start:int,record:Seq<u8>) -> Seq<u8> {
     image.take(start)+record+image.skip(vstd::math::min(start+record.len(),image.len() as int))
 }
 
