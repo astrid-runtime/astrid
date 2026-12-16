@@ -283,6 +283,13 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume fallback uses the preceding sequence for a decoded record",
+        Path("verification/hosted_volume_append_crash.rs"),
+        lambda s: replace_once(s,
+                               "image,previous,observed,span.total)",
+                               "image,previous,previous,span.total)"),
+    )
+    yield (
         "volume fixed-header recovery drops the selected sequence",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
         lambda s: replace_once(s, "Some((span,record_fields(fixed)))",

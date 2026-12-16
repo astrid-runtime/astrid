@@ -105,7 +105,10 @@ The proof takes faithful positioned I/O and successful header decoding as
 premises. Fallback header decoding and the suffix probe use the same
 checked function to derive the physical spans and decoded fields from one
 fixed header. The retained-record readback proof uses that function after
-reading the fixed bytes at the emitted record offset.
+reading the fixed bytes at the emitted record offset. The composed scan
+step derives its next cursor from the length and sequence decoded from
+those fixed bytes. Its premises include complete retained framing and
+the expected sequence encoded at that cursor.
 
 Fallback header recovery passes the scanned header, selected payload and
 private namespace to the checked application step. Only successful

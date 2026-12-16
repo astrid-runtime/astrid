@@ -19,7 +19,7 @@ pub(super) use record::{
 };
 
 #[cfg(verus_keep_ghost)]
-pub(super) use record::{record_fields, record_span};
+pub(super) use record::{record_fields, record_span, record_word};
 
 #[path = "footer/replay.rs"]
 mod replay;
