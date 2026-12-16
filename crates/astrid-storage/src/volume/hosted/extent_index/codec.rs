@@ -4,7 +4,8 @@ use std::io;
 
 pub(in crate::volume::hosted) use super::checkpoint_wire::PAGE_BYTES;
 use super::checkpoint_wire::{
-    EXTENT_BYTES, HEADER_BYTES, PAGE_MAGIC, PageFrameError, decode_page_entries, page_frame,
+    EXTENT_BYTES, HEADER_BYTES, PAGE_MAGIC, PageFrameError, decode_page_entries,
+    extent_payload_end, page_frame, read_extent_fields,
 };
 use super::reference::{
     ExtentCount, ExtentRange, PAGE_REFERENCE_BYTES, PageLevel, PageRef, PayloadOffset,
@@ -26,9 +27,7 @@ impl IndexedExtent {
     pub(in crate::volume::hosted) fn new(start: u64, end: u64, physical: u64) -> io::Result<Self> {
         let range = ExtentRange::new(start, end)?;
         let physical = PayloadOffset::new(physical)?;
-        physical
-            .get()
-            .checked_add(end.strict_sub(start))
+        extent_payload_end(start, end, physical.get())
             .ok_or_else(|| invalid("extent-index physical range overflow"))?;
         Ok(Self { range, physical })
     }
@@ -41,10 +40,7 @@ impl IndexedExtent {
     }
 
     fn require_before(self, offset: RecordOffset) -> io::Result<()> {
-        let end = self
-            .physical
-            .get()
-            .checked_add(self.range.end().strict_sub(self.range.start()))
+        let end = extent_payload_end(self.range.start(), self.range.end(), self.physical.get())
             .ok_or_else(|| invalid("extent-index physical range overflow"))?;
         if end > offset.get() {
             return Err(invalid("extent-index data follows its page"));
@@ -107,11 +103,9 @@ impl Page {
         let level = PageLevel::new(level)?;
         let page = if level.get() == 0 {
             Self::Leaf(decode_page_entries(entries, width, count, |entry| {
-                IndexedExtent::new(
-                    integer(&entry[..8])?,
-                    integer(&entry[8..16])?,
-                    integer(&entry[16..24])?,
-                )
+                let (start, end, physical) = read_extent_fields(entry)
+                    .ok_or_else(|| invalid("invalid extent-index integer width"))?;
+                IndexedExtent::new(start, end, physical)
             })?)
         } else {
             Self::Branch(decode_page_entries(entries, width, count, PageRef::decode)?)
@@ -215,14 +209,6 @@ fn ordered_range(mut ranges: impl Iterator<Item = ExtentRange>) -> io::Result<Ex
         end = range.end();
     }
     ExtentRange::new(first.start(), end)
-}
-
-fn integer(bytes: &[u8]) -> io::Result<u64> {
-    Ok(u64::from_le_bytes(
-        bytes
-            .try_into()
-            .map_err(|_| invalid("invalid extent-index integer"))?,
-    ))
 }
 
 fn invalid(message: &'static str) -> io::Error {

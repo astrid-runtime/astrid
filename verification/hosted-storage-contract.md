@@ -94,7 +94,10 @@ now uses a checked loop for leaf entries and branch references. On success
 there is exactly one decoded entry for each declared fixed-width slot, in
 wire order. The checked production frame derives that interval from the
 page magic, level and count, and requires zero reserved bytes and trailing
-padding. The native entry decoder supplies the meaning of each slot. The paged
+padding. The production leaf decoder reads the exact logical start, logical
+end, and physical offset from each slot. A checked calculation binds the
+physical end to that offset plus the logical width and rejects overflow. This
+calculation supplies the page boundary check. The paged
 catalogue publication loop
 proves that it returns exactly the source keys and that every returned state
 passed the region callback for its source value. The native callback verifies

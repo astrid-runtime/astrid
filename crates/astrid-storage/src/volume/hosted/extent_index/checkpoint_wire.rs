@@ -461,4 +461,31 @@ fn same_slice(left:&[u8],right:&[u8]) -> (same:bool)
     true
 }
 
+/// Interpret one leaf slot in the same order in which the writer emits it.
+pub(super) fn read_extent_fields(bytes:&[u8]) -> (out:Option<(u64,u64,u64)>)
+    ensures out.is_some()==(bytes.len()==EXTENT_BYTES),
+        out matches Some((start,end,physical)) ==> {
+            let image=bytes@;
+            &&& start==vstd::bytes::spec_u64_from_le_bytes(image.subrange(0,8))
+            &&& end==vstd::bytes::spec_u64_from_le_bytes(image.subrange(8,16))
+            &&& physical==vstd::bytes::spec_u64_from_le_bytes(image.subrange(16,24))
+        },
+{
+    if bytes.len()!=EXTENT_BYTES { return None; }
+    let mut cursor=0usize;
+    let Ok(start)=storage_fields::fixed::<8>(bytes,&mut cursor) else { return None; };
+    let Ok(end)=storage_fields::fixed::<8>(bytes,&mut cursor) else { return None; };
+    let Ok(physical)=storage_fields::fixed::<8>(bytes,&mut cursor) else { return None; };
+    Some((u64::from_le_bytes(start),u64::from_le_bytes(end),u64::from_le_bytes(physical)))
+}
+
+/// The complete data interval of an extent must fit before the selected page.
+pub(super) fn extent_payload_end(start:u64,end:u64,physical:u64) -> (out:Option<u64>)
+    requires start<end,
+    ensures out.is_some()==(physical as int+(end as int-start)<=u64::MAX),
+        out matches Some(limit) ==> limit as int==physical as int+(end as int-start),
+{
+    physical.checked_add(end.saturating_sub(start))
+}
+
 }
