@@ -485,10 +485,15 @@ def consumer_defects():
         ("read offset", "let bytes=read_at(offset)?;", "let bytes=read_at(0)?;"),
         ("tail sequence", "if observed!=previous.saturating_add(1) {\n        return Err(TailError::Sequence);", "if observed<previous.saturating_add(1) {\n        return Err(TailError::Sequence);"),
         ("tail extent", "if end>limit {", "if end<limit {"),
-        ("tail application", "Err(error)=>Err(ReplayError::Apply(error)),", "Err(_)=>Ok((end,sequence)),"),
         ("tail snapshot refusal", "Some(bytes) if commits && !bytes.is_empty()", "Some(bytes) if !commits && !bytes.is_empty()"),
     ]:
         yield (
             f"hosted volume footer loses {label}", footer,
             lambda s, a=old, b=new: replace_once(s, a, b),
         )
+    yield (
+        "hosted volume tail publishes its predecessor without applying the record",
+        Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
+        lambda s: replace_once(s, "let result=match apply(state,record,payload) {\n        Ok(result)=>result, Err(error)=>return Err(AuthenticatedReplayError::Apply(error)),\n    };",
+                               "let result=state;"),
+    )

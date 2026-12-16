@@ -16,7 +16,10 @@ pub(super) use record::{
 #[path = "footer/replay.rs"]
 mod replay;
 
-pub(super) use replay::{CheckpointTailError, TailReplayError, finish_checkpoint, replay_tail};
+pub(super) use replay::{
+    AuthenticatedReplayError, CheckpointTailError, TailRecordBounds, TailReplayError,
+    finish_checkpoint, replay_authenticated_record, replay_tail,
+};
 
 verus! {
 
@@ -705,8 +708,6 @@ pub(super) fn checkpoint_replay(boundary:&Boundary,length:u64,sequence:u64)
 
 pub(super) enum TailError { Sequence, Overflow, Extent }
 
-pub(super) enum ReplayError<E> { Boundary(TailError), Apply(E) }
-
 /// Check a tail record's sequence and physical interval before applying it.
 fn step_tail(offset:u64,previous:u64,length:u64,observed:u64,limit:u64)
     -> (out:Result<u64,TailError>)
@@ -726,38 +727,6 @@ fn step_tail(offset:u64,previous:u64,length:u64,observed:u64,limit:u64)
         return Err(TailError::Extent);
     }
     Ok(end)
-}
-
-/// Apply the selected record only after its span and sequence have been checked.
-pub(super) fn replay_record<T,E,F:FnOnce(&T)->Result<(),E>>(
-    record:&T,offset:u64,previous:u64,length:u64,sequence:u64,limit:u64,apply:F,
-) -> (out:Result<(u64,u64),ReplayError<E>>)
-    requires apply.requires((record,)),
-    ensures match out {
-        Ok((end,next))=>end==offset as int+length && end<=limit && next==sequence
-            && sequence==(if previous==u64::MAX {u64::MAX as int} else {previous as int+1})
-            && apply.ensures((record,),Ok(())),
-        Err(ReplayError::Apply(error))=>apply.ensures((record,),Err(error)),
-        Err(ReplayError::Boundary(_))=>true,
-    },
-{
-    let end=match step_tail(offset,previous,length,sequence,limit) {
-        Ok(end)=>end,
-        Err(error)=>return Err(ReplayError::Boundary(error)),
-    };
-    assert(end==offset as int+length && end<=limit);
-    assert(sequence==(if previous==u64::MAX {u64::MAX as int} else {previous as int+1}));
-    let applied=apply(record);
-    assert(apply.ensures((record,),applied));
-    match applied {
-        Ok(_value)=>{
-            assert(applied==Ok(_value));
-            assert(_value==());
-            assert(apply.ensures((record,),Ok(())));
-            Ok((end,sequence))
-        },
-        Err(error)=>Err(ReplayError::Apply(error)),
-    }
 }
 
 pub(super) enum PrefixError<E> { Read(E), Truncated, Boundary(TailError), Apply(E), Overrun }

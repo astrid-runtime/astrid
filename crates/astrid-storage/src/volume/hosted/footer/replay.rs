@@ -10,6 +10,64 @@ pub(in super::super) enum CheckpointTailError<E> {
     Tail(E),
 }
 
+pub(in super::super) enum AuthenticatedReplayError<E> {
+    Boundary(super::TailError),
+    Payload(super::PayloadError<E>),
+    Apply(E),
+}
+
+#[derive(Clone, Copy)]
+pub(in super::super) struct TailRecordBounds {
+    pub(in super::super) offset:u64,
+    pub(in super::super) previous:u64,
+    pub(in super::super) length:u64,
+    pub(in super::super) sequence:u64,
+    pub(in super::super) limit:u64,
+    pub(in super::super) commits:bool,
+}
+
+pub(in super::super) struct AppliedRecord<N> {
+    pub(in super::super) end:u64,
+    pub(in super::super) sequence:u64,
+    pub(in super::super) state:N,
+    #[cfg_attr(not(verus_keep_ghost), expect(dead_code, reason = "Erased witness of the authenticated record payload"))]
+    pub(in super::super) payload:Ghost<Option<Vec<u8>>>,
+}
+
+/// Authenticate the selected record before applying its exact payload to the
+/// private candidate namespace. Failure returns no namespace for publication.
+pub(in super::super) fn replay_authenticated_record<T,N,E,V,L,A>(
+    record:&T,bounds:TailRecordBounds,state:N,verify:V,load:L,apply:A,
+) -> (out:Result<AppliedRecord<N>,AuthenticatedReplayError<E>>)
+    where V:FnOnce(&T)->Result<(),E>, L:FnOnce(&T)->Result<Option<Vec<u8>>,E>,
+        A:FnOnce(N,&T,Option<Vec<u8>>)->Result<N,E>,
+    requires verify.requires((record,)), load.requires((record,)),
+        forall|payload:Option<Vec<u8>>| #[trigger] load.ensures((record,),Ok(payload))
+            ==> apply.requires((state,record,payload)),
+    ensures out matches Ok(result) ==> {
+        &&& result.end as int==bounds.offset as int+bounds.length && result.end<=bounds.limit
+        &&& result.sequence==bounds.sequence
+        &&& bounds.sequence as int==(if bounds.previous==u64::MAX {u64::MAX as int} else {bounds.previous as int+1})
+        &&& verify.ensures((record,),Ok(()))
+        &&& load.ensures((record,),Ok(result.payload@))
+        &&& apply.ensures((state,record,result.payload@),Ok(result.state))
+        &&& (bounds.commits ==> match result.payload@ { Some(bytes)=>bytes.len()==0, None=>true })
+    },
+{
+    let end=match super::step_tail(bounds.offset,bounds.previous,bounds.length,bounds.sequence,bounds.limit) {
+        Ok(end)=>end, Err(error)=>return Err(AuthenticatedReplayError::Boundary(error)),
+    };
+    let payload=match super::tail_payload(record,bounds.commits,verify,load) {
+        Ok(payload)=>payload, Err(error)=>return Err(AuthenticatedReplayError::Payload(error)),
+    };
+    assert(verify.ensures((record,),Ok(())));
+    let result=match apply(state,record,payload) {
+        Ok(result)=>result, Err(error)=>return Err(AuthenticatedReplayError::Apply(error)),
+    };
+    assert(apply.ensures((state,record,payload),Ok(result)));
+    Ok(AppliedRecord {end,sequence:bounds.sequence,state:result,payload:Ghost(payload)})
+}
+
 /// Carry the admitted footer's exact end and sequence through tail replay.
 pub(in super::super) fn finish_checkpoint<N,E,R>(
     boundary:&super::Boundary,length:u64,sequence:u64,state:N,replay:R,

@@ -239,7 +239,11 @@ contract. The production checkpoint loader and replay dispatcher carry those
 coordinates to the checkpoint and tail callbacks. If the checkpoint already
 ends at the footer's boundary, recovery keeps its decoded state and checks its
 sequence against the footer. Otherwise it replays to the footer's exact end
-and sequence. Repeated interrupted appends preserve an
+and sequence. The per-record replay step first checks the physical interval
+and sequence, then verifies and loads the selected payload, then applies that
+same record and payload to the private namespace. On success the proof carries
+the intermediate payload as an erased witness. An application error returns
+without publishing a recovered namespace. Repeated interrupted appends preserve an
 acknowledged prefix if each retry starts beyond it. The native file adapter
 and crash evidence still have to establish those retention contracts.
 Metadata payloads
