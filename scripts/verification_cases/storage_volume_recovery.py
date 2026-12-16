@@ -248,6 +248,11 @@ def consumer_defects():
         lambda s: replace_once(s, "if code<0x80 { return None; }", "if code<0x7f { return None; }"),
     )
     yield (
+        "volume recovery rejects a complete emitted metadata transaction",
+        Path("crates/astrid-storage/src/volume/hosted/metadata_wire.rs"),
+        lambda s: replace_once(s, "if cursor!=bytes.len() {", "if cursor==bytes.len() {"),
+    )
+    yield (
         "shared recovery exact read repeats its initial offset after a short read",
         Path("crates/astrid-storage/src/engine/durable/format/positional_read.rs"),
         lambda s: replace_once(s, "media.read_at(position,part)", "media.read_at(offset,part)"),
@@ -402,8 +407,8 @@ def consumer_defects():
     yield (
         "volume metadata passes the source bytes to the destination decoder",
         Path("crates/astrid-storage/src/volume/hosted/metadata_wire.rs"),
-        lambda s: replace_once(s, "    let destination=match decode(second) {",
-                               "    let destination=match decode(first) {"),
+        lambda s: replace_once(s, "    let destination_result=decode(second);",
+                               "    let destination_result=decode(first);"),
     )
     yield (
         "volume metadata accepts trailing transaction bytes",

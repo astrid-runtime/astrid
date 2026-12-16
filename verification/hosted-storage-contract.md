@@ -205,7 +205,12 @@ Verus standard-library contract for `str::from_utf8_unchecked`. The checked
 key reader accepts exactly the portable UTF-8 names and retains the exact input
 bytes. A composition of the production writer projection and reader recovers
 the original logical name from every portable key. Acceptance of a complete
-writer payload and linkage to durable recovery remain open. Metadata payloads
+writer payload now follows from the writer's complete frame trace when the
+typed callbacks accept the written names and operation tags. The same
+composition recovers the original ordered list when the typed callbacks
+reconstruct each original entry. Instantiating these callback contracts at
+the native transaction entry points and linking the result to durable
+recovery remain open. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

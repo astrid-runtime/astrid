@@ -5,7 +5,8 @@ use vstd::prelude::*;
 verus! {
 
 pub(super) fn read_count(bytes:&[u8],cursor:&mut usize) -> (out:Result<u16,ReadError>)
-    ensures out matches Ok(value) ==> *final(cursor)<=bytes.len()
+    ensures out.is_ok()==(*old(cursor) as int+2<=bytes.len()),
+        out matches Ok(value) ==> *final(cursor)<=bytes.len()
         && *final(cursor) as int==*old(cursor) as int+2
         && value==vstd::bytes::spec_u16_from_le_bytes(bytes@.subrange(*old(cursor) as int,*final(cursor) as int)),
         out.is_err() ==> *final(cursor)==*old(cursor),
@@ -15,9 +16,16 @@ pub(super) fn read_count(bytes:&[u8],cursor:&mut usize) -> (out:Result<u16,ReadE
 
 pub(super) enum NameError { Length(ReadError), Bytes(ReadError) }
 
+pub(super) open spec fn name_fits(bytes:Seq<u8>,at:int) -> bool {
+    let length=vstd::bytes::spec_u16_from_le_bytes(bytes.subrange(at,at+2));
+    &&& 0<=at && at+2<=bytes.len()
+    &&& at+2+length<=bytes.len()
+}
+
 /// Read the declared name length and the exact following byte interval.
 pub(super) fn read_name<'a>(bytes:&'a [u8],cursor:&mut usize) -> (out:Result<&'a [u8],NameError>)
-    ensures out matches Ok(name) ==> {
+    ensures out.is_ok()==name_fits(bytes@,*old(cursor) as int),
+        out matches Ok(name) ==> {
         let at=*old(cursor) as int;
         let length=vstd::bytes::spec_u16_from_le_bytes(bytes@.subrange(at,at+2));
         &&& name.len()==length
@@ -66,6 +74,22 @@ pub(super) struct DecodedMove<'a,K> {
 
 pub(super) enum MoveReadError<E> { Tag(ReadError), Name(NameError), Decode(E) }
 
+/// The tag and both length-prefixed names fit in the retained image.
+pub(super) open spec fn framed_move(bytes:Seq<u8>,at:int,kind:u8,first:Seq<u8>,second:Seq<u8>) -> bool {
+    let destination=at+3+first.len();
+    &&& storage_fields::at(bytes,at,seq![kind])
+    &&& name_fits(bytes,at+1) && name_fits(bytes,destination)
+    &&& first.len()==vstd::bytes::spec_u16_from_le_bytes(bytes.subrange(at+1,at+3))
+    &&& second.len()==vstd::bytes::spec_u16_from_le_bytes(bytes.subrange(destination,destination+2))
+    &&& storage_fields::at(bytes,at+3,first)
+    &&& storage_fields::at(bytes,destination+2,second)
+}
+
+pub(super) open spec fn accepts_name<'a,K,E,D:Fn(&'a [u8])->Result<K,E>>(name:Seq<u8>,decode:D) -> bool {
+    forall|slice:&'a [u8],out:Result<K,E>| #[trigger] decode.ensures((slice,),out)
+        && slice@==name ==> out.is_ok()
+}
+
 pub(super) open spec fn decoded_move_at<'a,K,E,D:Fn(&'a [u8])->Result<K,E>>(
     bytes:Seq<u8>,at:int,end:int,entry:&DecodedMove<'a,K>,decode:D,
 ) -> bool {
@@ -88,6 +112,12 @@ pub(super) fn read_move<'a,K,E,D>(bytes:&'a [u8],cursor:&mut usize,decode:D)
     where D:Fn(&'a [u8])->Result<K,E>,
     requires forall|name:&'a [u8]| #[trigger] decode.requires((name,)),
     ensures out matches Ok(entry) ==> decoded_move_at(bytes@,*old(cursor) as int,*final(cursor) as int,&entry,decode),
+        forall|kind:u8,first:Seq<u8>,second:Seq<u8>|
+            #[trigger] framed_move(bytes@,*old(cursor) as int,kind,first,second)
+            && accepts_name(first,decode) && accepts_name(second,decode) ==>
+                (out matches Ok(entry) && entry.kind==kind
+                    && (entry.source_bytes@)@==first && (entry.destination_bytes@)@==second
+                    && *final(cursor) as int==*old(cursor) as int+5+first.len()+second.len()),
 {
     let ghost start=*cursor as int;
     let tag=match storage_fields::fixed::<1>(bytes,cursor) {
@@ -98,14 +128,18 @@ pub(super) fn read_move<'a,K,E,D>(bytes:&'a [u8],cursor:&mut usize,decode:D)
     let first=match read_name(bytes,cursor) {
         Ok(name)=>name, Err(error)=>return Err(MoveReadError::Name(error)),
     };
-    let source=match decode(first) {
+    let source_result=decode(first);
+    assert(decode.ensures((first,),source_result));
+    let source=match source_result {
         Ok(key)=>key, Err(error)=>return Err(MoveReadError::Decode(error)),
     };
     let ghost after_first=*cursor as int;
     let second=match read_name(bytes,cursor) {
         Ok(name)=>name, Err(error)=>return Err(MoveReadError::Name(error)),
     };
-    let destination=match decode(second) {
+    let destination_result=decode(second);
+    assert(decode.ensures((second,),destination_result));
+    let destination=match destination_result {
         Ok(key)=>key, Err(error)=>return Err(MoveReadError::Decode(error)),
     };
     assert(storage_fields::at(bytes@,start,seq![kind]));
@@ -144,6 +178,34 @@ pub(super) open spec fn move_list<'a,T,K,E,D,C>(
         #[trigger] move_at(bytes,ends[i] as int,ends[i+1] as int,result[i],decode,construct)
 }
 
+pub(super) open spec fn accepts_kind<T,K,E,C:Fn(u8,K,K)->Result<T,E>>(kind:u8,construct:C) -> bool {
+    forall|source:K,destination:K,out:Result<T,E>|
+        #[trigger] construct.ensures((kind,source,destination),out) ==> out.is_ok()
+}
+
+pub(super) open spec fn readable_move<'a,T,K,E,D,C>(
+    bytes:Seq<u8>,start:int,end:int,decode:D,construct:C,
+) -> bool
+    where D:Fn(&'a [u8])->Result<K,E>, C:Fn(u8,K,K)->Result<T,E>,
+{
+    exists|kind:u8,first:Seq<u8>,second:Seq<u8>|
+        #[trigger] framed_move(bytes,start,kind,first,second)
+        && accepts_name(first,decode) && accepts_name(second,decode)
+        && accepts_kind(kind,construct) && end==start+5+first.len()+second.len()
+}
+
+pub(super) open spec fn readable_transaction<'a,T,K,E,D,C>(
+    bytes:Seq<u8>,max_count:usize,ends:Seq<int>,decode:D,construct:C,
+) -> bool
+    where D:Fn(&'a [u8])->Result<K,E>, C:Fn(u8,K,K)->Result<T,E>,
+{
+    &&& bytes.len()>=2 && ends[0]==2 && ends.last()==bytes.len()
+    &&& 0<ends.len()-1<=max_count
+    &&& ends.len()-1==vstd::bytes::spec_u16_from_le_bytes(bytes.take(2))
+    &&& forall|i:int| 0<=i<ends.len()-1 ==>
+        #[trigger] readable_move(bytes,ends[i],ends[i+1],decode,construct)
+}
+
 /// Decode the count and construct exactly that many moves, with no suffix.
 pub(super) fn read_transaction<'a,T,K,E,D,C>(
     bytes:&'a [u8],max_count:usize,decode:D,construct:C,
@@ -151,7 +213,9 @@ pub(super) fn read_transaction<'a,T,K,E,D,C>(
     where D:Fn(&'a [u8])->Result<K,E>, C:Fn(u8,K,K)->Result<T,E>,
     requires forall|name:&'a [u8]| #[trigger] decode.requires((name,)),
         forall|kind:u8,source:K,destination:K| #[trigger] construct.requires((kind,source,destination)),
-    ensures out matches Ok(result) ==> {
+    ensures (exists|ends:Seq<int>| #[trigger] readable_transaction(bytes@,max_count,ends,&decode,construct))
+            ==> out.is_ok(),
+        out matches Ok(result) ==> {
         &&& bytes.len()>=2
         &&& 0<result.len()<=max_count
         &&& result.len()==vstd::bytes::spec_u16_from_le_bytes(bytes@.take(2))
@@ -159,6 +223,10 @@ pub(super) fn read_transaction<'a,T,K,E,D,C>(
             && ends.last()==bytes.len()
     },
 {
+    let ghost complete=exists|ends:Seq<int>| #[trigger] readable_transaction(bytes@,max_count,ends,&decode,construct);
+    let ghost expected=if complete {
+        choose|ends:Seq<int>| #[trigger] readable_transaction(bytes@,max_count,ends,&decode,construct)
+    } else { Seq::<int>::empty() };
     let mut cursor=0usize;
     let count=match read_count(bytes,&mut cursor) {
         Ok(count)=>usize::from(count), Err(error)=>return Err(TransactionReadError::Count(error)),
@@ -174,19 +242,45 @@ pub(super) fn read_transaction<'a,T,K,E,D,C>(
         invariant 2<=cursor<=bytes.len(), result.len()==parsed, parsed<=count, 0<count<=max_count,
             count==vstd::bytes::spec_u16_from_le_bytes(bytes@.take(2)),
             move_list(bytes@,result@,ends,&decode,construct), ends.last()==cursor,
+            complete==(exists|witness:Seq<int>| #[trigger] readable_transaction(bytes@,max_count,witness,&decode,construct)),
+            complete ==> readable_transaction(bytes@,max_count,expected,&decode,construct)
+                && expected.len()==count+1 && expected[parsed as int]==cursor,
             forall|name:&'a [u8]| #[trigger] decode.requires((name,)),
             forall|kind:u8,source:K,destination:K| #[trigger] construct.requires((kind,source,destination)),
         decreases count-result.len(),
     {
         let ghost start=cursor;
-        let entry=match read_move(bytes,&mut cursor,&decode) {
+        let ghost next=if complete { expected[parsed as int+1] } else { 0 };
+        let ghost (planned_kind,planned_first,planned_second)=if complete {
+            assert(readable_move(bytes@,start as int,next,&decode,construct));
+            choose|kind:u8,first:Seq<u8>,second:Seq<u8>|
+                #[trigger] framed_move(bytes@,start as int,kind,first,second)
+                && accepts_name(first,&decode) && accepts_name(second,&decode)
+                && accepts_kind(kind,construct) && next==start+5+first.len()+second.len()
+        } else { (0u8,Seq::<u8>::empty(),Seq::<u8>::empty()) };
+        let read=read_move(bytes,&mut cursor,&decode);
+        proof {
+            if complete {
+                assert(framed_move(bytes@,start as int,planned_kind,planned_first,planned_second));
+                assert(read matches Ok(entry) && entry.kind==planned_kind && cursor as int==next);
+            }
+        }
+        let entry=match read {
             Ok(entry)=>entry, Err(error)=>return Err(TransactionReadError::Move(error)),
         };
         let ghost selected=entry;
         let ghost kind=entry.kind;
         let ghost source=entry.source;
         let ghost destination=entry.destination;
-        let item=match construct(entry.kind,entry.source,entry.destination) {
+        let built=construct(entry.kind,entry.source,entry.destination);
+        assert(construct.ensures((kind,source,destination),built));
+        proof {
+            if complete {
+                assert(accepts_kind(kind,construct));
+                assert(built.is_ok());
+            }
+        }
+        let item=match built {
             Ok(item)=>item, Err(error)=>return Err(TransactionReadError::Construct(error)),
         };
         assert(construct.ensures((kind,source,destination),Ok(item)));
@@ -275,6 +369,29 @@ proof fn move_wire_agrees<'a,K,E,D:Fn(&'a [u8])->Result<K,E>>(
     assert(wire.subrange(5+first,5+first+second) =~= written.destination@);
 }
 
+/// Every emitted move frame supplies both exact name fields to a reader.
+proof fn emitted_move_is_framed(bytes:Seq<u8>,start:int,entry:&MoveBytes<'_>)
+    requires entry.source.len()<=u16::MAX && entry.destination.len()<=u16::MAX,
+        storage_fields::at(bytes,start,move_encoding(entry)),
+    ensures framed_move(bytes,start,entry.kind,entry.source@,entry.destination@),
+{
+    use vstd::bytes::*;
+    lemma_auto_spec_u16_to_from_le_bytes();
+    let wire=move_encoding(entry);
+    let first=entry.source.len() as int;
+    let second=entry.destination.len() as int;
+    storage_fields::subfield(bytes,start,wire,0,1);
+    storage_fields::subfield(bytes,start,wire,1,2);
+    storage_fields::subfield(bytes,start,wire,3,first);
+    storage_fields::subfield(bytes,start,wire,3+first,2);
+    storage_fields::subfield(bytes,start,wire,5+first,second);
+    assert(wire.subrange(0,1) =~= seq![entry.kind]);
+    assert(wire.subrange(1,3) =~= spec_u16_to_le_bytes(first as u16));
+    assert(wire.subrange(3,3+first) =~= entry.source@);
+    assert(wire.subrange(3+first,5+first) =~= spec_u16_to_le_bytes(second as u16));
+    assert(wire.subrange(5+first,5+first+second) =~= entry.destination@);
+}
+
 /// An injective key projection and a byte-preserving successful decode
 /// suffice to recover the original typed key from its emitted bytes.
 proof fn decoded_key_agrees<'a,K,E,D,P>(
@@ -313,6 +430,82 @@ pub(super) open spec fn encoding_trace<'a,T:'a,D:Fn(&'a T)->MoveBytes<'a>>(
     &&& storage_fields::at(bytes,0,vstd::bytes::spec_u16_to_le_bytes(entries.len() as u16))
     &&& forall|i:int| 0<=i<ends.len()-1 ==>
         #[trigger] encoded_entry(&entries[i],bytes,ends[i],ends[i+1],describe)
+}
+
+/// A complete writer trace supplies a read plan when the two typed
+/// boundaries accept the keys and operation tag of every emitted move.
+proof fn emitted_transaction_is_readable<'a,'b,T:'a,K,E,W,D,C>(
+    entries:Seq<T>,bytes:Seq<u8>,ends:Seq<int>,max_count:usize,describe:W,decode:D,construct:C,
+)
+    where W:Fn(&'a T)->MoveBytes<'a>, D:Fn(&'b [u8])->Result<K,E>,
+        C:Fn(u8,K,K)->Result<T,E>,
+    requires encoding_trace(entries,bytes,ends,describe), ends.len()==entries.len()+1,
+        0<entries.len()<=max_count, entries.len()<=u16::MAX,
+        forall|item:&'a T,entry:MoveBytes<'a>| #[trigger] describe.ensures((item,),entry)
+            ==> accepts_name(entry.source@,decode) && accepts_name(entry.destination@,decode)
+                && accepts_kind(entry.kind,construct),
+    ensures readable_transaction(bytes,max_count,ends,decode,construct),
+{
+    use vstd::bytes::*;
+    lemma_auto_spec_u16_to_from_le_bytes();
+    assert(bytes.take(2) =~= bytes.subrange(0,2));
+    assert forall|i:int| 0<=i<ends.len()-1 implies
+        #[trigger] readable_move(bytes,ends[i],ends[i+1],decode,construct) by {
+        assert(encoded_entry(&entries[i],bytes,ends[i],ends[i+1],describe));
+        let wire=choose|entry:MoveBytes<'a>| #[trigger] describe.ensures((&entries[i],),entry)
+            && entry.source.len()<=u16::MAX && entry.destination.len()<=u16::MAX
+            && ends[i+1]==ends[i]+move_encoding(&entry).len()
+            && storage_fields::at(bytes,ends[i],move_encoding(&entry));
+        emitted_move_is_framed(bytes,ends[i],&wire);
+        assert(describe.ensures((&entries[i],),wire));
+        assert(move_encoding(&wire).len()==5+wire.source.len()+wire.destination.len());
+        assert(exists|kind:u8,first:Seq<u8>,second:Seq<u8>|
+            #[trigger] framed_move(bytes,ends[i],kind,first,second)
+            && accepts_name(first,decode) && accepts_name(second,decode)
+            && accepts_kind(kind,construct) && ends[i+1]==ends[i]+5+first.len()+second.len());
+    }
+}
+
+/// Exercise the production reader against a complete writer trace.
+#[cfg(verus_keep_ghost)]
+fn read_emitted_transaction<'a,'b,T:'a,K,E,W,D,C>(
+    bytes:&'b [u8],entries:Ghost<Seq<T>>,ends:Ghost<Seq<int>>,max_count:usize,
+    describe:Ghost<W>,decode:D,construct:C,
+) -> (out:Result<Vec<T>,TransactionReadError<E>>)
+    where W:Fn(&'a T)->MoveBytes<'a>, D:Fn(&'b [u8])->Result<K,E>,
+        C:Fn(u8,K,K)->Result<T,E>,
+    requires encoding_trace(entries@,bytes@,ends@,describe@), ends@.len()==entries@.len()+1,
+        0<entries@.len()<=max_count, entries@.len()<=u16::MAX,
+        forall|name:&'b [u8]| #[trigger] decode.requires((name,)),
+        forall|kind:u8,source:K,destination:K| #[trigger] construct.requires((kind,source,destination)),
+        forall|item:&'a T,entry:MoveBytes<'a>| #[trigger] describe@.ensures((item,),entry)
+            ==> accepts_name(entry.source@,&decode) && accepts_name(entry.destination@,&decode)
+                && accepts_kind(entry.kind,construct),
+        forall|item:&'a T,wire:MoveBytes<'a>,entry:DecodedMove<'b,K>,result:T|
+            #[trigger] describe@.ensures((item,),wire)
+            && #[trigger] construct.ensures((entry.kind,entry.source,entry.destination),Ok(result))
+            && decode.ensures((entry.source_bytes@,),Ok(entry.source))
+            && decode.ensures((entry.destination_bytes@,),Ok(entry.destination))
+            && entry.kind==wire.kind && (entry.source_bytes@)@==wire.source@
+            && (entry.destination_bytes@)@==wire.destination@ ==> result==*item,
+    ensures out matches Ok(recovered) && recovered@==entries@,
+{
+    proof {
+        emitted_transaction_is_readable(entries@,bytes@,ends@,max_count,describe@,&decode,construct);
+        assert(exists|e:Seq<int>| #[trigger] readable_transaction(bytes@,max_count,e,&decode,construct));
+        vstd::bytes::lemma_auto_spec_u16_to_from_le_bytes();
+        assert(bytes@.take(2) =~= bytes@.subrange(0,2));
+    }
+    let out=read_transaction(bytes,max_count,decode,construct);
+    proof {
+        assert(out.is_ok());
+        if let Ok(recovered)=&out {
+            let read=choose|read:Seq<usize>| #[trigger]
+                move_list(bytes@,recovered@,read,&decode,construct) && read.last()==bytes.len();
+            transaction_round_trip(bytes@,entries@,ends@,recovered@,read,describe@,&decode,construct);
+        }
+    }
+    out
 }
 
 /// Matching successful writer and reader traces recover every original
