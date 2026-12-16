@@ -156,6 +156,11 @@ def consumer_defects():
         lambda s: replace_once(s, "&& observed.active == confirmed.active",
                                "&& observed.active.complete()"),
     )
+    yield (
+        "volume replay accepts a duplicate create",
+        Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
+        lambda s: replace_once(s, "    if regions.contains_key(&name) { return false; }\n", ""),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),

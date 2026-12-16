@@ -14,6 +14,7 @@ use super::{
 };
 
 mod index;
+mod region_create;
 mod snapshot;
 use super::footer::{self, Boundary};
 use snapshot::decode_region_snapshot;
@@ -365,11 +366,14 @@ fn apply_record(
         },
         Operation::Create => {
             if payload.is_some_and(|payload| !payload.is_empty())
-                || regions.contains_key(&header.name)
+                || !region_create::create_recovered_region(
+                    regions,
+                    header.name.clone(),
+                    RegionState::default(),
+                )
             {
                 return Err(invalid_transition("invalid create"));
             }
-            regions.insert(header.name.clone(), RegionState::default());
         },
         Operation::Truncate => {
             if payload.is_some_and(|payload| !payload.is_empty()) {

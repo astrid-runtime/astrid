@@ -496,6 +496,8 @@ mod group_frontier;
 mod hosted_volume_footer;
 #[path = "../crates/astrid-storage/src/volume/hosted/reclaim_region.rs"]
 mod hosted_volume_reclaim_region;
+#[path = "../crates/astrid-storage/src/volume/hosted/recover/region_create.rs"]
+mod hosted_volume_region_create;
 mod hosted_reclaim_crash;
 use group_frontier::Published;
 use group_frontier as frontier;
