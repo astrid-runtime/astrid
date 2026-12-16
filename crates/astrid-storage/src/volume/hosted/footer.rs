@@ -671,6 +671,33 @@ pub(super) proof fn retained_footer_keeps_checkpoint_in_records<R,E,H>(
     }
 }
 
+pub(super) enum CheckpointReplayError { Overflow, Extent, Sequence }
+
+/// Find the exact next record, or confirm the checkpoint itself ends replay.
+pub(super) fn checkpoint_replay(boundary:&Boundary,length:u64,sequence:u64)
+    -> (out:Result<(u64,bool),CheckpointReplayError>)
+    ensures match out {
+        Ok((next,replay))=>next==boundary.checkpoint as int+length
+            && next<=boundary.end && replay==(next<boundary.end)
+            && (!replay ==> sequence==boundary.sequence),
+        Err(CheckpointReplayError::Overflow)=>boundary.checkpoint as int+length>u64::MAX,
+        Err(CheckpointReplayError::Extent)=>boundary.checkpoint as int+length>boundary.end,
+        Err(CheckpointReplayError::Sequence)=>boundary.checkpoint as int+length==boundary.end
+            && sequence!=boundary.sequence,
+    },
+{
+    let Some(next)=boundary.checkpoint.checked_add(length) else {
+        return Err(CheckpointReplayError::Overflow);
+    };
+    if next>boundary.end {
+        return Err(CheckpointReplayError::Extent);
+    }
+    if next==boundary.end && sequence!=boundary.sequence {
+        return Err(CheckpointReplayError::Sequence);
+    }
+    Ok((next,next<boundary.end))
+}
+
 pub(super) enum TailError { Sequence, Overflow, Extent }
 
 pub(super) enum ReplayError<E> { Boundary(TailError), Apply(E) }

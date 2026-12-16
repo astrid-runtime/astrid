@@ -95,7 +95,12 @@ end and sequence equal the three encoded fields. Cold open now reads the selecte
 positioned reader. Its verified handoff loads the checkpoint at the decoded
 offset, limits that read to the decoded durable end, and passes the returned
 header and payload at that same offset to the decoder. The positioned-media
-and checksum implementations still supply their native contracts. Two successful committed-prefix replays produce the
+and checksum implementations still supply their native contracts. Cold
+startup checks the checkpoint's physical extent before returning recovered
+state. If its end equals the decoded durable boundary, the footer and
+checkpoint sequences must match. If records follow the checkpoint, replay
+starts at its exact exclusive end and uses the same decoded boundary and
+expected sequence. Two successful committed-prefix replays produce the
 same namespace when they begin from the same state, reach the same boundary,
 observe identical records, and apply a deterministic state transition. The
 proof compares every replay step. Native read and transition contracts must

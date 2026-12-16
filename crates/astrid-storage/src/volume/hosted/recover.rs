@@ -155,26 +155,26 @@ fn recover_footer_at(
     else {
         return Ok(None);
     };
+    let (snapshot_end, replay_tail) =
+        footer::checkpoint_replay(&boundary, header.total_len, header.sequence).map_err(
+            |error| match error {
+                footer::CheckpointReplayError::Overflow => {
+                    io::Error::other("volume checkpoint end overflow")
+                },
+                footer::CheckpointReplayError::Extent => {
+                    invalid_transition("volume checkpoint extends past durable length")
+                },
+                footer::CheckpointReplayError::Sequence => {
+                    invalid_transition("volume footer sequence does not match checkpoint")
+                },
+            },
+        )?;
     let Boundary {
         checkpoint: last_commit_offset,
         end: durable_len,
         sequence,
     } = boundary;
-    let snapshot_end = last_commit_offset
-        .checked_add(header.total_len)
-        .ok_or_else(|| io::Error::other("volume checkpoint end overflow"))?;
-    if snapshot_end > durable_len {
-        return Err(invalid_transition(
-            "volume checkpoint extends past durable length",
-        ));
-    }
-    if snapshot_end == durable_len {
-        if header.sequence != sequence {
-            return Err(invalid_transition(
-                "volume footer sequence does not match checkpoint",
-            ));
-        }
-    } else {
+    if replay_tail {
         replay_checkpoint_tail(
             file,
             &mut regions,

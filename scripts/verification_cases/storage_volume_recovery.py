@@ -336,6 +336,12 @@ def consumer_defects():
                                "    positional::exact(media,offset.saturating_add(1),&mut bytes[..])?;"),
     )
     yield (
+        "volume returns a terminal checkpoint with the wrong sequence",
+        footer,
+        lambda s: replace_once(s, "    if next==boundary.end && sequence!=boundary.sequence {",
+                               "    if next==boundary.end && sequence==boundary.sequence {"),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",
