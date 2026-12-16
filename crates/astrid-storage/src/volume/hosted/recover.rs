@@ -175,9 +175,9 @@ fn recover_footer_at(
         sequence,
     } = boundary;
     if replay_tail {
-        replay_checkpoint_tail(
+        regions = replay_checkpoint_tail(
             file,
-            &mut regions,
+            regions,
             header.sequence,
             snapshot_end,
             durable_len,
@@ -600,12 +600,12 @@ fn read_checkpoint(
 
 fn replay_checkpoint_tail(
     file: &File,
-    regions: &mut BTreeMap<VolumeRegion, RegionState>,
+    regions: BTreeMap<VolumeRegion, RegionState>,
     sequence: u64,
     offset: u64,
     durable_len: u64,
     footer_sequence: u64,
-) -> io::Result<()> {
+) -> io::Result<BTreeMap<VolumeRegion, RegionState>> {
     let tail = durable_len
         .checked_sub(offset)
         .ok_or_else(|| io::Error::other("volume checkpoint tail underflow"))?;
@@ -614,14 +614,14 @@ fn replay_checkpoint_tail(
             "volume checkpoint tail exceeds format bound",
         ));
     }
-    let region_state = std::cell::RefCell::new((regions, vec![0_u8; RECOVERY_BUFFER_BYTES]));
+    let write_buffer = std::cell::RefCell::new(vec![0_u8; RECOVERY_BUFFER_BYTES]);
     footer::replay_tail(
         offset,
         sequence,
         durable_len,
         footer_sequence,
-        |offset, sequence, durable_len| {
-            let (record_regions, write_buffer) = &mut *region_state.borrow_mut();
+        regions,
+        |mut regions, offset, sequence, durable_len| {
             let remaining = durable_len.saturating_sub(offset);
             if remaining < RECORD_FIXED_BYTES as u64 {
                 return Err(invalid_transition("truncated volume checkpoint tail"));
@@ -644,7 +644,11 @@ fn replay_checkpoint_tail(
                         record.operation == Operation::Commit,
                         |selected| {
                             if selected.operation == Operation::Write {
-                                verify_tail_write_checksum(file, selected, write_buffer)?;
+                                verify_tail_write_checksum(
+                                    file,
+                                    selected,
+                                    &mut write_buffer.borrow_mut(),
+                                )?;
                             }
                             Ok(())
                         },
@@ -656,7 +660,7 @@ fn replay_checkpoint_tail(
                         },
                         footer::PayloadError::Io(error) => error,
                     })?;
-                    apply_record(file, record_regions, record, payload.as_deref())
+                    apply_record(file, &mut regions, record, payload.as_deref())
                 },
             )
             .map_err(|error| match error {
@@ -675,6 +679,7 @@ fn replay_checkpoint_tail(
                 record_end,
                 next_sequence,
                 header.operation == Operation::Commit,
+                regions,
             ))
         },
     )

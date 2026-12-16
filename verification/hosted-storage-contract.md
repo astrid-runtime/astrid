@@ -107,9 +107,11 @@ footer's exact end and sequence. For each successful run the checked loop
 also constructs a proof-only trace from the decoded checkpoint cursor and
 sequence to that terminal commit. Every adjacent pair records one successful
 callback at the predecessor cursor and sequence with the same durable
-limit. The trace accounts for the physical interval in order. The native
-callback still owns record decoding and each mutation to the recovered
-namespace. Two successful committed-prefix replays produce the
+limit. The trace accounts for the physical interval in order and threads the
+owned namespace from the decoded checkpoint through each callback. The
+namespace returned at the last commit is exactly the state in the final
+trace row. The native callback still owns each record decode and state
+transition. Two successful committed-prefix replays produce the
 same namespace when they begin from the same state, reach the same boundary,
 observe identical records, and apply a deterministic state transition. The
 proof compares every replay step. Native read and transition contracts must

@@ -348,6 +348,12 @@ def consumer_defects():
                                "    if offset==start {"),
     )
     yield (
+        "volume records the predecessor namespace after applying a tail record",
+        footer.with_suffix("") / "replay.rs",
+        lambda s: replace_once(s, "rows=rows.push((next,next_sequence,commits,next_state));",
+                               "rows=rows.push((next,next_sequence,commits,previous));"),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",

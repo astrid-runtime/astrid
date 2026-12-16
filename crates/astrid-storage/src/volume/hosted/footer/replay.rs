@@ -6,42 +6,44 @@ verus! {
 pub(in super::super) enum TailReplayError<E> { Record(E), Commit, Boundary }
 
 /// Every edge witnesses one successful callback from its exact predecessor.
-pub(in super::super) open spec fn replay_trace<E,S:Fn(u64,u64,u64)->Result<(u64,u64,bool),E>>(
-    rows:Seq<(u64,u64,bool)>,start:u64,initial:u64,limit:u64,step:S,
+pub(in super::super) open spec fn replay_trace<N,E,S:Fn(N,u64,u64,u64)->Result<(u64,u64,bool,N),E>>(
+    rows:Seq<(u64,u64,bool,N)>,start:u64,initial:u64,namespace:N,limit:u64,step:S,
 ) -> bool {
-    &&& rows.len()>0 && rows[0]==(start,initial,false)
+    &&& rows.len()>0 && rows[0]==(start,initial,false,namespace)
     &&& forall|i:int| 0<=i<rows.len()-1 ==> {
-        let (at,seq,_)=#[trigger] rows[i];
-        let (next,_,_)=rows[i+1];
+        let (at,seq,_,state)=#[trigger] rows[i];
+        let (next,_,_,_)=rows[i+1];
         &&& at<next<=limit
-        &&& step.ensures((at,seq,limit),Ok(rows[i+1]))
+        &&& step.ensures((state,at,seq,limit),Ok(rows[i+1]))
     }
 }
 
 /// Read and apply the tail in physical order, then check its final commit.
-pub(in super::super) fn replay_tail<E,S>(start:u64,initial:u64,limit:u64,expected:u64,step:S)
-    -> (out:Result<(),TailReplayError<E>>)
-    where S:Fn(u64,u64,u64)->Result<(u64,u64,bool),E>,
-    requires forall|at:u64,seq:u64| start<=at<limit ==> #[trigger] step.requires((at,seq,limit)),
-    ensures out.is_ok() ==> start<limit
-        && exists|rows:Seq<(u64,u64,bool)>| #[trigger] replay_trace(rows,start,initial,limit,step)
-            && rows.len()>1 && rows.last()==(limit,expected,true),
+pub(in super::super) fn replay_tail<N,E,S>(start:u64,initial:u64,limit:u64,expected:u64,namespace:N,step:S)
+    -> (out:Result<N,TailReplayError<E>>)
+    where S:Fn(N,u64,u64,u64)->Result<(u64,u64,bool,N),E>,
+    requires forall|state:N,at:u64,seq:u64| start<=at<limit ==> #[trigger] step.requires((state,at,seq,limit)),
+    ensures out matches Ok(state) ==> start<limit
+        && exists|rows:Seq<(u64,u64,bool,N)>| #[trigger] replay_trace(rows,start,initial,namespace,limit,step)
+            && rows.len()>1 && rows.last()==(limit,expected,true,state),
 {
+    let mut state=namespace;
     let mut offset=start;
     let mut sequence=initial;
     let mut last_was_commit=false;
-    let ghost mut rows=seq![(start,initial,false)];
+    let ghost mut rows=seq![(start,initial,false,namespace)];
     while offset<limit
         invariant start<=offset,
-            forall|at:u64,seq:u64| start<=at<limit ==> #[trigger] step.requires((at,seq,limit)),
-            replay_trace(rows,start,initial,limit,step),
-            rows.last()==(offset,sequence,last_was_commit),
+            forall|state:N,at:u64,seq:u64| start<=at<limit ==> #[trigger] step.requires((state,at,seq,limit)),
+            replay_trace(rows,start,initial,namespace,limit,step),
+            rows.last()==(offset,sequence,last_was_commit,state),
             rows.len()==1 ==> offset==start && !last_was_commit,
         decreases limit as int-offset,
     {
-        assert(step.requires((offset,sequence,limit)));
-        let observed=step(offset,sequence,limit);
-        let (next,next_sequence,commits)=match observed {
+        assert(step.requires((state,offset,sequence,limit)));
+        let ghost previous=state;
+        let observed=step(state,offset,sequence,limit);
+        let (next,next_sequence,commits,next_state)=match observed {
             Ok(record)=>record,
             Err(error)=>return Err(TailReplayError::Record(error)),
         };
@@ -49,14 +51,14 @@ pub(in super::super) fn replay_tail<E,S>(start:u64,initial:u64,limit:u64,expecte
             return Err(TailReplayError::Boundary);
         }
         proof {
-            assert(observed==Ok((next,next_sequence,commits)));
-            assert(step.ensures((offset,sequence,limit),Ok((next,next_sequence,commits))));
+            assert(observed==Ok((next,next_sequence,commits,next_state)));
+            assert(step.ensures((previous,offset,sequence,limit),Ok((next,next_sequence,commits,next_state))));
             let old_rows=rows;
-            rows=rows.push((next,next_sequence,commits));
+            rows=rows.push((next,next_sequence,commits,next_state));
             assert forall|i:int| 0<=i<rows.len()-1 implies {
-                let (at,seq,_)=#[trigger] rows[i];
+                let (at,seq,_,state)=#[trigger] rows[i];
                 &&& at<rows[i+1].0<=limit
-                &&& step.ensures((at,seq,limit),Ok(rows[i+1]))
+                &&& step.ensures((state,at,seq,limit),Ok(rows[i+1]))
             } by {
                 if i<old_rows.len()-1 {
                     assert(rows[i]==old_rows[i] && rows[i+1]==old_rows[i+1]);
@@ -65,6 +67,7 @@ pub(in super::super) fn replay_tail<E,S>(start:u64,initial:u64,limit:u64,expecte
                 }
             }
         }
+        state=next_state;
         offset=next;
         sequence=next_sequence;
         last_was_commit=commits;
@@ -77,8 +80,8 @@ pub(in super::super) fn replay_tail<E,S>(start:u64,initial:u64,limit:u64,expecte
     }
     assert(rows.len()>1);
     assert(rows[0].0<rows[1].0<=limit);
-    assert(replay_trace(rows,start,initial,limit,step));
-    Ok(())
+    assert(replay_trace(rows,start,initial,namespace,limit,step));
+    Ok(state)
 }
 
 }
