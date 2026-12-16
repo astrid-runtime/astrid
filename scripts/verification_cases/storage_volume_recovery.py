@@ -238,7 +238,7 @@ def consumer_defects():
                                "RegionState {length,extents,root:None,base_limit:1}"),
     )
     yield (
-        "volume snapshot accepts a decoded key with different name bytes",
+        "volume recovery accepts a decoded key with different name bytes",
         Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
         lambda s: replace_once(s,
             "        if encoded[i]!=name[i] {\n            return Err(mismatch());\n        }\n",

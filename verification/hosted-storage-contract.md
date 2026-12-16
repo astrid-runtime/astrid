@@ -137,7 +137,11 @@ the same cursor yield identical physical extents, declared lengths, name
 bytes, operation tag, sequence, logical offset and encoded checksum.
 This uses the production span and fixed-field decoders. The native
 operation decoder accepts exactly the nine defined on-disk tags and
-returns the operation whose discriminant is the input byte. Metadata payloads
+returns the operation whose discriminant is the input byte. The native
+record readers apply the same byte-preserving typed key conversion as the
+legacy checkpoint reader. A successful record key projects to the exact
+verified name bytes. Rename and replace also use that conversion for the
+destination supplied by the authenticated payload. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

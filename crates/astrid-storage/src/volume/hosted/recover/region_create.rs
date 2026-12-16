@@ -838,7 +838,7 @@ pub(super) open spec fn legacy_region_matches<'a,K,Page,E,N>(
 }
 
 /// Preserve the exact wire name through the native UTF-8 and key conversion.
-pub(super) fn snapshot_name_key<'a,K,E,N,P,M>(
+pub(super) fn preserve_region_key<'a,K,E,N,P,M>(
     name:&'a [u8], parse:N, project:P, mismatch:M,
 ) -> (out:Result<K,E>)
     where N:FnOnce(&'a [u8])->Result<K,E>, P:for<'k> Fn(&'k K)->&'k [u8], M:FnOnce()->E,
@@ -885,7 +885,7 @@ pub(super) fn read_legacy_snapshot_with_names<'a,K:Ord,Page,E,N,P,M>(
     let convert=|name:&'a [u8]| -> (converted:Result<K,E>)
         ensures converted matches Ok(key) ==> exists|encoded:&[u8]|
             #[trigger] project.ensures((&key,),encoded) && encoded@==name@,
-    { snapshot_name_key(name,parse,project,mismatch) };
+    { preserve_region_key(name,parse,project,mismatch) };
     let regions=read_legacy_snapshot_regions(bytes,cursor,count,physical_limit,convert)?;
     proof {
         let (keys,positions)=choose|keys:Seq<K>,positions:Seq<usize>|

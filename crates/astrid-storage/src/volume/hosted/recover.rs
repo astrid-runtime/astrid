@@ -402,9 +402,8 @@ fn apply_record(
         Operation::Rename | Operation::Replace => {
             let payload =
                 payload.ok_or_else(|| invalid_transition("missing region transition payload"))?;
-            let destination = String::from_utf8(payload.to_vec())
-                .map_err(|_| invalid_transition("region transition destination is not UTF-8"))?;
-            let destination = VolumeRegion::new(destination)?;
+            let destination =
+                decode_region_key(payload, "region transition destination is not UTF-8")?;
             if header.operation == Operation::Rename && regions.contains_key(&destination) {
                 return Err(invalid_transition("rename destination exists"));
             }
@@ -459,9 +458,6 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
         )
     })?;
     let name = read_record_name(file, &span)?;
-    let name = String::from_utf8(name)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 region name"))?;
-    let name = VolumeRegion::new(name)?;
     Ok(Some(RecordHeader {
         total_len: span.total,
         sequence,
@@ -474,8 +470,22 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
     }))
 }
 
-fn read_record_name(file: &File, span: &footer::RecordSpan) -> io::Result<Vec<u8>> {
-    footer::read_record_name(&HostedPositionalFile(file), span).map_err(read_error)
+fn read_record_name(file: &File, span: &footer::RecordSpan) -> io::Result<VolumeRegion> {
+    let bytes = footer::read_record_name(&HostedPositionalFile(file), span).map_err(read_error)?;
+    decode_region_key(&bytes, "non-UTF-8 region name")
+}
+
+fn decode_region_key(bytes: &[u8], utf8_error: &'static str) -> io::Result<VolumeRegion> {
+    region_create::preserve_region_key(
+        bytes,
+        |name| {
+            let text = std::str::from_utf8(name)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, utf8_error))?;
+            VolumeRegion::new(text)
+        },
+        |key: &VolumeRegion| key.as_str().as_bytes(),
+        || invalid_transition("volume region name changed during decoding"),
+    )
 }
 
 fn handle_bad_length(
@@ -766,11 +776,8 @@ fn read_header_without_tail_scan(
     else {
         return Ok(None);
     };
-    let name = read_record_name(file, &span)?;
-    let Ok(name) = String::from_utf8(name) else {
-        return Ok(None);
-    };
-    let Ok(name) = VolumeRegion::new(name) else {
+    let name = footer::read_record_name(&HostedPositionalFile(file), &span).map_err(read_error)?;
+    let Ok(name) = decode_region_key(&name, "non-UTF-8 region name") else {
         return Ok(None);
     };
     let (sequence, operation, logical_offset, checksum) = footer::record_fields(&fixed);
