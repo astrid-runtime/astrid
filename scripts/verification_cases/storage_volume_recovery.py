@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume fallback advances beyond the physical recovery image",
+        Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
+        lambda s: replace_once(s, "if end<=offset || end>physical_end { return Err(ProgressError::Extent); }",
+                               "if end<=offset { return Err(ProgressError::Extent); }"),
+    )
+    yield (
         "volume fallback advances a commit without applying its record",
         Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
         lambda s: replace_once(s, "let applied=apply(state,header,payload)?;",

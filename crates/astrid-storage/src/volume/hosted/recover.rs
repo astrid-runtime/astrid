@@ -226,16 +226,22 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
             },
             Err(error) => return Err(error),
         };
-        let progress =
-            footer::recover_record_progress(sequence, header.sequence, offset, header.total_len)
-                .map_err(|error| match error {
-                    footer::ProgressError::Sequence => {
-                        invalid_transition("Astrid volume record sequence is not contiguous")
-                    },
-                    footer::ProgressError::Offset => {
-                        io::Error::other("volume scan offset overflow")
-                    },
-                })?;
+        let progress = footer::recover_record_progress(
+            sequence,
+            header.sequence,
+            offset,
+            header.total_len,
+            physical_len,
+        )
+        .map_err(|error| match error {
+            footer::ProgressError::Sequence => {
+                invalid_transition("Astrid volume record sequence is not contiguous")
+            },
+            footer::ProgressError::Offset => io::Error::other("volume scan offset overflow"),
+            footer::ProgressError::Extent => {
+                invalid_transition("volume scan record exceeds its physical extent")
+            },
+        })?;
         let payload = match read_record_payload(file, &header) {
             Ok(payload) => payload,
             Err(_error) if can_discard_tail(file, offset, committed_offset, physical_len)? => {

@@ -176,23 +176,26 @@ pub(super) struct RecordProgress {
 
 /// Admit one contiguous record and its exact ending offset.
 pub(super) fn recover_record_progress(
-    previous:u64,observed:u64,offset:u64,total:u64,
+    previous:u64,observed:u64,offset:u64,total:u64,physical_end:u64,
 ) -> (out:Result<RecordProgress,ProgressError>)
     ensures match out {
         Ok(progress)=>observed as int==(if previous==u64::MAX {u64::MAX as int} else {previous as int+1})
-            && progress.sequence==observed && progress.end as int==offset as int+total,
+            && progress.sequence==observed && progress.end as int==offset as int+total
+            && offset<progress.end<=physical_end,
         Err(ProgressError::Sequence)=>observed as int!=(if previous==u64::MAX {u64::MAX as int} else {previous as int+1}),
         Err(ProgressError::Offset)=>offset as int+total>u64::MAX,
+        Err(ProgressError::Extent)=>total==0 || offset as int+total>physical_end,
     },
 {
     if observed!=previous.saturating_add(1) {
         return Err(ProgressError::Sequence);
     }
     let Some(end)=offset.checked_add(total) else { return Err(ProgressError::Offset); };
+    if end<=offset || end>physical_end { return Err(ProgressError::Extent); }
     Ok(RecordProgress {sequence:observed,end})
 }
 
-pub(super) enum ProgressError { Sequence, Offset }
+pub(super) enum ProgressError { Sequence, Offset, Extent }
 
 /// Advance the committed frontier only after an applied Commit record.
 pub(super) fn advance_commit_frontier(

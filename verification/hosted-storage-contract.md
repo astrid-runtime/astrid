@@ -98,8 +98,11 @@ Fallback scan entry selection checks the marker and remaining physical
 length before decoding. Given a positioned marker read from an intact
 record and enough retained bytes for its fixed header, the production
 classifier must enter header decoding. The record marker cannot select
-the footer path or the short-tail stop. The proof takes faithful
-positioned I/O as a premise.
+the footer path or the short-tail stop. Given a decoded full span and
+the next valid sequence, the checked progress step must then produce the
+exact exclusive end and sequence, and cannot advance beyond physical EOF.
+The proof takes faithful positioned I/O and successful header decoding as
+premises.
 
 Fallback header recovery passes the scanned header, selected payload and
 private namespace to the checked application step. Only successful

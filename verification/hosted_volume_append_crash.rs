@@ -239,6 +239,27 @@ pub(crate) fn retained_record_scan_entry(
     )
 }
 
+/// An intact marker and a complete decoded span with the next sequence
+/// force fallback to the exact next record cursor.
+pub(crate) fn retained_record_scan_progress(
+    marker:[u8;8],physical_end:u64,offset:u64,image:Ghost<Seq<u8>>,
+    previous:u64,observed:u64,length:u64,
+) -> (progress:crate::hosted_volume_footer::RecordProgress)
+    requires physical_end==image@.len(), RECORD_FIXED_BYTES<=length,
+        offset as int+length<=physical_end,
+        storage_fields::at(image@,offset as int,RECORD_MAGIC@),
+        marker@==image@.subrange(offset as int,offset as int+8),
+        observed as int==(if previous==u64::MAX {u64::MAX as int} else {previous as int+1}),
+    ensures progress.end as int==offset as int+length, progress.sequence==observed,
+{
+    let entry=retained_record_scan_entry(marker,physical_end,offset,image);
+    assert(entry is Record);
+    match crate::hosted_volume_footer::recover_record_progress(previous,observed,offset,length,physical_end) {
+        Ok(progress)=>progress,
+        Err(_)=>{ proof { assert(false); } unreached() },
+    }
+}
+
 /// Once fallback recovery has applied the acknowledged Commit, any
 /// further applied records retain or advance that repair frontier.
 pub(crate) proof fn applied_suffix_preserves_commit_frontier(
