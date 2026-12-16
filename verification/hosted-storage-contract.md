@@ -10,8 +10,12 @@ The installed volume adapter flushes the original container before acknowledging
 confirmation and file durability. It transfers the same held state guard
 from successful namespace confirmation to the file durability step.
 Namespace failure stops before that step. A file flush failure is returned
-even if namespace confirmation already succeeded. Disk persistence still
-relies on the stated platform contracts.
+even if namespace confirmation already succeeded. A checked consumer
+composes the two observations into one journal acknowledgement. On success,
+the active name and stable-byte certificate identify the same container,
+and decoding those bytes gives the acknowledged journal and reachable
+objects. The native callbacks must establish the name, identity, byte
+persistence and decode premises.
 
 | Platform | What the pinned implementation requests | What the power-loss theorem still needs |
 | --- | --- | --- |

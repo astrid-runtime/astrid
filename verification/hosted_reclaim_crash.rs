@@ -1,6 +1,6 @@
 //! The name-selection step of recovering an acknowledged journal through reclaim.
 use vstd::prelude::*;
-use crate::hosted_volume_reclaim_cleanup::{CleanupError, cleanup_confirmed, promote_locked};
+use crate::hosted_volume_reclaim_cleanup::{CleanupError, cleanup_confirmed, promote_locked, sync_published};
 
 use crate::hosted_volume_reclaim_region::{RecoveryArtifact, SwapError, publish_prepared, select_artifact};
 
@@ -255,6 +255,44 @@ pub(crate) proof fn recover_reopened_journal<Key, Root, Objects>(
         Image::Original | Image::Rebuilt => {},
         _ => assert(false),
     }
+}
+
+/// Acknowledgment supplies both durable-name and committed-byte evidence
+/// for the same container selected by the production sync sequence.
+pub(crate) fn acknowledge_named_journal<S,E,N,D,Key,Root,Objects>(
+    state:S, namespace:N, durable:D,
+    Ghost(selected):Ghost<VolumeImage>,
+    Ghost(identity):Ghost<spec_fn(S)->int>,
+    Ghost(named):Ghost<spec_fn(int)->bool>,
+    Ghost(stable_bytes):Ghost<spec_fn(int,Seq<u8>)->bool>,
+    Ghost(decode):Ghost<spec_fn(Seq<u8>)->JournalRegions>,
+    Ghost(roots):Ghost<Map<Key,Root>>,
+    Ghost(objects):Ghost<Objects>,
+    Ghost(recovers):Ghost<spec_fn(Seq<u8>,Seq<u8>,Map<Key,Root>,Objects)->bool>,
+) -> (out:Result<(),E>)
+    where N:FnOnce(S)->Result<S,E>, D:FnOnce(S)->Result<(),E>,
+    requires namespace.requires((state,)),
+        forall|prepared:S| #[trigger] namespace.ensures((state,),Ok(prepared))
+            ==> identity(prepared)==selected.identity && named(identity(prepared))
+                && durable.requires((prepared,)),
+        forall|prepared:S| #[trigger] durable.ensures((prepared,),Ok(()))
+            && identity(prepared)==selected.identity
+            ==> stable_bytes(identity(prepared),selected.bytes)
+                && recovers(decode(selected.bytes).journal,decode(selected.bytes).arena,roots,objects),
+    ensures out.is_ok() ==> named(selected.identity)
+        && stable_bytes(selected.identity,selected.bytes)
+        && recovers(decode(selected.bytes).journal,decode(selected.bytes).arena,roots,objects),
+{
+    let out=sync_published(state,namespace,durable);
+    proof {
+        if let Ok(value)=out {
+            assert(value==());
+            let prepared=choose|prepared:S| #[trigger] namespace.ensures((state,),Ok(prepared))
+                && #[trigger] durable.ensures((prepared,),out);
+            assert(identity(prepared)==selected.identity);
+        }
+    }
+    out
 }
 
 /// Bind the successful synchronization to the exact handle and its
