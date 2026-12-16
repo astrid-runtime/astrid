@@ -170,20 +170,6 @@ pub(super) fn read_snapshot_extent(
     Ok((start,end,physical))
 }
 
-/// Append the encoded region name and shape in the legacy checkpoint order.
-pub(super) fn append_snapshot_region_header(
-    output:&mut Vec<u8>,name:&[u8],name_len:[u8;2],length:u64,count:[u8;4],
-)
-    ensures final(output)@==old(output)@+name_len@+name@
-        +vstd::bytes::spec_u64_to_le_bytes(length)+count@,
-{
-    output.extend_from_slice(&name_len);
-    output.extend_from_slice(name);
-    output.extend_from_slice(&crate::storage_words::little_endian(length));
-    output.extend_from_slice(&count);
-    assert(output@ =~= old(output)@+name_len@+name@+vstd::bytes::spec_u64_to_le_bytes(length)+count@);
-}
-
 /// Encode one full legacy checkpoint extent, in the decoder's field order.
 pub(super) fn encode_snapshot_extent(start:u64,end:u64,physical:u64) -> (row:[u8;24])
     ensures row@==vstd::bytes::spec_u64_to_le_bytes(start)
@@ -204,12 +190,13 @@ pub(super) fn encode_snapshot_extent(start:u64,end:u64,physical:u64) -> (row:[u8
 }
 
 /// Append each extent in the order supplied by the source map iterator.
-pub(super) fn append_snapshot_extents(output:&mut Vec<u8>,extents:&BTreeMap<u64,Extent>)
+fn append_snapshot_extents(output:&mut Vec<u8>,extents:&BTreeMap<u64,Extent>)
     requires vstd::std_specs::btree::btree_map_inv(extents),
     ensures
         final(output)@.take(old(output)@.len() as int)==old(output)@,
         exists|rows:Seq<(u64,Extent)>|
             #[trigger] rows.to_set()==extents@.kv_pairs()
+            && rows.len()==extents@.len()
             && final(output)@.len()==old(output)@.len()+24*rows.len()
             && forall|i:int| 0<=i<rows.len() ==> {
                 let row=rows[i];
@@ -228,7 +215,7 @@ pub(super) fn append_snapshot_extents(output:&mut Vec<u8>,extents:&BTreeMap<u64,
     loop
         invariant
             0<=index<=rows.len(),
-            rows.to_set()==extents@.kv_pairs(),
+            rows.to_set()==extents@.kv_pairs(), rows.len()==extents@.len(),
             refs.unref()==rows, refs.len()==rows.len(),
             iter.remaining()==refs.skip(index),
             prefix==old(output)@,
@@ -406,6 +393,92 @@ pub(super) open spec fn snapshot_region_matches(
         })
         &&& (forall|start:u64| #[trigger] rows.contains_key(start) ==> exists|i:int| 0<=i<count
             && (#[trigger] extent_row(bytes,shape+12+24*i)).0==start)
+}
+
+pub(super) enum SnapshotEncodeError {
+    NameLength,
+    ExtentCount,
+}
+
+/// Write one legacy region using the same byte contract as the decoder.
+pub(super) fn append_snapshot_region(
+    output:&mut Vec<u8>,name:&[u8],length:u64,extents:&BTreeMap<u64,Extent>,
+) -> (result:Result<(),SnapshotEncodeError>)
+    requires vstd::std_specs::btree::btree_map_inv(extents),
+    ensures
+        result.is_ok() ==> snapshot_region_matches(
+            final(output)@,old(output).len(),final(output).len(),name@,length,extents@,
+        ) && final(output)@.take(old(output).len() as int)==old(output)@,
+        result.is_err() ==> final(output)@==old(output)@,
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let Ok(name_len)=u16::try_from(name.len()) else {
+        return Err(SnapshotEncodeError::NameLength);
+    };
+    let Ok(count)=u32::try_from(extents.len()) else {
+        return Err(SnapshotEncodeError::ExtentCount);
+    };
+    let ghost at=output.len();
+    let name_size=vstd::bytes::u16_to_le_bytes(name_len);
+    let count_bytes=vstd::bytes::u32_to_le_bytes(count);
+    output.extend_from_slice(&name_size);
+    output.extend_from_slice(name);
+    output.extend_from_slice(&crate::storage_words::little_endian(length));
+    output.extend_from_slice(&count_bytes);
+    assert(output@ =~= old(output)@+name_size@+name@
+        +vstd::bytes::spec_u64_to_le_bytes(length)+count_bytes@);
+    let ghost header=output@;
+    append_snapshot_extents(output,extents);
+    proof {
+        use vstd::bytes::*;
+        lemma_auto_spec_u16_to_from_le_bytes();
+        lemma_auto_spec_u32_to_from_le_bytes();
+        lemma_auto_spec_u64_to_from_le_bytes();
+        let shape=at as int+2+name_len;
+        assert(name_len as int==name@.len());
+        assert(count as int==extents@.len());
+        assert(header.len()==shape+12);
+        assert(header.subrange(at as int,at as int+2) =~= name_size@);
+        assert(header.subrange(at as int+2,shape) =~= name@);
+        assert(header.subrange(shape,shape+8) =~= spec_u64_to_le_bytes(length));
+        assert(header.subrange(shape+8,shape+12) =~= count_bytes@);
+        assert forall|i:int| 0<=i<header.len() implies #[trigger] output@[i]==header[i] by {
+            assert(output@.take(header.len() as int)[i]==header[i]);
+        }
+        assert(output@.take(at as int) =~= old(output)@);
+        assert(output@.subrange(at as int,at as int+2) =~= name_size@);
+        assert(output@.subrange(at as int+2,shape) =~= name@);
+        assert(output@.subrange(shape,shape+8) =~= spec_u64_to_le_bytes(length));
+        assert(output@.subrange(shape+8,shape+12) =~= count_bytes@);
+        let rows=choose|rows:Seq<(u64,Extent)>|
+            #[trigger] rows.to_set()==extents@.kv_pairs() && rows.len()==extents@.len()
+            && output@.len()==header.len()+24*rows.len()
+            && forall|i:int| 0<=i<rows.len() ==> {
+                let row=rows[i];
+                (#[trigger] extent_row(output@,header.len()+24*i))
+                    ==(row.0,row.1.logical_end,row.1.physical_offset)
+            };
+        rows.to_set_ensures();
+        assert forall|i:int| 0<=i<count implies {
+            let (start,end,physical)=#[trigger] extent_row(output@,shape+12+24*i);
+            extents@.contains_key(start)
+                && extents@[start]==(Extent {logical_end:end,physical_offset:physical})
+        } by {
+            assert(rows.to_set().contains(rows[i]));
+            assert(extents@.kv_pairs().contains(rows[i]));
+        }
+        assert forall|start:u64| #[trigger] extents@.contains_key(start) implies
+            exists|i:int| 0<=i<count && (#[trigger] extent_row(output@,shape+12+24*i)).0==start
+        by {
+            let pair=(start,extents@[start]);
+            assert(extents@.kv_pairs().contains(pair));
+            assert(rows.contains(pair));
+            let i=choose|i:int| 0<=i<rows.len() && rows[i]==pair;
+            assert(extent_row(output@,shape+12+24*i).0==start);
+        }
+        assert(snapshot_region_matches(output@,at,output.len(),name@,length,extents@));
+    }
+    Ok(())
 }
 
 /// Decode the region key, shape and extents from one contiguous wire interval.
