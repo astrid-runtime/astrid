@@ -82,6 +82,32 @@ footer attempts at the retained boundary.
 This ordering relies on a successful host flush persisting the record prefix;
 the filesystem and device refinement remains open.
 
+The pinned Rust 1.95.0 implementation of `File::sync_all` calls
+`F_FULLFSYNC` on macOS, `fsync` on Linux, and `FlushFileBuffers` on
+Windows. On macOS the operation requests a drive-cache flush. On Linux
+the file barrier includes file metadata, and directory publication has
+its own barrier. On Windows the hosted swap path separately flushes the
+published file handle. The file-flush API documentation by itself does
+not establish persistence of that namespace change.
+[Rust Unix implementation](https://github.com/rust-lang/rust/blob/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/sys/fs/unix.rs#L1293-L1303)
+[Rust Windows implementation](https://github.com/rust-lang/rust/blob/59807616e1fa2540724bfbac14d7976d7e4a3860/library/std/src/sys/fs/windows.rs#L377-L384)
+[Apple cache-flush semantics](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/fsync.2.html)
+[Linux file and directory flush semantics](https://man7.org/linux/man-pages/man2/fsync.2.html)
+[Windows file flush semantics](https://learn.microsoft.com/en-us/windows/win32/fileio/flushing-system-buffered-i-o-data-to-disk)
+
+For the record-first publication proof, the host obligation is that after a
+successful file barrier every subsequently recovered image for that same
+backing keeps the selected record prefix and its file extent. Writes after
+that barrier may alter the footer interval, including leaving a partial or
+absent footer. After confirmation, the recovered image must also expose the
+complete footer unless a later publication supersedes it. For reclaim, the
+separate obligation is preservation of one certified backing through the
+platform namespace changes. These obligations apply to the filesystem,
+mount configuration, backing device and cache in combination. Process-exit
+and synthetic byte-image tests exercise the recovery implementation with
+those inputs. Qualification of that storage configuration needs evidence
+that the relevant reboot or power-loss outcomes satisfy the same premises.
+
 The production paged checkpoint decoder uses verified reads for the declared
 region count, exact length-prefixed name, logical length, and optional root
 reference. The reference flag either denotes no reference or selects exactly
