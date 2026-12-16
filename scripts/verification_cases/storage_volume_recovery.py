@@ -8,7 +8,7 @@ from .common import replace_once
 def consumer_defects():
     yield (
         "volume rollback clears restore state without flushing the restored name",
-        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_cleanup.rs"),
         lambda s: replace_once(s, "        restore()?;\n        sync()?;\n", "        restore()?;\n"),
     )
     yield (
@@ -142,7 +142,7 @@ def consumer_defects():
     )
     yield (
         "volume recovery cleanup skips active-name synchronization",
-        Path("verification/hosted_reclaim_crash.rs"),
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_cleanup.rs"),
         lambda s: replace_once(
             s,
             "    match sync(file) {\n        Ok(_value)=>{ assert(_value==()); },\n"

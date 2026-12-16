@@ -10,6 +10,7 @@ use std::sync::{Mutex, OnceLock};
 
 use fs2::FileExt as _;
 
+use super::reclaim_cleanup::{CleanupError, cleanup_confirmed};
 use super::reclaim_region::{
     RecoveryArtifact, SwapError, finish_name_publication, promote_locked, publish_prepared,
     select_artifact,
@@ -133,16 +134,24 @@ pub(super) fn cleanup_artifacts(path: &Path, active: &File) -> io::Result<()> {
     if !temporary_exists && !previous_exists {
         return Ok(());
     }
-    super::open::require_current(active, path)?;
-    sync_publication(path, active)?;
-    super::open::require_current(active, path)?;
-    if temporary_exists {
-        std::fs::remove_file(&temporary)?;
-    }
-    if previous_exists {
-        std::fs::remove_file(&previous)?;
-    }
-    Ok(())
+    cleanup_confirmed(
+        active,
+        |file| super::open::require_current(file, path),
+        |file| sync_publication(path, file),
+        |file| super::open::require_current(file, path),
+        || {
+            if temporary_exists {
+                std::fs::remove_file(&temporary)?;
+            }
+            if previous_exists {
+                std::fs::remove_file(&previous)?;
+            }
+            Ok(())
+        },
+    )
+    .map_err(|error| match error {
+        CleanupError::BeforeRemoval(error) | CleanupError::Removing(error) => error,
+    })
 }
 
 fn create_file(path: &Path, #[cfg(windows)] runtime_private: bool) -> io::Result<File> {
@@ -263,7 +272,7 @@ pub(super) fn reclaim_locked(
 
 pub(super) fn finish_publication(path: &Path, state: &mut ContainerState) -> io::Result<()> {
     #[cfg(windows)]
-    super::reclaim_region::finish_rollback(
+    super::reclaim_cleanup::finish_rollback(
         &mut state.restore,
         || {
             if super::open::require_current(&state.file, path).is_err() {

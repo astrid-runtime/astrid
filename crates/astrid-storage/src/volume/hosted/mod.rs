@@ -24,6 +24,7 @@ mod footer;
 mod footer_overwrite_tests;
 mod open;
 mod reclaim;
+mod reclaim_cleanup;
 mod reclaim_region;
 mod record;
 mod recover;
@@ -31,9 +32,9 @@ mod region_io;
 mod stream;
 
 use footer::FlushState;
-use reclaim_region::Extent;
 #[cfg(windows)]
-use reclaim_region::RestoreState;
+use reclaim_cleanup::RestoreState;
+use reclaim_region::Extent;
 
 const VOLUME_MAGIC: [u8; 8] = *b"ASTVOL1\0";
 const RECORD_MAGIC: [u8; 8] = *b"ASTREG1\0";

@@ -4,30 +4,6 @@ use vstd::prelude::*;
 
 verus! {
 
-#[cfg(any(windows,verus_keep_ghost))]
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub(super) enum RestoreState { NotRequired, Required }
-
-/// Keep rollback pending until the old active name has been restored and synced.
-#[cfg(any(windows,verus_keep_ghost))]
-pub(super) fn finish_rollback<E,R,S,C>(state:&mut RestoreState,restore:R,sync:S,cleanup:C)
-    -> (out:Result<(),E>)
-    where R:FnOnce()->Result<(),E>, S:FnOnce()->Result<(),E>, C:FnOnce()->Result<(),E>,
-    requires *old(state) is Required ==> restore.requires(()) && sync.requires(()) && cleanup.requires(()),
-    ensures out.is_err() ==> *final(state)==*old(state),
-        out.is_ok() ==> *final(state) is NotRequired,
-        *old(state) is Required && out.is_ok() ==> restore.ensures((),Ok(()))
-            && sync.ensures((),Ok(())) && cleanup.ensures((),Ok(())),
-{
-    if matches!(*state,RestoreState::Required) {
-        restore()?;
-        sync()?;
-        cleanup()?;
-        *state=RestoreState::NotRequired;
-    }
-    Ok(())
-}
-
 /// Complete publication only after the active name is durable and cleanup succeeds.
 pub(super) fn finish_name_publication<E,S,C>(pending:&mut bool,sync:S,cleanup:C)
     -> (out:Result<(),E>)
