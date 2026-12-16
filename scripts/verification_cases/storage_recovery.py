@@ -8,6 +8,12 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume overlay selection drops an overlapping extent",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "if row.start<end && row.stop>offset {\n        rows.push(row);",
+                               "if row.start<end && row.start>offset {\n        rows.push(row);"),
+    )
+    yield (
         "volume extent application uses the wrong disk bytes",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "match fill_extent(source,at,from,to,buffer)", "match fill_extent(source,0,from,to,buffer)"),

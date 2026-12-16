@@ -10,6 +10,38 @@ pub(super) struct ReadExtent {
     pub(super) physical:u64,
 }
 
+/// Retain an extent from the bounded map scan exactly when it overlaps.
+pub(super) fn push_overlap(rows:&mut Vec<ReadExtent>,row:ReadExtent,offset:u64,end:u64)
+    ensures final(rows)@==if row.start<end && row.stop>offset {old(rows)@.push(row)} else {old(rows)@},
+{
+    if row.start<end && row.stop>offset {
+        rows.push(row);
+    }
+}
+
+/// The bounded map scan contains every overlapping row when the predecessor
+/// is the last start at or before the read, and extents do not overlap.
+pub(super) proof fn overlap_in_scan(
+    rows:Seq<ReadExtent>,offset:u64,end:u64,previous:int,first:u64,index:int,
+)
+    requires
+        offset<end,
+        -1<=previous<rows.len(),
+        0<=index<rows.len(),
+        rows[index].start<end && rows[index].stop>offset,
+        previous>=0 ==> rows[previous].start<=offset,
+        forall|i:int| previous<i<rows.len() ==> (#[trigger] rows[i]).start>offset,
+        forall|i:int,j:int| 0<=i<j<rows.len() ==> (#[trigger] rows[i]).stop<=(#[trigger] rows[j]).start,
+        first==if previous>=0 && rows[previous].stop>offset {rows[previous].start} else {offset},
+    ensures first<=rows[index].start<end,
+{
+    if index<previous {
+        assert(rows[index].stop<=rows[previous].start);
+    } else if index>previous {
+        assert(rows[index].start>offset);
+    }
+}
+
 pub(super) open spec fn painted(
     image:Seq<u8>,rows:Seq<ReadExtent>,count:nat,initial:Seq<u8>,offset:u64,end:u64,
 ) -> Seq<u8>

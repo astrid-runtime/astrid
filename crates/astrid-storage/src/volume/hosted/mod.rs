@@ -830,13 +830,16 @@ fn overlapping_extents(
     for (start, extent) in region_state.extents.range(start_key..read_end) {
         #[cfg(test)]
         EXTENT_VISITS.with(|count| count.set(count.get().saturating_add(1)));
-        if extent.logical_end > offset {
-            overlaps.push(reclaim_region::ReadExtent {
+        reclaim_region::push_overlap(
+            &mut overlaps,
+            reclaim_region::ReadExtent {
                 start: *start,
                 stop: extent.logical_end,
                 physical: extent.physical_offset,
-            });
-        }
+            },
+            offset,
+            read_end,
+        );
     }
     overlaps
 }
