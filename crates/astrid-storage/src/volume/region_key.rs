@@ -108,6 +108,12 @@ impl VolumeRegion {
         ensures name@==self.name(),
     { self.0.as_str() }
 
+    /// Copy a region key while retaining the exact logical name.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn copy_key(&self) -> (out:Self)
+        ensures out.name()==self.name(),
+    { Self(self.0.clone()) }
+
     #[cfg(not(target_family = "wasm"))]
     fn from_text(text:&str) -> (out:Result<Self,String>)
         ensures out.is_ok()==portable_region_bytes(vstd::utf8::encode_utf8(text@)),

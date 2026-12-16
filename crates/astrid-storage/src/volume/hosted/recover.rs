@@ -8,9 +8,8 @@ use std::io::{self, Seek, SeekFrom, Write};
 
 use super::{
     COMMIT_REGION, CheckpointFormat, MAX_REGION_NAME_BYTES, METADATA_TRANSACTION_REGION, Operation,
-    RECORD_FIXED_BYTES, RECORD_MAGIC, RegionState, VOLUME_MAGIC, VolumeRegion,
-    apply_metadata_mutations, decode_metadata_mutations, invalid_transition, overlay_extent,
-    truncate_extents,
+    RECORD_FIXED_BYTES, RECORD_MAGIC, RegionState, VOLUME_MAGIC, VolumeRegion, invalid_transition,
+    metadata_apply_error, metadata_decode_error, metadata_replay, overlay_extent, truncate_extents,
 };
 
 mod index;
@@ -420,8 +419,10 @@ fn apply_record(
             }
             let payload = payload
                 .ok_or_else(|| invalid_transition("missing metadata transaction payload"))?;
-            let mutations = decode_metadata_mutations(payload)?;
-            apply_metadata_mutations(regions, &mutations)?;
+            metadata_replay::apply_payload(regions, payload).map_err(|error| match error {
+                metadata_replay::ReplayError::Decode(error) => metadata_decode_error(error),
+                metadata_replay::ReplayError::Apply(error) => metadata_apply_error(&error),
+            })?;
         },
         Operation::IndexPage => {
             index::validate_index_page(header, payload)?;

@@ -20,6 +20,7 @@ use super::{AstridVolume, MAX_REGION_NAME_BYTES, VolumeMetadataMutation, VolumeR
 mod canonical_open_tests;
 mod extent_index;
 mod footer;
+mod metadata_replay;
 mod metadata_wire;
 use metadata_wire::MAX_METADATA_MUTATIONS;
 mod operation;
@@ -665,38 +666,32 @@ fn preflight_metadata_mutations<T>(
     regions: &BTreeMap<VolumeRegion, T>,
     mutations: &[VolumeMetadataMutation],
 ) -> io::Result<()> {
-    let mut touched = region_move::project_occupancy(regions, mutations, &metadata_move_step);
+    let mut touched =
+        region_move::project_occupancy(regions, mutations, &region_move::metadata_move_step);
     apply_metadata_mutations(&mut touched, mutations)
-}
-
-fn metadata_move_step(mutation: &VolumeMetadataMutation) -> region_move::MoveStep<VolumeRegion> {
-    let (kind, source, destination) = mutation.fields();
-    region_move::MoveStep {
-        source: source.clone(),
-        destination: destination.clone(),
-        replace: kind == 2,
-    }
 }
 
 fn apply_metadata_mutations<T>(
     regions: &mut BTreeMap<VolumeRegion, T>,
     mutations: &[VolumeMetadataMutation],
 ) -> io::Result<()> {
-    region_move::apply_batch(regions, mutations, metadata_move_step).map_err(|error| {
-        invalid_transition(match error {
-            region_move::BatchError::Rename(region_move::MoveError::Destination) => {
-                "metadata rename destination exists"
-            },
-            region_move::BatchError::Rename(region_move::MoveError::Source) => {
-                "metadata rename source is absent"
-            },
-            region_move::BatchError::Replace(region_move::MoveError::Destination) => {
-                "metadata replace destination is absent"
-            },
-            region_move::BatchError::Replace(region_move::MoveError::Source) => {
-                "metadata replace source is absent"
-            },
-        })
+    region_move::apply_metadata(regions, mutations).map_err(|error| metadata_apply_error(&error))
+}
+
+fn metadata_apply_error(error: &region_move::BatchError) -> io::Error {
+    invalid_transition(match error {
+        region_move::BatchError::Rename(region_move::MoveError::Destination) => {
+            "metadata rename destination exists"
+        },
+        region_move::BatchError::Rename(region_move::MoveError::Source) => {
+            "metadata rename source is absent"
+        },
+        region_move::BatchError::Replace(region_move::MoveError::Destination) => {
+            "metadata replace destination is absent"
+        },
+        region_move::BatchError::Replace(region_move::MoveError::Source) => {
+            "metadata replace source is absent"
+        },
     })
 }
 
@@ -712,8 +707,10 @@ fn encode_metadata_mutations(mutations: &[VolumeMetadataMutation]) -> io::Result
         })
 }
 
-fn decode_metadata_mutations(bytes: &[u8]) -> io::Result<Vec<VolumeMetadataMutation>> {
-    metadata_wire::read_metadata(bytes, MAX_METADATA_MUTATIONS).map_err(|error| match error {
+fn metadata_decode_error(
+    error: metadata_wire::TransactionReadError<metadata_wire::MetadataFieldError>,
+) -> io::Error {
+    match error {
         metadata_wire::TransactionReadError::Count(error) => metadata_count_error(error),
         metadata_wire::TransactionReadError::CountBound => {
             invalid_transition("invalid metadata transaction count")
@@ -723,7 +720,7 @@ fn decode_metadata_mutations(bytes: &[u8]) -> io::Result<Vec<VolumeMetadataMutat
         metadata_wire::TransactionReadError::Trailing => {
             invalid_transition("metadata transaction has trailing bytes")
         },
-    })
+    }
 }
 
 fn metadata_count_error(error: crate::storage_fields::ReadError) -> io::Error {

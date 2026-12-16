@@ -40,7 +40,7 @@ pub(super) enum MetadataFieldError {
     Operation,
 }
 
-fn decode_key(bytes:&[u8]) -> (out:Result<VolumeRegion,MetadataFieldError>)
+pub(super) fn decode_key(bytes:&[u8]) -> (out:Result<VolumeRegion,MetadataFieldError>)
     ensures out.is_ok()==(region_key::portable_region_bytes(bytes@) && vstd::utf8::valid_utf8(bytes@)),
         out matches Ok(key) ==> vstd::utf8::encode_utf8(key.name())==bytes@,
 {
@@ -48,7 +48,7 @@ fn decode_key(bytes:&[u8]) -> (out:Result<VolumeRegion,MetadataFieldError>)
         |name:&str| MetadataFieldError::Name(name.to_owned()))
 }
 
-fn construct_move(kind:u8,source:VolumeRegion,destination:VolumeRegion)
+pub(super) fn construct_move(kind:u8,source:VolumeRegion,destination:VolumeRegion)
     -> (out:Result<VolumeMetadataMutation,MetadataFieldError>)
     ensures out.is_ok()==(kind==1 || kind==2),
         out matches Ok(item) ==> item.fields_spec()==(kind,&source,&destination),
@@ -61,7 +61,9 @@ fn construct_move(kind:u8,source:VolumeRegion,destination:VolumeRegion)
 
 pub(super) fn read_metadata(bytes:&[u8],max_count:usize)
     -> (out:Result<Vec<VolumeMetadataMutation>,TransactionReadError<MetadataFieldError>>)
-    ensures out matches Ok(items) ==> 0<items.len()<=max_count,
+    ensures out matches Ok(items) ==> 0<items.len()<=max_count
+        && exists|ends:Seq<usize>| #[trigger] move_list(bytes@,items@,ends,&decode_key,construct_move)
+            && ends.last()==bytes.len(),
 {
     read_transaction(bytes,max_count,decode_key,construct_move)
 }

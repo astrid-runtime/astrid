@@ -1,4 +1,10 @@
 //! Namespace transition shared by standalone records and metadata transactions.
+#[cfg(not(verus_keep_ghost))]
+use crate::volume::{VolumeMetadataMutation, VolumeRegion};
+#[cfg(verus_keep_ghost)]
+use crate::{
+    hosted_volume_metadata_mutation::VolumeMetadataMutation, hosted_volume_region_key::VolumeRegion,
+};
 use std::collections::BTreeMap;
 use vstd::prelude::*;
 
@@ -75,6 +81,66 @@ pub(super) struct MoveStep<K> {
     pub(super) replace: bool,
 }
 
+/// Live preflight and replay use the same decoded operation and region names.
+pub(super) fn metadata_move_step(item:&VolumeMetadataMutation) -> (step:MoveStep<VolumeRegion>)
+    ensures step.replace==(item.fields_spec().0==2),
+        step.source.name()==item.fields_spec().1.name(),
+        step.destination.name()==item.fields_spec().2.name(),
+{
+    let (kind,source,destination)=item.fields();
+    MoveStep {source:source.copy_key(),destination:destination.copy_key(),replace:kind==2}
+}
+
+pub(super) fn apply_metadata<V>(regions:&mut BTreeMap<VolumeRegion,V>,entries:&[VolumeMetadataMutation])
+    -> (out:Result<(),BatchError>)
+    requires vstd::std_specs::btree::btree_map_inv(old(regions)),
+        vstd::laws_cmp::obeys_cmp::<VolumeRegion>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<VolumeRegion>(),
+    ensures vstd::std_specs::btree::btree_map_inv(final(regions)),
+        exists|states:Seq<Map<VolumeRegion,V>>| #[trigger] batch_trace(entries@,states,old(regions)@,metadata_move_step)
+            && states.last()==final(regions)@
+            && (out.is_ok() ==> states.len()==entries.len()+1)
+            && metadata_trace(entries@,states),
+{
+    let out=apply_batch(regions,entries,metadata_move_step);
+    proof {
+        let states=choose|states:Seq<Map<VolumeRegion,V>>|
+            #[trigger] batch_trace(entries@,states,old(regions)@,metadata_move_step)
+            && states.last()==regions@ && (out.is_ok() ==> states.len()==entries.len()+1);
+        assert forall|i:int| 0<=i<states.len()-1 implies
+            #[trigger] metadata_edge(&entries@[i],states[i],states[i+1]) by {
+            assert(batch_edge(&entries@[i],states[i],states[i+1],metadata_move_step));
+            let step=choose|step:MoveStep<VolumeRegion>| #[trigger] metadata_move_step.ensures((&entries@[i],),step)
+                && states[i].contains_key(step.source)
+                && states[i].contains_key(step.destination)==step.replace
+                && states[i+1]==states[i].remove(step.source).insert(step.destination,states[i][step.source]);
+            assert(metadata_move_step.ensures((&entries@[i],),step));
+            assert(exists|source:VolumeRegion,destination:VolumeRegion|
+                source.name()==entries@[i].fields_spec().1.name()
+                && destination.name()==entries@[i].fields_spec().2.name()
+                && states[i].contains_key(source)
+                && states[i].contains_key(destination)==(entries@[i].fields_spec().0==2)
+                && states[i+1]==states[i].remove(source).insert(destination,states[i][source]));
+        }
+        assert(metadata_trace(entries@,states));
+    }
+    out
+}
+
+/// Each resulting map moves the value from the decoded source to destination.
+pub(super) open spec fn metadata_edge<V>(
+    item:&VolumeMetadataMutation,before:Map<VolumeRegion,V>,after:Map<VolumeRegion,V>,
+) -> bool {
+    exists|source:VolumeRegion,destination:VolumeRegion| source.name()==item.fields_spec().1.name()
+        && destination.name()==item.fields_spec().2.name()
+        && before.contains_key(source)
+        && before.contains_key(destination)==(item.fields_spec().0==2)
+        && after==before.remove(source).insert(destination,before[source])
+}
+
+pub(super) open spec fn metadata_trace<V>(items:Seq<VolumeMetadataMutation>,states:Seq<Map<VolumeRegion,V>>) -> bool {
+    forall|i:int| 0<=i<states.len()-1 ==> #[trigger] metadata_edge(&items[i],states[i],states[i+1])
+}
+
 pub(super) enum BatchError { Rename(MoveError), Replace(MoveError) }
 
 pub(super) open spec fn batch_trace<T,K,V,F:Fn(&T)->MoveStep<K>>(
@@ -148,6 +214,7 @@ proof fn lift_preflight<T,K,V,F:Fn(&T)->MoveStep<K>>(
     let prior=states.drop_last();
     assert forall|i:int| 0<=i<prior.len()-1 implies
         #[trigger] batch_edge(&entries[i],prior[i],prior[i+1],describe) by {
+        assert(prior.len()+1==states.len());
         assert(prior[i]==states[i] && prior[i+1]==states[i+1]);
     }
     let lifted_prior=lift_preflight(entries,prior,projection,full,names,describe);
@@ -170,10 +237,15 @@ proof fn lift_preflight<T,K,V,F:Fn(&T)->MoveStep<K>>(
             assert(lifted[at]==before && lifted[at+1]==after);
         }
     }
+    assert(lifted.last()==after);
     assert forall|name:K| !names.contains(name) implies #[trigger] lifted.last().contains_key(name)==full.contains_key(name)
         && (full.contains_key(name) ==> lifted.last()[name]==full[name]) by {
         assert(name!=step.source && name!=step.destination);
         assert(before.contains_key(name)==full.contains_key(name));
+        if full.contains_key(name) {
+            assert(before[name]==full[name]);
+            assert(after[name]==before[name]);
+        }
     }
     lifted
 }

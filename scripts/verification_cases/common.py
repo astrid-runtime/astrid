@@ -63,6 +63,7 @@ INPUTS = [
     Path("verification/hosted_volume_append_crash.rs"),
     Path("crates/astrid-storage/src/volume/hosted/operation.rs"),
     Path("crates/astrid-storage/src/volume/hosted/metadata_wire.rs"),
+    Path("crates/astrid-storage/src/volume/hosted/metadata_replay.rs"),
     Path("crates/astrid-storage/src/volume/metadata_mutation.rs"),
     Path("crates/astrid-storage/src/volume/region_key.rs"),
     Path("crates/astrid-storage/src/volume/region_key/utf8.rs"),

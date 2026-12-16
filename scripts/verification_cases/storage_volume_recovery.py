@@ -453,6 +453,12 @@ def consumer_defects():
                                "destination:source.journal_bytes()"),
     )
     yield (
+        "volume metadata replay applies an empty batch instead of the decoded entries",
+        Path("crates/astrid-storage/src/volume/hosted/metadata_replay.rs"),
+        lambda s: replace_once(s, "match region_move::apply_metadata(regions,&items) {",
+                               "match region_move::apply_metadata(regions,&[]) {"),
+    )
+    yield (
         "volume metadata passes the source bytes to the destination decoder",
         Path("crates/astrid-storage/src/volume/hosted/metadata_wire.rs"),
         lambda s: replace_once(s, "    let destination_result=decode(second);",

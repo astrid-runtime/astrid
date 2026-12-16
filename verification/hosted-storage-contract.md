@@ -250,6 +250,10 @@ interval, and hands those bytes to the selected record's checksum callback.
 The retained-record proof uses the same span reader. Repeated interrupted appends preserve an
 acknowledged prefix if each retry starts beyond it. The native file adapter
 and crash evidence still have to establish those retention contracts.
+For an authenticated metadata payload, the native replay helper now links the
+complete wire decode to the ordered namespace transition trace. Its move
+descriptor preserves both decoded names and the exact rename or replace policy,
+and a decode error leaves the candidate namespace untouched.
 Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
