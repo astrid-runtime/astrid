@@ -294,18 +294,25 @@ def consumer_defects():
         footer,
         lambda s: replace_once(s, "        replay(committed_end)", "        replay(offset)"),
     )
+    volume_record = footer.with_suffix("") / "record.rs"
     yield (
         "volume recovery uses the record end as the payload start",
-        footer,
+        volume_record,
         lambda s: replace_once(s, "payload_offset:offset.checked_add(header_len)?",
                                "payload_offset:offset.checked_add(total)?"),
     )
     yield (
         "volume recovery releases record bytes without checking the checksum",
-        footer,
+        volume_record,
         lambda s: replace_once(s,
             "Err(error)=>Err(PayloadReadError::Verify(error)),",
             "Err(_)=>Ok(payload),"),
+    )
+    yield (
+        "volume streamed checksum repeats the first payload chunk",
+        volume_record,
+        lambda s: replace_once(s, "let offset=start.saturating_add(consumed);",
+                               "let offset=start;"),
     )
     yield (
         "volume footer decodes a checkpoint at a different offset",
