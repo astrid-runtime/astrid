@@ -204,6 +204,11 @@ def consumer_defects():
             "    if position!=limit {\n        return Err(CatalogueError::TrailingBytes);\n    }\n",
             ""),
     )
+    yield (
+        "volume snapshot region header drops its decoded extent count",
+        Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
+        lambda s: replace_once(s, "    Ok((length,count))", "    Ok((length,0))"),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),

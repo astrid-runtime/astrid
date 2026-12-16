@@ -190,6 +190,50 @@ pub(super) fn read_snapshot_extents(
     Ok(extents)
 }
 
+/// Read the exact length-prefixed name before validating its text.
+pub(super) fn read_snapshot_name<'a>(
+    bytes:&'a [u8],cursor:&mut usize,
+) -> (out:Result<&'a [u8],ReadError>)
+    ensures ({
+        let at=*old(cursor) as int;
+        let length=vstd::bytes::spec_u16_from_le_bytes(bytes@.subrange(at,at+2));
+        &&& out.is_ok() == (at+2+length<=bytes.len())
+        &&& out matches Ok(name) ==> name@==bytes@.subrange(at+2,at+2+length)
+            && *final(cursor) as int==at+2+length
+    }),
+{
+    let length=u16::from_le_bytes(storage_fields::fixed::<2>(bytes,cursor)?);
+    let length=usize::from(length);
+    storage_fields::take(bytes,cursor,length)
+}
+
+/// Read one little-endian count from the snapshot.
+pub(super) fn read_snapshot_count(bytes:&[u8],cursor:&mut usize)
+    -> (out:Result<u32,ReadError>)
+    ensures out.is_ok()==(*old(cursor) as int+4<=bytes.len()),
+        out matches Ok(count) ==> *final(cursor) as int==*old(cursor) as int+4
+            && count==vstd::bytes::spec_u32_from_le_bytes(
+                bytes@.subrange(*old(cursor) as int,*final(cursor) as int)),
+{
+    Ok(u32::from_le_bytes(storage_fields::fixed::<4>(bytes,cursor)?))
+}
+
+/// Recover the logical length followed by the extent count from the same header.
+pub(super) fn read_snapshot_region_shape(bytes:&[u8],cursor:&mut usize)
+    -> (out:Result<(u64,u32),ReadError>)
+    ensures ({
+        let at=*old(cursor) as int;
+        &&& out.is_ok()==(at+12<=bytes.len())
+        &&& out matches Ok((length,count)) ==> *final(cursor) as int==at+12
+            && length==vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(at,at+8))
+            && count==vstd::bytes::spec_u32_from_le_bytes(bytes@.subrange(at+8,at+12))
+    }),
+{
+    let length=u64::from_le_bytes(storage_fields::fixed::<8>(bytes,cursor)?);
+    let count=read_snapshot_count(bytes,cursor)?;
+    Ok((length,count))
+}
+
 pub(super) enum CatalogueError<E> {
     Region(E),
     Duplicate,

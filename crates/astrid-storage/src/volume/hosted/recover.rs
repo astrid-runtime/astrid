@@ -827,35 +827,6 @@ fn footer_checksum(prefix: &[u8; 32]) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
-fn read_u16(bytes: &[u8], cursor: &mut usize) -> io::Result<u16> {
-    Ok(u16::from_le_bytes(read_array::<2>(take(
-        bytes, cursor, 2,
-    )?)?))
-}
-
-fn read_u32(bytes: &[u8], cursor: &mut usize) -> io::Result<u32> {
-    Ok(u32::from_le_bytes(read_array::<4>(take(
-        bytes, cursor, 4,
-    )?)?))
-}
-
-fn read_u64(bytes: &[u8], cursor: &mut usize) -> io::Result<u64> {
-    Ok(u64::from_le_bytes(read_array::<8>(take(
-        bytes, cursor, 8,
-    )?)?))
-}
-
-fn take<'a>(bytes: &'a [u8], cursor: &mut usize, length: usize) -> io::Result<&'a [u8]> {
-    let end = cursor
-        .checked_add(length)
-        .ok_or_else(|| invalid_transition("snapshot cursor overflow"))?;
-    let value = bytes
-        .get(*cursor..end)
-        .ok_or_else(|| invalid_transition("truncated commit snapshot"))?;
-    *cursor = end;
-    Ok(value)
-}
-
 fn read_array<const N: usize>(bytes: &[u8]) -> io::Result<[u8; N]> {
     bytes
         .try_into()

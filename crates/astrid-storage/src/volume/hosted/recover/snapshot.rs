@@ -1,10 +1,14 @@
 //! Canonical legacy extent-map snapshot encoding and validation.
 
-use super::region_create::{CatalogueError, read_snapshot_catalogue};
+use super::region_create::{
+    CatalogueError, SnapshotExtentError, read_snapshot_catalogue, read_snapshot_count,
+    read_snapshot_extents, read_snapshot_name, read_snapshot_region_shape,
+};
 use super::{
     BTreeMap, MAX_COMMIT_SNAPSHOT_BYTES, RegionState, SNAPSHOT_MAGIC, VolumeRegion,
-    invalid_transition, read_u16, read_u32, read_u64, take,
+    invalid_transition,
 };
+use crate::storage_fields::ReadError;
 use std::io;
 
 /// Exact encoded namespace size, without allocating the snapshot. This is
@@ -73,8 +77,9 @@ pub(super) fn decode_region_snapshot(
         return Err(invalid_transition("invalid commit snapshot magic"));
     }
     let mut cursor = SNAPSHOT_MAGIC.len();
-    let region_count = usize::try_from(read_u32(payload, &mut cursor)?)
-        .map_err(|_| invalid_transition("commit snapshot region count overflow"))?;
+    let region_count =
+        usize::try_from(read_snapshot_count(payload, &mut cursor).map_err(snapshot_read_error)?)
+            .map_err(|_| invalid_transition("commit snapshot region count overflow"))?;
     read_snapshot_catalogue(cursor, region_count, payload.len(), |cursor| {
         decode_region(payload, cursor, physical_limit)
     })
@@ -90,33 +95,19 @@ fn decode_region(
     mut cursor: usize,
     physical_limit: u64,
 ) -> io::Result<(VolumeRegion, RegionState, usize)> {
-    let name_length = usize::from(read_u16(payload, &mut cursor)?);
-    let name = take(payload, &mut cursor, name_length)?;
+    let name = read_snapshot_name(payload, &mut cursor).map_err(snapshot_read_error)?;
     let name = std::str::from_utf8(name)
         .map_err(|_| invalid_transition("commit snapshot region is not UTF-8"))?;
     let region = VolumeRegion::new(name.to_owned())?;
-    let length = read_u64(payload, &mut cursor)?;
-    let extent_count = usize::try_from(read_u32(payload, &mut cursor)?)
+    let (length, count) =
+        read_snapshot_region_shape(payload, &mut cursor).map_err(snapshot_read_error)?;
+    let extent_count = usize::try_from(count)
         .map_err(|_| invalid_transition("commit snapshot extent count overflow"))?;
-    let extents = super::region_create::read_snapshot_extents(
-        payload,
-        &mut cursor,
-        extent_count,
-        length,
-        physical_limit,
-    )
-    .map_err(|error| {
-        use super::region_create::SnapshotExtentError;
-        match error {
-            SnapshotExtentError::Read(crate::storage_fields::ReadError::Overflow(_)) => {
-                invalid_transition("snapshot cursor overflow")
-            },
-            SnapshotExtentError::Read(crate::storage_fields::ReadError::Truncated) => {
-                invalid_transition("truncated commit snapshot")
-            },
+    let extents = read_snapshot_extents(payload, &mut cursor, extent_count, length, physical_limit)
+        .map_err(|error| match error {
+            SnapshotExtentError::Read(error) => snapshot_read_error(error),
             SnapshotExtentError::Invalid => invalid_transition("invalid commit snapshot extent"),
-        }
-    })?;
+        })?;
     Ok((
         region,
         RegionState {
@@ -126,4 +117,11 @@ fn decode_region(
         },
         cursor,
     ))
+}
+
+fn snapshot_read_error(error: ReadError) -> io::Error {
+    match error {
+        ReadError::Overflow(_) => invalid_transition("snapshot cursor overflow"),
+        ReadError::Truncated => invalid_transition("truncated commit snapshot"),
+    }
 }
