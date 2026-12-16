@@ -1,8 +1,8 @@
 //! Checked region updates during container replay.
 #[cfg(not(verus_keep_ghost))]
-use super::super::Extent;
+use super::super::reclaim_region::{Extent, RegionState, legacy_region_state};
 #[cfg(verus_keep_ghost)]
-use crate::hosted_volume_reclaim_region::Extent;
+use crate::hosted_volume_reclaim_region::{Extent, RegionState, legacy_region_state};
 use crate::storage_fields::{self, ReadError};
 use std::collections::BTreeMap;
 use vstd::prelude::*;
@@ -439,6 +439,64 @@ pub(super) fn read_snapshot_regions<'a,K:Ord,V,E,N,B>(
             catalogue_matches(regions@,keys,values,positions,cursor,limit,count,decoder);
         reveal(snapshot_catalogue_matches);
         assert(snapshot_catalogue_matches(bytes@,cursor,count,regions@,keys,positions,name_key,build_region));
+    }
+    Ok(regions)
+}
+
+pub(super) open spec fn legacy_catalogue_matches<'a,K,Page,E,N>(
+    bytes:Seq<u8>,cursor:usize,count:usize,regions:Map<K,RegionState<Page>>,keys:Seq<K>,
+    positions:Seq<usize>,name_key:N,
+) -> bool
+    where N:Fn(&'a [u8])->Result<K,E>,
+{
+    keys.len()==count && positions.len()==count+1 && keys.no_duplicates()
+    && positions[0]==cursor && positions[count as int]==bytes.len()
+    && (forall|i:int| 0<=i<count ==> regions.contains_key(#[trigger] keys[i])
+        && legacy_region_matches(bytes,positions[i],keys[i],regions[keys[i]],positions[i+1],name_key))
+    && (forall|key:K| #[trigger] regions.contains_key(key) ==> keys.contains(key))
+}
+
+pub(super) open spec fn legacy_region_matches<'a,K,Page,E,N>(
+    bytes:Seq<u8>,at:usize,key:K,region:RegionState<Page>,next:usize,name_key:N,
+) -> bool
+    where N:Fn(&'a [u8])->Result<K,E>,
+{
+    &&& region.root is None && region.base_limit==0
+    &&& (exists|name:&'a [u8]|
+        #[trigger] snapshot_region_matches(bytes,at,next,name@,region.length,region.extents@)
+        && name_key.ensures((name,),Ok(key)))
+}
+
+/// Restore the concrete state used by production replay from the verified catalogue.
+pub(super) fn read_legacy_snapshot_regions<'a,K:Ord,Page,E,N>(
+    bytes:&'a [u8],cursor:usize,count:usize,physical_limit:u64,name_key:N,
+) -> (out:Result<BTreeMap<K,RegionState<Page>>,CatalogueError<SnapshotRegionError<E>>>)
+    where N:Fn(&'a [u8])->Result<K,E>+Copy,
+    requires cursor<=bytes.len(),
+        vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+        forall|name:&'a [u8]| #[trigger] name_key.requires((name,)),
+    ensures out matches Ok(regions) ==> exists|keys:Seq<K>,positions:Seq<usize>|
+        #[trigger] legacy_catalogue_matches(bytes@,cursor,count,regions@,keys,positions,name_key),
+{
+    let build=|length:u64,extents:BTreeMap<u64,Extent>| -> (state:RegionState<Page>)
+        ensures state.length==length, state.extents@==extents@, state.root is None, state.base_limit==0,
+    { legacy_region_state(length,extents) };
+    let regions=read_snapshot_regions(bytes,cursor,count,physical_limit,name_key,build)?;
+    proof {
+        let (keys,positions)=choose|keys:Seq<K>,positions:Seq<usize>|
+            snapshot_catalogue_matches(bytes@,cursor,count,regions@,keys,positions,name_key,build);
+        assert forall|i:int| 0<=i<count implies legacy_region_matches(
+            bytes@,positions[i],#[trigger] keys[i],regions@[keys[i]],positions[i+1],name_key)
+        by {
+            let key=keys[i];
+            let state=regions@[key];
+            let (name,length,extents)=choose|name:&'a [u8],length:u64,extents:BTreeMap<u64,Extent>|
+                snapshot_region_matches(bytes@,positions[i],positions[i+1],name@,length,extents@)
+                && name_key.ensures((name,),Ok(key))
+                && build.ensures((length,extents),state);
+            assert(snapshot_region_matches(bytes@,positions[i],positions[i+1],name@,state.length,state.extents@));
+        }
+        assert(legacy_catalogue_matches(bytes@,cursor,count,regions@,keys,positions,name_key));
     }
     Ok(regions)
 }

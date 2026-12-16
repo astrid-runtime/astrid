@@ -153,6 +153,27 @@ pub(super) struct Extent {
     pub(super) physical_offset:u64,
 }
 
+/// Mutable logical region state shared by legacy and paged recovery.
+#[derive(Debug)]
+pub(super) struct RegionState<Page> {
+    pub(super) length: u64,
+    // Legacy namespaces retain their map here until conversion. Paged
+    // namespaces retain only writes since their last bounded checkpoint.
+    pub(super) extents: BTreeMap<u64,Extent>,
+    pub(super) root: Option<Page>,
+    // A truncate permanently clips the old base, even after logical regrowth.
+    pub(super) base_limit: u64,
+}
+
+/// Install the decoded legacy map without carrying a paged base.
+pub(super) fn legacy_region_state<Page>(length:u64,extents:BTreeMap<u64,Extent>)
+    -> (state:RegionState<Page>)
+    ensures state.length==length, state.extents@==extents@,
+        state.root is None, state.base_limit==0,
+{
+    RegionState {length,extents,root:None,base_limit:0}
+}
+
 pub(super) open spec fn insert_fragment(rows:Map<u64,Extent>,part:Option<ReadExtent>) -> Map<u64,Extent> {
     match part {
         None=>rows,

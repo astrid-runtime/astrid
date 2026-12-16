@@ -62,15 +62,12 @@ thread_local! {
     static REMAINING_APPEND_WRITES: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
-#[derive(Debug, Default)]
-struct RegionState {
-    length: u64,
-    // Legacy namespaces retain their map here until conversion. Paged
-    // namespaces retain only writes since their last bounded checkpoint.
-    extents: BTreeMap<u64, Extent>,
-    root: Option<extent_index::reference::PageRef>,
-    // A truncate permanently clips the old base, even after logical regrowth.
-    base_limit: u64,
+type RegionState = reclaim_region::RegionState<extent_index::reference::PageRef>;
+
+impl Default for RegionState {
+    fn default() -> Self {
+        reclaim_region::legacy_region_state(0, BTreeMap::new())
+    }
 }
 
 impl Clone for RegionState {

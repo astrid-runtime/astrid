@@ -1,8 +1,8 @@
 //! Canonical legacy extent-map snapshot encoding and validation.
 
 use super::region_create::{
-    CatalogueError, SnapshotExtentError, SnapshotRegionError, read_snapshot_count,
-    read_snapshot_regions,
+    CatalogueError, SnapshotExtentError, SnapshotRegionError, read_legacy_snapshot_regions,
+    read_snapshot_count,
 };
 use super::{
     BTreeMap, MAX_COMMIT_SNAPSHOT_BYTES, RegionState, SNAPSHOT_MAGIC, VolumeRegion,
@@ -80,22 +80,11 @@ pub(super) fn decode_region_snapshot(
     let region_count =
         usize::try_from(read_snapshot_count(payload, &mut cursor).map_err(snapshot_read_error)?)
             .map_err(|_| invalid_transition("commit snapshot region count overflow"))?;
-    read_snapshot_regions(
-        payload,
-        cursor,
-        region_count,
-        physical_limit,
-        |name| {
-            let name = std::str::from_utf8(name)
-                .map_err(|_| invalid_transition("commit snapshot region is not UTF-8"))?;
-            VolumeRegion::new(name.to_owned())
-        },
-        |length, extents| RegionState {
-            length,
-            extents,
-            ..RegionState::default()
-        },
-    )
+    read_legacy_snapshot_regions(payload, cursor, region_count, physical_limit, |name| {
+        let name = std::str::from_utf8(name)
+            .map_err(|_| invalid_transition("commit snapshot region is not UTF-8"))?;
+        VolumeRegion::new(name.to_owned())
+    })
     .map_err(|error| match error {
         CatalogueError::Region(error) => match error {
             SnapshotRegionError::Read(error)
