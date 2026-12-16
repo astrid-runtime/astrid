@@ -1,8 +1,8 @@
 //! Canonical legacy extent-map snapshot encoding and validation.
 
 use super::region_create::{
-    CatalogueError, SnapshotExtentError, SnapshotRegionError, encode_snapshot_extent,
-    read_legacy_snapshot_with_names, read_snapshot_count,
+    CatalogueError, SnapshotExtentError, SnapshotRegionError, append_snapshot_region_header,
+    encode_snapshot_extent, read_legacy_snapshot_with_names, read_snapshot_count,
 };
 use super::{
     BTreeMap, MAX_COMMIT_SNAPSHOT_BYTES, RegionState, SNAPSHOT_MAGIC, VolumeRegion,
@@ -50,10 +50,13 @@ pub(in crate::volume::hosted) fn encode_region_snapshot(
             .map_err(|_| invalid_transition("commit snapshot region name too long"))?;
         let extent_count = u32::try_from(state.extents.len())
             .map_err(|_| invalid_transition("too many extents in commit snapshot"))?;
-        output.extend_from_slice(&name_len.to_le_bytes());
-        output.extend_from_slice(name);
-        output.extend_from_slice(&state.length.to_le_bytes());
-        output.extend_from_slice(&extent_count.to_le_bytes());
+        append_snapshot_region_header(
+            &mut output,
+            name,
+            name_len.to_le_bytes(),
+            state.length,
+            extent_count.to_le_bytes(),
+        );
         for (start, extent) in &state.extents {
             output.extend_from_slice(&encode_snapshot_extent(
                 *start,

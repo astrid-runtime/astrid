@@ -170,6 +170,20 @@ pub(super) fn read_snapshot_extent(
     Ok((start,end,physical))
 }
 
+/// Append the encoded region name and shape in the legacy checkpoint order.
+pub(super) fn append_snapshot_region_header(
+    output:&mut Vec<u8>,name:&[u8],name_len:[u8;2],length:u64,count:[u8;4],
+)
+    ensures final(output)@==old(output)@+name_len@+name@
+        +vstd::bytes::spec_u64_to_le_bytes(length)+count@,
+{
+    output.extend_from_slice(&name_len);
+    output.extend_from_slice(name);
+    output.extend_from_slice(&crate::storage_words::little_endian(length));
+    output.extend_from_slice(&count);
+    assert(output@ =~= old(output)@+name_len@+name@+vstd::bytes::spec_u64_to_le_bytes(length)+count@);
+}
+
 /// Encode one full legacy checkpoint extent, in the decoder's field order.
 pub(super) fn encode_snapshot_extent(start:u64,end:u64,physical:u64) -> (row:[u8;24])
     ensures row@==vstd::bytes::spec_u64_to_le_bytes(start)
