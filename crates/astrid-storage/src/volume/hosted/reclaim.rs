@@ -11,7 +11,8 @@ use std::sync::{Mutex, OnceLock};
 use fs2::FileExt as _;
 
 use super::reclaim_region::{
-    RecoveryArtifact, finish_name_publication, promote_locked, select_artifact,
+    RecoveryArtifact, SwapError, finish_name_publication, promote_locked, publish_prepared,
+    select_artifact,
 };
 use super::{
     ContainerState, HostedFileVolume, Operation, RegionState, VOLUME_MAGIC, overlay_extent,
@@ -251,27 +252,32 @@ pub(super) fn reclaim_locked(
         }
     }
     HostedFileVolume::make_durable(&mut rebuilt)?;
-    rebuilt.file.sync_all()?;
-    rebuilt.file.try_lock_exclusive()?;
-    run_test_swap_hook(path);
     // Both inode handles stay locked through publication. Unix replacement is
-    // atomic; Windows uses durable staged moves with a mandatory restore on
-    // failure. Open verifies inode identity before recovery or cleanup. After success,
-    // install state before any further fallible operation.
-    #[cfg(windows)]
-    if let Err(error) = publish(&temporary, path, state, &rebuilt.file) {
-        if super::open::require_current(&rebuilt.file, path).is_ok() {
-            // The move happened but its durability barrier failed. Adopt the
-            // current locked descriptor, preserve the error, and require a
-            // successful publication flush before any later acknowledgement.
-            rebuilt.flush_state = super::FlushState::Required;
-            rebuilt.publication_pending = true;
-            *state = rebuilt;
-        }
-        return Err(error);
+    // atomic. Windows uses durable staged moves with a mandatory restore on
+    // failure, and can move the file before reporting a flush error.
+    match publish_prepared(
+        &rebuilt.file,
+        File::sync_all,
+        fs2::FileExt::try_lock_exclusive,
+        |file| {
+            run_test_swap_hook(path);
+            publish(&temporary, path, state, file)
+        },
+    ) {
+        Ok(()) => {},
+        Err(SwapError::Prepare(error)) => return Err(error),
+        Err(SwapError::Publish(error)) => {
+            #[cfg(windows)]
+            if super::open::require_current(&rebuilt.file, path).is_ok() {
+                // Require a successful publication flush before acknowledging.
+                rebuilt.flush_state = super::FlushState::Required;
+                rebuilt.publication_pending = true;
+                *state = rebuilt;
+            }
+            return Err(error);
+        },
     }
-    #[cfg(not(windows))]
-    publish(&temporary, path, state, &rebuilt.file)?;
+    // Install the newly active handle before any further fallible operation.
     rebuilt.flush_state = super::FlushState::Required;
     rebuilt.publication_pending = true;
     *state = rebuilt;

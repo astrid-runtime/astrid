@@ -47,6 +47,36 @@ pub(super) fn finish_name_publication<E,S,C>(pending:&mut bool,sync:S,cleanup:C)
     Ok(())
 }
 
+pub(super) enum SwapError<E> { Prepare(E), Publish(E) }
+
+/// Submit the staged handle for publication only after syncing and locking it.
+pub(super) fn publish_prepared<T,E,S,L,P>(file:&T,sync:S,lock:L,publish:P)
+    -> (out:Result<(),SwapError<E>>)
+    where S:FnOnce(&T)->Result<(),E>, L:FnOnce(&T)->Result<(),E>, P:FnOnce(&T)->Result<(),E>,
+    requires sync.requires((file,)), lock.requires((file,)), publish.requires((file,)),
+    ensures match out {
+        Ok(())=>sync.ensures((file,),Ok(())) && lock.ensures((file,),Ok(()))
+            && publish.ensures((file,),Ok(())),
+        Err(SwapError::Prepare(error))=>sync.ensures((file,),Err(error))
+            || (sync.ensures((file,),Ok(())) && lock.ensures((file,),Err(error))),
+        Err(SwapError::Publish(error))=>sync.ensures((file,),Ok(()))
+            && lock.ensures((file,),Ok(())) && publish.ensures((file,),Err(error)),
+    },
+{
+    match sync(file) {
+        Ok(_value)=>{ assert(_value==()); },
+        Err(error)=>return Err(SwapError::Prepare(error)),
+    }
+    match lock(file) {
+        Ok(_value)=>{ assert(_value==()); },
+        Err(error)=>return Err(SwapError::Prepare(error)),
+    }
+    match publish(file) {
+        Ok(_value)=>{ assert(_value==()); Ok(()) },
+        Err(error)=>Err(SwapError::Publish(error)),
+    }
+}
+
 pub(super) enum RecoveryArtifact { Active, Previous, Temporary, Create }
 
 /// Carry the selected handle through locking, path validation and promotion.
