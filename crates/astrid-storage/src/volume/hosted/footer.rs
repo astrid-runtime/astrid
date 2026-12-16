@@ -593,6 +593,37 @@ pub(super) fn read<R,E,H>(offset:u64,physical_len:u64,first:u64,read_at:R,hash:H
     Ok(admit(&bytes,offset,first,hash))
 }
 
+/// Select the last complete footer-sized interval without reading past EOF.
+pub(super) fn eof_footer_offset(physical_len:u64) -> (out:Option<u64>)
+    ensures out.is_some()==(physical_len>=WIDTH),
+        out matches Some(offset) ==> offset as int+WIDTH==physical_len,
+{
+    physical_len.checked_sub(WIDTH as u64)
+}
+
+/// A short footer suffix cannot publish the selected record boundary.
+/// At its actual start the reader has too few bytes. At the EOF candidate,
+/// an admitted footer must instead declare that earlier candidate offset.
+pub(super) proof fn partial_footer_cannot_publish<R,E,H>(
+    record_end:u64,physical_len:u64,first:u64,read_at:R,hash:H,
+    boundary_read:Result<Option<Boundary>,E>, eof_read:Result<Option<Boundary>,E>,
+)
+    where R:FnOnce(u64)->Result<[u8;WIDTH],E>, H:FnOnce(&[u8;32])->[u8;32],
+    requires
+        record_end<=physical_len,
+        (physical_len as int)<record_end as int+WIDTH,
+        physical_len>=WIDTH,
+        read.ensures((record_end,physical_len,first,read_at,hash),boundary_read),
+        read.ensures(((physical_len as int-WIDTH) as u64,physical_len,first,read_at,hash),eof_read),
+    ensures
+        boundary_read matches Ok(None),
+        eof_read matches Ok(Some(b)) ==> b.end<record_end,
+{
+    let candidate=(physical_len as int-WIDTH) as u64;
+    assert(candidate as int+WIDTH==physical_len);
+    assert(candidate<record_end);
+}
+
 pub(super) enum TailError { Sequence, Overflow, Extent }
 
 pub(super) enum ReplayError<E> { Boundary(TailError), Apply(E) }

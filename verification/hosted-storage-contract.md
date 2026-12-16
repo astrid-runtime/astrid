@@ -78,7 +78,11 @@ On retry, the native pending boundary avoids a second commit append.
 The checked footer writer preserves every byte in the selected record prefix
 on success and on any truncate, seek, or append error under the output
 contract. Induction preserves the same prefix across any finite sequence of
-footer attempts at the retained boundary.
+footer attempts at the retained boundary. The checked footer reader rejects
+a short suffix at that boundary. If EOF offers a different complete candidate
+while the new suffix is short, any accepted candidate must declare its own
+earlier physical offset. This prevents a partial footer from publishing the
+new record boundary.
 This ordering relies on a successful host flush persisting the record prefix;
 the filesystem and device refinement remains open.
 

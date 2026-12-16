@@ -124,12 +124,9 @@ impl footer::Output for File {
 
 fn recover_from_footer(file: &File) -> io::Result<Option<Recovery>> {
     let physical_len = file.metadata()?.len();
-    if physical_len < FOOTER_BYTES as u64 {
+    let Some(footer_offset) = footer::eof_footer_offset(physical_len) else {
         return Ok(None);
-    }
-    let footer_offset = physical_len
-        .checked_sub(FOOTER_BYTES as u64)
-        .ok_or_else(|| io::Error::other("volume footer offset underflow"))?;
+    };
     recover_footer_at(file, footer_offset, physical_len, true)
 }
 
