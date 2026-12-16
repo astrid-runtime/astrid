@@ -395,25 +395,68 @@ fn refuse_missing_mount_management<L>(
     (live, revoke)
 }
 
-// Connect first publication to the subsequent old-ID lookup. The registry
-// adapter must agree that insertion at a distinct key preserves absence.
-fn fresh_mount_publication_preserves_old_management_refusal<L, Insert, Start, Lookup, Authorize>(
+// A restored registry begins empty. Publishing any number of different
+// keys leaves the retired key absent, regardless of replacement order.
+spec fn publish_mount_keys<L>(mounts: Map<u64,L>, published: Seq<(u64,L)>) -> Map<u64,L>
+    decreases published.len(),
+{
+    if published.len() == 0 {
+        mounts
+    } else {
+        let (key, mount) = published.last();
+        publish_mount_keys(mounts,published.drop_last()).insert(key,mount)
+    }
+}
+
+proof fn distinct_mount_publications_preserve_absence<L>(
+    mounts: Map<u64,L>, published: Seq<(u64,L)>, retired: u64,
+)
+    requires !mounts.contains_key(retired),
+        forall|i: int| 0 <= i < published.len() ==> (#[trigger] published[i]).0 != retired,
+    ensures !publish_mount_keys(mounts,published).contains_key(retired),
+    decreases published.len(),
+{
+    if published.len() > 0 {
+        let prefix = published.drop_last();
+        assert forall|i: int| 0 <= i < prefix.len() implies (#[trigger] prefix[i]).0 != retired by {
+            assert(prefix[i] == published[i]);
+        }
+        distinct_mount_publications_preserve_absence(mounts,prefix,retired);
+        assert(published.last() == published[published.len() - 1]);
+    }
+}
+
+// Connect publication to the subsequent old-ID lookup. The registry
+// adapter must project only keys present in the modeled registry.
+fn mount_publications_preserve_old_management_refusal<L, Insert, Start, Lookup, Authorize>(
     old_id: u64, new_id: u64, lease: L,
+    Ghost(registry): Ghost<Map<u64,L>>, Ghost(prior): Ghost<Seq<(u64,L)>>,
     insert: Insert, start: Start, lookup: Lookup, authorize: Authorize,
     missing: String, revoke_missing: String, stale: String,
 ) -> (result: (Result<L, String>, Result<L, String>))
     where Insert: FnOnce(&L), Start: FnOnce(L), Lookup: FnOnce(&u64) -> Option<L>,
         Authorize: FnOnce(L) -> Result<L, String>,
-    requires old_id != new_id, insert.requires((&lease,)),
+    requires old_id != new_id, !registry.contains_key(old_id),
+        forall|i: int| 0 <= i < prior.len() ==> (#[trigger] prior[i]).0 != old_id,
+        insert.requires((&lease,)),
         insert.ensures((&lease,), ()) ==> start.requires((lease,)),
         insert.ensures((&lease,), ()) && start.ensures((lease,), ())
             ==> lookup.requires((&old_id,)),
-        old_id != new_id && insert.ensures((&lease,), ()) && start.ensures((lease,), ())
-            ==> forall|entry: L| !lookup.ensures((&old_id,), Some(entry)),
+        insert.ensures((&lease,), ()) && start.ensures((lease,), ())
+            ==> forall|entry: L| #[trigger] lookup.ensures((&old_id,), Some(entry))
+                ==> publish_mount_keys(registry,prior.push((new_id,lease))).contains_key(old_id),
     ensures result == (Err(missing), Err(revoke_missing))
         && insert.ensures((&lease,), ()) && start.ensures((lease,), ()),
 {
     crate::mount_reservation::install_before_start(lease, insert, start);
+    proof {
+        let published = prior.push((new_id,lease));
+        assert forall|i: int| 0 <= i < published.len() implies
+            (#[trigger] published[i]).0 != old_id by {
+            if i < prior.len() { assert(published[i] == prior[i]); }
+        }
+        distinct_mount_publications_preserve_absence(registry,published,old_id);
+    }
     let observed = crate::storage_lease_requester::resolve_live_entry(&old_id, lookup, authorize);
     refuse_missing_mount_management(observed, missing, revoke_missing, stale)
 }
