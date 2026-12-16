@@ -15,6 +15,11 @@ pub struct VolumeRegion(String);
 impl VolumeRegion {
     pub closed spec fn name(&self) -> Seq<char> { self.0@ }
 
+    /// Retain the validated input exactly when creating the key.
+    fn from_validated(text:String) -> (key:Self)
+        ensures key.name()==text@,
+    { Self(text) }
+
     /// Borrow the canonical UTF-8 region name.
     #[must_use]
     pub fn as_str(&self) -> (name:&str)
@@ -27,43 +32,42 @@ impl VolumeRegion {
     { self.as_str().as_bytes() }
 }
 
-/// Convert the existing native UTF-8 parse into the logical text model.
+/// A successful recovery key retains the exact decoded text and its wire bytes.
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn parse_journal_text<'a,E,P,M>(bytes:&'a [u8],parse:P,mismatch:M)
-    -> (out:Result<&'a str,E>)
-    where P:FnOnce(&'a [u8])->Result<&'a str,E>, M:FnOnce()->E,
+pub(crate) fn decode_region_text<'a,E,P,N,M>(
+    bytes:&'a [u8],parse:P,key_of:N,mismatch:M,
+) -> (out:Result<VolumeRegion,E>)
+    where P:FnOnce(&'a [u8])->Result<&'a str,E>, N:FnOnce(&'a str)->Result<VolumeRegion,E>,
+        M:FnOnce()->E,
     requires parse.requires((bytes,)), mismatch.requires(()),
-    ensures out matches Ok(text) ==> vstd::utf8::valid_utf8(bytes@)
-        && text@==vstd::utf8::decode_utf8(bytes@)
-        && parse.ensures((bytes,),Ok(text)),
+        forall|text:&'a str| #[trigger] parse.ensures((bytes,),Ok(text))
+            && vstd::utf8::encode_utf8(text@)==bytes@ ==> key_of.requires((text,)),
+    ensures out matches Ok(key) ==> vstd::utf8::encode_utf8(key.name())==bytes@
+        && exists|text:&'a str| #[trigger] parse.ensures((bytes,),Ok(text))
+            && text@==key.name() && text@==vstd::utf8::decode_utf8(bytes@)
+            && key_of.ensures((text,),Ok(key)),
 {
     let text=parse(bytes)?;
     if !identical_journal_bytes(text.as_bytes(),bytes) {
         return Err(mismatch());
     }
     proof {
-        assert(bytes@==vstd::utf8::encode_utf8(text@));
-        vstd::utf8::encode_utf8_valid_utf8(text@);
-        vstd::utf8::encode_utf8_decode_utf8(text@);
         assert(parse.ensures((bytes,),Ok(text)));
+        assert(vstd::utf8::encode_utf8(text@)==bytes@);
+        vstd::utf8::encode_utf8_decode_utf8(text@);
     }
-    Ok(text)
-}
-
-/// Accept a parsed key only when it represents the exact input bytes.
-#[cfg(not(target_family = "wasm"))]
-pub(crate) fn decode_journal_key<'a,E,P,M>(bytes:&'a [u8],parse:P,mismatch:M)
-    -> (out:Result<VolumeRegion,E>)
-    where P:FnOnce(&'a [u8])->Result<VolumeRegion,E>, M:FnOnce()->E,
-    requires parse.requires((bytes,)), mismatch.requires(()),
-    ensures out matches Ok(key) ==> vstd::utf8::encode_utf8(key.name())==bytes@
-        && parse.ensures((bytes,),Ok(key)),
-{
-    let key=parse(bytes)?;
-    let canonical=key.journal_bytes();
-    if !identical_journal_bytes(canonical,bytes) {
+    let key=key_of(text)?;
+    if !identical_journal_bytes(key.journal_bytes(),bytes) {
         return Err(mismatch());
     }
+    proof {
+        vstd::utf8::encode_utf8_decode_utf8(key.name());
+        assert(text@==key.name());
+    }
+    assert(key_of.ensures((text,),Ok(key)));
+    assert(exists|observed:&'a str| #[trigger] parse.ensures((bytes,),Ok(observed))
+        && observed@==key.name() && observed@==vstd::utf8::decode_utf8(bytes@)
+        && key_of.ensures((observed,),Ok(key)));
     Ok(key)
 }
 
@@ -122,6 +126,6 @@ impl VolumeRegion {
                 format!("invalid Astrid volume region name {name:?}"),
             ));
         }
-        Ok(Self(name))
+        Ok(Self::from_validated(name))
     }
 }
