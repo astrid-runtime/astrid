@@ -90,14 +90,14 @@ pub(super) fn decode_region_snapshot(
             let start = read_u64(payload, &mut cursor)?;
             let logical_end = read_u64(payload, &mut cursor)?;
             let physical_offset = read_u64(payload, &mut cursor)?;
-            let extent_len = logical_end.saturating_sub(start);
-            if start >= logical_end
-                || start < previous_end
-                || logical_end > length
-                || physical_offset
-                    .checked_add(extent_len)
-                    .is_none_or(|end| end > physical_limit)
-            {
+            if !super::region_create::snapshot_extent_valid(
+                start,
+                logical_end,
+                previous_end,
+                length,
+                physical_offset,
+                physical_limit,
+            ) {
                 return Err(invalid_transition("invalid commit snapshot extent"));
             }
             previous_end = logical_end;

@@ -86,4 +86,21 @@ pub(super) fn remove_recovered_region<K:Ord,V>(
     regions.remove(name).is_some()
 }
 
+/// Check that a decoded extent fits both its logical region and the backing
+/// image before the snapshot decoder installs it.
+pub(super) fn snapshot_extent_valid(
+    start:u64,end:u64,previous_end:u64,length:u64,physical:u64,physical_limit:u64,
+) -> (valid:bool)
+    ensures valid == (previous_end<=start && start<end && end<=length
+        && physical as int + (end as int - start) <= physical_limit),
+{
+    if start>=end || start<previous_end || end>length {
+        return false;
+    }
+    match physical.checked_add(end.saturating_sub(start)) {
+        Some(physical_end) => physical_end<=physical_limit,
+        None => false,
+    }
+}
+
 }

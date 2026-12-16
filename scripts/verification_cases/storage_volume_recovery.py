@@ -178,6 +178,12 @@ def consumer_defects():
         Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
         lambda s: replace_once(s, "    regions.get_mut(name)", "    None"),
     )
+    yield (
+        "volume snapshot replay accepts an extent beyond the physical image",
+        Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
+        lambda s: replace_once(s, "Some(physical_end) => physical_end<=physical_limit,",
+                               "Some(_physical_end) => true,"),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),
