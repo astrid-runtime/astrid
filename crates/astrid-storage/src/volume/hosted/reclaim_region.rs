@@ -4,6 +4,25 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Complete publication only after the active name is durable and cleanup succeeds.
+pub(super) fn finish_name_publication<E,S,C>(pending:&mut bool,sync:S,cleanup:C)
+    -> (out:Result<(),E>)
+    where S:FnOnce()->Result<(),E>, C:FnOnce()->Result<(),E>,
+    requires *old(pending) ==> sync.requires(()) && cleanup.requires(()),
+    ensures
+        out.is_ok() ==> !*final(pending),
+        out.is_err() ==> *final(pending)==*old(pending),
+        *old(pending) && out.is_ok() ==> sync.ensures((),Ok(())) && cleanup.ensures((),Ok(())),
+{
+    if !*pending {
+        return Ok(());
+    }
+    sync()?;
+    cleanup()?;
+    *pending=false;
+    Ok(())
+}
+
 pub(super) enum RecoveryArtifact { Active, Previous, Temporary, Create }
 
 /// Carry the selected handle through locking, path validation and promotion.

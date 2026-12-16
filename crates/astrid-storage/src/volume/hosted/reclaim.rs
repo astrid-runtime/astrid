@@ -10,7 +10,9 @@ use std::sync::{Mutex, OnceLock};
 
 use fs2::FileExt as _;
 
-use super::reclaim_region::{RecoveryArtifact, promote_locked, select_artifact};
+use super::reclaim_region::{
+    RecoveryArtifact, finish_name_publication, promote_locked, select_artifact,
+};
 use super::{
     ContainerState, HostedFileVolume, Operation, RegionState, VOLUME_MAGIC, overlay_extent,
 };
@@ -289,15 +291,17 @@ pub(super) fn finish_publication(path: &Path, state: &mut ContainerState) -> io:
         }
         state.restore = super::RestoreState::NotRequired;
     }
-    if state.publication_pending {
-        sync_publication(path, &state.file)?;
-        #[cfg(windows)]
-        if previous_path(path).exists() {
-            std::fs::remove_file(previous_path(path))?;
-        }
-        state.publication_pending = false;
-    }
-    Ok(())
+    finish_name_publication(
+        &mut state.publication_pending,
+        || sync_publication(path, &state.file),
+        || {
+            #[cfg(windows)]
+            if previous_path(path).exists() {
+                std::fs::remove_file(previous_path(path))?;
+            }
+            Ok(())
+        },
+    )
 }
 
 #[cfg(windows)]

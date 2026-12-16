@@ -8,6 +8,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume publication clears pending without syncing its active name",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "    sync()?;\n    cleanup()?;", "    cleanup()?;"),
+    )
+    yield (
         "volume recovery returns a promotion handle without checking the active path",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "    check_active(&file)?;\n", ""),
