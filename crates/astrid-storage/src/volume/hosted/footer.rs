@@ -502,28 +502,59 @@ pub(super) proof fn record_observations_agree<L:positional::Media,R:positional::
     assert(left_name@ =~= right_name@);
 }
 
-/// Read the declared payload and release it only after the same bytes are authenticated.
-pub(super) fn read_checked_payload<E,R,V>(
-    offset:u64,length:usize,read:R,verify:V,
-) -> (out:Result<Vec<u8>,E>)
-    where R:FnOnce(u64,usize)->Result<Vec<u8>,E>, V:FnOnce(&Vec<u8>)->Result<(),E>,
-    requires read.requires((offset,length)),
-        forall|buf:Vec<u8>| #[trigger] read.ensures((offset,length),Ok(buf)) ==> buf.len()==length,
-        forall|buf:Vec<u8>| buf.len()==length ==> #[trigger] verify.requires((&buf,)),
+pub(super) enum PayloadReadError<I,E> { Read(positional::Error<I>), Verify(E) }
+
+/// Read the exact declared payload from the retained media and release it only
+/// after the checksum callback sees those same bytes.
+pub(super) fn read_checked_payload<M:positional::Media,E,V>(
+    media:&M,offset:u64,length:usize,verify:V,
+) -> (out:Result<Vec<u8>,PayloadReadError<M::Error,E>>)
+    where V:FnOnce(&Vec<u8>)->Result<(),E>,
+    requires forall|buf:Vec<u8>| buf.len()==length ==> #[trigger] verify.requires((&buf,)),
     ensures out matches Ok(payload) ==> payload.len()==length
-        && read.ensures((offset,length),Ok(payload))
+        && (length>0 ==> offset as int+length<=media.image().len()
+            && payload@==media.image().subrange(offset as int,offset as int+length))
         && verify.ensures((&payload,),Ok(())),
 {
-    let loaded=read(offset,length);
-    let payload=loaded?;
-    assert(loaded==Ok(payload));
-    assert(read.ensures((offset,length),Ok(payload)));
-    assert(payload.len()==length);
+    let mut payload=vec![0u8;length];
+    if let Err(error)=positional::exact(media,offset,payload.as_mut_slice()) {
+        return Err(PayloadReadError::Read(error));
+    }
     let verified=verify(&payload);
-    verified?;
-    assert(verified==Ok(()));
-    assert(verify.ensures((&payload,),Ok(())));
-    Ok(payload)
+    assert(verify.ensures((&payload,),verified));
+    match verified {
+        Ok(_value)=>{
+            proof {
+                assert(verified==Ok(_value));
+                assert(_value==());
+                assert(verified==Ok(()));
+                assert(verify.ensures((&payload,),Ok(())));
+            }
+            Ok(payload)
+        },
+        Err(error)=>Err(PayloadReadError::Verify(error)),
+    }
+}
+
+/// An unchanged retained prefix supplies the same payload in both replays.
+pub(super) proof fn retained_payloads_agree<L:positional::Media,R:positional::Media,E,V,W>(
+    left:&L,right:&R,offset:u64,length:usize,end:u64,verify_left:V,verify_right:W,
+    left_payload:Vec<u8>,right_payload:Vec<u8>,
+)
+    where V:FnOnce(&Vec<u8>)->Result<(),E>, W:FnOnce(&Vec<u8>)->Result<(),E>,
+    requires
+        end<=left.image().len(), end<=right.image().len(),
+        left.image().take(end as int)==right.image().take(end as int),
+        offset as int+length<=end,
+        read_checked_payload.ensures((left,offset,length,verify_left),Ok(left_payload)),
+        read_checked_payload.ensures((right,offset,length,verify_right),Ok(right_payload)),
+    ensures left_payload@==right_payload@,
+{
+    assert forall|i:int| 0<=i<end implies #[trigger] left.image()[i]==right.image()[i] by {
+        assert(left.image().take(end as int)[i]==left.image()[i]);
+        assert(right.image().take(end as int)[i]==right.image()[i]);
+    }
+    assert(left_payload@ =~= right_payload@);
 }
 
 pub(super) trait Output {

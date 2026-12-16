@@ -519,16 +519,16 @@ fn read_record_payload(file: &File, header: &RecordHeader) -> io::Result<Option<
     let length = usize::try_from(header.payload_len)
         .map_err(|_| invalid_transition("volume metadata payload too large"))?;
     footer::read_checked_payload(
+        &HostedPositionalFile(file),
         header.payload_offset,
         length,
-        |offset, length| {
-            let mut payload = vec![0_u8; length];
-            read_exact_at(file, offset, &mut payload)?;
-            Ok(payload)
-        },
         |payload| verify_record_checksum(header, payload),
     )
     .map(Some)
+    .map_err(|error| match error {
+        footer::PayloadReadError::Read(error) => read_error(error),
+        footer::PayloadReadError::Verify(error) => error,
+    })
 }
 
 fn record_hasher(header: &RecordHeader) -> io::Result<blake3::Hasher> {

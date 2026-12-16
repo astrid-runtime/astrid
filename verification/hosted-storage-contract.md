@@ -97,7 +97,10 @@ when the platform read returns only part of the requested buffer. The name
 read uses the same positioned media contract at the interval derived from
 the header. A checked comparison proves that two images with equal retained
 prefixes return identical successful fixed-header and name reads wholly
-inside that prefix.
+inside that prefix. Metadata payloads also use the retained-media read
+contract, and the reader hands those exact bytes to checksum validation
+before returning them. Two successful payload reads inside equal retained
+prefixes therefore agree byte for byte.
 This ordering relies on a successful host flush persisting the record prefix;
 the filesystem and device refinement remains open.
 
