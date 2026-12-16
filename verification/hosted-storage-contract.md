@@ -56,6 +56,37 @@ survive every prefix. This is evidence for the resulting file images.
 Filesystem writeback, interrupted namespace changes, and physical power
 loss require separate evidence.
 
+For block-level qualification, the ignored
+`hosted_default_journal_block_replay` fixture separates producing writes
+from checking a recovered image. Build the storage unit-test binary once
+with `cargo test --locked -p astrid-storage --lib --no-run`. Invoke the
+binary using
+`--ignored --exact engine::durable::wal::volume_crash_tests::hosted_default_journal_block_replay`.
+Set `ASTRID_TEST_BLOCK_REPLAY_VOLUME` to the volume path on a scratch
+filesystem and set `ASTRID_TEST_BLOCK_REPLAY_PHASE` for each call.
+
+| Phase | Expected native behavior |
+| --- | --- |
+| `seed` | Create the volume and acknowledge one root for each of two principals. |
+| `append` | Acknowledge a successor for the first principal and exit with status 86 before teardown can flush. |
+| `before` | Recover exactly the seeded roots and their reachable bytes. |
+| `during` | Recover the seeded or successor root for the first principal, with the matching reachable bytes. The second principal remains unchanged. |
+| `after` | Recover exactly the acknowledged successor and the unchanged second root, including both reachable objects. |
+
+On Linux the qualification setup can trace a scratch filesystem through
+[dm-log-writes](https://docs.kernel.org/admin-guide/device-mapper/log-writes.html).
+Establish the seeded image with a filesystem barrier, then mark that
+boundary before running `append`. Require exit status 86 and mark the
+acknowledgement immediately. Other phases must pass their test normally.
+Replay from the same pre-trace image into a fresh scratch copy for each cut. Test the seeded boundary with `before`, each
+intermediate flush and FUA boundary with `during`, and the acknowledgement
+mark with `after`. Mount each copy normally so filesystem recovery runs,
+then open it twice using the oracle. Keep the trace and report the kernel,
+filesystem, mount options, block-device configuration, mark and entry
+number for each observation. Replay checks cover the logged ordering and
+chosen cuts. Torn sectors, unlogged writeback orders, reclaim and repeated
+interrupted repair are separate qualification cases.
+
 The remaining default-path theorem must connect the acknowledged arena and journal publication to the logical container history selected at cold boot. It must cover permitted reclaim and crash cuts, identify the OS and media persistence assumptions, and state the disposition of rollback to an earlier valid image. Recovery of a previously enabled WAL must then preserve that same history through replay and retirement.
 
 The production reclaim path syncs and locks its staged file before the checked publication sequence passes that same handle to the platform swap. Preparation errors return before publication. On Windows a publication error can follow a namespace change, so the adapter checks whether the staged file became active and, if so, adopts that handle with publication still pending. After adoption, the checked completion step requires the platform sync to succeed before cleanup. On macOS, engine-level process-death regressions cover both sides of the Unix name swap and recover the exact acknowledged journal root and its referent. The post-swap test also checks that a fresh engine withholds recovery while the directory sync fails. The contracts rely on the OS observations supplied by the adapter. The regressions exercise process death with the filesystem still running. Persistence through physical power loss and equivalence of the recovered artifacts at every platform crash cut remain open.

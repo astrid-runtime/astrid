@@ -14,6 +14,7 @@ use crate::engine::durable::{
     DurableEngine, DurableEnginePolicy, DurableError, FaultInjector, FaultPoint, GroupCommitPolicy,
     INDEX_FILE, ObjectCacheConfig, RecoveryRetryPolicy, TransactionWalPolicy, WAL_FILE,
 };
+use crate::storage_model::{ObjectId, RootGeneration, RootState};
 use crate::volume::{
     AFTER_FOOTER_TEST_HOOK, AstridVolume, BEFORE_FOOTER_TEST_HOOK, HostedFileVolume, VolumeRegion,
 };
@@ -363,16 +364,95 @@ fn disabled_wal_volume_preserves_acknowledgements_across_append_prefixes() {
                 (previous.commit, b"acknowledged")
             };
             for (id, expected) in [(selected_id, expected), (peer_id, b"separate owner")] {
-                let commit = engine.object(id).unwrap().unwrap();
-                assert_eq!(commit.canonical_bytes(), expected);
-                let [child] = commit.references() else {
-                    panic!("prefix {end}: expected exactly one child");
-                };
-                let leaf = engine.object(child.target()).unwrap().unwrap();
-                assert_eq!(leaf.canonical_bytes(), expected);
+                assert_commit_and_child(&engine, id, expected);
             }
         }
     }
+}
+
+/// Run these phases on a scratch filesystem. The replay oracle uses fixed
+/// logical expectations rather than trusting any markers stored on that disk.
+#[test]
+#[ignore = "external block-device crash replay fixture"]
+fn hosted_default_journal_block_replay() {
+    let path = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_VOLUME").unwrap();
+    let path = std::path::Path::new(&path);
+    let phase = std::env::var("ASTRID_TEST_BLOCK_REPLAY_PHASE").unwrap();
+    match phase.as_str() {
+        "seed" => assert!(!path.exists(), "seed requires a fresh volume"),
+        "append" | "before" | "during" | "after" => {
+            assert!(path.is_file(), "the acknowledged volume name must survive");
+        },
+        _ => panic!("invalid block replay phase: {phase}"),
+    }
+    let volume: Arc<dyn AstridVolume> = HostedFileVolume::open(path).unwrap();
+    let engine = DurableEngine::open_volume(
+        volume,
+        TestIdentity,
+        Utf8Codec,
+        limits(),
+        disabled_wal_policy(),
+    )
+    .unwrap();
+    let owner = "alice".to_owned();
+    let peer = "bob".to_owned();
+    let (previous_id, seed) = kv_transaction(&owner, None, b"acknowledged");
+    let (peer_id, peer_seed) = kv_transaction(&peer, None, b"separate owner");
+
+    if phase == "seed" {
+        engine.commit(seed).unwrap();
+        engine.commit(peer_seed).unwrap();
+        return;
+    }
+
+    let previous = RootState {
+        generation: RootGeneration::new(0),
+        commit: previous_id,
+    };
+    let (next_id, transaction) = kv_transaction(&owner, Some(previous), b"new root");
+    let next = RootState {
+        generation: previous.generation.checked_next().unwrap(),
+        commit: next_id,
+    };
+    let selected = engine.root(&owner).unwrap().unwrap();
+    match phase.as_str() {
+        "append" => {
+            assert_eq!(selected, previous);
+            assert_eq!(engine.commit(transaction).unwrap().root(), next);
+            // An ordinary drop could sync dirty data and conceal a missing
+            // barrier at the acknowledgement under test.
+            std::process::exit(PROCESS_CUT_EXIT);
+        },
+        "before" => assert_eq!(selected, previous),
+        "during" => assert!(selected == previous || selected == next),
+        "after" => assert_eq!(selected, next),
+        _ => unreachable!("validated before opening the volume"),
+    }
+    let peer_state = engine.root(&peer).unwrap().unwrap();
+    assert_eq!(peer_state.generation, previous.generation);
+    assert_eq!(peer_state.commit, peer_id);
+    let expected: &[u8] = if selected == next {
+        b"new root"
+    } else {
+        b"acknowledged"
+    };
+    for (id, expected) in [(selected.commit, expected), (peer_id, b"separate owner")] {
+        assert_commit_and_child(&engine, id, expected);
+    }
+}
+
+fn assert_commit_and_child(
+    engine: &DurableEngine<String, TestIdentity, Utf8Codec>,
+    id: ObjectId,
+    expected: &[u8],
+) {
+    let commit = engine.object(id).unwrap().unwrap();
+    assert_eq!(commit.canonical_bytes(), expected);
+    let [child] = commit.references() else {
+        panic!("expected exactly one child in {id:?}");
+    };
+    let leaf = engine.object(child.target()).unwrap().unwrap();
+    assert_eq!(leaf.canonical_bytes(), expected);
 }
 
 #[test]
