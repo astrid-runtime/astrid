@@ -763,6 +763,20 @@ pub(super) fn reclaimed_extent(length:u64,at:u64) -> (rows:BTreeMap<u64,Extent>)
     rows
 }
 
+/// Install the exact range returned by a successful streamed region copy.
+pub(super) fn install_reclaimed_extent<Page>(state:&mut RegionState<Page>,length:u64,at:u64)
+    requires 0<length, vstd::laws_cmp::obeys_cmp::<u64>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+    ensures final(state).length==length,
+        final(state).extents@==Map::<u64,Extent>::empty().insert(0,Extent{
+            logical_end:length,physical_offset:at,
+        }),
+        final(state).root==old(state).root, final(state).base_limit==old(state).base_limit,
+{
+    state.extents=reclaimed_extent(length,at);
+    state.length=length;
+}
+
 /// Every in-bounds logical read of the rebuilt extent selects precisely the
 /// corresponding window of the copied stream, independent of file placement.
 pub(super) proof fn read_reclaimed_window(

@@ -2,7 +2,7 @@
 use vstd::prelude::*;
 use crate::hosted_volume_reclaim_cleanup::{CleanupError, cleanup_confirmed, promote_locked, sync_published};
 
-use crate::hosted_volume_reclaim_region::{RecoveryArtifact, SwapError, copy_region, publish_prepared, read_reclaimed_window, reclaimed_extent, select_artifact};
+use crate::hosted_volume_reclaim_region::{RecoveryArtifact, SwapError, copy_region, install_reclaimed_extent, legacy_region_state, publish_prepared, read_reclaimed_window, select_artifact};
 
 verus! {
 
@@ -753,10 +753,11 @@ pub(crate) fn readback_copied_region<K,S,E,C>(
 {
     let out=copy_region(key,source,length,copy);
     if let Ok(Some((width,at)))=out {
-        let rows=reclaimed_extent(width,at);
+        let mut region=legacy_region_state::<()>(0,std::collections::BTreeMap::new());
+        install_reclaimed_extent(&mut region,width,at);
         proof {
             let before=Seq::new(width as nat,|_:int| 0u8);
-            read_reclaimed_window(rows@,rebuilt,original,at,width,0,width,before);
+            read_reclaimed_window(region.extents@,rebuilt,original,at,width,0,width,before);
             assert(original.subrange(0,width as int) =~= original);
         }
     } else {

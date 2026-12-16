@@ -396,8 +396,7 @@ impl super::reclaim_region::ReclaimRegionVisitor<super::VolumeRegion, RegionStat
                 .regions
                 .get_mut(region)
                 .ok_or_else(|| io::Error::other("rebuilt volume region disappeared"))?;
-            destination.extents = super::reclaim_region::reclaimed_extent(length, physical);
-            destination.length = length;
+            super::reclaim_region::install_reclaimed_extent(destination, length, physical);
         }
         Ok(())
     }
