@@ -25,8 +25,9 @@ pub(super) use record::{record_fields, record_span, record_word};
 mod replay;
 
 pub(super) use replay::{
-    AuthenticatedReplayError, CheckpointTailError, TailRecordBounds, TailReplayError,
-    apply_scan_record, finish_checkpoint, replay_authenticated_record, replay_tail,
+    AuthenticatedReplayError, CheckpointTailError, ScanApplyError, TailRecordBounds,
+    TailReplayError, apply_scan_record, finish_checkpoint, replay_authenticated_record,
+    replay_tail,
 };
 
 verus! {

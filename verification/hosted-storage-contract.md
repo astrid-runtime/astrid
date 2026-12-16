@@ -110,9 +110,12 @@ step derives its next cursor from the length and sequence decoded from
 those fixed bytes. Its premises include complete retained framing and
 the expected sequence encoded at that cursor.
 
-Fallback header recovery passes the scanned header, selected payload and
-private namespace to the checked application step. Only successful
-application releases the resulting namespace and advances the frontier.
+Fallback header recovery passes the scanned header and private namespace
+to a checked load-and-apply step. It supplies the exact result of the
+payload loader to the application callback and returns it with the
+resulting namespace. A payload-read failure keeps the original namespace
+for tail classification. An application failure aborts recovery. Only
+successful application advances the frontier.
 An applied Commit installs its exact end and sequence.
 Other operations preserve the previous pair. The suffix proof shows that
 once recovery applies the acknowledged Commit, any finite sequence of

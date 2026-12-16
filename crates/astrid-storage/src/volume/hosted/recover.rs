@@ -233,35 +233,33 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
             header.total_len,
             physical_len,
         )
-        .map_err(|error| match error {
-            footer::ProgressError::Sequence => {
-                invalid_transition("Astrid volume record sequence is not contiguous")
-            },
-            footer::ProgressError::Offset => io::Error::other("volume scan offset overflow"),
-            footer::ProgressError::Extent => {
-                invalid_transition("volume scan record exceeds its physical extent")
-            },
-        })?;
-        let payload = match read_record_payload(file, &header) {
-            Ok(payload) => payload,
-            Err(_error) if can_discard_tail(file, offset, committed_offset, physical_len)? => {
-                break;
-            },
-            Err(error) => return Err(error),
-        };
+        .map_err(|error| scan_progress_error(&error))?;
         let is_commit = header.operation == Operation::Commit;
-        (regions, (committed_offset, committed_sequence)) = footer::apply_scan_record(
+        let applied = footer::apply_scan_record(
             regions,
             &header,
-            payload.as_deref(),
             &progress,
             (committed_offset, committed_sequence),
             is_commit,
+            |header| read_record_payload(file, header),
             |mut regions, header, payload| {
-                apply_record(file, &mut regions, header, payload)?;
+                apply_record(file, &mut regions, header, payload.as_deref())?;
                 Ok::<_, io::Error>(regions)
             },
-        )?;
+        );
+        let payload;
+        (regions, (committed_offset, committed_sequence), payload) = match applied {
+            Ok(result) => result,
+            Err(footer::ScanApplyError::Payload(original, _))
+                if can_discard_tail(file, offset, committed_offset, physical_len)? =>
+            {
+                regions = original;
+                break;
+            },
+            Err(
+                footer::ScanApplyError::Payload(_, error) | footer::ScanApplyError::Apply(error),
+            ) => return Err(error),
+        };
         sequence = progress.sequence;
         offset = progress.end;
         if is_commit && let Some(payload) = payload.as_ref().filter(|bytes| !bytes.is_empty()) {
@@ -289,6 +287,18 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
         last_snapshot_end,
         footer_present: false,
     })
+}
+
+fn scan_progress_error(error: &footer::ProgressError) -> io::Error {
+    match error {
+        footer::ProgressError::Sequence => {
+            invalid_transition("Astrid volume record sequence is not contiguous")
+        },
+        footer::ProgressError::Offset => io::Error::other("volume scan offset overflow"),
+        footer::ProgressError::Extent => {
+            invalid_transition("volume scan record exceeds its physical extent")
+        },
+    }
 }
 
 fn replay_committed_namespace(
