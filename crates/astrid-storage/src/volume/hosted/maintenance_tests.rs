@@ -241,6 +241,24 @@ fn reclaim_crash_before_publication_child() {
     let region = VolumeRegion::new("objects").unwrap();
     volume.create_region(&region, true).unwrap();
     volume.write_region_at(&region, 0, b"acknowledged").unwrap();
+    let arena = VolumeRegion::new("objects.arena").unwrap();
+    volume.create_region(&arena, true).unwrap();
+    volume.write_region_at(&arena, 70_000, b"tail").unwrap();
+    let journal = VolumeRegion::new("roots.journal").unwrap();
+    volume.create_region(&journal, true).unwrap();
+    volume.write_region_at(&journal, 0, b"root").unwrap();
+    let wal = VolumeRegion::new("transactions.wal").unwrap();
+    volume.create_region(&wal, true).unwrap();
+    let representation = VolumeRegion::new("representations/CURRENT").unwrap();
+    volume.create_region(&representation, true).unwrap();
+    volume
+        .write_region_at(&representation, 0, b"generation")
+        .unwrap();
+    let removed = VolumeRegion::new("removed").unwrap();
+    volume.create_region(&removed, true).unwrap();
+    volume.write_region_at(&removed, 0, b"retired").unwrap();
+    volume.sync().unwrap();
+    volume.remove_region(&removed).unwrap();
     volume.sync().unwrap();
     reclaim::set_test_swap_hook(path, Box::new(|| std::process::exit(17)));
     volume.reclaim().unwrap();
@@ -266,13 +284,39 @@ fn process_crash_before_publication_recovers_acknowledged_bytes() {
     // Both sides of the atomic publication point are complete containers.
     let staged_copy = temporary.path().join("staged-copy.volume");
     std::fs::copy(&staged, &staged_copy).unwrap();
+    let mut arena = vec![0; 70_000];
+    arena.extend_from_slice(b"tail");
+    let expected = BTreeMap::from([
+        (
+            VolumeRegion::new("objects").unwrap(),
+            b"acknowledged".to_vec(),
+        ),
+        (VolumeRegion::new("objects.arena").unwrap(), arena),
+        (
+            VolumeRegion::new("roots.journal").unwrap(),
+            b"root".to_vec(),
+        ),
+        (VolumeRegion::new("transactions.wal").unwrap(), Vec::new()),
+        (
+            VolumeRegion::new("representations/CURRENT").unwrap(),
+            b"generation".to_vec(),
+        ),
+    ]);
     for candidate in [&path, &staged_copy] {
         let volume = HostedFileVolume::open(candidate).unwrap();
-        let mut bytes = [0; 12];
-        volume
-            .read_region_at(&VolumeRegion::new("objects").unwrap(), 0, &mut bytes)
-            .unwrap();
-        assert_eq!(&bytes, b"acknowledged");
+        let mut recovered = BTreeMap::new();
+        for region in volume.list_regions("").unwrap() {
+            let length = usize::try_from(volume.region_len(&region).unwrap()).unwrap();
+            let mut bytes = vec![255; length];
+            if length > 0 {
+                assert_eq!(
+                    volume.read_region_at(&region, 0, &mut bytes).unwrap(),
+                    length
+                );
+            }
+            recovered.insert(region, bytes);
+        }
+        assert_eq!(recovered, expected);
     }
     assert!(!staged.exists());
 }
