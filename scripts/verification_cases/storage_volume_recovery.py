@@ -129,7 +129,7 @@ def consumer_defects():
     )
     yield (
         "volume record prefix omits the header bytes",
-        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        Path("crates/astrid-storage/src/volume/hosted/record/write.rs"),
         lambda s: replace_once(s, "file.write_prefix_bytes(header)?;",
                                "file.write_prefix_bytes(&[])?;"),
     )
@@ -260,9 +260,15 @@ def consumer_defects():
     )
     yield (
         "volume buffered append substitutes the name bytes for the payload",
-        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        Path("crates/astrid-storage/src/volume/hosted/record/write.rs"),
         lambda s: replace_once(s, "match file.write_prefix_bytes(payload) {",
                                "match file.write_prefix_bytes(name) {"),
+    )
+    yield (
+        "volume fixed header serializes the logical offset as the payload length",
+        Path("crates/astrid-storage/src/volume/hosted/record/mod.rs"),
+        lambda s: replace_once(s, "put(&mut header,35,&little_endian(payload_len));",
+                               "put(&mut header,35,&little_endian(offset));"),
     )
     yield (
         "shared recovery exact read repeats its initial offset after a short read",

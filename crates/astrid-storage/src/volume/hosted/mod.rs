@@ -32,6 +32,7 @@ mod reclaim;
 mod reclaim_cleanup;
 mod reclaim_region;
 mod record;
+use record::{RECORD_FIXED_BYTES, RECORD_MAGIC};
 mod recover;
 mod region_io;
 mod stream;
@@ -42,8 +43,6 @@ use reclaim_cleanup::RestoreState;
 use reclaim_region::Extent;
 
 const VOLUME_MAGIC: [u8; 8] = *b"ASTVOL1\0";
-const RECORD_MAGIC: [u8; 8] = *b"ASTREG1\0";
-const RECORD_FIXED_BYTES: usize = 8 + 8 + 8 + 1 + 2 + 8 + 8 + 32;
 // A complete record must overwrite the entire known footer. An interrupted
 // prefix shorter than the fixed header cannot be mistaken for a new record.
 const _: () = assert!(RECORD_FIXED_BYTES > recover::FOOTER_BYTES);
@@ -162,7 +161,7 @@ impl fmt::Debug for HostedFileVolume {
             .finish_non_exhaustive()
     }
 }
-impl reclaim_region::RecordPrefixWriter for File {
+impl record::RecordPrefixWriter for File {
     type Error = io::Error;
 
     fn write_prefix_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -316,7 +315,7 @@ impl HostedFileVolume {
             payload_len,
             &checksum,
         );
-        let (physical_payload, end) = reclaim_region::write_buffered_record(
+        let (physical_payload, end) = record::write_buffered_record(
             &mut state.file,
             state.valid_len,
             &header,
@@ -326,11 +325,11 @@ impl HostedFileVolume {
             total_len,
         )
         .map_err(|error| match error {
-            reclaim_region::BufferedRecordError::Write(error) => error,
-            reclaim_region::BufferedRecordError::PayloadOffset => {
+            record::BufferedRecordError::Write(error) => error,
+            record::BufferedRecordError::PayloadOffset => {
                 io::Error::other("volume physical offset overflow")
             },
-            reclaim_region::BufferedRecordError::RecordEnd => {
+            record::BufferedRecordError::RecordEnd => {
                 state.boundary_pending = false;
                 io::Error::other("volume length overflow")
             },

@@ -218,7 +218,11 @@ The native buffered append now calls a checked writer that emits the header,
 name and payload on the same handle. Under the file adapter's cursor-write
 contract, success records the exact payload interval and preserves the bytes
 outside the record, including any older footer suffix pending cleanup. The
-file adapter and crash persistence still have to establish which image the
+fixed-header encoder and recovery framing also compose directly. Given a
+complete emitted record with a valid name length, recovery derives the same
+physical payload interval and reads back the sequence, operation, logical
+offset and checksum fields exactly. The file adapter and crash persistence
+still have to establish which image the
 recovery reader observes. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation

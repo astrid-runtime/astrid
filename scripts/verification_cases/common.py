@@ -53,6 +53,8 @@ ROUTE_HANDOFF = Path("crates/astrid-kernel/src/capsule_restart/route_handoff.rs"
 INPUTS = [
     Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
     Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+    Path("crates/astrid-storage/src/volume/hosted/record/mod.rs"),
+    Path("crates/astrid-storage/src/volume/hosted/record/write.rs"),
     Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
     Path("crates/astrid-storage/src/volume/hosted/extent_index/checkpoint_wire.rs"),
     Path("crates/astrid-storage/src/volume/hosted/recover/paged_catalogue.rs"),
