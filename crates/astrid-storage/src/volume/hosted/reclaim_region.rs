@@ -92,6 +92,25 @@ pub(super) open spec fn replaced_prefix(
     else { replaced(replaced_prefix(initial,selected,(count-1) as nat,start,end),selected[count-1],start,end) }
 }
 
+/// The overwrite fold preserves every key that no replacement can touch.
+pub(super) proof fn overwrite_preserves_other_key(
+    initial:Map<u64,Extent>,selected:Seq<ReadExtent>,count:nat,write:ReadExtent,key:u64,
+)
+    requires count<=selected.len(), key!=write.start, key!=write.stop,
+        forall|i:int| 0<=i<count ==> (#[trigger] selected[i]).start!=key,
+    ensures
+        replaced_prefix(initial,selected,count,write.start,write.stop).contains_key(key)
+            ==initial.contains_key(key),
+        initial.contains_key(key) ==>
+            replaced_prefix(initial,selected,count,write.start,write.stop)[key]==initial[key],
+    decreases count,
+{
+    if count>0 {
+        assert(selected[count-1].start!=key);
+        overwrite_preserves_other_key(initial,selected,(count-1) as nat,write,key);
+    }
+}
+
 /// Apply the overwrite to all selected old rows, then install the new extent.
 pub(super) fn install_overlay(rows:&mut BTreeMap<u64,Extent>,selected:&[ReadExtent],write:ReadExtent)
     requires vstd::std_specs::btree::btree_map_inv(old(rows)), vstd::laws_cmp::obeys_cmp::<u64>(),
@@ -102,6 +121,8 @@ pub(super) fn install_overlay(rows:&mut BTreeMap<u64,Extent>,selected:&[ReadExte
     ensures vstd::std_specs::btree::btree_map_inv(final(rows)),
         final(rows)@==replaced_prefix(old(rows)@,selected@,selected.len() as nat,write.start,write.stop)
             .insert(write.start,Extent{logical_end:write.stop,physical_offset:write.physical}),
+        final(rows)@.contains_key(write.start),
+        final(rows)@[write.start]==(Extent{logical_end:write.stop,physical_offset:write.physical}),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut index=0usize;
