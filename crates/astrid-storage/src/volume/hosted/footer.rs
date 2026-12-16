@@ -487,15 +487,29 @@ fn word(footer:&[u8;WIDTH],at:usize) -> (out:u64)
 pub(super) fn admit<F:FnOnce(&[u8;32])->[u8;32]>(footer:&[u8;WIDTH],offset:u64,first:u64,hash:F)
     -> (out:Option<Boundary>)
     requires forall|prefix:&[u8;32]| #[trigger] hash.requires((prefix,)),
-    ensures match out {
+    ensures
+        (match out {
         Some(b)=>b.end==offset && first<=b.checkpoint<b.end
             && footer@.take(32)==MAGIC@+b.fields()
             && (exists|prefix:[u8;32],digest:[u8;32]| #[trigger] hash.ensures((&prefix,),digest)
                 && prefix@==footer@.take(32) && digest@==footer@.skip(32)),
         None=>true,
-    },
+        }),
+        forall|expected:Boundary,prefix:[u8;32],digest:[u8;32]|
+            #[trigger] hash.ensures((&prefix,),digest)
+            && expected.end==offset && first<=expected.checkpoint<expected.end
+            && prefix@==MAGIC@+#[trigger] expected.fields()
+            && footer@==prefix@+digest@
+            && (forall|other:[u8;32],other_digest:[u8;32]|
+                #[trigger] hash.ensures((&other,),other_digest) && other@==prefix@
+                ==> other_digest@==digest@)
+            ==> (out matches Some(found) && found.checkpoint==expected.checkpoint
+                && found.end==expected.end && found.sequence==expected.sequence),
 {
-    if footer[..8] != MAGIC { return None; }
+    if footer[..8] != MAGIC {
+        assert(footer@.take(8)!=MAGIC@);
+        return None;
+    }
     let boundary=Boundary {checkpoint:word(footer,8),end:word(footer,16),sequence:word(footer,24)};
     let prefix=boundary.prefix();
     proof {
@@ -503,11 +517,33 @@ pub(super) fn admit<F:FnOnce(&[u8;32])->[u8;32]>(footer:&[u8;WIDTH],offset:u64,f
         assert(prefix@ =~= footer@.take(32));
     }
     let digest=hash(&prefix);
-    if footer[32..]!=digest || boundary.end!=offset || boundary.checkpoint<first || boundary.checkpoint>=boundary.end {
-        return None;
+    let out=if footer[32..]!=digest || boundary.end!=offset
+        || boundary.checkpoint<first || boundary.checkpoint>=boundary.end
+    {
+        None
+    } else {
+        assert(digest@ =~= footer@.skip(32));
+        Some(boundary)
+    };
+    proof {
+        assert forall|expected:Boundary,encoded:[u8;32],checksum:[u8;32]|
+            #[trigger] hash.ensures((&encoded,),checksum)
+            && expected.end==offset && first<=expected.checkpoint<expected.end
+            && encoded@==MAGIC@+#[trigger] expected.fields() && footer@==encoded@+checksum@
+            && (forall|other:[u8;32],other_digest:[u8;32]|
+                #[trigger] hash.ensures((&other,),other_digest) && other@==encoded@
+                ==> other_digest@==checksum@)
+        implies (out matches Some(found) && found.checkpoint==expected.checkpoint
+            && found.end==expected.end && found.sequence==expected.sequence) by {
+            assert(prefix@ =~= encoded@);
+            assert(digest@==checksum@);
+            assert(footer@.skip(32) =~= digest@);
+            assert(footer@.subrange(8,16) =~= vstd::bytes::spec_u64_to_le_bytes(expected.checkpoint));
+            assert(footer@.subrange(16,24) =~= vstd::bytes::spec_u64_to_le_bytes(expected.end));
+            assert(footer@.subrange(24,32) =~= vstd::bytes::spec_u64_to_le_bytes(expected.sequence));
+        }
     }
-    assert(digest@ =~= footer@.skip(32));
-    Some(boundary)
+    out
 }
 
 /// Read and check the footer at the selected physical offset.

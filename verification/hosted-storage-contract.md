@@ -88,7 +88,12 @@ include any footer bytes in the record interval it publishes. An accepted EOF
 candidate's checkpoint-to-end interval contains exactly the corresponding
 bytes of the retained record image. The proof allows arbitrary bytes in that
 suffix. It assumes the platform preserves the prefix and bounds the recovered
-extent. Two successful committed-prefix replays produce the
+extent. The production footer decoder also accepts a complete footer at
+its declared offset when the emitted bytes and checksum are retained and
+the checksum function agrees for equal input bytes. The accepted checkpoint,
+end and sequence equal the three encoded fields. This is a decoder theorem.
+Cold open must still select the exact bytes and load the corresponding
+checkpoint. Two successful committed-prefix replays produce the
 same namespace when they begin from the same state, reach the same boundary,
 observe identical records, and apply a deterministic state transition. The
 proof compares every replay step. Native read and transition contracts must

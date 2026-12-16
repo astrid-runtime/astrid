@@ -323,6 +323,13 @@ def consumer_defects():
                                "let offset=start;"),
     )
     yield (
+        "volume rejects every otherwise valid footer",
+        footer,
+        lambda s: replace_once(s,
+            "    let out=if footer[32..]!=digest || boundary.end!=offset",
+            "    let out=if true || footer[32..]!=digest || boundary.end!=offset"),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",
