@@ -1,7 +1,7 @@
 //! The name-selection step of recovering an acknowledged journal through reclaim.
 use vstd::prelude::*;
 
-use crate::hosted_volume_reclaim_region::{RecoveryArtifact, select_artifact};
+use crate::hosted_volume_reclaim_region::{RecoveryArtifact, SwapError, publish_prepared, select_artifact};
 
 verus! {
 
@@ -254,6 +254,28 @@ pub(crate) proof fn recover_reopened_journal<Key, Root, Objects>(
         Image::Original | Image::Rebuilt => {},
         _ => assert(false),
     }
+}
+
+/// Bind the successful synchronization to the exact handle and its
+/// prepublication bytes. A failed namespace operation still carries this
+/// evidence because it may have moved the staged file before reporting failure.
+pub(crate) fn publish_stable_rebuild<T,E,S,L,P>(
+    file:&T, sync:S, lock:L, publish:P,
+    Ghost(staged):Ghost<VolumeImage>,
+    Ghost(stable_after_sync):Ghost<spec_fn(&T,VolumeImage)->bool>,
+) -> (out:Result<(),SwapError<E>>)
+    where S:FnOnce(&T)->Result<(),E>, L:FnOnce(&T)->Result<(),E>, P:FnOnce(&T)->Result<(),E>,
+    requires sync.requires((file,)), lock.requires((file,)), publish.requires((file,)),
+        sync.ensures((file,),Ok(())) ==> stable_after_sync(file,staged),
+    ensures
+        match out {
+            Ok(()) => stable_after_sync(file,staged) && publish.ensures((file,),Ok(())),
+            Err(SwapError::Publish(error)) =>
+                stable_after_sync(file,staged) && publish.ensures((file,),Err(error)),
+            Err(SwapError::Prepare(_)) => true,
+        },
+{
+    publish_prepared(file,sync,lock,publish)
 }
 
 }
