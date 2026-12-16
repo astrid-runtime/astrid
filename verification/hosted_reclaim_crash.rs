@@ -278,4 +278,68 @@ pub(crate) fn publish_stable_rebuild<T,E,S,L,P>(
     publish_prepared(file,sync,lock,publish)
 }
 
+/// Recovery can restart while the original remains at its predecessor name.
+/// Once an active name is present, only a complete image may occupy it.
+pub(crate) open spec fn can_resume(names: Names) -> bool {
+    names.active.complete() || (names.active is Missing && names.previous is Original)
+}
+
+/// Allowed crash outcomes of recovery itself. The filesystem must preserve
+/// the predecessor until an active name is confirmed. Cleanup may remove
+/// siblings only after that confirmation.
+pub(crate) open spec fn recovery_restart(before: Names, after: Names) -> bool {
+    if before.active is Missing {
+        (after.active is Missing && after.previous==before.previous)
+            || after.active==before.previous
+    } else {
+        after.active==before.active
+    }
+}
+
+pub(crate) proof fn resume_after_cut(cut: Cut, names: Names)
+    requires recovered_names(cut, names),
+    ensures can_resume(names),
+{
+    match cut {
+        Cut::BuildStaging | Cut::UnixReplace | Cut::ActiveNameSynced => {},
+        Cut::WindowsDetachOrRestore | Cut::WindowsInstall => {},
+    }
+}
+
+/// A finite sequence of crashes during reopen cannot exhaust the recovery
+/// candidates, provided each restart obeys the namespace recovery contract.
+pub(crate) proof fn repeated_recovery_preserves_candidate(trace: Seq<Names>)
+    requires 0<trace.len(), can_resume(trace[0]),
+        forall|i:int| 0<i<trace.len() ==> #[trigger] recovery_restart(trace[i-1],trace[i]),
+    ensures can_resume(trace.last()),
+    decreases trace.len(),
+{
+    if trace.len()>1 {
+        let prefix=trace.drop_last();
+        assert(prefix[0]==trace[0]);
+        assert forall|i:int| 0<i<prefix.len() implies
+            #[trigger] recovery_restart(prefix[i-1],prefix[i]) by {
+            assert(prefix[i-1]==trace[i-1]);
+            assert(prefix[i]==trace[i]);
+        }
+        repeated_recovery_preserves_candidate(prefix);
+        let index=trace.len() as int-1;
+        assert(recovery_restart(trace[index-1],trace[index]));
+        assert(prefix.last()==trace[index-1]);
+    }
+}
+
+/// The shared selector consumes the restart invariant directly, including
+/// when an interrupted promotion left the predecessor as the only candidate.
+pub(crate) fn select_during_recovery(
+    Ghost(names): Ghost<Names>,active:bool,previous:bool,staging:bool,
+) -> (selected:RecoveryArtifact)
+    requires can_resume(names),
+        active == !(names.active is Missing),
+        previous == (!active && !(names.previous is Missing)),
+    ensures selected_image(names,selected).complete(),
+{
+    select_artifact(active,previous,staging)
+}
+
 }
