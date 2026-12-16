@@ -163,9 +163,21 @@ pub type ActiveRegistrationProbe = Arc<
     dyn Fn(&PrincipalId, &str, astrid_core::profile::DeviceRegistrationId) -> bool + Send + Sync,
 >;
 
+/// Result of sampling hosted authority for an HTTP response.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResponseAuthorization {
+    /// The authorization attempt is complete. Delivery requires the callback.
+    Complete,
+    /// Profile contention prevented authorization and no handoff occurred.
+    ProfileContended,
+}
+
 /// Hold kernel authority for the synchronous selection of a response item.
-pub type ResponseAuthority =
-    Arc<dyn Fn(&crate::auth::CallerContext, Option<&str>, &mut dyn FnMut()) + Send + Sync>;
+pub type ResponseAuthority = Arc<
+    dyn Fn(&crate::auth::CallerContext, Option<&str>, &mut dyn FnMut()) -> ResponseAuthorization
+        + Send
+        + Sync,
+>;
 
 /// State shared across every HTTP handler.
 pub struct GatewayState {

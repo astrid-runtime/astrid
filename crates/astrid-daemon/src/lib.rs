@@ -694,13 +694,19 @@ fn spawn_gateway(
     let response_kernel = std::sync::Arc::clone(kernel);
     unshared.response_authority =
         Some(std::sync::Arc::new(move |caller, capability, operation| {
-            response_kernel.with_gateway_response_authority(
+            let decision = response_kernel.check_gateway_response_authority(
                 &caller.principal,
                 caller.principal_uid,
                 caller.device_stamp(),
                 capability,
                 operation,
             );
+            match decision {
+                astrid_kernel::GatewayResponseAuthorization::ProfileContended => {
+                    astrid_gateway::state::ResponseAuthorization::ProfileContended
+                },
+                _ => astrid_gateway::state::ResponseAuthorization::Complete,
+            }
         }));
     unshared.active_registration = Some(std::sync::Arc::new(
         move |principal, fingerprint, registration| {

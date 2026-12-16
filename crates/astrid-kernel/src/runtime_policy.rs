@@ -6,6 +6,17 @@ use astrid_core::{
 };
 use astrid_events::ipc::DeviceStamp;
 
+/// Outcome of the synchronous kernel response authorization check.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GatewayResponseAuthorization {
+    /// The authorized handoff was invoked.
+    Released,
+    /// A profile-cache writer prevented sampling the exact snapshot.
+    ProfileContended,
+    /// The required authority was unavailable or did not match.
+    Refused,
+}
+
 impl Kernel {
     /// Admit a gateway revocation effect before the runtime closes its stores.
     /// Retain the returned permit through both persistence and fence publication.
@@ -101,7 +112,7 @@ impl Kernel {
         responder: DeviceStamp<'_>,
         operation: &mut dyn FnMut(),
     ) {
-        self.with_live_response_profile(principal, Some(uid), |uid, profile| {
+        let _ = self.with_live_response_profile(principal, Some(uid), |uid, profile| {
             if responder.fingerprint.is_some()
                 && active_device_scope(profile, caller).is_ok()
                 && active_device_scope(profile, responder).is_ok()
@@ -124,42 +135,74 @@ impl Kernel {
         capability: Option<&str>,
         operation: &mut dyn FnMut(),
     ) {
+        let _ = self.check_gateway_response_authority(
+            principal,
+            expected_uid,
+            device,
+            capability,
+            operation,
+        );
+    }
+
+    /// Distinguish transient profile contention without releasing any response.
+    /// The callback follows the same rules as [Self::with_gateway_response_authority].
+    pub fn check_gateway_response_authority(
+        &self,
+        principal: &PrincipalId,
+        expected_uid: Option<PrincipalUid>,
+        device: DeviceStamp<'_>,
+        capability: Option<&str>,
+        operation: &mut dyn FnMut(),
+    ) -> GatewayResponseAuthorization {
         // Group administration publishes under this lock. Keep it through
         // the protected handoff when the response needs an extra capability.
         let _policy = if capability.is_some() {
             let Ok(guard) = self.admin_write_lock.try_lock() else {
-                return;
+                return GatewayResponseAuthorization::Refused;
             };
             Some(guard)
         } else {
             None
         };
-        self.with_live_response_profile(principal, expected_uid, |uid, profile| {
-            let Ok(device_scope) = active_device_scope(profile, device) else {
-                tracing::warn!("response authority refused: inactive device scope");
-                return;
-            };
-            if let Some(capability) = capability {
-                let groups = self.groups.load();
-                let mut check = astrid_capabilities::CapabilityCheck::new_borrowed(
-                    profile,
-                    groups.as_ref(),
-                    principal,
-                );
-                if let Some(scope) = device_scope {
-                    check = check.with_device_scope(scope);
-                }
-                if !check.has(capability) {
+        let mut released = false;
+        let acquisition =
+            self.with_live_response_profile(principal, expected_uid, |uid, profile| {
+                let Ok(device_scope) = active_device_scope(profile, device) else {
+                    tracing::warn!("response authority refused: inactive device scope");
                     return;
+                };
+                if let Some(capability) = capability {
+                    let groups = self.groups.load();
+                    let mut check = astrid_capabilities::CapabilityCheck::new_borrowed(
+                        profile,
+                        groups.as_ref(),
+                        principal,
+                    );
+                    if let Some(scope) = device_scope {
+                        check = check.with_device_scope(scope);
+                    }
+                    if !check.has(capability) {
+                        return;
+                    }
                 }
-            }
-            if device.fingerprint.is_some() {
-                self.native_device_fences
-                    .with_unfenced(uid, device, operation);
-            } else {
-                operation();
-            }
-        });
+                let mut release = || {
+                    released = true;
+                    operation();
+                };
+                if device.fingerprint.is_some() {
+                    self.native_device_fences
+                        .with_unfenced(uid, device, &mut release);
+                } else {
+                    release();
+                }
+            });
+        if released {
+            GatewayResponseAuthorization::Released
+        } else {
+            acquisition
+                .err()
+                .unwrap_or(GatewayResponseAuthorization::Refused)
+        }
     }
 
     fn with_live_response_profile(
@@ -167,22 +210,22 @@ impl Kernel {
         principal: &PrincipalId,
         expected_uid: Option<PrincipalUid>,
         operation: impl FnOnce(PrincipalUid, &PrincipalProfile),
-    ) {
+    ) -> Result<(), GatewayResponseAuthorization> {
         let Ok(uid) = self.principal_directory.bound_uid(principal, expected_uid) else {
             tracing::warn!("response authority refused: principal binding unavailable");
-            return;
+            return Err(GatewayResponseAuthorization::Refused);
         };
         let Ok(profile) = self.profile_cache.resolve(principal) else {
             tracing::warn!("response authority refused: profile unavailable");
-            return;
+            return Err(GatewayResponseAuthorization::Refused);
         };
         let Some(_retirement) = self.capabilities.try_hold_unfenced_principal(principal) else {
             tracing::warn!("response authority refused: principal retirement guard unavailable");
-            return;
+            return Err(GatewayResponseAuthorization::Refused);
         };
         let Some(_binding) = self.principal_directory.try_guard_binding(principal, uid) else {
             tracing::warn!("response authority refused: principal binding guard unavailable");
-            return;
+            return Err(GatewayResponseAuthorization::Refused);
         };
         let _profile = match self.profile_cache.check_hold_snapshot(principal, &profile) {
             Ok(guard) => guard,
@@ -191,10 +234,17 @@ impl Kernel {
                     ?reason,
                     "response authority refused: exact profile snapshot unavailable"
                 );
-                return;
+                return Err(
+                    if reason == astrid_capsule::profile_cache::SnapshotGuardError::Contended {
+                        GatewayResponseAuthorization::ProfileContended
+                    } else {
+                        GatewayResponseAuthorization::Refused
+                    },
+                );
             },
         };
         operation(uid, profile.as_ref());
+        Ok(())
     }
 
     fn runtime_device_policy(

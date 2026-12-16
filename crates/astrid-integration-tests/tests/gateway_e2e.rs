@@ -608,6 +608,7 @@ async fn check_kernel_authority_at_http_delivery(
             capability,
             release,
         );
+        astrid_gateway::state::ResponseAuthorization::Complete
     }));
     let bearer = astrid_gateway::auth::mint_device_bearer(
         &state.signing.signer,

@@ -60,4 +60,12 @@ pub(super) fn drive<C, T, B, N, A>(caller: &C, before: B, next: N, after: A) -> 
         other => other,
     }
 }
+/// Only a first refusal caused by contention may defer the pending frame.
+pub(super) fn retry_contention(contended: bool, first_attempt: bool, retained: bool)
+    -> (retry: bool)
+    ensures retry == (contended && first_attempt && retained),
+{
+    contended && first_attempt && retained
+}
+
 }

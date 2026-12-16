@@ -122,6 +122,7 @@ mod principal_home_migration;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod principal_log_migration;
 mod runtime_policy;
+pub use runtime_policy::GatewayResponseAuthorization;
 #[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
 mod runtime_policy_tests;
 #[cfg(not(target_family = "wasm"))]

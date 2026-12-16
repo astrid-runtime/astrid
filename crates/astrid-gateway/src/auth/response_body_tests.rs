@@ -73,6 +73,57 @@ async fn revocation_between_headers_and_data_fails_a_fixed_length_body() {
     );
 }
 
+#[tokio::test]
+async fn contended_response_frame_is_rechecked_once_before_release() {
+    use crate::state::ResponseAuthorization;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for revoke_before_retry in [false, true] {
+        let mut state = test_state();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&attempts);
+        Arc::get_mut(&mut state).unwrap().response_authority =
+            Some(Arc::new(move |_, _, release| {
+                if observed.fetch_add(1, Ordering::Relaxed) == 1 {
+                    return ResponseAuthorization::ProfileContended;
+                }
+                release();
+                ResponseAuthorization::Complete
+            }));
+        let mut reply = response(Arc::clone(&state), || async { "private" }).await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert_eq!(attempts.load(Ordering::Relaxed), 1);
+        let body = reply.body_mut();
+        // The first body poll encounters contention. Revoke before the
+        // delayed retry is allowed to sample authority again.
+        poll_fn(|cx| {
+            assert!(Pin::new(&mut *body).poll_frame(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert!(!body.is_end_stream());
+        assert_eq!(body.size_hint().exact(), Some(7));
+        if revoke_before_retry {
+            fenced(&state);
+        }
+        let frame = poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx))
+            .await
+            .expect("delivered frame or refusal");
+        if revoke_before_retry {
+            assert!(frame.is_err());
+            assert_eq!(attempts.load(Ordering::Relaxed), 2);
+        } else {
+            assert_eq!(frame.unwrap().into_data().unwrap(), "private");
+            assert_eq!(attempts.load(Ordering::Relaxed), 3);
+        }
+        assert!(
+            poll_fn(|cx| Pin::new(&mut *body).poll_frame(cx))
+                .await
+                .is_none()
+        );
+    }
+}
+
 struct TrailerSource {
     fence: Option<Arc<GatewayState>>,
 }
@@ -163,7 +214,9 @@ fn hosted_release_requires_its_scope_and_consumes_only_one_callback() {
     let mut state = test_state();
     let token = mint_bearer(&state.signing.signer, &alias, 600);
     let caller = crate::auth::verify_bearer(&state, &token).unwrap();
-    Arc::get_mut(&mut state).unwrap().response_authority = Some(Arc::new(|_, _, _| {}));
+    Arc::get_mut(&mut state).unwrap().response_authority = Some(Arc::new(|_, _, _| {
+        crate::state::ResponseAuthorization::Complete
+    }));
     assert!(
         caller
             .release_response(&state, None, || panic!("scope denied"))
@@ -174,6 +227,7 @@ fn hosted_release_requires_its_scope_and_consumes_only_one_callback() {
             assert_eq!(caller.principal, alias);
             release();
             release();
+            crate::state::ResponseAuthorization::Complete
         }));
     let mut calls = 0;
     assert_eq!(

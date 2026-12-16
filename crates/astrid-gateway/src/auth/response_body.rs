@@ -14,7 +14,7 @@ use http_body::{Body as HttpBody, Frame, SizeHint};
 
 use super::frame_poll::{self, BodyStep};
 use super::revocation_ack::Admission;
-use super::{CallerContext, OutputCapability};
+use super::{CallerContext, OutputCapability, ResponseReleaseError};
 use crate::state::GatewayState;
 
 /// Internal response extension that transfers a single labeled stream to
@@ -73,7 +73,14 @@ pub(super) fn bind(
         close_on_denial: is_event_stream,
         finished: false,
         heartbeat: None,
+        pending: None,
     })
+}
+
+struct PendingFrame {
+    frame: Result<Frame<Bytes>, axum::Error>,
+    capability: Option<OutputCapability>,
+    retry: Pin<Box<tokio::time::Sleep>>,
 }
 
 struct AuthorizedBody {
@@ -84,6 +91,7 @@ struct AuthorizedBody {
     close_on_denial: bool,
     finished: bool,
     heartbeat: Option<Pin<Box<tokio::time::Sleep>>>,
+    pending: Option<PendingFrame>,
 }
 
 impl HttpBody for AuthorizedBody {
@@ -97,6 +105,16 @@ impl HttpBody for AuthorizedBody {
         let body = self.get_mut();
         if body.finished {
             return Poll::Ready(None);
+        }
+        if let Some(mut pending) = body.pending.take() {
+            if pending.retry.as_mut().poll(cx).is_pending() {
+                body.pending = Some(pending);
+                return Poll::Pending;
+            }
+            if body.caller.check_lifetime(&body.state).is_err() {
+                return body.deny();
+            }
+            return body.release_frame(pending.frame, pending.capability, false, cx);
         }
         let live = |caller: &CallerContext| caller.check_lifetime(&body.state).is_ok();
         match frame_poll::drive(
@@ -132,26 +150,7 @@ impl HttpBody for AuthorizedBody {
             live,
         ) {
             BodyStep::Pending => Poll::Pending,
-            BodyStep::Frame((frame, capability)) => {
-                let requirement = capability.as_ref().or(body.capability.as_ref());
-                match body
-                    .caller
-                    .release_response(&body.state, requirement, || Poll::Ready(Some(frame)))
-                {
-                    Ok(released) => {
-                        body.reset_heartbeat();
-                        released
-                    },
-                    Err(_) if capability.is_some() => {
-                        // Only discard this event. Re-poll so an intervening
-                        // identity revocation closes the feed and an own
-                        // event can still be selected after a grant narrows.
-                        cx.waker().wake_by_ref();
-                        Poll::Pending
-                    },
-                    Err(_) => body.deny(),
-                }
-            },
+            BodyStep::Frame((frame, capability)) => body.release_frame(frame, capability, true, cx),
             BodyStep::Closed => {
                 body.finished = true;
                 Poll::Ready(None)
@@ -161,7 +160,9 @@ impl HttpBody for AuthorizedBody {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.finished || matches!(&self.source, Source::Uniform(body) if body.is_end_stream())
+        self.finished
+            || (self.pending.is_none()
+                && matches!(&self.source, Source::Uniform(body) if body.is_end_stream()))
     }
 
     fn size_hint(&self) -> SizeHint {
@@ -169,7 +170,25 @@ impl HttpBody for AuthorizedBody {
             SizeHint::with_exact(0)
         } else {
             match &self.source {
-                Source::Uniform(body) => body.size_hint(),
+                Source::Uniform(body) => {
+                    let hint = body.size_hint();
+                    let Some(frame) = self.pending.as_ref() else {
+                        return hint;
+                    };
+                    let buffered = frame
+                        .frame
+                        .as_ref()
+                        .ok()
+                        .and_then(Frame::data_ref)
+                        .map_or(0, |data| data.len() as u64);
+                    let mut total = SizeHint::new();
+                    total.set_lower(hint.lower().saturating_add(buffered));
+                    if let Some(upper) = hint.upper().and_then(|value| value.checked_add(buffered))
+                    {
+                        total.set_upper(upper);
+                    }
+                    total
+                },
                 Source::Scoped(_) => SizeHint::default(),
             }
         }
@@ -177,6 +196,56 @@ impl HttpBody for AuthorizedBody {
 }
 
 impl AuthorizedBody {
+    fn release_frame(
+        &mut self,
+        frame: Result<Frame<Bytes>, axum::Error>,
+        capability: Option<OutputCapability>,
+        retry_allowed: bool,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let requirement = capability.as_ref().or(self.capability.as_ref());
+        let mut held = Some(frame);
+        let release = self
+            .caller
+            .try_release_response(&self.state, requirement, || held.take());
+        match release {
+            Ok(frame) => {
+                self.reset_heartbeat();
+                Poll::Ready(frame)
+            },
+            Err(error)
+                if frame_poll::retry_contention(
+                    matches!(error, ResponseReleaseError::ProfileContended),
+                    retry_allowed,
+                    held.is_some(),
+                ) =>
+            {
+                let Some(frame) = held else {
+                    return self.deny();
+                };
+                // One delayed retry gives the writer a chance to release the
+                // cache without spinning or retaining a frame indefinitely.
+                let mut retry = Box::pin(tokio::time::sleep(Duration::from_millis(1)));
+                if retry.as_mut().poll(cx).is_ready() {
+                    cx.waker().wake_by_ref();
+                }
+                self.pending = Some(PendingFrame {
+                    frame,
+                    capability,
+                    retry,
+                });
+                Poll::Pending
+            },
+            Err(_) if capability.is_some() => {
+                // A denied scoped event is discarded. Other events still
+                // get their own identity and capability check.
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            },
+            Err(_) => self.deny(),
+        }
+    }
+
     // Only a delivered frame resets the SSE idle timer.
     fn reset_heartbeat(&mut self) {
         if !matches!(self.source, Source::Scoped(_)) {

@@ -55,6 +55,11 @@
 mod frame_poll;
 mod issuance;
 mod lifetime;
+enum ResponseReleaseError {
+    Denied(GatewayError),
+    ProfileContended,
+}
+
 mod response_body;
 pub(crate) use issuance::mint_live_bound_device_bearer;
 pub(crate) use response_body::{ScopedFrame, ScopedFrames};
@@ -546,20 +551,37 @@ impl CallerContext {
         capability: Option<&OutputCapability>,
         release: impl FnOnce() -> T,
     ) -> Result<T, GatewayError> {
+        self.try_release_response(state, capability, release)
+            .map_err(|error| match error {
+                ResponseReleaseError::Denied(error) => error,
+                ResponseReleaseError::ProfileContended => GatewayError::Unauthorized,
+            })
+    }
+
+    fn try_release_response<T>(
+        &self,
+        state: &GatewayState,
+        capability: Option<&OutputCapability>,
+        release: impl FnOnce() -> T,
+    ) -> Result<T, ResponseReleaseError> {
         if let Some(authority) = state.response_authority.as_ref() {
             let mut release = Some(release);
             let mut result = Err(GatewayError::Unauthorized);
-            authority(self, capability.map(|required| required.name), &mut || {
+            let outcome = authority(self, capability.map(|required| required.name), &mut || {
                 if let Some(release) = lifetime::take_handoff(&mut release) {
                     result = self.release_with_fences(state, release);
                 }
             });
-            return result;
+            if outcome == crate::state::ResponseAuthorization::ProfileContended && release.is_some()
+            {
+                return Err(ResponseReleaseError::ProfileContended);
+            }
+            return result.map_err(ResponseReleaseError::Denied);
         }
         if capability.is_some_and(|required| !(required.standalone)(self))
             || !self.registration_is_live(state)
         {
-            return Err(GatewayError::Unauthorized);
+            return Err(ResponseReleaseError::Denied(GatewayError::Unauthorized));
         }
         let _binding = match self.principal_uid {
             Some(uid) => Some(
@@ -567,11 +589,12 @@ impl CallerContext {
                     .principal_directory
                     .as_ref()
                     .and_then(|directory| directory.try_guard_binding(&self.principal, uid))
-                    .ok_or(GatewayError::Unauthorized)?,
+                    .ok_or(ResponseReleaseError::Denied(GatewayError::Unauthorized))?,
             ),
             None => None,
         };
         self.release_with_fences(state, release)
+            .map_err(ResponseReleaseError::Denied)
     }
 
     fn release_with_fences<T>(

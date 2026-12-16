@@ -233,6 +233,7 @@ mod tests {
                 assert_eq!(authenticated.principal_uid, Some(uid));
                 assert_eq!(required, Some("self:capsule:install"));
                 operation();
+                crate::state::ResponseAuthorization::Complete
             }));
         let authority = SourceAuthority::new(&state, &caller);
         let mut future = pin!(authority.poll(poll_fn(|_| {
