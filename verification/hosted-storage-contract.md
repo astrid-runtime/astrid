@@ -91,9 +91,11 @@ suffix. It assumes the platform preserves the prefix and bounds the recovered
 extent. The production footer decoder also accepts a complete footer at
 its declared offset when the emitted bytes and checksum are retained and
 the checksum function agrees for equal input bytes. The accepted checkpoint,
-end and sequence equal the three encoded fields. This is a decoder theorem.
-Cold open must still select the exact bytes and load the corresponding
-checkpoint. Two successful committed-prefix replays produce the
+end and sequence equal the three encoded fields. Cold open now reads the selected footer interval through the checked
+positioned reader. Its verified handoff loads the checkpoint at the decoded
+offset, limits that read to the decoded durable end, and passes the returned
+header and payload at that same offset to the decoder. The positioned-media
+and checksum implementations still supply their native contracts. Two successful committed-prefix replays produce the
 same namespace when they begin from the same state, reach the same boundary,
 observe identical records, and apply a deterministic state transition. The
 proof compares every replay step. Native read and transition contracts must

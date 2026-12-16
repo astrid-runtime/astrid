@@ -546,6 +546,17 @@ pub(super) fn admit<F:FnOnce(&[u8;32])->[u8;32]>(footer:&[u8;WIDTH],offset:u64,f
     out
 }
 
+/// Read exactly the selected footer interval from the retained media.
+pub(super) fn read_footer_bytes<M:positional::Media>(media:&M,offset:u64)
+    -> (out:Result<[u8;WIDTH],positional::Error<M::Error>>)
+    ensures out matches Ok(bytes) ==> offset as int+WIDTH<=media.image().len()
+        && bytes@==media.image().subrange(offset as int,offset as int+WIDTH),
+{
+    let mut bytes=[0u8;WIDTH];
+    positional::exact(media,offset,&mut bytes[..])?;
+    Ok(bytes)
+}
+
 /// Read and check the footer at the selected physical offset.
 pub(super) fn read<R,E,H>(offset:u64,physical_len:u64,first:u64,read_at:R,hash:H)
     -> (out:Result<Option<Boundary>,E>)
@@ -564,6 +575,35 @@ pub(super) fn read<R,E,H>(offset:u64,physical_len:u64,first:u64,read_at:R,hash:H
     }
     let bytes=read_at(offset)?;
     Ok(admit(&bytes,offset,first,hash))
+}
+
+/// Carry the footer's checkpoint offset and durable limit directly into
+/// the checkpoint loader. No checkpoint read follows a refused footer.
+pub(super) fn read_and_load_checkpoint<R,H,C,D,E,K,P,V>(
+    offset:u64,physical_len:u64,first:u64,read_at:R,hash:H,checkpoint:C,decode:D,
+) -> (out:Result<Option<(Boundary,V)>,E>)
+    where R:FnOnce(u64)->Result<[u8;WIDTH],E>, H:FnOnce(&[u8;32])->[u8;32],
+        C:FnOnce(u64,u64)->Result<Option<(K,P)>,E>, D:FnOnce(u64,K,P)->Result<V,E>,
+    requires
+        physical_len as int-offset>=WIDTH ==> read_at.requires((offset,)),
+        forall|prefix:&[u8;32]| #[trigger] hash.requires((prefix,)),
+        forall|at:u64| first<=at<offset ==> #[trigger] checkpoint.requires((at,offset)),
+        forall|at:u64,k:K,p:P| first<=at<offset
+            && #[trigger] checkpoint.ensures((at,offset),Ok(Some((k,p))))
+            ==> decode.requires((at,k,p)),
+    ensures
+        physical_len as int-offset<WIDTH ==> out matches Ok(None),
+        out matches Ok(Some((boundary,value))) ==> boundary.end==offset
+            && first<=boundary.checkpoint<boundary.end && offset as int+WIDTH<=physical_len
+            && (exists|bytes:[u8;WIDTH]| #[trigger] read_at.ensures((offset,),Ok(bytes))
+                && bytes@.take(32)==MAGIC@+boundary.fields())
+            && (exists|header:K,payload:P|
+                #[trigger] checkpoint.ensures((boundary.checkpoint,boundary.end),Ok(Some((header,payload))))
+                && decode.ensures((boundary.checkpoint,header,payload),Ok(value))),
+{
+    let Some(boundary)=read(offset,physical_len,first,read_at,hash)? else { return Ok(None); };
+    let Some(value)=load_checkpoint(&boundary,checkpoint,decode)? else { return Ok(None); };
+    Ok(Some((boundary,value)))
 }
 
 /// Select the last complete footer-sized interval without reading past EOF.

@@ -330,6 +330,12 @@ def consumer_defects():
             "    let out=if true || footer[32..]!=digest || boundary.end!=offset"),
     )
     yield (
+        "volume footer read shifts the selected media interval",
+        footer,
+        lambda s: replace_once(s, "    positional::exact(media,offset,&mut bytes[..])?;",
+                               "    positional::exact(media,offset.saturating_add(1),&mut bytes[..])?;"),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",

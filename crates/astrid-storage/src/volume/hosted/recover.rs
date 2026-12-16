@@ -136,29 +136,22 @@ fn recover_footer_at(
     physical_len: u64,
     footer_present: bool,
 ) -> io::Result<Option<Recovery>> {
-    let Some(boundary) = footer::read(
-        footer_offset,
-        physical_len,
-        VOLUME_MAGIC.len() as u64,
-        |offset| -> io::Result<[u8; FOOTER_BYTES]> {
-            let mut bytes = [0_u8; FOOTER_BYTES];
-            read_exact_at(file, offset, &mut bytes)?;
-            Ok(bytes)
-        },
-        footer_checksum,
-    )?
-    else {
-        return Ok(None);
-    };
-    let Some((header, checkpoint_format, mut regions)) = footer::load_checkpoint(
-        &boundary,
-        |offset, limit| read_checkpoint(file, offset, limit),
-        |offset, header, payload: Vec<u8>| {
-            let format = index::checkpoint_format(&payload);
-            let regions = index::decode_checkpoint(file, &payload, offset, header.sequence)?;
-            Ok((header, format, regions))
-        },
-    )?
+    let Some((boundary, (header, checkpoint_format, mut regions))) =
+        footer::read_and_load_checkpoint(
+            footer_offset,
+            physical_len,
+            VOLUME_MAGIC.len() as u64,
+            |offset| {
+                footer::read_footer_bytes(&HostedPositionalFile(file), offset).map_err(read_error)
+            },
+            footer_checksum,
+            |offset, limit| read_checkpoint(file, offset, limit),
+            |offset, header, payload: Vec<u8>| {
+                let format = index::checkpoint_format(&payload);
+                let regions = index::decode_checkpoint(file, &payload, offset, header.sequence)?;
+                Ok((header, format, regions))
+            },
+        )?
     else {
         return Ok(None);
     };
