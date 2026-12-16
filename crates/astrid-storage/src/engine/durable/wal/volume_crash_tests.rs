@@ -427,6 +427,10 @@ fn hosted_wal_process_cut_child() {
                 std::process::exit(PROCESS_CUT_EXIT);
             }
         })),
+        "before-repair-footer" => BEFORE_FOOTER_TEST_HOOK.set(Some(|file, end| {
+            assert_eq!(file.metadata().unwrap().len(), end);
+            std::process::exit(PROCESS_CUT_EXIT);
+        })),
         "before-retirement-footer" => CHECKPOINT_TEST_HOOK.set(Some(|stage| {
             if stage == CheckpointStage::Rewound {
                 // The truncate and rewind have both returned. Arm only for
@@ -445,6 +449,10 @@ fn hosted_wal_process_cut_child() {
         _ => {},
     }
     let volume: Arc<dyn AstridVolume> = HostedFileVolume::open(path).unwrap();
+    assert_ne!(
+        mode, "before-repair-footer",
+        "cold open skipped footer repair"
+    );
     let engine = match mode.as_str() {
         "published" => DurableEngine::open_volume_with_faults(
             volume,
@@ -506,6 +514,14 @@ fn hosted_wal_survives_process_exit_during_commit_and_recovery() {
             run_hosted_wal_process_cut(&path, "published");
         }
         run_hosted_wal_process_cut(&path, mode);
+
+        if mode == "before-retirement-footer" {
+            let stable_records = std::fs::read(&path).unwrap();
+            for _ in 0..2 {
+                run_hosted_wal_process_cut(&path, "before-repair-footer");
+                assert_eq!(std::fs::read(&path).unwrap(), stable_records);
+            }
+        }
 
         let wal = VolumeRegion::new(WAL_FILE).unwrap();
         if during_recovery {
