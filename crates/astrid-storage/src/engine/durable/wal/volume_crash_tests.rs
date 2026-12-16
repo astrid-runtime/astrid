@@ -387,3 +387,113 @@ fn volume_recovery_index_publication_failure_fails_open() {
         DurableError::FaultInjected(FaultPoint::BeforeIndexCachePublication)
     ));
 }
+
+const PROCESS_CUT_EXIT: i32 = 86;
+const PROCESS_CUT_PATH: &str = "ASTRID_TEST_VOLUME_WAL_PROCESS_CUT_PATH";
+const PROCESS_CUT_MODE: &str = "ASTRID_TEST_VOLUME_WAL_PROCESS_CUT_MODE";
+
+struct ExitAfterWalPublication;
+
+impl FaultInjector for ExitAfterWalPublication {
+    fn should_fail(&self, point: FaultPoint) -> bool {
+        if point == FaultPoint::AfterWalPublication {
+            std::process::exit(PROCESS_CUT_EXIT);
+        }
+        false
+    }
+}
+
+#[test]
+#[ignore = "subprocess entry point for abrupt hosted WAL termination"]
+fn hosted_wal_process_cut_child() {
+    let path = std::env::var_os(PROCESS_CUT_PATH).unwrap();
+    let mode = std::env::var(PROCESS_CUT_MODE).unwrap();
+    let volume: Arc<dyn AstridVolume> = HostedFileVolume::open(path).unwrap();
+    let engine = match mode.as_str() {
+        "published" => DurableEngine::open_volume_with_faults(
+            volume,
+            TestIdentity,
+            Utf8Codec,
+            limits(),
+            wal_policy(),
+            Arc::new(ExitAfterWalPublication),
+        ),
+        "acknowledged" => {
+            DurableEngine::open_volume(volume, TestIdentity, Utf8Codec, limits(), wal_policy())
+        },
+        _ => panic!("invalid child cut mode"),
+    }
+    .unwrap();
+    let owner = "alice".to_owned();
+    let base = engine.root(&owner).unwrap().unwrap();
+    let (_, tx) = kv_transaction(&owner, Some(base), b"after process cut");
+    engine.commit(tx).unwrap();
+    assert_eq!(mode, "acknowledged", "publication cut was never reached");
+    std::process::exit(PROCESS_CUT_EXIT);
+}
+
+#[test]
+fn hosted_wal_survives_process_exit_at_publication_and_acknowledgement() {
+    for mode in ["published", "acknowledged"] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("astrid.volume");
+        let (volume, engine) = open_volume(&directory);
+        let owner = "alice".to_owned();
+        let (_, seed) = kv_transaction(&owner, None, b"seed");
+        let previous = engine.commit(seed).unwrap().root();
+        let (peer_id, peer) = kv_transaction("bob", None, b"separate owner");
+        let peer_root = engine.commit(peer).unwrap().root();
+        let (expected, _) = kv_transaction(&owner, Some(previous), b"after process cut");
+        engine.close().unwrap();
+        drop(engine);
+        drop(volume);
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "engine::durable::wal::volume_crash_tests::hosted_wal_process_cut_child",
+            ])
+            .env(PROCESS_CUT_PATH, &path)
+            .env(PROCESS_CUT_MODE, mode)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(PROCESS_CUT_EXIT),
+            "{mode}: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+
+        for restart in 0..2 {
+            let volume: Arc<dyn AstridVolume> = HostedFileVolume::open(&path).unwrap();
+            let engine = DurableEngine::open_volume(
+                Arc::clone(&volume),
+                TestIdentity,
+                Utf8Codec,
+                limits(),
+                wal_policy(),
+            )
+            .unwrap();
+            assert_eq!(
+                engine.root(&owner).unwrap().unwrap().commit,
+                expected,
+                "{mode}, restart {restart}"
+            );
+            assert_eq!(
+                engine.root(&"bob".to_owned()).unwrap(),
+                Some(peer_root),
+                "{mode}, restart {restart}"
+            );
+            assert!(engine.object(expected).unwrap().is_some());
+            assert!(engine.object(peer_id).unwrap().is_some());
+            let wal = VolumeRegion::new(WAL_FILE).unwrap();
+            assert_eq!(
+                volume.region_len(&wal).unwrap(),
+                0,
+                "{mode}, restart {restart}"
+            );
+        }
+    }
+}
