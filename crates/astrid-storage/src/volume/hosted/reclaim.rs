@@ -123,8 +123,8 @@ pub(super) fn lock_active(file: &File) -> io::Result<()> {
     })
 }
 
-// Only after the active container has recovered successfully, while holding
-// the verified active inode lock, may obsolete swap artifacts be removed.
+// Retain recovery artifacts until the locked active file has recovered and
+// its name has been synchronized and confirmed.
 pub(super) fn cleanup_artifacts(path: &Path, active: &File) -> io::Result<()> {
     let temporary = temp_path(path);
     let previous = previous_path(path);

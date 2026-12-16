@@ -90,6 +90,24 @@ fn canonical_open_keeps_swap_artifacts_until_authority_is_accepted() {
 
 #[cfg(unix)]
 #[test]
+fn canonical_cleanup_refuses_replaced_active_inode() {
+    let directory = crate::test_directory::temporary().unwrap();
+    let path = directory.path().join("astrid.volume");
+    drop(create(&path));
+    let temporary = reclaim::temp_path(&path);
+    std::fs::write(&temporary, b"unaccepted artifact").unwrap();
+    let volume = open(&path).unwrap();
+    let replacement = directory.path().join("replacement.volume");
+    drop(create(&replacement));
+    std::fs::rename(&replacement, &path).unwrap();
+
+    let error = volume.finish_canonical_recovery().unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(std::fs::read(&temporary).unwrap(), b"unaccepted artifact");
+}
+
+#[cfg(unix)]
+#[test]
 fn canonical_open_never_follows_a_redirect() {
     let directory = crate::test_directory::temporary().unwrap();
     let outside = directory.path().join("outside");
