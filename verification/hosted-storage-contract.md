@@ -197,9 +197,12 @@ parse must project back to its exact input bytes. A comparison theorem
 derives key equality from successful byte-preserving decoding and an
 injective key projection. The native projection now gives the UTF-8 bytes of the
 stored logical region name. The verified UTF-8 inverse proves that equal
-projected bytes identify the same name. Successful parse of all emitted
-names, acceptance of a complete writer payload, and linkage to durable
-recovery remain open. Metadata payloads
+projected bytes identify the same name. The record and metadata key decoder now exposes a checked contract
+on the native key itself: every successful parse yields a key whose
+canonical UTF-8 encoding equals the input bytes. It shares its checked
+byte comparison with snapshot decoding. Parse success for every valid
+emitted name, acceptance of a complete writer payload, and linkage to
+durable recovery remain open. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

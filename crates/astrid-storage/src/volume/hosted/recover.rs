@@ -483,14 +483,13 @@ pub(super) fn decode_region_key(
     bytes: &[u8],
     utf8_error: &'static str,
 ) -> io::Result<VolumeRegion> {
-    region_create::preserve_region_key(
+    crate::volume::decode_journal_key(
         bytes,
         |name| {
             let text = std::str::from_utf8(name)
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, utf8_error))?;
             VolumeRegion::new(text)
         },
-        VolumeRegion::journal_bytes,
         || invalid_transition("volume region name changed during decoding"),
     )
 }

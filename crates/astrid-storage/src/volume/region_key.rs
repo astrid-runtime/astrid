@@ -27,6 +27,42 @@ impl VolumeRegion {
     { self.as_str().as_bytes() }
 }
 
+/// Accept a parsed key only when it represents the exact input bytes.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn decode_journal_key<'a,E,P,M>(bytes:&'a [u8],parse:P,mismatch:M)
+    -> (out:Result<VolumeRegion,E>)
+    where P:FnOnce(&'a [u8])->Result<VolumeRegion,E>, M:FnOnce()->E,
+    requires parse.requires((bytes,)), mismatch.requires(()),
+    ensures out matches Ok(key) ==> vstd::utf8::encode_utf8(key.name())==bytes@
+        && parse.ensures((bytes,),Ok(key)),
+{
+    let key=parse(bytes)?;
+    let canonical=key.journal_bytes();
+    if !identical_journal_bytes(canonical,bytes) {
+        return Err(mismatch());
+    }
+    Ok(key)
+}
+
+/// Check that a native parse preserved the complete byte representation.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn identical_journal_bytes(left:&[u8],right:&[u8]) -> (equal:bool)
+    ensures equal==(left@==right@),
+{
+    if left.len()!=right.len() { return false; }
+    let mut i=0usize;
+    while i<right.len()
+        invariant i<=right.len(), left.len()==right.len(),
+            forall|j:int| 0<=j<i ==> #[trigger] left@[j]==right@[j],
+        decreases right.len()-i,
+    {
+        if left[i]!=right[i] { return false; }
+        i=i.saturating_add(1);
+    }
+    assert(left@ =~= right@);
+    true
+}
+
 /// Equal wire bytes identify the same logical region name.
 proof fn journal_name_injective(left:&VolumeRegion,right:&VolumeRegion)
     requires vstd::utf8::encode_utf8(left.name())==vstd::utf8::encode_utf8(right.name()),

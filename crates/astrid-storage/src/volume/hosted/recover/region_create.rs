@@ -7,7 +7,11 @@ use super::super::reclaim_region::{
 use crate::hosted_volume_reclaim_region::{
     Extent, RegionState, install_reclaimed_extent, legacy_region_state,
 };
+#[cfg(verus_keep_ghost)]
+use crate::hosted_volume_region_key::identical_journal_bytes;
 use crate::storage_fields::{self, ReadError};
+#[cfg(not(verus_keep_ghost))]
+use crate::volume::identical_journal_bytes;
 use std::collections::BTreeMap;
 use vstd::prelude::*;
 
@@ -849,21 +853,7 @@ pub(super) fn preserve_region_key<'a,K,E,N,P,M>(
 {
     let key=parse(name)?;
     let encoded=project(&key);
-    if encoded.len()!=name.len() {
-        return Err(mismatch());
-    }
-    let mut i=0usize;
-    while i<name.len()
-        invariant i<=name.len(), encoded.len()==name.len(), mismatch.requires(()),
-            forall|j:int| 0<=j<i ==> #[trigger] encoded@[j]==name@[j],
-        decreases name.len()-i,
-    {
-        if encoded[i]!=name[i] {
-            return Err(mismatch());
-        }
-        i=i.saturating_add(1);
-    }
-    assert(encoded@ =~= name@);
+    if !identical_journal_bytes(encoded,name) { return Err(mismatch()); }
     assert(exists|wire:&[u8]| #[trigger] project.ensures((&key,),wire) && wire@==name@);
     Ok(key)
 }
