@@ -194,4 +194,66 @@ pub(crate) proof fn recover_copied_journal<Key, Root, Objects>(
     select_complete_image(cut, names, selected);
 }
 
+/// A reopened file observation binds a media identity to its exact raw bytes.
+pub(crate) struct VolumeImage {
+    pub identity: int,
+    pub bytes: Seq<u8>,
+}
+
+pub(crate) struct StableReclaim {
+    pub original: VolumeImage,
+    pub rebuilt: VolumeImage,
+}
+
+pub(crate) open spec fn reopened_selected(
+    names: Names,
+    selected: RecoveryArtifact,
+    stable: StableReclaim,
+    reopened: VolumeImage,
+) -> bool {
+    match selected_image(names, selected) {
+        Image::Original => reopened.identity==stable.original.identity
+            && reopened.bytes==stable.original.bytes,
+        Image::Rebuilt => reopened.identity==stable.rebuilt.identity
+            && reopened.bytes==stable.rebuilt.bytes,
+        _ => false,
+    }
+}
+
+/// Connect stable image selection to journal replay. Decode the logical
+/// regions from the exact bytes of the opened backing, even though reclaim
+/// may change their physical positions.
+pub(crate) proof fn recover_reopened_journal<Key, Root, Objects>(
+    cut: Cut,
+    names: Names,
+    selected: RecoveryArtifact,
+    stable: StableReclaim,
+    reopened: VolumeImage,
+    decode: spec_fn(Seq<u8>) -> JournalRegions,
+    roots: Map<Key, Root>,
+    objects: Objects,
+    recovers: spec_fn(Seq<u8>, Seq<u8>, Map<Key, Root>, Objects) -> bool,
+)
+    requires
+        recovered_names(cut, names),
+        (selected is Active) == !(names.active is Missing),
+        (selected is Previous) == (names.active is Missing && !(names.previous is Missing)),
+        reopened_selected(names, selected, stable, reopened),
+        decode(stable.rebuilt.bytes).journal == decode(stable.original.bytes).journal,
+        decode(stable.rebuilt.bytes).arena == decode(stable.original.bytes).arena,
+        recovers(decode(stable.original.bytes).journal, decode(stable.original.bytes).arena, roots, objects),
+    ensures
+        reopened.identity==stable.original.identity || reopened.identity==stable.rebuilt.identity,
+        recovers(decode(reopened.bytes).journal, decode(reopened.bytes).arena, roots, objects),
+{
+    recover_copied_journal(
+        cut,names,selected,decode(stable.original.bytes),decode(stable.rebuilt.bytes),
+        roots,objects,recovers,
+    );
+    match selected_image(names,selected) {
+        Image::Original | Image::Rebuilt => {},
+        _ => assert(false),
+    }
+}
+
 }
