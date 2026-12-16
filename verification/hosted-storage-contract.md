@@ -104,7 +104,9 @@ reaches that Commit from the retained physical image. When the scan
 discards a suffix and replays the committed interval, the checked replayer
 returns both its terminal sequence and the matching namespace. Native
 recovery requires that sequence to agree with the selected scan result
-before releasing the namespace or proceeding to truncate.
+before releasing the namespace or proceeding to truncate. The selection
+helper carries the namespace, committed end and sequence together into the
+recovered state and passes those same coordinates into any required replay.
 
 The repair-cut induction preserves the acknowledged record prefix through
 any finite sequence of interrupted truncations and footer writes, assuming

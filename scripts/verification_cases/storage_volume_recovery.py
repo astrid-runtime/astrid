@@ -369,7 +369,8 @@ def consumer_defects():
     yield (
         "volume fallback replays the uncommitted end instead of the committed prefix",
         footer,
-        lambda s: replace_once(s, "        replay(committed_end)", "        replay(offset)"),
+        lambda s: replace_once(s, "else { replay(committed.0,committed.1)? }",
+                               "else { replay(offset,committed.1)? }"),
     )
     volume_record = footer.with_suffix("") / "record.rs"
     yield (

@@ -184,21 +184,23 @@ pub(super) fn advance_commit_frontier(
     if is_commit { (progress.end,progress.sequence) } else { previous }
 }
 
-/// Release the scanned namespace only at the last commit. A tail requires
-/// reopening precisely the committed prefix before any namespace is returned.
+/// Keep the exact committed end, sequence, and namespace together through
+/// the recovery handoff. The replay callback receives the entire boundary.
 pub(super) fn select_committed_namespace<T,E,R>(
-    scanned:T,offset:u64,committed_end:u64,replay:R,
-) -> (out:Result<T,E>)
-    where R:FnOnce(u64)->Result<T,E>,
-    requires offset!=committed_end ==> replay.requires((committed_end,)),
-    ensures if offset==committed_end { out==Ok(scanned) }
-        else { replay.ensures((committed_end,),out) },
+    scanned:T,offset:u64,committed:(u64,u64),replay:R,
+) -> (out:Result<((u64,u64),T),E>)
+    where R:FnOnce(u64,u64)->Result<T,E>,
+    requires offset!=committed.0 ==> replay.requires((committed.0,committed.1)),
+    ensures match out {
+        Ok((boundary,state))=>boundary==committed && (
+            if offset==committed.0 { state==scanned }
+            else { replay.ensures((committed.0,committed.1),Ok(state)) }
+        ),
+        Err(error)=>offset!=committed.0 && replay.ensures((committed.0,committed.1),Err(error)),
+    },
 {
-    if offset==committed_end {
-        Ok(scanned)
-    } else {
-        replay(committed_end)
-    }
+    let state=if offset==committed.0 { scanned } else { replay(committed.0,committed.1)? };
+    Ok((committed,state))
 }
 
 /// Check every complete magic window in the chunk and preserve the first hit.

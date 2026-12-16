@@ -260,14 +260,16 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
             last_snapshot_end = offset;
         }
     }
+    // A torn tail requires replay at the exact scanned commit boundary.
+    let ((committed_offset, committed_sequence), regions) = footer::select_committed_namespace(
+        regions,
+        offset,
+        (committed_offset, committed_sequence),
+        |end, sequence| replay_committed_namespace(file, end, sequence),
+    )?;
     Ok(Recovery {
         checkpoint_format,
-        // A torn/uncommitted tail is uncommon. Replay its validated committed
-        // prefix once rather than cloning the entire extent namespace at each
-        // commit. Both paths retain all framing and transition checks.
-        regions: footer::select_committed_namespace(regions, offset, committed_offset, |end| {
-            replay_committed_namespace(file, end, committed_sequence)
-        })?,
+        regions,
         sequence: committed_sequence,
         valid_len: committed_offset,
         durable_len: committed_offset,
