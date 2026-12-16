@@ -128,6 +128,40 @@ fn artifact_promotion_transfers_the_locked_open_description() {
 }
 
 #[test]
+fn ordinary_recovery_retains_artifacts_until_active_sync_succeeds() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("astrid.volume");
+    let volume = HostedFileVolume::open(&path).unwrap();
+    let region = VolumeRegion::new("objects").unwrap();
+    volume.create_region(&region, true).unwrap();
+    let value = b"acknowledged";
+    volume.write_region_at(&region, 0, value).unwrap();
+    volume.sync().unwrap();
+    drop(volume);
+
+    let previous = reclaim::previous_path(&path);
+    let staging = reclaim::temp_path(&path);
+    std::fs::copy(&path, &previous).unwrap();
+    std::fs::write(&staging, b"incomplete staging").unwrap();
+    let expected_previous = std::fs::read(&previous).unwrap();
+    reclaim::FAIL_DIRECTORY_SYNC.with(|fail| fail.set(true));
+    let error = HostedFileVolume::open(&path).err().expect("open must fail");
+    assert_eq!(error.to_string(), "injected directory flush failure");
+    assert_eq!(std::fs::read(&previous).unwrap(), expected_previous);
+    assert_eq!(std::fs::read(&staging).unwrap(), b"incomplete staging");
+
+    let recovered = HostedFileVolume::open(&path).unwrap();
+    let mut bytes = [0; 12];
+    assert_eq!(
+        recovered.read_region_at(&region, 0, &mut bytes).unwrap(),
+        value.len()
+    );
+    assert_eq!(&bytes, value);
+    assert!(!previous.exists());
+    assert!(!staging.exists());
+}
+
+#[test]
 fn first_create_contender_opens_existing_inode_without_modifying_it() {
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("astrid.volume");
