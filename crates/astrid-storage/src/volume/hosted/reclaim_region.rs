@@ -4,6 +4,22 @@ use vstd::prelude::*;
 
 verus! {
 
+pub(super) enum RecoveryArtifact { Active, Previous, Temporary, Create }
+
+/// Preserve the active volume, or select a locked predecessor before staging.
+pub(super) fn select_artifact(active:bool,previous:bool,temporary:bool) -> (out:RecoveryArtifact)
+    ensures
+        (out is Active)==active,
+        (out is Previous)==(!active && previous),
+        (out is Temporary)==(!active && !previous && temporary),
+        (out is Create)==(!active && !previous && !temporary),
+{
+    if active { RecoveryArtifact::Active }
+    else if previous { RecoveryArtifact::Previous }
+    else if temporary { RecoveryArtifact::Temporary }
+    else { RecoveryArtifact::Create }
+}
+
 #[derive(Clone,Copy)]
 pub(super) struct ReadExtent {
     pub(super) start:u64,

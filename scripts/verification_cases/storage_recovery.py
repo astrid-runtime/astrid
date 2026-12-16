@@ -8,6 +8,12 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume recovery prefers staging over an existing predecessor",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "else if previous { RecoveryArtifact::Previous }",
+                               "else if previous { RecoveryArtifact::Temporary }"),
+    )
+    yield (
         "volume truncate misses the extent crossing the new end",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "    start>=length || stop>length\n", "    start>=length && stop>length\n"),

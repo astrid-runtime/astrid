@@ -10,6 +10,7 @@ use std::sync::{Mutex, OnceLock};
 
 use fs2::FileExt as _;
 
+use super::reclaim_region::{RecoveryArtifact, select_artifact};
 use super::{
     ContainerState, HostedFileVolume, Operation, RegionState, VOLUME_MAGIC, overlay_extent,
 };
@@ -68,42 +69,42 @@ pub(super) fn recover_artifacts(
     let temporary = temp_path(path);
     let previous = previous_path(path);
     let active = std::fs::symlink_metadata(path).is_ok();
-    if !active {
-        // During a failed Windows replacement the live owner can still
-        // hold the old inode at .previous after the rebuilt handle drops.
-        // Prefer that inode: its lock fences recovery throughout rollback.
-        let candidate = if std::fs::symlink_metadata(&previous).is_ok() {
-            &previous
-        } else {
-            &temporary
-        };
-        if std::fs::symlink_metadata(candidate).is_ok() {
-            let file = super::open::open_regular(
-                candidate,
-                false,
-                #[cfg(windows)]
-                runtime_private,
-            )?;
-            lock_active(&file)?;
-            super::open::require_current(&file, candidate)?;
-            // No overwrite: a concurrent opener may have just created or
-            // promoted the active path. Keep the locked source until recovery
-            // validates the active container and removes obsolete artifacts.
-            match promote(candidate, path) {
-                Ok(()) => {},
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {},
-                Err(error) => return Err(error),
-            }
-            super::open::require_current(&file, path)?;
-            // Transfer the locked descriptor itself. Closing and reopening
-            // creates a lock handoff gap; a concurrent fork can also retain
-            // the old open description until its exec closes inherited FDs.
-            return Ok(file);
+    // The predecessor lock fences recovery throughout Windows rollback.
+    let previous_exists = !active && std::fs::symlink_metadata(&previous).is_ok();
+    let temporary_exists =
+        !active && !previous_exists && std::fs::symlink_metadata(&temporary).is_ok();
+    let selection = select_artifact(active, previous_exists, temporary_exists);
+    let candidate = match selection {
+        RecoveryArtifact::Previous => Some(&previous),
+        RecoveryArtifact::Temporary => Some(&temporary),
+        RecoveryArtifact::Active | RecoveryArtifact::Create => None,
+    };
+    if let Some(candidate) = candidate {
+        let file = super::open::open_regular(
+            candidate,
+            false,
+            #[cfg(windows)]
+            runtime_private,
+        )?;
+        lock_active(&file)?;
+        super::open::require_current(&file, candidate)?;
+        // No overwrite: a concurrent opener may have just created or
+        // promoted the active path. Keep the locked source until recovery
+        // validates the active container and removes obsolete artifacts.
+        match promote(candidate, path) {
+            Ok(()) => {},
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {},
+            Err(error) => return Err(error),
         }
+        super::open::require_current(&file, path)?;
+        // Transfer the locked descriptor itself. Closing and reopening
+        // creates a lock handoff gap; a concurrent fork can also retain
+        // the old open description until its exec closes inherited FDs.
+        return Ok(file);
     }
     let file = super::open::open_regular(
         path,
-        !active,
+        matches!(selection, RecoveryArtifact::Create),
         #[cfg(windows)]
         runtime_private,
     )?;
