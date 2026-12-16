@@ -97,4 +97,45 @@ pub(crate) fn select_after_cut(
     selected
 }
 
+/// Reduce the recovery obligation to the two durable images, even when
+/// compaction changes physical offsets. The recovery certificate is a
+/// relation over logical roots and the reachable object bytes.
+pub(crate) proof fn preserves_acknowledged_journal<K, J, O>(
+    cut: Cut,
+    names: Names,
+    selected: RecoveryArtifact,
+    roots: Map<K, J>,
+    objects: O,
+    certifies: spec_fn(Image, Map<K, J>, O) -> bool,
+)
+    requires
+        recovered_names(cut, names),
+        (selected is Active) == !(names.active is Missing),
+        (selected is Previous) == (names.active is Missing && !(names.previous is Missing)),
+        certifies(Image::Original, roots, objects),
+        certifies(Image::Rebuilt, roots, objects),
+    ensures certifies(selected_image(names, selected), roots, objects),
+{
+    select_complete_image(cut, names, selected);
+    match selected_image(names, selected) {
+        Image::Original | Image::Rebuilt => {},
+        _ => assert(false),
+    }
+}
+
+/// Existing-canonical open accepts only the active name. During a Windows
+/// cut with a detached active name, the predecessor remains the recovery
+/// witness even though that entry point must withhold service.
+pub(crate) proof fn canonical_open_cut(cut: Cut, names: Names)
+    requires recovered_names(cut, names),
+    ensures
+        !(names.active is Missing) ==> names.active.complete(),
+        names.active is Missing ==> names.previous is Original,
+{
+    match cut {
+        Cut::BuildStaging | Cut::UnixReplace | Cut::ActiveNameSynced => {},
+        Cut::WindowsDetachOrRestore | Cut::WindowsInstall => {},
+    }
+}
+
 }
