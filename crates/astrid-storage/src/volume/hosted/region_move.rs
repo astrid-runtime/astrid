@@ -61,6 +61,90 @@ pub(super) open spec fn batch_edge<T,K,V,F:Fn(&T)->MoveStep<K>>(
         && after==before.remove(step.source).insert(step.destination,before[step.source])
 }
 
+/// Preflight and live application need the same occupancy only at names
+/// mentioned by the transaction. Moving values cannot change that relation.
+pub(super) open spec fn agrees_on<K,V>(names:Set<K>,projection:Map<K,()>,full:Map<K,V>) -> bool {
+    forall|name:K| #[trigger] names.contains(name)
+        ==> projection.contains_key(name)==full.contains_key(name)
+}
+
+proof fn lift_preflight_move<K,V>(
+    names:Set<K>,projection:Map<K,()>,full:Map<K,V>,step:MoveStep<K>,
+)
+    requires agrees_on(names,projection,full),
+        names.contains(step.source) && names.contains(step.destination),
+        projection.contains_key(step.source),
+        projection.contains_key(step.destination)==step.replace,
+    ensures full.contains_key(step.source),
+        full.contains_key(step.destination)==step.replace,
+        agrees_on(
+            names,
+            projection.remove(step.source).insert(step.destination,()),
+            full.remove(step.source).insert(step.destination,full[step.source]),
+        ),
+{
+    assert forall|name:K| #[trigger] names.contains(name) implies
+        projection.remove(step.source).insert(step.destination,()).contains_key(name)
+            == full.remove(step.source).insert(step.destination,full[step.source]).contains_key(name) by {
+        if name!=step.destination && name!=step.source {
+            assert(projection.contains_key(name)==full.contains_key(name));
+        }
+    }
+}
+
+/// Lift a successful ordered occupancy preflight to the same moves on the
+/// original full namespace, preserving every value outside the touched set.
+proof fn lift_preflight<T,K,V,F:Fn(&T)->MoveStep<K>>(
+    entries:Seq<T>,states:Seq<Map<K,()>>,projection:Map<K,()>,full:Map<K,V>,names:Set<K>,describe:F,
+) -> (lifted:Seq<Map<K,V>>)
+    requires batch_trace(entries,states,projection,describe),
+        agrees_on(names,projection,full),
+        forall|i:int,step:MoveStep<K>| 0<=i<entries.len()
+            && #[trigger] describe.ensures((&entries[i],),step)
+            ==> names.contains(step.source) && names.contains(step.destination),
+    ensures batch_trace(entries,lifted,full,describe),
+        lifted.len()==states.len(),
+        agrees_on(names,states.last(),lifted.last()),
+        forall|name:K| !names.contains(name) ==> #[trigger] lifted.last().contains_key(name)==full.contains_key(name)
+            && (full.contains_key(name) ==> lifted.last()[name]==full[name]),
+    decreases states.len(),
+{
+    if states.len()==1 {
+        return seq![full];
+    }
+    let prior=states.drop_last();
+    assert forall|i:int| 0<=i<prior.len()-1 implies
+        #[trigger] batch_edge(&entries[i],prior[i],prior[i+1],describe) by {
+        assert(prior[i]==states[i] && prior[i+1]==states[i+1]);
+    }
+    let lifted_prior=lift_preflight(entries,prior,projection,full,names,describe);
+    let i=states.len()-2;
+    assert(prior.last()==states[i]);
+    assert(batch_edge(&entries[i],states[i],states[i+1],describe));
+    let step=choose|step:MoveStep<K>| #[trigger] describe.ensures((&entries[i],),step)
+        && states[i].contains_key(step.source)
+        && states[i].contains_key(step.destination)==step.replace
+        && states[i+1]==states[i].remove(step.source).insert(step.destination,states[i][step.source]);
+    let before=lifted_prior.last();
+    lift_preflight_move(names,states[i],before,step);
+    let after=before.remove(step.source).insert(step.destination,before[step.source]);
+    let lifted=lifted_prior.push(after);
+    assert forall|at:int| 0<=at<lifted.len()-1 implies
+        #[trigger] batch_edge(&entries[at],lifted[at],lifted[at+1],describe) by {
+        if at<i {
+            assert(lifted[at]==lifted_prior[at] && lifted[at+1]==lifted_prior[at+1]);
+        } else {
+            assert(lifted[at]==before && lifted[at+1]==after);
+        }
+    }
+    assert forall|name:K| !names.contains(name) implies #[trigger] lifted.last().contains_key(name)==full.contains_key(name)
+        && (full.contains_key(name) ==> lifted.last()[name]==full[name]) by {
+        assert(name!=step.source && name!=step.destination);
+        assert(before.contains_key(name)==full.contains_key(name));
+    }
+    lifted
+}
+
 /// Apply entries in wire order, using the previous move's resulting namespace.
 pub(super) fn apply_batch<T,K:Ord,V,F:Fn(&T)->MoveStep<K>>(
     regions:&mut BTreeMap<K,V>,entries:&[T],describe:F,
