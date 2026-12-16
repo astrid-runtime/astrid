@@ -82,7 +82,11 @@ footer attempts at the retained boundary. The checked footer reader rejects
 a short suffix at that boundary. If EOF offers a different complete candidate
 while the new suffix is short, any accepted candidate must declare its own
 earlier physical offset. This prevents a partial footer from publishing the
-new record boundary.
+new record boundary. Two successful committed-prefix replays produce the
+same namespace when they begin from the same state, reach the same boundary,
+observe identical records, and apply a deterministic state transition. The
+proof compares every replay step. Native read and transition contracts must
+still establish those premises from the retained physical bytes.
 This ordering relies on a successful host flush persisting the record prefix;
 the filesystem and device refinement remains open.
 

@@ -701,6 +701,93 @@ pub(super) open spec fn prefix_trace<T,S,E,R,A>(
     }
 }
 
+pub(super) open spec fn prefix_row<T,E,R>(
+    read:R,offset:u64,end:u64,row:(T,u64,u64),
+) -> bool where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E> {
+    read.ensures((offset,end),Ok(Some(row)))
+}
+
+pub(super) open spec fn prefix_apply<T,S,E,A>(
+    apply:A,state:S,record:T,next:S,
+) -> bool where A:Fn(S,T)->Result<S,E> {
+    apply.ensures((state,record),Ok(next))
+}
+
+/// Two successful replays through the same committed boundary agree when
+/// the readers agree on each record and the state transition is deterministic.
+pub(super) proof fn committed_prefix_agrees<T,S,E,R,Q,A>(
+    left:Seq<(u64,u64,S)>,right:Seq<(u64,u64,S)>,first:u64,initial:S,end:u64,
+    read_left:R,read_right:Q,apply:A,
+)
+    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        Q:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>, A:Fn(S,T)->Result<S,E>,
+    requires prefix_trace(left,first,initial,end,read_left,apply),
+        prefix_trace(right,first,initial,end,read_right,apply),
+        forall|at:u64,l:(T,u64,u64),r:(T,u64,u64)|
+            #[trigger] prefix_row(read_left,at,end,l)
+            && #[trigger] prefix_row(read_right,at,end,r) ==> l==r,
+        forall|state:S,record:T,l:S,r:S|
+            #[trigger] prefix_apply(apply,state,record,l)
+            && #[trigger] prefix_apply(apply,state,record,r) ==> l==r,
+    ensures left==right,
+{
+    let i=if left.len()<right.len() { left.len() } else { right.len() } as int;
+    assert forall|j:int| 0<=j<i implies #[trigger] left[j]==right[j] by {
+        committed_prefix_step(left,right,first,initial,end,read_left,read_right,apply,j);
+    }
+    if i<left.len() {
+        assert(i==right.len() && i>0);
+        assert(left[i-1]==right.last());
+        assert(left[i-1].0<left[i].0 && left[i].0<=end);
+    }
+    if i<right.len() {
+        assert(i==left.len() && i>0);
+        assert(right[i-1]==left.last());
+        assert(right[i-1].0<right[i].0 && right[i].0<=end);
+    }
+    assert(left =~= right);
+}
+
+proof fn committed_prefix_step<T,S,E,R,Q,A>(
+    left:Seq<(u64,u64,S)>,right:Seq<(u64,u64,S)>,first:u64,initial:S,end:u64,
+    read_left:R,read_right:Q,apply:A,i:int,
+)
+    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        Q:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>, A:Fn(S,T)->Result<S,E>,
+    requires prefix_trace(left,first,initial,end,read_left,apply),
+        prefix_trace(right,first,initial,end,read_right,apply),
+        forall|at:u64,l:(T,u64,u64),r:(T,u64,u64)|
+            #[trigger] prefix_row(read_left,at,end,l)
+            && #[trigger] prefix_row(read_right,at,end,r) ==> l==r,
+        forall|state:S,record:T,l:S,r:S|
+            #[trigger] prefix_apply(apply,state,record,l)
+            && #[trigger] prefix_apply(apply,state,record,r) ==> l==r,
+        0<=i<left.len(), 0<=i<right.len(),
+    ensures left[i]==right[i],
+    decreases i,
+{
+    if i>0 {
+        committed_prefix_step(left,right,first,initial,end,read_left,read_right,apply,i-1);
+        let (at,_,old_state)=left[i-1];
+        let (l_next,l_seq,l_state)=left[i];
+        let (r_next,r_seq,r_state)=right[i];
+        assert(right[i-1]==left[i-1]);
+        let (l_record,l_len)=choose|record:T,len:u64|
+            #[trigger] read_left.ensures((at,end),Ok(Some((record,len,l_seq))))
+            && at as int+len==l_next && apply.ensures((old_state,record),Ok(l_state));
+        let (r_record,r_len)=choose|record:T,len:u64|
+            #[trigger] read_right.ensures((at,end),Ok(Some((record,len,r_seq))))
+            && at as int+len==r_next && apply.ensures((old_state,record),Ok(r_state));
+        assert(prefix_row(read_left,at,end,(l_record,l_len,l_seq)));
+        assert(prefix_row(read_right,at,end,(r_record,r_len,r_seq)));
+        assert((l_record,l_len,l_seq)==(r_record,r_len,r_seq));
+        assert(prefix_apply(apply,old_state,l_record,l_state));
+        assert(prefix_apply(apply,old_state,l_record,r_state));
+        assert(l_state==r_state);
+    }
+    assert(left[i]==right[i]);
+}
+
 /// Replay each record in the committed interval into a private namespace.
 pub(super) fn replay_committed_prefix<T,S,E,R,A>(
     first:u64,end:u64,initial:S,read:R,apply:A,
