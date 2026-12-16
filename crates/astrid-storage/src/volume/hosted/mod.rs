@@ -897,6 +897,10 @@ pub(crate) use stream::write_record_payloads;
 
 #[cfg(test)]
 pub(crate) use reclaim::set_test_swap_hook;
+#[cfg(all(test, unix))]
+pub(crate) fn fail_next_test_directory_sync() {
+    reclaim::FAIL_DIRECTORY_SYNC.with(|fail| fail.set(true));
+}
 
 #[cfg(test)]
 mod tests;

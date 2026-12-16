@@ -16,6 +16,8 @@ mod vectored;
 
 #[cfg(not(target_family = "wasm"))]
 pub use hosted::HostedFileVolume;
+#[cfg(all(test, unix))]
+pub(crate) use hosted::fail_next_test_directory_sync;
 #[cfg(test)]
 pub(crate) use hosted::set_test_swap_hook;
 

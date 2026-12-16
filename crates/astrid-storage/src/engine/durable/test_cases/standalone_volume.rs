@@ -235,6 +235,15 @@ fn acknowledged_journal_reclaim_crash_child() {
     let previous = engine.commit(initial).unwrap().root();
     let (commit, update) = transaction("alice", Some(previous), b"acknowledged");
     assert_eq!(engine.commit(update).unwrap().root().commit, commit);
+    #[cfg(unix)]
+    if std::env::var_os("ASTRID_TEST_JOURNAL_RECLAIM_AFTER_SWAP").is_some() {
+        let old = same_file::Handle::from_path(&path).unwrap();
+        crate::volume::fail_next_test_directory_sync();
+        let error = volume.reclaim().unwrap_err();
+        assert_eq!(error.to_string(), "injected directory flush failure");
+        assert_ne!(old, same_file::Handle::from_path(&path).unwrap());
+        std::process::exit(19);
+    }
     crate::volume::set_test_swap_hook(path, Box::new(|| std::process::exit(17)));
     volume.reclaim().unwrap();
     panic!("reclaim hook must terminate the process before publication");
@@ -244,15 +253,7 @@ fn acknowledged_journal_reclaim_crash_child() {
 fn journal_ack_survives_process_death_before_reclaim_publication() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("astrid.volume");
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "engine::durable::tests::acknowledged_journal_reclaim_crash_child",
-            "--ignored",
-        ])
-        .env("ASTRID_TEST_JOURNAL_RECLAIM_CRASH", &path)
-        .output()
-        .unwrap();
+    let output = journal_reclaim_crash_command(&path).output().unwrap();
     assert_eq!(output.status.code(), Some(17), "{output:?}");
 
     let staged = path.with_file_name("astrid.volume.compacting");
@@ -273,6 +274,47 @@ fn journal_ack_survives_process_death_before_reclaim_publication() {
         assert_eq!(root.generation.get(), 1);
         assert!(engine.object(expected).unwrap().is_some());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn journal_ack_survives_process_death_after_swap_before_directory_sync() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("astrid.volume");
+    let output = journal_reclaim_crash_command(&path)
+        .env("ASTRID_TEST_JOURNAL_RECLAIM_AFTER_SWAP", "1")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(19), "{output:?}");
+
+    let volume = HostedFileVolume::open(&path).unwrap();
+    crate::volume::fail_next_test_directory_sync();
+    let open_engine = || {
+        TestEngine::open_volume(
+            volume.clone(), TestIdentity, Utf8Codec, limits(), DurableEnginePolicy::default(),
+        )
+    };
+    assert!(matches!(open_engine(), Err(DurableError::Io { source, .. })
+        if source.to_string() == "injected directory flush failure"));
+    let recovered = open_engine().unwrap();
+    let (expected, _) = transaction("alice", None, b"acknowledged");
+    let root = recovered.root(&"alice".to_owned()).unwrap().unwrap();
+    assert_eq!(root.commit, expected);
+    assert_eq!(root.generation.get(), 1);
+    assert!(recovered.object(expected).unwrap().is_some());
+}
+
+fn journal_reclaim_crash_command(path: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "engine::durable::tests::acknowledged_journal_reclaim_crash_child",
+            "--ignored",
+        ])
+        .env("ASTRID_TEST_JOURNAL_RECLAIM_CRASH", path)
+        .env_remove("ASTRID_TEST_JOURNAL_RECLAIM_AFTER_SWAP");
+    command
 }
 
 #[test]
