@@ -138,11 +138,7 @@ fn recover_footer_at(
     physical_len: u64,
     footer_present: bool,
 ) -> io::Result<Option<Recovery>> {
-    let Some(Boundary {
-        checkpoint: last_commit_offset,
-        end: durable_len,
-        sequence,
-    }) = footer::read(
+    let Some(boundary) = footer::read(
         footer_offset,
         physical_len,
         VOLUME_MAGIC.len() as u64,
@@ -156,12 +152,23 @@ fn recover_footer_at(
     else {
         return Ok(None);
     };
-    let Some((header, payload)) = read_checkpoint(file, last_commit_offset, durable_len)? else {
+    let Some((header, checkpoint_format, mut regions)) = footer::load_checkpoint(
+        &boundary,
+        |offset, limit| read_checkpoint(file, offset, limit),
+        |offset, header, payload: Vec<u8>| {
+            let format = index::checkpoint_format(&payload);
+            let regions = index::decode_checkpoint(file, &payload, offset, header.sequence)?;
+            Ok((header, format, regions))
+        },
+    )?
+    else {
         return Ok(None);
     };
-    let checkpoint_format = index::checkpoint_format(&payload);
-    let mut regions =
-        index::decode_checkpoint(file, &payload, last_commit_offset, header.sequence)?;
+    let Boundary {
+        checkpoint: last_commit_offset,
+        end: durable_len,
+        sequence,
+    } = boundary;
     let snapshot_end = last_commit_offset
         .checked_add(header.total_len)
         .ok_or_else(|| io::Error::other("volume checkpoint end overflow"))?;

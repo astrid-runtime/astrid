@@ -234,6 +234,12 @@ def consumer_defects():
             ""),
     )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
+    yield (
+        "volume footer decodes a checkpoint at a different offset",
+        footer,
+        lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",
+                               "    let value=decode(boundary.end,header,payload)?;"),
+    )
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),
         ("checkpoint extent", " || boundary.checkpoint>=boundary.end", ""),

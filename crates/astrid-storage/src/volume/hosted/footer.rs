@@ -54,6 +54,32 @@ impl Boundary {
     }
 }
 
+/// Decode only the checkpoint selected by the admitted footer.
+pub(super) fn load_checkpoint<H,P,V,E,R,D>(
+    boundary:&Boundary,read:R,decode:D,
+) -> (out:Result<Option<V>,E>)
+    where R:FnOnce(u64,u64)->Result<Option<(H,P)>,E>, D:FnOnce(u64,H,P)->Result<V,E>,
+    requires read.requires((boundary.checkpoint,boundary.end)),
+        forall|h:H,p:P| read.ensures((boundary.checkpoint,boundary.end),Ok(Some((h,p))))
+            ==> #[trigger] decode.requires((boundary.checkpoint,h,p)),
+    ensures match out {
+        Ok(Some(value))=>exists|header:H,payload:P|
+            #[trigger] read.ensures((boundary.checkpoint,boundary.end),Ok(Some((header,payload))))
+            && decode.ensures((boundary.checkpoint,header,payload),Ok(value)),
+        Ok(None)=>read.ensures((boundary.checkpoint,boundary.end),Ok(None)),
+        Err(error)=> read.ensures((boundary.checkpoint,boundary.end),Err(error))
+            || (exists|header:H,payload:P|
+                #[trigger] read.ensures((boundary.checkpoint,boundary.end),Ok(Some((header,payload))))
+                && decode.ensures((boundary.checkpoint,header,payload),Err(error))),
+    },
+{
+    let Some((header,payload))=read(boundary.checkpoint,boundary.end)? else {
+        return Ok(None);
+    };
+    let value=decode(boundary.checkpoint,header,payload)?;
+    Ok(Some(value))
+}
+
 pub(super) trait Output {
     type Error;
     spec fn image(&self) -> Seq<u8>;
