@@ -136,54 +136,50 @@ fn recover_footer_at(
     physical_len: u64,
     footer_present: bool,
 ) -> io::Result<Option<Recovery>> {
-    let Some((boundary, (header, checkpoint_format, mut regions))) =
-        footer::read_and_load_checkpoint(
-            footer_offset,
-            physical_len,
-            VOLUME_MAGIC.len() as u64,
-            |offset| {
-                footer::read_footer_bytes(&HostedPositionalFile(file), offset).map_err(read_error)
-            },
-            footer_checksum,
-            |offset, limit| read_checkpoint(file, offset, limit),
-            |offset, header, payload: Vec<u8>| {
-                let format = index::checkpoint_format(&payload);
-                let regions = index::decode_checkpoint(file, &payload, offset, header.sequence)?;
-                Ok((header, format, regions))
-            },
-        )?
+    let Some((boundary, (header, checkpoint_format, regions))) = footer::read_and_load_checkpoint(
+        footer_offset,
+        physical_len,
+        VOLUME_MAGIC.len() as u64,
+        |offset| footer::read_footer_bytes(&HostedPositionalFile(file), offset).map_err(read_error),
+        footer_checksum,
+        |offset, limit| read_checkpoint(file, offset, limit),
+        |offset, header, payload: Vec<u8>| {
+            let format = index::checkpoint_format(&payload);
+            let regions = index::decode_checkpoint(file, &payload, offset, header.sequence)?;
+            Ok((header, format, regions))
+        },
+    )?
     else {
         return Ok(None);
     };
-    let (snapshot_end, replay_tail) =
-        footer::checkpoint_replay(&boundary, header.total_len, header.sequence).map_err(
-            |error| match error {
-                footer::CheckpointReplayError::Overflow => {
-                    io::Error::other("volume checkpoint end overflow")
-                },
-                footer::CheckpointReplayError::Extent => {
-                    invalid_transition("volume checkpoint extends past durable length")
-                },
-                footer::CheckpointReplayError::Sequence => {
-                    invalid_transition("volume footer sequence does not match checkpoint")
-                },
+    let (snapshot_end, regions) = footer::finish_checkpoint(
+        &boundary,
+        header.total_len,
+        header.sequence,
+        regions,
+        |regions, sequence, start, end, expected| {
+            replay_checkpoint_tail(file, regions, sequence, start, end, expected)
+        },
+    )
+    .map_err(|error| match error {
+        footer::CheckpointTailError::Tail(error) => error,
+        footer::CheckpointTailError::Checkpoint(error) => match error {
+            footer::CheckpointReplayError::Overflow => {
+                io::Error::other("volume checkpoint end overflow")
             },
-        )?;
+            footer::CheckpointReplayError::Extent => {
+                invalid_transition("volume checkpoint extends past durable length")
+            },
+            footer::CheckpointReplayError::Sequence => {
+                invalid_transition("volume footer sequence does not match checkpoint")
+            },
+        },
+    })?;
     let Boundary {
         checkpoint: last_commit_offset,
         end: durable_len,
         sequence,
     } = boundary;
-    if replay_tail {
-        regions = replay_checkpoint_tail(
-            file,
-            regions,
-            header.sequence,
-            snapshot_end,
-            durable_len,
-            sequence,
-        )?;
-    }
     Ok(Some(Recovery {
         checkpoint_format,
         regions,

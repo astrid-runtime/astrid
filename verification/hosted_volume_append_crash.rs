@@ -1,6 +1,6 @@
 //! Byte-retention obligations at in-place append and footer crash cuts.
 
-use crate::hosted_volume_footer::{Boundary, MAGIC, WIDTH, admit, eof_footer_offset, read_footer_bytes};
+use crate::hosted_volume_footer::{Boundary, CheckpointTailError, MAGIC, WIDTH, admit, eof_footer_offset, finish_checkpoint, load_checkpoint, read_footer_bytes};
 use crate::hosted_volume_record::overlay_record;
 use crate::positional_read::Media;
 use crate::storage_fields;
@@ -133,6 +133,57 @@ pub(crate) fn recover_synced_append<M:Media,H>(
         assert(media.image().subrange(expected.end as int,physical_len as int) =~= encoded@+digest@);
     }
     synced_append_footer(media,physical_len,first,expected,encoded,digest,hash)
+}
+
+pub(crate) enum SyncedRecoveryError<I,E> {
+    Footer(crate::positional_read::Error<I>),
+    Checkpoint(E),
+    Replay(CheckpointTailError<E>),
+}
+
+/// Carry the recovered checkpoint and footer bounds into the production loader
+/// and replay dispatcher. The checkpoint decoder supplies the initial state.
+pub(crate) fn load_synced_checkpoint<M:Media,H,R,D,T,K,P,N,E>(
+    media:&M,physical_len:u64,first:u64,expected:&Boundary,encoded:&[u8;32],digest:&[u8;32],hash:H,
+    read:R,decode:D,replay:T,
+) -> (out:Result<Option<(u64,N)>,SyncedRecoveryError<M::Error,E>>)
+    where H:FnOnce(&[u8;32])->[u8;32], R:FnOnce(u64,u64)->Result<Option<(K,P)>,E>,
+        D:FnOnce(u64,K,P)->Result<(u64,u64,N),E>, T:FnOnce(N,u64,u64,u64,u64)->Result<N,E>,
+    requires physical_len==media.image().len(), expected.end as int+WIDTH==physical_len,
+        first<=expected.checkpoint<expected.end, encoded@==MAGIC@+expected.fields(),
+        storage_fields::at(media.image(),expected.end as int,encoded@+digest@),
+        forall|prefix:&[u8;32]| #[trigger] hash.requires((prefix,)),
+        hash.ensures((encoded,),*digest),
+        forall|other:[u8;32],sum:[u8;32]| #[trigger] hash.ensures((&other,),sum)
+            && other@==encoded@ ==> sum@==digest@,
+        read.requires((expected.checkpoint,expected.end)),
+        forall|header:K,payload:P| #[trigger] read.ensures((expected.checkpoint,expected.end),Ok(Some((header,payload))))
+            ==> decode.requires((expected.checkpoint,header,payload)),
+        forall|header:K,payload:P,length:u64,seq:u64,state:N,next:u64|
+            #[trigger] decode.ensures((expected.checkpoint,header,payload),Ok((length,seq,state)))
+            && next as int==expected.checkpoint as int+length && next<expected.end
+            ==> #[trigger] replay.requires((state,seq,next,expected.end,expected.sequence)),
+    ensures out matches Ok(Some((next,state))) ==> exists|header:K,payload:P,length:u64,seq:u64,initial:N|
+        #[trigger] read.ensures((expected.checkpoint,expected.end),Ok(Some((header,payload))))
+        && #[trigger] decode.ensures((expected.checkpoint,header,payload),Ok((length,seq,initial)))
+        && next as int==expected.checkpoint as int+length && next<=expected.end
+        && (next==expected.end ==> state==initial && seq==expected.sequence)
+        && (next<expected.end ==> replay.ensures((initial,seq,next,expected.end,expected.sequence),Ok(state))),
+{
+    let boundary=match synced_append_footer(media,physical_len,first,expected,encoded,digest,hash) {
+        Ok(Some(boundary))=>boundary,
+        Ok(None)=>{ assert(false); return Ok(None); },
+        Err(error)=>return Err(SyncedRecoveryError::Footer(error)),
+    };
+    let (length,sequence,initial)=match load_checkpoint(&boundary,read,decode) {
+        Ok(Some(value))=>value,
+        Ok(None)=>return Ok(None),
+        Err(error)=>return Err(SyncedRecoveryError::Checkpoint(error)),
+    };
+    match finish_checkpoint(&boundary,length,sequence,initial,replay) {
+        Ok(value)=>Ok(Some(value)),
+        Err(error)=>Err(SyncedRecoveryError::Replay(error)),
+    }
 }
 
 /// A retry starts at or beyond the acknowledged record. Induct through

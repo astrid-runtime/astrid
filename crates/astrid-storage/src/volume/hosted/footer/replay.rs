@@ -5,6 +5,36 @@ verus! {
 
 pub(in super::super) enum TailReplayError<E> { Record(E), Commit, Boundary }
 
+pub(in super::super) enum CheckpointTailError<E> {
+    Checkpoint(super::CheckpointReplayError),
+    Tail(E),
+}
+
+/// Carry the admitted footer's exact end and sequence through tail replay.
+pub(in super::super) fn finish_checkpoint<N,E,R>(
+    boundary:&super::Boundary,length:u64,sequence:u64,state:N,replay:R,
+) -> (out:Result<(u64,N),CheckpointTailError<E>>)
+    where R:FnOnce(N,u64,u64,u64,u64)->Result<N,E>,
+    requires forall|next:u64| next as int==boundary.checkpoint as int+length && next<boundary.end
+        ==> #[trigger] replay.requires((state,sequence,next,boundary.end,boundary.sequence)),
+    ensures out matches Ok((next,recovered)) ==> next as int==boundary.checkpoint as int+length
+        && next<=boundary.end
+        && (next==boundary.end ==> recovered==state && sequence==boundary.sequence)
+        && (next<boundary.end ==> replay.ensures((state,sequence,next,boundary.end,boundary.sequence),Ok(recovered))),
+{
+    let (next,needed)=match super::checkpoint_replay(boundary,length,sequence) {
+        Ok(value)=>value, Err(error)=>return Err(CheckpointTailError::Checkpoint(error)),
+    };
+    if needed {
+        match replay(state,sequence,next,boundary.end,boundary.sequence) {
+            Ok(recovered)=>Ok((next,recovered)),
+            Err(error)=>Err(CheckpointTailError::Tail(error)),
+        }
+    } else {
+        Ok((next,state))
+    }
+}
+
 /// Every edge witnesses one successful callback from its exact predecessor.
 pub(in super::super) open spec fn replay_trace<N,E,S:Fn(N,u64,u64,u64)->Result<(u64,u64,bool,N),E>>(
     rows:Seq<(u64,u64,bool,N)>,start:u64,initial:u64,namespace:N,limit:u64,step:S,

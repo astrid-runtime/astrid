@@ -16,7 +16,7 @@ pub(super) use record::{
 #[path = "footer/replay.rs"]
 mod replay;
 
-pub(super) use replay::{TailReplayError, replay_tail};
+pub(super) use replay::{CheckpointTailError, TailReplayError, finish_checkpoint, replay_tail};
 
 verus! {
 

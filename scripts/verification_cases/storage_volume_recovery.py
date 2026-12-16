@@ -289,6 +289,12 @@ def consumer_defects():
                                "let bytes=read_footer_bytes(media,first)?;"),
     )
     yield (
+        "volume checkpoint tail is replayed with the checkpoint sequence as its final sequence",
+        Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
+        lambda s: replace_once(s, "match replay(state,sequence,next,boundary.end,boundary.sequence) {",
+                               "match replay(state,sequence,next,boundary.end,sequence) {"),
+    )
+    yield (
         "shared recovery exact read repeats its initial offset after a short read",
         Path("crates/astrid-storage/src/engine/durable/format/positional_read.rs"),
         lambda s: replace_once(s, "media.read_at(position,part)", "media.read_at(offset,part)"),
