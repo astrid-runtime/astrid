@@ -1,4 +1,8 @@
 //! Wire encoding and admission of the hosted volume's durability boundary.
+#[cfg(not(verus_keep_ghost))]
+use crate::engine::hosted_positional as positional;
+#[cfg(verus_keep_ghost)]
+use crate::positional_read as positional;
 use vstd::prelude::*;
 
 verus! {
@@ -433,6 +437,18 @@ pub(super) fn record_span(
         name_offset:offset.checked_add(75)?,
         payload_offset:offset.checked_add(header_len)?,
     })
+}
+
+/// Read the entire fixed record header from the selected retained handle.
+pub(super) fn read_fixed_record<M:positional::Media>(
+    media:&M,offset:u64,
+) -> (out:Result<[u8;75],positional::Error<M::Error>>)
+    ensures out matches Ok(fixed) ==> offset as int+75<=media.image().len()
+        && fixed@==media.image().subrange(offset as int,offset as int+75),
+{
+    let mut fixed=[0u8;75];
+    positional::exact(media,offset,&mut fixed[..])?;
+    Ok(fixed)
 }
 
 /// Decode the fixed header fields used by both normal open and the

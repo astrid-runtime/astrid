@@ -446,8 +446,7 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
     }
     #[cfg(test)]
     READ_HEADER_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-    let mut fixed = [0_u8; RECORD_FIXED_BYTES];
-    read_exact_at(file, offset, &mut fixed)?;
+    let fixed = read_fixed_record(file, offset)?;
     if fixed[..RECORD_MAGIC.len()] != RECORD_MAGIC {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -752,8 +751,7 @@ fn read_header_without_tail_scan(
     if remaining < RECORD_FIXED_BYTES as u64 {
         return Ok(None);
     }
-    let mut fixed = [0_u8; RECORD_FIXED_BYTES];
-    read_exact_at(file, offset, &mut fixed)?;
+    let fixed = read_fixed_record(file, offset)?;
     if fixed[..RECORD_MAGIC.len()] != RECORD_MAGIC {
         return Ok(None);
     }
@@ -818,9 +816,18 @@ impl crate::engine::hosted_positional::Media for HostedPositionalFile<'_> {
     }
 }
 
+fn read_fixed_record(file: &File, offset: u64) -> io::Result<[u8; RECORD_FIXED_BYTES]> {
+    footer::read_fixed_record(&HostedPositionalFile(file), offset).map_err(read_error)
+}
+
 pub(super) fn read_exact_at(file: &File, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
-    use crate::engine::hosted_positional::{Error, exact};
-    exact(&HostedPositionalFile(file), offset, buffer).map_err(|error| match error {
+    crate::engine::hosted_positional::exact(&HostedPositionalFile(file), offset, buffer)
+        .map_err(read_error)
+}
+
+fn read_error(error: crate::engine::hosted_positional::Error<io::Error>) -> io::Error {
+    use crate::engine::hosted_positional::Error;
+    match error {
         Error::Offset => io::Error::other("volume positional read offset overflow"),
         Error::Length => io::Error::other("volume positional read length overflow"),
         Error::Short => io::Error::new(
@@ -828,7 +835,7 @@ pub(super) fn read_exact_at(file: &File, offset: u64, buffer: &mut [u8]) -> io::
             "truncated Astrid volume record",
         ),
         Error::Io(error) => error,
-    })
+    }
 }
 
 #[cfg(unix)]
