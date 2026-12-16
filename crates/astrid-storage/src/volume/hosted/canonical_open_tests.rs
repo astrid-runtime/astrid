@@ -80,6 +80,10 @@ fn canonical_open_keeps_swap_artifacts_until_authority_is_accepted() {
     std::fs::write(&temporary, b"unaccepted artifact").unwrap();
     let volume = open(&path).unwrap();
     assert_eq!(std::fs::read(&temporary).unwrap(), b"unaccepted artifact");
+    reclaim::FAIL_DIRECTORY_SYNC.with(|fail| fail.set(true));
+    let error = volume.finish_canonical_recovery().unwrap_err();
+    assert_eq!(error.to_string(), "injected directory flush failure");
+    assert_eq!(std::fs::read(&temporary).unwrap(), b"unaccepted artifact");
     volume.finish_canonical_recovery().unwrap();
     assert!(!temporary.exists());
 }

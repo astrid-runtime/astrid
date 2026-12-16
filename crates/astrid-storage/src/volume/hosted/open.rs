@@ -125,8 +125,9 @@ impl HostedFileVolume {
     /// Release obsolete swap artifacts after recovery authority is accepted.
     pub(crate) fn finish_canonical_recovery(&self) -> io::Result<()> {
         let _guard = self.open_lock.lock();
-        require_current(&self.state.lock().file, &self.path)?;
-        reclaim::cleanup_artifacts(&self.path)
+        let state = self.state.lock();
+        require_current(&state.file, &self.path)?;
+        reclaim::cleanup_artifacts(&self.path, &state.file)
     }
 
     fn open_with_retained(
@@ -226,7 +227,7 @@ impl HostedFileVolume {
             HostedFileVolume::make_durable(&mut state)?;
         }
         if !existing_only {
-            reclaim::cleanup_artifacts(&path)?;
+            reclaim::cleanup_artifacts(&path, &state.file)?;
         }
         drop(swap_guard);
         Ok(Arc::new(Self {
