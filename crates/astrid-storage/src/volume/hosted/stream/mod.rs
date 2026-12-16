@@ -95,7 +95,7 @@ pub(super) fn append_from_with(
     offset: u64,
     payload_len: u64,
     payload: &mut dyn Read,
-    footer_restore: impl FnOnce(&mut File, u64, u64, u64) -> io::Result<()>,
+    footer_restore: impl FnOnce(&File, u64, u64, u64) -> io::Result<()>,
 ) -> io::Result<(u64, u64)> {
     if payload_len == 0 {
         return super::HostedFileVolume::append(state, operation, region, offset, &[]);
@@ -117,7 +117,7 @@ pub(super) fn append_from_with(
                 // next sync before a restore that may strip the durable footer.
                 state.footer_pending = true;
                 let _ = footer_restore(
-                    &mut state.file,
+                    &state.file,
                     state.last_commit_offset,
                     state.durable_len,
                     state.sequence,

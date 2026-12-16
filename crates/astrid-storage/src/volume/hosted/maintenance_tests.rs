@@ -499,7 +499,7 @@ fn seal_legacy_astmap1_commit(state: &mut ContainerState) {
     state.boundary_pending = true;
     state.physical_tail = PhysicalTail::MayExceed;
     recover::write_footer(
-        &mut state.file,
+        &state.file,
         state.last_commit_offset,
         state.durable_len,
         state.sequence,

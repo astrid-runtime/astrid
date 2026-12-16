@@ -87,7 +87,7 @@ pub(super) fn recover_container(file: &mut File) -> io::Result<Recovery> {
 }
 
 pub(super) fn write_footer(
-    file: &mut File,
+    mut file: &File,
     last_commit_offset: u64,
     durable_len: u64,
     sequence: u64,
@@ -96,7 +96,7 @@ pub(super) fn write_footer(
         return Err(invalid_transition("volume footer has no commit"));
     }
     footer::write(
-        file,
+        &mut file,
         &Boundary {
             checkpoint: last_commit_offset,
             end: durable_len,
@@ -106,7 +106,7 @@ pub(super) fn write_footer(
     )
 }
 
-impl footer::Output for File {
+impl footer::Output for &File {
     type Error = io::Error;
 
     fn truncate(&mut self, end: u64) -> io::Result<()> {

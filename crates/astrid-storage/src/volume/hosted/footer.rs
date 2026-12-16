@@ -64,28 +64,28 @@ pub(super) fn persist_recovered_length<S,E,T,F>(
     Ok(shortened)
 }
 
-/// Persist the current record prefix before writing a footer that names it,
-/// and confirm publication only after the resulting backing is flushed.
+/// Persist the records and resulting footer on the same borrowed backing.
 pub(super) fn confirm_prepared<S,E,B,P,F>(
-    state:&mut FlushState,backing:S,barrier:B,prepare:P,flush:F,
+    state:&mut FlushState,backing:&S,barrier:B,prepare:P,flush:F,
 ) -> (out:Result<(),E>)
-    where B:FnOnce(&S)->Result<(),E>, P:FnOnce(S)->Result<S,E>, F:FnOnce(&S)->Result<(),E>,
-    requires barrier.requires((&backing,)),
-        barrier.ensures((&backing,),Ok(())) ==> prepare.requires((backing,)),
-        forall|prepared:S| prepare.ensures((backing,),Ok(prepared))
-            ==> #[trigger] flush.requires((&prepared,)),
+    where B:FnOnce(&S)->Result<(),E>, P:FnOnce(&S)->Result<(),E>, F:FnOnce(&S)->Result<(),E>,
+    requires barrier.requires((backing,)),
+        barrier.ensures((backing,),Ok(())) ==> prepare.requires((backing,)),
+        prepare.ensures((backing,),Ok(())) ==> flush.requires((backing,)),
     ensures
         out.is_ok() ==> *final(state)==FlushState::Confirmed
-            && barrier.ensures((&backing,),Ok(()))
-            && (exists|prepared:S| #[trigger] prepare.ensures((backing,),Ok(prepared))
-                && flush.ensures((&prepared,),Ok(()))),
+            && barrier.ensures((backing,),Ok(()))
+            && prepare.ensures((backing,),Ok(()))
+            && flush.ensures((backing,),Ok(())),
         out.is_err() ==> *final(state)==*old(state),
 {
-    let persisted=barrier(&backing);
+    let persisted=barrier(backing);
     persisted?;
-    assert(barrier.ensures((&backing,),Ok(())));
-    let prepared=prepare(backing)?;
-    state.confirm(&prepared,flush)
+    assert(barrier.ensures((backing,),Ok(())));
+    let prepared=prepare(backing);
+    prepared?;
+    assert(prepare.ensures((backing,),Ok(())));
+    state.confirm(backing,flush)
 }
 
 pub(super) struct Boundary {

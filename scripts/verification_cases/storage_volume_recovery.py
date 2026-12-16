@@ -257,9 +257,17 @@ def consumer_defects():
                                "    let shortened=truncate(backing,0)?;"),
     )
     yield (
+        "volume begins writing the footer before flushing its records",
+        footer,
+        lambda s: replace_once(s,
+            "    let persisted=barrier(backing);\n    persisted?;\n"
+            "    assert(barrier.ensures((backing,),Ok(())));\n",
+            ""),
+    )
+    yield (
         "volume acknowledges the footer without flushing the prepared file",
         footer,
-        lambda s: replace_once(s, "    state.confirm(&prepared,flush)", "    Ok(())"),
+        lambda s: replace_once(s, "    state.confirm(backing,flush)", "    Ok(())"),
     )
     yield (
         "volume fallback treats a protected suffix as an uncommitted tail",

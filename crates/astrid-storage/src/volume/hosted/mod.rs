@@ -372,7 +372,7 @@ impl HostedFileVolume {
             let flush = std::cell::RefCell::new(&mut flush);
             footer::confirm_prepared(
                 &mut state.flush_state,
-                &mut state.file,
+                &state.file,
                 |file| flush.borrow_mut()(file),
                 |file| {
                     #[cfg(test)]
@@ -396,7 +396,7 @@ impl HostedFileVolume {
                         }
                     });
                     state.physical_tail = PhysicalTail::Footer;
-                    Ok(file)
+                    Ok(())
                 },
                 |file| flush.borrow_mut()(file),
             )?;
