@@ -82,7 +82,11 @@ ending at or before the parent offset. The production read handoff requests
 the exact reference offset and passes that same header to page validation
 only after the observed sequence and checksum match. Its contract assumes the
 read callback reports the native header faithfully and the decode callback
-validates the payload and summary. Traversal also uses a checked handoff
+validates the payload and summary. The checked production decode handoff
+passes the payload returned for that exact header to the page decoder, and
+releases the decoded page only after the reference validator accepts it.
+The record offset is reconstructed from the payload offset and exact
+framing widths with checked subtraction. Traversal also uses a checked handoff
 that releases only the exact page read and validated with the same reference.
 The shared child-summary check proves that a child lies within its parent
 range, has fewer extents, and descends by exactly one level. The production

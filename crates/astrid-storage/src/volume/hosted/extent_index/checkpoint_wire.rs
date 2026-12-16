@@ -622,4 +622,41 @@ pub(super) fn branch_extent_count<T,F>(children:&[T],child_count:F) -> (out:Opti
     Some(count)
 }
 
+/// Use the same admitted header for the payload read and the page decoder.
+pub(crate) fn decode_referenced_payload<H,P,E,R,D,V>(
+    header:&H,read:R,decode:D,validate:V,
+) -> (out:Result<P,E>)
+    where R:FnOnce(&H)->Result<Option<Vec<u8>>,E>,
+        D:FnOnce(&H,&Option<Vec<u8>>)->Result<P,E>, V:FnOnce(&P)->Result<(),E>,
+    requires read.requires((header,)),
+        forall|payload:Option<Vec<u8>>| #[trigger] read.ensures((header,),Ok(payload))
+            ==> decode.requires((header,&payload)),
+        forall|payload:Option<Vec<u8>>,page:P|
+            #[trigger] decode.ensures((header,&payload),Ok(page))
+            && read.ensures((header,),Ok(payload)) ==> validate.requires((&page,)),
+    ensures out matches Ok(page) ==> exists|payload:Option<Vec<u8>>|
+        #[trigger] read.ensures((header,),Ok(payload))
+        && decode.ensures((header,&payload),Ok(page))
+        && validate.ensures((&page,),Ok(())),
+{
+    let loaded=read(header);
+    let payload=loaded?;
+    assert(read.ensures((header,),Ok(payload)));
+    let decoded=decode(header,&payload);
+    let page=decoded?;
+    assert(decode.ensures((header,&payload),Ok(page)));
+    let checked=validate(&page);
+    checked?;
+    assert(validate.ensures((&page,),Ok(())));
+    Ok(page)
+}
+
+/// Reconstruct the start of a record from its payload address and framing.
+pub(crate) fn page_record_start(payload:u64,header:u64,name:u64) -> (out:Option<u64>)
+    ensures out.is_some()==(header as int+name<=payload),
+        out matches Some(offset) ==> offset as int+header+name==payload,
+{
+    payload.checked_sub(header)?.checked_sub(name)
+}
+
 }

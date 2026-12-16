@@ -4,7 +4,7 @@ use std::{cell::RefCell, collections::BTreeSet};
 
 use super::super::extent_index::{
     INDEX_PAGE_RECORD_BYTES, INDEX_PAGE_REGION,
-    checkpoint_wire::read_referenced_page,
+    checkpoint_wire::{decode_referenced_payload, page_record_start, read_referenced_page},
     codec::{PAGE_BYTES, Page},
     reference::{PageRef, RecordOffset, RecordSequence},
 };
@@ -117,10 +117,12 @@ pub(in crate::volume::hosted) fn read_index_page(
         },
         |header| {
             require_envelope(&header)?;
-            let payload = read_record_payload(file, &header)?;
-            let page = validate_index_page(&header, payload.as_deref())?;
-            page.validate_reference(reference)?;
-            Ok(page)
+            decode_referenced_payload(
+                &header,
+                |header| read_record_payload(file, header),
+                |header, payload| validate_index_page(header, payload.as_deref()),
+                |page| page.validate_reference(reference),
+            )
         },
         || invalid_transition("extent-index record identity mismatch"),
     )
@@ -133,11 +135,12 @@ pub(super) fn validate_index_page(
     require_envelope(header)?;
     let payload = payload.ok_or_else(|| invalid_transition("missing extent-index page payload"))?;
     let page = Page::decode(payload)?;
-    let offset = header
-        .payload_offset
-        .checked_sub(RECORD_FIXED_BYTES as u64)
-        .and_then(|offset| offset.checked_sub(header.name.as_str().len() as u64))
-        .ok_or_else(|| invalid_transition("extent-index record position underflow"))?;
+    let offset = page_record_start(
+        header.payload_offset,
+        RECORD_FIXED_BYTES as u64,
+        header.name.as_str().len() as u64,
+    )
+    .ok_or_else(|| invalid_transition("extent-index record position underflow"))?;
     page.reference(
         RecordOffset::new(offset)?,
         RecordSequence::new(header.sequence)?,
