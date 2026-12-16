@@ -2,16 +2,15 @@
 
 use std::io;
 
-use super::checkpoint_wire::decode_page_entries;
+pub(in crate::volume::hosted) use super::checkpoint_wire::PAGE_BYTES;
+use super::checkpoint_wire::{
+    EXTENT_BYTES, HEADER_BYTES, PAGE_MAGIC, PageFrameError, decode_page_entries, page_frame,
+};
 use super::reference::{
     ExtentCount, ExtentRange, PAGE_REFERENCE_BYTES, PageLevel, PageRef, PayloadOffset,
     RecordOffset, RecordSequence,
 };
 
-pub(in crate::volume::hosted) const PAGE_BYTES: usize = 4096;
-const HEADER_BYTES: usize = 16;
-const EXTENT_BYTES: usize = 24;
-const PAGE_MAGIC: [u8; 8] = *b"ASTXPG1\0";
 pub(in crate::volume::hosted) const LEAF_CAPACITY: usize =
     (PAGE_BYTES - HEADER_BYTES) / EXTENT_BYTES;
 pub(in crate::volume::hosted) const BRANCH_CAPACITY: usize =
@@ -99,29 +98,13 @@ impl Page {
     }
 
     pub(in crate::volume::hosted) fn decode(bytes: &[u8]) -> io::Result<Self> {
-        if bytes.len() != PAGE_BYTES
-            || bytes[..8] != PAGE_MAGIC
-            || bytes[9..12] != [0; 3]
-            || bytes[14..16] != [0; 2]
-        {
-            return Err(invalid("invalid extent-index page header"));
-        }
-        let level = PageLevel::new(bytes[8])?;
-        let count = usize::from(u16::from_le_bytes([bytes[12], bytes[13]]));
-        let width = if level.get() == 0 {
-            EXTENT_BYTES
-        } else {
-            PAGE_REFERENCE_BYTES
-        };
-        let capacity = PAGE_BYTES.strict_sub(HEADER_BYTES).strict_div(width);
-        if count == 0 || count > capacity || (level.get() != 0 && count < 2) {
-            return Err(invalid("invalid extent-index page count"));
-        }
-        let end = HEADER_BYTES.strict_add(count.strict_mul(width));
-        if bytes[end..].iter().any(|byte| *byte != 0) {
-            return Err(invalid("extent-index page padding is not zero"));
-        }
-        let entries = &bytes[HEADER_BYTES..end];
+        let (level, count, width, entries) = page_frame(bytes).map_err(|error| match error {
+            PageFrameError::Header => invalid("invalid extent-index page header"),
+            PageFrameError::Level => invalid("extent-index level exceeds logical key space"),
+            PageFrameError::Count => invalid("invalid extent-index page count"),
+            PageFrameError::Padding => invalid("extent-index page padding is not zero"),
+        })?;
+        let level = PageLevel::new(level)?;
         let page = if level.get() == 0 {
             Self::Leaf(decode_page_entries(entries, width, count, |entry| {
                 IndexedExtent::new(

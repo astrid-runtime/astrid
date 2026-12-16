@@ -379,4 +379,86 @@ pub(super) fn decode_page_entries<'a,T,E,F>(
     Ok(entries)
 }
 
+pub(crate) const PAGE_BYTES:usize=4096;
+pub(super) const HEADER_BYTES:usize=16;
+pub(super) const EXTENT_BYTES:usize=24;
+pub(super) const PAGE_MAGIC:[u8;8]=*b"ASTXPG1\0";
+
+pub(super) enum PageFrameError { Header, Level, Count, Padding }
+
+/// Select the exact declared entries and require zero padding to the page end.
+pub(super) fn page_frame(bytes:&[u8])
+    -> (out:Result<(u8,usize,usize,&[u8]),PageFrameError>)
+    ensures out matches Ok((level,count,width,entries)) ==> {
+        &&& bytes.len()==PAGE_BYTES
+        &&& bytes@.take(8)==PAGE_MAGIC@
+        &&& bytes@.subrange(9,12)==seq![0u8,0u8,0u8]
+        &&& bytes@.subrange(14,16)==seq![0u8,0u8]
+        &&& level==bytes@[8] && level<64
+        &&& count as int==vstd::bytes::spec_u16_from_le_bytes(bytes@.subrange(12,14))
+        &&& count>=1 && (level!=0 ==> count>=2)
+        &&& width==if level==0 { EXTENT_BYTES } else { PAGE_REFERENCE_BYTES }
+        &&& entries@.len()==count as int*width
+        &&& storage_fields::at(bytes@,HEADER_BYTES as int,entries@)
+        &&& forall|i:int| HEADER_BYTES+entries@.len()<=i<PAGE_BYTES ==> bytes@[i]==0
+    },
+{
+    if bytes.len()!=PAGE_BYTES { return Err(PageFrameError::Header); }
+    if !same_slice(&bytes[..8],&PAGE_MAGIC)
+        || !same_slice(&bytes[9..12],&[0;3])
+        || !same_slice(&bytes[14..16],&[0;2])
+    { return Err(PageFrameError::Header); }
+    let level=bytes[8];
+    if level>=64 { return Err(PageFrameError::Level); }
+    let raw=[bytes[12],bytes[13]];
+    assert(raw@ =~= bytes@.subrange(12,14));
+    let count=usize::from(u16::from_le_bytes(raw));
+    let width=if level==0 { EXTENT_BYTES } else { PAGE_REFERENCE_BYTES };
+    let capacity=if level==0 {
+        (PAGE_BYTES-HEADER_BYTES)/EXTENT_BYTES
+    } else {
+        (PAGE_BYTES-HEADER_BYTES)/PAGE_REFERENCE_BYTES
+    };
+    if count==0 || count>capacity || (level!=0 && count<2) {
+        return Err(PageFrameError::Count);
+    }
+    assert(count as int*width<=PAGE_BYTES-HEADER_BYTES) by {
+        if level==0 {
+            assert(capacity==170 && width==24);
+            assert(count as int*24<=4080) by (nonlinear_arith) requires count<=170;
+        } else {
+            assert(capacity==51 && width==80);
+            assert(count as int*80<=4080) by (nonlinear_arith) requires count<=51;
+        }
+    }
+    let end=HEADER_BYTES.saturating_add(count.saturating_mul(width));
+    let mut cursor=end;
+    while cursor<PAGE_BYTES
+        invariant end<=cursor<=PAGE_BYTES, bytes.len()==PAGE_BYTES,
+            forall|i:int| end<=i<cursor ==> bytes@[i]==0,
+        decreases PAGE_BYTES-cursor,
+    {
+        if bytes[cursor]!=0 { return Err(PageFrameError::Padding); }
+        cursor=cursor.saturating_add(1);
+    }
+    Ok((level,count,width,&bytes[HEADER_BYTES..end]))
+}
+
+fn same_slice(left:&[u8],right:&[u8]) -> (same:bool)
+    ensures same==(left@==right@),
+{
+    if left.len()!=right.len() { return false; }
+    let mut i=0usize;
+    while i<left.len()
+        invariant i<=left.len(), left.len()==right.len(),
+            forall|j:int| 0<=j<i ==> left@[j]==right@[j],
+        decreases left.len()-i,
+    {
+        if left[i]!=right[i] { return false; }
+        i=i.saturating_add(1);
+    }
+    assert(left@ =~= right@);
+    true
+}
+
 }

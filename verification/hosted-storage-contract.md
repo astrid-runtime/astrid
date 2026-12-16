@@ -92,7 +92,9 @@ count. The checked count assumes the native callback supplies the validated
 page and its complete children or leaf count. The production page decoder
 now uses a checked loop for leaf entries and branch references. On success
 there is exactly one decoded entry for each declared fixed-width slot, in
-wire order. The native entry decoder supplies the meaning of each slot. The paged
+wire order. The checked production frame derives that interval from the
+page magic, level and count, and requires zero reserved bytes and trailing
+padding. The native entry decoder supplies the meaning of each slot. The paged
 catalogue publication loop
 proves that it returns exactly the source keys and that every returned state
 passed the region callback for its source value. The native callback verifies
