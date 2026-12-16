@@ -694,41 +694,25 @@ fn apply_metadata_mutations<T>(
 }
 
 fn encode_metadata_mutations(mutations: &[VolumeMetadataMutation]) -> io::Result<Vec<u8>> {
-    metadata_wire::write_transaction(mutations, |mutation| {
-        let (kind, source, destination) = mutation.fields();
-        metadata_wire::MoveBytes {
-            kind,
-            source: source.journal_bytes(),
-            destination: destination.journal_bytes(),
-        }
-    })
-    .map(|(bytes, _)| bytes)
-    .map_err(|error| {
-        let message = match error {
-            metadata_wire::TransactionWriteError::Count => "too many metadata mutations",
-            metadata_wire::TransactionWriteError::Name => "metadata region name too long",
-        };
-        io::Error::new(io::ErrorKind::InvalidInput, message)
-    })
+    metadata_wire::write_metadata(mutations)
+        .map(|(bytes, _)| bytes)
+        .map_err(|error| {
+            let message = match error {
+                metadata_wire::TransactionWriteError::Count => "too many metadata mutations",
+                metadata_wire::TransactionWriteError::Name => "metadata region name too long",
+            };
+            io::Error::new(io::ErrorKind::InvalidInput, message)
+        })
 }
 
 fn decode_metadata_mutations(bytes: &[u8]) -> io::Result<Vec<VolumeMetadataMutation>> {
-    metadata_wire::read_transaction(
-        bytes,
-        MAX_METADATA_MUTATIONS,
-        decode_metadata_region,
-        |kind, source, destination| {
-            VolumeMetadataMutation::from_fields(kind, source, destination)
-                .ok_or_else(|| invalid_transition("unknown metadata transaction mutation"))
-        },
-    )
-    .map_err(|error| match error {
+    metadata_wire::read_metadata(bytes, MAX_METADATA_MUTATIONS).map_err(|error| match error {
         metadata_wire::TransactionReadError::Count(error) => metadata_count_error(error),
         metadata_wire::TransactionReadError::CountBound => {
             invalid_transition("invalid metadata transaction count")
         },
         metadata_wire::TransactionReadError::Move(error) => metadata_move_error(error),
-        metadata_wire::TransactionReadError::Construct(error) => error,
+        metadata_wire::TransactionReadError::Construct(error) => metadata_field_error(error),
         metadata_wire::TransactionReadError::Trailing => {
             invalid_transition("metadata transaction has trailing bytes")
         },
@@ -746,7 +730,9 @@ fn metadata_count_error(error: crate::storage_fields::ReadError) -> io::Error {
     }
 }
 
-fn metadata_move_error(error: metadata_wire::MoveReadError<io::Error>) -> io::Error {
+fn metadata_move_error(
+    error: metadata_wire::MoveReadError<metadata_wire::MetadataFieldError>,
+) -> io::Error {
     use crate::storage_fields::ReadError;
     use metadata_wire::{MoveReadError, NameError};
     match error {
@@ -759,12 +745,19 @@ fn metadata_move_error(error: metadata_wire::MoveReadError<io::Error>) -> io::Er
         MoveReadError::Name(NameError::Bytes(ReadError::Truncated)) => {
             invalid_transition("truncated metadata region name")
         },
-        MoveReadError::Decode(error) => error,
+        MoveReadError::Decode(error) => metadata_field_error(error),
     }
 }
 
-fn decode_metadata_region(name: &[u8]) -> io::Result<VolumeRegion> {
-    recover::decode_region_key(name, "metadata region name is not UTF-8")
+fn metadata_field_error(error: metadata_wire::MetadataFieldError) -> io::Error {
+    use metadata_wire::MetadataFieldError;
+    match error {
+        MetadataFieldError::Utf8 => invalid_transition("metadata region name is not UTF-8"),
+        MetadataFieldError::Name(name) => super::invalid_region_name(&name),
+        MetadataFieldError::Operation => {
+            invalid_transition("unknown metadata transaction mutation")
+        },
+    }
 }
 
 fn invalid_transition(message: &'static str) -> io::Error {

@@ -405,6 +405,12 @@ def consumer_defects():
                                "    append_name(output,entry.source)?;"),
     )
     yield (
+        "volume metadata descriptor substitutes the source key for the destination",
+        Path("crates/astrid-storage/src/volume/hosted/metadata_wire.rs"),
+        lambda s: replace_once(s, "destination:destination.journal_bytes()",
+                               "destination:source.journal_bytes()"),
+    )
+    yield (
         "volume metadata passes the source bytes to the destination decoder",
         Path("crates/astrid-storage/src/volume/hosted/metadata_wire.rs"),
         lambda s: replace_once(s, "    let destination_result=decode(second);",

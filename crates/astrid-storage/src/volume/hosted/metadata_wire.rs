@@ -1,8 +1,88 @@
 //! Exact wire fields for hosted volume metadata transactions.
 use crate::storage_fields::{self, ReadError};
+#[cfg(not(verus_keep_ghost))]
+use crate::volume::{self as region_key, VolumeMetadataMutation, VolumeRegion};
+#[cfg(verus_keep_ghost)]
+use crate::{
+    hosted_volume_metadata_mutation::VolumeMetadataMutation,
+    hosted_volume_region_key::{self as region_key, VolumeRegion},
+};
 use vstd::prelude::*;
 
 verus! {
+
+/// The on-disk writer derives every field from the original typed move.
+pub(super) fn describe_move(item:&VolumeMetadataMutation) -> (out:MoveBytes<'_>)
+    ensures out.kind==item.fields_spec().0,
+        out.source@==vstd::utf8::encode_utf8(item.fields_spec().1.name()),
+        out.destination@==vstd::utf8::encode_utf8(item.fields_spec().2.name()),
+{
+    let (kind,source,destination)=item.fields();
+    MoveBytes {kind,source:source.journal_bytes(),destination:destination.journal_bytes()}
+}
+
+pub(super) enum MetadataFieldError {
+    Utf8,
+    Name(String),
+    Operation,
+}
+
+fn decode_key(bytes:&[u8]) -> (out:Result<VolumeRegion,MetadataFieldError>)
+    ensures out.is_ok()==(region_key::portable_region_bytes(bytes@) && vstd::utf8::valid_utf8(bytes@)),
+        out matches Ok(key) ==> vstd::utf8::encode_utf8(key.name())==bytes@,
+{
+    region_key::decode_region_text(bytes,|| MetadataFieldError::Utf8,
+        |name:&str| MetadataFieldError::Name(name.to_owned()))
+}
+
+fn construct_move(kind:u8,source:VolumeRegion,destination:VolumeRegion)
+    -> (out:Result<VolumeMetadataMutation,MetadataFieldError>)
+    ensures out.is_ok()==(kind==1 || kind==2),
+        out matches Ok(item) ==> item.fields_spec()==(kind,&source,&destination),
+{
+    match VolumeMetadataMutation::from_fields(kind,source,destination) {
+        Some(item)=>Ok(item),
+        None=>Err(MetadataFieldError::Operation),
+    }
+}
+
+pub(super) fn read_metadata(bytes:&[u8],max_count:usize)
+    -> (out:Result<Vec<VolumeMetadataMutation>,TransactionReadError<MetadataFieldError>>)
+    ensures out matches Ok(items) ==> 0<items.len()<=max_count,
+{
+    read_transaction(bytes,max_count,decode_key,construct_move)
+}
+
+pub(super) fn write_metadata(items:&[VolumeMetadataMutation])
+    -> (out:Result<(Vec<u8>,Ghost<Seq<int>>),TransactionWriteError>)
+    ensures items.len()<=u16::MAX
+            && (forall|i:int| 0<=i<items.len() ==> #[trigger] portable_move(items@[i])) ==> out.is_ok(),
+        out matches Ok((bytes,ends)) ==> items.len()<=u16::MAX
+        && encoding_trace(items@,bytes@,ends@,describe_move)
+        && ends@.len()==items.len()+1,
+{
+    proof {
+        assert forall|i:int,entry:MoveBytes<'_>| 0<=i<items.len() && portable_move(items@[i])
+            && #[trigger] describe_move.ensures((&items@[i],),entry) implies
+                entry.source.len()<=u16::MAX && entry.destination.len()<=u16::MAX by {
+            items@[i].fields_spec().1.portable_wire();
+            items@[i].fields_spec().2.portable_wire();
+            region_key::portable_wire_bound(entry.source@);
+            region_key::portable_wire_bound(entry.destination@);
+        }
+    }
+    write_transaction(items,describe_move)
+}
+
+pub(super) open spec fn move_view(item:VolumeMetadataMutation) -> (u8,Seq<char>,Seq<char>) {
+    let (kind,source,destination)=item.fields_spec();
+    (kind,source.name(),destination.name())
+}
+
+pub(super) open spec fn portable_move(item:VolumeMetadataMutation) -> bool {
+    let (_,source,destination)=item.fields_spec();
+    source.portable() && destination.portable()
+}
 
 pub(super) fn read_count(bytes:&[u8],cursor:&mut usize) -> (out:Result<u16,ReadError>)
     ensures out.is_ok()==(*old(cursor) as int+2<=bytes.len()),
@@ -441,7 +521,9 @@ proof fn emitted_transaction_is_readable<'a,'b,T:'a,K,E,W,D,C>(
         C:Fn(u8,K,K)->Result<T,E>,
     requires encoding_trace(entries,bytes,ends,describe), ends.len()==entries.len()+1,
         0<entries.len()<=max_count, entries.len()<=u16::MAX,
-        forall|item:&'a T,entry:MoveBytes<'a>| #[trigger] describe.ensures((item,),entry)
+        forall|item:&'a T,entry:MoveBytes<'a>|
+            (exists|i:int| 0<=i<entries.len() && entries[i]==*item)
+            && #[trigger] describe.ensures((item,),entry)
             ==> accepts_name(entry.source@,decode) && accepts_name(entry.destination@,decode)
                 && accepts_kind(entry.kind,construct),
     ensures readable_transaction(bytes,max_count,ends,decode,construct),
@@ -468,30 +550,32 @@ proof fn emitted_transaction_is_readable<'a,'b,T:'a,K,E,W,D,C>(
 
 /// Exercise the production reader against a complete writer trace.
 #[cfg(verus_keep_ghost)]
-fn read_emitted_transaction<'a,'b,T:'a,K,E,W,D,C>(
+fn read_emitted_transaction<'a,'b,T:'a,K,E,W,D,C,V>(
     bytes:&'b [u8],entries:Ghost<Seq<T>>,ends:Ghost<Seq<int>>,max_count:usize,
-    describe:Ghost<W>,decode:D,construct:C,
+    describe:W,decode:D,construct:C,view:Ghost<spec_fn(T)->V>,
 ) -> (out:Result<Vec<T>,TransactionReadError<E>>)
     where W:Fn(&'a T)->MoveBytes<'a>, D:Fn(&'b [u8])->Result<K,E>,
         C:Fn(u8,K,K)->Result<T,E>,
-    requires encoding_trace(entries@,bytes@,ends@,describe@), ends@.len()==entries@.len()+1,
+    requires encoding_trace(entries@,bytes@,ends@,describe), ends@.len()==entries@.len()+1,
         0<entries@.len()<=max_count, entries@.len()<=u16::MAX,
         forall|name:&'b [u8]| #[trigger] decode.requires((name,)),
         forall|kind:u8,source:K,destination:K| #[trigger] construct.requires((kind,source,destination)),
-        forall|item:&'a T,entry:MoveBytes<'a>| #[trigger] describe@.ensures((item,),entry)
+        forall|item:&'a T,entry:MoveBytes<'a>|
+            (exists|i:int| 0<=i<entries@.len() && entries@[i]==*item)
+            && #[trigger] describe.ensures((item,),entry)
             ==> accepts_name(entry.source@,&decode) && accepts_name(entry.destination@,&decode)
                 && accepts_kind(entry.kind,construct),
         forall|item:&'a T,wire:MoveBytes<'a>,entry:DecodedMove<'b,K>,result:T|
-            #[trigger] describe@.ensures((item,),wire)
+            #[trigger] describe.ensures((item,),wire)
             && #[trigger] construct.ensures((entry.kind,entry.source,entry.destination),Ok(result))
             && decode.ensures((entry.source_bytes@,),Ok(entry.source))
             && decode.ensures((entry.destination_bytes@,),Ok(entry.destination))
             && entry.kind==wire.kind && (entry.source_bytes@)@==wire.source@
-            && (entry.destination_bytes@)@==wire.destination@ ==> result==*item,
-    ensures out matches Ok(recovered) && recovered@==entries@,
+            && (entry.destination_bytes@)@==wire.destination@ ==> view@(result)==view@(*item),
+    ensures out matches Ok(recovered) && recovered@.map_values(view@)==entries@.map_values(view@),
 {
     proof {
-        emitted_transaction_is_readable(entries@,bytes@,ends@,max_count,describe@,&decode,construct);
+        emitted_transaction_is_readable(entries@,bytes@,ends@,max_count,describe,&decode,construct);
         assert(exists|e:Seq<int>| #[trigger] readable_transaction(bytes@,max_count,e,&decode,construct));
         vstd::bytes::lemma_auto_spec_u16_to_from_le_bytes();
         assert(bytes@.take(2) =~= bytes@.subrange(0,2));
@@ -502,17 +586,78 @@ fn read_emitted_transaction<'a,'b,T:'a,K,E,W,D,C>(
         if let Ok(recovered)=&out {
             let read=choose|read:Seq<usize>| #[trigger]
                 move_list(bytes@,recovered@,read,&decode,construct) && read.last()==bytes.len();
-            transaction_round_trip(bytes@,entries@,ends@,recovered@,read,describe@,&decode,construct);
+            transaction_round_trip(bytes@,entries@,ends@,recovered@,read,describe,&decode,construct,view@);
         }
     }
     out
 }
 
+/// Compose the native codec with a trace from the production writer.
+#[cfg(verus_keep_ghost)]
+fn read_emitted_metadata<'a>(
+    bytes:&[u8],entries:Ghost<Seq<VolumeMetadataMutation>>,ends:Ghost<Seq<int>>,max_count:usize,
+) -> (out:Result<Vec<VolumeMetadataMutation>,TransactionReadError<MetadataFieldError>>)
+    requires encoding_trace(entries@,bytes@,ends@,describe_move), ends@.len()==entries@.len()+1,
+        0<entries@.len()<=max_count, entries@.len()<=u16::MAX,
+        forall|i:int| 0<=i<entries@.len() ==> #[trigger] portable_move(entries@[i]),
+    ensures out matches Ok(recovered)
+        && recovered@.map_values(|item:VolumeMetadataMutation| move_view(item))
+            ==entries@.map_values(|item:VolumeMetadataMutation| move_view(item)),
+{
+    proof {
+        assert forall|item:&'a VolumeMetadataMutation,entry:MoveBytes<'a>|
+            (exists|i:int| 0<=i<entries@.len() && entries@[i]==*item)
+            && #[trigger] describe_move.ensures((item,),entry) implies
+            accepts_name(entry.source@,decode_key) && accepts_name(entry.destination@,decode_key)
+                && accepts_kind(entry.kind,construct_move) by {
+            let i=choose|i:int| 0<=i<entries@.len() && entries@[i]==*item;
+            assert(portable_move(entries@[i]));
+            let (kind,source,destination)=item.fields_spec();
+            source.portable_wire();
+            destination.portable_wire();
+            vstd::utf8::encode_utf8_valid_utf8(source.name());
+            vstd::utf8::encode_utf8_valid_utf8(destination.name());
+            assert(kind==1 || kind==2);
+        }
+        assert forall|item:&'a VolumeMetadataMutation,wire:MoveBytes<'a>,entry:DecodedMove<'_,VolumeRegion>,result:VolumeMetadataMutation|
+            #[trigger] describe_move.ensures((item,),wire)
+            && #[trigger] construct_move.ensures((entry.kind,entry.source,entry.destination),Ok(result))
+            && decode_key.ensures((entry.source_bytes@,),Ok(entry.source))
+            && decode_key.ensures((entry.destination_bytes@,),Ok(entry.destination))
+            && entry.kind==wire.kind && (entry.source_bytes@)@==wire.source@
+            && (entry.destination_bytes@)@==wire.destination@ implies move_view(result)==move_view(*item) by {
+            let (_,source,destination)=item.fields_spec();
+            region_key::journal_name_injective(source,&entry.source);
+            region_key::journal_name_injective(destination,&entry.destination);
+        }
+    }
+    let ghost view:spec_fn(VolumeMetadataMutation)->(u8,Seq<char>,Seq<char>)=|item| move_view(item);
+    let view_arg:Ghost<spec_fn(VolumeMetadataMutation)->(u8,Seq<char>,Seq<char>)>=Ghost(view);
+    read_emitted_transaction(bytes,entries,ends,max_count,describe_move,decode_key,construct_move,view_arg)
+}
+
+/// Connect the bytes returned by the actual writer to the typed reader.
+#[cfg(verus_keep_ghost)]
+fn metadata_round_trip(items:&[VolumeMetadataMutation],max_count:usize)
+    -> (out:Option<Vec<VolumeMetadataMutation>>)
+    requires 0<items.len()<=max_count, items.len()<=u16::MAX,
+        forall|i:int| 0<=i<items.len() ==> #[trigger] portable_move(items@[i]),
+    ensures out matches Some(recovered) &&
+        recovered@.map_values(|item:VolumeMetadataMutation| move_view(item))
+            ==items@.map_values(|item:VolumeMetadataMutation| move_view(item)),
+{
+    let Ok((bytes,ends))=write_metadata(items) else { return None; };
+    match read_emitted_metadata(&bytes,Ghost(items@),ends,max_count) {
+        Ok(recovered)=>Some(recovered),
+        Err(_)=>{ assert(false); None },
+    }
+}
+
 /// Matching successful writer and reader traces recover every original
 /// typed entry if decoding the written fields reconstructs that entry.
-proof fn transaction_round_trip<'a,'b,T:'a,K,E,W,D,C>(
+proof fn transaction_round_trip<'a,'b,T:'a,K,E,W,D,C,V>(
     bytes:Seq<u8>,original:Seq<T>,written:Seq<int>,recovered:Seq<T>,read:Seq<usize>,
-    describe:W,decode:D,construct:C,
+    describe:W,decode:D,construct:C,view:spec_fn(T)->V,
 )
     where W:Fn(&'a T)->MoveBytes<'a>, D:Fn(&'b [u8])->Result<K,E>,
         C:Fn(u8,K,K)->Result<T,E>,
@@ -527,22 +672,22 @@ proof fn transaction_round_trip<'a,'b,T:'a,K,E,W,D,C>(
             && decode.ensures((entry.destination_bytes@,),Ok(entry.destination))
             && entry.kind==wire.kind && (entry.source_bytes@)@==wire.source@
             && (entry.destination_bytes@)@==wire.destination@
-            ==> result==*item,
-    ensures recovered==original,
+            ==> view(result)==view(*item),
+    ensures recovered.map_values(view)==original.map_values(view),
         forall|i:int| 0<=i<written.len() ==> #[trigger] written[i]==read[i] as int,
 {
     assert forall|i:int| 0<=i<written.len() implies #[trigger] written[i]==read[i] as int by {
-        matching_transaction_entry(bytes,original,written,recovered,read,describe,decode,construct,i);
+        matching_transaction_entry(bytes,original,written,recovered,read,describe,decode,construct,view,i);
     }
-    assert forall|i:int| 0<=i<original.len() implies #[trigger] original[i]==recovered[i] by {
-        matching_transaction_entry(bytes,original,written,recovered,read,describe,decode,construct,i+1);
+    assert forall|i:int| 0<=i<original.len() implies #[trigger] view(original[i])==view(recovered[i]) by {
+        matching_transaction_entry(bytes,original,written,recovered,read,describe,decode,construct,view,i+1);
     }
-    assert(recovered =~= original);
+    assert(recovered.map_values(view) =~= original.map_values(view));
 }
 
-proof fn matching_transaction_entry<'a,'b,T:'a,K,E,W,D,C>(
+proof fn matching_transaction_entry<'a,'b,T:'a,K,E,W,D,C,V>(
     bytes:Seq<u8>,original:Seq<T>,written:Seq<int>,recovered:Seq<T>,read:Seq<usize>,
-    describe:W,decode:D,construct:C,index:int,
+    describe:W,decode:D,construct:C,view:spec_fn(T)->V,index:int,
 )
     where W:Fn(&'a T)->MoveBytes<'a>, D:Fn(&'b [u8])->Result<K,E>,
         C:Fn(u8,K,K)->Result<T,E>,
@@ -558,14 +703,14 @@ proof fn matching_transaction_entry<'a,'b,T:'a,K,E,W,D,C>(
             && decode.ensures((entry.destination_bytes@,),Ok(entry.destination))
             && entry.kind==wire.kind && (entry.source_bytes@)@==wire.source@
             && (entry.destination_bytes@)@==wire.destination@
-            ==> result==*item,
+            ==> view(result)==view(*item),
     ensures written[index]==read[index] as int,
-        index>0 ==> original[index-1]==recovered[index-1],
+        index>0 ==> view(original[index-1])==view(recovered[index-1]),
     decreases index,
 {
     if index>0 {
         let i=index-1;
-        matching_transaction_entry(bytes,original,written,recovered,read,describe,decode,construct,i);
+        matching_transaction_entry(bytes,original,written,recovered,read,describe,decode,construct,view,i);
         assert(i+1==index);
         assert(encoded_entry(&original[i],bytes,written[i],written[i+1],describe));
         let wire=choose|wire:MoveBytes<'a>| #[trigger] describe.ensures((&original[i],),wire)
@@ -581,7 +726,7 @@ proof fn matching_transaction_entry<'a,'b,T:'a,K,E,W,D,C>(
         assert(construct.ensures((entry.kind,entry.source,entry.destination),Ok(recovered[i])));
         assert(decode.ensures((entry.source_bytes@,),Ok(entry.source)));
         assert(decode.ensures((entry.destination_bytes@,),Ok(entry.destination)));
-        assert(recovered[i]==original[i]);
+        assert(view(recovered[i])==view(original[i]));
     }
 }
 
@@ -590,7 +735,11 @@ pub(super) fn write_transaction<'a,T,D>(entries:&'a [T],describe:D)
     -> (out:Result<(Vec<u8>,Ghost<Seq<int>>),TransactionWriteError>)
     where D:Fn(&'a T)->MoveBytes<'a>,
     requires forall|item:&'a T| #[trigger] describe.requires((item,)),
-    ensures out matches Ok((bytes,ends)) ==> entries.len()<=u16::MAX
+    ensures entries.len()<=u16::MAX
+        && (forall|i:int,entry:MoveBytes<'a>| 0<=i<entries.len()
+            && #[trigger] describe.ensures((&entries@[i],),entry) ==>
+                entry.source.len()<=u16::MAX && entry.destination.len()<=u16::MAX) ==> out.is_ok(),
+        out matches Ok((bytes,ends)) ==> entries.len()<=u16::MAX
         && encoding_trace(entries@,bytes@,ends@,describe)
         && ends@.len()==entries.len()+1,
 {
@@ -612,10 +761,12 @@ pub(super) fn write_transaction<'a,T,D>(entries:&'a [T],describe:D)
             bytes.len()>=2,
             bytes@.subrange(0,2)==vstd::bytes::spec_u16_to_le_bytes(entries.len() as u16),
             ends.len()==index+1, encoding_trace(entries@,bytes@,ends,describe),
+            entries.len()<=u16::MAX,
             forall|item:&'a T| #[trigger] describe.requires((item,)),
         decreases entries.len()-index,
     {
         let entry=describe(&entries[index]);
+        assert(describe.ensures((&entries@[index as int],),entry));
         let ghost prefix=bytes@;
         if append_move(&mut bytes,&entry).is_none() {
             return Err(TransactionWriteError::Name);

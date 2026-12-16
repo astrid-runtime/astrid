@@ -34,6 +34,11 @@ pub(crate) closed spec fn portable_region_bytes(bytes:Seq<u8>) -> bool {
         && forall|i:int| 0<=i<bytes.len() ==> !#[trigger] forbidden_byte(bytes,i)
 }
 
+pub(crate) proof fn portable_wire_bound(bytes:Seq<u8>)
+    requires portable_region_bytes(bytes),
+    ensures bytes.len()<=MAX_REGION_NAME_BYTES,
+{ }
+
 fn portable_region_name(text:&str) -> (valid:bool)
     ensures valid==portable_region_bytes(vstd::utf8::encode_utf8(text@)),
 {
@@ -91,6 +96,11 @@ impl VolumeRegion {
     pub(crate) closed spec fn portable(&self) -> bool {
         portable_region_bytes(vstd::utf8::encode_utf8(self.name()))
     }
+
+    pub(crate) proof fn portable_wire(&self)
+        requires self.portable(),
+        ensures portable_region_bytes(vstd::utf8::encode_utf8(self.name())),
+    { }
 
     /// Borrow the canonical UTF-8 region name.
     #[must_use]
@@ -169,7 +179,7 @@ pub(crate) fn identical_journal_bytes(left:&[u8],right:&[u8]) -> (equal:bool)
 }
 
 /// Equal wire bytes identify the same logical region name.
-proof fn journal_name_injective(left:&VolumeRegion,right:&VolumeRegion)
+pub(crate) proof fn journal_name_injective(left:&VolumeRegion,right:&VolumeRegion)
     requires vstd::utf8::encode_utf8(left.name())==vstd::utf8::encode_utf8(right.name()),
     ensures left.name()==right.name(),
 {

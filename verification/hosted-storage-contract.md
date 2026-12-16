@@ -206,11 +206,12 @@ key reader accepts exactly the portable UTF-8 names and retains the exact input
 bytes. A composition of the production writer projection and reader recovers
 the original logical name from every portable key. Acceptance of a complete
 writer payload now follows from the writer's complete frame trace when the
-typed callbacks accept the written names and operation tags. The same
-composition recovers the original ordered list when the typed callbacks
-reconstruct each original entry. Instantiating these callback contracts at
-the native transaction entry points and linking the result to durable
-recovery remain open. Metadata payloads
+typed callbacks accept the written names and operation tags. The native
+writer and reader now use those checked callbacks directly. For a nonempty
+transaction within both count bounds whose keys are portable, the checked
+composition proves that writing and reading succeed and preserve the ordered
+list of operation tags, source names and destination names. Linking that
+result to durable recovery remains open. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

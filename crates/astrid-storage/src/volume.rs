@@ -26,6 +26,8 @@ pub(crate) use hosted::write_record_payloads;
 
 mod region_key;
 pub use region_key::VolumeRegion;
+#[cfg(verus_keep_ghost)]
+pub(crate) use region_key::portable_region_bytes;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use region_key::{
     MAX_REGION_NAME_BYTES, decode_region_text, identical_journal_bytes, invalid_region_name,
