@@ -8,6 +8,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume truncate misses the extent crossing the new end",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "    start>=length || stop>length\n", "    start>=length && stop>length\n"),
+    )
+    yield (
         "volume truncate keeps a selected suffix entry",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "        rows.remove(&row.start);\n        if let Some(kept)", "        if let Some(kept)"),

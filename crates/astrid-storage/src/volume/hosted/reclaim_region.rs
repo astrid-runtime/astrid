@@ -11,6 +11,34 @@ pub(super) struct ReadExtent {
     pub(super) physical:u64,
 }
 
+pub(super) fn truncate_affects(start:u64,stop:u64,length:u64) -> (affected:bool)
+    ensures affected==(start>=length || stop>length),
+{
+    start>=length || stop>length
+}
+
+/// The predecessor bound admits all affected rows from a nonoverlapping map.
+pub(super) proof fn truncate_in_scan(
+    rows:Seq<ReadExtent>,length:u64,previous:int,first:u64,index:int,
+)
+    requires
+        -1<=previous<rows.len(), 0<=index<rows.len(),
+        rows[index].start>=length || rows[index].stop>length,
+        previous>=0 ==> rows[previous].start<=length,
+        forall|i:int| previous<i<rows.len() ==> (#[trigger] rows[i]).start>length,
+        forall|i:int,j:int| 0<=i<j<rows.len() ==> (#[trigger] rows[i]).stop<=(#[trigger] rows[j]).start,
+        forall|i:int| 0<=i<rows.len() ==> (#[trigger] rows[i]).start<rows[i].stop,
+        first==if previous>=0 && rows[previous].stop>length {rows[previous].start} else {length},
+    ensures first<=rows[index].start,
+{
+    if index<previous {
+        assert(rows[index].stop<=rows[previous].start);
+        assert(rows[index].start<rows[index].stop);
+    } else if index>previous {
+        assert(rows[index].start>length);
+    }
+}
+
 #[derive(Clone,Copy,Debug)]
 pub(super) struct Extent {
     pub(super) logical_end:u64,

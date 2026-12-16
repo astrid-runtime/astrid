@@ -872,7 +872,9 @@ fn truncate_extents(extents: &mut BTreeMap<u64, Extent>, length: u64) {
     let affected = extents
         .range(first..)
         .inspect(|_| record_mutation_extent_visit())
-        .filter(|(start, extent)| **start >= length || extent.logical_end > length)
+        .filter(|(start, extent)| {
+            reclaim_region::truncate_affects(**start, extent.logical_end, length)
+        })
         .map(|(start, extent)| reclaim_region::ReadExtent {
             start: *start,
             stop: extent.logical_end,
@@ -883,11 +885,11 @@ fn truncate_extents(extents: &mut BTreeMap<u64, Extent>, length: u64) {
 }
 
 fn mutation_start(extents: &BTreeMap<u64, Extent>, offset: u64) -> u64 {
-    extents
+    let predecessor = extents
         .range(..=offset)
         .next_back()
-        .and_then(|(start, extent)| (extent.logical_end > offset).then_some(*start))
-        .unwrap_or(offset)
+        .map(|(start, extent)| (*start, extent.logical_end));
+    reclaim_region::overlay_start(offset, predecessor)
 }
 
 fn record_mutation_extent_visit() {
