@@ -14,9 +14,7 @@ use super::reclaim_region::{
     RecoveryArtifact, SwapError, finish_name_publication, promote_locked, publish_prepared,
     select_artifact,
 };
-use super::{
-    ContainerState, HostedFileVolume, Operation, RegionState, VOLUME_MAGIC, overlay_extent,
-};
+use super::{ContainerState, HostedFileVolume, Operation, RegionState, VOLUME_MAGIC};
 
 // Tests pause immediately before atomic publication, with both inode locks
 // held.
@@ -247,7 +245,7 @@ pub(super) fn reclaim_locked(
                 .regions
                 .get_mut(region)
                 .ok_or_else(|| io::Error::other("rebuilt volume region disappeared"))?;
-            overlay_extent(&mut destination.extents, 0, length, physical);
+            destination.extents = super::reclaim_region::reclaimed_extent(length, physical);
             destination.length = length;
         }
     }

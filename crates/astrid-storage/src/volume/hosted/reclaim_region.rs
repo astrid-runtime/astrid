@@ -771,4 +771,18 @@ pub(super) fn copy_region<K,S,E,C>(key:&K,source:&S,length:u64,copy:C)
     Ok(Some((length,at)))
 }
 
+/// Reclaimed bytes occupy one contiguous extent at logical offset zero.
+pub(super) fn reclaimed_extent(length:u64,at:u64) -> (rows:BTreeMap<u64,Extent>)
+    requires 0<length, vstd::laws_cmp::obeys_cmp::<u64>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+    ensures rows@ == Map::<u64,Extent>::empty().insert(0,Extent{
+        logical_end:length,physical_offset:at,
+    }),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut rows=BTreeMap::new();
+    rows.insert(0,Extent{logical_end:length,physical_offset:at});
+    rows
+}
+
 }

@@ -116,6 +116,12 @@ def consumer_defects():
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "Ok(Some((length,at)))", "Ok(Some((length,0)))"),
     )
+    yield (
+        "volume reclaim installs a nonzero logical start",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "rows.insert(0,Extent{logical_end:length,physical_offset:at});",
+                               "rows.insert(1,Extent{logical_end:length,physical_offset:at});"),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),

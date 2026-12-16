@@ -340,6 +340,7 @@ INPUTS = [
     Path("verification/hosted_wal_recovered_arena.rs"),
     Path("verification/hosted_wal_arena_reopen.rs"),
     Path("verification/hosted_cold_journal.rs"),
+    Path("verification/hosted_reclaim_crash.rs"),
     Path("verification/hosted_native_checkpoint.rs"),
     Path("verification/hosted_cold_snapshot.rs"),
     Path("verification/hosted_journal_scan.rs"),
