@@ -141,7 +141,12 @@ returns the operation whose discriminant is the input byte. The native
 record readers apply the same byte-preserving typed key conversion as the
 legacy checkpoint reader. A successful record key projects to the exact
 verified name bytes. Rename and replace also use that conversion for the
-destination supplied by the authenticated payload. Metadata payloads
+destination supplied by the authenticated payload. The same checked map
+transition applies standalone rename and replace records and each metadata
+transaction entry. It requires an absent destination for rename and an
+existing one for replace. Success removes the old key and installs its
+exact value at the destination, including a self-replace. A refused
+individual transition preserves the map. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

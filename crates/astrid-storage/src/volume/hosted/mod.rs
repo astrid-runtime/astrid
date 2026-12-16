@@ -21,6 +21,7 @@ mod canonical_open_tests;
 mod extent_index;
 mod footer;
 mod operation;
+mod region_move;
 use operation::Operation;
 #[cfg(test)]
 mod footer_overwrite_tests;
@@ -689,25 +690,31 @@ fn apply_metadata_mutations<T>(
                 source,
                 destination,
             } => {
-                if regions.contains_key(destination) {
-                    return Err(invalid_transition("metadata rename destination exists"));
-                }
-                let source_state = regions
-                    .remove(source)
-                    .ok_or_else(|| invalid_transition("metadata rename source is absent"))?;
-                regions.insert(destination.clone(), source_state);
+                region_move::move_region(regions, source, destination.clone(), false).map_err(
+                    |error| match error {
+                        region_move::MoveError::Destination => {
+                            invalid_transition("metadata rename destination exists")
+                        },
+                        region_move::MoveError::Source => {
+                            invalid_transition("metadata rename source is absent")
+                        },
+                    },
+                )?;
             },
             VolumeMetadataMutation::Replace {
                 source,
                 destination,
             } => {
-                if !regions.contains_key(destination) {
-                    return Err(invalid_transition("metadata replace destination is absent"));
-                }
-                let source_state = regions
-                    .remove(source)
-                    .ok_or_else(|| invalid_transition("metadata replace source is absent"))?;
-                regions.insert(destination.clone(), source_state);
+                region_move::move_region(regions, source, destination.clone(), true).map_err(
+                    |error| match error {
+                        region_move::MoveError::Destination => {
+                            invalid_transition("metadata replace destination is absent")
+                        },
+                        region_move::MoveError::Source => {
+                            invalid_transition("metadata replace source is absent")
+                        },
+                    },
+                )?;
             },
         }
     }

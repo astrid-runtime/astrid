@@ -360,6 +360,12 @@ def consumer_defects():
                                "            2 => Some(Self::Truncate),"),
     )
     yield (
+        "volume moves a region without checking destination occupancy",
+        Path("crates/astrid-storage/src/volume/hosted/region_move.rs"),
+        lambda s: replace_once(s, "    if regions.contains_key(&destination)!=replace {",
+                               "    if regions.contains_key(&destination)==replace {"),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",

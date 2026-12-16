@@ -404,16 +404,20 @@ fn apply_record(
                 payload.ok_or_else(|| invalid_transition("missing region transition payload"))?;
             let destination =
                 decode_region_key(payload, "region transition destination is not UTF-8")?;
-            if header.operation == Operation::Rename && regions.contains_key(&destination) {
-                return Err(invalid_transition("rename destination exists"));
-            }
-            if header.operation == Operation::Replace && !regions.contains_key(&destination) {
-                return Err(invalid_transition("replace destination is absent"));
-            }
-            let source = regions
-                .remove(&header.name)
-                .ok_or_else(|| invalid_transition("region transition source is absent"))?;
-            regions.insert(destination, source);
+            let replace = header.operation == Operation::Replace;
+            super::region_move::move_region(regions, &header.name, destination, replace).map_err(
+                |error| match error {
+                    super::region_move::MoveError::Destination if replace => {
+                        invalid_transition("replace destination is absent")
+                    },
+                    super::region_move::MoveError::Destination => {
+                        invalid_transition("rename destination exists")
+                    },
+                    super::region_move::MoveError::Source => {
+                        invalid_transition("region transition source is absent")
+                    },
+                },
+            )?;
         },
         Operation::MetadataTransaction => {
             if header.name.as_str() != METADATA_TRANSACTION_REGION || header.logical_offset != 0 {
