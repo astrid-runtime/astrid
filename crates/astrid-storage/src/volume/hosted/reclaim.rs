@@ -123,18 +123,24 @@ pub(super) fn lock_active(file: &File) -> io::Result<()> {
     })
 }
 
-// Only after the active container has recovered successfully, while holding
-// the verified active inode lock, may obsolete swap artifacts be removed.
-pub(super) fn cleanup_artifacts(path: &Path) -> io::Result<()> {
+// Retain recovery artifacts until the locked active file has recovered and
+// its name has been synchronized and confirmed.
+pub(super) fn cleanup_artifacts(path: &Path, active: &File) -> io::Result<()> {
     let temporary = temp_path(path);
     let previous = previous_path(path);
-    if std::fs::symlink_metadata(path).is_ok() {
-        if std::fs::symlink_metadata(&temporary).is_ok() {
-            std::fs::remove_file(&temporary)?;
-        }
-        if std::fs::symlink_metadata(&previous).is_ok() {
-            std::fs::remove_file(&previous)?;
-        }
+    let temporary_exists = std::fs::symlink_metadata(&temporary).is_ok();
+    let previous_exists = std::fs::symlink_metadata(&previous).is_ok();
+    if !temporary_exists && !previous_exists {
+        return Ok(());
+    }
+    super::open::require_current(active, path)?;
+    sync_publication(path, active)?;
+    super::open::require_current(active, path)?;
+    if temporary_exists {
+        std::fs::remove_file(&temporary)?;
+    }
+    if previous_exists {
+        std::fs::remove_file(&previous)?;
     }
     Ok(())
 }
