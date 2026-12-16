@@ -13,6 +13,11 @@ pub(super) use record::{
     read_record_name, record_fields, record_span, stream_payload_hash,
 };
 
+#[path = "footer/replay.rs"]
+mod replay;
+
+pub(super) use replay::{TailReplayError, replay_tail};
+
 verus! {
 
 pub(super) const MAGIC: [u8;8] = *b"ASTFTR1\0";

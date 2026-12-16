@@ -342,6 +342,12 @@ def consumer_defects():
                                "    if next==boundary.end && sequence==boundary.sequence {"),
     )
     yield (
+        "volume accepts a tail whose last record is not a commit",
+        footer.with_suffix("") / "replay.rs",
+        lambda s: replace_once(s, "    if !last_was_commit {",
+                               "    if offset==start {"),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",

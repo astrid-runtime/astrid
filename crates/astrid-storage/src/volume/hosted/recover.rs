@@ -601,8 +601,8 @@ fn read_checkpoint(
 fn replay_checkpoint_tail(
     file: &File,
     regions: &mut BTreeMap<VolumeRegion, RegionState>,
-    mut sequence: u64,
-    mut offset: u64,
+    sequence: u64,
+    offset: u64,
     durable_len: u64,
     footer_sequence: u64,
 ) -> io::Result<()> {
@@ -614,73 +614,79 @@ fn replay_checkpoint_tail(
             "volume checkpoint tail exceeds format bound",
         ));
     }
-    let mut last_was_commit = false;
-    let mut write_buffer = vec![0_u8; RECOVERY_BUFFER_BYTES];
-    while offset < durable_len {
-        let remaining = durable_len.saturating_sub(offset);
-        if remaining < RECORD_FIXED_BYTES as u64 {
-            return Err(invalid_transition("truncated volume checkpoint tail"));
-        }
-        let Some(header) = read_header(file, offset, durable_len)? else {
-            return Err(invalid_transition("truncated volume checkpoint tail"));
-        };
-        let (record_end, next_sequence) = footer::replay_record(
-            &header,
-            offset,
-            sequence,
-            header.total_len,
-            header.sequence,
-            durable_len,
-            |record| {
-                // Tail headers describe new state. Authenticate write bytes
-                // as well as metadata before trusting their physical offsets.
-                let payload = footer::tail_payload(
-                    record,
-                    record.operation == Operation::Commit,
-                    |selected| {
-                        if selected.operation == Operation::Write {
-                            verify_tail_write_checksum(file, selected, &mut write_buffer)?;
-                        }
-                        Ok(())
-                    },
-                    |selected| read_record_payload(file, selected),
-                )
-                .map_err(|error| match error {
-                    footer::PayloadError::Snapshot => {
-                        invalid_transition("volume checkpoint tail contains a later snapshot")
-                    },
-                    footer::PayloadError::Io(error) => error,
-                })?;
-                apply_record(file, regions, record, payload.as_deref())
-            },
-        )
-        .map_err(|error| match error {
-            footer::ReplayError::Boundary(footer::TailError::Sequence) => {
-                invalid_transition("Astrid volume record sequence is not contiguous")
-            },
-            footer::ReplayError::Boundary(footer::TailError::Overflow) => {
-                io::Error::other("volume checkpoint tail overflow")
-            },
-            footer::ReplayError::Boundary(footer::TailError::Extent) => {
-                invalid_transition("volume checkpoint tail record overruns durable length")
-            },
-            footer::ReplayError::Apply(error) => error,
-        })?;
-        sequence = next_sequence;
-        last_was_commit = header.operation == Operation::Commit;
-        offset = record_end;
-    }
-    if !last_was_commit {
-        return Err(invalid_transition(
-            "volume checkpoint tail does not end at a commit",
-        ));
-    }
-    if !footer::tail_complete(offset, sequence, durable_len, footer_sequence) {
-        return Err(invalid_transition(
-            "volume footer sequence does not match recovered tail",
-        ));
-    }
-    Ok(())
+    let region_state = std::cell::RefCell::new((regions, vec![0_u8; RECOVERY_BUFFER_BYTES]));
+    footer::replay_tail(
+        offset,
+        sequence,
+        durable_len,
+        footer_sequence,
+        |offset, sequence, durable_len| {
+            let (record_regions, write_buffer) = &mut *region_state.borrow_mut();
+            let remaining = durable_len.saturating_sub(offset);
+            if remaining < RECORD_FIXED_BYTES as u64 {
+                return Err(invalid_transition("truncated volume checkpoint tail"));
+            }
+            let Some(header) = read_header(file, offset, durable_len)? else {
+                return Err(invalid_transition("truncated volume checkpoint tail"));
+            };
+            let (record_end, next_sequence) = footer::replay_record(
+                &header,
+                offset,
+                sequence,
+                header.total_len,
+                header.sequence,
+                durable_len,
+                |record| {
+                    // Tail headers describe new state. Authenticate write bytes
+                    // as well as metadata before trusting their physical offsets.
+                    let payload = footer::tail_payload(
+                        record,
+                        record.operation == Operation::Commit,
+                        |selected| {
+                            if selected.operation == Operation::Write {
+                                verify_tail_write_checksum(file, selected, write_buffer)?;
+                            }
+                            Ok(())
+                        },
+                        |selected| read_record_payload(file, selected),
+                    )
+                    .map_err(|error| match error {
+                        footer::PayloadError::Snapshot => {
+                            invalid_transition("volume checkpoint tail contains a later snapshot")
+                        },
+                        footer::PayloadError::Io(error) => error,
+                    })?;
+                    apply_record(file, record_regions, record, payload.as_deref())
+                },
+            )
+            .map_err(|error| match error {
+                footer::ReplayError::Boundary(footer::TailError::Sequence) => {
+                    invalid_transition("Astrid volume record sequence is not contiguous")
+                },
+                footer::ReplayError::Boundary(footer::TailError::Overflow) => {
+                    io::Error::other("volume checkpoint tail overflow")
+                },
+                footer::ReplayError::Boundary(footer::TailError::Extent) => {
+                    invalid_transition("volume checkpoint tail record overruns durable length")
+                },
+                footer::ReplayError::Apply(error) => error,
+            })?;
+            Ok((
+                record_end,
+                next_sequence,
+                header.operation == Operation::Commit,
+            ))
+        },
+    )
+    .map_err(|error| match error {
+        footer::TailReplayError::Record(error) => error,
+        footer::TailReplayError::Commit => {
+            invalid_transition("volume checkpoint tail does not end at a commit")
+        },
+        footer::TailReplayError::Boundary => {
+            invalid_transition("volume footer sequence does not match recovered tail")
+        },
+    })
 }
 
 #[cfg(test)]

@@ -100,7 +100,10 @@ startup checks the checkpoint's physical extent before returning recovered
 state. If its end equals the decoded durable boundary, the footer and
 checkpoint sequences must match. If records follow the checkpoint, replay
 starts at its exact exclusive end and uses the same decoded boundary and
-expected sequence. Two successful committed-prefix replays produce the
+expected sequence. The production footer-tail replay driver advances by
+strictly increasing record ends within the durable limit. It cannot report
+success without a successful application of a terminal commit at the
+footer's exact end and sequence. Two successful committed-prefix replays produce the
 same namespace when they begin from the same state, reach the same boundary,
 observe identical records, and apply a deterministic state transition. The
 proof compares every replay step. Native read and transition contracts must
