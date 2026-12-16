@@ -185,11 +185,12 @@ fn append_from_inner(
     );
     HostedFileVolume::write_append_bytes(&mut state.file, &header)?;
     HostedFileVolume::write_append_bytes(&mut state.file, name)?;
-    let physical_payload = state
-        .valid_len
-        .checked_add(u64::try_from(RECORD_FIXED_BYTES).unwrap_or(u64::MAX))
-        .and_then(|value| value.checked_add(u64::from(name_len)))
-        .ok_or_else(|| io::Error::other("volume physical offset overflow"))?;
+    let physical_payload = super::reclaim_region::record_payload_start(
+        state.valid_len,
+        u64::try_from(RECORD_FIXED_BYTES).unwrap_or(u64::MAX),
+        name_len,
+    )
+    .ok_or_else(|| io::Error::other("volume physical offset overflow"))?;
     copy_and_hash(&mut state.file, payload, payload_len, &mut hasher)?;
     let checksum = *hasher.finalize().as_bytes();
     let checksum_at = state

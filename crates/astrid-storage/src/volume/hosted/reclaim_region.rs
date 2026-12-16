@@ -816,4 +816,18 @@ pub(super) proof fn read_reclaimed_window(
     }
 }
 
+/// The payload starts immediately after the fixed header and region name.
+/// Overflow cannot produce a physical extent.
+pub(super) fn record_payload_start(start:u64,fixed:u64,name:u16) -> (at:Option<u64>)
+    ensures match at {
+        Some(at)=>at as int==start as int+fixed+name,
+        None=>start as int+fixed+name>u64::MAX,
+    },
+{
+    match start.checked_add(fixed) {
+        Some(after_header)=>after_header.checked_add(u64::from(name)),
+        None=>None,
+    }
+}
+
 }
