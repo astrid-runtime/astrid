@@ -372,6 +372,39 @@ pub(super) fn windows_mount_revocation_receipt<V>(
     )
 }
 
+// Carry the actual Windows drain/cleanup receipt into fresh-table admission.
+fn revoked_mount_is_missing_after_windows_restart<V, P, L, Authorize, Live>(
+    endpoint: Result<u64, String>, callbacks: &State, connections: &State,
+    callback_matches: bool, connection_matches: bool,
+    id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
+    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool,
+    removal_error: String, pending: Option<P>, live: Option<L>, missing: String,
+    stale: String, authorize: Authorize, liveness: Live,
+) -> (result: Result<Option<Result<L, String>>, String>)
+    where Authorize: FnOnce(L) -> Result<L, String>, Live: FnOnce(&L) -> bool,
+    ensures
+        endpoint matches Err(error) ==> result == Err(error),
+        result.is_ok() ==> callbacks.parts() == (true, 0usize)
+            && connections.parts() == (true, 0usize)
+            && callback_matches && connection_matches && endpoint == Ok(lease)
+            && exit.is_err() && listener == lease,
+        result.is_ok() ==> match current {
+            None => true,
+            Some(observed) => observed == lease && cleanup.is_ok() && removed,
+        },
+        result.is_ok() ==> result.unwrap().is_some() == (pending.is_none() && live.is_none()),
+        result matches Ok(Some(lookup)) ==> lookup == Err(missing),
+{
+    let receipt = windows_mount_revocation_receipt(
+        endpoint, callbacks, connections, callback_matches, connection_matches,
+        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, removal_error,
+    )?;
+    assert(receipt == id);
+    Ok(crate::lease_model::fresh_mount_boot_refuses_old_management(
+        pending, live, receipt, missing, stale, authorize, liveness,
+    ))
+}
+
 // A timed-out or failed endpoint observation cannot produce a retirement
 // acknowledgement for a selected, still-registered lease.
 fn endpoint_refusal_withholds_retirement_receipt(

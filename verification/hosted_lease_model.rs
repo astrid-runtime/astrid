@@ -428,12 +428,13 @@ fn fresh_boot_mount_lookup<P, Table, K, L, E, PendingEmpty, LiveEmpty, Lookup, A
 
 // The restart boundary must reject populated inputs and must carry the
 // missing old lease through the same selection used by status and sync.
-fn fresh_mount_boot_refuses_old_management<P, L, E, Authorize, Live>(
+pub(super) fn fresh_mount_boot_refuses_old_management<P, L, E, Authorize, Live>(
     pending: Option<P>, live: Option<L>, old_id: u64, missing: E, stale: E,
     authorize: Authorize, liveness: Live,
 ) -> (result: Option<Result<L, E>>)
     where Authorize: FnOnce(L) -> Result<L, E>, Live: FnOnce(&L) -> bool,
-    ensures result.is_some() ==> pending.is_none() && live.is_none() && result == Some(Err(missing)),
+    ensures result.is_some() == (pending.is_none() && live.is_none()),
+        result.is_some() ==> result == Some(Err(missing)),
 {
     use crate::storage_lease_requester::{confirm_fresh_tables, require_live_entry, resolve_live_entry};
     let (_, table) = confirm_fresh_tables(pending, live,
@@ -447,25 +448,6 @@ fn fresh_mount_boot_refuses_old_management<P, L, E, Authorize, Live>(
     Some(require_live_entry(selected,
         || -> (error: E) ensures error == missing { missing }, stale, liveness,
     ))
-}
-
-// Carry the identifier confirmed by exact removal into a fresh boot lookup.
-fn acknowledged_mount_retirement_stays_missing_on_fresh_boot<P, L, Authorize, Live>(
-    old_id: u64, pending: Option<P>, live: Option<L>, missing: String,
-    stale: String, authorize: Authorize, liveness: Live,
-) -> (result: Option<Result<L, String>>)
-    where Authorize: FnOnce(L) -> Result<L, String>, Live: FnOnce(&L) -> bool,
-    ensures result.is_some() ==> pending.is_none() && live.is_none()
-        && result == Some(Err(missing)),
-{
-    use crate::mount_retirement::{RegistryObservation, cleanup_and_acknowledge};
-    let confirmed = cleanup_and_acknowledge(
-        old_id, &old_id, RegistryObservation::Selected, String::new(),
-        |_: &u64| -> (result: Result<(), String>) ensures result == Ok(()) { Ok(()) },
-        |_: &u64, _: &u64| -> (result: Result<(), String>) ensures result == Ok(()) { Ok(()) },
-    ).unwrap();
-    assert(confirmed == old_id);
-    fresh_mount_boot_refuses_old_management(pending, live, confirmed, missing, stale, authorize, liveness)
 }
 
 fn refuse_unbound_mount_management<L>(lease: L, issued: Option<[u8; 32]>)

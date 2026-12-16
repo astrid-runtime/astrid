@@ -390,9 +390,11 @@ token and compares that digest with the replacement's issued digest. The
 proof obtains the installed digest from the checked issuance helper, then
 follows the original V2 request ID, credential and operation through
 decoding and admission. Distinct digest bytes yield an unauthorized result
-on the live replacement before dispatch chooses an operation. The restart
-consumer also carries the confirmed revocation ID through fresh table
-admission and checks the missing-ID refusal. For the old credential on the
+on the live replacement before dispatch chooses an operation. The Windows restart
+consumer carries the identifier from the composed endpoint, listener,
+callback and connection drain, and exact registry cleanup receipt into
+fresh-table admission. It verifies that a rejected receipt stops the
+lookup and that a fresh lookup refuses the confirmed identifier. For the old credential on the
 replacement listener, it calls the shared production reply builder for the
 selected V1 or V2 response. It checks the protocol version, listener and
 request ID, the `unauthorized` code and the exact diagnostic. The native
