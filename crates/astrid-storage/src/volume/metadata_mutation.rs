@@ -1,14 +1,11 @@
 //! Typed namespace mutations recorded in a volume transaction.
 #[cfg(not(verus_keep_ghost))]
 use super::VolumeRegion;
+#[cfg(verus_keep_ghost)]
+use crate::hosted_volume_region_key::VolumeRegion;
 use vstd::prelude::*;
 
 verus! {
-
-// The metadata operation proof treats the already validated key as opaque.
-#[cfg(verus_keep_ghost)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VolumeRegion(u64);
 
 /// One path-free namespace mutation committed as part of a volume transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]

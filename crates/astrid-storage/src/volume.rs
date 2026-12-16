@@ -26,43 +26,8 @@ pub(crate) use hosted::write_record_payloads;
 
 const MAX_REGION_NAME_BYTES: usize = 512;
 
-/// Validated, portable name of one byte-addressable volume region.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct VolumeRegion(String);
-
-impl VolumeRegion {
-    /// Construct a portable region name.
-    ///
-    /// # Errors
-    ///
-    /// Rejects empty names, absolute names, traversal, empty components,
-    /// backslashes, control characters, and names beyond the format limit.
-    pub fn new(name: impl Into<String>) -> io::Result<Self> {
-        let name = name.into();
-        if name.is_empty()
-            || name.len() > MAX_REGION_NAME_BYTES
-            || name.starts_with('/')
-            || name.ends_with('/')
-            || name.contains('\\')
-            || name.chars().any(char::is_control)
-            || name
-                .split('/')
-                .any(|part| part.is_empty() || part == "." || part == "..")
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("invalid Astrid volume region name {name:?}"),
-            ));
-        }
-        Ok(Self(name))
-    }
-
-    /// Borrow the canonical UTF-8 region name.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
+mod region_key;
+pub use region_key::VolumeRegion;
 
 mod metadata_mutation;
 pub use metadata_mutation::VolumeMetadataMutation;

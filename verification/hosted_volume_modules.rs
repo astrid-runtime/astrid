@@ -25,3 +25,6 @@ mod hosted_volume_metadata_wire;
 
 #[path = "../crates/astrid-storage/src/volume/metadata_mutation.rs"]
 mod hosted_volume_metadata_mutation;
+
+#[path = "../crates/astrid-storage/src/volume/region_key.rs"]
+mod hosted_volume_region_key;

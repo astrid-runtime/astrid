@@ -698,8 +698,8 @@ fn encode_metadata_mutations(mutations: &[VolumeMetadataMutation]) -> io::Result
         let (kind, source, destination) = mutation.fields();
         metadata_wire::MoveBytes {
             kind,
-            source: source.as_str().as_bytes(),
-            destination: destination.as_str().as_bytes(),
+            source: source.journal_bytes(),
+            destination: destination.journal_bytes(),
         }
     })
     .map(|(bytes, _)| bytes)

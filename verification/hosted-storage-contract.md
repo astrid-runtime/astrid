@@ -195,8 +195,11 @@ rename for tag 1 and replace for tag 2. Native metadata names now use the same
 checked byte-preserving key decoder as standalone records. A successful
 parse must project back to its exact input bytes. A comparison theorem
 derives key equality from successful byte-preserving decoding and an
-injective key projection. The native projection model, acceptance of a
-complete writer payload and linkage to durable recovery remain open. Metadata payloads
+injective key projection. The native projection now gives the UTF-8 bytes of the
+stored logical region name. The verified UTF-8 inverse proves that equal
+projected bytes identify the same name. Successful parse of all emitted
+names, acceptance of a complete writer payload, and linkage to durable
+recovery remain open. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

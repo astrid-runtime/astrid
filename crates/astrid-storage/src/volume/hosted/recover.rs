@@ -490,7 +490,7 @@ pub(super) fn decode_region_key(
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, utf8_error))?;
             VolumeRegion::new(text)
         },
-        |key: &VolumeRegion| key.as_str().as_bytes(),
+        VolumeRegion::journal_bytes,
         || invalid_transition("volume region name changed during decoding"),
     )
 }
