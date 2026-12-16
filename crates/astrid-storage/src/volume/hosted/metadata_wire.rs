@@ -294,6 +294,83 @@ pub(super) open spec fn encoding_trace<'a,T:'a,D:Fn(&'a T)->MoveBytes<'a>>(
         #[trigger] encoded_entry(&entries[i],bytes,ends[i],ends[i+1],describe)
 }
 
+/// Matching successful writer and reader traces recover every original
+/// typed entry if decoding the written fields reconstructs that entry.
+proof fn transaction_round_trip<'a,'b,T:'a,K,E,W,D,C>(
+    bytes:Seq<u8>,original:Seq<T>,written:Seq<int>,recovered:Seq<T>,read:Seq<usize>,
+    describe:W,decode:D,construct:C,
+)
+    where W:Fn(&'a T)->MoveBytes<'a>, D:Fn(&'b [u8])->Result<K,E>,
+        C:Fn(u8,K,K)->Result<T,E>,
+    requires encoding_trace(original,bytes,written,describe),
+        written.len()==original.len()+1,
+        move_list(bytes,recovered,read,decode,construct),
+        recovered.len()==original.len(),
+        forall|item:&'a T,wire:MoveBytes<'a>,entry:DecodedMove<'b,K>,result:T|
+            #[trigger] describe.ensures((item,),wire)
+            && #[trigger] construct.ensures((entry.kind,entry.source,entry.destination),Ok(result))
+            && decode.ensures((entry.source_bytes@,),Ok(entry.source))
+            && decode.ensures((entry.destination_bytes@,),Ok(entry.destination))
+            && entry.kind==wire.kind && (entry.source_bytes@)@==wire.source@
+            && (entry.destination_bytes@)@==wire.destination@
+            ==> result==*item,
+    ensures recovered==original,
+        forall|i:int| 0<=i<written.len() ==> #[trigger] written[i]==read[i] as int,
+{
+    assert forall|i:int| 0<=i<written.len() implies #[trigger] written[i]==read[i] as int by {
+        matching_transaction_entry(bytes,original,written,recovered,read,describe,decode,construct,i);
+    }
+    assert forall|i:int| 0<=i<original.len() implies #[trigger] original[i]==recovered[i] by {
+        matching_transaction_entry(bytes,original,written,recovered,read,describe,decode,construct,i+1);
+    }
+    assert(recovered =~= original);
+}
+
+proof fn matching_transaction_entry<'a,'b,T:'a,K,E,W,D,C>(
+    bytes:Seq<u8>,original:Seq<T>,written:Seq<int>,recovered:Seq<T>,read:Seq<usize>,
+    describe:W,decode:D,construct:C,index:int,
+)
+    where W:Fn(&'a T)->MoveBytes<'a>, D:Fn(&'b [u8])->Result<K,E>,
+        C:Fn(u8,K,K)->Result<T,E>,
+    requires encoding_trace(original,bytes,written,describe),
+        written.len()==original.len()+1,
+        move_list(bytes,recovered,read,decode,construct),
+        recovered.len()==original.len(),
+        0<=index<written.len(),
+        forall|item:&'a T,wire:MoveBytes<'a>,entry:DecodedMove<'b,K>,result:T|
+            #[trigger] describe.ensures((item,),wire)
+            && #[trigger] construct.ensures((entry.kind,entry.source,entry.destination),Ok(result))
+            && decode.ensures((entry.source_bytes@,),Ok(entry.source))
+            && decode.ensures((entry.destination_bytes@,),Ok(entry.destination))
+            && entry.kind==wire.kind && (entry.source_bytes@)@==wire.source@
+            && (entry.destination_bytes@)@==wire.destination@
+            ==> result==*item,
+    ensures written[index]==read[index] as int,
+        index>0 ==> original[index-1]==recovered[index-1],
+    decreases index,
+{
+    if index>0 {
+        let i=index-1;
+        matching_transaction_entry(bytes,original,written,recovered,read,describe,decode,construct,i);
+        assert(i+1==index);
+        assert(encoded_entry(&original[i],bytes,written[i],written[i+1],describe));
+        let wire=choose|wire:MoveBytes<'a>| #[trigger] describe.ensures((&original[i],),wire)
+            && wire.source.len()<=u16::MAX && wire.destination.len()<=u16::MAX
+            && written[index]==written[i]+move_encoding(&wire).len()
+            && storage_fields::at(bytes,written[i],move_encoding(&wire));
+        assert(move_at(bytes,read[i] as int,read[i+1] as int,recovered[i],decode,construct));
+        let entry=choose|entry:DecodedMove<'b,K>|
+            #[trigger] decoded_move_at(bytes,read[i] as int,read[index] as int,&entry,decode)
+            && #[trigger] construct.ensures((entry.kind,entry.source,entry.destination),Ok(recovered[i]));
+        move_wire_agrees(bytes,written[i],read[index] as int,&wire,&entry,decode);
+        assert(describe.ensures((&original[i],),wire));
+        assert(construct.ensures((entry.kind,entry.source,entry.destination),Ok(recovered[i])));
+        assert(decode.ensures((entry.source_bytes@,),Ok(entry.source)));
+        assert(decode.ensures((entry.destination_bytes@,),Ok(entry.destination)));
+        assert(recovered[i]==original[i]);
+    }
+}
+
 /// Write the count and the complete ordered list of move frames.
 pub(super) fn write_transaction<'a,T,D>(entries:&'a [T],describe:D)
     -> (out:Result<(Vec<u8>,Ghost<Seq<int>>),TransactionWriteError>)

@@ -184,8 +184,12 @@ also retains, for each constructed move, the precise source and
 destination slices supplied to its key decoder and their associated typed
 values. A one-move comparison now proves that a successful reader
 at the matching writer offset consumes the exact encoded frame and
-recovers the original tag and name bytes. Comparing whole traces and
-proving the typed callback round trip remain open. Metadata payloads
+recovers the original tag and name bytes. The corresponding transaction
+theorem aligns every reader and writer cursor by induction from the shared
+count boundary. Given matching successful traces of the same length and a
+round trip through the key and move constructors for each original entry,
+the recovered typed list equals the entire original list in order. Native
+callback refinement and linkage to durable recovery remain open. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained
