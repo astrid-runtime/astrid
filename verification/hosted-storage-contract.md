@@ -131,7 +131,12 @@ when the platform read returns only part of the requested buffer. The name
 read uses the same positioned media contract at the interval derived from
 the header. A checked comparison proves that two images with equal retained
 prefixes return identical successful fixed-header and name reads wholly
-inside that prefix. Metadata payloads also use the retained-media read
+inside that prefix. The header comparison also covers independently
+derived record spans. Two successful reads of an equal retained prefix at
+the same cursor yield identical physical extents, declared lengths, name
+bytes, operation tag, sequence, logical offset and encoded checksum.
+This uses the production span and fixed-field decoders. Metadata payloads
+also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained
 prefixes therefore agree byte for byte. The production checksum loop for

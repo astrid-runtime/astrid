@@ -118,6 +118,44 @@ pub(in super::super) proof fn record_observations_agree<L:positional::Media,R:po
     assert(left_name@ =~= right_name@);
 }
 
+/// Compare independently framed headers and names from one retained prefix.
+proof fn retained_record_headers_agree<L:positional::Media,R:positional::Media>(
+    left:&L,right:&R,offset:u64,end:u64,name_limit:usize,
+    left_fixed:[u8;75],right_fixed:[u8;75],left_span:RecordSpan,right_span:RecordSpan,
+    left_name:Vec<u8>,right_name:Vec<u8>,
+    left_fields:(u64,u8,u64,[u8;32]),right_fields:(u64,u8,u64,[u8;32]),
+)
+    requires
+        end<=left.image().len(), end<=right.image().len(),
+        left.image().take(end as int)==right.image().take(end as int),
+        offset as int+75<=end,
+        read_fixed_record.ensures((left,offset),Ok(left_fixed)),
+        read_fixed_record.ensures((right,offset),Ok(right_fixed)),
+        record_span.ensures((&left_fixed,offset,end,name_limit),Some(left_span)),
+        record_span.ensures((&right_fixed,offset,end,name_limit),Some(right_span)),
+        read_record_name.ensures((left,&left_span),Ok(left_name)),
+        read_record_name.ensures((right,&right_span),Ok(right_name)),
+        record_fields.ensures((&left_fixed,),left_fields),
+        record_fields.ensures((&right_fixed,),right_fields),
+    ensures
+        left_span.total==right_span.total && left_span.name_len==right_span.name_len
+            && left_span.payload_len==right_span.payload_len
+            && left_span.name_offset==right_span.name_offset
+            && left_span.payload_offset==right_span.payload_offset,
+        left_name@==right_name@,
+        left_fields.0==right_fields.0 && left_fields.1==right_fields.1
+            && left_fields.2==right_fields.2 && left_fields.3@==right_fields.3@,
+{
+    assert forall|i:int| 0<=i<end implies #[trigger] left.image()[i]==right.image()[i] by {
+        assert(left.image().take(end as int)[i]==left.image()[i]);
+        assert(right.image().take(end as int)[i]==right.image()[i]);
+    }
+    assert(left_fixed@ =~= right_fixed@);
+    assert(left_span.name_offset as int+left_span.name_len<=end);
+    assert(left_span.name_len>0);
+    assert(left_name@ =~= right_name@);
+}
+
 pub(in super::super) enum PayloadReadError<I,E> { Read(positional::Error<I>), Verify(E) }
 
 /// Read the exact declared payload from the retained media and release it only
