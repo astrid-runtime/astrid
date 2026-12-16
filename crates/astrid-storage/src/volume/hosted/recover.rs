@@ -812,26 +812,29 @@ fn read_array<const N: usize>(bytes: &[u8]) -> io::Result<[u8; N]> {
         .map_err(|_| invalid_transition("invalid volume record integer"))
 }
 
-pub(super) fn read_exact_at(file: &File, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
-    let mut done = 0_usize;
-    while done < buffer.len() {
-        let read_offset = offset
-            .checked_add(done as u64)
-            .ok_or_else(|| io::Error::other("volume positional read offset overflow"))?;
+struct HostedPositionalFile<'a>(&'a File);
+
+impl crate::engine::hosted_positional::Media for HostedPositionalFile<'_> {
+    type Error = io::Error;
+
+    fn read_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<usize> {
         #[cfg(test)]
         READ_AT_COUNT.with(|count| count.set(count.get().strict_add(1)));
-        let read = file_read_at(file, &mut buffer[done..], read_offset)?;
-        if read == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "truncated Astrid volume record",
-            ));
-        }
-        done = done
-            .checked_add(read)
-            .ok_or_else(|| io::Error::other("volume positional read length overflow"))?;
+        file_read_at(self.0, buffer, offset)
     }
-    Ok(())
+}
+
+pub(super) fn read_exact_at(file: &File, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+    use crate::engine::hosted_positional::{Error, exact};
+    exact(&HostedPositionalFile(file), offset, buffer).map_err(|error| match error {
+        Error::Offset => io::Error::other("volume positional read offset overflow"),
+        Error::Length => io::Error::other("volume positional read length overflow"),
+        Error::Short => io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "truncated Astrid volume record",
+        ),
+        Error::Io(error) => error,
+    })
 }
 
 #[cfg(unix)]

@@ -30,7 +30,7 @@ mod framed_append;
 mod indexed;
 mod indexed_frame;
 mod location;
-mod positional_read;
+pub(crate) mod positional_read;
 mod positioned;
 #[cfg(test)]
 mod positioned_tests;

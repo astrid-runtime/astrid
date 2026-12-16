@@ -3,7 +3,7 @@ use vstd::prelude::*;
 
 verus! {
 
-pub(super) trait Media {
+pub(crate) trait Media {
     type Error;
     spec fn target(&self) -> (int,Seq<u8>);
     spec fn image(&self) -> Seq<u8>;
@@ -20,15 +20,15 @@ pub(super) trait Media {
             };
 }
 
-pub(super) enum Error<E> { Offset, Length, Short, Io(E) }
+pub(crate) enum Error<E> { Offset, Length, Short, Io(E) }
 
-pub(super) open spec fn failed_within<M:Media>(media:&M, offset:u64, len:nat, error:M::Error) -> bool {
+pub(crate) open spec fn failed_within<M:Media>(media:&M, offset:u64, len:nat, error:M::Error) -> bool {
     exists|at:u64| offset <= at < offset as int + len && #[trigger] media.io_error(at,error)
 }
 
 /// The buffer from a successful read is exactly the requested interval.
 /// The next provider call begins after the bytes actually supplied.
-pub(super) fn exact<M:Media>(media:&M, offset:u64, buffer:&mut [u8]) -> (out:Result<(),Error<M::Error>>)
+pub(crate) fn exact<M:Media>(media:&M, offset:u64, buffer:&mut [u8]) -> (out:Result<(),Error<M::Error>>)
     ensures final(buffer).len() == old(buffer).len(),
         out.is_ok() && final(buffer).len() > 0 ==> offset as int + final(buffer).len() <= media.image().len() &&
             final(buffer)@ == media.image().subrange(offset as int,offset as int + final(buffer).len()),

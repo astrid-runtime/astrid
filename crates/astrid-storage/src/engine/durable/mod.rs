@@ -857,6 +857,7 @@ mod closure_walk;
 mod compaction;
 mod faults;
 mod format;
+pub(crate) use format::positional_read as hosted_positional;
 mod frontier;
 mod group;
 #[path = "wal/group_publication.rs"]
