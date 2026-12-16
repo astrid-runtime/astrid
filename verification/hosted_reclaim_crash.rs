@@ -573,6 +573,58 @@ pub(crate) proof fn recover_journal_after_restarts<Key, Root, Objects>(
     }
 }
 
+/// Carry a successful production sync into recovery after any finite trace
+/// of interrupted reopens, with the acknowledged image as its origin.
+pub(crate) fn acknowledge_and_recover_journal<S,E,N,D,Key,Root,Objects>(
+    state:S, namespace:N, durable:D,
+    Ghost(initial_cut):Ghost<Cut>, Ghost(trace):Ghost<Seq<Names>>,
+    Ghost(selection):Ghost<RecoveryArtifact>, Ghost(stable):Ghost<StableReclaim>,
+    Ghost(reopened):Ghost<VolumeImage>,
+    Ghost(identity):Ghost<spec_fn(S)->int>,
+    Ghost(named):Ghost<spec_fn(int)->bool>,
+    Ghost(stable_bytes):Ghost<spec_fn(int,Seq<u8>)->bool>,
+    Ghost(decode):Ghost<spec_fn(Seq<u8>)->JournalRegions>,
+    Ghost(roots):Ghost<Map<Key,Root>>,
+    Ghost(objects):Ghost<Objects>,
+    Ghost(recovers):Ghost<spec_fn(Seq<u8>,Seq<u8>,Map<Key,Root>,Objects)->bool>,
+) -> (out:Result<(),E>)
+    where N:FnOnce(S)->Result<S,E>, D:FnOnce(S)->Result<(),E>,
+    requires namespace.requires((state,)),
+        forall|prepared:S| #[trigger] namespace.ensures((state,),Ok(prepared))
+            ==> identity(prepared)==stable.original.identity && named(identity(prepared))
+                && durable.requires((prepared,)),
+        forall|prepared:S| #[trigger] durable.ensures((prepared,),Ok(()))
+            && identity(prepared)==stable.original.identity
+            ==> stable_bytes(identity(prepared),stable.original.bytes)
+                && recovers(
+                    decode(stable.original.bytes).journal,decode(stable.original.bytes).arena,roots,objects,
+                ),
+        0<trace.len(),
+        named(stable.original.identity) && stable_bytes(stable.original.identity,stable.original.bytes)
+            ==> recovered_names(initial_cut,trace[0]),
+        forall|i:int| 0<i<trace.len() ==> #[trigger] recovery_restart(trace[i-1],trace[i]),
+        (selection is Active)==!(trace.last().active is Missing),
+        (selection is Previous)==(trace.last().active is Missing && !(trace.last().previous is Missing)),
+        reopened_selected(trace.last(),selection,stable,reopened),
+        decode(stable.rebuilt.bytes).journal==decode(stable.original.bytes).journal,
+        decode(stable.rebuilt.bytes).arena==decode(stable.original.bytes).arena,
+    ensures out.is_ok() ==> selected_image(trace.last(),selection).complete()
+        && recovers(decode(reopened.bytes).journal,decode(reopened.bytes).arena,roots,objects),
+{
+    let out=acknowledge_named_journal::<S,E,N,D,Key,Root,Objects>(
+        state,namespace,durable,Ghost(stable.original),Ghost(identity),Ghost(named),
+        Ghost(stable_bytes),Ghost(decode),Ghost(roots),Ghost(objects),Ghost(recovers),
+    );
+    proof {
+        if out.is_ok() {
+            recover_journal_after_restarts(
+                initial_cut,trace,selection,stable,reopened,decode,roots,objects,recovers,
+            );
+        }
+    }
+    out
+}
+
 /// A complete map preserves presence separately from an empty byte stream.
 /// The optional WAL and the representation pointer and its selected files
 /// are observable inputs of production recovery, in addition to the arena

@@ -15,7 +15,12 @@ composes the two observations into one journal acknowledgement. On success,
 the active name and stable-byte certificate identify the same container,
 and decoding those bytes gives the acknowledged journal and reachable
 objects. The native callbacks must establish the name, identity, byte
-persistence and decode premises.
+persistence and decode premises. A second checked consumer uses that
+acknowledgement as the starting certificate for the reclaim and restart
+induction. Under the cut and exact-image readback contracts, the final
+reopen recovers the acknowledged journal and objects after any finite
+sequence of interrupted recovery attempts. The cold decoder and native
+filesystem must still establish those contracts.
 
 | Platform | What the pinned implementation requests | What the power-loss theorem still needs |
 | --- | --- | --- |
