@@ -339,6 +339,26 @@ async fn raw_json_terminal_response_surfaces_text_and_finalizes() {
 }
 
 #[tokio::test]
+async fn daemon_close_before_terminal_response_is_an_error() {
+    let session_id = SessionId::from_uuid(Uuid::new_v4());
+    let mut source = DeterministicSource::new([ReadStep::Message(Box::new(response(
+        "partial",
+        false,
+        &session_id,
+    )))]);
+    let error = collect_response(
+        &mut source,
+        &session_id,
+        formatter::OutputFormat::Json,
+        Duration::from_secs(1),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(error, HeadlessError::Disconnected));
+}
+
+#[tokio::test]
 async fn spoofed_typed_response_is_not_active_run_traffic() {
     let session_id = SessionId::from_uuid(Uuid::new_v4());
     let mut source = DeterministicSource::new([

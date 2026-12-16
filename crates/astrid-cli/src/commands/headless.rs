@@ -30,6 +30,9 @@ pub(crate) enum HeadlessError {
         /// The configured idle budget in whole seconds.
         timeout_secs: u64,
     },
+    /// The daemon closed the connection before the run completed.
+    #[error("daemon disconnected before sending a final response")]
+    Disconnected,
     /// The daemon connection failed while collecting the response.
     #[error(transparent)]
     Read(#[from] anyhow::Error),
@@ -241,6 +244,7 @@ pub(crate) async fn run_headless_with_timeout(
             return Ok(TIMEOUT_EXIT_CODE);
         },
         Err(HeadlessError::Read(error)) => return Err(error),
+        Err(error @ HeadlessError::Disconnected) => return Err(error.into()),
     };
 
     // Final output
@@ -346,7 +350,7 @@ async fn collect_response(
         }
         let message = match client.read_message_before(remaining).await {
             ReadOutcome::Message(message) => message,
-            ReadOutcome::Closed => break,
+            ReadOutcome::Closed => return Err(HeadlessError::Disconnected),
             ReadOutcome::Error(error) => {
                 return Err(HeadlessError::Read(
                     error.context("Failed to read from daemon"),
