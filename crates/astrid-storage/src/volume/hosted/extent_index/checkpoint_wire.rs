@@ -74,4 +74,72 @@ pub(super) fn read_shape<'a,const WIDTH:usize>(bytes:&'a [u8],cursor:&mut usize)
     Ok((length,root))
 }
 
+pub(crate) const PAGE_REFERENCE_BYTES: usize=80;
+
+pub(super) struct ReferenceFields {
+    pub(super) offset:u64,
+    pub(super) sequence:u64,
+    pub(super) checksum:[u8;32],
+    pub(super) start:u64,
+    pub(super) end:u64,
+    pub(super) count:u64,
+    pub(super) level:u8,
+}
+
+pub(super) fn read_reference(bytes:&[u8]) -> (out:Option<ReferenceFields>)
+    ensures
+        out.is_some()==(bytes.len()==PAGE_REFERENCE_BYTES
+            && forall|i:int| 73<=i<PAGE_REFERENCE_BYTES ==> bytes@[i]==0),
+        out matches Some(fields) ==> {
+            let b=bytes@;
+            &&& fields.offset==vstd::bytes::spec_u64_from_le_bytes(b.subrange(0,8))
+            &&& fields.sequence==vstd::bytes::spec_u64_from_le_bytes(b.subrange(8,16))
+            &&& fields.checksum@==b.subrange(16,48)
+            &&& fields.start==vstd::bytes::spec_u64_from_le_bytes(b.subrange(48,56))
+            &&& fields.end==vstd::bytes::spec_u64_from_le_bytes(b.subrange(56,64))
+            &&& fields.count==vstd::bytes::spec_u64_from_le_bytes(b.subrange(64,72))
+            &&& fields.level==b[72]
+        },
+{
+    if bytes.len()!=PAGE_REFERENCE_BYTES { return None; }
+    let mut i=73usize;
+    while i<PAGE_REFERENCE_BYTES
+        invariant bytes.len()==PAGE_REFERENCE_BYTES, 73<=i<=PAGE_REFERENCE_BYTES,
+            forall|j:int| 73<=j<i ==> bytes@[j]==0,
+        decreases PAGE_REFERENCE_BYTES-i,
+    {
+        if bytes[i]!=0 {
+            assert(!(forall|j:int| 73<=j<PAGE_REFERENCE_BYTES ==> bytes@[j]==0));
+            return None;
+        }
+        i=i.saturating_add(1);
+    }
+
+    let mut cursor=0usize;
+    let Ok(offset)=storage_fields::fixed::<8>(bytes,&mut cursor) else { return None; };
+    let Ok(sequence)=storage_fields::fixed::<8>(bytes,&mut cursor) else { return None; };
+    let Ok(checksum)=storage_fields::fixed::<32>(bytes,&mut cursor) else { return None; };
+    let Ok(start)=storage_fields::fixed::<8>(bytes,&mut cursor) else { return None; };
+    let Ok(end)=storage_fields::fixed::<8>(bytes,&mut cursor) else { return None; };
+    let Ok(count)=storage_fields::fixed::<8>(bytes,&mut cursor) else { return None; };
+    Some(ReferenceFields{
+        offset:u64::from_le_bytes(offset), sequence:u64::from_le_bytes(sequence), checksum,
+        start:u64::from_le_bytes(start), end:u64::from_le_bytes(end),
+        count:u64::from_le_bytes(count), level:bytes[72],
+    })
+}
+
+/// Accept a page only when its full record and sequence precede the parent.
+pub(super) fn reference_precedes(
+    offset:u64,sequence:u64,record_bytes:u64,parent_offset:u64,parent_sequence:u64,
+) -> (valid:bool)
+    ensures valid==(sequence<parent_sequence && offset as int+record_bytes<=parent_offset),
+{
+    if sequence>=parent_sequence { return false; }
+    match offset.checked_add(record_bytes) {
+        Some(end)=>end<=parent_offset,
+        None=>false,
+    }
+}
+
 }

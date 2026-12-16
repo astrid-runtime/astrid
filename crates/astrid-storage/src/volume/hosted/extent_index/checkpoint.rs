@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 use std::io;
 
-#[path = "checkpoint_wire.rs"]
-mod wire;
+use super::checkpoint_wire as wire;
 use crate::storage_fields::ReadError;
 
 use super::super::{VolumeRegion, recover::MAX_COMMIT_SNAPSHOT_BYTES};
