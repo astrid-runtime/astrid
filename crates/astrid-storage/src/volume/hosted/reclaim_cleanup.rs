@@ -39,8 +39,11 @@ pub(super) fn cleanup_confirmed<T,E,B,S,A,R>(
 ) -> (out:Result<(),CleanupError<E>>)
     where B:FnOnce(&T)->Result<(),E>, S:FnOnce(&T)->Result<(),E>,
         A:FnOnce(&T)->Result<(),E>, R:FnOnce()->Result<(),E>,
-    requires before.requires((file,)), sync.requires((file,)), after.requires((file,)),
-        remove.requires(()),
+    requires before.requires((file,)),
+        before.ensures((file,),Ok(())) ==> sync.requires((file,)),
+        before.ensures((file,),Ok(())) && sync.ensures((file,),Ok(())) ==> after.requires((file,)),
+        before.ensures((file,),Ok(())) && sync.ensures((file,),Ok(()))
+            && after.ensures((file,),Ok(())) ==> remove.requires(()),
     ensures match out {
         Ok(())=>before.ensures((file,),Ok(())) && sync.ensures((file,),Ok(()))
             && after.ensures((file,),Ok(())) && remove.ensures((),Ok(())),

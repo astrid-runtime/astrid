@@ -1,5 +1,6 @@
 //! The name-selection step of recovering an acknowledged journal through reclaim.
 use vstd::prelude::*;
+use crate::hosted_volume_reclaim_cleanup::{CleanupError, cleanup_confirmed};
 
 use crate::hosted_volume_reclaim_region::{RecoveryArtifact, SwapError, promote_locked, publish_prepared, select_artifact};
 
@@ -378,6 +379,49 @@ pub(crate) proof fn recover_after_cleanup<Key, Root, Objects>(
         Cut::ActiveNameSynced, observed, RecoveryArtifact::Active, stable,
         reopened, decode, roots, objects, recovers,
     );
+}
+
+/// Discharge the actual cleanup routine's removal precondition with a
+/// certificate for the synchronized active file.
+pub(crate) fn cleanup_certified<T,E,B,S,A,R,K,Root,Objects>(
+    file:&T,before:B,sync:S,after:A,remove:R,
+    Ghost(confirmed):Ghost<Names>,Ghost(stable):Ghost<StableReclaim>,Ghost(active):Ghost<VolumeImage>,
+    Ghost(decode):Ghost<spec_fn(Seq<u8>)->JournalRegions>,
+    Ghost(roots):Ghost<Map<K,Root>>,Ghost(objects):Ghost<Objects>,
+    Ghost(recovers):Ghost<spec_fn(Seq<u8>,Seq<u8>,Map<K,Root>,Objects)->bool>,
+) -> (out:Result<(),CleanupError<E>>)
+    where B:FnOnce(&T)->Result<(),E>, S:FnOnce(&T)->Result<(),E>,
+        A:FnOnce(&T)->Result<(),E>, R:FnOnce()->Result<(),E>,
+    requires before.requires((file,)), sync.requires((file,)), after.requires((file,)),
+        confirmed.active.complete(),
+        sync.ensures((file,),Ok(())) && after.ensures((file,),Ok(())) ==>
+            reopened_selected(confirmed,RecoveryArtifact::Active,stable,active),
+        decode(stable.rebuilt.bytes).journal==decode(stable.original.bytes).journal,
+        decode(stable.rebuilt.bytes).arena==decode(stable.original.bytes).arena,
+        recovers(decode(stable.original.bytes).journal,decode(stable.original.bytes).arena,roots,objects),
+        recovers(decode(active.bytes).journal,decode(active.bytes).arena,roots,objects)
+            ==> remove.requires(()),
+    ensures !(out matches Err(CleanupError::BeforeRemoval(_))) ==>
+        recovers(decode(active.bytes).journal,decode(active.bytes).arena,roots,objects),
+{
+    proof {
+        if sync.ensures((file,),Ok(())) && after.ensures((file,),Ok(())) {
+            assert(reopened_selected(confirmed,RecoveryArtifact::Active,stable,active));
+            assert(cleanup_cut(confirmed,confirmed));
+            recover_after_cleanup(confirmed,confirmed,stable,active,decode,roots,objects,recovers);
+            assert(remove.requires(()));
+        }
+    }
+    let result=cleanup_confirmed(file,before,sync,after,remove);
+    proof {
+        if !(result matches Err(CleanupError::BeforeRemoval(_))) {
+            assert(sync.ensures((file,),Ok(())) && after.ensures((file,),Ok(())));
+            assert(reopened_selected(confirmed,RecoveryArtifact::Active,stable,active));
+            assert(cleanup_cut(confirmed,confirmed));
+            recover_after_cleanup(confirmed,confirmed,stable,active,decode,roots,objects,recovers);
+        }
+    }
+    result
 }
 
 /// Successful recovery promotion inherits both the observed predecessor
