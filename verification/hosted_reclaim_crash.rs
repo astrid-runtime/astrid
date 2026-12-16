@@ -575,7 +575,7 @@ pub(crate) proof fn recover_journal_after_restarts<Key, Root, Objects>(
 
 /// Carry a successful production sync into recovery after any finite trace
 /// of interrupted reopens, with the acknowledged image as its origin.
-pub(crate) fn acknowledge_and_recover_journal<S,E,N,D,Key,Root,Objects>(
+pub(crate) fn acknowledge_and_recover_journal<S,E,N,D,Name,Key,Root,Objects>(
     state:S, namespace:N, durable:D,
     Ghost(initial_cut):Ghost<Cut>, Ghost(trace):Ghost<Seq<Names>>,
     Ghost(selection):Ghost<RecoveryArtifact>, Ghost(stable):Ghost<StableReclaim>,
@@ -583,6 +583,8 @@ pub(crate) fn acknowledge_and_recover_journal<S,E,N,D,Key,Root,Objects>(
     Ghost(identity):Ghost<spec_fn(S)->int>,
     Ghost(named):Ghost<spec_fn(int)->bool>,
     Ghost(stable_bytes):Ghost<spec_fn(int,Seq<u8>)->bool>,
+    Ghost(decode_regions):Ghost<spec_fn(Seq<u8>)->Map<Name,Seq<u8>>>,
+    Ghost(journal_region):Ghost<Name>, Ghost(arena_region):Ghost<Name>,
     Ghost(decode):Ghost<spec_fn(Seq<u8>)->JournalRegions>,
     Ghost(roots):Ghost<Map<Key,Root>>,
     Ghost(objects):Ghost<Objects>,
@@ -606,8 +608,15 @@ pub(crate) fn acknowledge_and_recover_journal<S,E,N,D,Key,Root,Objects>(
         (selection is Active)==!(trace.last().active is Missing),
         (selection is Previous)==(trace.last().active is Missing && !(trace.last().previous is Missing)),
         reopened_selected(trace.last(),selection,stable,reopened),
-        decode(stable.rebuilt.bytes).journal==decode(stable.original.bytes).journal,
-        decode(stable.rebuilt.bytes).arena==decode(stable.original.bytes).arena,
+        decode_regions(stable.original.bytes).contains_key(journal_region),
+        decode_regions(stable.original.bytes).contains_key(arena_region),
+        decode_regions(stable.rebuilt.bytes).dom() =~= decode_regions(stable.original.bytes).dom(),
+        forall|name:Name| decode_regions(stable.original.bytes).contains_key(name) ==>
+            #[trigger] decode_regions(stable.rebuilt.bytes)[name]
+                =~= #[trigger] decode_regions(stable.original.bytes)[name],
+        forall|bytes:Seq<u8>| (bytes==stable.original.bytes || bytes==stable.rebuilt.bytes)
+            ==> (#[trigger] decode(bytes)).journal==decode_regions(bytes)[journal_region]
+                && decode(bytes).arena==decode_regions(bytes)[arena_region],
     ensures out.is_ok() ==> selected_image(trace.last(),selection).complete()
         && recovers(decode(reopened.bytes).journal,decode(reopened.bytes).arena,roots,objects),
 {
@@ -617,6 +626,15 @@ pub(crate) fn acknowledge_and_recover_journal<S,E,N,D,Key,Root,Objects>(
     );
     proof {
         if out.is_ok() {
+            let original=decode_regions(stable.original.bytes);
+            let rebuilt=decode_regions(stable.rebuilt.bytes);
+            assert forall|name:Name| original.contains_key(name) implies
+                #[trigger] rebuilt[name] == #[trigger] original[name] by {
+                assert(rebuilt[name] =~= original[name]);
+            }
+            assert(rebuilt =~= original);
+            assert(decode(stable.rebuilt.bytes).journal==decode(stable.original.bytes).journal);
+            assert(decode(stable.rebuilt.bytes).arena==decode(stable.original.bytes).arena);
             recover_journal_after_restarts(
                 initial_cut,trace,selection,stable,reopened,decode,roots,objects,recovers,
             );
