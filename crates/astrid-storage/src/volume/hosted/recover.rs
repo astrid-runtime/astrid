@@ -321,6 +321,33 @@ fn replay_committed_namespace(
     Ok(regions)
 }
 
+fn apply_write_record(
+    regions: &mut BTreeMap<VolumeRegion, RegionState>,
+    header: &RecordHeader,
+    payload: Option<&[u8]>,
+) -> io::Result<()> {
+    if payload.is_some() || header.payload_len == 0 {
+        return Err(invalid_transition("write retained an unexpected payload"));
+    }
+    let region_state = regions
+        .get_mut(&header.name)
+        .ok_or_else(|| invalid_transition("write before create"))?;
+    let (end, length) = region_create::recovered_write_bounds(
+        region_state.length,
+        header.logical_offset,
+        header.payload_len,
+    )
+    .ok_or_else(|| invalid_transition("write range overflow"))?;
+    overlay_extent(
+        &mut region_state.extents,
+        header.logical_offset,
+        end,
+        header.payload_offset,
+    );
+    region_state.length = length;
+    Ok(())
+}
+
 fn apply_record(
     file: &File,
     regions: &mut BTreeMap<VolumeRegion, RegionState>,
@@ -345,25 +372,7 @@ fn apply_record(
                 }
             }
         },
-        Operation::Write => {
-            if payload.is_some() || header.payload_len == 0 {
-                return Err(invalid_transition("write retained an unexpected payload"));
-            }
-            let region_state = regions
-                .get_mut(&header.name)
-                .ok_or_else(|| invalid_transition("write before create"))?;
-            let end = header
-                .logical_offset
-                .checked_add(header.payload_len)
-                .ok_or_else(|| invalid_transition("write range overflow"))?;
-            overlay_extent(
-                &mut region_state.extents,
-                header.logical_offset,
-                end,
-                header.payload_offset,
-            );
-            region_state.length = region_state.length.max(end);
-        },
+        Operation::Write => apply_write_record(regions, header, payload)?,
         Operation::Create => {
             if payload.is_some_and(|payload| !payload.is_empty())
                 || !region_create::create_recovered_region(

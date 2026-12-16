@@ -161,6 +161,12 @@ def consumer_defects():
         Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
         lambda s: replace_once(s, "    if regions.contains_key(&name) { return false; }\n", ""),
     )
+    yield (
+        "volume write replay shrinks an existing region",
+        Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
+        lambda s: replace_once(s, "Some((end,old_length.max(end)))",
+                               "Some((end,end))"),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),

@@ -20,4 +20,18 @@ pub(super) fn create_recovered_region<K:Ord,V>(
     true
 }
 
+/// A replayed Write extends a region to the checked end of its exact range.
+pub(super) fn recovered_write_bounds(
+    old_length:u64,offset:u64,width:u64,
+) -> (bounds:Option<(u64,u64)>)
+    ensures match bounds {
+        Some((end,length))=>end as int==offset as int+width
+            && length==if old_length>end {old_length} else {end},
+        None=>offset as int+width>u64::MAX,
+    },
+{
+    let end=offset.checked_add(width)?;
+    Some((end,old_length.max(end)))
+}
+
 }
