@@ -14,6 +14,7 @@ MIB = 1024 * 1024
 TEST = "engine::durable::wal::volume_crash_tests::hosted_default_journal_block_replay"
 BEFORE = "astrid-seeded"
 AFTER = "astrid-acknowledged"
+RECLAIMED = "astrid-reclaimed"
 
 
 def run(*args, **kwargs):
@@ -65,7 +66,7 @@ def fixture(binary, mountpoint, phase):
         ),
         check=False,
     )
-    expected = 86 if phase == "append" else 0
+    expected = 86 if phase in {"append", "reclaim"} else 0
     if result.returncode != expected:
         raise RuntimeError(f"{phase} returned {result.returncode}, expected {expected}")
 
@@ -80,15 +81,20 @@ def trace_limits(replay_log, trace):
 
     before = find("--end-mark", BEFORE)
     after = find("--end-mark", AFTER)
+    reclaimed = find("--end-mark", RECLAIMED)
     if after <= before + 1:
         raise RuntimeError("trace has no block activity between seed and acknowledgement")
+    if reclaimed <= after + 1:
+        raise RuntimeError("trace has no block activity between acknowledgement and reclaim")
     yield "before", before + 1
     # Include every logged entry, including writes adjacent to a barrier.
     # Enumerating every prefix also avoids treating an absent search result
     # for either flush or FUA as success after a trace-reading error.
     for entry in range(before + 1, after):
         yield "during", entry + 1
-    yield "after", after + 1
+    # After acknowledgement, no interrupted replacement may roll that root back.
+    for entry in range(after, reclaimed + 1):
+        yield "after", entry + 1
 
 
 def sparse_file(path, size):
@@ -115,6 +121,8 @@ def qualify(binary, replay_log, trace, scratch):
                 run("dmsetup", "message", name, "0", "mark", BEFORE)
                 fixture(binary, mountpoint, "append")
                 run("dmsetup", "message", name, "0", "mark", AFTER)
+                fixture(binary, mountpoint, "reclaim")
+                run("dmsetup", "message", name, "0", "mark", RECLAIMED)
 
     run(replay_log, "--log", trace)
     for phase, limit in trace_limits(replay_log, trace):

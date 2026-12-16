@@ -69,6 +69,7 @@ filesystem and set `ASTRID_TEST_BLOCK_REPLAY_PHASE` for each call.
 | --- | --- |
 | `seed` | Create the volume and acknowledge one root for each of two principals. |
 | `append` | Acknowledge a successor for the first principal and exit with status 86 before teardown can flush. |
+| `reclaim` | Replace the physical backing with a rebuilt volume and exit with status 86 after confirmation. |
 | `before` | Recover exactly the seeded roots and their reachable bytes. |
 | `during` | Recover the seeded or successor root for the first principal, with the matching reachable bytes. The second principal remains unchanged. |
 | `after` | Recover exactly the acknowledged successor and the unchanged second root, including both reachable objects. |
@@ -78,15 +79,17 @@ scratch VM. Pass the storage test binary, the xfstests `replay-log` binary
 and a new trace output path. The runner creates disposable ext4 loop
 devices, traces formatting and journal activity through
 [dm-log-writes](https://docs.kernel.org/admin-guide/device-mapper/log-writes.html),
-then replays each recorded prefix between the seed and acknowledgement marks
-onto a fresh scratch image. It mounts each image twice and invokes the
-production recovery oracle on each mount. Keep the trace, the runner output,
+then replays each recorded prefix from the seed through the completed reclaim
+onto a fresh scratch image. Every cut after acknowledgement must retain the
+exact successor, including cuts during staging and replacement. The runner
+mounts each image twice and invokes the production recovery oracle on each
+mount. Keep the trace, the runner output,
 and the exact tested commit and tool versions. The runner reports kernel,
 mount options and replay entry numbers. The formal verification workflow
 runs this on a Linux runner and retains the resulting trace and log for
-the tested run. Replay checks cover the logged
-ordering and chosen cuts. Torn sectors, unlogged writeback orders, reclaim
-and repeated interrupted repair are separate qualification cases.
+the tested run. Replay checks cover the logged ordering and chosen cuts. Torn sectors, unlogged writeback orders, reclaim
+on other filesystems, and repeated interrupted repair require further
+qualification.
 
 The remaining default-path theorem must connect the acknowledged arena and journal publication to the logical container history selected at cold boot. It must cover permitted reclaim and crash cuts, identify the OS and media persistence assumptions, and state the disposition of rollback to an earlier valid image. Recovery of a previously enabled WAL must then preserve that same history through replay and retirement.
 

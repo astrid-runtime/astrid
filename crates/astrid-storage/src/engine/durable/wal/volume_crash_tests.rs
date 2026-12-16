@@ -380,14 +380,14 @@ fn hosted_default_journal_block_replay() {
     let phase = std::env::var("ASTRID_TEST_BLOCK_REPLAY_PHASE").unwrap();
     match phase.as_str() {
         "seed" => assert!(!path.exists(), "seed requires a fresh volume"),
-        "append" | "before" | "during" | "after" => {
+        "append" | "reclaim" | "before" | "during" | "after" => {
             assert!(path.is_file(), "the acknowledged volume name must survive");
         },
         _ => panic!("invalid block replay phase: {phase}"),
     }
     let volume: Arc<dyn AstridVolume> = HostedFileVolume::open(path).unwrap();
     let engine = DurableEngine::open_volume(
-        volume,
+        Arc::clone(&volume),
         TestIdentity,
         Utf8Codec,
         limits(),
@@ -425,7 +425,7 @@ fn hosted_default_journal_block_replay() {
         },
         "before" => assert_eq!(selected, previous),
         "during" => assert!(selected == previous || selected == next),
-        "after" => assert_eq!(selected, next),
+        "reclaim" | "after" => assert_eq!(selected, next),
         _ => unreachable!("validated before opening the volume"),
     }
     let peer_state = engine.root(&peer).unwrap().unwrap();
@@ -438,6 +438,12 @@ fn hosted_default_journal_block_replay() {
     };
     for (id, expected) in [(selected.commit, expected), (peer_id, b"separate owner")] {
         assert_commit_and_child(&engine, id, expected);
+    }
+    if phase == "reclaim" {
+        let predecessor = same_file::Handle::from_path(path).unwrap();
+        volume.reclaim().unwrap();
+        assert_ne!(predecessor, same_file::Handle::from_path(path).unwrap());
+        std::process::exit(PROCESS_CUT_EXIT);
     }
 }
 
