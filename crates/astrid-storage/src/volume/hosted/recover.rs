@@ -18,13 +18,13 @@ mod paged_catalogue;
 mod region_create;
 mod snapshot;
 use super::footer::{self, Boundary};
+use super::metadata_wire::metadata_payload_fits;
 use snapshot::decode_region_snapshot;
 pub(super) use snapshot::{encode_region_snapshot, snapshot_bytes};
 
 pub(super) use index::read_index_page;
 
 const RECOVERY_BUFFER_BYTES: usize = 64 * 1024;
-const MAX_METADATA_PAYLOAD_BYTES: u64 = 2 * 1024 * 1024;
 // This bounds one commit record/catalogue and its ordinary replay tail. It is
 // a framing/allocation guard, not a ceiling on live extents: immutable index
 // pages are verified separately. A checkpoint-local ownership set retains
@@ -516,12 +516,12 @@ fn read_record_payload(file: &File, header: &RecordHeader) -> io::Result<Option<
     if header.operation == Operation::Write {
         return Ok(None);
     }
-    let max_payload = if header.operation == Operation::Commit {
-        MAX_COMMIT_SNAPSHOT_BYTES
+    let fits = if header.operation == Operation::Commit {
+        header.payload_len <= MAX_COMMIT_SNAPSHOT_BYTES
     } else {
-        MAX_METADATA_PAYLOAD_BYTES
+        metadata_payload_fits(header.payload_len)
     };
-    if header.payload_len > max_payload {
+    if !fits {
         return Err(invalid_transition(
             "Astrid volume metadata payload exceeds the recovery bound",
         ));

@@ -253,6 +253,12 @@ def consumer_defects():
         lambda s: replace_once(s, "if cursor!=bytes.len() {", "if cursor==bytes.len() {"),
     )
     yield (
+        "volume metadata admission allows transactions larger than the recovery bound",
+        Path("crates/astrid-storage/src/volume/hosted/metadata_wire.rs"),
+        lambda s: replace_once(s, "MAX_METADATA_MUTATIONS: usize = 1_024",
+                               "MAX_METADATA_MUTATIONS: usize = 2_048"),
+    )
+    yield (
         "shared recovery exact read repeats its initial offset after a short read",
         Path("crates/astrid-storage/src/engine/durable/format/positional_read.rs"),
         lambda s: replace_once(s, "media.read_at(position,part)", "media.read_at(offset,part)"),

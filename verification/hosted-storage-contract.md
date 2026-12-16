@@ -210,7 +210,11 @@ typed callbacks accept the written names and operation tags. The native
 writer and reader now use those checked callbacks directly. For a nonempty
 transaction within both count bounds whose keys are portable, the checked
 composition proves that writing and reading succeed and preserve the ordered
-list of operation tags, source names and destination names. Linking that
+list of operation tags, source names and destination names. At the production
+limit of 1,024 moves, two 512-byte names and five framing bytes per move, plus
+the two-byte count, fit within the recovery reader's two MiB payload bound.
+The proof checks the actual writer offsets and shares the production limits.
+Linking that
 result to durable recovery remains open. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation

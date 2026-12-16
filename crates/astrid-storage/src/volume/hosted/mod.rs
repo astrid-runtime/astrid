@@ -21,6 +21,7 @@ mod canonical_open_tests;
 mod extent_index;
 mod footer;
 mod metadata_wire;
+use metadata_wire::MAX_METADATA_MUTATIONS;
 mod operation;
 mod region_move;
 use operation::Operation;
@@ -46,7 +47,6 @@ const RECORD_FIXED_BYTES: usize = 8 + 8 + 8 + 1 + 2 + 8 + 8 + 32;
 // A complete record must overwrite the entire known footer. An interrupted
 // prefix shorter than the fixed header cannot be mistaken for a new record.
 const _: () = assert!(RECORD_FIXED_BYTES > recover::FOOTER_BYTES);
-const MAX_METADATA_MUTATIONS: usize = 1_024;
 const METADATA_TRANSACTION_REGION: &str = "system/volume-metadata-transaction";
 const COMMIT_REGION: &str = "system/volume-commit";
 

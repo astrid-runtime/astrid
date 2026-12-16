@@ -11,6 +11,19 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Live admission and recovery share this maximum transaction count.
+pub(super) const MAX_METADATA_MUTATIONS: usize = 1_024;
+
+/// Maximum persisted payload for a non-checkpoint metadata record.
+pub(super) const MAX_METADATA_PAYLOAD_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The recovery reader checks the declared payload length before allocation.
+pub(super) fn metadata_payload_fits(length:u64) -> (out:bool)
+    ensures out==(length<=MAX_METADATA_PAYLOAD_BYTES),
+{
+    length<=MAX_METADATA_PAYLOAD_BYTES
+}
+
 /// The on-disk writer derives every field from the original typed move.
 pub(super) fn describe_move(item:&VolumeMetadataMutation) -> (out:MoveBytes<'_>)
     ensures out.kind==item.fields_spec().0,
@@ -60,6 +73,9 @@ pub(super) fn write_metadata(items:&[VolumeMetadataMutation])
         out matches Ok((bytes,ends)) ==> items.len()<=u16::MAX
         && encoding_trace(items@,bytes@,ends@,describe_move)
         && ends@.len()==items.len()+1,
+        items.len()<=MAX_METADATA_MUTATIONS
+            && (forall|i:int| 0<=i<items.len() ==> #[trigger] portable_move(items@[i]))
+            ==> (out matches Ok((bytes,_)) ==> bytes.len()<=MAX_METADATA_PAYLOAD_BYTES),
 {
     proof {
         assert forall|i:int,entry:MoveBytes<'_>| 0<=i<items.len() && portable_move(items@[i])
@@ -71,7 +87,16 @@ pub(super) fn write_metadata(items:&[VolumeMetadataMutation])
             region_key::portable_wire_bound(entry.destination@);
         }
     }
-    write_transaction(items,describe_move)
+    let out=write_transaction(items,describe_move);
+    proof {
+        if let Ok((bytes,ends))=&out {
+            if items.len()<=MAX_METADATA_MUTATIONS
+                && (forall|i:int| 0<=i<items.len() ==> #[trigger] portable_move(items@[i])) {
+                metadata_payload_bound(items@,bytes@,ends@);
+            }
+        }
+    }
+    out
 }
 
 pub(super) open spec fn move_view(item:VolumeMetadataMutation) -> (u8,Seq<char>,Seq<char>) {
@@ -82,6 +107,54 @@ pub(super) open spec fn move_view(item:VolumeMetadataMutation) -> (u8,Seq<char>,
 pub(super) open spec fn portable_move(item:VolumeMetadataMutation) -> bool {
     let (_,source,destination)=item.fields_spec();
     source.portable() && destination.portable()
+}
+
+/// Each emitted entry contains a tag, two length fields and two bounded names.
+proof fn metadata_payload_bound<'a>(items:Seq<VolumeMetadataMutation>,bytes:Seq<u8>,ends:Seq<int>)
+    requires encoding_trace(items,bytes,ends,describe_move), ends.len()==items.len()+1,
+        items.len()<=MAX_METADATA_MUTATIONS,
+        forall|i:int| 0<=i<items.len() ==> #[trigger] portable_move(items[i]),
+    ensures bytes.len()<=MAX_METADATA_PAYLOAD_BYTES,
+{
+    let width=5+2*region_key::MAX_REGION_NAME_BYTES as int;
+    assert forall|i:int| 0<=i<items.len() implies #[trigger] ends[i+1]<=ends[i]+width by {
+        assert(encoded_entry(&items[i],bytes,ends[i],ends[i+1],describe_move));
+        let entry=choose|entry:MoveBytes<'a>| #[trigger] describe_move.ensures((&items[i],),entry)
+            && entry.source.len()<=u16::MAX && entry.destination.len()<=u16::MAX
+            && ends[i+1]==ends[i]+move_encoding(&entry).len()
+            && storage_fields::at(bytes,ends[i],move_encoding(&entry));
+        assert(portable_move(items[i]));
+        items[i].fields_spec().1.portable_wire();
+        items[i].fields_spec().2.portable_wire();
+        assert(describe_move.ensures((&items[i],),entry));
+        region_key::portable_wire_bound(entry.source@);
+        region_key::portable_wire_bound(entry.destination@);
+        assert(move_encoding(&entry).len()==5+entry.source.len()+entry.destination.len()) by {
+            broadcast use vstd::seq::group_seq_lemmas;
+            vstd::bytes::lemma_auto_spec_u16_to_from_le_bytes();
+            assert(vstd::bytes::spec_u16_to_le_bytes(entry.source.len() as u16).len()==2);
+            assert(vstd::bytes::spec_u16_to_le_bytes(entry.destination.len() as u16).len()==2);
+        }
+    }
+    bounded_frame_prefix(ends,items.len() as int,width);
+    assert(2+MAX_METADATA_MUTATIONS*width<=MAX_METADATA_PAYLOAD_BYTES) by(compute);
+    assert(items.len()*width<=MAX_METADATA_MUTATIONS*width) by(nonlinear_arith)
+        requires items.len()<=MAX_METADATA_MUTATIONS, width>=0,
+    { }
+    assert(ends.last()==ends[items.len() as int]);
+}
+
+proof fn bounded_frame_prefix(ends:Seq<int>,i:int,width:int)
+    requires 0<=i<ends.len(), ends[0]==2,
+        forall|j:int| 0<=j<i ==> #[trigger] ends[j+1]<=ends[j]+width,
+    ensures ends[i]<=2+i*width,
+    decreases i,
+{
+    if i>0 {
+        bounded_frame_prefix(ends,i-1,width);
+        assert(ends[i]==ends[(i-1)+1]);
+        assert(i*width==(i-1)*width+width) by(nonlinear_arith);
+    }
 }
 
 pub(super) fn read_count(bytes:&[u8],cursor:&mut usize) -> (out:Result<u16,ReadError>)
@@ -638,16 +711,17 @@ fn read_emitted_metadata<'a>(
 
 /// Connect the bytes returned by the actual writer to the typed reader.
 #[cfg(verus_keep_ghost)]
-fn metadata_round_trip(items:&[VolumeMetadataMutation],max_count:usize)
+fn metadata_round_trip(items:&[VolumeMetadataMutation])
     -> (out:Option<Vec<VolumeMetadataMutation>>)
-    requires 0<items.len()<=max_count, items.len()<=u16::MAX,
+    requires 0<items.len()<=MAX_METADATA_MUTATIONS,
         forall|i:int| 0<=i<items.len() ==> #[trigger] portable_move(items@[i]),
     ensures out matches Some(recovered) &&
         recovered@.map_values(|item:VolumeMetadataMutation| move_view(item))
             ==items@.map_values(|item:VolumeMetadataMutation| move_view(item)),
 {
     let Ok((bytes,ends))=write_metadata(items) else { return None; };
-    match read_emitted_metadata(&bytes,Ghost(items@),ends,max_count) {
+    if !metadata_payload_fits(bytes.len() as u64) { return None; }
+    match read_emitted_metadata(&bytes,Ghost(items@),ends,MAX_METADATA_MUTATIONS) {
         Ok(recovered)=>Some(recovered),
         Err(_)=>{ assert(false); None },
     }
