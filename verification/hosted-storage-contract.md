@@ -169,8 +169,12 @@ entire name without altering earlier bytes. The reader takes the declared
 interval and advances to its exact end. The checked production move
 encoder now composes these fields within a single record. A successful
 append emits the supplied tag, framed source and framed destination in
-that order while preserving the preceding payload. The complete operation
-list and typed name round trip remain separate obligations. Metadata payloads
+that order while preserving the preceding payload. The production reader
+takes the exact tag and names from consecutive wire intervals, decodes each
+name at its own position, and advances to the exclusive end of the move.
+It retains the original source-before-destination validation order.
+The complete operation list and typed name round trip remain separate
+obligations. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

@@ -742,14 +742,13 @@ fn decode_metadata_mutations(bytes: &[u8]) -> io::Result<Vec<VolumeMetadataMutat
     }
     let mut mutations = Vec::with_capacity(count);
     for _ in 0..count {
-        let kind = *bytes
-            .get(cursor)
-            .ok_or_else(|| invalid_transition("truncated metadata transaction"))?;
-        cursor = cursor
-            .checked_add(1)
-            .ok_or_else(|| invalid_transition("metadata transaction cursor overflow"))?;
-        let source = read_metadata_region(bytes, &mut cursor)?;
-        let destination = read_metadata_region(bytes, &mut cursor)?;
+        let metadata_wire::DecodedMove {
+            kind,
+            source,
+            destination,
+            ..
+        } = metadata_wire::read_move(bytes, &mut cursor, decode_metadata_region)
+            .map_err(metadata_move_error)?;
         let mutation = match kind {
             1 => VolumeMetadataMutation::Rename {
                 source,
@@ -782,16 +781,24 @@ fn metadata_count_error(error: crate::storage_fields::ReadError) -> io::Error {
     }
 }
 
-fn read_metadata_region(bytes: &[u8], cursor: &mut usize) -> io::Result<VolumeRegion> {
-    let name = metadata_wire::read_name(bytes, cursor).map_err(|error| match error {
-        metadata_wire::NameError::Length(error) => metadata_count_error(error),
-        metadata_wire::NameError::Bytes(crate::storage_fields::ReadError::Overflow(_)) => {
+fn metadata_move_error(error: metadata_wire::MoveReadError<io::Error>) -> io::Error {
+    use crate::storage_fields::ReadError;
+    use metadata_wire::{MoveReadError, NameError};
+    match error {
+        MoveReadError::Tag(error) | MoveReadError::Name(NameError::Length(error)) => {
+            metadata_count_error(error)
+        },
+        MoveReadError::Name(NameError::Bytes(ReadError::Overflow(_))) => {
             invalid_transition("metadata region name length overflow")
         },
-        metadata_wire::NameError::Bytes(crate::storage_fields::ReadError::Truncated) => {
+        MoveReadError::Name(NameError::Bytes(ReadError::Truncated)) => {
             invalid_transition("truncated metadata region name")
         },
-    })?;
+        MoveReadError::Decode(error) => error,
+    }
+}
+
+fn decode_metadata_region(name: &[u8]) -> io::Result<VolumeRegion> {
     let name = std::str::from_utf8(name)
         .map_err(|_| invalid_transition("metadata region name is not UTF-8"))?;
     VolumeRegion::new(name.to_owned())

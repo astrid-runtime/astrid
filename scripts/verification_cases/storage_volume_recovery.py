@@ -397,6 +397,12 @@ def consumer_defects():
                                "    append_name(output,entry.source)?;"),
     )
     yield (
+        "volume metadata passes the source bytes to the destination decoder",
+        Path("crates/astrid-storage/src/volume/hosted/metadata_wire.rs"),
+        lambda s: replace_once(s, "    let destination=match decode(second) {",
+                               "    let destination=match decode(first) {"),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",
