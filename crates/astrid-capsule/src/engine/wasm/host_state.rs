@@ -681,8 +681,8 @@ pub struct HostState {
     /// Tracks active child process PIDs for cancellation.
     ///
     /// Shared with the cancel listener background task. The spawn host function
-    /// registers/unregisters PIDs; the listener calls `cancel_all()` when a
-    /// `tool.v1.request.cancel` event arrives.
+    /// registers/unregisters PIDs; the listener calls `cancel_by_call_ids()`
+    /// when a `tool.v1.request.cancel` event arrives.
     pub process_tracker: Arc<ProcessTracker>,
     /// Host-owned registry for the PERSISTENT tier of `astrid:process`.
     ///

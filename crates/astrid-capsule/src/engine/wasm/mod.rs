@@ -2777,7 +2777,9 @@ impl ExecutionEngine for WasmEngine {
 
         // Spawn a background cancel listener for capsules that can spawn
         // host processes. When `tool.v1.request.cancel` arrives, the listener
-        // sends SIGINT/SIGKILL to all tracked child processes.
+        // sends SIGINT/SIGKILL to the requester's children whose call id
+        // matches. Children without a call id are left to principal retirement
+        // and unload.
         if !self.manifest.capabilities.host_process.is_empty() {
             let bus = ctx.event_bus.clone();
             let tracker = process_tracker_for_listener;
@@ -2810,12 +2812,37 @@ impl ExecutionEngine for WasmEngine {
                             match event.as_deref() {
                                 Some(astrid_events::AstridEvent::Ipc { message, .. }) => {
                                     if let astrid_events::ipc::IpcPayload::ToolCancelRequest { call_ids } = &message.payload {
-                                        tracing::info!(
-                                            capsule = %capsule_name,
-                                            ?call_ids,
-                                            "Received tool cancel event, killing tracked processes"
-                                        );
-                                        tracker.cancel_by_call_ids(call_ids, &handle);
+                                        // A guest publish always stamps the principal it runs
+                                        // for, so the cancel reaches that principal's children
+                                        // only. An unstamped message is the system publisher.
+                                        // A principal that does not parse selects nothing.
+                                        let requester = match message.principal.as_deref() {
+                                            None => Ok(None),
+                                            Some(name) => astrid_core::PrincipalId::new(name)
+                                                .map(Some)
+                                                .map_err(|_| name),
+                                        };
+                                        match requester {
+                                            Ok(requester) => {
+                                                tracing::info!(
+                                                    capsule = %capsule_name,
+                                                    ?call_ids,
+                                                    requester = requester.as_ref().map(ToString::to_string),
+                                                    "Received tool cancel event, cancelling the requester's tracked processes"
+                                                );
+                                                tracker.cancel_by_call_ids(
+                                                    call_ids,
+                                                    requester.as_ref(),
+                                                    &handle,
+                                                );
+                                            },
+                                            Err(name) => tracing::warn!(
+                                                security_event = true,
+                                                capsule = %capsule_name,
+                                                principal = ?name,
+                                                "Refused tool cancel event with a principal that does not parse"
+                                            ),
+                                        }
                                     }
                                 },
                                 Some(_) => {},  // Non-IPC event on this topic - ignore.

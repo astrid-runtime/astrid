@@ -31,10 +31,12 @@ POISON_HOME=""
 LAST_HTTP_OUT=""
 REDACTION_SENTINELS=()
 . "$SCRIPT_DIR/runtime-process-helpers.sh"
+. "$SCRIPT_DIR/runtime-failure-regression.sh"
 cleanup() {
   local status=${ASTRID_E2E_CLEANUP_STATUS:-$?}
   trap - EXIT INT TERM
   cleanup_daemon_for_status "$status" || status=1
+  [[ "$status" -eq 0 ]] || snapshot_daemon_logs "$SECONDARY_DAEMON_PID" "$SECONDARY_HOME" secondary
   terminate_pid "$SECONDARY_DAEMON_PID"
   terminate_pid "$FAKE_PID"
   if [[ "$status" -ne 0 && -d "$ASTRID_HOME/log" ]]; then mkdir -p "$ARTIFACTS/astrid-log" && cp -a "$ASTRID_HOME/log/." "$ARTIFACTS/astrid-log/" 2>/dev/null || true; fi
@@ -64,16 +66,6 @@ cleanup() {
   return "$status"
 }
 trap cleanup EXIT INT TERM
-run_forced_failure_staging_regression() {
-  printf 'forced staging regression\n' > "$ARTIFACTS/cli-transcript.log"
-  if ASTRID_E2E_CLEANUP_STATUS=1 cleanup; then
-    return 1
-  fi
-  [[ -f "$REDACTED_UPLOAD/artifacts/cli-transcript.log" ]] || return 1
-  grep -q 'forced staging regression' \
-    "$REDACTED_UPLOAD/artifacts/cli-transcript.log" || return 1
-  printf '==> forced failure staged redacted artifacts successfully\n'
-}
 . "$SCRIPT_DIR/runtime-json-asserts.sh"
 . "$SCRIPT_DIR/runtime-storage-asserts.sh"
 . "$SCRIPT_DIR/runtime-gateway-smoke.sh"
