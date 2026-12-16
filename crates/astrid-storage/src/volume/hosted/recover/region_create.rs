@@ -34,4 +34,23 @@ pub(super) fn recovered_write_bounds(
     Some((end,old_length.max(end)))
 }
 
+/// The update is given the decoded logical and physical offsets, checked
+/// range end, and resulting logical length as a single operation.
+pub(super) fn apply_recovered_write<E,F,O>(
+    old_length:u64,start:u64,width:u64,physical:u64,overflow:O,install:F,
+) -> (out:Result<(),E>)
+    where F:FnOnce(u64,u64,u64,u64)->Result<(),E>, O:FnOnce()->E,
+    requires overflow.requires(()), forall|end:u64,length:u64|
+        end as int==start as int+width && length==if old_length>end {old_length} else {end}
+        ==> #[trigger] install.requires((start,end,physical,length)),
+    ensures if start as int+width>u64::MAX {out matches Err(error) && overflow.ensures((),error)} else {
+        let end=(start as int+width) as u64;
+        let length=if old_length>end {old_length} else {end};
+        install.ensures((start,end,physical,length),out)
+    },
+{
+    let (end,length)=recovered_write_bounds(old_length,start,width).ok_or_else(overflow)?;
+    install(start,end,physical,length)
+}
+
 }

@@ -332,20 +332,18 @@ fn apply_write_record(
     let region_state = regions
         .get_mut(&header.name)
         .ok_or_else(|| invalid_transition("write before create"))?;
-    let (end, length) = region_create::recovered_write_bounds(
+    region_create::apply_recovered_write(
         region_state.length,
         header.logical_offset,
         header.payload_len,
-    )
-    .ok_or_else(|| invalid_transition("write range overflow"))?;
-    overlay_extent(
-        &mut region_state.extents,
-        header.logical_offset,
-        end,
         header.payload_offset,
-    );
-    region_state.length = length;
-    Ok(())
+        || invalid_transition("write range overflow"),
+        |start, end, physical, length| {
+            overlay_extent(&mut region_state.extents, start, end, physical);
+            region_state.length = length;
+            Ok(())
+        },
+    )
 }
 
 fn apply_record(
