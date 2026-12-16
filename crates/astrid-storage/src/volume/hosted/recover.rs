@@ -486,8 +486,14 @@ pub(super) fn decode_region_key(
     crate::volume::decode_journal_key(
         bytes,
         |name| {
-            let text = std::str::from_utf8(name)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, utf8_error))?;
+            let text = crate::volume::parse_journal_text(
+                name,
+                |bytes| {
+                    std::str::from_utf8(bytes)
+                        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, utf8_error))
+                },
+                || invalid_transition("volume region UTF-8 changed during decoding"),
+            )?;
             VolumeRegion::new(text)
         },
         || invalid_transition("volume region name changed during decoding"),

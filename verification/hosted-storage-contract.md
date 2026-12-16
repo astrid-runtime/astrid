@@ -200,9 +200,11 @@ stored logical region name. The verified UTF-8 inverse proves that equal
 projected bytes identify the same name. The record and metadata key decoder now exposes a checked contract
 on the native key itself: every successful parse yields a key whose
 canonical UTF-8 encoding equals the input bytes. It shares its checked
-byte comparison with snapshot decoding. Parse success for every valid
-emitted name, acceptance of a complete writer payload, and linkage to
-durable recovery remain open. Metadata payloads
+byte comparison with snapshot decoding. A checked wrapper around the native UTF-8 parse now also proves that
+successful text is exactly the logical UTF-8 decode of the input. It checks
+the returned text bytes before applying the native region name policy.
+Native parse success for every valid emitted name, acceptance of a complete
+writer payload, and linkage to durable recovery remain open. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

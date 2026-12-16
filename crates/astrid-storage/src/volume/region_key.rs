@@ -27,6 +27,29 @@ impl VolumeRegion {
     { self.as_str().as_bytes() }
 }
 
+/// Convert the existing native UTF-8 parse into the logical text model.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn parse_journal_text<'a,E,P,M>(bytes:&'a [u8],parse:P,mismatch:M)
+    -> (out:Result<&'a str,E>)
+    where P:FnOnce(&'a [u8])->Result<&'a str,E>, M:FnOnce()->E,
+    requires parse.requires((bytes,)), mismatch.requires(()),
+    ensures out matches Ok(text) ==> vstd::utf8::valid_utf8(bytes@)
+        && text@==vstd::utf8::decode_utf8(bytes@)
+        && parse.ensures((bytes,),Ok(text)),
+{
+    let text=parse(bytes)?;
+    if !identical_journal_bytes(text.as_bytes(),bytes) {
+        return Err(mismatch());
+    }
+    proof {
+        assert(bytes@==vstd::utf8::encode_utf8(text@));
+        vstd::utf8::encode_utf8_valid_utf8(text@);
+        vstd::utf8::encode_utf8_decode_utf8(text@);
+        assert(parse.ensures((bytes,),Ok(text)));
+    }
+    Ok(text)
+}
+
 /// Accept a parsed key only when it represents the exact input bytes.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn decode_journal_key<'a,E,P,M>(bytes:&'a [u8],parse:P,mismatch:M)

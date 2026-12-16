@@ -29,7 +29,7 @@ const MAX_REGION_NAME_BYTES: usize = 512;
 mod region_key;
 pub use region_key::VolumeRegion;
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use region_key::{decode_journal_key, identical_journal_bytes};
+pub(crate) use region_key::{decode_journal_key, identical_journal_bytes, parse_journal_text};
 
 mod metadata_mutation;
 pub use metadata_mutation::VolumeMetadataMutation;
