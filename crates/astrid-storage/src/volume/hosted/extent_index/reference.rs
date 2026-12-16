@@ -4,7 +4,7 @@ use std::io;
 use std::num::NonZeroU64;
 
 pub(in crate::volume::hosted) use super::checkpoint_wire::PAGE_REFERENCE_BYTES;
-use super::checkpoint_wire::{read_reference, reference_precedes};
+use super::checkpoint_wire::{child_summary_matches, read_reference, reference_precedes};
 
 /// A byte inside application payload, distinct from a record-header identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -190,12 +190,20 @@ impl PageRef {
 
     pub(in crate::volume::hosted) fn require_child(self, child: Self) -> io::Result<()> {
         child.require_before(self.offset, self.sequence)?;
-        if self.level.get() == 0
-            || child.level.get().strict_add(1) != self.level.get()
-            || child.range.start < self.range.start
-            || child.range.end > self.range.end
-            || child.extent_count.get() >= self.extent_count.get()
-        {
+        if !child_summary_matches(
+            (
+                self.level.get(),
+                self.range.start,
+                self.range.end,
+                self.extent_count.get(),
+            ),
+            (
+                child.level.get(),
+                child.range.start,
+                child.range.end,
+                child.extent_count.get(),
+            ),
+        ) {
             return Err(invalid("extent-index child contradicts parent summary"));
         }
         Ok(())

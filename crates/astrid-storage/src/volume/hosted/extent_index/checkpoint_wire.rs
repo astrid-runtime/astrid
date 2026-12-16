@@ -175,4 +175,42 @@ pub(crate) fn read_referenced_page<H,P,E,R,D,M>(
     decode(header)
 }
 
+/// Release only the page read and validated against the same reference.
+pub(super) fn checked_traversal_page<T:Copy,P,E,R,V>(
+    reference:T,read:R,validate:V,
+) -> (out:Result<P,E>)
+    where R:FnOnce(T)->Result<P,E>, V:FnOnce(&P,T)->Result<(),E>,
+    requires read.requires((reference,)),
+        forall|page:P| #[trigger] read.ensures((reference,),Ok(page))
+            ==> validate.requires((&page,reference)),
+    ensures
+        out matches Ok(page) ==> read.ensures((reference,),Ok(page))
+            && validate.ensures((&page,reference),Ok(())),
+        out matches Err(error) ==> read.ensures((reference,),Err(error))
+            || exists|page:P| #[trigger] read.ensures((reference,),Ok(page))
+                && validate.ensures((&page,reference),Err(error)),
+{
+    let loaded=read(reference);
+    let page=loaded?;
+    assert(read.ensures((reference,),Ok(page)));
+    let validated=validate(&page,reference);
+    validated?;
+    assert(validate.ensures((&page,reference),Ok(())));
+    Ok(page)
+}
+
+/// A verified child descends exactly one level, stays in its parent's range,
+/// and represents fewer extents.
+pub(super) fn child_summary_matches(
+    parent:(u8,u64,u64,u64),child:(u8,u64,u64,u64),
+) -> (valid:bool)
+    ensures valid==(
+        child.0 as int+1==parent.0 && parent.1<=child.1
+            && child.2<=parent.2 && child.3<parent.3
+    ),
+{
+    parent.0.checked_sub(1)==Some(child.0)
+        && parent.1<=child.1 && child.2<=parent.2 && child.3<parent.3
+}
+
 }

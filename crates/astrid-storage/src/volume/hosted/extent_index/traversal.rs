@@ -2,6 +2,7 @@
 
 use std::io;
 
+use super::checkpoint_wire::checked_traversal_page;
 use super::codec::{IndexedExtent, Page};
 use super::reference::{ExtentRange, PageRef};
 
@@ -49,8 +50,11 @@ pub(super) fn visit_leaf_refs(
     if reference.level().get() == 0 {
         return visitor(reference);
     }
-    let page = reader.read_page(reference)?;
-    page.validate_reference(reference)?;
+    let page = checked_traversal_page(
+        reference,
+        |reference| reader.read_page(reference),
+        Page::validate_reference,
+    )?;
     let Page::Branch(children) = page else {
         return Err(invalid("extent-index branch reference names a leaf"));
     };
@@ -69,8 +73,11 @@ fn visit(
     if range.is_some_and(|range| !overlaps(reference.range(), range)) {
         return Ok(());
     }
-    let page = reader.read_page(reference)?;
-    page.validate_reference(reference)?;
+    let page = checked_traversal_page(
+        reference,
+        |reference| reader.read_page(reference),
+        Page::validate_reference,
+    )?;
     match page {
         Page::Leaf(entries) => {
             for entry in entries {
