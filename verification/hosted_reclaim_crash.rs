@@ -342,4 +342,48 @@ pub(crate) fn select_during_recovery(
     select_artifact(active,previous,staging)
 }
 
+pub(super) enum CleanupError<E> {
+    BeforeRemoval(E),
+    Removing(E),
+}
+
+/// Use the retained handle to check and synchronize the active name before
+/// letting the caller remove any recovery sibling.
+pub(super) fn cleanup_confirmed<T,E,B,S,A,R>(
+    file:&T,before:B,sync:S,after:A,remove:R,
+) -> (out:Result<(),CleanupError<E>>)
+    where B:FnOnce(&T)->Result<(),E>, S:FnOnce(&T)->Result<(),E>,
+        A:FnOnce(&T)->Result<(),E>, R:FnOnce()->Result<(),E>,
+    requires before.requires((file,)), sync.requires((file,)), after.requires((file,)),
+        remove.requires(()),
+    ensures match out {
+        Ok(())=>before.ensures((file,),Ok(())) && sync.ensures((file,),Ok(()))
+            && after.ensures((file,),Ok(())) && remove.ensures((),Ok(())),
+        Err(CleanupError::BeforeRemoval(error))=>before.ensures((file,),Err(error))
+            || (before.ensures((file,),Ok(())) && sync.ensures((file,),Err(error)))
+            || (before.ensures((file,),Ok(())) && sync.ensures((file,),Ok(()))
+                && after.ensures((file,),Err(error))),
+        Err(CleanupError::Removing(error))=>before.ensures((file,),Ok(()))
+            && sync.ensures((file,),Ok(())) && after.ensures((file,),Ok(()))
+            && remove.ensures((),Err(error)),
+    },
+{
+    match before(file) {
+        Ok(_value)=>{ assert(_value==()); },
+        Err(error)=>return Err(CleanupError::BeforeRemoval(error)),
+    }
+    match sync(file) {
+        Ok(_value)=>{ assert(_value==()); },
+        Err(error)=>return Err(CleanupError::BeforeRemoval(error)),
+    }
+    match after(file) {
+        Ok(_value)=>{ assert(_value==()); },
+        Err(error)=>return Err(CleanupError::BeforeRemoval(error)),
+    }
+    match remove() {
+        Ok(_value)=>{ assert(_value==()); Ok(()) },
+        Err(error)=>Err(CleanupError::Removing(error)),
+    }
+}
+
 }

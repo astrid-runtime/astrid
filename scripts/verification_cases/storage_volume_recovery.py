@@ -140,6 +140,16 @@ def consumer_defects():
         lambda s: replace_once(s, "file.seek_checksum(at)?;",
                                "file.seek_checksum(at.saturating_add(1))?;"),
     )
+    yield (
+        "volume recovery cleanup skips active-name synchronization",
+        Path("verification/hosted_reclaim_crash.rs"),
+        lambda s: replace_once(
+            s,
+            "    match sync(file) {\n        Ok(_value)=>{ assert(_value==()); },\n"
+            "        Err(error)=>return Err(CleanupError::BeforeRemoval(error)),\n    }\n",
+            "",
+        ),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),
