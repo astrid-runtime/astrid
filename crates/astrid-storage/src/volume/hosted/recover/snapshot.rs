@@ -1,8 +1,8 @@
 //! Canonical legacy extent-map snapshot encoding and validation.
 
 use super::region_create::{
-    CatalogueError, SnapshotExtentError, SnapshotRegionError, read_legacy_snapshot_with_names,
-    read_snapshot_count,
+    CatalogueError, SnapshotExtentError, SnapshotRegionError, encode_snapshot_extent,
+    read_legacy_snapshot_with_names, read_snapshot_count,
 };
 use super::{
     BTreeMap, MAX_COMMIT_SNAPSHOT_BYTES, RegionState, SNAPSHOT_MAGIC, VolumeRegion,
@@ -55,9 +55,11 @@ pub(in crate::volume::hosted) fn encode_region_snapshot(
         output.extend_from_slice(&state.length.to_le_bytes());
         output.extend_from_slice(&extent_count.to_le_bytes());
         for (start, extent) in &state.extents {
-            output.extend_from_slice(&start.to_le_bytes());
-            output.extend_from_slice(&extent.logical_end.to_le_bytes());
-            output.extend_from_slice(&extent.physical_offset.to_le_bytes());
+            output.extend_from_slice(&encode_snapshot_extent(
+                *start,
+                extent.logical_end,
+                extent.physical_offset,
+            ));
         }
         if output.len() as u64 > MAX_COMMIT_SNAPSHOT_BYTES {
             return Err(invalid_transition("commit snapshot exceeds format bound"));

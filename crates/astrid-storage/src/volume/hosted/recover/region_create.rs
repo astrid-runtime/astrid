@@ -170,6 +170,25 @@ pub(super) fn read_snapshot_extent(
     Ok((start,end,physical))
 }
 
+/// Encode one full legacy checkpoint extent, in the decoder's field order.
+pub(super) fn encode_snapshot_extent(start:u64,end:u64,physical:u64) -> (row:[u8;24])
+    ensures row@==vstd::bytes::spec_u64_to_le_bytes(start)
+        +vstd::bytes::spec_u64_to_le_bytes(end)+vstd::bytes::spec_u64_to_le_bytes(physical),
+        extent_row(row@,0)==(start,end,physical),
+{
+    proof { vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes(); }
+    let mut row=[0;24];
+    row[..8].copy_from_slice(&crate::storage_words::little_endian(start));
+    row[8..16].copy_from_slice(&crate::storage_words::little_endian(end));
+    row[16..].copy_from_slice(&crate::storage_words::little_endian(physical));
+    assert(row@ =~= vstd::bytes::spec_u64_to_le_bytes(start)
+        +vstd::bytes::spec_u64_to_le_bytes(end)+vstd::bytes::spec_u64_to_le_bytes(physical));
+    assert(row@.subrange(0,8) =~= vstd::bytes::spec_u64_to_le_bytes(start));
+    assert(row@.subrange(8,16) =~= vstd::bytes::spec_u64_to_le_bytes(end));
+    assert(row@.subrange(16,24) =~= vstd::bytes::spec_u64_to_le_bytes(physical));
+    row
+}
+
 pub(super) open spec fn extent_row(bytes:Seq<u8>, offset:int) -> (u64,u64,u64) {
     (vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(offset,offset+8)),
      vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(offset+8,offset+16)),
