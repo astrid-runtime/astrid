@@ -339,6 +339,8 @@ pub(crate) fn select_during_recovery(
         active == !(names.active is Missing),
         previous == (!active && !(names.previous is Missing)),
     ensures selected_image(names,selected).complete(),
+        (selected is Active) == active,
+        (selected is Previous) == (!active && previous),
 {
     select_artifact(active,previous,staging)
 }
@@ -519,6 +521,61 @@ pub(crate) proof fn recovery_certificate_from_complete_region_copy<Name, Key, Ro
         assert(rebuilt[name] =~= original[name]);
     }
     assert(rebuilt =~= original);
+}
+
+/// A successful reopen after repeated interruptions restores every logical
+/// region in the acknowledged certificate, including optional recovery inputs.
+pub(crate) fn select_certified_regions_after_restarts<Name,Key,Root,Objects>(
+    Ghost(initial_cut): Ghost<Cut>,
+    Ghost(trace): Ghost<Seq<Names>>,
+    Ghost(stable): Ghost<StableReclaim>,
+    Ghost(active_image): Ghost<VolumeImage>,
+    Ghost(previous_image): Ghost<VolumeImage>,
+    Ghost(decode): Ghost<spec_fn(Seq<u8>)->Map<Name,Seq<u8>>>,
+    Ghost(roots): Ghost<Map<Key,Root>>,
+    Ghost(objects): Ghost<Objects>,
+    Ghost(recovers): Ghost<spec_fn(Map<Name,Seq<u8>>,Map<Key,Root>,Objects)->bool>,
+    active: bool, previous: bool, staging: bool,
+) -> (selected: RecoveryArtifact)
+    requires
+        0<trace.len(),
+        recovered_names(initial_cut,trace[0]),
+        forall|i:int| 0<i<trace.len() ==> #[trigger] recovery_restart(trace[i-1],trace[i]),
+        active == !(trace.last().active is Missing),
+        previous == (!active && !(trace.last().previous is Missing)),
+        active ==> reopened_selected(trace.last(),RecoveryArtifact::Active,stable,active_image),
+        previous ==> reopened_selected(trace.last(),RecoveryArtifact::Previous,stable,previous_image),
+        decode(stable.rebuilt.bytes).dom() =~= decode(stable.original.bytes).dom(),
+        forall|name:Name| decode(stable.original.bytes).contains_key(name) ==>
+            #[trigger] decode(stable.rebuilt.bytes)[name] =~= #[trigger] decode(stable.original.bytes)[name],
+        recovers(decode(stable.original.bytes),roots,objects),
+    ensures
+        selected is Active || selected is Previous,
+        selected is Active ==> decode(active_image.bytes)==decode(stable.original.bytes)
+            && recovers(decode(active_image.bytes),roots,objects),
+        selected is Previous ==> decode(previous_image.bytes)==decode(stable.original.bytes)
+            && recovers(decode(previous_image.bytes),roots,objects),
+{
+    proof {
+        resume_after_cut(initial_cut,trace[0]);
+        repeated_recovery_preserves_candidate(trace);
+        recovery_certificate_from_complete_region_copy(
+            decode(stable.original.bytes),decode(stable.rebuilt.bytes),roots,objects,recovers,
+        );
+    }
+    let selected=select_during_recovery(Ghost(trace.last()),active,previous,staging);
+    proof {
+        match selected {
+            RecoveryArtifact::Active | RecoveryArtifact::Previous => {
+                match selected_image(trace.last(),selected) {
+                    Image::Original | Image::Rebuilt => {},
+                    _ => assert(false),
+                }
+            },
+            _ => assert(false),
+        }
+    }
+    selected
 }
 
 /// Map state after the first count entries of a successful reclaim copy.
