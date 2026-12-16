@@ -593,4 +593,45 @@ pub(crate) proof fn complete_visit_copies_region_map<Name>(
     assert(copied_region_prefix(source,entries,entries.len()) =~= source);
 }
 
+/// Project exactly the engine-visible source region bytes, independently
+/// of their physical layout in either container.
+pub(crate) open spec fn region_projection<K,V>(
+    rows:Map<K,V>, bytes:spec_fn(V)->Seq<u8>,
+) -> Map<K,Seq<u8>> {
+    rows.map_values(bytes)
+}
+
+/// Use the actual successful visitor trace to establish exact logical-image
+/// coverage. The remaining native obligation is that the rebuilt container
+/// projects the successful visits at their original region names.
+pub(crate) proof fn visited_regions_reconstruct_source<K,V>(
+    source:Map<K,V>, visited:Seq<(K,V)>, bytes:spec_fn(V)->Seq<u8>,
+)
+    requires visited.to_set()==source.kv_pairs(),
+    ensures copied_region_prefix(
+        region_projection(source,bytes),visited.map_values(|row:(K,V)| row.0),visited.len(),
+    ) == region_projection(source,bytes),
+{
+    let names=visited.map_values(|row:(K,V)| row.0);
+    let projected=region_projection(source,bytes);
+    assert forall|i:int| 0<=i<names.len()
+        implies projected.contains_key(#[trigger] names[i]) by {
+        let row=visited[i];
+        assert(visited.contains(row));
+        assert(visited.to_set().contains(row));
+        assert(source.kv_pairs().contains(row));
+        assert(source.contains_key(row.0));
+    }
+    assert forall|name:K| #[trigger] projected.contains_key(name)
+        implies exists|i:int| 0<=i<names.len() && #[trigger] names[i]==name by {
+        let row=(name,source[name]);
+        assert(source.kv_pairs().contains(row));
+        assert(visited.to_set().contains(row));
+        assert(visited.contains(row));
+        let i=choose|i:int| 0<=i<visited.len() && #[trigger] visited[i]==row;
+        assert(0<=i<names.len() && names[i]==name);
+    }
+    complete_visit_copies_region_map(projected,names);
+}
+
 }
