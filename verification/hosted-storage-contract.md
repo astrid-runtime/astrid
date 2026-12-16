@@ -102,7 +102,10 @@ the footer path or the short-tail stop. Given a decoded full span and
 the next valid sequence, the checked progress step must then produce the
 exact exclusive end and sequence, and cannot advance beyond physical EOF.
 The proof takes faithful positioned I/O and successful header decoding as
-premises.
+premises. Fallback header decoding and the suffix probe use the same
+checked function to derive the physical spans and decoded fields from one
+fixed header. The retained-record readback proof uses that function after
+reading the fixed bytes at the emitted record offset.
 
 Fallback header recovery passes the scanned header, selected payload and
 private namespace to the checked application step. Only successful

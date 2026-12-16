@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume fixed-header recovery drops the selected sequence",
+        Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+        lambda s: replace_once(s, "Some((span,record_fields(fixed)))",
+                               "let (_,operation,logical,checksum)=record_fields(fixed);\n    Some((span,(0,operation,logical,checksum)))"),
+    )
+    yield (
         "volume fallback advances beyond the physical recovery image",
         Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
         lambda s: replace_once(s, "if end<=offset || end>physical_end { return Err(ProgressError::Extent); }",

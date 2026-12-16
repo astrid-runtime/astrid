@@ -82,9 +82,11 @@ pub(in super::super) fn read_fixed_record<M:positional::Media>(
     Ok(fixed)
 }
 
+type RecordFields = (u64,u8,u64,[u8;32]);
+
 /// Decode the fixed header fields used by both normal open and the
 /// fallback scan from the same bytes used to derive the record span.
-pub(in super::super) fn record_fields(fixed:&[u8;75]) -> (out:(u64,u8,u64,[u8;32]))
+pub(in super::super) fn record_fields(fixed:&[u8;75]) -> (out:RecordFields)
     ensures out.0==record_word(fixed@,16), out.1==fixed@[24],
         out.2==record_word(fixed@,27), out.3@==fixed@.subrange(43,75),
 {
@@ -95,6 +97,19 @@ pub(in super::super) fn record_fields(fixed:&[u8;75]) -> (out:(u64,u8,u64,[u8;32
     let mut checksum=[0;32];
     checksum.copy_from_slice(&fixed[43..75]);
     (u64::from_le_bytes(sequence),fixed[24],u64::from_le_bytes(logical),checksum)
+}
+
+/// Bind framing and decoded fields to one fixed header before name I/O.
+pub(in super::super) fn decode_fixed_record(
+    fixed:&[u8;75],offset:u64,limit:u64,name_limit:usize,
+) -> (out:Option<(RecordSpan,RecordFields)>)
+    ensures
+        out matches Some((span,fields)) ==> record_span.ensures((fixed,offset,limit,name_limit),Some(span))
+            && record_fields.ensures((fixed,),fields),
+        out.is_none() ==> record_span.ensures((fixed,offset,limit,name_limit),None),
+{
+    let span=record_span(fixed,offset,limit,name_limit)?;
+    Some((span,record_fields(fixed)))
 }
 
 /// Read the name interval from the same positioned media view as the header.

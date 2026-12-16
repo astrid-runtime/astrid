@@ -1,12 +1,12 @@
 //! Connect an emitted record to its retained-media recovery observations.
 
 use super::{
-    Operation, RECORD_MAGIC, emitted_record_span, encode_record_fixed_header,
+    Operation, RECORD_MAGIC, encode_record_fixed_header,
     write::{RecordPrefixWriter, write_buffered_record},
 };
 use crate::hosted_volume_footer::{
-    FlushState, confirm_prepared, read_fixed_record, read_record_name, read_selected_payload,
-    record_fields,
+    FlushState, confirm_prepared, decode_fixed_record, read_fixed_record, read_record_name,
+    read_selected_payload,
 };
 use crate::positional_read::Media;
 use crate::storage_fields;
@@ -46,11 +46,21 @@ fn read_retained_record<M:Media,E,V>(
         assert(fixed@.take(8)==RECORD_MAGIC@);
         vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
     }
-    let Some(span)=emitted_record_span(&fixed,start,end,total,name_len,payload_len,name_limit) else {
+    proof {
+        vstd::bytes::lemma_auto_spec_u16_to_from_le_bytes();
+        assert(vstd::bytes::spec_u16_to_le_bytes(name_len).len()==2);
+        assert(vstd::bytes::spec_u64_from_le_bytes(fixed@.subrange(8,16))==total);
+        assert(vstd::bytes::spec_u16_from_le_bytes(fixed@.subrange(25,27))==name_len);
+        assert(vstd::bytes::spec_u64_from_le_bytes(fixed@.subrange(35,43))==payload_len);
+    }
+    let Some((span,fields))=decode_fixed_record(&fixed,start,end,name_limit) else {
         assert(false);
         return None;
     };
-    let fields=record_fields(&fixed);
+    assert(span.name_len==name_len && span.payload_len==payload_len);
+    assert(span.name_offset as int==start as int+75);
+    assert(span.payload_offset as int==start as int+75+name_len);
+    assert(span.total==total);
     assert(fields.0==sequence && fields.1==operation as u8 && fields.2==logical && fields.3@==checksum@);
     let Ok(recovered_name)=read_record_name(media,&span) else { return None; };
     assert(recovered_name@==name@);

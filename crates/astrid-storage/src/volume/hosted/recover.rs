@@ -468,12 +468,12 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
             format!("invalid Astrid volume record magic at {offset}"),
         ));
     }
-    let Some(span) = footer::record_span(&fixed, offset, physical_len, MAX_REGION_NAME_BYTES)
+    let Some((span, (sequence, operation, logical_offset, checksum))) =
+        footer::decode_fixed_record(&fixed, offset, physical_len, MAX_REGION_NAME_BYTES)
     else {
         let total_len = u64::from_le_bytes(read_array::<8>(&fixed[8..16])?);
         return handle_bad_length(file, offset, physical_len, total_len, remaining);
     };
-    let (sequence, operation, logical_offset, checksum) = footer::record_fields(&fixed);
     let operation = Operation::decode(operation).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -786,7 +786,8 @@ fn read_header_without_tail_scan(
     if fixed[..RECORD_MAGIC.len()] != RECORD_MAGIC {
         return Ok(None);
     }
-    let Some(span) = footer::record_span(&fixed, offset, physical_len, MAX_REGION_NAME_BYTES)
+    let Some((span, (sequence, operation, logical_offset, checksum))) =
+        footer::decode_fixed_record(&fixed, offset, physical_len, MAX_REGION_NAME_BYTES)
     else {
         return Ok(None);
     };
@@ -794,7 +795,6 @@ fn read_header_without_tail_scan(
     let Ok(name) = decode_region_key(&name, "non-UTF-8 region name") else {
         return Ok(None);
     };
-    let (sequence, operation, logical_offset, checksum) = footer::record_fields(&fixed);
     Ok(Some(RecordHeader {
         total_len: span.total,
         sequence,

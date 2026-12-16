@@ -14,9 +14,12 @@ mod record;
 
 pub(super) use record::{
     PayloadHash, PayloadReadError, PayloadSpan, RecordSpan, SelectedPayloadError,
-    read_fixed_record, read_record_name, read_selected_payload, record_fields, record_span,
+    decode_fixed_record, read_fixed_record, read_record_name, read_selected_payload,
     stream_payload_hash,
 };
+
+#[cfg(verus_keep_ghost)]
+pub(super) use record::{record_fields, record_span};
 
 #[path = "footer/replay.rs"]
 mod replay;
