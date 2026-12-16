@@ -36,6 +36,39 @@ pub(super) fn move_region<K:Ord,V>(
     Ok(())
 }
 
+/// Carry the same entries and owned lock guard through preflight, append and
+/// application. An earlier error cannot reach a later callback.
+pub(super) fn commit_batch<'a,S,T,E,C,J,A>(
+    state:S,entries:&'a [T],check:C,journal:J,apply:A,
+) -> (out:Result<(),E>)
+    where C:FnOnce(&S,&'a [T])->Result<(),E>,
+        J:FnOnce(S,&'a [T])->Result<S,E>,
+        A:FnOnce(S,&'a [T])->Result<(),E>,
+    requires check.requires((&state,entries)),
+        check.ensures((&state,entries),Ok(())) ==> journal.requires((state,entries)),
+        forall|appended:S| #[trigger] journal.ensures((state,entries),Ok(appended))
+            ==> apply.requires((appended,entries)),
+    ensures
+        out.is_ok() ==> check.ensures((&state,entries),Ok(()))
+            && exists|appended:S| #[trigger] journal.ensures((state,entries),Ok(appended))
+                && apply.ensures((appended,entries),Ok(())),
+{
+    let checked=check(&state,entries);
+    checked?;
+    assert(check.ensures((&state,entries),Ok(())));
+    let ghost initial=state;
+    let appended=journal(state,entries)?;
+    assert(journal.ensures((initial,entries),Ok(appended)));
+    let ghost target=appended;
+    let applied=apply(appended,entries);
+    applied?;
+    assert(applied==Ok(()));
+    assert(apply.ensures((target,entries),Ok(())));
+    assert(exists|value:S| #[trigger] journal.ensures((initial,entries),Ok(value))
+        && apply.ensures((value,entries),Ok(())));
+    Ok(())
+}
+
 pub(super) struct MoveStep<K> {
     pub(super) source: K,
     pub(super) destination: K,

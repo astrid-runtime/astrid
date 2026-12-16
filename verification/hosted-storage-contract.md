@@ -157,8 +157,12 @@ destination, it constructs the same ordered moves over the full namespace.
 It preserves the membership and value of every untouched entry. The native projection builder now uses the same move descriptor as
 application. The checked builder records occupancy of both names for
 every entry, assuming the descriptor yields consistent names, and includes
-only keys present in the full map. The typed descriptor and locked append
-handoff still need to discharge the remaining composition premises. Metadata payloads
+only keys present in the full map. The live path now uses the checked
+handoff to carry the same immutable entries and the owned state guard
+through preflight, append and application. A successful result witnesses
+all three stages in order. The native append callback still supplies the
+premise that journaling those bytes preserves the namespace, and the
+typed descriptor must establish its exact relation to the wire payload. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

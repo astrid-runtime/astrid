@@ -378,6 +378,13 @@ def consumer_defects():
         lambda s: replace_once(s, "        if regions.contains_key(&step.destination) { out.insert(step.destination,()); }\n", ""),
     )
     yield (
+        "volume metadata reports success without applying the journaled entries",
+        Path("crates/astrid-storage/src/volume/hosted/region_move.rs"),
+        lambda s: replace_once(s,
+            "    let applied=apply(appended,entries);\n    applied?;",
+            "    let applied:Result<(),E>=Ok(());"),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",

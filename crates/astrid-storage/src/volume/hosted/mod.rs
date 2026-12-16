@@ -601,20 +601,24 @@ impl AstridVolume for HostedFileVolume {
                 "volume metadata transaction must contain 1 to 1024 mutations",
             ));
         }
-        let mut state = self.state.lock();
-        preflight_metadata_mutations(&state.regions, mutations)?;
-        let payload = encode_metadata_mutations(mutations)?;
-        let transaction = VolumeRegion::new(METADATA_TRANSACTION_REGION)?;
-        Self::append(
-            &mut state,
-            Operation::MetadataTransaction,
-            &transaction,
-            0,
-            &payload,
-        )?;
-        // The same lock and transition function preserve the validated name
-        // occupancy across append. Payload ownership moves only after success.
-        apply_metadata_mutations(&mut state.regions, mutations)
+        region_move::commit_batch(
+            self.state.lock(),
+            mutations,
+            |state, entries| preflight_metadata_mutations(&state.regions, entries),
+            |mut state, entries| {
+                let payload = encode_metadata_mutations(entries)?;
+                let transaction = VolumeRegion::new(METADATA_TRANSACTION_REGION)?;
+                Self::append(
+                    &mut state,
+                    Operation::MetadataTransaction,
+                    &transaction,
+                    0,
+                    &payload,
+                )?;
+                Ok(state)
+            },
+            |mut state, entries| apply_metadata_mutations(&mut state.regions, entries),
+        )
     }
 
     fn list_regions(&self, prefix: &str) -> io::Result<Vec<VolumeRegion>> {
