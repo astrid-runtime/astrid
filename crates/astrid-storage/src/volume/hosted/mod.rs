@@ -896,6 +896,9 @@ fn record_mutation_extent_visit() {
 pub(crate) use stream::write_record_payloads;
 
 #[cfg(test)]
+pub(crate) use reclaim::set_test_swap_hook;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

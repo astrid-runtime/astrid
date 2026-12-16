@@ -16,6 +16,8 @@ mod vectored;
 
 #[cfg(not(target_family = "wasm"))]
 pub use hosted::HostedFileVolume;
+#[cfg(test)]
+pub(crate) use hosted::set_test_swap_hook;
 
 #[cfg(all(test, not(target_family = "wasm")))]
 pub(crate) use hosted::write_record_payloads;

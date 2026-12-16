@@ -219,6 +219,63 @@ fn acknowledged_journal_roots_survive_reclaim_and_cold_open_before_drop() {
 }
 
 #[test]
+#[ignore = "subprocess crash entry point"]
+fn acknowledged_journal_reclaim_crash_child() {
+    let path = PathBuf::from(std::env::var_os("ASTRID_TEST_JOURNAL_RECLAIM_CRASH").unwrap());
+    let volume = HostedFileVolume::open(&path).unwrap();
+    let engine = TestEngine::open_volume(
+        volume.clone(),
+        TestIdentity,
+        Utf8Codec,
+        limits(),
+        DurableEnginePolicy::default(),
+    )
+    .unwrap();
+    let (_, initial) = transaction("alice", None, b"original");
+    let previous = engine.commit(initial).unwrap().root();
+    let (commit, update) = transaction("alice", Some(previous), b"acknowledged");
+    assert_eq!(engine.commit(update).unwrap().root().commit, commit);
+    crate::volume::set_test_swap_hook(path, Box::new(|| std::process::exit(17)));
+    volume.reclaim().unwrap();
+    panic!("reclaim hook must terminate the process before publication");
+}
+
+#[test]
+fn journal_ack_survives_process_death_before_reclaim_publication() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("astrid.volume");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "engine::durable::tests::acknowledged_journal_reclaim_crash_child",
+            "--ignored",
+        ])
+        .env("ASTRID_TEST_JOURNAL_RECLAIM_CRASH", &path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(17), "{output:?}");
+
+    let staged = path.with_file_name("astrid.volume.compacting");
+    let staged_copy = directory.path().join("staged-copy.volume");
+    std::fs::copy(staged, &staged_copy).unwrap();
+    let (expected, _) = transaction("alice", None, b"acknowledged");
+    for candidate in [path, staged_copy] {
+        let engine = TestEngine::open_volume(
+            HostedFileVolume::open(candidate).unwrap(),
+            TestIdentity,
+            Utf8Codec,
+            limits(),
+            DurableEnginePolicy::default(),
+        )
+        .unwrap();
+        let root = engine.root(&"alice".to_owned()).unwrap().unwrap();
+        assert_eq!(root.commit, expected);
+        assert_eq!(root.generation.get(), 1);
+        assert!(engine.object(expected).unwrap().is_some());
+    }
+}
+
+#[test]
 fn hosted_standalone_sync_failure_is_not_an_ack() {
     let directory = tempfile::tempdir().unwrap();
     let (path, volume, engine) = open_recording_engine(&directory);

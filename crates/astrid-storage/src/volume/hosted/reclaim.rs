@@ -26,7 +26,7 @@ type SwapHook = Box<dyn FnOnce() + Send + 'static>;
 static SWAP_HOOK: OnceLock<Mutex<BTreeMap<PathBuf, SwapHook>>> = OnceLock::new();
 
 #[cfg(test)]
-pub(super) fn set_test_swap_hook(path: PathBuf, hook: SwapHook) {
+pub(crate) fn set_test_swap_hook(path: PathBuf, hook: SwapHook) {
     SWAP_HOOK
         .get_or_init(|| Mutex::new(BTreeMap::new()))
         .lock()
