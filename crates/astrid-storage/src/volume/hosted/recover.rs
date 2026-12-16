@@ -266,7 +266,7 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
         // prefix once rather than cloning the entire extent namespace at each
         // commit. Both paths retain all framing and transition checks.
         regions: footer::select_committed_namespace(regions, offset, committed_offset, |end| {
-            replay_committed_namespace(file, end)
+            replay_committed_namespace(file, end, committed_sequence)
         })?,
         sequence: committed_sequence,
         valid_len: committed_offset,
@@ -280,8 +280,9 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
 fn replay_committed_namespace(
     file: &File,
     committed_end: u64,
+    committed_sequence: u64,
 ) -> io::Result<BTreeMap<VolumeRegion, RegionState>> {
-    footer::replay_committed_prefix(
+    let (sequence, regions) = footer::replay_committed_prefix(
         VOLUME_MAGIC.len() as u64,
         committed_end,
         BTreeMap::new(),
@@ -310,7 +311,13 @@ fn replay_committed_namespace(
         footer::PrefixError::Boundary(footer::TailError::Extent) | footer::PrefixError::Overrun => {
             invalid_transition("committed volume prefix overrun")
         },
-    })
+    })?;
+    if !footer::tail_complete(committed_end, sequence, committed_end, committed_sequence) {
+        return Err(invalid_transition(
+            "replayed volume prefix disagrees with the scanned commit sequence",
+        ));
+    }
+    Ok(regions)
 }
 
 fn apply_write_record(

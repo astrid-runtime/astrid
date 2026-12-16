@@ -100,7 +100,11 @@ Other operations preserve the previous pair. The suffix proof shows that
 once recovery applies the acknowledged Commit, any finite sequence of
 further applied records whose ends stay at or beyond the frontier cannot
 lower the eventual repair bound. Recovery still has to establish that it
-reaches that Commit from the retained physical image.
+reaches that Commit from the retained physical image. When the scan
+discards a suffix and replays the committed interval, the checked replayer
+returns both its terminal sequence and the matching namespace. Native
+recovery requires that sequence to agree with the selected scan result
+before releasing the namespace or proceeding to truncate.
 
 The repair-cut induction preserves the acknowledged record prefix through
 any finite sequence of interrupted truncations and footer writes, assuming

@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume committed prefix replay drops the sequence from its terminal state",
+        Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
+        lambda s: replace_once(s, "assert(prefix_trace(trace,first,initial,end,read,apply));\n    Ok((sequence,state))",
+                               "assert(prefix_trace(trace,first,initial,end,read,apply));\n    Ok((0,state))"),
+    )
+    yield (
         "volume header scan moves its committed frontier on a non-commit record",
         Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
         lambda s: replace_once(s,

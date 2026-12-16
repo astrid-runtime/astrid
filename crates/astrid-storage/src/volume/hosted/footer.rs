@@ -850,15 +850,15 @@ proof fn committed_prefix_step<T,S,E,R,Q,A>(
 /// Replay each record in the committed interval into a private namespace.
 pub(super) fn replay_committed_prefix<T,S,E,R,A>(
     first:u64,end:u64,initial:S,read:R,apply:A,
-) -> (out:Result<S,PrefixError<E>>)
+) -> (out:Result<(u64,S),PrefixError<E>>)
     where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>, A:Fn(S,T)->Result<S,E>,
     requires
         forall|offset:u64| offset<end ==> #[trigger] read.requires((offset,end)),
         forall|offset:u64,record:T,length:u64,sequence:u64| offset<end
             && #[trigger] read.ensures((offset,end),Ok(Some((record,length,sequence)))) ==> length>0,
         forall|state:S,record:T| #[trigger] apply.requires((state,record)),
-    ensures out matches Ok(state) ==> exists|trace:Seq<(u64,u64,S)>|
-        #[trigger] prefix_trace(trace,first,initial,end,read,apply) && trace.last().2==state,
+    ensures out matches Ok((sequence,state)) ==> exists|trace:Seq<(u64,u64,S)>|
+        #[trigger] prefix_trace(trace,first,initial,end,read,apply) && trace.last()==(end,sequence,state),
 {
     let mut offset=first;
     let mut sequence=0u64;
@@ -908,7 +908,7 @@ pub(super) fn replay_committed_prefix<T,S,E,R,A>(
         return Err(PrefixError::Overrun);
     }
     assert(prefix_trace(trace,first,initial,end,read,apply));
-    Ok(state)
+    Ok((sequence,state))
 }
 
 /// Check that the recovered terminal record matches the footer boundary.
