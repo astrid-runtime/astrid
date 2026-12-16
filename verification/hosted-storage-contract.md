@@ -93,7 +93,11 @@ for framing. The checked name-read handoff requests the name span from that
 framing result. Both readers now use the checked positioned-read loop for
 the fixed header. Given the retained media read contract, every successful
 header read assembles the exact 75-byte interval from that same image, even
-when the platform read returns only part of the requested buffer.
+when the platform read returns only part of the requested buffer. The name
+read uses the same positioned media contract at the interval derived from
+the header. A checked comparison proves that two images with equal retained
+prefixes return identical successful fixed-header and name reads wholly
+inside that prefix.
 This ordering relies on a successful host flush persisting the record prefix;
 the filesystem and device refinement remains open.
 

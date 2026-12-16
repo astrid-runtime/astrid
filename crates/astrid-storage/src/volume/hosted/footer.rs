@@ -466,14 +466,40 @@ pub(super) fn record_fields(fixed:&[u8;75]) -> (out:(u64,u8,u64,[u8;32]))
     (u64::from_le_bytes(sequence),fixed[24],u64::from_le_bytes(logical),checksum)
 }
 
-/// Return the exact name bytes read from the encoded physical name span.
-pub(super) fn read_record_name<E,R>(span:&RecordSpan,read:R)
-    -> (out:Result<Vec<u8>,E>)
-    where R:FnOnce(u64,usize)->Result<Vec<u8>,E>,
-    requires read.requires((span.name_offset,span.name_len as usize)),
-    ensures read.ensures((span.name_offset,span.name_len as usize),out),
+/// Read the name interval from the same positioned media view as the header.
+pub(super) fn read_record_name<M:positional::Media>(media:&M,span:&RecordSpan)
+    -> (out:Result<Vec<u8>,positional::Error<M::Error>>)
+    ensures out matches Ok(name) ==> name.len()==span.name_len
+        && (span.name_len>0 ==> span.name_offset as int+span.name_len<=media.image().len()
+            && name@==media.image().subrange(span.name_offset as int,span.name_offset as int+span.name_len)),
 {
-    read(span.name_offset,usize::from(span.name_len))
+    let mut name=vec![0u8;usize::from(span.name_len)];
+    positional::exact(media,span.name_offset,name.as_mut_slice())?;
+    Ok(name)
+}
+
+/// Equal retained record bytes give equal fixed header and name reads.
+pub(super) proof fn record_observations_agree<L:positional::Media,R:positional::Media>(
+    left:&L,right:&R,offset:u64,span:&RecordSpan,end:u64,
+    left_fixed:[u8;75],right_fixed:[u8;75],left_name:Vec<u8>,right_name:Vec<u8>,
+)
+    requires
+        end<=left.image().len(), end<=right.image().len(),
+        left.image().take(end as int)==right.image().take(end as int),
+        offset as int+75<=end,
+        span.name_len>0, span.name_offset as int+span.name_len<=end,
+        read_fixed_record.ensures((left,offset),Ok(left_fixed)),
+        read_fixed_record.ensures((right,offset),Ok(right_fixed)),
+        read_record_name.ensures((left,span),Ok(left_name)),
+        read_record_name.ensures((right,span),Ok(right_name)),
+    ensures left_fixed@==right_fixed@ && left_name@==right_name@,
+{
+    assert forall|i:int| 0<=i<end implies #[trigger] left.image()[i]==right.image()[i] by {
+        assert(left.image().take(end as int)[i]==left.image()[i]);
+        assert(right.image().take(end as int)[i]==right.image()[i]);
+    }
+    assert(left_fixed@ =~= right_fixed@);
+    assert(left_name@ =~= right_name@);
 }
 
 /// Read the declared payload and release it only after the same bytes are authenticated.

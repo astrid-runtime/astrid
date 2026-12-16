@@ -477,11 +477,7 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
 }
 
 fn read_record_name(file: &File, span: &footer::RecordSpan) -> io::Result<Vec<u8>> {
-    footer::read_record_name(span, |offset, length| {
-        let mut bytes = vec![0_u8; length];
-        read_exact_at(file, offset, &mut bytes)?;
-        Ok(bytes)
-    })
+    footer::read_record_name(&HostedPositionalFile(file), span).map_err(read_error)
 }
 
 fn handle_bad_length(
