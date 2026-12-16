@@ -362,19 +362,25 @@ impl HostedFileVolume {
             state.durable_len = state.valid_len;
             state.boundary_pending = true;
         }
-        if state.footer_pending || state.boundary_pending {
-            // A failed footer write leaves an unknown tail. Only a complete
-            // write establishes that the next record may overwrite it in place.
-            state.physical_tail = PhysicalTail::MayExceed;
-            recover::write_footer(
-                &mut state.file,
-                state.last_commit_offset,
-                state.durable_len,
-                state.sequence,
-            )?;
-            state.physical_tail = PhysicalTail::Footer;
-        }
-        state.flush_state.confirm(&state.file, flush)?;
+        footer::confirm_prepared(
+            &mut state.flush_state,
+            &mut state.file,
+            |file| {
+                if state.footer_pending || state.boundary_pending {
+                    // Until a complete footer write, the physical tail may extend past it.
+                    state.physical_tail = PhysicalTail::MayExceed;
+                    recover::write_footer(
+                        file,
+                        state.last_commit_offset,
+                        state.durable_len,
+                        state.sequence,
+                    )?;
+                    state.physical_tail = PhysicalTail::Footer;
+                }
+                Ok(file)
+            },
+            |file| flush(file),
+        )?;
         state.boundary_pending = false;
         state.footer_pending = false;
         Ok(())

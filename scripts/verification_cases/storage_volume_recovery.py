@@ -240,6 +240,11 @@ def consumer_defects():
     )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     yield (
+        "volume acknowledges the footer without flushing the prepared file",
+        footer,
+        lambda s: replace_once(s, "    state.confirm(&prepared,flush)", "    Ok(())"),
+    )
+    yield (
         "volume fallback treats a protected suffix as an uncommitted tail",
         footer,
         lambda s: replace_once(s, "Ok(protected)=>Ok(!protected)", "Ok(protected)=>Ok(protected)"),

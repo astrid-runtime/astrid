@@ -28,6 +28,24 @@ impl FlushState {
     }
 }
 
+/// A prepared footer must reach the same backing before flush can confirm it.
+pub(super) fn confirm_prepared<S,E,P,F>(
+    state:&mut FlushState,backing:S,prepare:P,flush:F,
+) -> (out:Result<(),E>)
+    where P:FnOnce(S)->Result<S,E>, F:FnOnce(&S)->Result<(),E>,
+    requires prepare.requires((backing,)),
+        forall|prepared:S| prepare.ensures((backing,),Ok(prepared))
+            ==> #[trigger] flush.requires((&prepared,)),
+    ensures
+        out.is_ok() ==> *final(state)==FlushState::Confirmed
+            && (exists|prepared:S| #[trigger] prepare.ensures((backing,),Ok(prepared))
+                && flush.ensures((&prepared,),Ok(()))),
+        out.is_err() ==> *final(state)==*old(state),
+{
+    let prepared=prepare(backing)?;
+    state.confirm(&prepared,flush)
+}
+
 pub(super) struct Boundary {
     pub(super) checkpoint: u64,
     pub(super) end: u64,

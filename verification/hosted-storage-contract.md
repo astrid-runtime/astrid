@@ -6,7 +6,7 @@ The shipped native daemon opens `RuntimePrincipalStore` with `DurableEnginePolic
 
 ### Native persistence assumptions for hosted reclaim
 
-The installed volume adapter flushes the original container before acknowledging a journal update. Reclaim writes and flushes a separate rebuilt file before moving its name. On Unix it then syncs the parent directory. On Windows it uses same-volume write-through moves and flushes the retained file handle before deleting the predecessor. These operations impose distinct obligations on file contents and namespace recovery.
+The installed volume adapter flushes the original container before acknowledging a journal update. Reclaim writes and flushes a separate rebuilt file before moving its name. On Unix it then syncs the parent directory. On Windows it uses same-volume write-through moves and flushes the retained file handle before deleting the predecessor. These operations impose distinct obligations on file contents and namespace recovery. The normal hosted commit now uses the checked footer-preparation and flush sequence. Success requires preparing the file and successfully flushing the returned file handle before setting the confirmed state. A preparation or flush error preserves the previous confirmation state. Disk persistence still relies on the stated platform contracts.
 
 | Platform | What the pinned implementation requests | What the power-loss theorem still needs |
 | --- | --- | --- |
