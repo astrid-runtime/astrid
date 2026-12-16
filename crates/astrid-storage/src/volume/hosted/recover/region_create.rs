@@ -234,6 +234,67 @@ pub(super) fn read_snapshot_region_shape(bytes:&[u8],cursor:&mut usize)
     Ok((length,count))
 }
 
+pub(super) enum SnapshotRegionError<E> {
+    Read(ReadError),
+    Name(E),
+    ExtentCount,
+    Extent(SnapshotExtentError),
+}
+
+pub(super) struct SnapshotRegion<'a,K> {
+    // Retain the input slice only for the proof of the key conversion.
+    pub(super) _name: Ghost<&'a [u8]>,
+    pub(super) key: K,
+    pub(super) length: u64,
+    pub(super) extents: BTreeMap<u64,Extent>,
+    pub(super) next: usize,
+}
+
+/// Decode the region key, shape and extents from one contiguous wire interval.
+pub(super) fn read_snapshot_region<'a,K,E,F>(
+    bytes:&'a [u8], at:usize, physical_limit:u64, name_key:F,
+) -> (out:Result<SnapshotRegion<'a,K>,SnapshotRegionError<E>>)
+    where F:FnOnce(&'a [u8])->Result<K,E>,
+    requires forall|name:&'a [u8]| #[trigger] name_key.requires((name,)),
+    ensures out matches Ok(region) ==> {
+        let start=at as int;
+        let size=vstd::bytes::spec_u16_from_le_bytes(bytes@.subrange(start,start+2));
+        let shape=start+2+size;
+        let count=vstd::bytes::spec_u32_from_le_bytes(bytes@.subrange(shape+8,shape+12));
+        &&& at<region.next && region.next<=bytes.len()
+        &&& region.next as int==shape+12+24*count
+        &&& region.length==vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(shape,shape+8))
+        &&& region._name@@==bytes@.subrange(start+2,shape)
+        &&& name_key.ensures((region._name@,),Ok(region.key))
+        &&& (forall|i:int| 0<=i<count ==> {
+            let (start,end,physical)=#[trigger] extent_row(bytes@,shape+12+24*i);
+            region.extents@.contains_key(start)
+                && region.extents@[start]==(Extent {logical_end:end,physical_offset:physical})
+        })
+        &&& (forall|start:u64| #[trigger] region.extents@.contains_key(start) ==> exists|i:int| 0<=i<count
+            && (#[trigger] extent_row(bytes@,shape+12+24*i)).0==start)
+
+    },
+{
+    let mut cursor=at;
+    let name=read_snapshot_name(bytes,&mut cursor).map_err(|error| SnapshotRegionError::Read(error))?;
+    let ghost shape=cursor as int;
+    let key=name_key(name).map_err(|error| SnapshotRegionError::Name(error))?;
+    let (length,count)=read_snapshot_region_shape(bytes,&mut cursor)
+        .map_err(|error| SnapshotRegionError::Read(error))?;
+    let ghost wire_count=count;
+    let count=usize::try_from(count).map_err(|_| SnapshotRegionError::ExtentCount)?;
+    assert(count as int==wire_count as int);
+    let extents=read_snapshot_extents(bytes,&mut cursor,count,length,physical_limit)
+        .map_err(|error| SnapshotRegionError::Extent(error))?;
+    assert(shape==at as int+2+vstd::bytes::spec_u16_from_le_bytes(bytes@.subrange(at as int,at as int+2)));
+    assert(cursor as int==shape+12+24*count);
+    assert(at<cursor && cursor<=bytes.len());
+    assert(wire_count==vstd::bytes::spec_u32_from_le_bytes(bytes@.subrange(shape+8,shape+12)));
+    assert(length==vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(shape,shape+8)));
+    Ok(SnapshotRegion {_name:Ghost(name),key,length,extents,next:cursor})
+}
+
 pub(super) enum CatalogueError<E> {
     Region(E),
     Duplicate,

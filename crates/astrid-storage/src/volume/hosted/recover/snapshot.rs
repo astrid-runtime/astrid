@@ -1,8 +1,8 @@
 //! Canonical legacy extent-map snapshot encoding and validation.
 
 use super::region_create::{
-    CatalogueError, SnapshotExtentError, read_snapshot_catalogue, read_snapshot_count,
-    read_snapshot_extents, read_snapshot_name, read_snapshot_region_shape,
+    CatalogueError, SnapshotExtentError, SnapshotRegionError, read_snapshot_catalogue,
+    read_snapshot_count, read_snapshot_region,
 };
 use super::{
     BTreeMap, MAX_COMMIT_SNAPSHOT_BYTES, RegionState, SNAPSHOT_MAGIC, VolumeRegion,
@@ -92,30 +92,35 @@ pub(super) fn decode_region_snapshot(
 
 fn decode_region(
     payload: &[u8],
-    mut cursor: usize,
+    cursor: usize,
     physical_limit: u64,
 ) -> io::Result<(VolumeRegion, RegionState, usize)> {
-    let name = read_snapshot_name(payload, &mut cursor).map_err(snapshot_read_error)?;
-    let name = std::str::from_utf8(name)
-        .map_err(|_| invalid_transition("commit snapshot region is not UTF-8"))?;
-    let region = VolumeRegion::new(name.to_owned())?;
-    let (length, count) =
-        read_snapshot_region_shape(payload, &mut cursor).map_err(snapshot_read_error)?;
-    let extent_count = usize::try_from(count)
-        .map_err(|_| invalid_transition("commit snapshot extent count overflow"))?;
-    let extents = read_snapshot_extents(payload, &mut cursor, extent_count, length, physical_limit)
-        .map_err(|error| match error {
-            SnapshotExtentError::Read(error) => snapshot_read_error(error),
-            SnapshotExtentError::Invalid => invalid_transition("invalid commit snapshot extent"),
-        })?;
+    let region = read_snapshot_region(payload, cursor, physical_limit, |name| {
+        let name = std::str::from_utf8(name)
+            .map_err(|_| invalid_transition("commit snapshot region is not UTF-8"))?;
+        VolumeRegion::new(name.to_owned())
+    })
+    .map_err(|error| match error {
+        SnapshotRegionError::Read(error)
+        | SnapshotRegionError::Extent(SnapshotExtentError::Read(error)) => {
+            snapshot_read_error(error)
+        },
+        SnapshotRegionError::Name(error) => error,
+        SnapshotRegionError::ExtentCount => {
+            invalid_transition("commit snapshot extent count overflow")
+        },
+        SnapshotRegionError::Extent(SnapshotExtentError::Invalid) => {
+            invalid_transition("invalid commit snapshot extent")
+        },
+    })?;
     Ok((
-        region,
+        region.key,
         RegionState {
-            length,
-            extents,
+            length: region.length,
+            extents: region.extents,
             ..RegionState::default()
         },
-        cursor,
+        region.next,
     ))
 }
 

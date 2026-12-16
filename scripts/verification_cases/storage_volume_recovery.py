@@ -209,6 +209,11 @@ def consumer_defects():
         Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
         lambda s: replace_once(s, "    Ok((length,count))", "    Ok((length,0))"),
     )
+    yield (
+        "volume snapshot region returns the initial cursor instead of its end",
+        Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
+        lambda s: replace_once(s, "extents,next:cursor})", "extents,next:at})"),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),
