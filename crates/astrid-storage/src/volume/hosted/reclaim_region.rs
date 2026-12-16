@@ -24,20 +24,24 @@ pub(super) open spec fn insert_fragment(rows:Map<u64,Extent>,part:Option<ReadExt
     }
 }
 
-/// Replace one old entry with precisely its surviving fragments.
-pub(super) fn replace_extent(rows:&mut BTreeMap<u64,Extent>,row:ReadExtent,start:u64,end:u64)
-    requires vstd::std_specs::btree::btree_map_inv(old(rows)), vstd::laws_cmp::obeys_cmp::<u64>(),
-        vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
-        row.start<end, start<row.stop, start<end,
-    ensures vstd::std_specs::btree::btree_map_inv(final(rows)),
-        final(rows)@==insert_fragment(insert_fragment(old(rows)@.remove(row.start),
+pub(super) open spec fn replaced(rows:Map<u64,Extent>,row:ReadExtent,start:u64,end:u64) -> Map<u64,Extent> {
+    insert_fragment(insert_fragment(rows.remove(row.start),
             if row.start<start {Some(ReadExtent{start:row.start,stop:start,physical:row.physical})}
             else {None}),
             if end<row.stop {Some(ReadExtent{start:end,stop:row.stop,
                 physical: if row.physical as int+end-row.start<=u64::MAX {
                     (row.physical as int+end-row.start) as u64
                 } else {u64::MAX}})}
-            else {None}),
+            else {None})
+}
+
+/// Replace one old entry with precisely its surviving fragments.
+fn replace_extent(rows:&mut BTreeMap<u64,Extent>,row:ReadExtent,start:u64,end:u64)
+    requires vstd::std_specs::btree::btree_map_inv(old(rows)), vstd::laws_cmp::obeys_cmp::<u64>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        row.start<end, start<row.stop, start<end,
+    ensures vstd::std_specs::btree::btree_map_inv(final(rows)),
+        final(rows)@==replaced(old(rows)@,row,start,end),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     let (left,right)=split_overlay(row,start,end);
@@ -48,6 +52,44 @@ pub(super) fn replace_extent(rows:&mut BTreeMap<u64,Extent>,row:ReadExtent,start
     if let Some(part)=right {
         rows.insert(part.start,Extent{logical_end:part.stop,physical_offset:part.physical});
     }
+}
+
+pub(super) open spec fn replaced_prefix(
+    initial:Map<u64,Extent>,selected:Seq<ReadExtent>,count:nat,start:u64,end:u64,
+) -> Map<u64,Extent>
+    recommends count<=selected.len(),
+    decreases count,
+{
+    if count==0 { initial }
+    else { replaced(replaced_prefix(initial,selected,(count-1) as nat,start,end),selected[count-1],start,end) }
+}
+
+/// Apply the overwrite to all selected old rows, then install the new extent.
+pub(super) fn install_overlay(rows:&mut BTreeMap<u64,Extent>,selected:&[ReadExtent],write:ReadExtent)
+    requires vstd::std_specs::btree::btree_map_inv(old(rows)), vstd::laws_cmp::obeys_cmp::<u64>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        write.start<write.stop,
+        forall|i:int| 0<=i<selected.len() ==> (#[trigger] selected@[i]).start<write.stop
+            && write.start<selected@[i].stop,
+    ensures vstd::std_specs::btree::btree_map_inv(final(rows)),
+        final(rows)@==replaced_prefix(old(rows)@,selected@,selected.len() as nat,write.start,write.stop)
+            .insert(write.start,Extent{logical_end:write.stop,physical_offset:write.physical}),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut index=0usize;
+    while index<selected.len()
+        invariant index<=selected.len(), write.start<write.stop,
+            vstd::std_specs::btree::btree_map_inv(rows),
+            vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+            forall|i:int| 0<=i<selected.len() ==> (#[trigger] selected@[i]).start<write.stop
+                && write.start<selected@[i].stop,
+            rows@==replaced_prefix(old(rows)@,selected@,index as nat,write.start,write.stop),
+        decreases selected.len()-index,
+    {
+        replace_extent(rows,selected[index],write.start,write.stop);
+        index=index.saturating_add(1);
+    }
+    rows.insert(write.start,Extent{logical_end:write.stop,physical_offset:write.physical});
 }
 
 pub(super) open spec fn covers(row:ReadExtent,at:int) -> bool {

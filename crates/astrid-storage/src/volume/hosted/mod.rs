@@ -850,25 +850,19 @@ fn overlay_extent(extents: &mut BTreeMap<u64, Extent>, start: u64, end: u64, phy
         .range(first..end)
         .inspect(|_| record_mutation_extent_visit())
         .filter(|(_, extent)| extent.logical_end > start)
-        .map(|(offset, extent)| (*offset, *extent))
+        .map(|(offset, extent)| reclaim_region::ReadExtent {
+            start: *offset,
+            stop: extent.logical_end,
+            physical: extent.physical_offset,
+        })
         .collect::<Vec<_>>();
-    for (offset, extent) in overlapping {
-        reclaim_region::replace_extent(
-            extents,
-            reclaim_region::ReadExtent {
-                start: offset,
-                stop: extent.logical_end,
-                physical: extent.physical_offset,
-            },
+    reclaim_region::install_overlay(
+        extents,
+        &overlapping,
+        reclaim_region::ReadExtent {
             start,
-            end,
-        );
-    }
-    extents.insert(
-        start,
-        Extent {
-            logical_end: end,
-            physical_offset,
+            stop: end,
+            physical: physical_offset,
         },
     );
 }
