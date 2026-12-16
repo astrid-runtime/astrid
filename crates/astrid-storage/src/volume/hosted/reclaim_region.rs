@@ -785,4 +785,35 @@ pub(super) fn reclaimed_extent(length:u64,at:u64) -> (rows:BTreeMap<u64,Extent>)
     rows
 }
 
+/// Every in-bounds logical read of the rebuilt extent selects precisely the
+/// corresponding window of the copied stream, independent of file placement.
+pub(super) proof fn read_reclaimed_window(
+    rows:Map<u64,Extent>, image:Seq<u8>, copied:Seq<u8>, physical:u64,
+    length:u64, offset:u64, end:u64, before:Seq<u8>,
+)
+    requires
+        0<length,
+        rows == Map::<u64,Extent>::empty().insert(0,Extent{
+            logical_end:length,physical_offset:physical,
+        }),
+        offset<=end<=length,
+        before.len()==end as int-offset,
+        physical as int+length<=image.len(),
+        copied==image.subrange(physical as int,physical as int+length),
+    ensures
+        paint_extent(image,before,0,rows[0].logical_end,rows[0].physical_offset,offset,end)
+            == copied.subrange(offset as int,end as int),
+{
+    assert(rows[0].logical_end==length);
+    assert(rows[0].physical_offset==physical);
+    if offset==end {
+        assert(before =~= copied.subrange(offset as int,end as int));
+    } else {
+        assert(before.take(0) =~= Seq::<u8>::empty());
+        assert(before.skip(end as int-offset) =~= Seq::<u8>::empty());
+        assert(image.subrange(physical as int+offset,physical as int+end)
+            =~= copied.subrange(offset as int,end as int));
+    }
+}
+
 }
