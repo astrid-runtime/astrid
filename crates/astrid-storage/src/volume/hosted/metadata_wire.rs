@@ -66,25 +66,28 @@ pub(super) struct DecodedMove<'a,K> {
 
 pub(super) enum MoveReadError<E> { Tag(ReadError), Name(NameError), Decode(E) }
 
+pub(super) open spec fn decoded_move_at<'a,K,E,D:Fn(&'a [u8])->Result<K,E>>(
+    bytes:Seq<u8>,at:int,end:int,entry:&DecodedMove<'a,K>,decode:D,
+) -> bool {
+    let first=entry.source_bytes@;
+    let second=entry.destination_bytes@;
+    &&& storage_fields::at(bytes,at,seq![entry.kind])
+    &&& decode.ensures((first,),Ok(entry.source))
+    &&& decode.ensures((second,),Ok(entry.destination))
+    &&& first.len()==vstd::bytes::spec_u16_from_le_bytes(bytes.subrange(at+1,at+3))
+    &&& storage_fields::at(bytes,at+3,first@)
+    &&& second.len()==vstd::bytes::spec_u16_from_le_bytes(
+        bytes.subrange(at+3+first.len(),at+5+first.len()))
+    &&& storage_fields::at(bytes,at+5+first.len(),second@)
+    &&& end==at+5+first.len()+second.len()
+}
+
 /// Read and decode both keys in wire order, keeping the operation tag exact.
 pub(super) fn read_move<'a,K,E,D>(bytes:&'a [u8],cursor:&mut usize,decode:D)
     -> (out:Result<DecodedMove<'a,K>,MoveReadError<E>>)
     where D:Fn(&'a [u8])->Result<K,E>,
     requires forall|name:&'a [u8]| #[trigger] decode.requires((name,)),
-    ensures out matches Ok(entry) ==> {
-        let at=*old(cursor) as int;
-        let first=entry.source_bytes@;
-        let second=entry.destination_bytes@;
-        &&& storage_fields::at(bytes@,at,seq![entry.kind])
-        &&& decode.ensures((first,),Ok(entry.source))
-        &&& decode.ensures((second,),Ok(entry.destination))
-        &&& first.len()==vstd::bytes::spec_u16_from_le_bytes(bytes@.subrange(at+1,at+3))
-        &&& storage_fields::at(bytes@,at+3,first@)
-        &&& second.len()==vstd::bytes::spec_u16_from_le_bytes(
-            bytes@.subrange(at+3+first.len(),at+5+first.len()))
-        &&& storage_fields::at(bytes@,at+5+first.len(),second@)
-        &&& *final(cursor) as int==at+5+first.len()+second.len()
-    },
+    ensures out matches Ok(entry) ==> decoded_move_at(bytes@,*old(cursor) as int,*final(cursor) as int,&entry,decode),
 {
     let ghost start=*cursor as int;
     let tag=match storage_fields::fixed::<1>(bytes,cursor) {
@@ -120,21 +123,25 @@ pub(super) enum TransactionReadError<E> {
     Count(ReadError), CountBound, Move(MoveReadError<E>), Construct(E), Trailing,
 }
 
-pub(super) open spec fn move_at<T,K,E,C:Fn(u8,K,K)->Result<T,E>>(
-    bytes:Seq<u8>,start:int,end:int,item:T,construct:C,
-) -> bool {
+pub(super) open spec fn move_at<'a,T,K,E,D,C>(
+    bytes:Seq<u8>,start:int,end:int,item:T,decode:D,construct:C,
+) -> bool
+    where D:Fn(&'a [u8])->Result<K,E>, C:Fn(u8,K,K)->Result<T,E>,
+{
     &&& start+5<=end
-    &&& exists|kind:u8,source:K,destination:K|
-        #[trigger] construct.ensures((kind,source,destination),Ok(item))
-        && storage_fields::at(bytes,start,seq![kind])
+    &&& exists|entry:DecodedMove<'a,K>|
+        #[trigger] decoded_move_at(bytes,start,end,&entry,decode)
+        && #[trigger] construct.ensures((entry.kind,entry.source,entry.destination),Ok(item))
 }
 
-pub(super) open spec fn move_list<T,K,E,C:Fn(u8,K,K)->Result<T,E>>(
-    bytes:Seq<u8>,result:Seq<T>,ends:Seq<usize>,construct:C,
-) -> bool {
+pub(super) open spec fn move_list<'a,T,K,E,D,C>(
+    bytes:Seq<u8>,result:Seq<T>,ends:Seq<usize>,decode:D,construct:C,
+) -> bool
+    where D:Fn(&'a [u8])->Result<K,E>, C:Fn(u8,K,K)->Result<T,E>,
+{
     &&& ends.len()==result.len()+1 && ends[0]==2
     &&& forall|i:int| 0<=i<result.len() ==>
-        #[trigger] move_at(bytes,ends[i] as int,ends[i+1] as int,result[i],construct)
+        #[trigger] move_at(bytes,ends[i] as int,ends[i+1] as int,result[i],decode,construct)
 }
 
 /// Decode the count and construct exactly that many moves, with no suffix.
@@ -148,7 +155,7 @@ pub(super) fn read_transaction<'a,T,K,E,D,C>(
         &&& bytes.len()>=2
         &&& 0<result.len()<=max_count
         &&& result.len()==vstd::bytes::spec_u16_from_le_bytes(bytes@.take(2))
-        &&& exists|ends:Seq<usize>| #[trigger] move_list(bytes@,result@,ends,construct)
+        &&& exists|ends:Seq<usize>| #[trigger] move_list(bytes@,result@,ends,&decode,construct)
             && ends.last()==bytes.len()
     },
 {
@@ -166,7 +173,7 @@ pub(super) fn read_transaction<'a,T,K,E,D,C>(
     while parsed<count
         invariant 2<=cursor<=bytes.len(), result.len()==parsed, parsed<=count, 0<count<=max_count,
             count==vstd::bytes::spec_u16_from_le_bytes(bytes@.take(2)),
-            move_list(bytes@,result@,ends,construct), ends.last()==cursor,
+            move_list(bytes@,result@,ends,&decode,construct), ends.last()==cursor,
             forall|name:&'a [u8]| #[trigger] decode.requires((name,)),
             forall|kind:u8,source:K,destination:K| #[trigger] construct.requires((kind,source,destination)),
         decreases count-result.len(),
@@ -175,6 +182,7 @@ pub(super) fn read_transaction<'a,T,K,E,D,C>(
         let entry=match read_move(bytes,&mut cursor,&decode) {
             Ok(entry)=>entry, Err(error)=>return Err(TransactionReadError::Move(error)),
         };
+        let ghost selected=entry;
         let ghost kind=entry.kind;
         let ghost source=entry.source;
         let ghost destination=entry.destination;
@@ -188,13 +196,15 @@ pub(super) fn read_transaction<'a,T,K,E,D,C>(
             let old_ends=ends;
             ends=ends.push(cursor);
             assert forall|i:int| 0<=i<result@.len() implies
-                #[trigger] move_at(bytes@,ends[i] as int,ends[i+1] as int,result@[i],construct) by {
+                #[trigger] move_at(bytes@,ends[i] as int,ends[i+1] as int,result@[i],&decode,construct) by {
                 if i<previous.len() {
                     assert(ends[i]==old_ends[i] && ends[i+1]==old_ends[i+1]);
                     assert(result@[i]==previous[i]);
                 } else {
                     assert(ends[i]==start && ends[i+1]==cursor);
                     assert(result@[i]==item);
+                    assert(decoded_move_at(bytes@, start as int, cursor as int, &selected, &decode));
+                    assert(construct.ensures((selected.kind,selected.source,selected.destination),Ok(item)));
                 }
             }
         }
@@ -203,7 +213,7 @@ pub(super) fn read_transaction<'a,T,K,E,D,C>(
     if cursor!=bytes.len() {
         return Err(TransactionReadError::Trailing);
     }
-    assert(move_list(bytes@,result@,ends,construct));
+    assert(move_list(bytes@,result@,ends,&decode,construct));
     Ok(result)
 }
 

@@ -179,8 +179,11 @@ record boundaries, one constructed move at each wire tag, and complete
 consumption of the payload. Trailing bytes cause refusal. The production
 writer now proves that the emitted count and complete ordered sequence
 account for the payload exactly, with each frame tied to the descriptor of
-the corresponding input move. Comparing that writer trace with the typed
-reader trace and proving callback round trips remain open. Metadata payloads
+the corresponding input move. The reader trace
+also retains, for each constructed move, the precise source and
+destination slices supplied to its key decoder and their associated typed
+values. Comparing the writer and reader traces and proving callback round
+trips remain open. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained
