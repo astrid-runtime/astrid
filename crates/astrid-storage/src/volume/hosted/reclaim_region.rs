@@ -3,6 +3,41 @@ use vstd::prelude::*;
 
 verus! {
 
+pub(super) trait OverlayRows<T> {
+    type Error;
+    spec fn paint(&self,row:T,before:Seq<u8>) -> Seq<u8>;
+
+    fn apply(&self,row:&T,buffer:&mut [u8]) -> (out:Result<(),Self::Error>)
+        ensures final(buffer).len()==old(buffer).len(),
+            out.is_ok() ==> final(buffer)@==self.paint(*row,old(buffer)@);
+}
+
+pub(super) open spec fn painted<T,S:OverlayRows<T>>(source:&S,rows:Seq<T>,count:nat,initial:Seq<u8>) -> Seq<u8>
+    recommends count<=rows.len(),
+    decreases count,
+{
+    if count==0 { initial }
+    else { source.paint(rows[count-1],painted(source,rows,(count-1) as nat,initial)) }
+}
+
+/// Apply all selected overlay extents in their supplied order.
+pub(super) fn apply_overlay<T,S:OverlayRows<T>>(source:&S,rows:&[T],buffer:&mut [u8])
+    -> (out:Result<(),S::Error>)
+    ensures final(buffer).len()==old(buffer).len(),
+        out.is_ok() ==> final(buffer)@==painted(source,rows@,rows.len() as nat,old(buffer)@),
+{
+    let mut index=0usize;
+    while index<rows.len()
+        invariant index<=rows.len(), buffer.len()==old(buffer).len(),
+            buffer@==painted(source,rows@,index as nat,old(buffer)@),
+        decreases rows.len()-index,
+    {
+        source.apply(&rows[index],buffer)?;
+        index=index.saturating_add(1);
+    }
+    Ok(())
+}
+
 /// Include the predecessor only if its extent crosses the read start.
 pub(super) fn overlay_start(offset:u64,predecessor:Option<(u64,u64)>) -> (first:u64)
     requires predecessor matches Some((start,_)) ==> start<=offset,

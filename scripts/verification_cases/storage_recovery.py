@@ -8,6 +8,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume overlay fold repeats the first selected extent",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "source.apply(&rows[index],buffer)?;", "source.apply(&rows[0],buffer)?;"),
+    )
+    yield (
         "volume overlay selection drops a crossing predecessor",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "match predecessor {\n        Some((start,end)) if end>offset=>start,",

@@ -5,7 +5,8 @@ use std::io;
 
 use super::extent_index::{records::RecordReader, reference::ExtentRange, traversal};
 use super::reclaim_region::{
-    ExtentError, ExtentInput, RegionLayers, extent_slice, fill_extent, read_layers,
+    ExtentError, ExtentInput, OverlayRows, RegionLayers, apply_overlay, extent_slice, fill_extent,
+    read_layers,
 };
 use super::{Extent, RegionState, overlapping_extents, recover};
 
@@ -78,10 +79,17 @@ impl RegionLayers for RegionRead<'_> {
     }
 
     fn overlay(&self, buffer: &mut [u8]) -> io::Result<()> {
-        for (start, extent) in overlapping_extents(self.region, self.offset, self.end) {
-            copy_extent(self.file, start, extent, self.offset, self.end, buffer)?;
-        }
-        Ok(())
+        let rows = overlapping_extents(self.region, self.offset, self.end);
+        apply_overlay(self, &rows, buffer)
+    }
+}
+
+impl OverlayRows<(u64, Extent)> for RegionRead<'_> {
+    type Error = io::Error;
+
+    fn apply(&self, row: &(u64, Extent), buffer: &mut [u8]) -> io::Result<()> {
+        let (start, extent) = *row;
+        copy_extent(self.file, start, extent, self.offset, self.end, buffer)
     }
 }
 
