@@ -190,6 +190,13 @@ def consumer_defects():
         lambda s: replace_once(s, "    Ok((start,end,physical))",
                                "    Ok((physical,end,start))"),
     )
+    yield (
+        "volume snapshot replay drops a decoded extent",
+        Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
+        lambda s: replace_once(s,
+            "        extents.insert(start,Extent {logical_end:end,physical_offset:physical});",
+            ""),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),

@@ -1,4 +1,8 @@
 //! Checked region updates during container replay.
+#[cfg(not(verus_keep_ghost))]
+use super::super::Extent;
+#[cfg(verus_keep_ghost)]
+use crate::hosted_volume_reclaim_region::Extent;
 use crate::storage_fields::{self, ReadError};
 use std::collections::BTreeMap;
 use vstd::prelude::*;
@@ -116,9 +120,7 @@ pub(super) fn read_snapshot_extent(
 ) -> (out:Result<(u64,u64,u64),SnapshotExtentError>)
     ensures ({
         let offset=*old(cursor) as int;
-        let start=vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(offset,offset+8));
-        let end=vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(offset+8,offset+16));
-        let physical=vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(offset+16,offset+24));
+        let (start,end,physical)=extent_row(bytes@,offset);
         &&& out.is_ok() == (offset+24<=bytes.len()
             && previous_end<=start && start<end && end<=length
             && physical as int + (end as int-start)<=physical_limit)
@@ -136,6 +138,56 @@ pub(super) fn read_snapshot_extent(
         return Err(SnapshotExtentError::Invalid);
     }
     Ok((start,end,physical))
+}
+
+pub(super) open spec fn extent_row(bytes:Seq<u8>, offset:int) -> (u64,u64,u64) {
+    (vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(offset,offset+8)),
+     vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(offset+8,offset+16)),
+     vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(offset+16,offset+24)))
+}
+
+/// Read the declared extent sequence directly into its recovered map.
+pub(super) fn read_snapshot_extents(
+    bytes:&[u8], cursor:&mut usize, count:usize,length:u64,physical_limit:u64,
+) -> (out:Result<BTreeMap<u64,Extent>,SnapshotExtentError>)
+    requires *old(cursor) <= bytes.len(),
+    ensures out matches Ok(rows) ==> {
+        let offset = *old(cursor) as int;
+        &&& *final(cursor) as int == offset + 24 * count
+        &&& *final(cursor) <= bytes.len()
+        &&& forall|i:int| 0<=i<count ==> {
+            let (start,end,physical) = #[trigger] extent_row(bytes@,offset+24*i);
+            rows@.contains_key(start) && rows@[start]==(Extent {logical_end:end,physical_offset:physical})
+        }
+        &&& forall|start:u64| #[trigger] rows@.contains_key(start) ==> exists|i:int| 0<=i<count
+            && (#[trigger] extent_row(bytes@,offset+24*i)).0 == start
+    },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let ghost offset = *cursor as int;
+    let mut extents = BTreeMap::new();
+    let mut previous_end = 0u64;
+    let mut i = 0usize;
+    while i < count
+        invariant
+            i <= count, *cursor as int == offset + 24*i, *cursor <= bytes.len(),
+            vstd::std_specs::btree::btree_map_inv(&extents),
+            forall|j:int| 0<=j<i ==> {
+                let (start,end,physical) = #[trigger] extent_row(bytes@,offset+24*j);
+                start < previous_end && extents@.contains_key(start)
+                    && extents@[start]==(Extent {logical_end:end,physical_offset:physical})
+            },
+            forall|start:u64| #[trigger] extents@.contains_key(start) ==> exists|j:int| 0<=j<i
+                && (#[trigger] extent_row(bytes@,offset+24*j)).0 == start,
+        decreases count-i,
+    {
+        let (start,end,physical)=read_snapshot_extent(bytes,cursor,previous_end,length,physical_limit)?;
+        assert(extent_row(bytes@,offset+24*i)==(start,end,physical));
+        extents.insert(start,Extent {logical_end:end,physical_offset:physical});
+        previous_end=end;
+        i = i.saturating_add(1);
+    }
+    Ok(extents)
 }
 
 }

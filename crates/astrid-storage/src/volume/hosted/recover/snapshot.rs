@@ -1,7 +1,7 @@
 //! Canonical legacy extent-map snapshot encoding and validation.
 
 use super::{
-    BTreeMap, Extent, MAX_COMMIT_SNAPSHOT_BYTES, RegionState, SNAPSHOT_MAGIC, VolumeRegion,
+    BTreeMap, MAX_COMMIT_SNAPSHOT_BYTES, RegionState, SNAPSHOT_MAGIC, VolumeRegion,
     invalid_transition, read_u16, read_u32, read_u64, take,
 };
 use std::io;
@@ -84,39 +84,27 @@ pub(super) fn decode_region_snapshot(
         let length = read_u64(payload, &mut cursor)?;
         let extent_count = usize::try_from(read_u32(payload, &mut cursor)?)
             .map_err(|_| invalid_transition("commit snapshot extent count overflow"))?;
-        let mut extents = BTreeMap::new();
-        let mut previous_end = 0_u64;
-        for _ in 0..extent_count {
-            let (start, logical_end, physical_offset) = super::region_create::read_snapshot_extent(
-                payload,
-                &mut cursor,
-                previous_end,
-                length,
-                physical_limit,
-            )
-            .map_err(|error| {
-                use super::region_create::SnapshotExtentError;
-                match error {
-                    SnapshotExtentError::Read(crate::storage_fields::ReadError::Overflow(_)) => {
-                        invalid_transition("snapshot cursor overflow")
-                    },
-                    SnapshotExtentError::Read(crate::storage_fields::ReadError::Truncated) => {
-                        invalid_transition("truncated commit snapshot")
-                    },
-                    SnapshotExtentError::Invalid => {
-                        invalid_transition("invalid commit snapshot extent")
-                    },
-                }
-            })?;
-            previous_end = logical_end;
-            extents.insert(
-                start,
-                Extent {
-                    logical_end,
-                    physical_offset,
+        let extents = super::region_create::read_snapshot_extents(
+            payload,
+            &mut cursor,
+            extent_count,
+            length,
+            physical_limit,
+        )
+        .map_err(|error| {
+            use super::region_create::SnapshotExtentError;
+            match error {
+                SnapshotExtentError::Read(crate::storage_fields::ReadError::Overflow(_)) => {
+                    invalid_transition("snapshot cursor overflow")
                 },
-            );
-        }
+                SnapshotExtentError::Read(crate::storage_fields::ReadError::Truncated) => {
+                    invalid_transition("truncated commit snapshot")
+                },
+                SnapshotExtentError::Invalid => {
+                    invalid_transition("invalid commit snapshot extent")
+                },
+            }
+        })?;
         if regions
             .insert(
                 region,

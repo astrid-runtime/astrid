@@ -7,8 +7,8 @@ use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
 
 use super::{
-    COMMIT_REGION, CheckpointFormat, Extent, MAX_REGION_NAME_BYTES, METADATA_TRANSACTION_REGION,
-    Operation, RECORD_FIXED_BYTES, RECORD_MAGIC, RegionState, VOLUME_MAGIC, VolumeRegion,
+    COMMIT_REGION, CheckpointFormat, MAX_REGION_NAME_BYTES, METADATA_TRANSACTION_REGION, Operation,
+    RECORD_FIXED_BYTES, RECORD_MAGIC, RegionState, VOLUME_MAGIC, VolumeRegion,
     apply_metadata_mutations, decode_metadata_mutations, invalid_transition, overlay_extent,
     truncate_extents,
 };
