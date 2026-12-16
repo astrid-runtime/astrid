@@ -618,6 +618,24 @@ def event_frame_poll():
             lambda text, old=contract: replace_once(text, old, "true"), gate,
         )
 
+    yield (
+        "deferred HTTP frame may skip the original caller lifetime check",
+        gate,
+        lambda text: replace_once(
+            text, "if live(caller) { BodyStep::Frame(frame) } else { BodyStep::Denied }",
+            "BodyStep::Frame(frame)",
+        ),
+        gate,
+    )
+    yield (
+        "HTTP profile contention may retry an already retried frame",
+        gate,
+        lambda text: replace_once(
+            text, "    contended && first_attempt && retained\n", "    contended && retained\n",
+        ),
+        gate,
+    )
+
 
 def bearer_lifetime():
     policy = Path("crates/astrid-gateway/src/auth/lifetime.rs")
