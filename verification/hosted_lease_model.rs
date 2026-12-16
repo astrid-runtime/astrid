@@ -394,7 +394,7 @@ fn missing_mount_registry_entry_refuses_lookup<K, L, E, Authorize>(
 
 // Compose the boot gate with its first management lookup, before publishes.
 // The native lookup adapter must agree with the emptiness observation.
-fn fresh_boot_mount_lookup<P, Table, K, L, E, PendingEmpty, LiveEmpty, Lookup, Authorize>(
+pub(super) fn fresh_boot_mount_lookup<P, Table, K, L, E, PendingEmpty, LiveEmpty, Lookup, Authorize>(
     pending: P, live: Table, old_id: &K,
     pending_empty: PendingEmpty, live_empty: LiveEmpty, lookup: Lookup, authorize: Authorize,
 ) -> (result: Option<Result<Option<L>, E>>)
@@ -405,7 +405,10 @@ fn fresh_boot_mount_lookup<P, Table, K, L, E, PendingEmpty, LiveEmpty, Lookup, A
         live_empty.ensures((&live,), true) ==> lookup.requires((&live, old_id)),
         live_empty.ensures((&live,), true) ==> forall|entry: L|
             !lookup.ensures((&live, old_id), Some(entry)),
-    ensures result.is_some() ==> result == Some(Ok(None)),
+    ensures result.is_some() ==> result == Some(Ok(None))
+        && pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true),
+        result.is_none() ==> pending_empty.ensures((&pending,), false)
+            || (pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), false)),
 {
     let Some((_, table)) = crate::storage_lease_requester::confirm_fresh_tables(
         pending, live, pending_empty, live_empty,

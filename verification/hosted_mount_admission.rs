@@ -372,6 +372,40 @@ pub(super) fn windows_mount_revocation_receipt<V>(
     )
 }
 
+// Compose the Unix receipt with the fresh-table gate and exact-ID lookup.
+fn revoked_mount_is_missing_after_unix_restart<V, P, Table, L, PendingEmpty, LiveEmpty, Lookup, Authorize>(
+    callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
+    id: u64, lease: u64, listener: u64, exit: &Result<V, ()>, current: Option<u64>,
+    drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool,
+    removal_error: String, pending: P, live: Table,
+    pending_empty: PendingEmpty, live_empty: LiveEmpty, lookup: Lookup, authorize: Authorize,
+) -> (result: Result<Option<Result<Option<L>, String>>, String>)
+    where PendingEmpty: FnOnce(&P) -> bool, LiveEmpty: FnOnce(&Table) -> bool,
+        Lookup: FnOnce(&Table, &u64) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
+    requires pending_empty.requires((&pending,)), live_empty.requires((&live,)),
+        live_empty.ensures((&live,), true) ==> lookup.requires((&live, &id)),
+        live_empty.ensures((&live,), true) ==> forall|entry: L|
+            !lookup.ensures((&live, &id), Some(entry)),
+    ensures result.is_ok() ==> callbacks.parts() == (true, 0usize)
+            && connections.parts() == (true, 0usize)
+            && callback_matches && connection_matches && exit.is_err() && listener == lease,
+        result.is_ok() ==> match current {
+            None => true,
+            Some(observed) => observed == lease && cleanup.is_ok() && removed,
+        },
+        result matches Ok(Some(observed)) ==> observed == Ok(None)
+            && pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true),
+{
+    let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
+        callbacks, connections, callback_matches, connection_matches, true,
+        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, removal_error,
+    )?;
+    assert(receipt == id);
+    Ok(crate::lease_model::fresh_boot_mount_lookup(
+        pending, live, &receipt, pending_empty, live_empty, lookup, authorize,
+    ))
+}
+
 // Carry the actual Windows drain/cleanup receipt into fresh-table admission.
 fn revoked_mount_is_missing_after_windows_restart<V, P, L, Authorize, Live>(
     endpoint: Result<u64, String>, callbacks: &State, connections: &State,

@@ -394,7 +394,11 @@ on the live replacement before dispatch chooses an operation. The Windows restar
 consumer carries the identifier from the composed endpoint, listener,
 callback and connection drain, and exact registry cleanup receipt into
 fresh-table admission. It verifies that a rejected receipt stops the
-lookup and that a fresh lookup refuses the confirmed identifier. For the old credential on the
+lookup and that a fresh lookup refuses the confirmed identifier. The Unix
+consumer composes the corresponding native receipt with the same boot
+emptiness gate and the exact-ID lookup adapter. It proves that if the
+receipt and boot gate succeed, that adapter must report the identifier
+absent, assuming its lookups agree with the live-table emptiness check. For the old credential on the
 replacement listener, it calls the shared production reply builder for the
 selected V1 or V2 response. It checks the protocol version, listener and
 request ID, the `unauthorized` code and the exact diagnostic. The native
