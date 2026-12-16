@@ -173,8 +173,11 @@ that order while preserving the preceding payload. The production reader
 takes the exact tag and names from consecutive wire intervals, decodes each
 name at its own position, and advances to the exclusive end of the move.
 It retains the original source-before-destination validation order.
-The complete operation list and typed name round trip remain separate
-obligations. Metadata payloads
+The production transaction reader now returns exactly the declared
+positive count within the configured limit. Its proof tracks increasing
+record boundaries, one constructed move at each wire tag, and complete
+consumption of the payload. Trailing bytes cause refusal. The complete
+writer-to-reader correspondence for the typed operation list remains open. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

@@ -403,6 +403,11 @@ def consumer_defects():
                                "    let destination=match decode(first) {"),
     )
     yield (
+        "volume metadata accepts trailing transaction bytes",
+        Path("crates/astrid-storage/src/volume/hosted/metadata_wire.rs"),
+        lambda s: replace_once(s, "    if cursor!=bytes.len() {\n        return Err(TransactionReadError::Trailing);\n    }\n", ""),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",

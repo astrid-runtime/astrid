@@ -5,7 +5,8 @@ use vstd::prelude::*;
 verus! {
 
 pub(super) fn read_count(bytes:&[u8],cursor:&mut usize) -> (out:Result<u16,ReadError>)
-    ensures out matches Ok(value) ==> *final(cursor) as int==*old(cursor) as int+2
+    ensures out matches Ok(value) ==> *final(cursor)<=bytes.len()
+        && *final(cursor) as int==*old(cursor) as int+2
         && value==vstd::bytes::spec_u16_from_le_bytes(bytes@.subrange(*old(cursor) as int,*final(cursor) as int)),
         out.is_err() ==> *final(cursor)==*old(cursor),
 {
@@ -113,6 +114,97 @@ pub(super) fn read_move<'a,K,E,D>(bytes:&'a [u8],cursor:&mut usize,decode:D)
     assert(*cursor as int==start+5+first.len()+second.len());
     assert(decode.ensures((first,),Ok(source)) && decode.ensures((second,),Ok(destination)));
     Ok(DecodedMove {kind,source,destination,source_bytes:Ghost(first),destination_bytes:Ghost(second)})
+}
+
+pub(super) enum TransactionReadError<E> {
+    Count(ReadError), CountBound, Move(MoveReadError<E>), Construct(E), Trailing,
+}
+
+pub(super) open spec fn move_at<T,K,E,C:Fn(u8,K,K)->Result<T,E>>(
+    bytes:Seq<u8>,start:int,end:int,item:T,construct:C,
+) -> bool {
+    &&& start+5<=end
+    &&& exists|kind:u8,source:K,destination:K|
+        #[trigger] construct.ensures((kind,source,destination),Ok(item))
+        && storage_fields::at(bytes,start,seq![kind])
+}
+
+pub(super) open spec fn move_list<T,K,E,C:Fn(u8,K,K)->Result<T,E>>(
+    bytes:Seq<u8>,result:Seq<T>,ends:Seq<usize>,construct:C,
+) -> bool {
+    &&& ends.len()==result.len()+1 && ends[0]==2
+    &&& forall|i:int| 0<=i<result.len() ==>
+        #[trigger] move_at(bytes,ends[i] as int,ends[i+1] as int,result[i],construct)
+}
+
+/// Decode the count and construct exactly that many moves, with no suffix.
+pub(super) fn read_transaction<'a,T,K,E,D,C>(
+    bytes:&'a [u8],max_count:usize,decode:D,construct:C,
+) -> (out:Result<Vec<T>,TransactionReadError<E>>)
+    where D:Fn(&'a [u8])->Result<K,E>, C:Fn(u8,K,K)->Result<T,E>,
+    requires forall|name:&'a [u8]| #[trigger] decode.requires((name,)),
+        forall|kind:u8,source:K,destination:K| #[trigger] construct.requires((kind,source,destination)),
+    ensures out matches Ok(result) ==> {
+        &&& bytes.len()>=2
+        &&& 0<result.len()<=max_count
+        &&& result.len()==vstd::bytes::spec_u16_from_le_bytes(bytes@.take(2))
+        &&& exists|ends:Seq<usize>| #[trigger] move_list(bytes@,result@,ends,construct)
+            && ends.last()==bytes.len()
+    },
+{
+    let mut cursor=0usize;
+    let count=match read_count(bytes,&mut cursor) {
+        Ok(count)=>usize::from(count), Err(error)=>return Err(TransactionReadError::Count(error)),
+    };
+    if count==0 || count>max_count {
+        return Err(TransactionReadError::CountBound);
+    }
+    assert(bytes@.take(2) =~= bytes@.subrange(0,2));
+    let mut result=Vec::with_capacity(count);
+    let ghost mut ends=seq![2usize];
+    let mut parsed=0usize;
+    while parsed<count
+        invariant 2<=cursor<=bytes.len(), result.len()==parsed, parsed<=count, 0<count<=max_count,
+            count==vstd::bytes::spec_u16_from_le_bytes(bytes@.take(2)),
+            move_list(bytes@,result@,ends,construct), ends.last()==cursor,
+            forall|name:&'a [u8]| #[trigger] decode.requires((name,)),
+            forall|kind:u8,source:K,destination:K| #[trigger] construct.requires((kind,source,destination)),
+        decreases count-result.len(),
+    {
+        let ghost start=cursor;
+        let entry=match read_move(bytes,&mut cursor,&decode) {
+            Ok(entry)=>entry, Err(error)=>return Err(TransactionReadError::Move(error)),
+        };
+        let ghost kind=entry.kind;
+        let ghost source=entry.source;
+        let ghost destination=entry.destination;
+        let item=match construct(entry.kind,entry.source,entry.destination) {
+            Ok(item)=>item, Err(error)=>return Err(TransactionReadError::Construct(error)),
+        };
+        assert(construct.ensures((kind,source,destination),Ok(item)));
+        let ghost previous=result@;
+        result.push(item);
+        proof {
+            let old_ends=ends;
+            ends=ends.push(cursor);
+            assert forall|i:int| 0<=i<result@.len() implies
+                #[trigger] move_at(bytes@,ends[i] as int,ends[i+1] as int,result@[i],construct) by {
+                if i<previous.len() {
+                    assert(ends[i]==old_ends[i] && ends[i+1]==old_ends[i+1]);
+                    assert(result@[i]==previous[i]);
+                } else {
+                    assert(ends[i]==start && ends[i+1]==cursor);
+                    assert(result@[i]==item);
+                }
+            }
+        }
+        parsed=parsed.saturating_add(1);
+    }
+    if cursor!=bytes.len() {
+        return Err(TransactionReadError::Trailing);
+    }
+    assert(move_list(bytes@,result@,ends,construct));
+    Ok(result)
 }
 
 /// Emit precisely a move tag followed by the source and destination names.

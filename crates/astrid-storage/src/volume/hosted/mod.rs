@@ -734,40 +734,33 @@ fn encode_metadata_mutations(mutations: &[VolumeMetadataMutation]) -> io::Result
 }
 
 fn decode_metadata_mutations(bytes: &[u8]) -> io::Result<Vec<VolumeMetadataMutation>> {
-    let mut cursor = 0_usize;
-    let count =
-        usize::from(metadata_wire::read_count(bytes, &mut cursor).map_err(metadata_count_error)?);
-    if count == 0 || count > MAX_METADATA_MUTATIONS {
-        return Err(invalid_transition("invalid metadata transaction count"));
-    }
-    let mut mutations = Vec::with_capacity(count);
-    for _ in 0..count {
-        let metadata_wire::DecodedMove {
-            kind,
-            source,
-            destination,
-            ..
-        } = metadata_wire::read_move(bytes, &mut cursor, decode_metadata_region)
-            .map_err(metadata_move_error)?;
-        let mutation = match kind {
-            1 => VolumeMetadataMutation::Rename {
+    metadata_wire::read_transaction(
+        bytes,
+        MAX_METADATA_MUTATIONS,
+        decode_metadata_region,
+        |kind, source, destination| match kind {
+            1 => Ok(VolumeMetadataMutation::Rename {
                 source,
                 destination,
-            },
-            2 => VolumeMetadataMutation::Replace {
+            }),
+            2 => Ok(VolumeMetadataMutation::Replace {
                 source,
                 destination,
-            },
-            _ => return Err(invalid_transition("unknown metadata transaction mutation")),
-        };
-        mutations.push(mutation);
-    }
-    if cursor != bytes.len() {
-        return Err(invalid_transition(
-            "metadata transaction has trailing bytes",
-        ));
-    }
-    Ok(mutations)
+            }),
+            _ => Err(invalid_transition("unknown metadata transaction mutation")),
+        },
+    )
+    .map_err(|error| match error {
+        metadata_wire::TransactionReadError::Count(error) => metadata_count_error(error),
+        metadata_wire::TransactionReadError::CountBound => {
+            invalid_transition("invalid metadata transaction count")
+        },
+        metadata_wire::TransactionReadError::Move(error) => metadata_move_error(error),
+        metadata_wire::TransactionReadError::Construct(error) => error,
+        metadata_wire::TransactionReadError::Trailing => {
+            invalid_transition("metadata transaction has trailing bytes")
+        },
+    })
 }
 
 fn metadata_count_error(error: crate::storage_fields::ReadError) -> io::Error {
