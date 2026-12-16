@@ -214,6 +214,12 @@ def consumer_defects():
         Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
         lambda s: replace_once(s, "extents,next:cursor})", "extents,next:at})"),
     )
+    yield (
+        "volume snapshot catalogue substitutes a decoded region's logical length",
+        Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
+        lambda s: replace_once(s, "        let value=build_region(region.length,region.extents);",
+                               "        let value=build_region(0,region.extents);"),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),

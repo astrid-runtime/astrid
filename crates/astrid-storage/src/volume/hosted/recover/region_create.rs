@@ -250,6 +250,26 @@ pub(super) struct SnapshotRegion<'a,K> {
     pub(super) next: usize,
 }
 
+pub(super) open spec fn snapshot_region_matches(
+    bytes:Seq<u8>,at:usize,next:usize,name:Seq<u8>,length:u64,rows:Map<u64,Extent>,
+) -> bool {
+        let start=at as int;
+        let size=vstd::bytes::spec_u16_from_le_bytes(bytes.subrange(start,start+2));
+        let shape=start+2+size;
+        let count=vstd::bytes::spec_u32_from_le_bytes(bytes.subrange(shape+8,shape+12));
+        &&& at<next && next<=bytes.len()
+        &&& next as int==shape+12+24*count
+        &&& length==vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(shape,shape+8))
+        &&& name==bytes.subrange(start+2,shape)
+        &&& (forall|i:int| 0<=i<count ==> {
+            let (start,end,physical)=#[trigger] extent_row(bytes,shape+12+24*i);
+            rows.contains_key(start)
+                && rows[start]==(Extent {logical_end:end,physical_offset:physical})
+        })
+        &&& (forall|start:u64| #[trigger] rows.contains_key(start) ==> exists|i:int| 0<=i<count
+            && (#[trigger] extent_row(bytes,shape+12+24*i)).0==start)
+}
+
 /// Decode the region key, shape and extents from one contiguous wire interval.
 pub(super) fn read_snapshot_region<'a,K,E,F>(
     bytes:&'a [u8], at:usize, physical_limit:u64, name_key:F,
@@ -257,23 +277,8 @@ pub(super) fn read_snapshot_region<'a,K,E,F>(
     where F:FnOnce(&'a [u8])->Result<K,E>,
     requires forall|name:&'a [u8]| #[trigger] name_key.requires((name,)),
     ensures out matches Ok(region) ==> {
-        let start=at as int;
-        let size=vstd::bytes::spec_u16_from_le_bytes(bytes@.subrange(start,start+2));
-        let shape=start+2+size;
-        let count=vstd::bytes::spec_u32_from_le_bytes(bytes@.subrange(shape+8,shape+12));
-        &&& at<region.next && region.next<=bytes.len()
-        &&& region.next as int==shape+12+24*count
-        &&& region.length==vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(shape,shape+8))
-        &&& region._name@@==bytes@.subrange(start+2,shape)
+        &&& snapshot_region_matches(bytes@,at,region.next,region._name@@,region.length,region.extents@)
         &&& name_key.ensures((region._name@,),Ok(region.key))
-        &&& (forall|i:int| 0<=i<count ==> {
-            let (start,end,physical)=#[trigger] extent_row(bytes@,shape+12+24*i);
-            region.extents@.contains_key(start)
-                && region.extents@[start]==(Extent {logical_end:end,physical_offset:physical})
-        })
-        &&& (forall|start:u64| #[trigger] region.extents@.contains_key(start) ==> exists|i:int| 0<=i<count
-            && (#[trigger] extent_row(bytes@,shape+12+24*i)).0==start)
-
     },
 {
     let mut cursor=at;
@@ -403,6 +408,63 @@ pub(super) fn read_snapshot_catalogue<K:Ord,V,E,F>(
     assert(catalogue_matches(regions@,keys,values,positions,cursor,limit,count,read_region));
     assert(catalogue_complete(regions@,cursor,limit,count,read_region));
     Ok(regions)
+}
+
+/// Decode the complete catalogue with the same region parser at every cursor.
+pub(super) fn read_snapshot_regions<'a,K:Ord,V,E,N,B>(
+    bytes:&'a [u8],cursor:usize,count:usize,physical_limit:u64,name_key:N,build_region:B,
+) -> (out:Result<BTreeMap<K,V>,CatalogueError<SnapshotRegionError<E>>>)
+    where N:Fn(&'a [u8])->Result<K,E>+Copy, B:Fn(u64,BTreeMap<u64,Extent>)->V+Copy,
+    requires cursor<=bytes.len(),
+        vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+        forall|name:&'a [u8]| #[trigger] name_key.requires((name,)),
+        forall|length:u64,extents:BTreeMap<u64,Extent>|
+            #[trigger] build_region.requires((length,extents)),
+    ensures out matches Ok(regions) ==> exists|keys:Seq<K>,positions:Seq<usize>|
+        #[trigger] snapshot_catalogue_matches(bytes@,cursor,count,regions@,keys,positions,name_key,build_region),
+{
+    let limit=bytes.len();
+    let decoder=|at:usize| -> (decoded:Result<(K,V,usize),SnapshotRegionError<E>>)
+        ensures decoded matches Ok((key,value,next)) ==>
+            at<next && next<=limit && decoded_region_matches(bytes@,at,key,value,next,name_key,build_region),
+    {
+        let region=read_snapshot_region(bytes,at,physical_limit,name_key)?;
+        let value=build_region(region.length,region.extents);
+        assert(decoded_region_matches(bytes@,at,region.key,value,region.next,name_key,build_region));
+        Ok((region.key,value,region.next))
+    };
+    let regions=read_snapshot_catalogue(cursor,count,limit,decoder)?;
+    proof {
+        let (keys,values,positions)=choose|keys:Seq<K>,values:Seq<V>,positions:Seq<usize>|
+            catalogue_matches(regions@,keys,values,positions,cursor,limit,count,decoder);
+        reveal(snapshot_catalogue_matches);
+        assert(snapshot_catalogue_matches(bytes@,cursor,count,regions@,keys,positions,name_key,build_region));
+    }
+    Ok(regions)
+}
+
+pub(super) open spec fn decoded_region_matches<'a,K,V,E,N,B>(
+    bytes:Seq<u8>,at:usize,key:K,value:V,next:usize,name_key:N,build_region:B,
+) -> bool
+    where N:Fn(&'a [u8])->Result<K,E>+Copy, B:Fn(u64,BTreeMap<u64,Extent>)->V+Copy,
+{
+    exists|name:&'a [u8],length:u64,extents:BTreeMap<u64,Extent>|
+        #[trigger] snapshot_region_matches(bytes,at,next,name@,length,extents@)
+        && name_key.ensures((name,),Ok(key))
+        && build_region.ensures((length,extents),value)
+}
+
+pub(super) open spec fn snapshot_catalogue_matches<'a,K,V,E,N,B>(
+    bytes:Seq<u8>,cursor:usize,count:usize,regions:Map<K,V>,keys:Seq<K>,positions:Seq<usize>,
+    name_key:N,build_region:B,
+) -> bool
+    where N:Fn(&'a [u8])->Result<K,E>+Copy, B:Fn(u64,BTreeMap<u64,Extent>)->V+Copy,
+{
+    keys.len()==count && positions.len()==count+1 && keys.no_duplicates()
+    && positions[0]==cursor && positions[count as int]==bytes.len()
+    && (forall|i:int| 0<=i<count ==> regions.contains_key(#[trigger] keys[i])
+        && decoded_region_matches(bytes,positions[i],keys[i],regions[keys[i]],positions[i+1],name_key,build_region))
+    && (forall|key:K| #[trigger] regions.contains_key(key) ==> keys.contains(key))
 }
 
 }

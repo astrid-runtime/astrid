@@ -1,8 +1,8 @@
 //! Canonical legacy extent-map snapshot encoding and validation.
 
 use super::region_create::{
-    CatalogueError, SnapshotExtentError, SnapshotRegionError, read_snapshot_catalogue,
-    read_snapshot_count, read_snapshot_region,
+    CatalogueError, SnapshotExtentError, SnapshotRegionError, read_snapshot_count,
+    read_snapshot_regions,
 };
 use super::{
     BTreeMap, MAX_COMMIT_SNAPSHOT_BYTES, RegionState, SNAPSHOT_MAGIC, VolumeRegion,
@@ -80,48 +80,39 @@ pub(super) fn decode_region_snapshot(
     let region_count =
         usize::try_from(read_snapshot_count(payload, &mut cursor).map_err(snapshot_read_error)?)
             .map_err(|_| invalid_transition("commit snapshot region count overflow"))?;
-    read_snapshot_catalogue(cursor, region_count, payload.len(), |cursor| {
-        decode_region(payload, cursor, physical_limit)
-    })
+    read_snapshot_regions(
+        payload,
+        cursor,
+        region_count,
+        physical_limit,
+        |name| {
+            let name = std::str::from_utf8(name)
+                .map_err(|_| invalid_transition("commit snapshot region is not UTF-8"))?;
+            VolumeRegion::new(name.to_owned())
+        },
+        |length, extents| RegionState {
+            length,
+            extents,
+            ..RegionState::default()
+        },
+    )
     .map_err(|error| match error {
-        CatalogueError::Region(error) => error,
+        CatalogueError::Region(error) => match error {
+            SnapshotRegionError::Read(error)
+            | SnapshotRegionError::Extent(SnapshotExtentError::Read(error)) => {
+                snapshot_read_error(error)
+            },
+            SnapshotRegionError::Name(error) => error,
+            SnapshotRegionError::ExtentCount => {
+                invalid_transition("commit snapshot extent count overflow")
+            },
+            SnapshotRegionError::Extent(SnapshotExtentError::Invalid) => {
+                invalid_transition("invalid commit snapshot extent")
+            },
+        },
         CatalogueError::Duplicate => invalid_transition("duplicate commit snapshot region"),
         CatalogueError::TrailingBytes => invalid_transition("commit snapshot has trailing bytes"),
     })
-}
-
-fn decode_region(
-    payload: &[u8],
-    cursor: usize,
-    physical_limit: u64,
-) -> io::Result<(VolumeRegion, RegionState, usize)> {
-    let region = read_snapshot_region(payload, cursor, physical_limit, |name| {
-        let name = std::str::from_utf8(name)
-            .map_err(|_| invalid_transition("commit snapshot region is not UTF-8"))?;
-        VolumeRegion::new(name.to_owned())
-    })
-    .map_err(|error| match error {
-        SnapshotRegionError::Read(error)
-        | SnapshotRegionError::Extent(SnapshotExtentError::Read(error)) => {
-            snapshot_read_error(error)
-        },
-        SnapshotRegionError::Name(error) => error,
-        SnapshotRegionError::ExtentCount => {
-            invalid_transition("commit snapshot extent count overflow")
-        },
-        SnapshotRegionError::Extent(SnapshotExtentError::Invalid) => {
-            invalid_transition("invalid commit snapshot extent")
-        },
-    })?;
-    Ok((
-        region.key,
-        RegionState {
-            length: region.length,
-            extents: region.extents,
-            ..RegionState::default()
-        },
-        region.next,
-    ))
 }
 
 fn snapshot_read_error(error: ReadError) -> io::Error {
