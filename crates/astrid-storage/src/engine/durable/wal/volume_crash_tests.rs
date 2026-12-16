@@ -552,3 +552,85 @@ fn run_hosted_wal_process_cut(path: &std::path::Path, mode: &str) {
         String::from_utf8_lossy(&output.stderr),
     );
 }
+
+#[test]
+fn hosted_wal_recovers_every_prefix_of_retirement_publication() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("astrid.volume");
+    let (volume, engine) = open_volume(&directory);
+    let owner = "alice".to_owned();
+    let (_, seed) = kv_transaction(&owner, None, b"seed");
+    let previous = engine.commit(seed).unwrap().root();
+    let (peer_id, peer) = kv_transaction("bob", None, b"separate owner");
+    let peer_root = engine.commit(peer).unwrap().root();
+    let (expected, _) = kv_transaction(&owner, Some(previous), b"after process cut");
+    engine.close().unwrap();
+    drop(engine);
+    drop(volume);
+
+    run_hosted_wal_process_cut(&source, "published");
+    run_hosted_wal_process_cut(&source, "before-retirement");
+
+    // The first recovery folded the WAL and validated roots, then stopped
+    // before retiring the WAL. Use that exact image as the old commit.
+    let old = std::fs::read(&source).unwrap();
+    let wal = VolumeRegion::new(WAL_FILE).unwrap();
+    let reference = directory.path().join("retired.volume");
+    std::fs::write(&reference, &old).unwrap();
+    let volume = HostedFileVolume::open(&reference).unwrap();
+    assert!(volume.region_len(&wal).unwrap() > 0);
+    volume.set_region_len(&wal, 0).unwrap();
+    volume.sync().unwrap();
+    let retired = std::fs::read(&reference).unwrap();
+    drop(volume);
+
+    let start = old
+        .iter()
+        .zip(&retired)
+        .position(|(before, after)| before != after)
+        .unwrap();
+    assert!(start < old.len() && old.len() < retired.len());
+
+    let cut = directory.path().join("partial-retirement.volume");
+    let mut saw_published_wal = false;
+    let mut saw_retired_wal = false;
+    for end in start..=retired.len() {
+        let mut image = old.clone();
+        image.resize(old.len().max(end), 0);
+        image[start..end].copy_from_slice(&retired[start..end]);
+        std::fs::write(&cut, image).unwrap();
+
+        let opened = HostedFileVolume::open(&cut)
+            .unwrap_or_else(|error| panic!("retirement prefix ending at {end}: {error}"));
+        let wal_len = opened.region_len(&wal).unwrap();
+        saw_published_wal |= wal_len > 0;
+        saw_retired_wal |= wal_len == 0;
+        let volume: Arc<dyn AstridVolume> = opened;
+        let engine = DurableEngine::open_volume(
+            Arc::clone(&volume),
+            TestIdentity,
+            Utf8Codec,
+            limits(),
+            wal_policy(),
+        )
+        .unwrap_or_else(|error| panic!("recover retirement prefix ending at {end}: {error}"));
+        assert_eq!(
+            engine.root(&owner).unwrap().unwrap().commit,
+            expected,
+            "prefix ending at {end}"
+        );
+        assert_eq!(
+            engine.root(&"bob".to_owned()).unwrap(),
+            Some(peer_root),
+            "prefix ending at {end}"
+        );
+        assert!(engine.object(expected).unwrap().is_some());
+        assert!(engine.object(peer_id).unwrap().is_some());
+        assert_eq!(
+            volume.region_len(&wal).unwrap(),
+            0,
+            "prefix ending at {end}"
+        );
+    }
+    assert!(saw_published_wal && saw_retired_wal);
+}
