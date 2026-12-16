@@ -191,8 +191,15 @@ impl HostedFileVolume {
         }
         let recovery = recover::recover_container(&mut file)?;
         if file.metadata()?.len() != recovery.valid_len && !recovery.footer_present {
-            file.set_len(recovery.valid_len)?;
-            file.sync_all()?;
+            file = super::footer::persist_recovered_length(
+                file,
+                recovery.valid_len,
+                |file, length| {
+                    file.set_len(length)?;
+                    Ok(file)
+                },
+                std::fs::File::sync_all,
+            )?;
         }
         let footer_pending = !recovery.footer_present;
         let mut state = ContainerState {

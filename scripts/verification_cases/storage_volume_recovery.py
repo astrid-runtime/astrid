@@ -240,6 +240,12 @@ def consumer_defects():
     )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     yield (
+        "cold volume repair truncates to a different length",
+        footer,
+        lambda s: replace_once(s, "    let shortened=truncate(backing,length)?;",
+                               "    let shortened=truncate(backing,0)?;"),
+    )
+    yield (
         "volume acknowledges the footer without flushing the prepared file",
         footer,
         lambda s: replace_once(s, "    state.confirm(&prepared,flush)", "    Ok(())"),

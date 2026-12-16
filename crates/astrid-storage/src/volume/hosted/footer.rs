@@ -28,6 +28,30 @@ impl FlushState {
     }
 }
 
+/// A cold-open repair returns its backing only after the selected length is flushed.
+pub(super) fn persist_recovered_length<S,E,T,F>(
+    backing:S,length:u64,truncate:T,flush:F,
+) -> (out:Result<S,E>)
+    where T:FnOnce(S,u64)->Result<S,E>, F:FnOnce(&S)->Result<(),E>,
+    requires truncate.requires((backing,length)),
+        forall|shortened:S| truncate.ensures((backing,length),Ok(shortened))
+            ==> #[trigger] flush.requires((&shortened,)),
+    ensures match out {
+        Ok(shortened)=>truncate.ensures((backing,length),Ok(shortened))
+            && flush.ensures((&shortened,),Ok(())),
+        Err(error)=>truncate.ensures((backing,length),Err(error))
+            || (exists|shortened:S| #[trigger] truncate.ensures((backing,length),Ok(shortened))
+                && flush.ensures((&shortened,),Err(error))),
+    },
+{
+    let shortened=truncate(backing,length)?;
+    let flushed=flush(&shortened);
+    flushed?;
+    assert(flushed==Ok(()));
+    assert(flush.ensures((&shortened,),Ok(())));
+    Ok(shortened)
+}
+
 /// A prepared footer must reach the same backing before flush can confirm it.
 pub(super) fn confirm_prepared<S,E,P,F>(
     state:&mut FlushState,backing:S,prepare:P,flush:F,
