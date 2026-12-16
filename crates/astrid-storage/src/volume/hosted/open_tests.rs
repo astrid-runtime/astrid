@@ -145,7 +145,9 @@ fn ordinary_recovery_retains_artifacts_until_active_sync_succeeds() {
     std::fs::write(&staging, b"incomplete staging").unwrap();
     let expected_previous = std::fs::read(&previous).unwrap();
     reclaim::FAIL_DIRECTORY_SYNC.with(|fail| fail.set(true));
-    let error = HostedFileVolume::open(&path).err().expect("open must fail");
+    let Err(error) = HostedFileVolume::open(&path) else {
+        panic!("open must fail");
+    };
     assert_eq!(error.to_string(), "injected directory flush failure");
     assert_eq!(std::fs::read(&previous).unwrap(), expected_previous);
     assert_eq!(std::fs::read(&staging).unwrap(), b"incomplete staging");
