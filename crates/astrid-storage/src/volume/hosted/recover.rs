@@ -479,7 +479,10 @@ fn read_record_name(file: &File, span: &footer::RecordSpan) -> io::Result<Volume
     decode_region_key(&bytes, "non-UTF-8 region name")
 }
 
-fn decode_region_key(bytes: &[u8], utf8_error: &'static str) -> io::Result<VolumeRegion> {
+pub(super) fn decode_region_key(
+    bytes: &[u8],
+    utf8_error: &'static str,
+) -> io::Result<VolumeRegion> {
     region_create::preserve_region_key(
         bytes,
         |name| {

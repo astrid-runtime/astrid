@@ -764,9 +764,7 @@ fn metadata_move_error(error: metadata_wire::MoveReadError<io::Error>) -> io::Er
 }
 
 fn decode_metadata_region(name: &[u8]) -> io::Result<VolumeRegion> {
-    let name = std::str::from_utf8(name)
-        .map_err(|_| invalid_transition("metadata region name is not UTF-8"))?;
-    VolumeRegion::new(name.to_owned())
+    recover::decode_region_key(name, "metadata region name is not UTF-8")
 }
 
 fn invalid_transition(message: &'static str) -> io::Error {

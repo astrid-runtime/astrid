@@ -275,6 +275,27 @@ proof fn move_wire_agrees<'a,K,E,D:Fn(&'a [u8])->Result<K,E>>(
     assert(wire.subrange(5+first,5+first+second) =~= written.destination@);
 }
 
+/// An injective key projection and a byte-preserving successful decode
+/// suffice to recover the original typed key from its emitted bytes.
+proof fn decoded_key_agrees<'a,K,E,D,P>(
+    original:&K,recovered:&K,bytes:&'a [u8],decode:D,project:P,
+)
+    where D:Fn(&'a [u8])->Result<K,E>, P:for<'k> Fn(&'k K)->&'k [u8],
+    requires decode.ensures((bytes,),Ok(*recovered)),
+        exists|encoded:&[u8]| #[trigger] project.ensures((original,),encoded) && encoded@==bytes@,
+        forall|key:&K,name:&'a [u8]| #[trigger] decode.ensures((name,),Ok(*key))
+            ==> exists|encoded:&[u8]| #[trigger] project.ensures((key,),encoded) && encoded@==name@,
+        forall|left:&K,right:&K,l:&[u8],r:&[u8]|
+            #[trigger] project.ensures((left,),l) && #[trigger] project.ensures((right,),r)
+            && l@==r@ ==> *left==*right,
+    ensures *recovered==*original,
+{
+    let encoded=choose|encoded:&[u8]| #[trigger] project.ensures((original,),encoded) && encoded@==bytes@;
+    assert(decode.ensures((bytes,),Ok(*recovered)));
+    let observed=choose|observed:&[u8]| #[trigger] project.ensures((recovered,),observed) && observed@==bytes@;
+    assert(project.ensures((original,),encoded) && project.ensures((recovered,),observed));
+}
+
 pub(super) open spec fn encoded_entry<'a,T,D:Fn(&'a T)->MoveBytes<'a>>(
     item:&'a T,bytes:Seq<u8>,start:int,end:int,describe:D,
 ) -> bool {

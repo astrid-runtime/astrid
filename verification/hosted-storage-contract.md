@@ -191,9 +191,12 @@ round trip through the key and move constructors for each original entry,
 the recovered typed list equals the entire original list in order. The native
 metadata mutation constructor and projection now have checked contracts
 over the operation tag and typed keys. They preserve both keys and choose
-rename for tag 1 and replace for tag 2. Exact byte projection and decode
-for the native key type, acceptance of a complete writer payload and
-linkage to durable recovery remain open. Metadata payloads
+rename for tag 1 and replace for tag 2. Native metadata names now use the same
+checked byte-preserving key decoder as standalone records. A successful
+parse must project back to its exact input bytes. A comparison theorem
+derives key equality from successful byte-preserving decoding and an
+injective key projection. The native projection model, acceptance of a
+complete writer payload and linkage to durable recovery remain open. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained
