@@ -467,6 +467,99 @@ pub(super) open spec fn legacy_region_matches<'a,K,Page,E,N>(
         && name_key.ensures((name,),Ok(key)))
 }
 
+/// Preserve the exact wire name through the native UTF-8 and key conversion.
+pub(super) fn snapshot_name_key<'a,K,E,N,P,M>(
+    name:&'a [u8], parse:N, project:P, mismatch:M,
+) -> (out:Result<K,E>)
+    where N:FnOnce(&'a [u8])->Result<K,E>, P:for<'k> Fn(&'k K)->&'k [u8], M:FnOnce()->E,
+    requires parse.requires((name,)), mismatch.requires(()),
+        forall|key:&K| #[trigger] project.requires((key,)),
+    ensures out matches Ok(key) ==> exists|encoded:&[u8]|
+        #[trigger] project.ensures((&key,),encoded) && encoded@==name@,
+{
+    let key=parse(name)?;
+    let encoded=project(&key);
+    if encoded.len()!=name.len() {
+        return Err(mismatch());
+    }
+    let mut i=0usize;
+    while i<name.len()
+        invariant i<=name.len(), encoded.len()==name.len(), mismatch.requires(()),
+            forall|j:int| 0<=j<i ==> #[trigger] encoded@[j]==name@[j],
+        decreases name.len()-i,
+    {
+        if encoded[i]!=name[i] {
+            return Err(mismatch());
+        }
+        i=i.saturating_add(1);
+    }
+    assert(encoded@ =~= name@);
+    assert(exists|wire:&[u8]| #[trigger] project.ensures((&key,),wire) && wire@==name@);
+    Ok(key)
+}
+
+/// Recover legacy states with a checked, byte-preserving region-key conversion.
+pub(super) fn read_legacy_snapshot_with_names<'a,K:Ord,Page,E,N,P,M>(
+    bytes:&'a [u8],cursor:usize,count:usize,physical_limit:u64,parse:N,project:P,mismatch:M,
+) -> (out:Result<BTreeMap<K,RegionState<Page>>,CatalogueError<SnapshotRegionError<E>>>)
+    where N:Fn(&'a [u8])->Result<K,E>+Copy, P:for<'k> Fn(&'k K)->&'k [u8]+Copy,
+        M:Fn()->E+Copy,
+    requires cursor<=bytes.len(),
+        vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+        forall|name:&'a [u8]| #[trigger] parse.requires((name,)),
+        forall|key:&K| #[trigger] project.requires((key,)),
+        mismatch.requires(()),
+    ensures out matches Ok(regions) ==> exists|keys:Seq<K>,positions:Seq<usize>|
+        #[trigger] legacy_catalogue_preserves_names(bytes@,cursor,count,regions@,keys,positions,project),
+{
+    let convert=|name:&'a [u8]| -> (converted:Result<K,E>)
+        ensures converted matches Ok(key) ==> exists|encoded:&[u8]|
+            #[trigger] project.ensures((&key,),encoded) && encoded@==name@,
+    { snapshot_name_key(name,parse,project,mismatch) };
+    let regions=read_legacy_snapshot_regions(bytes,cursor,count,physical_limit,convert)?;
+    proof {
+        let (keys,positions)=choose|keys:Seq<K>,positions:Seq<usize>|
+            legacy_catalogue_matches(bytes@,cursor,count,regions@,keys,positions,convert);
+        assert forall|i:int| 0<=i<count implies legacy_region_preserves_name(
+            bytes@,positions[i],#[trigger] keys[i],regions@[keys[i]],positions[i+1],project)
+        by {
+            let key=keys[i];
+            let region=regions@[key];
+            let name=choose|name:&'a [u8]|
+                snapshot_region_matches(bytes@,positions[i],positions[i+1],name@,region.length,region.extents@)
+                && convert.ensures((name,),Ok(key));
+            let encoded=choose|encoded:&[u8]| project.ensures((&key,),encoded) && encoded@==name@;
+            assert(snapshot_region_matches(bytes@,positions[i],positions[i+1],encoded@,region.length,region.extents@));
+        }
+        assert(legacy_catalogue_preserves_names(bytes@,cursor,count,regions@,keys,positions,project));
+    }
+    Ok(regions)
+}
+
+pub(super) open spec fn legacy_region_preserves_name<K,Page,P>(
+    bytes:Seq<u8>,at:usize,key:K,region:RegionState<Page>,next:usize,project:P,
+) -> bool
+    where P:for<'k> Fn(&'k K)->&'k [u8],
+{
+    &&& region.root is None && region.base_limit==0
+    &&& (exists|encoded:&[u8]|
+        #[trigger] snapshot_region_matches(bytes,at,next,encoded@,region.length,region.extents@)
+        && project.ensures((&key,),encoded))
+}
+
+pub(super) open spec fn legacy_catalogue_preserves_names<K,Page,P>(
+    bytes:Seq<u8>,cursor:usize,count:usize,regions:Map<K,RegionState<Page>>,keys:Seq<K>,
+    positions:Seq<usize>,project:P,
+) -> bool
+    where P:for<'k> Fn(&'k K)->&'k [u8],
+{
+    keys.len()==count && positions.len()==count+1 && keys.no_duplicates()
+    && positions[0]==cursor && positions[count as int]==bytes.len()
+    && (forall|i:int| 0<=i<count ==> regions.contains_key(#[trigger] keys[i])
+        && legacy_region_preserves_name(bytes,positions[i],keys[i],regions[keys[i]],positions[i+1],project))
+    && (forall|key:K| #[trigger] regions.contains_key(key) ==> keys.contains(key))
+}
+
 /// Restore the concrete state used by production replay from the verified catalogue.
 pub(super) fn read_legacy_snapshot_regions<'a,K:Ord,Page,E,N>(
     bytes:&'a [u8],cursor:usize,count:usize,physical_limit:u64,name_key:N,

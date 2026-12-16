@@ -1,7 +1,7 @@
 //! Canonical legacy extent-map snapshot encoding and validation.
 
 use super::region_create::{
-    CatalogueError, SnapshotExtentError, SnapshotRegionError, read_legacy_snapshot_regions,
+    CatalogueError, SnapshotExtentError, SnapshotRegionError, read_legacy_snapshot_with_names,
     read_snapshot_count,
 };
 use super::{
@@ -80,11 +80,19 @@ pub(super) fn decode_region_snapshot(
     let region_count =
         usize::try_from(read_snapshot_count(payload, &mut cursor).map_err(snapshot_read_error)?)
             .map_err(|_| invalid_transition("commit snapshot region count overflow"))?;
-    read_legacy_snapshot_regions(payload, cursor, region_count, physical_limit, |name| {
-        let name = std::str::from_utf8(name)
-            .map_err(|_| invalid_transition("commit snapshot region is not UTF-8"))?;
-        VolumeRegion::new(name.to_owned())
-    })
+    read_legacy_snapshot_with_names(
+        payload,
+        cursor,
+        region_count,
+        physical_limit,
+        |name| {
+            let name = std::str::from_utf8(name)
+                .map_err(|_| invalid_transition("commit snapshot region is not UTF-8"))?;
+            VolumeRegion::new(name.to_owned())
+        },
+        region_name_bytes,
+        || invalid_transition("commit snapshot region name changed during decoding"),
+    )
     .map_err(|error| match error {
         CatalogueError::Region(error) => match error {
             SnapshotRegionError::Read(error)
@@ -109,4 +117,8 @@ fn snapshot_read_error(error: ReadError) -> io::Error {
         ReadError::Overflow(_) => invalid_transition("snapshot cursor overflow"),
         ReadError::Truncated => invalid_transition("truncated commit snapshot"),
     }
+}
+
+fn region_name_bytes(key: &VolumeRegion) -> &[u8] {
+    key.as_str().as_bytes()
 }
