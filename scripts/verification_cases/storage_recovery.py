@@ -8,6 +8,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume truncate keeps a selected suffix entry",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "        rows.remove(&row.start);\n        if let Some(kept)", "        if let Some(kept)"),
+    )
+    yield (
         "volume overwrite fails to install the new extent",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "    rows.insert(write.start,Extent{logical_end:write.stop,physical_offset:write.physical});\n", ""),
@@ -15,7 +20,7 @@ def consumer_defects():
     yield (
         "volume overwrite keeps the replaced map entry",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
-        lambda s: replace_once(s, "    rows.remove(&row.start);\n", ""),
+        lambda s: replace_once(s, "    rows.remove(&row.start);\n    if let Some(part)=left", "    if let Some(part)=left"),
     )
     yield (
         "volume truncate exposes previously clipped base bytes",

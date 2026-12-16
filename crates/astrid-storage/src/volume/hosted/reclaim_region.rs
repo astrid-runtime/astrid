@@ -105,7 +105,7 @@ pub(super) open spec fn disjoint(left:ReadExtent,right:ReadExtent) -> bool {
 }
 
 /// Keep a row's original physical prefix below the new region length.
-pub(super) fn truncate_extent(row:ReadExtent,length:u64) -> (out:Option<ReadExtent>)
+fn truncate_extent(row:ReadExtent,length:u64) -> (out:Option<ReadExtent>)
     requires row.start<row.stop,
     ensures out.is_some()==(row.start<length),
         out matches Some(kept) ==> kept.start==row.start && kept.physical==row.physical
@@ -116,6 +116,50 @@ pub(super) fn truncate_extent(row:ReadExtent,length:u64) -> (out:Option<ReadExte
         None
     } else {
         Some(ReadExtent{start:row.start,stop:row.stop.min(length),physical:row.physical})
+    }
+}
+
+pub(super) open spec fn truncated_prefix(
+    initial:Map<u64,Extent>,selected:Seq<ReadExtent>,count:nat,length:u64,
+) -> Map<u64,Extent>
+    recommends count<=selected.len(),
+    decreases count,
+{
+    if count==0 { initial } else {
+        let row=selected[count-1];
+        let prior=truncated_prefix(initial,selected,(count-1) as nat,length).remove(row.start);
+        if row.start>=length { prior } else {
+            prior.insert(row.start,Extent{
+                logical_end:if row.stop<length {row.stop} else {length},
+                physical_offset:row.physical,
+            })
+        }
+    }
+}
+
+/// Remove the selected suffix entries and retain only their clipped prefixes.
+pub(super) fn truncate_selected(rows:&mut BTreeMap<u64,Extent>,selected:&[ReadExtent],length:u64)
+    requires vstd::std_specs::btree::btree_map_inv(old(rows)), vstd::laws_cmp::obeys_cmp::<u64>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        forall|i:int| 0<=i<selected.len() ==> (#[trigger] selected@[i]).start<selected@[i].stop,
+    ensures vstd::std_specs::btree::btree_map_inv(final(rows)),
+        final(rows)@==truncated_prefix(old(rows)@,selected@,selected.len() as nat,length),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut index=0usize;
+    while index<selected.len()
+        invariant index<=selected.len(), vstd::std_specs::btree::btree_map_inv(rows),
+            vstd::laws_cmp::obeys_cmp::<u64>(),vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+            forall|i:int| 0<=i<selected.len() ==> (#[trigger] selected@[i]).start<selected@[i].stop,
+            rows@==truncated_prefix(old(rows)@,selected@,index as nat,length),
+        decreases selected.len()-index,
+    {
+        let row=selected[index];
+        rows.remove(&row.start);
+        if let Some(kept)=truncate_extent(row,length) {
+            rows.insert(kept.start,Extent{logical_end:kept.stop,physical_offset:kept.physical});
+        }
+        index=index.saturating_add(1);
     }
 }
 
