@@ -8,6 +8,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume overwrite keeps the replaced map entry",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "    rows.remove(&row.start);\n", ""),
+    )
+    yield (
         "volume truncate exposes previously clipped base bytes",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "    base.min(length)\n", "    base.max(length)\n"),

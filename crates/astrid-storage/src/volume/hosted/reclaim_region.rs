@@ -1,4 +1,5 @@
 //! Bind a reclaimed region's destination extent to its streamed copy.
+use std::collections::BTreeMap;
 use vstd::prelude::*;
 
 verus! {
@@ -8,6 +9,45 @@ pub(super) struct ReadExtent {
     pub(super) start:u64,
     pub(super) stop:u64,
     pub(super) physical:u64,
+}
+
+#[derive(Clone,Copy,Debug)]
+pub(super) struct Extent {
+    pub(super) logical_end:u64,
+    pub(super) physical_offset:u64,
+}
+
+pub(super) open spec fn insert_fragment(rows:Map<u64,Extent>,part:Option<ReadExtent>) -> Map<u64,Extent> {
+    match part {
+        None=>rows,
+        Some(r)=>rows.insert(r.start,Extent{logical_end:r.stop,physical_offset:r.physical}),
+    }
+}
+
+/// Replace one old entry with precisely its surviving fragments.
+pub(super) fn replace_extent(rows:&mut BTreeMap<u64,Extent>,row:ReadExtent,start:u64,end:u64)
+    requires vstd::std_specs::btree::btree_map_inv(old(rows)), vstd::laws_cmp::obeys_cmp::<u64>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+        row.start<end, start<row.stop, start<end,
+    ensures vstd::std_specs::btree::btree_map_inv(final(rows)),
+        final(rows)@==insert_fragment(insert_fragment(old(rows)@.remove(row.start),
+            if row.start<start {Some(ReadExtent{start:row.start,stop:start,physical:row.physical})}
+            else {None}),
+            if end<row.stop {Some(ReadExtent{start:end,stop:row.stop,
+                physical: if row.physical as int+end-row.start<=u64::MAX {
+                    (row.physical as int+end-row.start) as u64
+                } else {u64::MAX}})}
+            else {None}),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let (left,right)=split_overlay(row,start,end);
+    rows.remove(&row.start);
+    if let Some(part)=left {
+        rows.insert(part.start,Extent{logical_end:part.stop,physical_offset:part.physical});
+    }
+    if let Some(part)=right {
+        rows.insert(part.start,Extent{logical_end:part.stop,physical_offset:part.physical});
+    }
 }
 
 pub(super) open spec fn covers(row:ReadExtent,at:int) -> bool {

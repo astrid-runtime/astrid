@@ -31,6 +31,7 @@ mod region_io;
 mod stream;
 
 use footer::FlushState;
+use reclaim_region::Extent;
 
 const VOLUME_MAGIC: [u8; 8] = *b"ASTVOL1\0";
 const RECORD_MAGIC: [u8; 8] = *b"ASTREG1\0";
@@ -41,12 +42,6 @@ const _: () = assert!(RECORD_FIXED_BYTES > recover::FOOTER_BYTES);
 const MAX_METADATA_MUTATIONS: usize = 1_024;
 const METADATA_TRANSACTION_REGION: &str = "system/volume-metadata-transaction";
 const COMMIT_REGION: &str = "system/volume-commit";
-
-#[derive(Clone, Copy, Debug)]
-struct Extent {
-    logical_end: u64,
-    physical_offset: u64,
-}
 
 struct AppendedRecord {
     payload_offset: u64,
@@ -858,8 +853,8 @@ fn overlay_extent(extents: &mut BTreeMap<u64, Extent>, start: u64, end: u64, phy
         .map(|(offset, extent)| (*offset, *extent))
         .collect::<Vec<_>>();
     for (offset, extent) in overlapping {
-        extents.remove(&offset);
-        let (left, right) = reclaim_region::split_overlay(
+        reclaim_region::replace_extent(
+            extents,
             reclaim_region::ReadExtent {
                 start: offset,
                 stop: extent.logical_end,
@@ -868,15 +863,6 @@ fn overlay_extent(extents: &mut BTreeMap<u64, Extent>, start: u64, end: u64, phy
             start,
             end,
         );
-        for part in left.into_iter().chain(right) {
-            extents.insert(
-                part.start,
-                Extent {
-                    logical_end: part.stop,
-                    physical_offset: part.physical,
-                },
-            );
-        }
     }
     extents.insert(
         start,
