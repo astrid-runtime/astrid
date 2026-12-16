@@ -22,3 +22,6 @@ mod hosted_volume_region_move;
 
 #[path = "../crates/astrid-storage/src/volume/hosted/metadata_wire.rs"]
 mod hosted_volume_metadata_wire;
+
+#[path = "../crates/astrid-storage/src/volume/metadata_mutation.rs"]
+mod hosted_volume_metadata_mutation;

@@ -663,20 +663,11 @@ fn preflight_metadata_mutations<T>(
 }
 
 fn metadata_move_step(mutation: &VolumeMetadataMutation) -> region_move::MoveStep<VolumeRegion> {
-    let (source, destination, replace) = match mutation {
-        VolumeMetadataMutation::Rename {
-            source,
-            destination,
-        } => (source, destination, false),
-        VolumeMetadataMutation::Replace {
-            source,
-            destination,
-        } => (source, destination, true),
-    };
+    let (kind, source, destination) = mutation.fields();
     region_move::MoveStep {
         source: source.clone(),
         destination: destination.clone(),
-        replace,
+        replace: kind == 2,
     }
 }
 
@@ -704,16 +695,7 @@ fn apply_metadata_mutations<T>(
 
 fn encode_metadata_mutations(mutations: &[VolumeMetadataMutation]) -> io::Result<Vec<u8>> {
     metadata_wire::write_transaction(mutations, |mutation| {
-        let (kind, source, destination) = match mutation {
-            VolumeMetadataMutation::Rename {
-                source,
-                destination,
-            } => (1, source, destination),
-            VolumeMetadataMutation::Replace {
-                source,
-                destination,
-            } => (2, source, destination),
-        };
+        let (kind, source, destination) = mutation.fields();
         metadata_wire::MoveBytes {
             kind,
             source: source.as_str().as_bytes(),
@@ -735,16 +717,9 @@ fn decode_metadata_mutations(bytes: &[u8]) -> io::Result<Vec<VolumeMetadataMutat
         bytes,
         MAX_METADATA_MUTATIONS,
         decode_metadata_region,
-        |kind, source, destination| match kind {
-            1 => Ok(VolumeMetadataMutation::Rename {
-                source,
-                destination,
-            }),
-            2 => Ok(VolumeMetadataMutation::Replace {
-                source,
-                destination,
-            }),
-            _ => Err(invalid_transition("unknown metadata transaction mutation")),
+        |kind, source, destination| {
+            VolumeMetadataMutation::from_fields(kind, source, destination)
+                .ok_or_else(|| invalid_transition("unknown metadata transaction mutation"))
         },
     )
     .map_err(|error| match error {

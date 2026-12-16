@@ -64,24 +64,8 @@ impl VolumeRegion {
     }
 }
 
-/// One path-free namespace mutation committed as part of a volume transaction.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum VolumeMetadataMutation {
-    /// Move `source` to an absent `destination`.
-    Rename {
-        /// Existing region to move.
-        source: VolumeRegion,
-        /// Absent name that becomes current.
-        destination: VolumeRegion,
-    },
-    /// Move `source` over an existing `destination`.
-    Replace {
-        /// Existing prepared region to move.
-        source: VolumeRegion,
-        /// Existing current name to replace.
-        destination: VolumeRegion,
-    },
-}
+mod metadata_mutation;
+pub use metadata_mutation::VolumeMetadataMutation;
 
 /// Minimal durable media contract required by the Astrid store.
 ///

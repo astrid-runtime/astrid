@@ -408,6 +408,12 @@ def consumer_defects():
         lambda s: replace_once(s, "    if cursor!=bytes.len() {\n        return Err(TransactionReadError::Trailing);\n    }\n", ""),
     )
     yield (
+        "volume metadata constructor swaps the source and destination",
+        Path("crates/astrid-storage/src/volume/metadata_mutation.rs"),
+        lambda s: replace_once(s, "            1=>Some(Self::Rename {source,destination}),",
+                               "            1=>Some(Self::Rename {source:destination,destination:source}),"),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",

@@ -188,8 +188,12 @@ recovers the original tag and name bytes. The corresponding transaction
 theorem aligns every reader and writer cursor by induction from the shared
 count boundary. Given matching successful traces of the same length and a
 round trip through the key and move constructors for each original entry,
-the recovered typed list equals the entire original list in order. Native
-callback refinement and linkage to durable recovery remain open. Metadata payloads
+the recovered typed list equals the entire original list in order. The native
+metadata mutation constructor and projection now have checked contracts
+over the operation tag and typed keys. They preserve both keys and choose
+rename for tag 1 and replace for tag 2. Exact byte projection and decode
+for the native key type, acceptance of a complete writer payload and
+linkage to durable recovery remain open. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained
