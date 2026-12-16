@@ -80,6 +80,25 @@ pub(super) fn load_checkpoint<H,P,V,E,R,D>(
     Ok(Some(value))
 }
 
+/// Read the declared payload and release it only after the same bytes are authenticated.
+pub(super) fn read_checked_payload<E,R,V>(
+    offset:u64,length:usize,read:R,verify:V,
+) -> (out:Result<Vec<u8>,E>)
+    where R:FnOnce(u64,usize)->Result<Vec<u8>,E>, V:FnOnce(&Vec<u8>)->Result<(),E>,
+    requires read.requires((offset,length)),
+        forall|buf:Vec<u8>| read.ensures((offset,length),Ok(buf)) ==>
+            buf.len()==length && #[trigger] verify.requires((&buf,)),
+    ensures out matches Ok(payload) ==> payload.len()==length
+        && read.ensures((offset,length),Ok(payload))
+        && verify.ensures((&payload,),Ok(())),
+{
+    let payload=read(offset,length)?;
+    let verified=verify(&payload);
+    verified?;
+    assert(verified==Ok(()));
+    Ok(payload)
+}
+
 pub(super) trait Output {
     type Error;
     spec fn image(&self) -> Seq<u8>;

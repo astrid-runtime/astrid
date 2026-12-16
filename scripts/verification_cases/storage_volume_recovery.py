@@ -235,6 +235,13 @@ def consumer_defects():
     )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     yield (
+        "volume recovery releases record bytes without checking the checksum",
+        footer,
+        lambda s: replace_once(s,
+            "    let verified=verify(&payload);\n    verified?;\n    assert(verified==Ok(()));\n",
+            ""),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",
