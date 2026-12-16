@@ -182,8 +182,10 @@ account for the payload exactly, with each frame tied to the descriptor of
 the corresponding input move. The reader trace
 also retains, for each constructed move, the precise source and
 destination slices supplied to its key decoder and their associated typed
-values. Comparing the writer and reader traces and proving callback round
-trips remain open. Metadata payloads
+values. A one-move comparison now proves that a successful reader
+at the matching writer offset consumes the exact encoded frame and
+recovers the original tag and name bytes. Comparing whole traces and
+proving the typed callback round trip remain open. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained
