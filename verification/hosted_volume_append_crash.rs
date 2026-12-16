@@ -1,7 +1,8 @@
 //! Byte-retention obligations at in-place append and footer crash cuts.
 
-use crate::hosted_volume_footer::WIDTH;
+use crate::hosted_volume_footer::{Boundary, MAGIC, WIDTH, admit, eof_footer_offset, read_footer_bytes};
 use crate::hosted_volume_record::overlay_record;
+use crate::positional_read::Media;
 use crate::storage_fields;
 use vstd::prelude::*;
 
@@ -80,6 +81,58 @@ pub(crate) proof fn append_footer_cut_keeps_checkpoint_in_records<R,E,H>(
     crate::hosted_volume_footer::retained_footer_keeps_checkpoint_in_records(
         written,observed,record_end,physical_len,first,read_at,hash,eof_read,
     );
+}
+
+/// A synchronized footer selects the committed checkpoint from the exact
+/// retained EOF. An I/O failure still prevents recovery from that footer.
+pub(crate) fn synced_append_footer<M:Media,H>(
+    media:&M,physical_len:u64,first:u64,expected:&Boundary,encoded:&[u8;32],digest:&[u8;32],hash:H,
+) -> (out:Result<Option<Boundary>,crate::positional_read::Error<M::Error>>)
+    where H:FnOnce(&[u8;32])->[u8;32],
+    requires physical_len==media.image().len(), expected.end as int+WIDTH==physical_len,
+        first<=expected.checkpoint<expected.end,
+        encoded@==MAGIC@+expected.fields(),
+        storage_fields::at(media.image(),expected.end as int,encoded@+digest@),
+        forall|prefix:&[u8;32]| #[trigger] hash.requires((prefix,)),
+        hash.ensures((encoded,),*digest),
+        forall|other:[u8;32],sum:[u8;32]| #[trigger] hash.ensures((&other,),sum)
+            && other@==encoded@ ==> sum@==digest@,
+    ensures out matches Ok(found) ==> found matches Some(boundary)
+        && boundary.end==expected.end && boundary.checkpoint==expected.checkpoint
+        && boundary.sequence==expected.sequence,
+{
+    let Some(at)=eof_footer_offset(physical_len) else { assert(false); return Ok(None); };
+    assert(at==expected.end);
+    let bytes=read_footer_bytes(media,at)?;
+    assert(bytes@==encoded@+digest@);
+    Ok(admit(&bytes,at,first,hash))
+}
+
+/// Specialize the synchronized EOF reader to the append cut and exact footer.
+pub(crate) fn recover_synced_append<M:Media,H>(
+    media:&M,physical_len:u64,before:Ghost<Seq<u8>>,start:u64,record:Ghost<Seq<u8>>,
+    first:u64,expected:&Boundary,encoded:&[u8;32],digest:&[u8;32],hash:H,
+) -> (out:Result<Option<Boundary>,crate::positional_read::Error<M::Error>>)
+    where H:FnOnce(&[u8;32])->[u8;32],
+    requires start<=before@.len(), expected.end as int==start as int+record@.len(),
+        physical_len==media.image().len(), first<=expected.checkpoint<expected.end,
+        encoded@==MAGIC@+expected.fields(),
+        retained_at_append_cut(AppendCut::FooterSynced,before@.take(start as int),
+            overlay_record(before@,start as int,record@).take(expected.end as int),encoded@+digest@,media.image()),
+        forall|prefix:&[u8;32]| #[trigger] hash.requires((prefix,)),
+        hash.ensures((encoded,),*digest),
+        forall|other:[u8;32],sum:[u8;32]| #[trigger] hash.ensures((&other,),sum)
+            && other@==encoded@ ==> sum@==digest@,
+    ensures out matches Ok(found) ==> found matches Some(boundary)
+        && boundary.end==expected.end && boundary.checkpoint==expected.checkpoint
+        && boundary.sequence==expected.sequence && storage_fields::at(media.image(),start as int,record@),
+{
+    proof {
+        append_cut_preserves_record_bytes(AppendCut::FooterSynced,before@,start as int,record@,
+            encoded@+digest@,media.image());
+        assert(media.image().subrange(expected.end as int,physical_len as int) =~= encoded@+digest@);
+    }
+    synced_append_footer(media,physical_len,first,expected,encoded,digest,hash)
 }
 
 /// A retry starts at or beyond the acknowledged record. Induct through

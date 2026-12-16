@@ -232,7 +232,10 @@ and a cut after footer sync. Under the respective platform retention contracts,
 the old prefix survives all three, the new record survives either post-barrier
 cut, and a completed footer sync retains the exact committed EOF. An admitted
 footer after an interrupted footer write can only select checkpoint bytes
-within the retained record prefix. Repeated interrupted appends preserve an
+within the retained record prefix. At a synchronized EOF, the production
+positioned reader and footer admission recover exactly the committed
+checkpoint position, end and sequence, given successful I/O and the hash
+contract. Repeated interrupted appends preserve an
 acknowledged prefix if each retry starts beyond it. The native file adapter
 and crash evidence still have to establish those retention contracts.
 Metadata payloads
