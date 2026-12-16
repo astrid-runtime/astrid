@@ -220,6 +220,41 @@ pub(crate) proof fn append_retries_preserve_acknowledged_prefix(
     }
 }
 
+/// Once fallback recovery has applied the acknowledged Commit, any
+/// further applied records retain or advance that repair frontier.
+pub(crate) proof fn applied_suffix_preserves_commit_frontier(
+    acknowledged:u64,frontiers:Seq<(u64,u64)>,progress:Seq<crate::hosted_volume_footer::RecordProgress>,commits:Seq<bool>,
+)
+    requires frontiers.len()==progress.len()+1, commits.len()==progress.len(),
+        acknowledged<=frontiers[0].0,
+        forall|i:int| 0<=i<progress.len() ==> frontiers[i].0<=(#[trigger] progress[i]).end,
+        forall|i:int| 0<=i<progress.len() ==> #[trigger] crate::hosted_volume_footer::advance_commit_frontier.ensures(
+            (frontiers[i],&progress[i],commits[i]),frontiers[i+1]),
+    ensures acknowledged<=frontiers.last().0,
+    decreases progress.len(),
+{
+    if progress.len()>0 {
+        let last=progress.len()-1;
+        let prior=frontiers.drop_last();
+        let prefix=progress.drop_last();
+        let flags=commits.drop_last();
+        assert forall|i:int| 0<=i<prefix.len() implies prior[i].0<=(#[trigger] prefix[i]).end by {
+            assert(prior[i]==frontiers[i] && prefix[i]==progress[i]);
+        }
+        assert forall|i:int| 0<=i<prefix.len() implies
+            #[trigger] crate::hosted_volume_footer::advance_commit_frontier.ensures(
+                (prior[i],&prefix[i],flags[i]),prior[i+1]) by {
+            assert(prior[i]==frontiers[i] && prior[i+1]==frontiers[i+1]);
+            assert(prefix[i]==progress[i] && flags[i]==commits[i]);
+        }
+        applied_suffix_preserves_commit_frontier(acknowledged,prior,prefix,flags);
+        assert(prior.last()==frontiers[last]);
+        assert(crate::hosted_volume_footer::advance_commit_frontier.ensures(
+            (frontiers[last],&progress[last],commits[last]),frontiers[last+1]));
+        assert(frontiers.last()==frontiers[last+1]);
+    }
+}
+
 /// A cold-open repair may shorten at the selected committed boundary and
 /// retry footer publication there. On a completed truncate barrier the
 /// recovered image is exactly the selected prefix. An interruption before

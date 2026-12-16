@@ -174,6 +174,16 @@ pub(super) fn recover_record_progress(
 
 pub(super) enum ProgressError { Sequence, Offset }
 
+/// Advance the committed frontier only after an applied Commit record.
+pub(super) fn advance_commit_frontier(
+    previous:(u64,u64),progress:&RecordProgress,is_commit:bool,
+) -> (out:(u64,u64))
+    ensures out == (if is_commit { (progress.end,progress.sequence) } else { previous }),
+        previous.0<=progress.end ==> previous.0<=out.0<=progress.end,
+{
+    if is_commit { (progress.end,progress.sequence) } else { previous }
+}
+
 /// Release the scanned namespace only at the last commit. A tail requires
 /// reopening precisely the committed prefix before any namespace is returned.
 pub(super) fn select_committed_namespace<T,E,R>(

@@ -94,6 +94,14 @@ and the exact tested commit and tool versions. The runner reports kernel,
 mount options and replay entry numbers. The formal verification workflow
 runs this on a Linux runner and retains the resulting trace and log for
 the tested run. Replay checks cover the logged ordering and chosen cuts.
+Fallback header recovery uses a checked frontier update after successful
+application of each record. A Commit installs its exact end and sequence.
+Other operations preserve the previous pair. The suffix proof shows that
+once recovery applies the acknowledged Commit, any finite sequence of
+further applied records whose ends stay at or beyond the frontier cannot
+lower the eventual repair bound. Recovery still has to establish that it
+reaches that Commit from the retained physical image.
+
 The repair-cut induction preserves the acknowledged record prefix through
 any finite sequence of interrupted truncations and footer writes, assuming
 each repair selects an end at or beyond that prefix and the retained image

@@ -246,16 +246,18 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
         apply_record(file, &mut regions, &header, payload.as_deref())?;
         sequence = progress.sequence;
         offset = progress.end;
-        if header.operation == Operation::Commit {
-            committed_sequence = sequence;
-            committed_offset = offset;
-            if let Some(payload) = payload.as_ref().filter(|bytes| !bytes.is_empty()) {
-                checkpoint_format = index::checkpoint_format(payload);
-                last_commit_offset = offset
-                    .checked_sub(header.total_len)
-                    .ok_or_else(|| io::Error::other("volume commit offset underflow"))?;
-                last_snapshot_end = offset;
-            }
+        let is_commit = header.operation == Operation::Commit;
+        (committed_offset, committed_sequence) = footer::advance_commit_frontier(
+            (committed_offset, committed_sequence),
+            &progress,
+            is_commit,
+        );
+        if is_commit && let Some(payload) = payload.as_ref().filter(|bytes| !bytes.is_empty()) {
+            checkpoint_format = index::checkpoint_format(payload);
+            last_commit_offset = offset
+                .checked_sub(header.total_len)
+                .ok_or_else(|| io::Error::other("volume commit offset underflow"))?;
+            last_snapshot_end = offset;
         }
     }
     Ok(Recovery {

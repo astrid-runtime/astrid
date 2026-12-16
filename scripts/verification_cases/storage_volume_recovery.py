@@ -283,6 +283,13 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume header scan moves its committed frontier on a non-commit record",
+        Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
+        lambda s: replace_once(s,
+                               "if is_commit { (progress.end,progress.sequence) } else { previous }\n}",
+                               "(progress.end,progress.sequence)\n}"),
+    )
+    yield (
         "volume repair truncate can discard previously acknowledged bytes",
         Path("verification/hosted_volume_append_crash.rs"),
         lambda s: replace_once(s, "RepairCut::Truncating=>retains_prefix(observed,records)",
