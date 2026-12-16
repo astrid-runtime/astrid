@@ -223,4 +223,100 @@ pub(super) fn append_move(output:&mut Vec<u8>,entry:&MoveBytes<'_>) -> (out:Opti
     Some(())
 }
 
+pub(super) enum TransactionWriteError { Count, Name }
+
+pub(super) open spec fn move_encoding(entry:&MoveBytes<'_>) -> Seq<u8> {
+    seq![entry.kind]
+        + vstd::bytes::spec_u64_to_le_bytes(entry.source.len() as u64).take(2)+entry.source@
+        + vstd::bytes::spec_u64_to_le_bytes(entry.destination.len() as u64).take(2)+entry.destination@
+}
+
+pub(super) open spec fn encoded_entry<'a,T,D:Fn(&'a T)->MoveBytes<'a>>(
+    item:&'a T,bytes:Seq<u8>,start:int,end:int,describe:D,
+) -> bool {
+    exists|entry:MoveBytes<'a>| #[trigger] describe.ensures((item,),entry)
+        && end==start+move_encoding(&entry).len()
+        && storage_fields::at(bytes,start,move_encoding(&entry))
+}
+
+pub(super) open spec fn encoding_trace<'a,T:'a,D:Fn(&'a T)->MoveBytes<'a>>(
+    entries:Seq<T>,bytes:Seq<u8>,ends:Seq<int>,describe:D,
+) -> bool {
+    &&& ends.len()>0 && ends[0]==2 && ends.len()<=entries.len()+1
+    &&& ends.last()==bytes.len()
+    &&& storage_fields::at(bytes,0,vstd::bytes::spec_u64_to_le_bytes(entries.len() as u64).take(2))
+    &&& forall|i:int| 0<=i<ends.len()-1 ==>
+        #[trigger] encoded_entry(&entries[i],bytes,ends[i],ends[i+1],describe)
+}
+
+/// Write the count and the complete ordered list of move frames.
+pub(super) fn write_transaction<'a,T,D>(entries:&'a [T],describe:D)
+    -> (out:Result<(Vec<u8>,Ghost<Seq<int>>),TransactionWriteError>)
+    where D:Fn(&'a T)->MoveBytes<'a>,
+    requires forall|item:&'a T| #[trigger] describe.requires((item,)),
+    ensures out matches Ok((bytes,ends)) ==> entries.len()<=u16::MAX
+        && encoding_trace(entries@,bytes@,ends@,describe)
+        && ends@.len()==entries.len()+1,
+{
+    let Ok(count)=u16::try_from(entries.len()) else { return Err(TransactionWriteError::Count); };
+    assert(entries.len()<=u16::MAX && entries.len()==count);
+    let encoded=crate::storage_words::little_endian(u64::from(count));
+    let mut bytes=Vec::new();
+    bytes.extend_from_slice(&encoded[..2]);
+    assert(bytes.len()==2);
+    assert(bytes@ =~= vstd::bytes::spec_u64_to_le_bytes(entries.len() as u64).take(2));
+    assert(bytes@.subrange(0,2) =~= bytes@);
+    assert(storage_fields::at(bytes@,0,vstd::bytes::spec_u64_to_le_bytes(entries.len() as u64).take(2)));
+    assert(bytes@.subrange(0,2)==vstd::bytes::spec_u64_to_le_bytes(entries.len() as u64).take(2));
+    let ghost mut ends=seq![2int];
+    assert(encoding_trace(entries@,bytes@,ends,describe));
+    let mut index=0usize;
+    while index<entries.len()
+        invariant index<=entries.len(), entries.len()==count,
+            bytes.len()>=2,
+            bytes@.subrange(0,2)==vstd::bytes::spec_u64_to_le_bytes(entries.len() as u64).take(2),
+            ends.len()==index+1, encoding_trace(entries@,bytes@,ends,describe),
+            forall|item:&'a T| #[trigger] describe.requires((item,)),
+        decreases entries.len()-index,
+    {
+        let entry=describe(&entries[index]);
+        let ghost prefix=bytes@;
+        if append_move(&mut bytes,&entry).is_none() {
+            return Err(TransactionWriteError::Name);
+        }
+        proof {
+            let prior=ends;
+            ends=ends.push(bytes.len() as int);
+            assert(bytes@==prefix+move_encoding(&entry));
+            assert(storage_fields::at(prefix,0,vstd::bytes::spec_u64_to_le_bytes(entries.len() as u64).take(2)));
+            assert(bytes@.len()>=2);
+            assert(prefix.subrange(0,2)==vstd::bytes::spec_u64_to_le_bytes(entries.len() as u64).take(2));
+            assert(bytes@.subrange(0,2) =~= prefix.subrange(0,2));
+            assert(storage_fields::at(bytes@,0,vstd::bytes::spec_u64_to_le_bytes(entries.len() as u64).take(2)));
+            assert forall|i:int| 0<=i<ends.len()-1 implies
+                #[trigger] encoded_entry(&entries@[i],bytes@,ends[i],ends[i+1],describe) by {
+                if i<index {
+                    assert(ends[i]==prior[i] && ends[i+1]==prior[i+1]);
+                    assert(encoded_entry(&entries@[i],prefix,prior[i],prior[i+1],describe));
+                    let old_entry=choose|old_entry:MoveBytes<'a>|
+                        #[trigger] describe.ensures((&entries@[i],),old_entry)
+                        && prior[i+1]==prior[i]+move_encoding(&old_entry).len()
+                        && storage_fields::at(prefix,prior[i],move_encoding(&old_entry));
+                    assert(bytes@.subrange(ends[i],ends[i+1]) =~= prefix.subrange(ends[i],ends[i+1]));
+                    assert(storage_fields::at(bytes@,ends[i],move_encoding(&old_entry)));
+                } else {
+                    assert(ends[i]==prefix.len());
+                    assert(bytes@.subrange(ends[i],ends[i+1]) =~= move_encoding(&entry));
+                    assert(describe.ensures((&entries@[i],),entry));
+                    assert(storage_fields::at(bytes@,ends[i],move_encoding(&entry)));
+                }
+            }
+        }
+        index=index.saturating_add(1);
+    }
+    assert(encoding_trace(entries@,bytes@,ends,describe));
+    assert(entries.len()<=u16::MAX);
+    Ok((bytes,Ghost(ends)))
+}
+
 }

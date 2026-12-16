@@ -176,8 +176,11 @@ It retains the original source-before-destination validation order.
 The production transaction reader now returns exactly the declared
 positive count within the configured limit. Its proof tracks increasing
 record boundaries, one constructed move at each wire tag, and complete
-consumption of the payload. Trailing bytes cause refusal. The complete
-writer-to-reader correspondence for the typed operation list remains open. Metadata payloads
+consumption of the payload. Trailing bytes cause refusal. The production
+writer now proves that the emitted count and complete ordered sequence
+account for the payload exactly, with each frame tied to the descriptor of
+the corresponding input move. Comparing that writer trace with the typed
+reader trace and proving callback round trips remain open. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

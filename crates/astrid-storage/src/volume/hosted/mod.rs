@@ -703,34 +703,31 @@ fn apply_metadata_mutations<T>(
 }
 
 fn encode_metadata_mutations(mutations: &[VolumeMetadataMutation]) -> io::Result<Vec<u8>> {
-    let count = u16::try_from(mutations.len())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too many metadata mutations"))?;
-    let mut output = Vec::new();
-    output.extend_from_slice(&count.to_le_bytes());
-    for mutation in mutations {
+    metadata_wire::write_transaction(mutations, |mutation| {
         let (kind, source, destination) = match mutation {
             VolumeMetadataMutation::Rename {
                 source,
                 destination,
-            } => (1_u8, source, destination),
+            } => (1, source, destination),
             VolumeMetadataMutation::Replace {
                 source,
                 destination,
-            } => (2_u8, source, destination),
+            } => (2, source, destination),
         };
-        metadata_wire::append_move(
-            &mut output,
-            &metadata_wire::MoveBytes {
-                kind,
-                source: source.as_str().as_bytes(),
-                destination: destination.as_str().as_bytes(),
-            },
-        )
-        .ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "metadata region name too long")
-        })?;
-    }
-    Ok(output)
+        metadata_wire::MoveBytes {
+            kind,
+            source: source.as_str().as_bytes(),
+            destination: destination.as_str().as_bytes(),
+        }
+    })
+    .map(|(bytes, _)| bytes)
+    .map_err(|error| {
+        let message = match error {
+            metadata_wire::TransactionWriteError::Count => "too many metadata mutations",
+            metadata_wire::TransactionWriteError::Name => "metadata region name too long",
+        };
+        io::Error::new(io::ErrorKind::InvalidInput, message)
+    })
 }
 
 fn decode_metadata_mutations(bytes: &[u8]) -> io::Result<Vec<VolumeMetadataMutation>> {
