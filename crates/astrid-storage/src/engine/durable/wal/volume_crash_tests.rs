@@ -584,6 +584,21 @@ fn hosted_wal_recovers_every_prefix_of_retirement_publication() {
     let retired = std::fs::read(&reference).unwrap();
     drop(volume);
 
+    let footer_start = retired
+        .windows(b"ASTFTR1\0".len())
+        .rposition(|window| window == b"ASTFTR1\0")
+        .expect("retirement image has a footer");
+    let mut footer_first = old.clone();
+    footer_first.resize(retired.len(), 0);
+    footer_first[footer_start..].copy_from_slice(&retired[footer_start..]);
+
+    let reordered = directory.path().join("retirement-footer-first.volume");
+    std::fs::write(&reordered, &footer_first).unwrap();
+    let error = HostedFileVolume::open(&reordered)
+        .expect_err("the new footer cannot authenticate the missing retirement records");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(std::fs::read(&reordered).unwrap(), footer_first);
+
     let start = old
         .iter()
         .zip(&retired)
