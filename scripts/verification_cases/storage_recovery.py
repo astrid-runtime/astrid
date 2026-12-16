@@ -8,6 +8,12 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume overwrite loses the retained suffix position",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "physical:row.physical.saturating_add(end.saturating_sub(row.start))",
+                               "physical:row.physical"),
+    )
+    yield (
         "volume overlay selection drops an overlapping extent",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "if row.start<end && row.stop>offset {\n        rows.push(row);",

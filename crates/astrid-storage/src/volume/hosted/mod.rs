@@ -859,23 +859,21 @@ fn overlay_extent(extents: &mut BTreeMap<u64, Extent>, start: u64, end: u64, phy
         .collect::<Vec<_>>();
     for (offset, extent) in overlapping {
         extents.remove(&offset);
-        if offset < start {
+        let (left, right) = reclaim_region::split_overlay(
+            reclaim_region::ReadExtent {
+                start: offset,
+                stop: extent.logical_end,
+                physical: extent.physical_offset,
+            },
+            start,
+            end,
+        );
+        for part in left.into_iter().chain(right) {
             extents.insert(
-                offset,
+                part.start,
                 Extent {
-                    logical_end: start,
-                    physical_offset: extent.physical_offset,
-                },
-            );
-        }
-        if extent.logical_end > end {
-            extents.insert(
-                end,
-                Extent {
-                    logical_end: extent.logical_end,
-                    physical_offset: extent
-                        .physical_offset
-                        .saturating_add(end.saturating_sub(offset)),
+                    logical_end: part.stop,
+                    physical_offset: part.physical,
                 },
             );
         }

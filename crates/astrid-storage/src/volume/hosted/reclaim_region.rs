@@ -10,6 +10,31 @@ pub(super) struct ReadExtent {
     pub(super) physical:u64,
 }
 
+/// Retain precisely the old fragments outside an overriding write.
+pub(super) fn split_overlay(row:ReadExtent,start:u64,end:u64)
+    -> (parts:(Option<ReadExtent>,Option<ReadExtent>))
+    requires row.start<end, start<row.stop, start<end,
+    ensures
+        parts.0.is_some()==(row.start<start),
+        parts.1.is_some()==(end<row.stop),
+        parts.0 matches Some(left) ==> left.start==row.start && left.stop==start
+            && left.physical==row.physical,
+        parts.1 matches Some(right) ==> right.start==end && right.stop==row.stop
+            && right.physical==(if row.physical as int+end-row.start<=u64::MAX {
+                row.physical as int+end-row.start
+            } else {u64::MAX as int}),
+{
+    let left=if row.start<start {
+        Some(ReadExtent{start:row.start,stop:start,physical:row.physical})
+    } else { None };
+    let right=if end<row.stop {
+        Some(ReadExtent{
+            start:end,stop:row.stop,physical:row.physical.saturating_add(end.saturating_sub(row.start)),
+        })
+    } else { None };
+    (left,right)
+}
+
 /// Retain an extent from the bounded map scan exactly when it overlaps.
 pub(super) fn push_overlap(rows:&mut Vec<ReadExtent>,row:ReadExtent,offset:u64,end:u64)
     ensures final(rows)@==if row.start<end && row.stop>offset {old(rows)@.push(row)} else {old(rows)@},
