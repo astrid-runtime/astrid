@@ -1,7 +1,7 @@
 //! Byte-retention obligations at in-place append and footer crash cuts.
 
 use crate::hosted_volume_footer::{Boundary, CheckpointTailError, MAGIC, WIDTH, admit, eof_footer_offset, finish_checkpoint, load_checkpoint, read_footer_bytes};
-use crate::hosted_volume_record::overlay_record;
+use crate::hosted_volume_record::{RECORD_FIXED_BYTES, RECORD_MAGIC, overlay_record};
 use crate::positional_read::Media;
 use crate::storage_fields;
 use vstd::prelude::*;
@@ -218,6 +218,25 @@ pub(crate) proof fn append_retries_preserve_acknowledged_prefix(
         assert(preserved.take(acknowledged.len() as int) =~= acknowledged);
         assert(images.last().take(acknowledged.len() as int) =~= acknowledged);
     }
+}
+
+/// A positioned marker read at the start of a retained fixed record must
+/// enter the header path rather than stop at a footer or a short suffix.
+pub(crate) fn retained_record_scan_entry(
+    marker:[u8;8],physical_end:u64,offset:u64,image:Ghost<Seq<u8>>,
+) -> (entry:crate::hosted_volume_footer::ScanEntry)
+    requires physical_end==image@.len(),
+        offset as int+RECORD_FIXED_BYTES<=physical_end,
+        storage_fields::at(image@,offset as int,RECORD_MAGIC@),
+        marker@==image@.subrange(offset as int,offset as int+8),
+    ensures entry is Record,
+{
+    assert(marker@==RECORD_MAGIC@);
+    assert(RECORD_MAGIC@[3]==b'R');
+    assert(MAGIC@[3]==b'F');
+    crate::hosted_volume_footer::classify_scan_entry(
+        marker,physical_end.saturating_sub(offset),RECORD_FIXED_BYTES as u64,
+    )
 }
 
 /// Once fallback recovery has applied the acknowledged Commit, any

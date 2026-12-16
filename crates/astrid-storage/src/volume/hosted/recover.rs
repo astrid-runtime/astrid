@@ -201,22 +201,22 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
     let mut last_snapshot_end = 0_u64;
     let mut checkpoint_format = CheckpointFormat::Legacy;
     while offset < physical_len {
-        if physical_len.saturating_sub(offset) >= FOOTER_MAGIC.len() as u64 {
-            let mut marker = [0_u8; FOOTER_MAGIC.len()];
+        let remaining = physical_len.saturating_sub(offset);
+        let mut marker = [0_u8; FOOTER_MAGIC.len()];
+        if remaining >= FOOTER_MAGIC.len() as u64 {
             read_exact_at(file, offset, &mut marker)?;
-            if marker == FOOTER_MAGIC {
+        }
+        match footer::classify_scan_entry(marker, remaining, RECORD_FIXED_BYTES as u64) {
+            footer::ScanEntry::Footer => {
                 if let Some(mut recovery) = recover_footer_at(file, offset, physical_len, false)? {
                     recovery.footer_present = false;
                     return Ok(recovery);
                 }
-                // A recognizable but damaged footer is an uncommitted tail;
-                // the last Commit already captured the durable namespace.
+                // An incomplete footer leaves the last applied Commit selected.
                 break;
-            }
-        }
-        let remaining = physical_len.saturating_sub(offset);
-        if remaining < RECORD_FIXED_BYTES as u64 {
-            break;
+            },
+            footer::ScanEntry::Short => break,
+            footer::ScanEntry::Record => {},
         }
         let header = match read_header(file, offset, physical_len) {
             Ok(Some(header)) => header,

@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume fallback misclassifies a retained record as a footer",
+        Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
+        lambda s: replace_once(s, "identical_journal_bytes(&marker,&MAGIC)",
+                               "identical_journal_bytes(&marker,b\"ASTREG1\\0\")"),
+    )
+    yield (
         "volume committed prefix replay drops the sequence from its terminal state",
         Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
         lambda s: replace_once(s, "assert(prefix_trace(trace,first,initial,end,read,apply));\n    Ok((sequence,state))",

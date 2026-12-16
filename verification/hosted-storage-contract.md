@@ -94,6 +94,13 @@ and the exact tested commit and tool versions. The runner reports kernel,
 mount options and replay entry numbers. The formal verification workflow
 runs this on a Linux runner and retains the resulting trace and log for
 the tested run. Replay checks cover the logged ordering and chosen cuts.
+Fallback scan entry selection checks the marker and remaining physical
+length before decoding. Given a positioned marker read from an intact
+record and enough retained bytes for its fixed header, the production
+classifier must enter header decoding. The record marker cannot select
+the footer path or the short-tail stop. The proof takes faithful
+positioned I/O as a premise.
+
 Fallback header recovery uses a checked frontier update after successful
 application of each record. A Commit installs its exact end and sequence.
 Other operations preserve the previous pair. The suffix proof shows that

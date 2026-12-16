@@ -2,7 +2,11 @@
 #[cfg(not(verus_keep_ghost))]
 use crate::engine::hosted_positional as positional;
 #[cfg(verus_keep_ghost)]
+use crate::hosted_volume_region_key as volume_region_key_alias;
+#[cfg(verus_keep_ghost)]
 use crate::positional_read as positional;
+#[cfg(not(verus_keep_ghost))]
+use crate::volume::region_key as volume_region_key_alias;
 use vstd::prelude::*;
 
 #[path = "footer/record.rs"]
@@ -24,7 +28,7 @@ pub(super) use replay::{
 
 verus! {
 
-pub(super) const MAGIC: [u8;8] = *b"ASTFTR1\0";
+pub(super) const MAGIC: [u8;8] = [b'A',b'S',b'T',b'F',b'T',b'R',b'1',0];
 pub(super) const WIDTH: usize = 64;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -147,6 +151,22 @@ pub(super) fn load_checkpoint<H,P,V,E,R,D>(
     };
     let value=decode(boundary.checkpoint,header,payload)?;
     Ok(Some(value))
+}
+
+pub(super) enum ScanEntry { Footer, Short, Record }
+
+/// Classify a scanned entry after the marker read, prior to header decoding.
+pub(super) fn classify_scan_entry(
+    marker:[u8;8],remaining:u64,fixed:u64,
+) -> (out:ScanEntry)
+    ensures
+        out is Footer <==> marker@==MAGIC@,
+        out is Short <==> marker@!=MAGIC@ && remaining<fixed,
+        out is Record <==> marker@!=MAGIC@ && remaining>=fixed,
+{
+    if volume_region_key_alias::identical_journal_bytes(&marker,&MAGIC) { ScanEntry::Footer }
+    else if remaining<fixed { ScanEntry::Short }
+    else { ScanEntry::Record }
 }
 
 pub(super) struct RecordProgress {
