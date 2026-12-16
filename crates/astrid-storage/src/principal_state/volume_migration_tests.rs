@@ -45,11 +45,20 @@ async fn reopens_predecessor_when_canonical_name_is_absent() {
     let home = AstridHome::from_path(directory.path());
     home.ensure().unwrap();
 
-    drop(
-        open_runtime_principal_store(&home, unlimited_quota())
-            .await
-            .unwrap(),
-    );
+    let store = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .unwrap();
+    let alice = super::runtime_tests::create_test_principal(&store, "alice").await;
+    let owner = StateOwner::Principal(alice);
+    let namespace = "alice:capsule:shell";
+    let value = b"acknowledged before maintenance";
+    store
+        .kv()
+        .set(namespace, "state", value.to_vec())
+        .await
+        .unwrap();
+    let before = store.engine.root(&owner).unwrap().unwrap();
+    drop(store);
     let canonical = home.storage_volume_path();
     let [previous, staging] = crate::volume::HostedFileVolume::recovery_artifact_paths(&canonical);
     std::fs::rename(&canonical, &previous).unwrap();
@@ -57,11 +66,22 @@ async fn reopens_predecessor_when_canonical_name_is_absent() {
     assert!(super::volume_migration::existing_volume_available(&home).unwrap());
     assert!(!canonical.exists());
 
-    drop(
-        open_runtime_principal_store(&home, unlimited_quota())
+    let reopened = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .unwrap();
+    let after = reopened.engine.root(&owner).unwrap().unwrap();
+    assert_eq!(after.commit, before.commit);
+    assert_eq!(after.generation, before.generation);
+    assert_eq!(
+        reopened
+            .kv()
+            .get(namespace, "state")
             .await
-            .unwrap(),
+            .unwrap()
+            .as_deref(),
+        Some(value.as_slice())
     );
+    drop(reopened);
 
     assert!(canonical.is_file());
     assert!(!previous.exists());
