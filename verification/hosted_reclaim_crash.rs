@@ -517,4 +517,80 @@ pub(crate) proof fn recovery_certificate_from_complete_region_copy<Name, Key, Ro
     assert(rebuilt =~= original);
 }
 
+/// Map state after the first count entries of a successful reclaim copy.
+pub(crate) open spec fn copied_region_prefix<Name>(
+    source: Map<Name,Seq<u8>>, entries: Seq<Name>, count: nat,
+) -> Map<Name,Seq<u8>>
+    recommends count <= entries.len(),
+    decreases count,
+{
+    if count == 0 {
+        Map::empty()
+    } else {
+        let name=entries[(count-1) as int];
+        copied_region_prefix(source,entries,(count-1) as nat).insert(name,source[name])
+    }
+}
+
+/// Creating and copying a visited region adds precisely that entry. Empty
+/// source regions remain present and retain their empty contents.
+pub(crate) proof fn copied_prefix_covers_visited_regions<Name>(
+    source: Map<Name,Seq<u8>>, entries: Seq<Name>, count: nat,
+)
+    requires count<=entries.len(),
+        forall|i:int| 0<=i<count ==> source.contains_key(#[trigger] entries[i]),
+    ensures
+        forall|name:Name| #[trigger] copied_region_prefix(source,entries,count).contains_key(name)
+            <==> exists|i:int| 0<=i<count && #[trigger] entries[i]==name,
+        forall|name:Name| #[trigger] copied_region_prefix(source,entries,count).contains_key(name)
+            ==> copied_region_prefix(source,entries,count)[name]==source[name],
+    decreases count,
+{
+    if count>0 {
+        let n=(count-1) as nat;
+        let last=entries[n as int];
+        copied_prefix_covers_visited_regions(source,entries,n);
+        let previous=copied_region_prefix(source,entries,n);
+        let current=copied_region_prefix(source,entries,count);
+        assert(current==previous.insert(last,source[last]));
+        assert forall|name:Name| #[trigger] current.contains_key(name)
+            <==> exists|i:int| 0<=i<count && #[trigger] entries[i]==name by {
+            if current.contains_key(name) {
+                if name==last {
+                    assert(exists|i:int| 0<=i<count && #[trigger] entries[i]==name);
+                } else {
+                    assert(previous.contains_key(name));
+                    let i=choose|i:int| 0<=i<n && #[trigger] entries[i]==name;
+                    assert(0<=i<count && entries[i]==name);
+                }
+            } else if exists|i:int| 0<=i<count && #[trigger] entries[i]==name {
+                let i=choose|i:int| 0<=i<count && #[trigger] entries[i]==name;
+                if i==n { assert(name==last); }
+                else { assert(previous.contains_key(name)); }
+                assert(false);
+            }
+        }
+        assert forall|name:Name| #[trigger] current.contains_key(name)
+            implies current[name]==source[name] by {
+            if name!=last {
+                assert(previous.contains_key(name));
+                assert(previous[name]==source[name]);
+            }
+        }
+    }
+}
+
+pub(crate) proof fn complete_visit_copies_region_map<Name>(
+    source: Map<Name,Seq<u8>>, entries: Seq<Name>,
+)
+    requires
+        forall|i:int| 0<=i<entries.len() ==> source.contains_key(#[trigger] entries[i]),
+        forall|name:Name| #[trigger] source.contains_key(name)
+            ==> exists|i:int| 0<=i<entries.len() && #[trigger] entries[i]==name,
+    ensures copied_region_prefix(source,entries,entries.len())==source,
+{
+    copied_prefix_covers_visited_regions(source,entries,entries.len());
+    assert(copied_region_prefix(source,entries,entries.len()) =~= source);
+}
+
 }
