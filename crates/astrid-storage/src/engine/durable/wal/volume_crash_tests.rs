@@ -381,10 +381,35 @@ fn hosted_default_journal_block_replay() {
     let phase = std::env::var("ASTRID_TEST_BLOCK_REPLAY_PHASE").unwrap();
     match phase.as_str() {
         "seed" => assert!(!path.exists(), "seed requires a fresh volume"),
-        "append" | "reclaim" | "before" | "during" | "after" => {
+        "append" | "reclaim" | "before" | "during" | "after" | "tear-footer"
+        | "interrupt-repair" => {
             assert!(path.is_file(), "the acknowledged volume name must survive");
         },
         _ => panic!("invalid block replay phase: {phase}"),
+    }
+    if phase == "tear-footer" {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        let footer_start = file.seek(SeekFrom::End(-64)).unwrap();
+        let mut magic = [0; 8];
+        file.read_exact(&mut magic).unwrap();
+        assert_eq!(&magic, b"ASTFTR1\0");
+        file.set_len(footer_start.strict_add(13)).unwrap();
+        file.sync_all().unwrap();
+        return;
+    }
+    if phase == "interrupt-repair" {
+        BEFORE_FOOTER_TEST_HOOK.set(Some(|file, end| {
+            assert_eq!(file.metadata().unwrap().len(), end);
+            std::process::exit(PROCESS_CUT_EXIT);
+        }));
+        drop(HostedFileVolume::open_existing_canonical(path).unwrap());
+        panic!("canonical open skipped footer repair");
     }
     let volume = match phase.as_str() {
         "before" | "during" | "after" => HostedFileVolume::open_existing_canonical(path).unwrap(),

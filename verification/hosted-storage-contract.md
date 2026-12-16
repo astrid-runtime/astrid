@@ -91,9 +91,13 @@ tests. Keep the trace, the runner output,
 and the exact tested commit and tool versions. The runner reports kernel,
 mount options and replay entry numbers. The formal verification workflow
 runs this on a Linux runner and retains the resulting trace and log for
-the tested run. Replay checks cover the logged ordering and chosen cuts. Torn sectors, unlogged writeback orders, reclaim
-on other filesystems, and repeated interrupted repair require further
-qualification.
+the tested run. Replay checks cover the logged ordering and chosen cuts.
+A separate control remounts the acknowledged image, truncates the last footer to a partial suffix, and interrupts
+canonical open twice immediately before the replacement footer write.
+Two subsequent opens must recover the exact acknowledged data. This
+constructed control exercises repeatable recovery. Torn sectors at the
+block layer, unlogged writeback orders, and other filesystems require
+further qualification.
 
 The remaining default-path theorem must connect the acknowledged arena and journal publication to the logical container history selected at cold boot. It must cover permitted reclaim and crash cuts, identify the OS and media persistence assumptions, and state the disposition of rollback to an earlier valid image. Recovery of a previously enabled WAL must then preserve that same history through replay and retirement.
 

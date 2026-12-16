@@ -66,7 +66,7 @@ def fixture(binary, mountpoint, phase):
         ),
         check=False,
     )
-    expected = 86 if phase in {"append", "reclaim"} else 0
+    expected = 86 if phase in {"append", "reclaim", "interrupt-repair"} else 0
     if result.returncode != expected:
         raise RuntimeError(f"{phase} returned {result.returncode}, expected {expected}")
 
@@ -95,6 +95,7 @@ def trace_limits(replay_log, trace):
     # After acknowledgement, no interrupted replacement may roll that root back.
     for entry in range(after, reclaimed + 1):
         yield "after", entry + 1
+    yield "interrupted repair", after + 1
 
 
 def sparse_file(path, size):
@@ -131,6 +132,13 @@ def qualify(binary, replay_log, trace, scratch):
         try:
             with loop_device(copy) as device:
                 run(replay_log, "--log", trace, "--replay", device, "--limit", str(limit))
+                if phase == "interrupted repair":
+                    with mounted(device, mountpoint):
+                        fixture(binary, mountpoint, "tear-footer")
+                    for _ in range(2):
+                        with mounted(device, mountpoint):
+                            fixture(binary, mountpoint, "interrupt-repair")
+                    phase = "after"
                 for _ in range(2):
                     with mounted(device, mountpoint):
                         fixture(binary, mountpoint, phase)
