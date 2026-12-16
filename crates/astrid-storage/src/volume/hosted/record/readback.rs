@@ -1,0 +1,121 @@
+//! Connect an emitted record to its retained-media recovery observations.
+
+use super::{
+    Operation, RECORD_MAGIC, emitted_record_span, encode_record_fixed_header,
+    write::{RecordPrefixWriter, write_buffered_record},
+};
+use crate::hosted_volume_footer::{
+    FlushState, confirm_prepared, read_checked_payload, read_fixed_record, read_record_name,
+    record_fields,
+};
+use crate::positional_read::Media;
+use crate::storage_fields;
+use vstd::prelude::*;
+
+verus! {
+
+/// Read a complete retained record using the production positioned readers.
+/// A successful read binds the checksum callback to the emitted bytes.
+fn read_retained_record<M:Media,E,V>(
+    media:&M,start:u64,end:u64,total:u64,sequence:u64,operation:Operation,
+    name:&[u8],name_len:u16,logical:u64,payload:&[u8],payload_len:u64,
+    checksum:&[u8;32],name_limit:usize,verify:V,
+) -> (out:Option<Vec<u8>>)
+    where V:FnOnce(&Vec<u8>)->Result<(),E>,
+    requires 0<name_len<=name_limit, name_len==name.len(), payload_len==payload.len(),
+        total as int==75+name_len+payload_len, start as int+total==end,
+        forall|buf:Vec<u8>| buf.len()==payload.len() ==> #[trigger] verify.requires((&buf,)),
+        exists|header:[u8;75]|
+            #[trigger] encode_record_fixed_header.ensures((total,sequence,operation,name_len,logical,payload_len,checksum),header)
+            && storage_fields::at(media.image(),start as int,header@+name@+payload@),
+    ensures out matches Some(recovered) ==> recovered@==payload@ && verify.ensures((&recovered,),Ok(())),
+{
+    let Ok(fixed)=read_fixed_record(media,start) else { return None; };
+    proof {
+        let header=choose|header:[u8;75]|
+            #[trigger] encode_record_fixed_header.ensures((total,sequence,operation,name_len,logical,payload_len,checksum),header)
+            && storage_fields::at(media.image(),start as int,header@+name@+payload@);
+        let record=header@+name@+payload@;
+        storage_fields::subfield(media.image(),start as int,record,0,75);
+        storage_fields::subfield(media.image(),start as int,record,75,name.len() as int);
+        storage_fields::subfield(media.image(),start as int,record,75+name.len(),payload.len() as int);
+        assert(record.subrange(0,75) =~= header@);
+        assert(record.subrange(75,75+name.len()) =~= name@);
+        assert(record.subrange(75+name.len(),record.len() as int) =~= payload@);
+        assert(fixed@==header@);
+        assert(fixed@.take(8)==RECORD_MAGIC@);
+        vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    }
+    let Some(span)=emitted_record_span(&fixed,start,end,total,name_len,payload_len,name_limit) else {
+        assert(false);
+        return None;
+    };
+    let fields=record_fields(&fixed);
+    assert(fields.0==sequence && fields.1==operation as u8 && fields.2==logical && fields.3@==checksum@);
+    let Ok(recovered_name)=read_record_name(media,&span) else { return None; };
+    assert(recovered_name@==name@);
+    let Ok(recovered)=read_checked_payload(media,span.payload_offset,payload.len(),verify) else {
+        return None;
+    };
+    if payload.is_empty() {
+        assert(recovered@ =~= payload@);
+    }
+    Some(recovered)
+}
+
+/// Run the production record and footer confirmation before reopening.
+/// The platform contract identifies the reopened reader of the confirmed prefix.
+fn write_confirm_and_read_record<W:RecordPrefixWriter,M:Media,E,B,P,F,C,V>(
+    writer:&mut W,start:u64,end:u64,total:u64,sequence:u64,operation:Operation,
+    name:&[u8],name_len:u16,logical:u64,payload:&[u8],payload_len:u64,
+    checksum:&[u8;32],name_limit:usize,barrier:B,prepare:P,flush:F,reopen:C,verify:V,
+) -> (out:Option<Vec<u8>>)
+    where B:FnOnce(&W)->Result<(),E>, P:FnOnce(&W)->Result<(),E>, F:FnOnce(&W)->Result<(),E>,
+        C:FnOnce(&W,u64)->Result<M,E>, V:FnOnce(&Vec<u8>)->Result<(),E>,
+    requires old(writer).cursor()==start, start<=old(writer).image().len(),
+        0<name_len<=name_limit, name_len==name.len(), payload_len==payload.len(),
+        total as int==75+name_len+payload_len, start as int+total==end,
+        forall|candidate:&W| candidate.cursor()==end && end<=candidate.image().len()
+            ==> #[trigger] barrier.requires((candidate,)),
+        forall|candidate:&W| #[trigger] barrier.ensures((candidate,),Ok(()))
+            ==> prepare.requires((candidate,)),
+        forall|candidate:&W| #[trigger] prepare.ensures((candidate,),Ok(()))
+            ==> flush.requires((candidate,)),
+        forall|candidate:&W| #[trigger] flush.ensures((candidate,),Ok(()))
+            ==> reopen.requires((candidate,end)),
+        forall|candidate:&W,media:M| #[trigger] reopen.ensures((candidate,end),Ok(media))
+            && #[trigger] flush.ensures((candidate,),Ok(()))
+            ==> end<=media.image().len() && media.image().take(end as int)==candidate.image().take(end as int),
+        forall|buf:Vec<u8>| buf.len()==payload.len() ==> #[trigger] verify.requires((&buf,)),
+    ensures out matches Some(recovered) ==> recovered@==payload@ && verify.ensures((&recovered,),Ok(()))
+        && final(writer).cursor()==end && flush.ensures((&*final(writer),),Ok(())),
+{
+    let header=encode_record_fixed_header(total,sequence,operation,name_len,logical,payload_len,checksum);
+    let Ok((_,written_end))=write_buffered_record(writer,start,&header,name,name_len,payload,total) else {
+        return None;
+    };
+    assert(written_end==end);
+    let mut state=FlushState::Required;
+    let Ok(())=confirm_prepared(&mut state,&*writer,barrier,prepare,flush) else { return None; };
+    let Ok(media)=reopen(writer,end) else { return None; };
+    proof {
+        let record=header@+name@+payload@;
+        assert(reopen.ensures((&*writer,end),Ok(media)));
+        assert(flush.ensures((&*writer,),Ok(())));
+        assert(storage_fields::at(writer.image(),start as int,record));
+        assert(media.image().subrange(start as int,end as int) =~= writer.image().subrange(start as int,end as int)) by {
+            assert forall|i:int| start<=i<end implies media.image()[i]==#[trigger] writer.image()[i] by {
+                assert(media.image().take(end as int)[i]==media.image()[i]);
+                assert(writer.image().take(end as int)[i]==writer.image()[i]);
+            }
+        }
+        assert(storage_fields::at(media.image(),start as int,record));
+        assert(exists|encoded:[u8;75]|
+            #[trigger] encode_record_fixed_header.ensures((total,sequence,operation,name_len,logical,payload_len,checksum),encoded)
+            && storage_fields::at(media.image(),start as int,encoded@+name@+payload@));
+    }
+    read_retained_record(&media,start,end,total,sequence,operation,name,name_len,logical,payload,payload_len,
+        checksum,name_limit,verify)
+}
+
+}

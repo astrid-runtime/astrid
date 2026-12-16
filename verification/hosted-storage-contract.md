@@ -221,9 +221,13 @@ outside the record, including any older footer suffix pending cleanup. The
 fixed-header encoder and recovery framing also compose directly. Given a
 complete emitted record with a valid name length, recovery derives the same
 physical payload interval and reads back the sequence, operation, logical
-offset and checksum fields exactly. The file adapter and crash persistence
-still have to establish which image the
-recovery reader observes. Metadata payloads
+offset and checksum fields exactly. A checked composition runs the buffered
+writer, the production record barrier and footer confirmation, then reopens
+and uses the positioned header, name and payload readers. If the reopened
+image retains the confirmed prefix and the reads
+and checksum check succeed, the checksum callback received the exact emitted
+payload. The native file adapter and crash evidence still have to establish
+prefix retention at each supported cut. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

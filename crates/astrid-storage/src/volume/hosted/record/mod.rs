@@ -10,6 +10,10 @@ mod tests;
 #[path = "write.rs"]
 mod write;
 
+#[cfg(verus_keep_ghost)]
+#[path = "readback.rs"]
+mod readback;
+
 pub(super) use write::{
     BufferedRecordError, RecordPrefixWriter, record_payload_start, write_buffered_record,
     write_record_prefix,
@@ -86,7 +90,7 @@ fn emitted_record_span(
         header@.subrange(8,16)==vstd::bytes::spec_u64_to_le_bytes(total),
         header@.subrange(25,27)==vstd::bytes::spec_u16_to_le_bytes(name),
         header@.subrange(35,43)==vstd::bytes::spec_u64_to_le_bytes(payload),
-    ensures out matches Some(span) && span.name_offset as int==start as int+75
+    ensures out matches Some(span) && span.name_len==name && span.name_offset as int==start as int+75
         && span.payload_offset as int==start as int+75+name
         && span.payload_len==payload && span.payload_offset as int+span.payload_len==end,
 {

@@ -271,6 +271,12 @@ def consumer_defects():
                                "put(&mut header,35,&little_endian(offset));"),
     )
     yield (
+        "volume retained record authenticates bytes at the header rather than the payload",
+        Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
+        lambda s: replace_once(s, "read_checked_payload(media,span.payload_offset,payload.len(),verify)",
+                               "read_checked_payload(media,start,payload.len(),verify)"),
+    )
+    yield (
         "shared recovery exact read repeats its initial offset after a short read",
         Path("crates/astrid-storage/src/engine/durable/format/positional_read.rs"),
         lambda s: replace_once(s, "media.read_at(position,part)", "media.read_at(offset,part)"),
