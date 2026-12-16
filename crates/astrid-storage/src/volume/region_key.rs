@@ -3,10 +3,70 @@
 use std::io;
 use vstd::prelude::*;
 
-#[cfg(not(verus_keep_ghost))]
-use super::MAX_REGION_NAME_BYTES;
+#[cfg(all(test, not(verus_keep_ghost)))]
+mod tests;
 
 verus! {
+
+/// Maximum number of UTF-8 bytes in an on-disk region name.
+pub(crate) const MAX_REGION_NAME_BYTES: usize = 512;
+
+/// In UTF-8, the C0 controls and DEL are single-byte characters, and the
+/// C1 controls are encoded by C2 followed by 80 through 9F.
+spec fn forbidden_byte(bytes:Seq<u8>,i:int) -> bool {
+    let byte=bytes[i];
+    let starts_component=i==0 || bytes[i-1]==b'/';
+    let ends_after_one=i+1==bytes.len() || bytes[i+1]==b'/';
+    let ends_after_two=i+2==bytes.len() || bytes[i+2]==b'/';
+    byte<0x20 || byte==0x7f || byte==b'\\'
+        || (byte==0xc2 && i+1<bytes.len() && 0x80<=bytes[i+1]<=0x9f)
+        || (byte==b'/' && (starts_component || i+1==bytes.len()))
+        || (byte==b'.' && starts_component && (ends_after_one
+            || (i+1<bytes.len() && bytes[i+1]==b'.' && ends_after_two)))
+}
+
+pub(crate) closed spec fn portable_region_bytes(bytes:Seq<u8>) -> bool {
+    0<bytes.len()<=MAX_REGION_NAME_BYTES
+        && forall|i:int| 0<=i<bytes.len() ==> !#[trigger] forbidden_byte(bytes,i)
+}
+
+fn portable_region_name(text:&str) -> (valid:bool)
+    ensures valid==portable_region_bytes(vstd::utf8::encode_utf8(text@)),
+{
+    let bytes=text.as_bytes();
+    if bytes.is_empty() || bytes.len()>MAX_REGION_NAME_BYTES { return false; }
+    let mut i=0usize;
+    while i<bytes.len()
+        invariant i<=bytes.len(), 0<bytes.len()<=MAX_REGION_NAME_BYTES,
+            bytes@==vstd::utf8::encode_utf8(text@),
+            forall|j:int| 0<=j<i ==> !#[trigger] forbidden_byte(bytes@,j),
+        decreases bytes.len()-i,
+    {
+        let byte=bytes[i];
+        let next=i.saturating_add(1);
+        let after_next=next.saturating_add(1);
+        let starts_component=i==0 || bytes[i.saturating_sub(1)]==b'/';
+        let ends_after_one=next==bytes.len() || bytes[next]==b'/';
+        let forbidden=byte<0x20 || byte==0x7f || byte==b'\\'
+            || (byte==0xc2 && next<bytes.len() && 0x80<=bytes[next] && bytes[next]<=0x9f)
+            || (byte==b'/' && (starts_component || next==bytes.len()))
+            || (byte==b'.' && starts_component && (ends_after_one
+                || (next<bytes.len() && bytes[next]==b'.'
+                    && (after_next==bytes.len() || bytes[after_next]==b'/'))));
+        assert(forbidden==forbidden_byte(bytes@,i as int));
+        if forbidden {
+            assert(!portable_region_bytes(bytes@)) by {
+                if portable_region_bytes(bytes@) {
+                    assert(!forbidden_byte(bytes@,i as int));
+                }
+            }
+            return false;
+        }
+        i=next;
+    }
+    assert(portable_region_bytes(bytes@));
+    true
+}
 
 /// Validated, portable name of one byte-addressable volume region.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -15,10 +75,18 @@ pub struct VolumeRegion(String);
 impl VolumeRegion {
     pub closed spec fn name(&self) -> Seq<char> { self.0@ }
 
-    /// Retain the validated input exactly when creating the key.
-    fn from_validated(text:String) -> (key:Self)
-        ensures key.name()==text@,
-    { Self(text) }
+    /// Preserve the original text for diagnostics when it fails validation.
+    fn from_owned(text:String) -> (out:Result<Self,String>)
+        ensures out.is_ok()==portable_region_bytes(vstd::utf8::encode_utf8(text@)),
+            out matches Ok(region) ==> region.name()==text@ && region.portable(),
+            out matches Err(invalid) ==> invalid@==text@,
+    {
+        if portable_region_name(text.as_str()) { Ok(Self(text)) } else { Err(text) }
+    }
+
+    pub(crate) closed spec fn portable(&self) -> bool {
+        portable_region_bytes(vstd::utf8::encode_utf8(self.name()))
+    }
 
     /// Borrow the canonical UTF-8 region name.
     #[must_use]
@@ -27,48 +95,50 @@ impl VolumeRegion {
     { self.0.as_str() }
 
     #[cfg(not(target_family = "wasm"))]
+    fn from_text(text:&str) -> (out:Result<Self,String>)
+        ensures out.is_ok()==portable_region_bytes(vstd::utf8::encode_utf8(text@)),
+            out matches Ok(region) ==> region.name()==text@ && region.portable(),
+    { Self::from_owned(text.to_owned()) }
+
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn journal_bytes(&self) -> (bytes:&[u8])
-        ensures bytes@==vstd::utf8::encode_utf8(self.name()),
-    { self.as_str().as_bytes() }
+        ensures bytes@==vstd::utf8::encode_utf8(self.name()), vstd::utf8::valid_utf8(bytes@),
+    {
+        proof { vstd::utf8::encode_utf8_valid_utf8(self.name()); }
+        self.as_str().as_bytes()
+    }
 }
 
-/// A successful recovery key retains the exact decoded text and its wire bytes.
+/// Recovery accepts every portable name once its exact UTF-8 text is supplied.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn decode_region_text<'a,E,P,N,M>(
-    bytes:&'a [u8],parse:P,key_of:N,mismatch:M,
+    bytes:&'a [u8],parse:P,invalid_name:N,mismatch:M,
 ) -> (out:Result<VolumeRegion,E>)
-    where P:FnOnce(&'a [u8])->Result<&'a str,E>, N:FnOnce(&'a str)->Result<VolumeRegion,E>,
-        M:FnOnce()->E,
+    where P:FnOnce(&'a [u8])->Result<&'a str,E>, N:FnOnce(&str)->E, M:FnOnce()->E,
     requires parse.requires((bytes,)), mismatch.requires(()),
-        forall|text:&'a str| #[trigger] parse.ensures((bytes,),Ok(text))
-            && vstd::utf8::encode_utf8(text@)==bytes@ ==> key_of.requires((text,)),
-    ensures out matches Ok(key) ==> vstd::utf8::encode_utf8(key.name())==bytes@
-        && exists|text:&'a str| #[trigger] parse.ensures((bytes,),Ok(text))
-            && text@==key.name() && text@==vstd::utf8::decode_utf8(bytes@)
-            && key_of.ensures((text,),Ok(key)),
+        forall|text:&str| #[trigger] invalid_name.requires((text,)),
+    ensures portable_region_bytes(bytes@)
+        && (forall|parsed:Result<&'a str,E>| #[trigger] parse.ensures((bytes,),parsed)
+            ==> (parsed matches Ok(text) && vstd::utf8::encode_utf8(text@)==bytes@))
+        ==> out.is_ok(),
+        out matches Ok(key) ==> vstd::utf8::encode_utf8(key.name())==bytes@
+            && key.name()==vstd::utf8::decode_utf8(bytes@) && key.portable()
+            && vstd::utf8::valid_utf8(bytes@),
 {
-    let text=parse(bytes)?;
+    let parsed=parse(bytes);
+    assert(parse.ensures((bytes,),parsed));
+    let text=parsed?;
     if !identical_journal_bytes(text.as_bytes(),bytes) {
         return Err(mismatch());
     }
     proof {
-        assert(parse.ensures((bytes,),Ok(text)));
-        assert(vstd::utf8::encode_utf8(text@)==bytes@);
+        vstd::utf8::encode_utf8_valid_utf8(text@);
         vstd::utf8::encode_utf8_decode_utf8(text@);
     }
-    let key=key_of(text)?;
-    if !identical_journal_bytes(key.journal_bytes(),bytes) {
-        return Err(mismatch());
+    match VolumeRegion::from_text(text) {
+        Ok(key)=>Ok(key),
+        Err(invalid)=>Err(invalid_name(invalid.as_str())),
     }
-    proof {
-        vstd::utf8::encode_utf8_decode_utf8(key.name());
-        assert(text@==key.name());
-    }
-    assert(key_of.ensures((text,),Ok(key)));
-    assert(exists|observed:&'a str| #[trigger] parse.ensures((bytes,),Ok(observed))
-        && observed@==key.name() && observed@==vstd::utf8::decode_utf8(bytes@)
-        && key_of.ensures((observed,),Ok(key)));
-    Ok(key)
 }
 
 /// Check that a native parse preserved the complete byte representation.
@@ -110,22 +180,14 @@ impl VolumeRegion {
     /// Rejects empty names, absolute names, traversal, empty components,
     /// backslashes, control characters, and names beyond the format limit.
     pub fn new(name: impl Into<String>) -> io::Result<Self> {
-        let name = name.into();
-        if name.is_empty()
-            || name.len() > MAX_REGION_NAME_BYTES
-            || name.starts_with('/')
-            || name.ends_with('/')
-            || name.contains('\\')
-            || name.chars().any(char::is_control)
-            || name
-                .split('/')
-                .any(|part| part.is_empty() || part == "." || part == "..")
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("invalid Astrid volume region name {name:?}"),
-            ));
-        }
-        Ok(Self::from_validated(name))
+        Self::from_owned(name.into()).map_err(|name| invalid_region_name(&name))
     }
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn invalid_region_name(name: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("invalid Astrid volume region name {name:?}"),
+    )
 }

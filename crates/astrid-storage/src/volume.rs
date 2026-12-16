@@ -24,12 +24,12 @@ pub(crate) use hosted::{AFTER_FOOTER_TEST_HOOK, BEFORE_FOOTER_TEST_HOOK, set_tes
 #[cfg(all(test, not(target_family = "wasm")))]
 pub(crate) use hosted::write_record_payloads;
 
-const MAX_REGION_NAME_BYTES: usize = 512;
-
 mod region_key;
 pub use region_key::VolumeRegion;
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use region_key::{decode_region_text, identical_journal_bytes};
+pub(crate) use region_key::{
+    MAX_REGION_NAME_BYTES, decode_region_text, identical_journal_bytes, invalid_region_name,
+};
 
 mod metadata_mutation;
 pub use metadata_mutation::VolumeMetadataMutation;
