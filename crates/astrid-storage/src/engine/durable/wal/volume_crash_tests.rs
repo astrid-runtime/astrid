@@ -284,6 +284,98 @@ fn disabled_wal_volume_commit_survives_reopen_from_on_disk_bytes() {
 }
 
 #[test]
+fn disabled_wal_volume_preserves_acknowledgements_across_append_prefixes() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("astrid.volume");
+    let volume: Arc<dyn AstridVolume> = HostedFileVolume::open(&source).unwrap();
+    let engine = DurableEngine::open_volume(
+        volume,
+        TestIdentity,
+        Utf8Codec,
+        limits(),
+        disabled_wal_policy(),
+    )
+    .unwrap();
+    let owner = "alice".to_owned();
+    let peer = "bob".to_owned();
+    let (_, seed) = kv_transaction(&owner, None, b"acknowledged");
+    let previous = engine.commit(seed).unwrap().root();
+    let (peer_id, seed) = kv_transaction(&peer, None, b"separate owner");
+    let peer_root = engine.commit(seed).unwrap().root();
+    let old = std::fs::read(&source).unwrap();
+    let (next_id, transaction) = kv_transaction(&owner, Some(previous), b"new root");
+    let next = engine.commit(transaction).unwrap().root();
+    let new = std::fs::read(&source).unwrap();
+    drop(engine);
+
+    let start = old
+        .iter()
+        .zip(&new)
+        .position(|(before, after)| before != after)
+        .expect("a subsequent commit replaces the old footer");
+    assert!(start < old.len() && old.len() < new.len());
+
+    let cut = directory.path().join("partial-append.volume");
+    for end in start..=new.len() {
+        // Retain a prefix of the subsequent writes and only previously
+        // acknowledged bytes outside it. This models file images, not a
+        // power cut or filesystem writeback ordering.
+        let mut image = old.clone();
+        image.resize(old.len().max(end), 0);
+        image[start..end].copy_from_slice(&new[start..end]);
+        std::fs::write(&cut, image).unwrap();
+
+        let mut first_selected = None;
+        for restart in 0..2 {
+            let opened = HostedFileVolume::open(&cut)
+                .unwrap_or_else(|error| panic!("prefix {end}, restart {restart}: {error}"));
+            let volume: Arc<dyn AstridVolume> = opened;
+            let engine = DurableEngine::open_volume(
+                volume,
+                TestIdentity,
+                Utf8Codec,
+                limits(),
+                disabled_wal_policy(),
+            )
+            .unwrap_or_else(|error| panic!("prefix {end}, restart {restart}: {error}"));
+            let selected = engine.root(&owner).unwrap().unwrap();
+            assert!(
+                selected == previous || selected == next,
+                "prefix {end}, restart {restart}: unexpected root {selected:?}"
+            );
+            if let Some(first) = first_selected {
+                assert_eq!(
+                    selected, first,
+                    "prefix {end}: recovery changed on the second open"
+                );
+            }
+            first_selected = Some(selected);
+            if end == start {
+                assert_eq!(selected, previous);
+            }
+            if end == new.len() {
+                assert_eq!(selected, next);
+            }
+            assert_eq!(engine.root(&peer).unwrap(), Some(peer_root));
+            let (selected_id, expected): (_, &[u8]) = if selected == next {
+                (next_id, b"new root")
+            } else {
+                (previous.commit, b"acknowledged")
+            };
+            for (id, expected) in [(selected_id, expected), (peer_id, b"separate owner")] {
+                let commit = engine.object(id).unwrap().unwrap();
+                assert_eq!(commit.canonical_bytes(), expected);
+                let [child] = commit.references() else {
+                    panic!("prefix {end}: expected exactly one child");
+                };
+                let leaf = engine.object(child.target()).unwrap().unwrap();
+                assert_eq!(leaf.canonical_bytes(), expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn disabled_wal_volume_publishes_index_before_fresh_backend_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let volume_path = directory.path().join("astrid.volume");

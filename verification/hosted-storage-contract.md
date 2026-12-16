@@ -45,6 +45,17 @@ For in-process native directory-store recovery, `recover_store` opens the existi
 
 Cold hosted startup opens the container under the admitted runtime home. The volume's current-binding check compares the handle held by that open with the current pathname. The cutover receipt lives inside the opened volume and records the migration boundary. The startup projection receipt also comes from the opened store and authenticates its logical inventory. These checks bind the current open and validate its contents. Each receipt is read from the recovered backing itself, so neither supplies an independently retained expectation of the last acknowledged container image. Physical inode equality across all boots would also reject legitimate container reclaim, which can replace the inode.
 
+The default-path append-prefix regression constructs every byte prefix of one
+production container append over the preceding acknowledged image, including
+prefixes that leave part of the old footer. It opens each resulting image
+twice through the native volume and durable engine. The selected root must
+be the previous or new root, remain stable on the second open, and resolve
+to the exact commit and child bytes. The fully retained append must publish
+the new root. A second principal's acknowledged root and object bytes must
+survive every prefix. This is evidence for the resulting file images.
+Filesystem writeback, interrupted namespace changes, and physical power
+loss require separate evidence.
+
 The remaining default-path theorem must connect the acknowledged arena and journal publication to the logical container history selected at cold boot. It must cover permitted reclaim and crash cuts, identify the OS and media persistence assumptions, and state the disposition of rollback to an earlier valid image. Recovery of a previously enabled WAL must then preserve that same history through replay and retirement.
 
 The production reclaim path syncs and locks its staged file before the checked publication sequence passes that same handle to the platform swap. Preparation errors return before publication. On Windows a publication error can follow a namespace change, so the adapter checks whether the staged file became active and, if so, adopts that handle with publication still pending. After adoption, the checked completion step requires the platform sync to succeed before cleanup. On macOS, engine-level process-death regressions cover both sides of the Unix name swap and recover the exact acknowledged journal root and its referent. The post-swap test also checks that a fresh engine withholds recovery while the directory sync fails. The contracts rely on the OS observations supplied by the adapter. The regressions exercise process death with the filesystem still running. Persistence through physical power loss and equivalence of the recovered artifacts at every platform crash cut remain open.
