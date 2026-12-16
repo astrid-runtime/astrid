@@ -8,6 +8,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume truncate exposes previously clipped base bytes",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "    base.min(length)\n", "    base.max(length)\n"),
+    )
+    yield (
         "volume overwrite loses the retained suffix position",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "physical:row.physical.saturating_add(end.saturating_sub(row.start))",

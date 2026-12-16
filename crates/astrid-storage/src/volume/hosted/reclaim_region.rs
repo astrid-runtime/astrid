@@ -10,6 +10,29 @@ pub(super) struct ReadExtent {
     pub(super) physical:u64,
 }
 
+/// Keep a row's original physical prefix below the new region length.
+pub(super) fn truncate_extent(row:ReadExtent,length:u64) -> (out:Option<ReadExtent>)
+    requires row.start<row.stop,
+    ensures out.is_some()==(row.start<length),
+        out matches Some(kept) ==> kept.start==row.start && kept.physical==row.physical
+            && kept.start<kept.stop
+            && kept.stop==(if row.stop<length {row.stop} else {length}),
+{
+    if row.start>=length {
+        None
+    } else {
+        Some(ReadExtent{start:row.start,stop:row.stop.min(length),physical:row.physical})
+    }
+}
+
+/// A truncate followed by growth cannot enlarge the original base visibility.
+pub(super) fn truncate_base(base:u64,length:u64) -> (out:u64)
+    ensures out<=base && out<=length,
+        out==(if base<length {base} else {length}),
+{
+    base.min(length)
+}
+
 /// Retain precisely the old fragments outside an overriding write.
 pub(super) fn split_overlay(row:ReadExtent,start:u64,end:u64)
     -> (parts:(Option<ReadExtent>,Option<ReadExtent>))

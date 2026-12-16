@@ -501,7 +501,7 @@ impl AstridVolume for HostedFileVolume {
             .get_mut(region)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, region.as_str()))?;
         truncate_extents(&mut region_state.extents, length);
-        region_state.base_limit = region_state.base_limit.min(length);
+        region_state.base_limit = reclaim_region::truncate_base(region_state.base_limit, length);
         region_state.length = length;
         Ok(())
     }
@@ -897,12 +897,19 @@ fn truncate_extents(extents: &mut BTreeMap<u64, Extent>, length: u64) {
         .collect::<Vec<_>>();
     for (start, extent) in affected {
         extents.remove(&start);
-        if start < length {
-            extents.insert(
+        if let Some(kept) = reclaim_region::truncate_extent(
+            reclaim_region::ReadExtent {
                 start,
+                stop: extent.logical_end,
+                physical: extent.physical_offset,
+            },
+            length,
+        ) {
+            extents.insert(
+                kept.start,
                 Extent {
-                    logical_end: length,
-                    physical_offset: extent.physical_offset,
+                    logical_end: kept.stop,
+                    physical_offset: kept.physical,
                 },
             );
         }

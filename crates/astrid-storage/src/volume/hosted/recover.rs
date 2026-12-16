@@ -379,7 +379,10 @@ fn apply_record(
                 .get_mut(&header.name)
                 .ok_or_else(|| invalid_transition("truncate before create"))?;
             truncate_extents(&mut region_state.extents, header.logical_offset);
-            region_state.base_limit = region_state.base_limit.min(header.logical_offset);
+            region_state.base_limit = super::reclaim_region::truncate_base(
+                region_state.base_limit,
+                header.logical_offset,
+            );
             region_state.length = header.logical_offset;
         },
         Operation::Remove => {
