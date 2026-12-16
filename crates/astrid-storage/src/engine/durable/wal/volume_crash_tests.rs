@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::engine::durable::format::{
     last_batch_spans, recovery_arena_scans, reset_last_batch_spans, reset_recovery_arena_scans,
 };
+use crate::engine::durable::recovery::WAL_RETIREMENT_TEST_HOOK;
 use crate::engine::durable::tests::{
     TestIdentity, Utf8Codec, limits, transaction as kv_transaction,
 };
@@ -408,6 +409,19 @@ impl FaultInjector for ExitAfterWalPublication {
 fn hosted_wal_process_cut_child() {
     let path = std::env::var_os(PROCESS_CUT_PATH).unwrap();
     let mode = std::env::var(PROCESS_CUT_MODE).unwrap();
+    match mode.as_str() {
+        "before-retirement" => WAL_RETIREMENT_TEST_HOOK.set(Some(|retired| {
+            if !retired {
+                std::process::exit(PROCESS_CUT_EXIT);
+            }
+        })),
+        "after-retirement" => WAL_RETIREMENT_TEST_HOOK.set(Some(|retired| {
+            if retired {
+                std::process::exit(PROCESS_CUT_EXIT);
+            }
+        })),
+        _ => {},
+    }
     let volume: Arc<dyn AstridVolume> = HostedFileVolume::open(path).unwrap();
     let engine = match mode.as_str() {
         "published" => DurableEngine::open_volume_with_faults(
@@ -418,12 +432,16 @@ fn hosted_wal_process_cut_child() {
             wal_policy(),
             Arc::new(ExitAfterWalPublication),
         ),
-        "acknowledged" => {
+        "acknowledged" | "before-retirement" | "after-retirement" => {
             DurableEngine::open_volume(volume, TestIdentity, Utf8Codec, limits(), wal_policy())
         },
         _ => panic!("invalid child cut mode"),
     }
     .unwrap();
+    assert!(
+        mode == "published" || mode == "acknowledged",
+        "recovery retirement cut was never reached"
+    );
     let owner = "alice".to_owned();
     let base = engine.root(&owner).unwrap().unwrap();
     let (_, tx) = kv_transaction(&owner, Some(base), b"after process cut");
@@ -433,8 +451,13 @@ fn hosted_wal_process_cut_child() {
 }
 
 #[test]
-fn hosted_wal_survives_process_exit_at_publication_and_acknowledgement() {
-    for mode in ["published", "acknowledged"] {
+fn hosted_wal_survives_process_exit_during_commit_and_recovery() {
+    for mode in [
+        "published",
+        "acknowledged",
+        "before-retirement",
+        "after-retirement",
+    ] {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("astrid.volume");
         let (volume, engine) = open_volume(&directory);
@@ -448,23 +471,20 @@ fn hosted_wal_survives_process_exit_at_publication_and_acknowledgement() {
         drop(engine);
         drop(volume);
 
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--ignored",
-                "--exact",
-                "engine::durable::wal::volume_crash_tests::hosted_wal_process_cut_child",
-            ])
-            .env(PROCESS_CUT_PATH, &path)
-            .env(PROCESS_CUT_MODE, mode)
-            .output()
-            .unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(PROCESS_CUT_EXIT),
-            "{mode}: {}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
-        );
+        if matches!(mode, "before-retirement" | "after-retirement") {
+            run_hosted_wal_process_cut(&path, "published");
+        }
+        run_hosted_wal_process_cut(&path, mode);
+
+        let wal = VolumeRegion::new(WAL_FILE).unwrap();
+        if matches!(mode, "before-retirement" | "after-retirement") {
+            let volume = HostedFileVolume::open(&path).unwrap();
+            assert_eq!(
+                volume.region_len(&wal).unwrap() == 0,
+                mode == "after-retirement",
+                "the physical reopen must observe the expected side of retirement"
+            );
+        }
 
         for restart in 0..2 {
             let volume: Arc<dyn AstridVolume> = HostedFileVolume::open(&path).unwrap();
@@ -488,7 +508,6 @@ fn hosted_wal_survives_process_exit_at_publication_and_acknowledgement() {
             );
             assert!(engine.object(expected).unwrap().is_some());
             assert!(engine.object(peer_id).unwrap().is_some());
-            let wal = VolumeRegion::new(WAL_FILE).unwrap();
             assert_eq!(
                 volume.region_len(&wal).unwrap(),
                 0,
@@ -496,4 +515,24 @@ fn hosted_wal_survives_process_exit_at_publication_and_acknowledgement() {
             );
         }
     }
+}
+
+fn run_hosted_wal_process_cut(path: &std::path::Path, mode: &str) {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "engine::durable::wal::volume_crash_tests::hosted_wal_process_cut_child",
+        ])
+        .env(PROCESS_CUT_PATH, path)
+        .env(PROCESS_CUT_MODE, mode)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(PROCESS_CUT_EXIT),
+        "{mode}: {}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
 }

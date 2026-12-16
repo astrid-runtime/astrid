@@ -387,6 +387,12 @@ where
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static WAL_RETIREMENT_TEST_HOOK: std::cell::Cell<Option<fn(bool)>> =
+        const { std::cell::Cell::new(None) };
+}
+
 pub(super) fn checkpoint_recovered_wal<P, I, C>(
     (recovered, mut wal): RecoveredWal<P, I, C>,
 ) -> Result<RecoveredWal<P, I, C>, DurableError>
@@ -396,7 +402,19 @@ where
     C: PrincipalCodec<P>,
 {
     if let Some(writer) = &mut wal {
+        #[cfg(test)]
+        WAL_RETIREMENT_TEST_HOOK.with(|hook| {
+            if let Some(hook) = hook.get() {
+                hook(false);
+            }
+        });
         writer.checkpoint().map_err(wal_durable_error)?;
+        #[cfg(test)]
+        WAL_RETIREMENT_TEST_HOOK.with(|hook| {
+            if let Some(hook) = hook.get() {
+                hook(true);
+            }
+        });
     }
     Ok((recovered, wal))
 }
