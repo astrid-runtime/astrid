@@ -75,6 +75,10 @@ prefix before the footer writer receives the file. It confirms durability
 only when the footer write and final flush succeed on that same backing.
 The checked sequence preserves the prior confirmation state on error.
 On retry, the native pending boundary avoids a second commit append.
+The checked footer writer preserves every byte in the selected record prefix
+on success and on any truncate, seek, or append error under the output
+contract. Induction preserves the same prefix across any finite sequence of
+footer attempts at the retained boundary.
 This ordering relies on a successful host flush persisting the record prefix;
 the filesystem and device refinement remains open.
 

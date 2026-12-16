@@ -466,19 +466,24 @@ pub(super) trait Output {
     spec fn backing(&self) -> int;
 
     fn truncate(&mut self,end:u64) -> (out:Result<(),Self::Error>)
+        requires end<=old(self).image().len(),
         ensures final(self).backing()==old(self).backing(),
-            out.is_ok() && end<=old(self).image().len()
-                ==> final(self).image()==old(self).image().take(end as int);
+            out.is_ok() ==> final(self).image()==old(self).image().take(end as int),
+            final(self).image().len()>=end,
+            final(self).image().take(end as int)==old(self).image().take(end as int);
 
     fn seek_to(&mut self,end:u64) -> (out:Result<(),Self::Error>)
         ensures final(self).backing()==old(self).backing(),
-            out.is_ok() ==> final(self).position()==end && final(self).image()==old(self).image();
+            out.is_ok() ==> final(self).position()==end,
+            final(self).image()==old(self).image();
 
     fn write_bytes(&mut self,bytes:&[u8]) -> (out:Result<(),Self::Error>)
+        requires old(self).position()==old(self).image().len(),
         ensures final(self).backing()==old(self).backing(),
-            out.is_ok() && old(self).position()==old(self).image().len()
-                ==> final(self).image()==old(self).image()+bytes@
-                    && final(self).position()==final(self).image().len();
+            out.is_ok() ==> final(self).image()==old(self).image()+bytes@
+                && final(self).position()==final(self).image().len(),
+            final(self).image().len()>=old(self).image().len(),
+            final(self).image().take(old(self).image().len() as int)==old(self).image();
 }
 
 /// Replace the old tail with the footer belonging to the selected boundary.
@@ -487,6 +492,8 @@ pub(super) fn write<S:Output,F:FnOnce(&[u8;32])->[u8;32]>(sink:&mut S,boundary:&
     requires boundary.end<=old(sink).image().len(),
         forall|prefix:&[u8;32]| #[trigger] hash.requires((prefix,)),
     ensures final(sink).backing()==old(sink).backing(),
+        final(sink).image().len()>=boundary.end,
+        final(sink).image().take(boundary.end as int)==old(sink).image().take(boundary.end as int),
         out.is_ok() ==> exists|prefix:[u8;32],digest:[u8;32]| #[trigger] hash.ensures((&prefix,),digest)
             && prefix@==MAGIC@+boundary.fields()
             && final(sink).image()==old(sink).image().take(boundary.end as int)+prefix@+digest@
@@ -497,8 +504,37 @@ pub(super) fn write<S:Output,F:FnOnce(&[u8;32])->[u8;32]>(sink:&mut S,boundary:&
     sink.truncate(boundary.end)?;
     sink.seek_to(boundary.end)?;
     sink.write_bytes(&prefix)?;
-    sink.write_bytes(&digest)?;
-    Ok(())
+    let result=sink.write_bytes(&digest);
+    assert(sink.image().take(boundary.end as int) =~= old(sink).image().take(boundary.end as int));
+    result
+}
+
+/// Retrying a footer edit cannot change the selected record prefix, regardless
+/// of which attempt was interrupted. Each observed image holds that prefix.
+pub(super) proof fn footer_retry_preserves_records(
+    images:Seq<Seq<u8>>,end:nat,
+)
+    requires images.len()>0,
+        forall|i:int| 0<=i<images.len() ==> (#[trigger] images[i]).len()>=end,
+        forall|i:int| 0<i<images.len() ==> (#[trigger] images[i]).take(end as int)
+            ==images[i-1].take(end as int),
+    ensures forall|i:int| 0<=i<images.len() ==> (#[trigger] images[i]).take(end as int)
+        ==images[0].take(end as int),
+    decreases images.len(),
+{
+    if images.len()>1 {
+        let prior=images.drop_last();
+        assert forall|i:int| 0<i<prior.len() implies (#[trigger] prior[i]).take(end as int)
+            ==prior[i-1].take(end as int) by {
+            assert(prior[i]==images[i] && prior[i-1]==images[i-1]);
+        }
+        footer_retry_preserves_records(prior,end);
+        assert forall|i:int| 0<=i<images.len() implies (#[trigger] images[i]).take(end as int)
+            ==images[0].take(end as int) by {
+            if i<prior.len() { assert(prior[i]==images[i]); }
+            else { assert(prior[i-1]==images[i-1]); }
+        }
+    }
 }
 
 fn word(footer:&[u8;WIDTH],at:usize) -> (out:u64)
