@@ -490,4 +490,31 @@ pub(crate) proof fn recover_journal_after_restarts<Key, Root, Objects>(
     }
 }
 
+/// A complete map preserves presence separately from an empty byte stream.
+/// The optional WAL and the representation pointer and its selected files
+/// are observable inputs of production recovery, in addition to the arena
+/// and root journal.
+pub(crate) proof fn recovery_certificate_from_complete_region_copy<Name, Key, Root, Objects>(
+    original: Map<Name,Seq<u8>>,
+    rebuilt: Map<Name,Seq<u8>>,
+    roots: Map<Key,Root>,
+    objects: Objects,
+    recovers: spec_fn(Map<Name,Seq<u8>>,Map<Key,Root>,Objects)->bool,
+)
+    requires
+        rebuilt.dom() =~= original.dom(),
+        forall|name:Name| original.contains_key(name) ==>
+            #[trigger] rebuilt[name] =~= #[trigger] original[name],
+        recovers(original,roots,objects),
+    ensures
+        rebuilt == original,
+        recovers(rebuilt,roots,objects),
+{
+    assert forall|name:Name| original.contains_key(name) implies
+        #[trigger] rebuilt[name] == #[trigger] original[name] by {
+        assert(rebuilt[name] =~= original[name]);
+    }
+    assert(rebuilt =~= original);
+}
+
 }
