@@ -396,6 +396,67 @@ jobs:
           sudo unshare --mount --propagation private -- "$test_binary" \
             "$prefix" --ignored --nocapture --test-threads=1
 
+  linux-journal-block-replay:
+    name: Replay hosted journal block cuts on ext4
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
+        with:
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Confirm the runner can capture block writes
+        run: |
+          sudo modprobe dm-log-writes
+          sudo dmsetup targets | awk '
+            $1 == "log-writes" { found = 1 }
+            END { if (!found) exit 1 }
+          '
+
+      - name: Build pinned xfstests replay tool
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir journal-replay-tool
+          cd journal-replay-tool
+          source=https://raw.githubusercontent.com/kdave/xfstests/71641219a506ac62bfa231592394265ca812670e/src/log-writes
+          for file in replay-log.c log-writes.c log-writes.h; do
+            curl --fail --silent --show-error --location --retry 3 "$source/$file" --output "$file"
+          done
+          sha256sum --check <<'EOF'
+          4199c2398acdaa4ae23b6355222069b5e82cfdbf42ff643918394a245202f3c3  replay-log.c
+          158c62d45e751b6376a7ba7829db52e9fbf8db56c70dd941cee82906c0528abd  log-writes.c
+          56d491aacac35c827cea5933b99371bcfe2605985c1e513b39e8fcf6883ae3d8  log-writes.h
+          EOF
+          cc -O2 -o replay-log replay-log.c log-writes.c
+
+      - name: Capture and check durability trace
+        run: |
+          test_binary=$(cargo test --locked -p astrid-storage --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_storage)
+          "$test_binary" --list | grep -Fx 'engine::durable::wal::volume_crash_tests::hosted_default_journal_block_replay: test'
+          mkdir "$RUNNER_TEMP/journal-replay-evidence"
+          sudo python3 scripts/verify_hosted_journal_block_replay.py \
+            "$test_binary" "$RUNNER_TEMP/journal-replay-tool/replay-log" \
+            "$RUNNER_TEMP/journal-replay-evidence/trace.img" \
+            2>&1 | tee "$RUNNER_TEMP/journal-replay-evidence/replay.log"
+
+      - name: Retain journal replay evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: journal-block-replay
+          path: ${{ runner.temp }}/journal-replay-evidence
+          retention-days: 7
+          if-no-files-found: ignore
+
   fuel-ledger:
     name: Verify hosted authority transitions
     needs: [defects, linux-native-containment]

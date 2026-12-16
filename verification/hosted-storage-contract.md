@@ -82,7 +82,9 @@ then replays each recorded prefix between the seed and acknowledgement marks
 onto a fresh scratch image. It mounts each image twice and invokes the
 production recovery oracle on each mount. Keep the trace, the runner output,
 and the exact tested commit and tool versions. The runner reports kernel,
-mount options and replay entry numbers. Replay checks cover the logged
+mount options and replay entry numbers. The formal verification workflow
+runs this on a Linux runner and retains the resulting trace and log for
+the tested run. Replay checks cover the logged
 ordering and chosen cuts. Torn sectors, unlogged writeback orders, reclaim
 and repeated interrupted repair are separate qualification cases.
 
