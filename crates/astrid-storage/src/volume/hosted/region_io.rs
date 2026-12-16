@@ -5,8 +5,8 @@ use std::io;
 
 use super::extent_index::{records::RecordReader, reference::ExtentRange, traversal};
 use super::reclaim_region::{
-    CopyExtentError, ExtentError, ExtentInput, OverlayRows, RegionLayers, apply_overlay,
-    read_extent, read_layers,
+    CopyExtentError, ExtentError, ExtentInput, RegionLayers, apply_overlay, read_extent,
+    read_layers,
 };
 use super::{Extent, RegionState, overlapping_extents, recover};
 
@@ -80,16 +80,7 @@ impl RegionLayers for RegionRead<'_> {
 
     fn overlay(&self, buffer: &mut [u8]) -> io::Result<()> {
         let rows = overlapping_extents(self.region, self.offset, self.end);
-        apply_overlay(self, &rows, buffer)
-    }
-}
-
-impl OverlayRows<(u64, Extent)> for RegionRead<'_> {
-    type Error = io::Error;
-
-    fn apply(&self, row: &(u64, Extent), buffer: &mut [u8]) -> io::Result<()> {
-        let (start, extent) = *row;
-        copy_extent(self.file, start, extent, self.offset, self.end, buffer)
+        apply_overlay(self.file, &rows, self.offset, self.end, buffer).map_err(extent_error)
     }
 }
 
@@ -110,7 +101,11 @@ fn copy_extent(
         end,
         buffer,
     )
-    .map_err(|error| match error {
+    .map_err(extent_error)
+}
+
+fn extent_error(error: CopyExtentError<io::Error>) -> io::Error {
+    match error {
         CopyExtentError::Read(source) => source,
         CopyExtentError::Range(range) => io::Error::other(match range {
             ExtentError::Physical => "volume extent offset overflow",
@@ -118,7 +113,7 @@ fn copy_extent(
             ExtentError::Length => "volume extent length overflow",
             ExtentError::End => "volume destination range overflow",
         }),
-    })
+    }
 }
 
 impl ExtentInput for File {

@@ -15,7 +15,7 @@ def consumer_defects():
     yield (
         "volume overlay fold repeats the first selected extent",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
-        lambda s: replace_once(s, "source.apply(&rows[index],buffer)?;", "source.apply(&rows[0],buffer)?;"),
+        lambda s: replace_once(s, "let row=rows[index];", "let row=rows[0];"),
     )
     yield (
         "volume overlay selection drops a crossing predecessor",

@@ -3,36 +3,43 @@ use vstd::prelude::*;
 
 verus! {
 
-pub(super) trait OverlayRows<T> {
-    type Error;
-    spec fn paint(&self,row:T,before:Seq<u8>) -> Seq<u8>;
-
-    fn apply(&self,row:&T,buffer:&mut [u8]) -> (out:Result<(),Self::Error>)
-        ensures final(buffer).len()==old(buffer).len(),
-            out.is_ok() ==> final(buffer)@==self.paint(*row,old(buffer)@);
+#[derive(Clone,Copy)]
+pub(super) struct ReadExtent {
+    pub(super) start:u64,
+    pub(super) stop:u64,
+    pub(super) physical:u64,
 }
 
-pub(super) open spec fn painted<T,S:OverlayRows<T>>(source:&S,rows:Seq<T>,count:nat,initial:Seq<u8>) -> Seq<u8>
+pub(super) open spec fn painted(
+    image:Seq<u8>,rows:Seq<ReadExtent>,count:nat,initial:Seq<u8>,offset:u64,end:u64,
+) -> Seq<u8>
     recommends count<=rows.len(),
     decreases count,
 {
     if count==0 { initial }
-    else { source.paint(rows[count-1],painted(source,rows,(count-1) as nat,initial)) }
+    else {
+        let row=rows[count-1];
+        paint_extent(image,painted(image,rows,(count-1) as nat,initial,offset,end),
+            row.start,row.stop,row.physical,offset,end)
+    }
 }
 
 /// Apply all selected overlay extents in their supplied order.
-pub(super) fn apply_overlay<T,S:OverlayRows<T>>(source:&S,rows:&[T],buffer:&mut [u8])
-    -> (out:Result<(),S::Error>)
+pub(super) fn apply_overlay<S:ExtentInput>(source:&S,rows:&[ReadExtent],offset:u64,end:u64,buffer:&mut [u8])
+    -> (out:Result<(),CopyExtentError<S::Error>>)
+    requires end as int<=offset as int+old(buffer).len(),
     ensures final(buffer).len()==old(buffer).len(),
-        out.is_ok() ==> final(buffer)@==painted(source,rows@,rows.len() as nat,old(buffer)@),
+        out.is_ok() ==> final(buffer)@==painted(source.image(),rows@,rows.len() as nat,old(buffer)@,offset,end),
 {
     let mut index=0usize;
     while index<rows.len()
         invariant index<=rows.len(), buffer.len()==old(buffer).len(),
-            buffer@==painted(source,rows@,index as nat,old(buffer)@),
+            end as int<=offset as int+buffer.len(),
+            buffer@==painted(source.image(),rows@,index as nat,old(buffer)@,offset,end),
         decreases rows.len()-index,
     {
-        source.apply(&rows[index],buffer)?;
+        let row=rows[index];
+        read_extent(source,row.start,row.stop,row.physical,offset,end,buffer)?;
         index=index.saturating_add(1);
     }
     Ok(())

@@ -819,7 +819,7 @@ fn overlapping_extents(
     region_state: &RegionState,
     offset: u64,
     read_end: u64,
-) -> Vec<(u64, Extent)> {
+) -> Vec<reclaim_region::ReadExtent> {
     let predecessor = region_state
         .extents
         .range(..=offset)
@@ -831,7 +831,11 @@ fn overlapping_extents(
         #[cfg(test)]
         EXTENT_VISITS.with(|count| count.set(count.get().saturating_add(1)));
         if extent.logical_end > offset {
-            overlaps.push((*start, *extent));
+            overlaps.push(reclaim_region::ReadExtent {
+                start: *start,
+                stop: extent.logical_end,
+                physical: extent.physical_offset,
+            });
         }
     }
     overlaps
