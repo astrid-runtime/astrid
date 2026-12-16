@@ -80,6 +80,57 @@ pub(super) fn load_checkpoint<H,P,V,E,R,D>(
     Ok(Some(value))
 }
 
+pub(super) struct RecordSpan {
+    pub(super) total: u64,
+    pub(super) name_len: u16,
+    pub(super) payload_len: u64,
+    pub(super) name_offset: u64,
+    pub(super) payload_offset: u64,
+}
+
+pub(super) open spec fn record_word(bytes:Seq<u8>,offset:int) -> u64 {
+    vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(offset,offset+8))
+}
+
+/// Bind both data spans to the physical address and encoded lengths of the record.
+pub(super) fn record_span(
+    fixed:&[u8;75],offset:u64,limit:u64,name_limit:usize,
+) -> (out:Option<RecordSpan>)
+    ensures ({
+        let total=record_word(fixed@,8);
+        let name=vstd::bytes::spec_u16_from_le_bytes(fixed@.subrange(25,27));
+        let payload=record_word(fixed@,35);
+        &&& out.is_some()==(0<name && name<=name_limit
+            && 75+name as int+payload==total && offset as int+total<=limit)
+        &&& out matches Some(span) ==> span.total==total && span.name_len==name
+            && span.payload_len==payload && span.name_offset as int==offset as int+75
+            && span.payload_offset as int==span.name_offset as int+name
+            && span.payload_offset as int+span.payload_len==offset as int+span.total
+    }),
+{
+    let mut total_bytes=[0;8];
+    total_bytes.copy_from_slice(&fixed[8..16]);
+    let total=u64::from_le_bytes(total_bytes);
+    let mut name_bytes=[0;2];
+    name_bytes.copy_from_slice(&fixed[25..27]);
+    let name_len=u16::from_le_bytes(name_bytes);
+    let mut payload_bytes=[0;8];
+    payload_bytes.copy_from_slice(&fixed[35..43]);
+    let payload_len=u64::from_le_bytes(payload_bytes);
+    if name_len==0 || usize::from(name_len)>name_limit {
+        return None;
+    }
+    let header_len=75u64.checked_add(u64::from(name_len))?;
+    if header_len.checked_add(payload_len)?!=total || offset.checked_add(total)?>limit {
+        return None;
+    }
+    Some(RecordSpan {
+        total,name_len,payload_len,
+        name_offset:offset.checked_add(75)?,
+        payload_offset:offset.checked_add(header_len)?,
+    })
+}
+
 /// Read the declared payload and release it only after the same bytes are authenticated.
 pub(super) fn read_checked_payload<E,R,V>(
     offset:u64,length:usize,read:R,verify:V,

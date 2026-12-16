@@ -235,6 +235,12 @@ def consumer_defects():
     )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     yield (
+        "volume recovery uses the record end as the payload start",
+        footer,
+        lambda s: replace_once(s, "payload_offset:offset.checked_add(header_len)?",
+                               "payload_offset:offset.checked_add(total)?"),
+    )
+    yield (
         "volume recovery releases record bytes without checking the checksum",
         footer,
         lambda s: replace_once(s,

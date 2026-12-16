@@ -456,43 +456,27 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
             format!("invalid Astrid volume record magic at {offset}"),
         ));
     }
-    let total_len = u64::from_le_bytes(read_array::<8>(&fixed[8..16])?);
-    let name_length = usize::from(u16::from_le_bytes(read_array::<2>(&fixed[25..27])?));
-    let payload_len = u64::from_le_bytes(read_array::<8>(&fixed[35..43])?);
-    let declared = (RECORD_FIXED_BYTES as u64)
-        .checked_add(name_length as u64)
-        .and_then(|value| value.checked_add(payload_len));
-    if total_len < RECORD_FIXED_BYTES as u64
-        || declared != Some(total_len)
-        || name_length == 0
-        || name_length > MAX_REGION_NAME_BYTES
-    {
+    let Some(span) = footer::record_span(&fixed, offset, physical_len, MAX_REGION_NAME_BYTES)
+    else {
+        let total_len = u64::from_le_bytes(read_array::<8>(&fixed[8..16])?);
         return handle_bad_length(file, offset, physical_len, total_len, remaining);
-    }
-    if total_len > remaining {
-        return handle_bad_length(file, offset, physical_len, total_len, remaining);
-    }
+    };
     let operation = Operation::decode(fixed[24])?;
-    let name_offset = offset
-        .checked_add(RECORD_FIXED_BYTES as u64)
-        .ok_or_else(|| io::Error::other("volume region name offset overflow"))?;
+    let name_length = usize::from(span.name_len);
     let mut name = vec![0_u8; name_length];
-    read_exact_at(file, name_offset, &mut name)?;
+    read_exact_at(file, span.name_offset, &mut name)?;
     let name = String::from_utf8(name)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 region name"))?;
     let name = VolumeRegion::new(name)?;
-    let payload_offset = name_offset
-        .checked_add(name_length as u64)
-        .ok_or_else(|| io::Error::other("volume payload offset overflow"))?;
     Ok(Some(RecordHeader {
-        total_len,
+        total_len: span.total,
         sequence: u64::from_le_bytes(read_array::<8>(&fixed[16..24])?),
         operation,
         logical_offset: u64::from_le_bytes(read_array::<8>(&fixed[27..35])?),
         checksum: read_array::<32>(&fixed[43..75])?,
         name,
-        payload_offset,
-        payload_len,
+        payload_offset: span.payload_offset,
+        payload_len: span.payload_len,
     }))
 }
 
@@ -784,24 +768,13 @@ fn read_header_without_tail_scan(
     if fixed[..RECORD_MAGIC.len()] != RECORD_MAGIC {
         return Ok(None);
     }
-    let total_len = u64::from_le_bytes(read_array::<8>(&fixed[8..16])?);
-    let name_length = usize::from(u16::from_le_bytes(read_array::<2>(&fixed[25..27])?));
-    let payload_len = u64::from_le_bytes(read_array::<8>(&fixed[35..43])?);
-    let declared = (RECORD_FIXED_BYTES as u64)
-        .checked_add(name_length as u64)
-        .and_then(|value| value.checked_add(payload_len));
-    if total_len > remaining
-        || declared != Some(total_len)
-        || name_length == 0
-        || name_length > MAX_REGION_NAME_BYTES
-    {
+    let Some(span) = footer::record_span(&fixed, offset, physical_len, MAX_REGION_NAME_BYTES)
+    else {
         return Ok(None);
-    }
-    let name_offset = offset
-        .checked_add(RECORD_FIXED_BYTES as u64)
-        .ok_or_else(|| io::Error::other("volume region name offset overflow"))?;
+    };
+    let name_length = usize::from(span.name_len);
     let mut name = vec![0_u8; name_length];
-    read_exact_at(file, name_offset, &mut name)?;
+    read_exact_at(file, span.name_offset, &mut name)?;
     let Ok(name) = String::from_utf8(name) else {
         return Ok(None);
     };
@@ -809,7 +782,7 @@ fn read_header_without_tail_scan(
         return Ok(None);
     };
     Ok(Some(RecordHeader {
-        total_len,
+        total_len: span.total,
         sequence: u64::from_le_bytes(read_array::<8>(&fixed[16..24])?),
         operation: match Operation::decode(fixed[24]) {
             Ok(operation) => operation,
@@ -818,10 +791,8 @@ fn read_header_without_tail_scan(
         logical_offset: u64::from_le_bytes(read_array::<8>(&fixed[27..35])?),
         checksum: read_array::<32>(&fixed[43..75])?,
         name,
-        payload_offset: name_offset
-            .checked_add(name_length as u64)
-            .ok_or_else(|| io::Error::other("volume payload offset overflow"))?,
-        payload_len,
+        payload_offset: span.payload_offset,
+        payload_len: span.payload_len,
     }))
 }
 
