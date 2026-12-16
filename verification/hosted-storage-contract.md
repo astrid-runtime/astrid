@@ -82,8 +82,12 @@ devices, traces formatting and journal activity through
 then replays each recorded prefix from the seed through the completed reclaim
 onto a fresh scratch image. Every cut after acknowledgement must retain the
 exact successor, including cuts during staging and replacement. The runner
-mounts each image twice and invokes the production recovery oracle on each
-mount. Keep the trace, the runner output,
+mounts each image twice. Each pass opens the already-existing canonical
+volume through the same native open used by daemon recovery, checks the
+expected roots and object bytes, then invokes the artifact cleanup that
+follows successful recovery. The fixture exercises the volume and engine
+boundary. Daemon receipt and projection authentication require their own
+tests. Keep the trace, the runner output,
 and the exact tested commit and tool versions. The runner reports kernel,
 mount options and replay entry numbers. The formal verification workflow
 runs this on a Linux runner and retains the resulting trace and log for

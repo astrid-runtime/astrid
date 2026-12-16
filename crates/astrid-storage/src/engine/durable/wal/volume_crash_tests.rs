@@ -372,6 +372,7 @@ fn disabled_wal_volume_preserves_acknowledgements_across_append_prefixes() {
 
 /// Run these phases on a scratch filesystem. The replay oracle uses fixed
 /// logical expectations rather than trusting any markers stored on that disk.
+#[cfg(unix)]
 #[test]
 #[ignore = "external block-device crash replay fixture"]
 fn hosted_default_journal_block_replay() {
@@ -385,9 +386,12 @@ fn hosted_default_journal_block_replay() {
         },
         _ => panic!("invalid block replay phase: {phase}"),
     }
-    let volume: Arc<dyn AstridVolume> = HostedFileVolume::open(path).unwrap();
+    let volume = match phase.as_str() {
+        "before" | "during" | "after" => HostedFileVolume::open_existing_canonical(path).unwrap(),
+        _ => HostedFileVolume::open(path).unwrap(),
+    };
     let engine = DurableEngine::open_volume(
-        Arc::clone(&volume),
+        volume.clone(),
         TestIdentity,
         Utf8Codec,
         limits(),
@@ -445,6 +449,7 @@ fn hosted_default_journal_block_replay() {
         assert_ne!(predecessor, same_file::Handle::from_path(path).unwrap());
         std::process::exit(PROCESS_CUT_EXIT);
     }
+    volume.finish_canonical_recovery().unwrap();
 }
 
 fn assert_commit_and_child(
