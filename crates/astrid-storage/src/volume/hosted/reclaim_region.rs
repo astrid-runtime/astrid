@@ -10,6 +10,18 @@ pub(super) struct ReadExtent {
     pub(super) physical:u64,
 }
 
+pub(super) open spec fn covers(row:ReadExtent,at:int) -> bool {
+    row.start<=at<row.stop
+}
+
+pub(super) open spec fn physical_at(row:ReadExtent,at:int) -> int {
+    row.physical as int+at-row.start
+}
+
+pub(super) open spec fn disjoint(left:ReadExtent,right:ReadExtent) -> bool {
+    left.stop<=right.start || right.stop<=left.start
+}
+
 /// Keep a row's original physical prefix below the new region length.
 pub(super) fn truncate_extent(row:ReadExtent,length:u64) -> (out:Option<ReadExtent>)
     requires row.start<row.stop,
@@ -46,6 +58,16 @@ pub(super) fn split_overlay(row:ReadExtent,start:u64,end:u64)
             && right.physical==(if row.physical as int+end-row.start<=u64::MAX {
                 row.physical as int+end-row.start
             } else {u64::MAX as int}),
+        forall|at:int| (#[trigger] covers(row,at)) && (at<start || end<=at) <==>
+            ((parts.0 matches Some(left) && covers(left,at))
+                || (parts.1 matches Some(right) && covers(right,at))),
+        parts.0 matches Some(left) ==> forall|at:int| #[trigger] covers(left,at)
+            ==> physical_at(left,at)==physical_at(row,at),
+        parts.1 matches Some(right) ==> forall|at:int| #[trigger] covers(right,at)
+            && physical_at(row,at)<=u64::MAX ==> physical_at(right,at)==physical_at(row,at),
+        forall|neighbor:ReadExtent| #[trigger] disjoint(row,neighbor) ==>
+            (parts.0 matches Some(left) ==> disjoint(left,neighbor))
+            && (parts.1 matches Some(right) ==> disjoint(right,neighbor)),
 {
     let left=if row.start<start {
         Some(ReadExtent{start:row.start,stop:start,physical:row.physical})
