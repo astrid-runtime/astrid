@@ -385,6 +385,12 @@ def consumer_defects():
             "    let applied:Result<(),E>=Ok(());"),
     )
     yield (
+        "volume metadata reads a name from the wrong wire interval",
+        Path("crates/astrid-storage/src/volume/hosted/metadata_wire.rs"),
+        lambda s: replace_once(s, "    match storage_fields::take(bytes,cursor,usize::from(length)) {",
+                               "    match storage_fields::take(bytes,cursor,usize::from(length).saturating_sub(1)) {"),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",

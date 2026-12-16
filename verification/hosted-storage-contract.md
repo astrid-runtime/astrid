@@ -162,7 +162,12 @@ handoff to carry the same immutable entries and the owned state guard
 through preflight, append and application. A successful result witnesses
 all three stages in order. The native append callback still supplies the
 premise that journaling those bytes preserves the namespace, and the
-typed descriptor must establish its exact relation to the wire payload. Metadata payloads
+typed descriptor must establish its exact relation to the wire payload.
+The native metadata encoder and decoder now share machine-checked name
+framing. The writer appends the two little-endian length bytes and the
+entire name without altering earlier bytes. The reader takes the declared
+interval and advances to its exact end. The complete operation list and
+typed name round trip remain separate obligations. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

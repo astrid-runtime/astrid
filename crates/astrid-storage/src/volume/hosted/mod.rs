@@ -20,6 +20,7 @@ use super::{AstridVolume, MAX_REGION_NAME_BYTES, VolumeMetadataMutation, VolumeR
 mod canonical_open_tests;
 mod extent_index;
 mod footer;
+mod metadata_wire;
 mod operation;
 mod region_move;
 use operation::Operation;
@@ -720,11 +721,9 @@ fn encode_metadata_mutations(mutations: &[VolumeMetadataMutation]) -> io::Result
         output.push(kind);
         for region in [source, destination] {
             let bytes = region.as_str().as_bytes();
-            let length = u16::try_from(bytes.len()).map_err(|_| {
+            metadata_wire::append_name(&mut output, bytes).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "metadata region name too long")
             })?;
-            output.extend_from_slice(&length.to_le_bytes());
-            output.extend_from_slice(bytes);
         }
     }
     Ok(output)
@@ -732,7 +731,8 @@ fn encode_metadata_mutations(mutations: &[VolumeMetadataMutation]) -> io::Result
 
 fn decode_metadata_mutations(bytes: &[u8]) -> io::Result<Vec<VolumeMetadataMutation>> {
     let mut cursor = 0_usize;
-    let count = usize::from(read_u16(bytes, &mut cursor)?);
+    let count =
+        usize::from(metadata_wire::read_count(bytes, &mut cursor).map_err(metadata_count_error)?);
     if count == 0 || count > MAX_METADATA_MUTATIONS {
         return Err(invalid_transition("invalid metadata transaction count"));
     }
@@ -767,28 +767,27 @@ fn decode_metadata_mutations(bytes: &[u8]) -> io::Result<Vec<VolumeMetadataMutat
     Ok(mutations)
 }
 
-fn read_u16(bytes: &[u8], cursor: &mut usize) -> io::Result<u16> {
-    let end = cursor
-        .checked_add(2)
-        .ok_or_else(|| invalid_transition("metadata transaction cursor overflow"))?;
-    let field = bytes
-        .get(*cursor..end)
-        .ok_or_else(|| invalid_transition("truncated metadata transaction"))?;
-    *cursor = end;
-    Ok(u16::from_le_bytes(field.try_into().map_err(|_| {
-        invalid_transition("invalid metadata transaction integer")
-    })?))
+fn metadata_count_error(error: crate::storage_fields::ReadError) -> io::Error {
+    match error {
+        crate::storage_fields::ReadError::Overflow(_) => {
+            invalid_transition("metadata transaction cursor overflow")
+        },
+        crate::storage_fields::ReadError::Truncated => {
+            invalid_transition("truncated metadata transaction")
+        },
+    }
 }
 
 fn read_metadata_region(bytes: &[u8], cursor: &mut usize) -> io::Result<VolumeRegion> {
-    let length = usize::from(read_u16(bytes, cursor)?);
-    let end = cursor
-        .checked_add(length)
-        .ok_or_else(|| invalid_transition("metadata region name length overflow"))?;
-    let name = bytes
-        .get(*cursor..end)
-        .ok_or_else(|| invalid_transition("truncated metadata region name"))?;
-    *cursor = end;
+    let name = metadata_wire::read_name(bytes, cursor).map_err(|error| match error {
+        metadata_wire::NameError::Length(error) => metadata_count_error(error),
+        metadata_wire::NameError::Bytes(crate::storage_fields::ReadError::Overflow(_)) => {
+            invalid_transition("metadata region name length overflow")
+        },
+        metadata_wire::NameError::Bytes(crate::storage_fields::ReadError::Truncated) => {
+            invalid_transition("truncated metadata region name")
+        },
+    })?;
     let name = std::str::from_utf8(name)
         .map_err(|_| invalid_transition("metadata region name is not UTF-8"))?;
     VolumeRegion::new(name.to_owned())
