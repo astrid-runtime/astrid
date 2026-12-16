@@ -138,4 +138,60 @@ pub(crate) proof fn canonical_open_cut(cut: Cut, names: Names)
     }
 }
 
+/// The source and rebuilt containers can have different physical layouts.
+/// Replay consumes the logical journal and arena streams, which the copy
+/// must preserve byte for byte at their original region addresses.
+pub(crate) struct JournalRegions {
+    pub journal: Seq<u8>,
+    pub arena: Seq<u8>,
+}
+
+pub(crate) proof fn certificates_follow_region_copy<Key, Root, Objects>(
+    original: JournalRegions,
+    rebuilt: JournalRegions,
+    roots: Map<Key, Root>,
+    objects: Objects,
+    recovers: spec_fn(Seq<u8>, Seq<u8>, Map<Key, Root>, Objects) -> bool,
+)
+    requires
+        rebuilt.journal =~= original.journal,
+        rebuilt.arena =~= original.arena,
+        recovers(original.journal, original.arena, roots, objects),
+    ensures recovers(rebuilt.journal, rebuilt.arena, roots, objects),
+{
+    assert(rebuilt.journal == original.journal);
+    assert(rebuilt.arena == original.arena);
+}
+
+/// Compose logical region equality with the same artifact choice used by
+/// ordinary hosted volume open. An incomplete staging image carries no
+/// recovery certificate, so selecting it cannot satisfy this theorem.
+pub(crate) proof fn recover_copied_journal<Key, Root, Objects>(
+    cut: Cut,
+    names: Names,
+    selected: RecoveryArtifact,
+    original: JournalRegions,
+    rebuilt: JournalRegions,
+    roots: Map<Key, Root>,
+    objects: Objects,
+    recovers: spec_fn(Seq<u8>, Seq<u8>, Map<Key, Root>, Objects) -> bool,
+)
+    requires
+        recovered_names(cut, names),
+        (selected is Active) == !(names.active is Missing),
+        (selected is Previous) == (names.active is Missing && !(names.previous is Missing)),
+        rebuilt.journal =~= original.journal,
+        rebuilt.arena =~= original.arena,
+        recovers(original.journal, original.arena, roots, objects),
+    ensures
+        match selected_image(names, selected) {
+            Image::Original => recovers(original.journal, original.arena, roots, objects),
+            Image::Rebuilt => recovers(rebuilt.journal, rebuilt.arena, roots, objects),
+            _ => false,
+        },
+{
+    certificates_follow_region_copy(original, rebuilt, roots, objects, recovers);
+    select_complete_image(cut, names, selected);
+}
+
 }
