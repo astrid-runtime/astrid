@@ -297,6 +297,45 @@ pub(crate) open spec fn recovery_restart(before: Names, after: Names) -> bool {
     }
 }
 
+/// Namespace state after a recovery promotion was interrupted. Unix links
+/// without consuming the predecessor. Windows moves the predecessor within
+/// the same volume. An interrupted move may preserve the old name or install
+/// the active name. These are filesystem contracts to establish for a
+/// deployment, including when the system call returns an error after its
+/// namespace effect.
+pub(crate) enum RecoveryNameOperation {
+    UnixLink,
+    WindowsMove,
+}
+
+pub(crate) open spec fn interrupted_recovery_promotion(
+    operation: RecoveryNameOperation, before: Names, after: Names,
+) -> bool {
+    match operation {
+        RecoveryNameOperation::UnixLink =>
+            after.previous==before.previous
+                && (after.active is Missing || after.active==before.previous),
+        RecoveryNameOperation::WindowsMove =>
+            (after.previous==before.previous && after.active is Missing)
+                || (after.previous is Missing && after.active==before.previous),
+    }
+}
+
+/// The reopen protocol can retry either native promotion without exhausting
+/// its last complete candidate. Cleanup is a later, separately fenced step.
+pub(crate) proof fn restart_after_native_promotion(
+    operation: RecoveryNameOperation, before: Names, after: Names,
+)
+    requires before.active is Missing, before.previous is Original,
+        interrupted_recovery_promotion(operation,before,after),
+    ensures recovery_restart(before,after), can_resume(after),
+{
+    match operation {
+        RecoveryNameOperation::UnixLink => {},
+        RecoveryNameOperation::WindowsMove => {},
+    }
+}
+
 pub(crate) proof fn resume_after_cut(cut: Cut, names: Names)
     requires recovered_names(cut, names),
     ensures can_resume(names),
