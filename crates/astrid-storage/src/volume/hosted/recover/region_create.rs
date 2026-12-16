@@ -190,4 +190,114 @@ pub(super) fn read_snapshot_extents(
     Ok(extents)
 }
 
+pub(super) enum CatalogueError<E> {
+    Region(E),
+    Duplicate,
+    TrailingBytes,
+}
+
+pub(super) open spec fn catalogue_matches<K,V,E,F>(
+    regions:Map<K,V>,keys:Seq<K>,values:Seq<V>,positions:Seq<usize>,
+    cursor:usize,limit:usize,count:usize,read_region:F,
+) -> bool
+    where F:Fn(usize)->Result<(K,V,usize),E>,
+{
+    keys.len()==count && values.len()==count && positions.len()==count+1
+    && positions[0]==cursor && positions[count as int]==limit
+    && (forall|i:int| 0<=i<count ==>
+        read_region.ensures((positions[i],),Ok((#[trigger] keys[i],values[i],positions[i+1])))
+        && regions.contains_key(keys[i]) && regions[keys[i]]==values[i])
+    && (forall|key:K| #[trigger] regions.contains_key(key) ==> keys.contains(key))
+    && keys.no_duplicates()
+}
+
+pub(super) open spec fn catalogue_complete<K,V,E,F>(
+    regions:Map<K,V>,cursor:usize,limit:usize,count:usize,read_region:F,
+) -> bool
+    where F:Fn(usize)->Result<(K,V,usize),E>,
+{
+    exists|keys:Seq<K>,values:Seq<V>,positions:Seq<usize>|
+        #[trigger] catalogue_matches(regions,keys,values,positions,cursor,limit,count,read_region)
+}
+
+/// Assemble one entry for every successfully decoded region, in wire order.
+pub(super) fn read_snapshot_catalogue<K:Ord,V,E,F>(
+    cursor:usize, count:usize, limit:usize, read_region:F,
+) -> (out:Result<BTreeMap<K,V>,CatalogueError<E>>)
+    where F:Fn(usize)->Result<(K,V,usize),E>,
+    requires cursor<=limit,
+        vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+        forall|at:usize| at<=limit ==> #[trigger] read_region.requires((at,)),
+        forall|at:usize,key:K,value:V,next:usize| at<=limit &&
+            #[trigger] read_region.ensures((at,),Ok((key,value,next))) ==> at<next && next<=limit,
+    ensures out matches Ok(regions) ==> catalogue_complete(regions@,cursor,limit,count,read_region),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut regions = BTreeMap::new();
+    let mut position = cursor;
+    let mut i = 0usize;
+    let ghost mut keys = Seq::<K>::empty();
+    let ghost mut values = Seq::<V>::empty();
+    let ghost mut positions = seq![cursor];
+    while i < count
+        invariant
+            i<=count, position<=limit,
+            vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+            forall|at:usize| at<=limit ==> #[trigger] read_region.requires((at,)),
+            forall|at:usize,k:K,v:V,next:usize| at<=limit &&
+                #[trigger] read_region.ensures((at,),Ok((k,v,next))) ==> at<next && next<=limit,
+            keys.len()==i, values.len()==i, positions.len()==i+1,
+            positions[0]==cursor, positions[i as int]==position,
+            forall|j:int| 0<=j<i ==>
+                read_region.ensures((positions[j],),Ok((#[trigger] keys[j],values[j],positions[j+1])))
+                && regions@.contains_key(keys[j]) && regions@[keys[j]]==values[j],
+            forall|k:K| #[trigger] regions@.contains_key(k) ==> keys.contains(k),
+            keys.no_duplicates(),
+            vstd::std_specs::btree::btree_map_inv(&regions),
+        decreases count-i,
+    {
+        let (key,value,next) = match read_region(position) {
+            Ok(entry) => entry,
+            Err(error) => return Err(CatalogueError::Region(error)),
+        };
+        if regions.contains_key(&key) {
+            return Err(CatalogueError::Duplicate);
+        }
+        assert(!keys.contains(key)) by {
+            if keys.contains(key) {
+                let j=choose|j:int| 0<=j<keys.len() && keys[j]==key;
+                assert(regions@.contains_key(keys[j]));
+                assert(regions@.contains_key(key));
+            }
+        }
+        let ghost old_keys=keys;
+        let ghost prior=regions@;
+        proof {
+            keys=keys.push(key);
+            values=values.push(value);
+            positions=positions.push(next);
+            assert(keys.no_duplicates());
+        }
+        regions.insert(key,value);
+        assert forall|k:K| #[trigger] regions@.contains_key(k) implies keys.contains(k) by {
+            if k==key {
+                assert(keys[old_keys.len() as int]==k);
+            } else {
+                assert(prior.contains_key(k));
+                assert(old_keys.contains(k));
+                let j=choose|j:int| 0<=j<old_keys.len() && old_keys[j]==k;
+                assert(keys[j]==k);
+            }
+        }
+        position=next;
+        i=i.saturating_add(1);
+    }
+    if position!=limit {
+        return Err(CatalogueError::TrailingBytes);
+    }
+    assert(catalogue_matches(regions@,keys,values,positions,cursor,limit,count,read_region));
+    assert(catalogue_complete(regions@,cursor,limit,count,read_region));
+    Ok(regions)
+}
+
 }

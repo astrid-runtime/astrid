@@ -197,6 +197,13 @@ def consumer_defects():
             "        extents.insert(start,Extent {logical_end:end,physical_offset:physical});",
             ""),
     )
+    yield (
+        "volume snapshot catalogue accepts trailing bytes",
+        Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
+        lambda s: replace_once(s,
+            "    if position!=limit {\n        return Err(CatalogueError::TrailingBytes);\n    }\n",
+            ""),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),
