@@ -85,7 +85,11 @@ read callback reports the native header faithfully and the decode callback
 validates the payload and summary. Traversal also uses a checked handoff
 that releases only the exact page read and validated with the same reference.
 The shared child-summary check proves that a child lies within its parent
-range, has fewer extents, and descends by exactly one level. The paged
+range, has fewer extents, and descends by exactly one level. The production
+full-tree count recurses only at smaller levels, accumulates every child
+subtotal with overflow checks, and compares the result to the root extent
+count. The checked count assumes the native callback supplies the validated
+page and its complete children or leaf count. The paged
 catalogue publication loop
 proves that it returns exactly the source keys and that every returned state
 passed the region callback for its source value. The native callback verifies

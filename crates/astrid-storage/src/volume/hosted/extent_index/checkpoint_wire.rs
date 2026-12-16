@@ -213,4 +213,109 @@ pub(super) fn child_summary_matches(
         && parent.1<=child.1 && child.2<=parent.2 && child.3<parent.3
 }
 
+pub(super) enum CountPage<T> {
+    Leaf(u64),
+    Branch(Vec<T>),
+}
+
+pub(super) enum TreeCountError<E> {
+    Read(E),
+    Level,
+    Overflow,
+}
+
+pub(super) open spec fn extent_total(counts:Seq<u64>) -> int
+    decreases counts.len(),
+{
+    if counts.len()==0 { 0 } else {
+        extent_total(counts.drop_last())+counts.last()
+    }
+}
+
+pub(super) open spec fn counted_tree_node<T,E,R>(
+    read:R,root:T,count:u64,
+) -> bool where R:Fn(T)->Result<CountPage<T>,E> {
+    ||| read.ensures((root,),Ok(CountPage::Leaf(count)))
+    ||| exists|children:Vec<T>,counts:Seq<u64>|
+        #![trigger read.ensures((root,),Ok(CountPage::Branch(children))), extent_total(counts)]
+        read.ensures((root,),Ok(CountPage::Branch(children)))
+        && counts.len()==children@.len() && extent_total(counts)==count
+}
+
+/// Count all leaf extents by walking every child of every validated branch.
+pub(super) fn count_validated_tree<T:Copy,E,R,L>(
+    read:&R,level:&L,root:T,depth:u8,
+) -> (out:Result<u64,TreeCountError<E>>)
+    where R:Fn(T)->Result<CountPage<T>,E>, L:Fn(T)->u8,
+    requires forall|node:T| #[trigger] read.requires((node,)),
+        forall|node:T| #[trigger] level.requires((node,)),
+    ensures out matches Ok(count) ==> counted_tree_node(*read,root,count),
+    decreases depth,
+{
+    let loaded=read(root);
+    let page=match loaded {
+        Ok(page)=>page,
+        Err(error)=>return Err(TreeCountError::Read(error)),
+    };
+    match page {
+        CountPage::Leaf(count)=>{
+            assert(read.ensures((root,),Ok(CountPage::Leaf(count))));
+            Ok(count)
+        },
+        CountPage::Branch(children)=>{
+            assert(read.ensures((root,),Ok(CountPage::Branch(children))));
+            let ghost counts=Seq::<u64>::empty();
+            let ghost depths=Seq::<u8>::empty();
+            let mut index=0usize;
+            let mut count=0u64;
+            while index<children.len()
+                invariant
+                    index<=children.len(), counts.len()==index, depths.len()==index, extent_total(counts)==count,
+                    forall|node:T| #[trigger] read.requires((node,)),
+                    forall|node:T| #[trigger] level.requires((node,)),
+                    read.ensures((root,),Ok(CountPage::Branch(children))),
+                    forall|i:int| 0<=i<index ==>
+                        (#[trigger] level.ensures((children@[i],),depths[i])) && depths[i]<depth
+                        && counted_tree_node(*read,children@[i],counts[i]),
+                decreases children.len()-index,
+            {
+                let child=children[index];
+                let child_depth=level(child);
+                if child_depth>=depth { return Err(TreeCountError::Level); }
+                let subtotal=count_validated_tree(read,level,child,child_depth)?;
+                let Some(total)=count.checked_add(subtotal) else { return Err(TreeCountError::Overflow); };
+                proof {
+                    let prior=counts;
+                    let prior_depths=depths;
+                    counts=counts.push(subtotal);
+                    depths=depths.push(child_depth);
+                    assert(counts.drop_last() =~= prior);
+                    assert(counts.last()==subtotal);
+                    assert(extent_total(counts)==total);
+                    assert forall|i:int| 0<=i<index+1 implies
+                        (#[trigger] level.ensures((children@[i],),depths[i])) && depths[i]<depth
+                        && counted_tree_node(*read,children@[i],counts[i]) by {
+                        if i==index as int {
+                            assert(level.ensures((child,),child_depth));
+                            assert(counted_tree_node(*read,child,subtotal));
+                        } else {
+                            assert(counts[i]==prior[i]);
+                            assert(depths[i]==prior_depths[i]);
+                            assert(level.ensures((children@[i],),prior_depths[i]));
+                            assert(counted_tree_node(*read,children@[i],prior[i]));
+                        }
+                    }
+                }
+                count=total;
+                index=index.saturating_add(1);
+            }
+            assert(children@.len()==index);
+            assert(children@.len()==index);
+            assert((*read).ensures((root,),Ok(CountPage::Branch(children))));
+            assert(counted_tree_node(*read,root,count));
+            Ok(count)
+        },
+    }
+}
+
 }

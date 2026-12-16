@@ -2,7 +2,9 @@
 
 use std::io;
 
-use super::checkpoint_wire::checked_traversal_page;
+use super::checkpoint_wire::{
+    CountPage, TreeCountError, checked_traversal_page, count_validated_tree,
+};
 use super::codec::{IndexedExtent, Page};
 use super::reference::{ExtentRange, PageRef};
 
@@ -18,12 +20,26 @@ pub(in crate::volume::hosted) fn verify_tree(
     reader: &impl PageReader,
     root: PageRef,
 ) -> io::Result<()> {
-    let mut count = 0_u64;
-    visit(reader, root, None, &mut |_| {
-        count = count
-            .checked_add(1)
-            .ok_or_else(|| invalid("extent-index traversal count overflow"))?;
-        Ok(())
+    let count = count_validated_tree(
+        &|reference| {
+            let page = checked_traversal_page(
+                reference,
+                |reference| reader.read_page(reference),
+                Page::validate_reference,
+            )?;
+            Ok(match page {
+                Page::Leaf(entries) => CountPage::Leaf(entries.len() as u64),
+                Page::Branch(children) => CountPage::Branch(children),
+            })
+        },
+        &|reference: PageRef| reference.level().get(),
+        root,
+        root.level().get(),
+    )
+    .map_err(|error| match error {
+        TreeCountError::Read(error) => error,
+        TreeCountError::Level => invalid("extent-index traversal child level does not descend"),
+        TreeCountError::Overflow => invalid("extent-index traversal count overflow"),
     })?;
     if count != root.extent_count().get() {
         return Err(invalid("extent-index traversal count mismatch"));
