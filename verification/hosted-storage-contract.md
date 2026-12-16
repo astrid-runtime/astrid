@@ -116,8 +116,11 @@ payload loader to the application callback and returns it with the
 resulting namespace. A payload-read failure keeps the original namespace
 for tail classification. An application failure aborts recovery. Only
 successful application advances the frontier.
-An applied Commit installs its exact end and sequence.
-Other operations preserve the previous pair. The suffix proof shows that
+An applied Commit installs its exact end and sequence. For a contiguous
+successful trace ending in that Commit, the checked composition preserves
+the exact payload and private-state transition at each step and identifies
+the terminal committed boundary. Other operations preserve the previous
+pair. The suffix proof shows that
 once recovery applies the acknowledged Commit, any finite sequence of
 further applied records whose ends stay at or beyond the frontier cannot
 lower the eventual repair bound. Recovery still has to establish that it

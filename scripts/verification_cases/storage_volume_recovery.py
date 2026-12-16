@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume fallback trace ends without requiring a terminal commit",
+        Path("verification/hosted_volume_append_crash.rs"),
+        lambda s: replace_once(s, "commits.last(), progress.last().end==committed_end",
+                               "progress.last().end==committed_end"),
+    )
+    yield (
         "volume fallback uses the preceding sequence for a decoded record",
         Path("verification/hosted_volume_append_crash.rs"),
         lambda s: replace_once(s,

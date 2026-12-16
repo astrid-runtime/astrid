@@ -287,6 +287,46 @@ pub(crate) fn retained_fixed_header_scan_progress(
     retained_record_scan_progress(marker,physical_end,offset,image,previous,observed,span.total)
 }
 
+/// Each trace row records the private namespace and frontier returned by
+/// one consecutive load-and-apply step of the native fallback scanner.
+pub(crate) proof fn applied_prefix_reaches_terminal_commit<S,H,P,E,L,A>(
+    initial:S,first:u64,committed_end:u64,committed_sequence:u64,states:Seq<S>,frontiers:Seq<(u64,u64)>,
+    headers:Seq<H>,payloads:Seq<P>,progress:Seq<crate::hosted_volume_footer::RecordProgress>,
+    commits:Seq<bool>,load:L,apply:A,
+)
+    where H:Copy, L:Fn(H)->Result<P,E>, A:Fn(S,H,&P)->Result<S,E>,
+    requires progress.len()>0,
+        states.len()==progress.len()+1, frontiers.len()==states.len(),
+        headers.len()==progress.len(), payloads.len()==progress.len(), commits.len()==progress.len(),
+        states[0]==initial, frontiers[0]==(first,0),
+        commits.last(), progress.last().end==committed_end, progress.last().sequence==committed_sequence,
+        forall|i:int| 0<=i<progress.len() ==> {
+            let predecessor=if i==0 { (first,0u64) } else { (progress[i-1].end,progress[i-1].sequence) };
+            &&& predecessor.0<(#[trigger] progress[i]).end<=committed_end
+            &&& progress[i].sequence as int==(if predecessor.1==u64::MAX {u64::MAX as int} else {predecessor.1 as int+1})
+        },
+        forall|i:int| 0<=i<progress.len() ==> #[trigger] crate::hosted_volume_footer::apply_scan_record.ensures(
+            (states[i],headers[i],&progress[i],frontiers[i],commits[i],load,apply),
+            Ok((states[i+1],frontiers[i+1],payloads[i]))),
+    ensures frontiers.last()==(committed_end,committed_sequence),
+        forall|i:int| 0<=i<progress.len() ==>
+            #[trigger] load.ensures((headers[i],),Ok(payloads[i]))
+            && apply.ensures((states[i],headers[i],&payloads[i]),Ok(states[i+1])),
+{
+    assert forall|i:int| 0<=i<progress.len() implies
+        #[trigger] load.ensures((headers[i],),Ok(payloads[i]))
+        && apply.ensures((states[i],headers[i],&payloads[i]),Ok(states[i+1])) by {
+        assert(crate::hosted_volume_footer::apply_scan_record.ensures(
+            (states[i],headers[i],&progress[i],frontiers[i],commits[i],load,apply),
+            Ok((states[i+1],frontiers[i+1],payloads[i]))));
+    }
+    let i=progress.len()-1;
+    assert(crate::hosted_volume_footer::apply_scan_record.ensures(
+        (states[i],headers[i],&progress[i],frontiers[i],commits[i],load,apply),
+        Ok((states[i+1],frontiers[i+1],payloads[i]))));
+    assert(commits[i]==commits.last());
+}
+
 /// Once fallback recovery has applied the acknowledged Commit, any
 /// further applied records retain or advance that repair frontier.
 pub(crate) proof fn applied_suffix_preserves_commit_frontier(
