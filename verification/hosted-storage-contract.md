@@ -111,7 +111,12 @@ limit. The trace accounts for the physical interval in order and threads the
 owned namespace from the decoded checkpoint through each callback. The
 namespace returned at the last commit is exactly the state in the final
 trace row. The native callback still owns each record decode and state
-transition. Two successful committed-prefix replays produce the
+transition. Two completed footer-tail traces from the same checkpoint and
+initial namespace agree at every cursor, sequence, commit flag and namespace
+when their successful callbacks agree for the same inputs. At the durable
+limit neither trace can have an extra step because every step must advance
+within that limit. Equal retained media and faithful, deterministic native
+transitions must still supply callback agreement. Two successful committed-prefix replays produce the
 same namespace when they begin from the same state, reach the same boundary,
 observe identical records, and apply a deterministic state transition. The
 proof compares every replay step. Native read and transition contracts must

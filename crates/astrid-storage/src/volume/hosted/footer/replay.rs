@@ -18,6 +18,61 @@ pub(in super::super) open spec fn replay_trace<N,E,S:Fn(N,u64,u64,u64)->Result<(
     }
 }
 
+/// A retained checkpoint and matching replay observations determine a
+/// unique state at the footer, even when readback uses different handles.
+proof fn completed_replays_agree<N,E,F,L,R>(
+    left:Seq<(u64,u64,bool,N)>,right:Seq<(u64,u64,bool,N)>,
+    start:u64,initial:u64,namespace:N,limit:u64,read_left:L,read_right:R,
+)
+    where L:Fn(N,u64,u64,u64)->Result<(u64,u64,bool,N),E>,
+        R:Fn(N,u64,u64,u64)->Result<(u64,u64,bool,N),F>,
+    requires replay_trace(left,start,initial,namespace,limit,read_left),
+        replay_trace(right,start,initial,namespace,limit,read_right),
+        left.last().0==limit && right.last().0==limit,
+        forall|state:N,at:u64,seq:u64,l:(u64,u64,bool,N),r:(u64,u64,bool,N)|
+            #[trigger] read_left.ensures((state,at,seq,limit),Ok(l))
+            && #[trigger] read_right.ensures((state,at,seq,limit),Ok(r)) ==> l==r,
+    ensures left==right,
+{
+    let count=if left.len()<=right.len() { left.len() } else { right.len() } as int;
+    assert forall|i:int| 0<=i<count implies #[trigger] left[i]==right[i] by {
+        matching_replay_row(left,right,start,initial,namespace,limit,read_left,read_right,i);
+    }
+    if count<left.len() {
+        assert(left[count-1]==right.last());
+        assert(left[count-1].0<left[count].0<=limit);
+    }
+    if count<right.len() {
+        assert(right[count-1]==left.last());
+        assert(right[count-1].0<right[count].0<=limit);
+    }
+    assert(left =~= right);
+}
+
+proof fn matching_replay_row<N,E,F,L,R>(
+    left:Seq<(u64,u64,bool,N)>,right:Seq<(u64,u64,bool,N)>,
+    start:u64,initial:u64,namespace:N,limit:u64,read_left:L,read_right:R,index:int,
+)
+    where L:Fn(N,u64,u64,u64)->Result<(u64,u64,bool,N),E>,
+        R:Fn(N,u64,u64,u64)->Result<(u64,u64,bool,N),F>,
+    requires replay_trace(left,start,initial,namespace,limit,read_left),
+        replay_trace(right,start,initial,namespace,limit,read_right),
+        0<=index<left.len() && index<right.len(),
+        forall|state:N,at:u64,seq:u64,l:(u64,u64,bool,N),r:(u64,u64,bool,N)|
+            #[trigger] read_left.ensures((state,at,seq,limit),Ok(l))
+            && #[trigger] read_right.ensures((state,at,seq,limit),Ok(r)) ==> l==r,
+    ensures left[index]==right[index],
+    decreases index,
+{
+    if index>0 {
+        matching_replay_row(left,right,start,initial,namespace,limit,read_left,read_right,index-1);
+        assert(left[index-1]==right[index-1]);
+        let (at,seq,_,state)=left[index-1];
+        assert(read_left.ensures((state,at,seq,limit),Ok(left[index])));
+        assert(read_right.ensures((state,at,seq,limit),Ok(right[index])));
+    }
+}
+
 /// Read and apply the tail in physical order, then check its final commit.
 pub(in super::super) fn replay_tail<N,E,S>(start:u64,initial:u64,limit:u64,expected:u64,namespace:N,step:S)
     -> (out:Result<N,TailReplayError<E>>)
