@@ -395,6 +395,29 @@ fn refuse_missing_mount_management<L>(
     (live, revoke)
 }
 
+// Connect first publication to the subsequent old-ID lookup. The registry
+// adapter must agree that insertion at a distinct key preserves absence.
+fn fresh_mount_publication_preserves_old_management_refusal<L, Insert, Start, Lookup, Authorize>(
+    old_id: u64, new_id: u64, lease: L,
+    insert: Insert, start: Start, lookup: Lookup, authorize: Authorize,
+    missing: String, revoke_missing: String, stale: String,
+) -> (result: (Result<L, String>, Result<L, String>))
+    where Insert: FnOnce(&L), Start: FnOnce(L), Lookup: FnOnce(&u64) -> Option<L>,
+        Authorize: FnOnce(L) -> Result<L, String>,
+    requires old_id != new_id, insert.requires((&lease,)),
+        insert.ensures((&lease,), ()) ==> start.requires((lease,)),
+        insert.ensures((&lease,), ()) && start.ensures((lease,), ())
+            ==> lookup.requires((&old_id,)),
+        old_id != new_id && insert.ensures((&lease,), ()) && start.ensures((lease,), ())
+            ==> forall|entry: L| !lookup.ensures((&old_id,), Some(entry)),
+    ensures result == (Err(missing), Err(revoke_missing))
+        && insert.ensures((&lease,), ()) && start.ensures((lease,), ()),
+{
+    crate::mount_reservation::install_before_start(lease, insert, start);
+    let observed = crate::storage_lease_requester::resolve_live_entry(&old_id, lookup, authorize);
+    refuse_missing_mount_management(observed, missing, revoke_missing, stale)
+}
+
 // Compose the Unix receipt with the fresh-table gate and exact-ID lookup.
 fn revoked_mount_is_missing_after_unix_restart<V, P, Table, L, PendingEmpty, LiveEmpty, Lookup, Authorize>(
     callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,

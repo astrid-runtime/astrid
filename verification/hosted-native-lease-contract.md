@@ -400,7 +400,12 @@ the boot lookup. If the receipt and boot gate succeed, a lookup that
 agrees with the live-table emptiness check reports the confirmed
 identifier absent. The status and sync liveness selector and the
 explicit revoke selector each return their missing-lease error without
-selecting a target.
+selecting a target. A companion checked consumer follows first publication
+through the production install-before-listener-start helper and then looks
+up the retired identifier. Both management selectors still refuse it if
+inserting the distinct new key and starting its listener preserve that
+old key's absence. The restart regression exercises both lookups through
+the kernel router on either side of first publication.
 
 For the old credential on the replacement listener, the proof calls the
 shared production reply builder for the selected V1 or V2 response. It
