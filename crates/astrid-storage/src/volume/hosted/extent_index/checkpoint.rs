@@ -120,10 +120,11 @@ pub(in crate::volume::hosted) fn decode(
     let mut regions = BTreeMap::new();
     for _ in 0..count {
         let name_bytes = wire::read_name(bytes, &mut cursor).map_err(wire_read_error)?;
-        let name = std::str::from_utf8(name_bytes)
-            .map_err(|_| invalid("extent-index region name is not UTF-8"))?;
-        let name = VolumeRegion::new(name.to_owned())
-            .map_err(|_| invalid("invalid extent-index region name"))?;
+        let name = crate::volume::decode_region_text(
+            name_bytes,
+            || invalid("extent-index region name is not UTF-8"),
+            |_| invalid("invalid extent-index region name"),
+        )?;
         if regions
             .last_key_value()
             .is_some_and(|(previous, _)| previous >= &name)

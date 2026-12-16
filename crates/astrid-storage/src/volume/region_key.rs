@@ -6,6 +6,10 @@ use vstd::prelude::*;
 #[cfg(all(test, not(verus_keep_ghost)))]
 mod tests;
 
+#[cfg(not(target_family = "wasm"))]
+#[path = "region_key/utf8.rs"]
+mod utf8;
+
 verus! {
 
 /// Maximum number of UTF-8 bytes in an on-disk region name.
@@ -109,36 +113,40 @@ impl VolumeRegion {
     }
 }
 
-/// Recovery accepts every portable name once its exact UTF-8 text is supplied.
+/// Decode every portable UTF-8 name to the key for those exact bytes.
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn decode_region_text<'a,E,P,N,M>(
-    bytes:&'a [u8],parse:P,invalid_name:N,mismatch:M,
+pub(crate) fn decode_region_text<E,P,N>(
+    bytes:&[u8],invalid_utf8:P,invalid_name:N,
 ) -> (out:Result<VolumeRegion,E>)
-    where P:FnOnce(&'a [u8])->Result<&'a str,E>, N:FnOnce(&str)->E, M:FnOnce()->E,
-    requires parse.requires((bytes,)), mismatch.requires(()),
+    where P:FnOnce()->E, N:FnOnce(&str)->E,
+    requires invalid_utf8.requires(()),
         forall|text:&str| #[trigger] invalid_name.requires((text,)),
-    ensures portable_region_bytes(bytes@)
-        && (forall|parsed:Result<&'a str,E>| #[trigger] parse.ensures((bytes,),parsed)
-            ==> (parsed matches Ok(text) && vstd::utf8::encode_utf8(text@)==bytes@))
-        ==> out.is_ok(),
+    ensures out.is_ok()==(portable_region_bytes(bytes@) && vstd::utf8::valid_utf8(bytes@)),
         out matches Ok(key) ==> vstd::utf8::encode_utf8(key.name())==bytes@
             && key.name()==vstd::utf8::decode_utf8(bytes@) && key.portable()
             && vstd::utf8::valid_utf8(bytes@),
 {
-    let parsed=parse(bytes);
-    assert(parse.ensures((bytes,),parsed));
-    let text=parsed?;
-    if !identical_journal_bytes(text.as_bytes(),bytes) {
-        return Err(mismatch());
-    }
-    proof {
-        vstd::utf8::encode_utf8_valid_utf8(text@);
-        vstd::utf8::encode_utf8_decode_utf8(text@);
-    }
+    let Some(text)=utf8::read_text(bytes) else { return Err(invalid_utf8()); };
+    proof { vstd::utf8::encode_utf8_decode_utf8(text@); }
     match VolumeRegion::from_text(text) {
         Ok(key)=>Ok(key),
         Err(invalid)=>Err(invalid_name(invalid.as_str())),
     }
+}
+
+/// The real writer projection and reader reconstruct the original logical key.
+#[cfg(all(verus_keep_ghost, not(target_family = "wasm")))]
+fn read_emitted_key<E,P,N>(key:&VolumeRegion,invalid_utf8:P,invalid_name:N)
+    -> (out:Result<VolumeRegion,E>)
+    where P:FnOnce()->E, N:FnOnce(&str)->E,
+    requires key.portable(), invalid_utf8.requires(()),
+        forall|text:&str| #[trigger] invalid_name.requires((text,)),
+    ensures out matches Ok(recovered) && recovered.name()==key.name(),
+{
+    let bytes=key.journal_bytes();
+    let result=decode_region_text(bytes,invalid_utf8,invalid_name);
+    proof { vstd::utf8::encode_utf8_decode_utf8(key.name()); }
+    result
 }
 
 /// Check that a native parse preserved the complete byte representation.

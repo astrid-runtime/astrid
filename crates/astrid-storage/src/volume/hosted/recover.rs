@@ -485,12 +485,8 @@ pub(super) fn decode_region_key(
 ) -> io::Result<VolumeRegion> {
     crate::volume::decode_region_text(
         bytes,
-        |name| {
-            std::str::from_utf8(name)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, utf8_error))
-        },
+        || io::Error::new(io::ErrorKind::InvalidData, utf8_error),
         crate::volume::invalid_region_name,
-        || invalid_transition("volume region name changed during decoding"),
     )
 }
 

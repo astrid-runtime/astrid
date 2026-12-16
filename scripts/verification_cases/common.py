@@ -61,6 +61,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/volume/hosted/metadata_wire.rs"),
     Path("crates/astrid-storage/src/volume/metadata_mutation.rs"),
     Path("crates/astrid-storage/src/volume/region_key.rs"),
+    Path("crates/astrid-storage/src/volume/region_key/utf8.rs"),
     Path("crates/astrid-storage/src/volume/hosted/region_move.rs"),
     Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
     Path("crates/astrid-storage/src/volume/hosted/reclaim_cleanup.rs"),

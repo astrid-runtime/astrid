@@ -20,12 +20,35 @@ fn region_name_preserves_unicode_control_classification() {
         if let Some(character) = char::from_u32(value) {
             let mut encoded = [0; 4];
             let name = character.encode_utf8(&mut encoded);
+            #[cfg(not(target_family = "wasm"))]
+            assert_eq!(super::utf8::read_text(name.as_bytes()), Some(&*name));
             assert_eq!(
                 VolumeRegion::new(&*name).is_ok(),
                 previously_accepted(name),
                 "U+{value:04X}"
             );
         }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn journal_utf8_agrees_with_std_on_malformed_boundaries() {
+    for bytes in [
+        &b""[..],
+        b"name/\xc3\xa9/\xf0\x9f\x8c\x92",
+        b"a/\x80",
+        b"a/\xc0\xaf",
+        b"a/\xc2",
+        b"a/\xe0\x9f\xbf",
+        b"a/\xed\xa0\x80",
+        b"a/\xf0\x8f\xbf\xbf",
+        b"a/\xf4\x90\x80\x80",
+        b"a/\xf7\xbf\xbf\xbf",
+        b"a/\xf0\x90\x80/",
+        b"a/\xf4\x8f\xbf\xbf",
+    ] {
+        assert_eq!(super::utf8::read_text(bytes), str::from_utf8(bytes).ok());
     }
 }
 

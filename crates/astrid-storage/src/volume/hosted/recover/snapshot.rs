@@ -81,11 +81,7 @@ pub(super) fn decode_region_snapshot(
         cursor,
         region_count,
         physical_limit,
-        |name| {
-            let name = std::str::from_utf8(name)
-                .map_err(|_| invalid_transition("commit snapshot region is not UTF-8"))?;
-            VolumeRegion::new(name.to_owned())
-        },
+        |name| super::decode_region_key(name, "commit snapshot region is not UTF-8"),
         region_name_bytes,
         || invalid_transition("commit snapshot region name changed during decoding"),
     )
