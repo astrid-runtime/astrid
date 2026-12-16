@@ -166,8 +166,11 @@ typed descriptor must establish its exact relation to the wire payload.
 The native metadata encoder and decoder now share machine-checked name
 framing. The writer appends the two little-endian length bytes and the
 entire name without altering earlier bytes. The reader takes the declared
-interval and advances to its exact end. The complete operation list and
-typed name round trip remain separate obligations. Metadata payloads
+interval and advances to its exact end. The checked production move
+encoder now composes these fields within a single record. A successful
+append emits the supplied tag, framed source and framed destination in
+that order while preserving the preceding payload. The complete operation
+list and typed name round trip remain separate obligations. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

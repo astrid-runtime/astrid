@@ -47,4 +47,26 @@ pub(super) fn append_name(output:&mut Vec<u8>,name:&[u8]) -> (out:Option<()>)
     Some(())
 }
 
+pub(super) struct MoveBytes<'a> {
+    pub(super) kind:u8,
+    pub(super) source:&'a [u8],
+    pub(super) destination:&'a [u8],
+}
+
+/// Emit precisely a move tag followed by the source and destination names.
+pub(super) fn append_move(output:&mut Vec<u8>,entry:&MoveBytes<'_>) -> (out:Option<()>)
+    ensures out.is_some()==(entry.source.len()<=u16::MAX && entry.destination.len()<=u16::MAX),
+        out.is_some() ==> final(output)@==old(output)@+seq![entry.kind]
+            + vstd::bytes::spec_u64_to_le_bytes(entry.source.len() as u64).take(2)+entry.source@
+            + vstd::bytes::spec_u64_to_le_bytes(entry.destination.len() as u64).take(2)+entry.destination@,
+{
+    output.push(entry.kind);
+    append_name(output,entry.source)?;
+    append_name(output,entry.destination)?;
+    assert(output@ =~= old(output)@+seq![entry.kind]
+        + vstd::bytes::spec_u64_to_le_bytes(entry.source.len() as u64).take(2)+entry.source@
+        + vstd::bytes::spec_u64_to_le_bytes(entry.destination.len() as u64).take(2)+entry.destination@);
+    Some(())
+}
+
 }

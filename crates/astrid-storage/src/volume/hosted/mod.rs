@@ -718,13 +718,17 @@ fn encode_metadata_mutations(mutations: &[VolumeMetadataMutation]) -> io::Result
                 destination,
             } => (2_u8, source, destination),
         };
-        output.push(kind);
-        for region in [source, destination] {
-            let bytes = region.as_str().as_bytes();
-            metadata_wire::append_name(&mut output, bytes).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "metadata region name too long")
-            })?;
-        }
+        metadata_wire::append_move(
+            &mut output,
+            &metadata_wire::MoveBytes {
+                kind,
+                source: source.as_str().as_bytes(),
+                destination: destination.as_str().as_bytes(),
+            },
+        )
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "metadata region name too long")
+        })?;
     }
     Ok(output)
 }

@@ -391,6 +391,12 @@ def consumer_defects():
                                "    match storage_fields::take(bytes,cursor,usize::from(length).saturating_sub(1)) {"),
     )
     yield (
+        "volume metadata writes the source in place of the destination",
+        Path("crates/astrid-storage/src/volume/hosted/metadata_wire.rs"),
+        lambda s: replace_once(s, "    append_name(output,entry.destination)?;",
+                               "    append_name(output,entry.source)?;"),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",
