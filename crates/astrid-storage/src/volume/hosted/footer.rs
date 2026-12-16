@@ -435,6 +435,31 @@ pub(super) fn record_span(
     })
 }
 
+/// Decode the fixed header fields used by both normal open and the
+/// fallback scan from the same bytes used to derive the record span.
+pub(super) fn record_fields(fixed:&[u8;75]) -> (out:(u64,u8,u64,[u8;32]))
+    ensures out.0==record_word(fixed@,16), out.1==fixed@[24],
+        out.2==record_word(fixed@,27), out.3@==fixed@.subrange(43,75),
+{
+    let mut sequence=[0;8];
+    sequence.copy_from_slice(&fixed[16..24]);
+    let mut logical=[0;8];
+    logical.copy_from_slice(&fixed[27..35]);
+    let mut checksum=[0;32];
+    checksum.copy_from_slice(&fixed[43..75]);
+    (u64::from_le_bytes(sequence),fixed[24],u64::from_le_bytes(logical),checksum)
+}
+
+/// Return the exact name bytes read from the encoded physical name span.
+pub(super) fn read_record_name<E,R>(span:&RecordSpan,read:R)
+    -> (out:Result<Vec<u8>,E>)
+    where R:FnOnce(u64,usize)->Result<Vec<u8>,E>,
+    requires read.requires((span.name_offset,span.name_len as usize)),
+    ensures read.ensures((span.name_offset,span.name_len as usize),out),
+{
+    read(span.name_offset,usize::from(span.name_len))
+}
+
 /// Read the declared payload and release it only after the same bytes are authenticated.
 pub(super) fn read_checked_payload<E,R,V>(
     offset:u64,length:usize,read:R,verify:V,

@@ -459,23 +459,30 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
         let total_len = u64::from_le_bytes(read_array::<8>(&fixed[8..16])?);
         return handle_bad_length(file, offset, physical_len, total_len, remaining);
     };
-    let operation = Operation::decode(fixed[24])?;
-    let name_length = usize::from(span.name_len);
-    let mut name = vec![0_u8; name_length];
-    read_exact_at(file, span.name_offset, &mut name)?;
+    let (sequence, operation, logical_offset, checksum) = footer::record_fields(&fixed);
+    let operation = Operation::decode(operation)?;
+    let name = read_record_name(file, &span)?;
     let name = String::from_utf8(name)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 region name"))?;
     let name = VolumeRegion::new(name)?;
     Ok(Some(RecordHeader {
         total_len: span.total,
-        sequence: u64::from_le_bytes(read_array::<8>(&fixed[16..24])?),
+        sequence,
         operation,
-        logical_offset: u64::from_le_bytes(read_array::<8>(&fixed[27..35])?),
-        checksum: read_array::<32>(&fixed[43..75])?,
+        logical_offset,
+        checksum,
         name,
         payload_offset: span.payload_offset,
         payload_len: span.payload_len,
     }))
+}
+
+fn read_record_name(file: &File, span: &footer::RecordSpan) -> io::Result<Vec<u8>> {
+    footer::read_record_name(span, |offset, length| {
+        let mut bytes = vec![0_u8; length];
+        read_exact_at(file, offset, &mut bytes)?;
+        Ok(bytes)
+    })
 }
 
 fn handle_bad_length(
@@ -754,24 +761,23 @@ fn read_header_without_tail_scan(
     else {
         return Ok(None);
     };
-    let name_length = usize::from(span.name_len);
-    let mut name = vec![0_u8; name_length];
-    read_exact_at(file, span.name_offset, &mut name)?;
+    let name = read_record_name(file, &span)?;
     let Ok(name) = String::from_utf8(name) else {
         return Ok(None);
     };
     let Ok(name) = VolumeRegion::new(name) else {
         return Ok(None);
     };
+    let (sequence, operation, logical_offset, checksum) = footer::record_fields(&fixed);
     Ok(Some(RecordHeader {
         total_len: span.total,
-        sequence: u64::from_le_bytes(read_array::<8>(&fixed[16..24])?),
-        operation: match Operation::decode(fixed[24]) {
+        sequence,
+        operation: match Operation::decode(operation) {
             Ok(operation) => operation,
             Err(_) => return Ok(None),
         },
-        logical_offset: u64::from_le_bytes(read_array::<8>(&fixed[27..35])?),
-        checksum: read_array::<32>(&fixed[43..75])?,
+        logical_offset,
+        checksum,
         name,
         payload_offset: span.payload_offset,
         payload_len: span.payload_len,

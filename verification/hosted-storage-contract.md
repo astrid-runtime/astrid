@@ -86,7 +86,11 @@ new record boundary. Two successful committed-prefix replays produce the
 same namespace when they begin from the same state, reach the same boundary,
 observe identical records, and apply a deterministic state transition. The
 proof compares every replay step. Native read and transition contracts must
-still establish those premises from the retained physical bytes.
+still establish those premises from the retained physical bytes. The normal
+header reader and the fallback scan now share checked decoding of the sequence,
+operation tag, logical offset and checksum from the same fixed header used
+for framing. The checked name-read handoff requests the name span from that
+framing result. Its native adapter still supplies the bytes from the open file.
 This ordering relies on a successful host flush persisting the record prefix;
 the filesystem and device refinement remains open.
 
