@@ -141,6 +141,36 @@ pub(super) fn fill_extent<S:ExtentInput>(source:&S,at:u64,from:usize,to:usize,bu
 }
 
 pub(super) enum ExtentError { Physical, Destination, Length, End }
+pub(super) enum CopyExtentError<E> { Range(ExtentError), Read(E) }
+
+pub(super) open spec fn paint_extent(
+    image:Seq<u8>,before:Seq<u8>,start:u64,stop:u64,physical:u64,offset:u64,end:u64,
+) -> Seq<u8> {
+    let first=if start>offset {start} else {offset};
+    let last=if stop<end {stop} else {end};
+    if first>=last { before } else {
+        let at=physical as int+first-start;
+        before.take(first as int-offset)+image.subrange(at,at+last-first)+before.skip(last as int-offset)
+    }
+}
+
+/// Read only the intersection of the selected extent and the destination window.
+pub(super) fn read_extent<S:ExtentInput>(
+    source:&S,start:u64,stop:u64,physical:u64,offset:u64,end:u64,buffer:&mut [u8],
+) -> (out:Result<(),CopyExtentError<S::Error>>)
+    requires end as int<=offset as int+old(buffer).len(),
+    ensures final(buffer).len()==old(buffer).len(),
+        out.is_ok() ==> final(buffer)@==paint_extent(source.image(),old(buffer)@,start,stop,physical,offset,end),
+{
+    match extent_slice(start,stop,physical,offset,end) {
+        Err(error)=>Err(CopyExtentError::Range(error)),
+        Ok(None)=>Ok(()),
+        Ok(Some((at,from,to)))=>match fill_extent(source,at,from,to,buffer) {
+            Ok(())=>Ok(()),
+            Err(error)=>Err(CopyExtentError::Read(error)),
+        },
+    }
+}
 
 /// Translate the intersection of a logical extent and a read into one copy.
 pub(super) fn extent_slice(start:u64,stop:u64,physical:u64,offset:u64,end:u64)

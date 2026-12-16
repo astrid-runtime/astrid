@@ -5,8 +5,8 @@ use std::io;
 
 use super::extent_index::{records::RecordReader, reference::ExtentRange, traversal};
 use super::reclaim_region::{
-    ExtentError, ExtentInput, OverlayRows, RegionLayers, apply_overlay, extent_slice, fill_extent,
-    read_layers,
+    CopyExtentError, ExtentError, ExtentInput, OverlayRows, RegionLayers, apply_overlay,
+    read_extent, read_layers,
 };
 use super::{Extent, RegionState, overlapping_extents, recover};
 
@@ -101,25 +101,24 @@ fn copy_extent(
     end: u64,
     buffer: &mut [u8],
 ) -> io::Result<()> {
-    let Some((physical, destination, destination_end)) = extent_slice(
+    read_extent(
+        file,
         start,
         extent.logical_end,
         extent.physical_offset,
         offset,
         end,
+        buffer,
     )
-    .map_err(|error| {
-        io::Error::other(match error {
+    .map_err(|error| match error {
+        CopyExtentError::Read(source) => source,
+        CopyExtentError::Range(range) => io::Error::other(match range {
             ExtentError::Physical => "volume extent offset overflow",
             ExtentError::Destination => "volume destination offset overflow",
             ExtentError::Length => "volume extent length overflow",
             ExtentError::End => "volume destination range overflow",
-        })
-    })?
-    else {
-        return Ok(());
-    };
-    fill_extent(file, physical, destination, destination_end, buffer)
+        }),
+    })
 }
 
 impl ExtentInput for File {
