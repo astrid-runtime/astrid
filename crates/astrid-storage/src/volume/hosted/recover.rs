@@ -551,24 +551,26 @@ fn verify_record_checksum(header: &RecordHeader, payload: &[u8]) -> io::Result<(
     check_record_hash(header, hasher.finalize())
 }
 
+impl footer::PayloadHash for blake3::Hasher {
+    fn add(&mut self, bytes: &[u8]) {
+        self.update(bytes);
+    }
+}
+
 fn verify_tail_write_checksum(
     file: &File,
     header: &RecordHeader,
     buffer: &mut [u8],
 ) -> io::Result<()> {
     let mut hasher = record_hasher(header)?;
-    let mut remaining = header.payload_len;
-    let mut offset = header.payload_offset;
-    while remaining > 0 {
-        let length = usize::try_from(remaining.min(buffer.len() as u64))
-            .map_err(|_| invalid_transition("volume checksum read length overflow"))?;
-        read_exact_at(file, offset, &mut buffer[..length])?;
-        hasher.update(&buffer[..length]);
-        offset = offset
-            .checked_add(length as u64)
-            .ok_or_else(|| invalid_transition("volume checksum read offset overflow"))?;
-        remaining = remaining.strict_sub(length as u64);
-    }
+    footer::stream_payload_hash(
+        &HostedPositionalFile(file),
+        header.payload_offset,
+        header.payload_len,
+        buffer,
+        &mut hasher,
+    )
+    .map_err(read_error)?;
     check_record_hash(header, hasher.finalize())
 }
 

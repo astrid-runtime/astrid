@@ -100,7 +100,10 @@ prefixes return identical successful fixed-header and name reads wholly
 inside that prefix. Metadata payloads also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained
-prefixes therefore agree byte for byte.
+prefixes therefore agree byte for byte. The production checksum loop for
+streamed write records adds the exact positioned payload interval to the
+hash context in order, without allocating a buffer the size of the record.
+This proof assumes the media and hash adapters implement their contracts.
 This ordering relies on a successful host flush persisting the record prefix;
 the filesystem and device refinement remains open.
 

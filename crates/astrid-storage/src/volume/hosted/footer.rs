@@ -557,6 +557,59 @@ pub(super) proof fn retained_payloads_agree<L:positional::Media,R:positional::Me
     assert(left_payload@ =~= right_payload@);
 }
 
+
+/// The payload bytes added to a checksum context after its initial state.
+pub(super) trait PayloadHash {
+    spec fn added(&self) -> Seq<u8>;
+    fn add(&mut self,bytes:&[u8])
+        ensures final(self).added()==old(self).added()+bytes@;
+}
+
+/// Stream the exact media interval to the checksum in order, filling any
+/// short read before consuming that chunk.
+pub(super) fn stream_payload_hash<M:positional::Media,H:PayloadHash>(
+    media:&M,start:u64,length:u64,buffer:&mut [u8],hash:&mut H,
+) -> (out:Result<(),positional::Error<M::Error>>)
+    requires old(buffer).len()>0, start as int+length<=u64::MAX,
+    ensures out.is_ok() ==> final_hash_prefix(media,start,length,final(hash).added(),old(hash).added()),
+{
+    let mut consumed=0u64;
+    while consumed<length
+        invariant consumed<=length, buffer.len()==old(buffer).len(), buffer.len()>0,
+            start as int+length<=u64::MAX,
+            final_hash_prefix(media,start,consumed,hash.added(),old(hash).added()),
+        decreases length-consumed,
+    {
+        let length_to_read=length.saturating_sub(consumed).min(buffer.len() as u64);
+        let Ok(size)=usize::try_from(length_to_read) else { return Err(positional::Error::Length); };
+        let offset=start.saturating_add(consumed);
+        let chunk=&mut buffer[..size];
+        positional::exact(media,offset,chunk)?;
+        let ghost before=hash.added();
+        hash.add(chunk);
+        proof {
+            if consumed==0 {
+                assert(chunk@==media.image().subrange(start as int,start as int+size));
+            } else {
+                assert(media.image().subrange(start as int,start as int+consumed)
+                    +chunk@ =~= media.image().subrange(start as int,start as int+consumed+size));
+            }
+            assert(hash.added() =~= old(hash).added()
+                +media.image().subrange(start as int,start as int+consumed+size));
+        }
+        consumed=consumed.saturating_add(size as u64);
+    }
+    Ok(())
+}
+
+pub(super) open spec fn final_hash_prefix<M:positional::Media>(
+    media:&M,start:u64,consumed:u64,observed:Seq<u8>,initial:Seq<u8>,
+) -> bool {
+    if consumed==0 { observed==initial } else {
+        &&& start as int+consumed<=media.image().len()
+        &&& observed==initial+media.image().subrange(start as int,start as int+consumed)
+    }
+}
 pub(super) trait Output {
     type Error;
     spec fn image(&self) -> Seq<u8>;
