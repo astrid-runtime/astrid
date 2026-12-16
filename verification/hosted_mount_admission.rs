@@ -372,6 +372,29 @@ pub(super) fn windows_mount_revocation_receipt<V>(
     )
 }
 
+// Status and sync require a live target. Explicit revoke uses its separate
+// target selector. Neither selector can turn the absent entry into a lease.
+fn refuse_missing_mount_management<L>(
+    selected: Result<Option<L>, String>, missing: String, revoke_missing: String, stale: String,
+) -> (result: (Result<L, String>, Result<L, String>))
+    requires selected == Ok(None),
+    ensures result == (Err(missing), Err(revoke_missing)),
+{
+    let ghost expected = missing;
+    let ghost expected_revoke = revoke_missing;
+    let live = crate::storage_lease_requester::require_live_entry(
+        selected,
+        || -> (error: String) ensures error == expected { missing },
+        stale,
+        |_: &L| -> (live: bool) requires false { false },
+    );
+    let revoke = crate::mount_retirement::retirement_target(
+        Ok(None),
+        || -> (error: String) ensures error == expected_revoke { revoke_missing },
+    );
+    (live, revoke)
+}
+
 // Compose the Unix receipt with the fresh-table gate and exact-ID lookup.
 fn revoked_mount_is_missing_after_unix_restart<V, P, Table, L, PendingEmpty, LiveEmpty, Lookup, Authorize>(
     callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
@@ -379,7 +402,8 @@ fn revoked_mount_is_missing_after_unix_restart<V, P, Table, L, PendingEmpty, Liv
     drain_error: String, replaced: String, cleanup: Result<(), String>, removed: bool,
     removal_error: String, pending: P, live: Table,
     pending_empty: PendingEmpty, live_empty: LiveEmpty, lookup: Lookup, authorize: Authorize,
-) -> (result: Result<Option<Result<Option<L>, String>>, String>)
+    missing: String, revoke_missing: String, stale: String,
+) -> (result: Result<Option<(Result<L, String>, Result<L, String>)>, String>)
     where PendingEmpty: FnOnce(&P) -> bool, LiveEmpty: FnOnce(&Table) -> bool,
         Lookup: FnOnce(&Table, &u64) -> Option<L>, Authorize: FnOnce(L) -> Result<L, String>,
     requires pending_empty.requires((&pending,)), live_empty.requires((&live,)),
@@ -393,7 +417,7 @@ fn revoked_mount_is_missing_after_unix_restart<V, P, Table, L, PendingEmpty, Liv
             None => true,
             Some(observed) => observed == lease && cleanup.is_ok() && removed,
         },
-        result matches Ok(Some(observed)) ==> observed == Ok(None)
+        result matches Ok(Some(refused)) ==> refused == (Err(missing), Err(revoke_missing))
             && pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true),
 {
     let receipt = crate::hosted_runtime_work::native_mount_revocation_receipt(
@@ -401,9 +425,12 @@ fn revoked_mount_is_missing_after_unix_restart<V, P, Table, L, PendingEmpty, Liv
         id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, removal_error,
     )?;
     assert(receipt == id);
-    Ok(crate::lease_model::fresh_boot_mount_lookup(
+    let selected = crate::lease_model::fresh_boot_mount_lookup(
         pending, live, &receipt, pending_empty, live_empty, lookup, authorize,
-    ))
+    );
+    let Some(selected) = selected else { return Ok(None); };
+    assert(selected == Ok(None));
+    Ok(Some(refuse_missing_mount_management(selected, missing, revoke_missing, stale)))
 }
 
 // Carry the actual Windows drain/cleanup receipt into fresh-table admission.
