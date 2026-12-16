@@ -30,6 +30,7 @@ pub mod crash_replay;
 pub use commit_outcome::CommitOutcome;
 #[cfg(not(target_family = "wasm"))]
 mod durable;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) use durable::hosted_positional;
 #[cfg(not(target_family = "wasm"))]
 mod durable_cache;

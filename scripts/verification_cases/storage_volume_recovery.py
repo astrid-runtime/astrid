@@ -304,8 +304,8 @@ def consumer_defects():
         "volume recovery releases record bytes without checking the checksum",
         footer,
         lambda s: replace_once(s,
-            "    let verified=verify(&payload);\n    verified?;\n    assert(verified==Ok(()));\n",
-            ""),
+            "Err(error)=>Err(PayloadReadError::Verify(error)),",
+            "Err(_)=>Ok(payload),"),
     )
     yield (
         "volume footer decodes a checkpoint at a different offset",
@@ -318,7 +318,7 @@ def consumer_defects():
         ("checkpoint extent", " || boundary.checkpoint>=boundary.end", ""),
         ("checksum", "footer[32..]!=digest || ", ""),
         ("write position", "sink.seek_to(boundary.end)?;", "sink.seek_to(0)?;"),
-        ("written checksum", "sink.write_bytes(&digest)?;", "sink.write_bytes(&prefix)?;"),
+        ("written checksum", "let result=sink.write_bytes(&digest);", "let result=sink.write_bytes(&prefix);"),
         ("flush failure", "flush(backing)?;", "let _=flush(backing);"),
         ("read offset", "let bytes=read_at(offset)?;", "let bytes=read_at(0)?;"),
         ("tail sequence", "if observed!=previous.saturating_add(1) {\n        return Err(TailError::Sequence);", "if observed<previous.saturating_add(1) {\n        return Err(TailError::Sequence);"),

@@ -492,19 +492,7 @@ mod hosted_closure_model;
 mod group_receipt;
 #[path = "../crates/astrid-storage/src/engine/durable/frontier.rs"]
 mod group_frontier;
-#[path = "../crates/astrid-storage/src/volume/hosted/footer.rs"]
-mod hosted_volume_footer;
-#[path = "../crates/astrid-storage/src/volume/hosted/reclaim_region.rs"]
-mod hosted_volume_reclaim_region;
-#[path = "../crates/astrid-storage/src/volume/hosted/extent_index/checkpoint_wire.rs"]
-mod hosted_paged_checkpoint_wire;
-#[path = "../crates/astrid-storage/src/volume/hosted/recover/paged_catalogue.rs"]
-mod hosted_paged_catalogue;
-#[path = "../crates/astrid-storage/src/volume/hosted/recover/region_create.rs"]
-mod hosted_volume_region_create;
-#[path = "../crates/astrid-storage/src/volume/hosted/reclaim_cleanup.rs"]
-mod hosted_volume_reclaim_cleanup;
-mod hosted_reclaim_crash;
+include!("hosted_volume_modules.rs");
 use group_frontier::Published;
 use group_frontier as frontier;
 #[path = "../crates/astrid-storage/src/engine/durable/wal/commit_wire.rs"]

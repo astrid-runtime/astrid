@@ -177,12 +177,13 @@ class VerifierTimeout(unittest.TestCase):
 
 class Defects(unittest.TestCase):
     def test_mutation_snapshot_contains_every_entry_module(self) -> None:
-        entry = checks.ROOT / checks.ENTRY
-        with tempfile.TemporaryDirectory(prefix="astrid-mutation-input-test-") as scratch:
-            copied = pathlib.Path(scratch)
-            checks.copy_inputs(checks.ROOT, copied)
+        def check_declarations(relative: pathlib.Path) -> None:
             selected_path = None
-            for line in entry.read_text().splitlines():
+            for line in (copied / relative).read_text().splitlines():
+                included = re.fullmatch(r'include!\("([^"]+)"\);', line)
+                if included:
+                    check_declarations(relative.parent / included.group(1))
+                    continue
                 path = re.fullmatch(r'#\[path = "([^"]+)"\]', line)
                 if path:
                     selected_path = path.group(1)
@@ -190,13 +191,16 @@ class Defects(unittest.TestCase):
                 module = re.fullmatch(r'(?:pub )?mod (\w+);', line)
                 if module is None:
                     continue
-                relative = (
-                    (entry.parent / selected_path).resolve().relative_to(checks.ROOT)
-                    if selected_path is not None
-                    else checks.ENTRY.parent / f"{module.group(1)}.rs"
-                )
-                self.assertTrue((copied / relative).is_file(), str(relative))
+                module_path = (relative.parent / (
+                    selected_path if selected_path is not None else f"{module.group(1)}.rs"
+                ))
+                self.assertTrue((copied / module_path).is_file(), str(module_path))
                 selected_path = None
+
+        with tempfile.TemporaryDirectory(prefix="astrid-mutation-input-test-") as scratch:
+            copied = pathlib.Path(scratch)
+            checks.copy_inputs(checks.ROOT, copied)
+            check_declarations(checks.ENTRY)
 
     def test_every_defect_applies_to_the_sources(self) -> None:
         for name, relative, defect, *_ in [*checks.defects(), *checks.consumer_defects()]:
