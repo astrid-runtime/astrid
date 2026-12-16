@@ -53,7 +53,11 @@ struct AppendedRecord {
 }
 
 #[cfg(test)]
+type BeforeFooterHook = fn(&File, u64);
+
+#[cfg(test)]
 thread_local! {
+    pub(crate) static BEFORE_FOOTER_TEST_HOOK: Cell<Option<BeforeFooterHook>> = const { Cell::new(None) };
     static REGION_STATE_CLONES: Cell<usize> = const { Cell::new(0) };
     static EXTENT_VISITS: Cell<usize> = const { Cell::new(0) };
     static MUTATION_EXTENT_VISITS: Cell<usize> = const { Cell::new(0) };
@@ -370,6 +374,12 @@ impl HostedFileVolume {
                 &mut state.file,
                 |file| flush.borrow_mut()(file),
                 |file| {
+                    #[cfg(test)]
+                    BEFORE_FOOTER_TEST_HOOK.with(|hook| {
+                        if let Some(hook) = hook.get() {
+                            hook(file, state.durable_len);
+                        }
+                    });
                     // Until a complete footer write, the physical tail may extend past it.
                     state.physical_tail = PhysicalTail::MayExceed;
                     recover::write_footer(
