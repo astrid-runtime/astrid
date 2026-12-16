@@ -122,6 +122,60 @@ pub(super) fn select_committed_namespace<T,E,R>(
     }
 }
 
+/// Check every complete magic window in the chunk and preserve the first hit.
+pub(super) fn inspect_record_chunk<E,F>(
+    bytes:&[u8],start:u64,magic:[u8;8],candidate:F,
+) -> (out:Result<Option<u64>,E>)
+    where F:Fn(u64)->Result<bool,E>,
+    requires start as int+bytes.len()<=u64::MAX,
+        forall|at:u64| start<=at && at as int+8<=start as int+bytes.len()
+            ==> #[trigger] candidate.requires((at,)),
+    ensures match out {
+        Ok(None)=>forall|i:int| 0<=i && i+8<=bytes.len()
+            && #[trigger] bytes@.subrange(i,i+8)==magic@
+            ==> candidate.ensures(((start as int+i) as u64,),Ok(false)),
+        Ok(Some(at))=>start<=at && at as int+8<=start as int+bytes.len()
+            && bytes@.subrange(at as int-start,at as int-start+8)==magic@
+            && candidate.ensures((at,),Ok(true)),
+        Err(_)=>true,
+    },
+{
+    if bytes.len()<8 {
+        return Ok(None);
+    }
+    let windows=bytes.len().saturating_sub(7);
+    let mut i=0usize;
+    while i<windows
+        invariant i<=windows, windows==bytes.len()-7,
+            start as int+bytes.len()<=u64::MAX,
+            forall|at:u64| start<=at && at as int+8<=start as int+bytes.len()
+                ==> #[trigger] candidate.requires((at,)),
+            forall|j:int| 0<=j<i && #[trigger] bytes@.subrange(j,j+8)==magic@
+                ==> candidate.ensures(((start as int+j) as u64,),Ok(false)),
+        decreases windows-i,
+    {
+        let end=i.saturating_add(8);
+        if bytes[i..end]==magic {
+            let at=start.saturating_add(i as u64);
+            match candidate(at) {
+                Ok(true)=>return Ok(Some(at)),
+                Ok(false)=>{},
+                Err(error)=>return Err(error),
+            }
+        }
+        i=i.saturating_add(1);
+    }
+    Ok(None)
+}
+
+/// Advance to the first magic start not entirely contained in this chunk.
+pub(super) fn next_record_chunk(start:u64,length:usize) -> (next:u64)
+    requires length>=8, start as int+length<=u64::MAX,
+    ensures next as int==start as int+length-7, start<next,
+{
+    start.saturating_add(length.saturating_sub(7) as u64)
+}
+
 pub(super) struct RecordSpan {
     pub(super) total: u64,
     pub(super) name_len: u16,
@@ -179,16 +233,21 @@ pub(super) fn read_checked_payload<E,R,V>(
 ) -> (out:Result<Vec<u8>,E>)
     where R:FnOnce(u64,usize)->Result<Vec<u8>,E>, V:FnOnce(&Vec<u8>)->Result<(),E>,
     requires read.requires((offset,length)),
-        forall|buf:Vec<u8>| read.ensures((offset,length),Ok(buf)) ==>
-            buf.len()==length && #[trigger] verify.requires((&buf,)),
+        forall|buf:Vec<u8>| #[trigger] read.ensures((offset,length),Ok(buf)) ==> buf.len()==length,
+        forall|buf:Vec<u8>| buf.len()==length ==> #[trigger] verify.requires((&buf,)),
     ensures out matches Ok(payload) ==> payload.len()==length
         && read.ensures((offset,length),Ok(payload))
         && verify.ensures((&payload,),Ok(())),
 {
-    let payload=read(offset,length)?;
+    let loaded=read(offset,length);
+    let payload=loaded?;
+    assert(loaded==Ok(payload));
+    assert(read.ensures((offset,length),Ok(payload)));
+    assert(payload.len()==length);
     let verified=verify(&payload);
     verified?;
     assert(verified==Ok(()));
+    assert(verify.ensures((&payload,),Ok(())));
     Ok(payload)
 }
 

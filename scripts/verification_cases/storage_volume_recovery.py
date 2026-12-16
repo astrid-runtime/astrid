@@ -235,6 +235,12 @@ def consumer_defects():
     )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     yield (
+        "volume suffix search skips magic crossing a chunk boundary",
+        footer,
+        lambda s: replace_once(s, "start.saturating_add(length.saturating_sub(7) as u64)",
+                               "start.saturating_add(length as u64)"),
+    )
+    yield (
         "volume committed-prefix replay leaves its cursor behind",
         footer,
         lambda s: replace_once(s, "        offset=next;\n        sequence=observed;",

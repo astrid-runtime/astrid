@@ -730,23 +730,15 @@ fn has_physically_valid_record_after(file: &File, start: u64, end: u64) -> io::R
         let length = usize::try_from(end.saturating_sub(offset).min(RECOVERY_BUFFER_BYTES as u64))
             .map_err(|_| invalid_transition("volume suffix scan length overflow"))?;
         read_exact_at(file, offset, &mut buffer[..length])?;
-        for (position, magic) in buffer[..length].windows(RECORD_MAGIC.len()).enumerate() {
-            if magic == RECORD_MAGIC {
-                let candidate = offset
-                    .checked_add(position as u64)
-                    .ok_or_else(|| invalid_transition("volume suffix candidate offset overflow"))?;
-                if physically_valid_record_at(file, candidate, end)? {
-                    return Ok(true);
-                }
-            }
+        if footer::inspect_record_chunk(&buffer[..length], offset, RECORD_MAGIC, |candidate| {
+            physically_valid_record_at(file, candidate, end)
+        })?
+        .is_some()
+        {
+            return Ok(true);
         }
         // Retain every possible start whose magic crosses the read boundary.
-        // Candidate framing/checksum validation is unchanged: a valid later
-        // record still makes interior corruption fatal instead of a torn tail.
-        let consumed = length.strict_sub(RECORD_MAGIC.len().strict_sub(1));
-        offset = offset
-            .checked_add(consumed as u64)
-            .ok_or_else(|| invalid_transition("volume suffix scan offset overflow"))?;
+        offset = footer::next_record_chunk(offset, length);
     }
     Ok(false)
 }
