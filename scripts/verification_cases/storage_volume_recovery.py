@@ -184,6 +184,12 @@ def consumer_defects():
         lambda s: replace_once(s, "Some(physical_end) => physical_end<=physical_limit,",
                                "Some(_physical_end) => true,"),
     )
+    yield (
+        "volume snapshot replay swaps the decoded logical and physical offsets",
+        Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
+        lambda s: replace_once(s, "    Ok((start,end,physical))",
+                               "    Ok((physical,end,start))"),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),

@@ -1,4 +1,5 @@
 //! Checked region updates during container replay.
+use crate::storage_fields::{self, ReadError};
 use std::collections::BTreeMap;
 use vstd::prelude::*;
 
@@ -101,6 +102,40 @@ pub(super) fn snapshot_extent_valid(
         Some(physical_end) => physical_end<=physical_limit,
         None => false,
     }
+}
+
+pub(super) enum SnapshotExtentError {
+    Read(ReadError),
+    Invalid,
+}
+
+/// Decode and validate one complete on-disk extent tuple.
+#[expect(clippy::redundant_closure, reason = "Verus requires an explicit closure for enum constructors")]
+pub(super) fn read_snapshot_extent(
+    bytes:&[u8], cursor:&mut usize, previous_end:u64,length:u64,physical_limit:u64,
+) -> (out:Result<(u64,u64,u64),SnapshotExtentError>)
+    ensures ({
+        let offset=*old(cursor) as int;
+        let start=vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(offset,offset+8));
+        let end=vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(offset+8,offset+16));
+        let physical=vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(offset+16,offset+24));
+        &&& out.is_ok() == (offset+24<=bytes.len()
+            && previous_end<=start && start<end && end<=length
+            && physical as int + (end as int-start)<=physical_limit)
+        &&& out matches Ok(row) ==> row==(start,end,physical)
+            && *final(cursor) as int==offset+24
+    }),
+{
+    let start=u64::from_le_bytes(storage_fields::fixed::<8>(bytes,cursor)
+        .map_err(|error| SnapshotExtentError::Read(error))?);
+    let end=u64::from_le_bytes(storage_fields::fixed::<8>(bytes,cursor)
+        .map_err(|error| SnapshotExtentError::Read(error))?);
+    let physical=u64::from_le_bytes(storage_fields::fixed::<8>(bytes,cursor)
+        .map_err(|error| SnapshotExtentError::Read(error))?);
+    if !snapshot_extent_valid(start,end,previous_end,length,physical,physical_limit) {
+        return Err(SnapshotExtentError::Invalid);
+    }
+    Ok((start,end,physical))
 }
 
 }

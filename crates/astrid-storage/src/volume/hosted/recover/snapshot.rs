@@ -87,19 +87,27 @@ pub(super) fn decode_region_snapshot(
         let mut extents = BTreeMap::new();
         let mut previous_end = 0_u64;
         for _ in 0..extent_count {
-            let start = read_u64(payload, &mut cursor)?;
-            let logical_end = read_u64(payload, &mut cursor)?;
-            let physical_offset = read_u64(payload, &mut cursor)?;
-            if !super::region_create::snapshot_extent_valid(
-                start,
-                logical_end,
+            let (start, logical_end, physical_offset) = super::region_create::read_snapshot_extent(
+                payload,
+                &mut cursor,
                 previous_end,
                 length,
-                physical_offset,
                 physical_limit,
-            ) {
-                return Err(invalid_transition("invalid commit snapshot extent"));
-            }
+            )
+            .map_err(|error| {
+                use super::region_create::SnapshotExtentError;
+                match error {
+                    SnapshotExtentError::Read(crate::storage_fields::ReadError::Overflow(_)) => {
+                        invalid_transition("snapshot cursor overflow")
+                    },
+                    SnapshotExtentError::Read(crate::storage_fields::ReadError::Truncated) => {
+                        invalid_transition("truncated commit snapshot")
+                    },
+                    SnapshotExtentError::Invalid => {
+                        invalid_transition("invalid commit snapshot extent")
+                    },
+                }
+            })?;
             previous_end = logical_end;
             extents.insert(
                 start,
