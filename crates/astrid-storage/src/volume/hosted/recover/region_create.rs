@@ -203,6 +203,81 @@ pub(super) fn encode_snapshot_extent(start:u64,end:u64,physical:u64) -> (row:[u8
     row
 }
 
+/// Append each extent in the order supplied by the source map iterator.
+pub(super) fn append_snapshot_extents(output:&mut Vec<u8>,extents:&BTreeMap<u64,Extent>)
+    requires vstd::std_specs::btree::btree_map_inv(extents),
+    ensures
+        final(output)@.take(old(output)@.len() as int)==old(output)@,
+        exists|rows:Seq<(u64,Extent)>|
+            #[trigger] rows.to_set()==extents@.kv_pairs()
+            && final(output)@.len()==old(output)@.len()+24*rows.len()
+            && forall|i:int| 0<=i<rows.len() ==> {
+                let row=rows[i];
+                (#[trigger] extent_row(final(output)@,old(output)@.len()+24*i))
+                    ==(row.0,row.1.logical_end,row.1.physical_offset)
+            },
+{
+    #[cfg(verus_keep_ghost)]
+    use vstd::std_specs::{btree::into_iter,iter::IteratorSpec};
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut iter=extents.iter();
+    let ghost rows=into_iter(iter);
+    let ghost refs=iter.remaining();
+    let ghost prefix=output@;
+    let ghost index=0int;
+    loop
+        invariant
+            0<=index<=rows.len(),
+            rows.to_set()==extents@.kv_pairs(),
+            refs.unref()==rows, refs.len()==rows.len(),
+            iter.remaining()==refs.skip(index),
+            prefix==old(output)@,
+            output@.take(prefix.len() as int)==prefix,
+            output@.len()==prefix.len()+24*index,
+            forall|i:int| 0<=i<index ==> {
+                let row=rows[i];
+                (#[trigger] extent_row(output@,prefix.len()+24*i))
+                    ==(row.0,row.1.logical_end,row.1.physical_offset)
+            },
+        decreases rows.len()-index,
+    {
+        let Some((start,extent))=iter.next() else {
+            assert(refs.skip(index).len()==0);
+            assert(index==rows.len());
+            assert(rows.to_set()==extents@.kv_pairs());
+            return;
+        };
+        let ghost before=output@;
+        let encoded=encode_snapshot_extent(*start,extent.logical_end,extent.physical_offset);
+        output.extend_from_slice(&encoded);
+        proof {
+            assert(index<refs.len());
+            assert((start,extent)==refs[index]);
+            assert(refs.unref()[index]==(*start,*extent));
+            assert(rows[index]==(*start,*extent));
+            assert(output@.take(prefix.len() as int) =~= prefix);
+            assert forall|i:int| 0<=i<index+1 implies {
+                let row=rows[i];
+                (#[trigger] extent_row(output@,prefix.len()+24*i))
+                    ==(row.0,row.1.logical_end,row.1.physical_offset)
+            } by {
+                let offset=prefix.len()+24*i;
+                let source=if i<index { before } else { encoded@ };
+                let start=if i<index { offset } else { 0 };
+                assert(24<=source.len()-start);
+                assert(output@.subrange(offset,offset+8)
+                    =~= source.subrange(start,start+8));
+                assert(output@.subrange(offset+8,offset+16)
+                    =~= source.subrange(start+8,start+16));
+                assert(output@.subrange(offset+16,offset+24)
+                    =~= source.subrange(start+16,start+24));
+                assert(extent_row(output@,offset)==extent_row(source,start));
+            }
+            index=index+1;
+        };
+    }
+}
+
 pub(super) open spec fn extent_row(bytes:Seq<u8>, offset:int) -> (u64,u64,u64) {
     (vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(offset,offset+8)),
      vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(offset+8,offset+16)),
