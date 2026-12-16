@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Capture and replay ext4 durability boundaries on disposable Linux loop devices."""
+
+import argparse
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+
+MIB = 1024 * 1024
+TEST = "engine::durable::wal::volume_crash_tests::hosted_default_journal_block_replay"
+BEFORE = "astrid-seeded"
+AFTER = "astrid-acknowledged"
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, text=True, **kwargs)
+
+
+def output(*args):
+    return run(*args, stdout=subprocess.PIPE).stdout.strip()
+
+
+@contextmanager
+def loop_device(image):
+    device = output("losetup", "--find", "--show", image)
+    try:
+        yield device
+    finally:
+        run("losetup", "--detach", device)
+
+
+@contextmanager
+def mounted(device, mountpoint, *, report=False):
+    run("mount", "-t", "ext4", device, mountpoint)
+    try:
+        if report:
+            run("findmnt", "-n", "-o", "SOURCE,FSTYPE,OPTIONS", "--target", mountpoint)
+        yield
+    finally:
+        run("umount", mountpoint)
+
+
+@contextmanager
+def log_mapping(name, device, log_device):
+    sectors = output("blockdev", "--getsz", device)
+    print(f"Data device: {sectors} 512-byte sectors", flush=True)
+    run("dmsetup", "create", name, "--table", f"0 {sectors} log-writes {device} {log_device}")
+    try:
+        yield Path("/dev/mapper") / name
+    finally:
+        run("dmsetup", "remove", name)
+
+
+def fixture(binary, mountpoint, phase):
+    result = subprocess.run(
+        [binary, "--ignored", "--exact", TEST],
+        env=dict(
+            os.environ,
+            ASTRID_TEST_BLOCK_REPLAY_VOLUME=str(mountpoint / "astrid.volume"),
+            ASTRID_TEST_BLOCK_REPLAY_PHASE=phase,
+        ),
+        check=False,
+    )
+    expected = 86 if phase == "append" else 0
+    if result.returncode != expected:
+        raise RuntimeError(f"{phase} returned {result.returncode}, expected {expected}")
+
+
+def trace_limits(replay_log, trace):
+    """Return inclusive limits for a replay that starts at entry zero."""
+    def find(*flags):
+        result = output(replay_log, "--log", trace, "--find", *flags)
+        if not re.fullmatch(r"[0-9]+@[0-9]+", result):
+            raise RuntimeError(f"unexpected replay-log entry: {result!r}")
+        return int(result.split("@", 1)[0])
+
+    before = find("--end-mark", BEFORE)
+    after = find("--end-mark", AFTER)
+    if after <= before + 1:
+        raise RuntimeError("trace has no block activity between seed and acknowledgement")
+    yield "before", before + 1
+    # Include every logged entry, including writes adjacent to a barrier.
+    # Enumerating every prefix also avoids treating an absent search result
+    # for either flush or FUA as success after a trace-reading error.
+    for entry in range(before + 1, after):
+        yield "during", entry + 1
+    yield "after", after + 1
+
+
+def sparse_file(path, size):
+    with path.open("xb") as file:
+        file.truncate(size)
+
+
+def qualify(binary, replay_log, trace, scratch):
+    source = scratch / "source.img"
+    copy = scratch / "replay.img"
+    mountpoint = scratch / "mount"
+    mountpoint.mkdir()
+    sparse_file(source, 64 * MIB)
+    name = f"astrid-journal-{scratch.name}"
+    with loop_device(source) as data, loop_device(trace) as log:
+        with log_mapping(name, data, log) as mapped:
+            run(
+                "mkfs.ext4", "-q", "-E",
+                "nodiscard,lazy_itable_init=0,lazy_journal_init=0", mapped,
+            )
+            with mounted(mapped, mountpoint, report=True):
+                fixture(binary, mountpoint, "seed")
+                run("sync", "-f", mountpoint)
+                run("dmsetup", "message", name, "0", "mark", BEFORE)
+                fixture(binary, mountpoint, "append")
+                run("dmsetup", "message", name, "0", "mark", AFTER)
+
+    run(replay_log, "--log", trace)
+    for phase, limit in trace_limits(replay_log, trace):
+        print(f"Replay through entry {limit - 1}: {phase}", flush=True)
+        sparse_file(copy, source.stat().st_size)
+        try:
+            with loop_device(copy) as device:
+                run(replay_log, "--log", trace, "--replay", device, "--limit", str(limit))
+                for _ in range(2):
+                    with mounted(device, mountpoint):
+                        fixture(binary, mountpoint, phase)
+        finally:
+            copy.unlink()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("test_binary", type=Path)
+    parser.add_argument("replay_log", type=Path)
+    parser.add_argument("trace_output", type=Path, help="new file for the retained trace")
+    args = parser.parse_args()
+    if not hasattr(os, "uname") or os.uname().sysname != "Linux" or os.geteuid() != 0:
+        parser.error("Linux root is required for the scratch loop devices and mounts")
+    binary = args.test_binary.resolve(strict=True)
+    replay_log = args.replay_log.resolve(strict=True)
+    if not all(path.is_file() and os.access(path, os.X_OK) for path in (binary, replay_log)):
+        parser.error("the test binary and replay-log must be executable files")
+    trace = args.trace_output.absolute()
+    run("modprobe", "dm-log-writes")
+    run("dmsetup", "targets")
+    run("uname", "-srmo")
+    sparse_file(trace, 256 * MIB)
+    with tempfile.TemporaryDirectory(prefix="astrid-block-") as scratch:
+        qualify(binary, replay_log, trace, Path(scratch))
+
+
+if __name__ == "__main__":
+    main()

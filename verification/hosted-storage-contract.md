@@ -73,19 +73,18 @@ filesystem and set `ASTRID_TEST_BLOCK_REPLAY_PHASE` for each call.
 | `during` | Recover the seeded or successor root for the first principal, with the matching reachable bytes. The second principal remains unchanged. |
 | `after` | Recover exactly the acknowledged successor and the unchanged second root, including both reachable objects. |
 
-On Linux the qualification setup can trace a scratch filesystem through
-[dm-log-writes](https://docs.kernel.org/admin-guide/device-mapper/log-writes.html).
-Establish the seeded image with a filesystem barrier, then mark that
-boundary before running `append`. Require exit status 86 and mark the
-acknowledgement immediately. Other phases must pass their test normally.
-Replay from the same pre-trace image into a fresh scratch copy for each cut. Test the seeded boundary with `before`, each
-intermediate flush and FUA boundary with `during`, and the acknowledgement
-mark with `after`. Mount each copy normally so filesystem recovery runs,
-then open it twice using the oracle. Keep the trace and report the kernel,
-filesystem, mount options, block-device configuration, mark and entry
-number for each observation. Replay checks cover the logged ordering and
-chosen cuts. Torn sectors, unlogged writeback orders, reclaim and repeated
-interrupted repair are separate qualification cases.
+On Linux, run `scripts/verify_hosted_journal_block_replay.py` as root in a
+scratch VM. Pass the storage test binary, the xfstests `replay-log` binary
+and a new trace output path. The runner creates disposable ext4 loop
+devices, traces formatting and journal activity through
+[dm-log-writes](https://docs.kernel.org/admin-guide/device-mapper/log-writes.html),
+then replays each recorded prefix between the seed and acknowledgement marks
+onto a fresh scratch image. It mounts each image twice and invokes the
+production recovery oracle on each mount. Keep the trace, the runner output,
+and the exact tested commit and tool versions. The runner reports kernel,
+mount options and replay entry numbers. Replay checks cover the logged
+ordering and chosen cuts. Torn sectors, unlogged writeback orders, reclaim
+and repeated interrupted repair are separate qualification cases.
 
 The remaining default-path theorem must connect the acknowledged arena and journal publication to the logical container history selected at cold boot. It must cover permitted reclaim and crash cuts, identify the OS and media persistence assumptions, and state the disposition of rollback to an earlier valid image. Recovery of a previously enabled WAL must then preserve that same history through replay and retirement.
 
