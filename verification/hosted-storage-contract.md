@@ -20,11 +20,12 @@ acknowledgement as the starting certificate for the reclaim and restart
 induction. Under the cut and exact-image readback contracts, the final
 reopen recovers the acknowledged journal and objects after any finite
 sequence of interrupted recovery attempts. The proof derives equality of the
-journal and arena inputs from the successful reclaim traversal. It proves the
-visited entries reconstruct the source region map, including the distinction
-between an absent region and a present empty one. The native writer and cold
-decoder must establish that the on-disk images decode to those projections,
-and that recovery selects the journal and arena regions from the map.
+journal and arena inputs from the successful reclaim traversal and reading
+each visited region at its rebuilt extent. It matches the keys in the decoded
+extent table to the source region names, so a present empty region remains
+distinct from an absent one. The native writer and cold decoder must
+establish the extent table, stable byte contents, and projection of the
+journal and arena regions from that table.
 
 | Platform | What the pinned implementation requests | What the power-loss theorem still needs |
 | --- | --- | --- |

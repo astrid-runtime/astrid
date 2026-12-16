@@ -586,6 +586,7 @@ pub(crate) fn acknowledge_and_recover_journal<S,E,N,D,Name,Region,Key,Root,Objec
     Ghost(decode_regions):Ghost<spec_fn(Seq<u8>)->Map<Name,Seq<u8>>>,
     Ghost(source):Ghost<Map<Name,Region>>, Ghost(visited):Ghost<Seq<(Name,Region)>>,
     Ghost(bytes_of):Ghost<spec_fn(Region)->Seq<u8>>,
+    Ghost(rebuilt_extents):Ghost<Map<Name,Option<(u64,u64)>>>,
     Ghost(journal_region):Ghost<Name>, Ghost(arena_region):Ghost<Name>,
     Ghost(decode):Ghost<spec_fn(Seq<u8>)->JournalRegions>,
     Ghost(roots):Ghost<Map<Key,Root>>,
@@ -614,9 +615,11 @@ pub(crate) fn acknowledge_and_recover_journal<S,E,N,D,Name,Region,Key,Root,Objec
         decode_regions(stable.original.bytes).contains_key(arena_region),
         visited.to_set()==source.kv_pairs(),
         decode_regions(stable.original.bytes)==region_projection(source,bytes_of),
-        decode_regions(stable.rebuilt.bytes)==copied_region_prefix(
-            region_projection(source,bytes_of),visited.map_values(|row:(Name,Region)| row.0),visited.len(),
-        ),
+        rebuilt_extents.dom()==source.dom(),
+        forall|row:(Name,Region)| #[trigger] visited.contains(row) ==>
+            readback_region(stable.rebuilt.bytes,rebuilt_extents[row.0])==bytes_of(row.1),
+        decode_regions(stable.rebuilt.bytes)
+            ==rebuilt_extents.map_values(|extent:Option<(u64,u64)>| readback_region(stable.rebuilt.bytes,extent)),
         forall|bytes:Seq<u8>| (bytes==stable.original.bytes || bytes==stable.rebuilt.bytes)
             ==> (#[trigger] decode(bytes)).journal==decode_regions(bytes)[journal_region]
                 && decode(bytes).arena==decode_regions(bytes)[arena_region],
@@ -629,8 +632,16 @@ pub(crate) fn acknowledge_and_recover_journal<S,E,N,D,Name,Region,Key,Root,Objec
     );
     proof {
         if out.is_ok() {
-            visited_regions_reconstruct_source(source,visited,bytes_of);
-            assert(decode_regions(stable.rebuilt.bytes)==decode_regions(stable.original.bytes));
+            let original=decode_regions(stable.original.bytes);
+            let rebuilt=decode_regions(stable.rebuilt.bytes);
+            assert forall|name:Name| original.contains_key(name) implies
+                #[trigger] rebuilt[name]==#[trigger] original[name] by {
+                let row=(name,source[name]);
+                assert(source.kv_pairs().contains(row));
+                assert(visited.to_set().contains(row));
+                assert(visited.contains(row));
+            }
+            assert(rebuilt =~= original);
             assert(decode(stable.rebuilt.bytes).journal==decode(stable.original.bytes).journal);
             assert(decode(stable.rebuilt.bytes).arena==decode(stable.original.bytes).arena);
             recover_journal_after_restarts(
@@ -736,12 +747,7 @@ pub(crate) fn readback_copied_region<K,S,E,C>(
             ==> at as int+length<=rebuilt.len()
                 && original==rebuilt.subrange(at as int,at as int+length),
     ensures match out {
-        Ok(None)=>original.len()==0,
-        Ok(Some((width,at)))=>width==length && width>0
-            && original==rebuilt.subrange(at as int,at as int+width)
-            && crate::hosted_volume_reclaim_region::paint_extent(
-                rebuilt,Seq::new(width as nat,|_:int| 0u8),0,width,at,0,width,
-            ) == original,
+        Ok(extent)=>readback_region(rebuilt,extent)==original,
         Err(_)=>true,
     },
 {
@@ -753,8 +759,22 @@ pub(crate) fn readback_copied_region<K,S,E,C>(
             read_reclaimed_window(rows@,rebuilt,original,at,width,0,width,before);
             assert(original.subrange(0,width as int) =~= original);
         }
+    } else {
+        proof {
+            if out==Ok(None) { assert(original =~= Seq::<u8>::empty()); }
+        }
     }
     out
+}
+
+/// Decode an empty region or read a copied extent at logical offset zero.
+pub(crate) open spec fn readback_region(image:Seq<u8>,extent:Option<(u64,u64)>) -> Seq<u8> {
+    match extent {
+        None=>Seq::empty(),
+        Some((width,at))=>crate::hosted_volume_reclaim_region::paint_extent(
+            image,Seq::new(width as nat,|_:int| 0u8),0,width,at,0,width,
+        ),
+    }
 }
 
 /// Map state after the first count entries of a successful reclaim copy.
