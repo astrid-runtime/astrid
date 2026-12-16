@@ -318,4 +318,65 @@ pub(super) fn count_validated_tree<T:Copy,E,R,L>(
     }
 }
 
+/// Decode every entry from its exact consecutive wire slice.
+pub(super) fn decode_page_entries<'a,T,E,F>(
+    bytes:&'a [u8],width:usize,count:usize,decode:F,
+) -> (out:Result<Vec<T>,E>)
+    where F:Fn(&'a [u8])->Result<T,E>,
+    requires width>0, bytes.len() as int==width as int*count,
+        forall|row:&'a [u8]| row.len()==width ==> #[trigger] decode.requires((row,)),
+    ensures out matches Ok(entries) ==> entries.len()==count
+        && exists|rows:Seq<&'a [u8]>| #[trigger] rows.len()==count
+            && forall|i:int| 0<=i<count ==>
+                #[trigger] decode.ensures((rows[i],),Ok(entries@[i]))
+                && rows[i]@==bytes@.subrange(i*width,(i+1)*width),
+{
+    let mut entries=Vec::new();
+    let ghost rows=Seq::<&'a [u8]>::empty();
+    let mut index=0usize;
+    let mut cursor=0usize;
+    while index<count
+        invariant
+            index<=count, entries.len()==index,
+            width>0, bytes.len() as int==width as int*count,
+            cursor as int==index as int*width, cursor<=bytes.len(),
+            forall|row:&'a [u8]| row.len()==width ==> #[trigger] decode.requires((row,)),
+            rows.len()==index,
+            forall|i:int| 0<=i<index ==>
+                #[trigger] decode.ensures((rows[i],),Ok(entries@[i]))
+                && rows[i]@==bytes@.subrange(i*width,(i+1)*width),
+        decreases count-index,
+    {
+        proof {
+            vstd::arithmetic::mul::lemma_mul_is_distributive_add_other_way(width as int,index as int,1);
+            vstd::arithmetic::mul::lemma_mul_inequality(index as int+1,count as int,width as int);
+        }
+        let end=cursor.saturating_add(width);
+        assert(end as int==(index as int+1)*width);
+        let row=&bytes[cursor..end];
+        let entry=decode(row)?;
+        let ghost prior=entries@;
+        entries.push(entry);
+        proof {
+            let previous=rows;
+            rows=rows.push(row);
+            assert forall|i:int| 0<=i<index+1 implies
+                #[trigger] decode.ensures((rows[i],),Ok(entries@[i]))
+                && rows[i]@==bytes@.subrange(i*width,(i+1)*width)
+            by {
+                if i==index as int {
+                    assert(decode.ensures((row,),Ok(entry)));
+                    assert(rows[i]==row && entries@[i]==entry);
+                } else {
+                    assert(rows[i]==previous[i] && entries@[i]==prior[i]);
+                    assert(decode.ensures((previous[i],),Ok(prior[i])));
+                }
+            }
+        }
+        cursor=end;
+        index=index.saturating_add(1);
+    }
+    Ok(entries)
+}
+
 }

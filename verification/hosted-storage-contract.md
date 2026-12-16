@@ -89,7 +89,10 @@ range, has fewer extents, and descends by exactly one level. The production
 full-tree count recurses only at smaller levels, accumulates every child
 subtotal with overflow checks, and compares the result to the root extent
 count. The checked count assumes the native callback supplies the validated
-page and its complete children or leaf count. The paged
+page and its complete children or leaf count. The production page decoder
+now uses a checked loop for leaf entries and branch references. On success
+there is exactly one decoded entry for each declared fixed-width slot, in
+wire order. The native entry decoder supplies the meaning of each slot. The paged
 catalogue publication loop
 proves that it returns exactly the source keys and that every returned state
 passed the region callback for its source value. The native callback verifies

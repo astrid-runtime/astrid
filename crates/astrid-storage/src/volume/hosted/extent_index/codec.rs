@@ -2,6 +2,7 @@
 
 use std::io;
 
+use super::checkpoint_wire::decode_page_entries;
 use super::reference::{
     ExtentCount, ExtentRange, PAGE_REFERENCE_BYTES, PageLevel, PageRef, PayloadOffset,
     RecordOffset, RecordSequence,
@@ -120,21 +121,17 @@ impl Page {
         if bytes[end..].iter().any(|byte| *byte != 0) {
             return Err(invalid("extent-index page padding is not zero"));
         }
-        let entries = bytes[HEADER_BYTES..end].chunks_exact(width);
+        let entries = &bytes[HEADER_BYTES..end];
         let page = if level.get() == 0 {
-            Self::Leaf(
-                entries
-                    .map(|entry| {
-                        IndexedExtent::new(
-                            integer(&entry[..8])?,
-                            integer(&entry[8..16])?,
-                            integer(&entry[16..24])?,
-                        )
-                    })
-                    .collect::<io::Result<_>>()?,
-            )
+            Self::Leaf(decode_page_entries(entries, width, count, |entry| {
+                IndexedExtent::new(
+                    integer(&entry[..8])?,
+                    integer(&entry[8..16])?,
+                    integer(&entry[16..24])?,
+                )
+            })?)
         } else {
-            Self::Branch(entries.map(PageRef::decode).collect::<io::Result<_>>()?)
+            Self::Branch(decode_page_entries(entries, width, count, PageRef::decode)?)
         };
         if page.summary()?.0 != level {
             return Err(invalid("extent-index page level mismatch"));
