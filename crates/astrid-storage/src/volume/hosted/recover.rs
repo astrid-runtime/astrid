@@ -248,11 +248,16 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
             },
             Err(error) => return Err(error),
         };
-        if header.sequence != sequence.saturating_add(1) {
-            return Err(invalid_transition(
-                "Astrid volume record sequence is not contiguous",
-            ));
-        }
+        let progress =
+            footer::recover_record_progress(sequence, header.sequence, offset, header.total_len)
+                .map_err(|error| match error {
+                    footer::ProgressError::Sequence => {
+                        invalid_transition("Astrid volume record sequence is not contiguous")
+                    },
+                    footer::ProgressError::Offset => {
+                        io::Error::other("volume scan offset overflow")
+                    },
+                })?;
         let payload = match read_record_payload(file, &header) {
             Ok(payload) => payload,
             Err(_error)
@@ -267,10 +272,8 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
             Err(error) => return Err(error),
         };
         apply_record(file, &mut regions, &header, payload.as_deref())?;
-        sequence = header.sequence;
-        offset = offset
-            .checked_add(header.total_len)
-            .ok_or_else(|| io::Error::other("volume scan offset overflow"))?;
+        sequence = progress.sequence;
+        offset = progress.end;
         if header.operation == Operation::Commit {
             committed_sequence = sequence;
             committed_offset = offset;
@@ -288,11 +291,9 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
         // A torn/uncommitted tail is uncommon. Replay its validated committed
         // prefix once rather than cloning the entire extent namespace at each
         // commit. Both paths retain all framing and transition checks.
-        regions: if offset == committed_offset {
-            regions
-        } else {
-            replay_committed_namespace(file, committed_offset)?
-        },
+        regions: footer::select_committed_namespace(regions, offset, committed_offset, |end| {
+            replay_committed_namespace(file, end)
+        })?,
         sequence: committed_sequence,
         valid_len: committed_offset,
         durable_len: committed_offset,

@@ -235,6 +235,11 @@ def consumer_defects():
     )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     yield (
+        "volume fallback replays the uncommitted end instead of the committed prefix",
+        footer,
+        lambda s: replace_once(s, "        replay(committed_end)", "        replay(offset)"),
+    )
+    yield (
         "volume recovery uses the record end as the payload start",
         footer,
         lambda s: replace_once(s, "payload_offset:offset.checked_add(header_len)?",
@@ -261,7 +266,7 @@ def consumer_defects():
         ("written checksum", "sink.write_bytes(&digest)?;", "sink.write_bytes(&prefix)?;"),
         ("flush failure", "flush(backing)?;", "let _=flush(backing);"),
         ("read offset", "let bytes=read_at(offset)?;", "let bytes=read_at(0)?;"),
-        ("tail sequence", "if observed!=previous.saturating_add(1) {", "if observed<previous.saturating_add(1) {"),
+        ("tail sequence", "if observed!=previous.saturating_add(1) {\n        return Err(TailError::Sequence);", "if observed<previous.saturating_add(1) {\n        return Err(TailError::Sequence);"),
         ("tail extent", "if end>limit {", "if end<limit {"),
         ("tail application", "Err(error)=>Err(ReplayError::Apply(error)),", "Err(_)=>Ok((end,sequence)),"),
         ("tail snapshot refusal", "Some(bytes) if commits && !bytes.is_empty()", "Some(bytes) if !commits && !bytes.is_empty()"),

@@ -80,6 +80,48 @@ pub(super) fn load_checkpoint<H,P,V,E,R,D>(
     Ok(Some(value))
 }
 
+pub(super) struct RecordProgress {
+    pub(super) sequence: u64,
+    pub(super) end: u64,
+}
+
+/// Admit one contiguous record and its exact ending offset.
+pub(super) fn recover_record_progress(
+    previous:u64,observed:u64,offset:u64,total:u64,
+) -> (out:Result<RecordProgress,ProgressError>)
+    ensures match out {
+        Ok(progress)=>observed as int==(if previous==u64::MAX {u64::MAX as int} else {previous as int+1})
+            && progress.sequence==observed && progress.end as int==offset as int+total,
+        Err(ProgressError::Sequence)=>observed as int!=(if previous==u64::MAX {u64::MAX as int} else {previous as int+1}),
+        Err(ProgressError::Offset)=>offset as int+total>u64::MAX,
+    },
+{
+    if observed!=previous.saturating_add(1) {
+        return Err(ProgressError::Sequence);
+    }
+    let Some(end)=offset.checked_add(total) else { return Err(ProgressError::Offset); };
+    Ok(RecordProgress {sequence:observed,end})
+}
+
+pub(super) enum ProgressError { Sequence, Offset }
+
+/// Release the scanned namespace only at the last commit. A tail requires
+/// reopening precisely the committed prefix before any namespace is returned.
+pub(super) fn select_committed_namespace<T,E,R>(
+    scanned:T,offset:u64,committed_end:u64,replay:R,
+) -> (out:Result<T,E>)
+    where R:FnOnce(u64)->Result<T,E>,
+    requires offset!=committed_end ==> replay.requires((committed_end,)),
+    ensures if offset==committed_end { out==Ok(scanned) }
+        else { replay.ensures((committed_end,),out) },
+{
+    if offset==committed_end {
+        Ok(scanned)
+    } else {
+        replay(committed_end)
+    }
+}
+
 pub(super) struct RecordSpan {
     pub(super) total: u64,
     pub(super) name_len: u16,
