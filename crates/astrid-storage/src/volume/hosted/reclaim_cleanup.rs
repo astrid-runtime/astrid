@@ -27,6 +27,48 @@ pub(super) fn finish_rollback<E,R,S,C>(state:&mut RestoreState,restore:R,sync:S,
     Ok(())
 }
 
+/// Return the retained source only after the active name resolves to that
+/// same locked handle. Each phase may require the preceding checks to succeed.
+pub(super) fn promote_locked<T,E,L,C,P,A>(
+    file:T,lock:L,check_source:C,promote:P,check_active:A,
+) -> (out:Result<T,E>)
+    where L:FnOnce(&T)->Result<(),E>, C:FnOnce(&T)->Result<(),E>,
+        P:FnOnce(&T)->Result<(),E>, A:FnOnce(&T)->Result<(),E>,
+    requires lock.requires((&file,)),
+        lock.ensures((&file,),Ok(())) ==> check_source.requires((&file,)),
+        lock.ensures((&file,),Ok(())) && check_source.ensures((&file,),Ok(()))
+            ==> promote.requires((&file,)),
+        lock.ensures((&file,),Ok(())) && check_source.ensures((&file,),Ok(()))
+            && promote.ensures((&file,),Ok(())) ==> check_active.requires((&file,)),
+    ensures match out {
+        Ok(handle)=>handle==file && lock.ensures((&file,),Ok(()))
+            && check_source.ensures((&file,),Ok(())) && promote.ensures((&file,),Ok(()))
+            && check_active.ensures((&file,),Ok(())),
+        Err(error)=>lock.ensures((&file,),Err(error))
+            || (lock.ensures((&file,),Ok(())) && check_source.ensures((&file,),Err(error)))
+            || (lock.ensures((&file,),Ok(())) && check_source.ensures((&file,),Ok(()))
+                && (promote.ensures((&file,),Err(error)) || (promote.ensures((&file,),Ok(()))
+                    && check_active.ensures((&file,),Err(error))))),
+    },
+{
+    match lock(&file) {
+        Ok(_value)=>{ assert(_value==()); },
+        Err(error)=>return Err(error),
+    }
+    match check_source(&file) {
+        Ok(_value)=>{ assert(_value==()); },
+        Err(error)=>return Err(error),
+    }
+    match promote(&file) {
+        Ok(_value)=>{ assert(_value==()); },
+        Err(error)=>return Err(error),
+    }
+    match check_active(&file) {
+        Ok(_value)=>{ assert(_value==()); Ok(file) },
+        Err(error)=>Err(error),
+    }
+}
+
 pub(super) enum CleanupError<E> {
     BeforeRemoval(E),
     Removing(E),

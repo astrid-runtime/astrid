@@ -18,8 +18,13 @@ def consumer_defects():
     )
     yield (
         "volume recovery returns a promotion handle without checking the active path",
-        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
-        lambda s: replace_once(s, "    check_active(&file)?;\n", ""),
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_cleanup.rs"),
+        lambda s: replace_once(
+            s,
+            "    match check_active(&file) {\n        Ok(_value)=>{ assert(_value==()); Ok(file) },"
+            "\n        Err(error)=>Err(error),\n    }",
+            "    Ok(file)",
+        ),
     )
     yield (
         "volume recovery prefers staging over an existing predecessor",

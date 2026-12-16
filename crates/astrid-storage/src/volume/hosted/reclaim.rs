@@ -10,10 +10,9 @@ use std::sync::{Mutex, OnceLock};
 
 use fs2::FileExt as _;
 
-use super::reclaim_cleanup::{CleanupError, cleanup_confirmed};
+use super::reclaim_cleanup::{CleanupError, cleanup_confirmed, promote_locked};
 use super::reclaim_region::{
-    RecoveryArtifact, SwapError, finish_name_publication, promote_locked, publish_prepared,
-    select_artifact,
+    RecoveryArtifact, SwapError, finish_name_publication, publish_prepared, select_artifact,
 };
 use super::{ContainerState, HostedFileVolume, Operation, RegionState, VOLUME_MAGIC};
 
@@ -95,7 +94,7 @@ pub(super) fn recover_artifacts(
             file,
             lock_active,
             |handle| super::open::require_current(handle, candidate),
-            || match promote(candidate, path) {
+            |_| match promote(candidate, path) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
                 result => result,
             },

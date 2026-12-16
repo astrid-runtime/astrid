@@ -1,8 +1,8 @@
 //! The name-selection step of recovering an acknowledged journal through reclaim.
 use vstd::prelude::*;
-use crate::hosted_volume_reclaim_cleanup::{CleanupError, cleanup_confirmed};
+use crate::hosted_volume_reclaim_cleanup::{CleanupError, cleanup_confirmed, promote_locked};
 
-use crate::hosted_volume_reclaim_region::{RecoveryArtifact, SwapError, promote_locked, publish_prepared, select_artifact};
+use crate::hosted_volume_reclaim_region::{RecoveryArtifact, SwapError, publish_prepared, select_artifact};
 
 verus! {
 
@@ -433,9 +433,13 @@ pub(crate) fn promote_certified_predecessor<T,E,L,C,P,A>(
     Ghost(active_matches):Ghost<spec_fn(&T)->bool>,
 ) -> (out:Result<T,E>)
     where L:FnOnce(&T)->Result<(),E>, C:FnOnce(&T)->Result<(),E>,
-        P:FnOnce()->Result<(),E>, A:FnOnce(&T)->Result<(),E>,
-    requires lock.requires((&file,)), check_source.requires((&file,)),
-        promote.requires(()), check_active.requires((&file,)),
+        P:FnOnce(&T)->Result<(),E>, A:FnOnce(&T)->Result<(),E>,
+    requires lock.requires((&file,)),
+        lock.ensures((&file,),Ok(())) ==> check_source.requires((&file,)),
+        lock.ensures((&file,),Ok(())) && view(&file)==stable
+            ==> promote.requires((&file,)),
+        lock.ensures((&file,),Ok(())) && view(&file)==stable
+            && promote.ensures((&file,),Ok(())) ==> check_active.requires((&file,)),
         check_source.ensures((&file,),Ok(())) ==> view(&file).identity==stable.identity
             && view(&file).bytes==stable.bytes,
         check_active.ensures((&file,),Ok(())) ==> active_matches(&file),
