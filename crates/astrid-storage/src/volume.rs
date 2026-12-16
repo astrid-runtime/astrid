@@ -19,7 +19,7 @@ pub use hosted::HostedFileVolume;
 #[cfg(all(test, unix))]
 pub(crate) use hosted::fail_next_test_directory_sync;
 #[cfg(test)]
-pub(crate) use hosted::{BEFORE_FOOTER_TEST_HOOK, set_test_swap_hook};
+pub(crate) use hosted::{AFTER_FOOTER_TEST_HOOK, BEFORE_FOOTER_TEST_HOOK, set_test_swap_hook};
 
 #[cfg(all(test, not(target_family = "wasm")))]
 pub(crate) use hosted::write_record_payloads;

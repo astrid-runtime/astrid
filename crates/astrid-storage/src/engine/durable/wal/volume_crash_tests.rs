@@ -14,7 +14,9 @@ use crate::engine::durable::{
     DurableEngine, DurableEnginePolicy, DurableError, FaultInjector, FaultPoint, GroupCommitPolicy,
     INDEX_FILE, ObjectCacheConfig, RecoveryRetryPolicy, TransactionWalPolicy, WAL_FILE,
 };
-use crate::volume::{AstridVolume, BEFORE_FOOTER_TEST_HOOK, HostedFileVolume, VolumeRegion};
+use crate::volume::{
+    AFTER_FOOTER_TEST_HOOK, AstridVolume, BEFORE_FOOTER_TEST_HOOK, HostedFileVolume, VolumeRegion,
+};
 
 use super::writer::{CHECKPOINT_TEST_HOOK, CheckpointStage};
 
@@ -441,6 +443,16 @@ fn hosted_wal_process_cut_child() {
                 }));
             }
         })),
+        "after-retirement-footer" => CHECKPOINT_TEST_HOOK.set(Some(|stage| {
+            if stage == CheckpointStage::Rewound {
+                AFTER_FOOTER_TEST_HOOK.set(Some(|file, end| {
+                    // This hook runs before the final flush. The complete
+                    // footer should be visible on this live filesystem.
+                    assert_eq!(file.metadata().unwrap().len(), end.strict_add(64));
+                    std::process::exit(PROCESS_CUT_EXIT);
+                }));
+            }
+        })),
         "after-retirement" => WAL_RETIREMENT_TEST_HOOK.set(Some(|retired| {
             if retired {
                 std::process::exit(PROCESS_CUT_EXIT);
@@ -467,6 +479,7 @@ fn hosted_wal_process_cut_child() {
         | "after-truncate"
         | "after-rewind"
         | "before-retirement-footer"
+        | "after-retirement-footer"
         | "after-retirement" => {
             DurableEngine::open_volume(volume, TestIdentity, Utf8Codec, limits(), wal_policy())
         },
@@ -494,6 +507,7 @@ fn hosted_wal_survives_process_exit_during_commit_and_recovery() {
         "after-truncate",
         "after-rewind",
         "before-retirement-footer",
+        "after-retirement-footer",
         "after-retirement",
     ] {
         let directory = tempfile::tempdir().unwrap();
@@ -528,7 +542,10 @@ fn hosted_wal_survives_process_exit_during_commit_and_recovery() {
             let volume = HostedFileVolume::open(&path).unwrap();
             assert_eq!(
                 volume.region_len(&wal).unwrap() == 0,
-                matches!(mode, "before-retirement-footer" | "after-retirement"),
+                matches!(
+                    mode,
+                    "before-retirement-footer" | "after-retirement-footer" | "after-retirement"
+                ),
                 "{mode}: fresh open must observe the committed retirement boundary"
             );
         }

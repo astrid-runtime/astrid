@@ -53,11 +53,12 @@ struct AppendedRecord {
 }
 
 #[cfg(test)]
-type BeforeFooterHook = fn(&File, u64);
+type FooterWriteHook = fn(&File, u64);
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static BEFORE_FOOTER_TEST_HOOK: Cell<Option<BeforeFooterHook>> = const { Cell::new(None) };
+    pub(crate) static BEFORE_FOOTER_TEST_HOOK: Cell<Option<FooterWriteHook>> = const { Cell::new(None) };
+    pub(crate) static AFTER_FOOTER_TEST_HOOK: Cell<Option<FooterWriteHook>> = const { Cell::new(None) };
     static REGION_STATE_CLONES: Cell<usize> = const { Cell::new(0) };
     static EXTENT_VISITS: Cell<usize> = const { Cell::new(0) };
     static MUTATION_EXTENT_VISITS: Cell<usize> = const { Cell::new(0) };
@@ -388,6 +389,12 @@ impl HostedFileVolume {
                         state.durable_len,
                         state.sequence,
                     )?;
+                    #[cfg(test)]
+                    AFTER_FOOTER_TEST_HOOK.with(|hook| {
+                        if let Some(hook) = hook.get() {
+                            hook(file, state.durable_len);
+                        }
+                    });
                     state.physical_tail = PhysicalTail::Footer;
                     Ok(file)
                 },
