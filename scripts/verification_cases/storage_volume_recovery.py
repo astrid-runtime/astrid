@@ -128,6 +128,12 @@ def consumer_defects():
         lambda s: replace_once(s, "file.write_prefix_bytes(header)?;",
                                "file.write_prefix_bytes(&[])?;"),
     )
+    yield (
+        "volume record checksum patch can extend beyond the header",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "Some(end) if end<=fixed=>start.checked_add(offset),",
+                               "Some(_)=>start.checked_add(offset),"),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),

@@ -847,4 +847,17 @@ pub(super) fn write_record_prefix<W:RecordPrefixWriter>(file:&mut W,header:&[u8]
     file.write_prefix_bytes(name)
 }
 
+/// Locate the checksum slot and establish that its write stays in the header.
+pub(super) fn checksum_slot(
+    start:u64,fixed:u64,offset:u64,width:u64,
+) -> (slot:Option<u64>)
+    ensures slot matches Some(at) ==> at as int==start as int+offset
+        && at as int+width<=start as int+fixed,
+{
+    match offset.checked_add(width) {
+        Some(end) if end<=fixed=>start.checked_add(offset),
+        _=>None,
+    }
+}
+
 }

@@ -192,10 +192,13 @@ fn append_from_inner(
     .ok_or_else(|| io::Error::other("volume physical offset overflow"))?;
     copy_and_hash(&mut state.file, payload, payload_len, &mut hasher)?;
     let checksum = *hasher.finalize().as_bytes();
-    let checksum_at = state
-        .valid_len
-        .checked_add(RECORD_CHECKSUM_OFFSET)
-        .ok_or_else(|| io::Error::other("volume checksum offset overflow"))?;
+    let checksum_at = super::reclaim_region::checksum_slot(
+        state.valid_len,
+        u64::try_from(RECORD_FIXED_BYTES).unwrap_or(u64::MAX),
+        RECORD_CHECKSUM_OFFSET,
+        u64::try_from(checksum.len()).unwrap_or(u64::MAX),
+    )
+    .ok_or_else(|| io::Error::other("volume checksum offset overflow"))?;
     state.file.seek(SeekFrom::Start(checksum_at))?;
     HostedFileVolume::write_append_bytes(&mut state.file, &checksum)?;
     state.boundary_pending = false;
