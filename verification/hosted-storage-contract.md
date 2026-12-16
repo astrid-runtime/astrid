@@ -146,7 +146,13 @@ transition applies standalone rename and replace records and each metadata
 transaction entry. It requires an absent destination for rename and an
 existing one for replace. Success removes the old key and installs its
 exact value at the destination, including a self-replace. A refused
-individual transition preserves the map. Metadata payloads
+individual transition preserves the map. The checked metadata loop
+witnesses each entry in input order and its exact resulting map. Success
+requires the full list. On failure the map corresponds to the successfully
+applied prefix, and cold recovery discards that private replay state. Live
+commit runs the same loop on a projection of the touched names before
+append. Correspondence of that preflight projection and the full map remains
+a separate obligation. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

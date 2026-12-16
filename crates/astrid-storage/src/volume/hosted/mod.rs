@@ -684,41 +684,39 @@ fn apply_metadata_mutations<T>(
     regions: &mut BTreeMap<VolumeRegion, T>,
     mutations: &[VolumeMetadataMutation],
 ) -> io::Result<()> {
-    for mutation in mutations {
-        match mutation {
+    region_move::apply_batch(regions, mutations, |mutation| {
+        let (source, destination, replace) = match mutation {
             VolumeMetadataMutation::Rename {
                 source,
                 destination,
-            } => {
-                region_move::move_region(regions, source, destination.clone(), false).map_err(
-                    |error| match error {
-                        region_move::MoveError::Destination => {
-                            invalid_transition("metadata rename destination exists")
-                        },
-                        region_move::MoveError::Source => {
-                            invalid_transition("metadata rename source is absent")
-                        },
-                    },
-                )?;
-            },
+            } => (source, destination, false),
             VolumeMetadataMutation::Replace {
                 source,
                 destination,
-            } => {
-                region_move::move_region(regions, source, destination.clone(), true).map_err(
-                    |error| match error {
-                        region_move::MoveError::Destination => {
-                            invalid_transition("metadata replace destination is absent")
-                        },
-                        region_move::MoveError::Source => {
-                            invalid_transition("metadata replace source is absent")
-                        },
-                    },
-                )?;
-            },
+            } => (source, destination, true),
+        };
+        region_move::MoveStep {
+            source: source.clone(),
+            destination: destination.clone(),
+            replace,
         }
-    }
-    Ok(())
+    })
+    .map_err(|error| {
+        invalid_transition(match error {
+            region_move::BatchError::Rename(region_move::MoveError::Destination) => {
+                "metadata rename destination exists"
+            },
+            region_move::BatchError::Rename(region_move::MoveError::Source) => {
+                "metadata rename source is absent"
+            },
+            region_move::BatchError::Replace(region_move::MoveError::Destination) => {
+                "metadata replace destination is absent"
+            },
+            region_move::BatchError::Replace(region_move::MoveError::Source) => {
+                "metadata replace source is absent"
+            },
+        })
+    })
 }
 
 fn encode_metadata_mutations(mutations: &[VolumeMetadataMutation]) -> io::Result<Vec<u8>> {

@@ -366,6 +366,12 @@ def consumer_defects():
                                "    if regions.contains_key(&destination)==replace {"),
     )
     yield (
+        "volume metadata replay returns before processing every entry",
+        Path("crates/astrid-storage/src/volume/hosted/region_move.rs"),
+        lambda s: replace_once(s, "    while index<entries.len()",
+                               "    while index<entries.len().saturating_sub(1)"),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",
