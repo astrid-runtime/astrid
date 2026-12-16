@@ -99,6 +99,28 @@ impl WalSink for BufWriter<super::super::File> {
     }
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CheckpointStage {
+    Truncated,
+    Rewound,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static CHECKPOINT_TEST_HOOK: std::cell::Cell<Option<fn(CheckpointStage)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn checkpoint_test_hook(stage: CheckpointStage) {
+    CHECKPOINT_TEST_HOOK.with(|hook| {
+        if let Some(hook) = hook.get() {
+            hook(stage);
+        }
+    });
+}
+
 /// A streaming ASTWAL2 writer. It retains only the active transaction's
 /// counters, order keys, and digest state—not its record payloads.
 pub(crate) struct WalWriter<S, I, C, P> {
@@ -462,10 +484,14 @@ where
             &mut self.sink,
             |sink| {
                 sink.set_len(0)?;
+                #[cfg(test)]
+                checkpoint_test_hook(CheckpointStage::Truncated);
                 Ok(sink)
             },
             |sink| {
                 sink.seek(SeekFrom::Start(0))?;
+                #[cfg(test)]
+                checkpoint_test_hook(CheckpointStage::Rewound);
                 Ok(sink)
             },
             |sink| {

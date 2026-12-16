@@ -16,6 +16,8 @@ use crate::engine::durable::{
 };
 use crate::volume::{AstridVolume, HostedFileVolume, VolumeRegion};
 
+use super::writer::{CHECKPOINT_TEST_HOOK, CheckpointStage};
+
 #[derive(Debug)]
 struct FailAt(FaultPoint);
 
@@ -415,6 +417,16 @@ fn hosted_wal_process_cut_child() {
                 std::process::exit(PROCESS_CUT_EXIT);
             }
         })),
+        "after-truncate" => CHECKPOINT_TEST_HOOK.set(Some(|stage| {
+            if stage == CheckpointStage::Truncated {
+                std::process::exit(PROCESS_CUT_EXIT);
+            }
+        })),
+        "after-rewind" => CHECKPOINT_TEST_HOOK.set(Some(|stage| {
+            if stage == CheckpointStage::Rewound {
+                std::process::exit(PROCESS_CUT_EXIT);
+            }
+        })),
         "after-retirement" => WAL_RETIREMENT_TEST_HOOK.set(Some(|retired| {
             if retired {
                 std::process::exit(PROCESS_CUT_EXIT);
@@ -432,7 +444,8 @@ fn hosted_wal_process_cut_child() {
             wal_policy(),
             Arc::new(ExitAfterWalPublication),
         ),
-        "acknowledged" | "before-retirement" | "after-retirement" => {
+        "acknowledged" | "before-retirement" | "after-truncate" | "after-rewind"
+        | "after-retirement" => {
             DurableEngine::open_volume(volume, TestIdentity, Utf8Codec, limits(), wal_policy())
         },
         _ => panic!("invalid child cut mode"),
@@ -456,6 +469,8 @@ fn hosted_wal_survives_process_exit_during_commit_and_recovery() {
         "published",
         "acknowledged",
         "before-retirement",
+        "after-truncate",
+        "after-rewind",
         "after-retirement",
     ] {
         let directory = tempfile::tempdir().unwrap();
@@ -471,18 +486,19 @@ fn hosted_wal_survives_process_exit_during_commit_and_recovery() {
         drop(engine);
         drop(volume);
 
-        if matches!(mode, "before-retirement" | "after-retirement") {
+        let during_recovery = !matches!(mode, "published" | "acknowledged");
+        if during_recovery {
             run_hosted_wal_process_cut(&path, "published");
         }
         run_hosted_wal_process_cut(&path, mode);
 
         let wal = VolumeRegion::new(WAL_FILE).unwrap();
-        if matches!(mode, "before-retirement" | "after-retirement") {
+        if during_recovery {
             let volume = HostedFileVolume::open(&path).unwrap();
             assert_eq!(
                 volume.region_len(&wal).unwrap() == 0,
                 mode == "after-retirement",
-                "the physical reopen must observe the expected side of retirement"
+                "{mode}: fresh open must observe retirement only after sync"
             );
         }
 
