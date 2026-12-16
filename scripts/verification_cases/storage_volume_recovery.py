@@ -173,6 +173,12 @@ def consumer_defects():
                                "Some((end,end))"),
     )
     yield (
+        "volume first-write recovery substitutes its recorded physical offset",
+        Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
+        lambda s: replace_once(s, "    install_reclaimed_extent(region,end,physical);",
+                               "    install_reclaimed_extent(region,end,0);"),
+    )
+    yield (
         "volume cold replay installs a different physical offset",
         Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
         lambda s: replace_once(s, "    install(start,end,physical,length)",

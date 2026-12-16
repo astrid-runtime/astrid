@@ -768,6 +768,33 @@ pub(crate) fn readback_copied_region<K,S,E,C>(
     out
 }
 
+/// Reconstruct the same logical bytes through the native first-write
+/// recovery installer from the record's decoded payload span.
+pub(crate) fn first_replay_readback(
+    length:u64,physical:u64,Ghost(image):Ghost<Seq<u8>>,
+) -> (installed:bool)
+    requires 0<length, physical as int+length<=image.len(),
+    ensures installed ==> readback_region(image,Some((length,physical)))
+        ==image.subrange(physical as int,physical as int+length),
+        installed,
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut region=legacy_region_state::<()>(0,std::collections::BTreeMap::new());
+    let installed=crate::hosted_volume_region_create::install_first_recovered_extent(
+        &mut region,0,length,physical,
+    );
+    proof {
+        assert(installed);
+        read_reclaimed_window(
+            region.extents@,image,image.subrange(physical as int,physical as int+length),
+            physical,length,0,length,Seq::new(length as nat,|_:int| 0u8),
+        );
+        assert(image.subrange(physical as int,physical as int+length).subrange(0,length as int)
+            =~= image.subrange(physical as int,physical as int+length));
+    }
+    installed
+}
+
 /// Decode an empty region or read a copied extent at logical offset zero.
 pub(crate) open spec fn readback_region(image:Seq<u8>,extent:Option<(u64,u64)>) -> Seq<u8> {
     match extent {

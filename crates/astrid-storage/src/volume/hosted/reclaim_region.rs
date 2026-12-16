@@ -127,6 +127,8 @@ pub(super) fn legacy_region_state<Page>(length:u64,extents:BTreeMap<u64,Extent>)
     -> (state:RegionState<Page>)
     ensures state.length==length, state.extents@==extents@,
         state.root is None, state.base_limit==0,
+        vstd::std_specs::btree::btree_map_inv(&extents)
+            ==> vstd::std_specs::btree::btree_map_inv(&state.extents),
 {
     RegionState {length,extents,root:None,base_limit:0}
 }
