@@ -243,15 +243,21 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
             },
             Err(error) => return Err(error),
         };
-        apply_record(file, &mut regions, &header, payload.as_deref())?;
+        let is_commit = header.operation == Operation::Commit;
+        (regions, (committed_offset, committed_sequence)) = footer::apply_scan_record(
+            regions,
+            &header,
+            payload.as_deref(),
+            &progress,
+            (committed_offset, committed_sequence),
+            is_commit,
+            |mut regions, header, payload| {
+                apply_record(file, &mut regions, header, payload)?;
+                Ok::<_, io::Error>(regions)
+            },
+        )?;
         sequence = progress.sequence;
         offset = progress.end;
-        let is_commit = header.operation == Operation::Commit;
-        (committed_offset, committed_sequence) = footer::advance_commit_frontier(
-            (committed_offset, committed_sequence),
-            &progress,
-            is_commit,
-        );
         if is_commit && let Some(payload) = payload.as_ref().filter(|bytes| !bytes.is_empty()) {
             checkpoint_format = index::checkpoint_format(payload);
             last_commit_offset = offset

@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume fallback advances a commit without applying its record",
+        Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
+        lambda s: replace_once(s, "let applied=apply(state,header,payload)?;",
+                               "let applied=state;"),
+    )
+    yield (
         "volume fallback misclassifies a retained record as a footer",
         Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
         lambda s: replace_once(s, "identical_journal_bytes(&marker,&MAGIC)",

@@ -23,7 +23,7 @@ mod replay;
 
 pub(super) use replay::{
     AuthenticatedReplayError, CheckpointTailError, TailRecordBounds, TailReplayError,
-    finish_checkpoint, replay_authenticated_record, replay_tail,
+    apply_scan_record, finish_checkpoint, replay_authenticated_record, replay_tail,
 };
 
 verus! {

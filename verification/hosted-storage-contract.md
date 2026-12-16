@@ -101,8 +101,10 @@ classifier must enter header decoding. The record marker cannot select
 the footer path or the short-tail stop. The proof takes faithful
 positioned I/O as a premise.
 
-Fallback header recovery uses a checked frontier update after successful
-application of each record. A Commit installs its exact end and sequence.
+Fallback header recovery passes the scanned header, selected payload and
+private namespace to the checked application step. Only successful
+application releases the resulting namespace and advances the frontier.
+An applied Commit installs its exact end and sequence.
 Other operations preserve the previous pair. The suffix proof shows that
 once recovery applies the acknowledged Commit, any finite sequence of
 further applied records whose ends stay at or beyond the frontier cannot

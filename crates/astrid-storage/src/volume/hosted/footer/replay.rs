@@ -3,6 +3,23 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Advance the scan only after the exact record application succeeds.
+pub(in super::super) fn apply_scan_record<S,H,P,E,A>(
+    state:S,header:H,payload:P,progress:&super::RecordProgress,committed:(u64,u64),is_commit:bool,apply:A,
+) -> (out:Result<(S,(u64,u64)),E>)
+    where A:FnOnce(S,H,P)->Result<S,E>,
+    requires apply.requires((state,header,payload)),
+    ensures match out {
+        Ok((applied,frontier))=>apply.ensures((state,header,payload),Ok(applied))
+            && frontier==(if is_commit { (progress.end,progress.sequence) } else { committed }),
+        Err(error)=>apply.ensures((state,header,payload),Err(error)),
+    },
+{
+    let applied=apply(state,header,payload)?;
+    Ok((applied,super::advance_commit_frontier(committed,progress,is_commit)))
+}
+
+
 pub(in super::super) enum TailReplayError<E> { Record(E), Commit, Boundary }
 
 pub(in super::super) enum CheckpointTailError<E> {
