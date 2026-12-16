@@ -215,40 +215,13 @@ pub(super) fn reclaim_locked(
     rebuilt.valid_len = u64::try_from(VOLUME_MAGIC.len())
         .map_err(|_| io::Error::other("volume header length overflow"))?;
     rebuilt.physical_tail = super::PhysicalTail::Exact;
-    for (region, source) in &state.regions {
-        HostedFileVolume::append(&mut rebuilt, Operation::Create, region, 0, &[])?;
-        rebuilt
-            .regions
-            .insert(region.clone(), RegionState::default());
-        if let Some((length, physical)) = super::reclaim_region::copy_region(
-            region,
-            source,
-            source.length,
-            |key, selected, length| {
-                let mut reader = RegionReader {
-                    file: &mut state.file,
-                    region: selected,
-                    offset: 0,
-                };
-                super::stream::append_from(
-                    &mut rebuilt,
-                    Operation::Write,
-                    key,
-                    0,
-                    length,
-                    &mut reader,
-                )
-                .map(|(physical, _)| physical)
-            },
-        )? {
-            let destination = rebuilt
-                .regions
-                .get_mut(region)
-                .ok_or_else(|| io::Error::other("rebuilt volume region disappeared"))?;
-            destination.extents = super::reclaim_region::reclaimed_extent(length, physical);
-            destination.length = length;
-        }
-    }
+    super::reclaim_region::visit_reclaim_regions(
+        &state.regions,
+        &mut RegionRebuild {
+            source: &mut state.file,
+            rebuilt: &mut rebuilt,
+        },
+    )?;
     HostedFileVolume::make_durable(&mut rebuilt)?;
     // Both inode handles stay locked through publication. Unix replacement is
     // atomic. Windows uses durable staged moves with a mandatory restore on
@@ -366,6 +339,54 @@ fn sync_parent(path: &Path) -> io::Result<()> {
         io::ErrorKind::Unsupported,
         "volume publication durability is unsupported",
     ))
+}
+
+struct RegionRebuild<'a> {
+    source: &'a mut File,
+    rebuilt: &'a mut ContainerState,
+}
+
+impl super::reclaim_region::ReclaimRegionVisitor<super::VolumeRegion, RegionState>
+    for RegionRebuild<'_>
+{
+    type Error = io::Error;
+
+    fn visit(&mut self, region: &super::VolumeRegion, source: &RegionState) -> io::Result<()> {
+        HostedFileVolume::append(self.rebuilt, Operation::Create, region, 0, &[])?;
+        self.rebuilt
+            .regions
+            .insert(region.clone(), RegionState::default());
+        if let Some((length, physical)) = super::reclaim_region::copy_region(
+            region,
+            source,
+            source.length,
+            |key, selected, length| {
+                let mut reader = RegionReader {
+                    file: self.source,
+                    region: selected,
+                    offset: 0,
+                };
+                super::stream::append_from(
+                    self.rebuilt,
+                    Operation::Write,
+                    key,
+                    0,
+                    length,
+                    &mut reader,
+                )
+                .map(|(physical, _)| physical)
+            },
+        )? {
+            let destination = self
+                .rebuilt
+                .regions
+                .get_mut(region)
+                .ok_or_else(|| io::Error::other("rebuilt volume region disappeared"))?;
+            destination.extents = super::reclaim_region::reclaimed_extent(length, physical);
+            destination.length = length;
+        }
+        Ok(())
+    }
 }
 
 struct RegionReader<'a> {

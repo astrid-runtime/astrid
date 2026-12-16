@@ -933,4 +933,62 @@ pub(super) proof fn read_reclaimed_after_checksum(
     read_reclaimed_window(rows,patched,copied,physical,length,offset,end,before);
 }
 
+pub(super) trait ReclaimRegionVisitor<K,V> {
+    type Error;
+    spec fn visited(&self) -> Seq<(K,V)>;
+
+    fn visit(&mut self,key:&K,value:&V) -> (out:Result<(),Self::Error>)
+        ensures out.is_ok() ==> final(self).visited()==old(self).visited().push((*key,*value));
+}
+
+/// Visit entries from the retained source iterator, stopping on error.
+pub(super) fn visit_reclaim_regions<K:Ord,V,F:ReclaimRegionVisitor<K,V>>(
+    regions:&BTreeMap<K,V>, visitor:&mut F,
+) -> (out:Result<(),F::Error>)
+    requires vstd::std_specs::btree::btree_map_inv(regions),
+        vstd::laws_cmp::obeys_cmp::<K>(),
+    ensures out.is_ok() ==> final(visitor).visited().skip(old(visitor).visited().len() as int).to_set()
+        ==regions@.kv_pairs(),
+{
+    #[cfg(verus_keep_ghost)]
+    use vstd::std_specs::{btree::into_iter,iter::IteratorSpec};
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut iter=regions.iter();
+    let ghost rows=into_iter(iter);
+    let ghost refs=iter.remaining();
+    let ghost initial=visitor.visited();
+    let ghost index=0int;
+    loop
+        invariant
+            0<=index<=rows.len(),
+            rows.to_set()==regions@.kv_pairs(), initial==old(visitor).visited(),
+            refs.unref()==rows,
+            refs.len()==rows.len(),
+            iter.remaining()==refs.skip(index),
+            visitor.visited()==initial+rows.take(index),
+        decreases rows.len()-index,
+    {
+        let Some((key,value))=iter.next() else {
+            assert(refs.skip(index).len()==0);
+            assert(index==rows.len());
+            assert(rows.take(index) =~= rows);
+            assert(visitor.visited()==initial+rows);
+            assert(visitor.visited().skip(initial.len() as int) =~= rows);
+            assert(initial==old(visitor).visited());
+            return Ok(());
+        };
+        visitor.visit(key,value)?;
+        proof {
+            assert(index<refs.len());
+            assert((key,value)==refs[index]);
+            assert(refs.unref()[index]==(*key,*value));
+            assert((*key,*value)==rows[index]);
+            assert(rows.take(index).push((*key,*value)) =~= rows.take(index+1));
+            assert(initial+rows.take(index).push((*key,*value))
+                =~= (initial+rows.take(index)).push((*key,*value)));
+            index=index+1;
+        };
+    }
+}
+
 }
