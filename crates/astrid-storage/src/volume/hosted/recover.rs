@@ -74,8 +74,7 @@ struct RecordHeader {
     logical_offset: u64,
     checksum: [u8; 32],
     name: VolumeRegion,
-    payload_offset: u64,
-    payload_len: u64,
+    payload: footer::PayloadSpan,
 }
 
 pub(super) fn recover_container(file: &mut File) -> io::Result<Recovery> {
@@ -318,7 +317,7 @@ fn apply_write_record(
     header: &RecordHeader,
     payload: Option<&[u8]>,
 ) -> io::Result<()> {
-    if payload.is_some() || header.payload_len == 0 {
+    if payload.is_some() || header.payload.length == 0 {
         return Err(invalid_transition("write retained an unexpected payload"));
     }
     let region_state = region_create::select_recovered_region(regions, &header.name)
@@ -326,8 +325,8 @@ fn apply_write_record(
     region_create::apply_recovered_write(
         region_state.length,
         header.logical_offset,
-        header.payload_len,
-        header.payload_offset,
+        header.payload.length,
+        header.payload.offset,
         || invalid_transition("write range overflow"),
         |start, end, physical, length| {
             if !region_create::install_first_recovered_extent(region_state, start, end, physical) {
@@ -465,8 +464,7 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
         logical_offset,
         checksum,
         name,
-        payload_offset: span.payload_offset,
-        payload_len: span.payload_len,
+        payload: span.payload(),
     }))
 }
 
@@ -513,27 +511,27 @@ fn read_record_payload(file: &File, header: &RecordHeader) -> io::Result<Option<
         return Ok(None);
     }
     let fits = if header.operation == Operation::Commit {
-        header.payload_len <= MAX_COMMIT_SNAPSHOT_BYTES
+        header.payload.length <= MAX_COMMIT_SNAPSHOT_BYTES
     } else {
-        metadata_payload_fits(header.payload_len)
+        metadata_payload_fits(header.payload.length)
     };
     if !fits {
         return Err(invalid_transition(
             "Astrid volume metadata payload exceeds the recovery bound",
         ));
     }
-    let length = usize::try_from(header.payload_len)
-        .map_err(|_| invalid_transition("volume metadata payload too large"))?;
-    footer::read_checked_payload(
-        &HostedPositionalFile(file),
-        header.payload_offset,
-        length,
-        |payload| verify_record_checksum(header, payload),
-    )
+    footer::read_selected_payload(&HostedPositionalFile(file), header.payload, |payload| {
+        verify_record_checksum(header, payload)
+    })
     .map(Some)
     .map_err(|error| match error {
-        footer::PayloadReadError::Read(error) => read_error(error),
-        footer::PayloadReadError::Verify(error) => error,
+        footer::SelectedPayloadError::Length => {
+            invalid_transition("volume metadata payload too large")
+        },
+        footer::SelectedPayloadError::Read(footer::PayloadReadError::Read(error)) => {
+            read_error(error)
+        },
+        footer::SelectedPayloadError::Read(footer::PayloadReadError::Verify(error)) => error,
     })
 }
 
@@ -546,7 +544,7 @@ fn record_hasher(header: &RecordHeader) -> io::Result<blake3::Hasher> {
         u16::try_from(name.len()).map_err(|_| invalid_transition("region name too long"))?;
     hasher.update(&name_len.to_le_bytes());
     hasher.update(&header.logical_offset.to_le_bytes());
-    hasher.update(&header.payload_len.to_le_bytes());
+    hasher.update(&header.payload.length.to_le_bytes());
     hasher.update(name);
     Ok(hasher)
 }
@@ -571,8 +569,8 @@ fn verify_tail_write_checksum(
     let mut hasher = record_hasher(header)?;
     footer::stream_payload_hash(
         &HostedPositionalFile(file),
-        header.payload_offset,
-        header.payload_len,
+        header.payload.offset,
+        header.payload.length,
         buffer,
         &mut hasher,
     )
@@ -783,8 +781,7 @@ fn read_header_without_tail_scan(
         logical_offset,
         checksum,
         name,
-        payload_offset: span.payload_offset,
-        payload_len: span.payload_len,
+        payload: span.payload(),
     }))
 }
 
@@ -793,7 +790,8 @@ fn header_start(header: &RecordHeader) -> io::Result<u64> {
         .checked_add(header.name.as_str().len() as u64)
         .ok_or_else(|| io::Error::other("volume header length overflow"))?;
     header
-        .payload_offset
+        .payload
+        .offset
         .checked_sub(header_bytes)
         .ok_or_else(|| io::Error::other("volume record header offset underflow"))
 }

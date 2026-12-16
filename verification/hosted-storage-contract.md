@@ -243,7 +243,11 @@ and sequence. The per-record replay step first checks the physical interval
 and sequence, then verifies and loads the selected payload, then applies that
 same record and payload to the private namespace. On success the proof carries
 the intermediate payload as an erased witness. An application error returns
-without publishing a recovered namespace. Repeated interrupted appends preserve an
+without publishing a recovered namespace. Native recovery retains each
+header's payload offset and length together as the selected span. The
+production payload reader converts that span's length, reads the exact
+interval, and hands those bytes to the selected record's checksum callback.
+The retained-record proof uses the same span reader. Repeated interrupted appends preserve an
 acknowledged prefix if each retry starts beyond it. The native file adapter
 and crash evidence still have to establish those retention contracts.
 Metadata payloads

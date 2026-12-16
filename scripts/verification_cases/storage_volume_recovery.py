@@ -273,8 +273,8 @@ def consumer_defects():
     yield (
         "volume retained record authenticates bytes at the header rather than the payload",
         Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
-        lambda s: replace_once(s, "read_checked_payload(media,span.payload_offset,payload.len(),verify)",
-                               "read_checked_payload(media,start,payload.len(),verify)"),
+        lambda s: replace_once(s, "read_selected_payload(media,span.payload(),verify)",
+                               "read_selected_payload(media,crate::hosted_volume_footer::PayloadSpan {offset:start,length:payload_len},verify)"),
     )
     yield (
         "volume footer crash retains only the pre-append record prefix",

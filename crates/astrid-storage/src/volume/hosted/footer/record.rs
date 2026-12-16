@@ -12,6 +12,21 @@ pub(in super::super) struct RecordSpan {
     pub(in super::super) payload_offset: u64,
 }
 
+/// Physical interval of a selected record payload, kept together through I/O.
+#[derive(Clone, Copy, Debug)]
+pub(in super::super) struct PayloadSpan {
+    pub(in super::super) offset:u64,
+    pub(in super::super) length:u64,
+}
+
+impl RecordSpan {
+    pub(in super::super) fn payload(&self) -> (out:PayloadSpan)
+        ensures out.offset==self.payload_offset && out.length==self.payload_len,
+    {
+        PayloadSpan {offset:self.payload_offset,length:self.payload_len}
+    }
+}
+
 pub(in super::super) open spec fn record_word(bytes:Seq<u8>,offset:int) -> u64 {
     vstd::bytes::spec_u64_from_le_bytes(bytes.subrange(offset,offset+8))
 }
@@ -157,6 +172,28 @@ proof fn retained_record_headers_agree<L:positional::Media,R:positional::Media>(
 }
 
 pub(in super::super) enum PayloadReadError<I,E> { Read(positional::Error<I>), Verify(E) }
+
+pub(in super::super) enum SelectedPayloadError<I,E> {
+    Length,
+    Read(PayloadReadError<I,E>),
+}
+
+/// Keep length validation and the positioned read on the same selected span.
+pub(in super::super) fn read_selected_payload<M:positional::Media,E,V>(
+    media:&M,span:PayloadSpan,verify:V,
+) -> (out:Result<Vec<u8>,SelectedPayloadError<M::Error,E>>)
+    where V:FnOnce(&Vec<u8>)->Result<(),E>,
+    requires forall|buf:Vec<u8>| buf.len()==span.length ==> #[trigger] verify.requires((&buf,)),
+    ensures out matches Ok(payload) ==> payload.len()==span.length
+        && (span.length>0 ==> span.offset as int+span.length<=media.image().len()
+            && payload@==media.image().subrange(span.offset as int,span.offset as int+span.length))
+        && verify.ensures((&payload,),Ok(())),
+{
+    let Ok(length)=usize::try_from(span.length) else { return Err(SelectedPayloadError::Length); };
+    match read_checked_payload(media,span.offset,length,verify) {
+        Ok(payload)=>Ok(payload), Err(error)=>Err(SelectedPayloadError::Read(error)),
+    }
+}
 
 /// Read the exact declared payload from the retained media and release it only
 /// after the checksum callback sees those same bytes.

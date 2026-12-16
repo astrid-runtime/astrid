@@ -136,7 +136,7 @@ pub(super) fn validate_index_page(
     let payload = payload.ok_or_else(|| invalid_transition("missing extent-index page payload"))?;
     let page = Page::decode(payload)?;
     let offset = page_record_start(
-        header.payload_offset,
+        header.payload.offset,
         RECORD_FIXED_BYTES as u64,
         header.name.as_str().len() as u64,
     )
@@ -153,7 +153,7 @@ fn require_envelope(header: &RecordHeader) -> io::Result<()> {
     if header.operation != Operation::IndexPage
         || header.name.as_str() != INDEX_PAGE_REGION
         || header.logical_offset != 0
-        || header.payload_len != PAGE_BYTES as u64
+        || header.payload.length != PAGE_BYTES as u64
     {
         return Err(invalid_transition("invalid extent-index record envelope"));
     }

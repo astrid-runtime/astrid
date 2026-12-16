@@ -9,8 +9,9 @@ use vstd::prelude::*;
 mod record;
 
 pub(super) use record::{
-    PayloadHash, PayloadReadError, RecordSpan, read_checked_payload, read_fixed_record,
-    read_record_name, record_fields, record_span, stream_payload_hash,
+    PayloadHash, PayloadReadError, PayloadSpan, RecordSpan, SelectedPayloadError,
+    read_fixed_record, read_record_name, read_selected_payload, record_fields, record_span,
+    stream_payload_hash,
 };
 
 #[path = "footer/replay.rs"]

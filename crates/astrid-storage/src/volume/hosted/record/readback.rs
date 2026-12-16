@@ -5,7 +5,7 @@ use super::{
     write::{RecordPrefixWriter, write_buffered_record},
 };
 use crate::hosted_volume_footer::{
-    FlushState, confirm_prepared, read_checked_payload, read_fixed_record, read_record_name,
+    FlushState, confirm_prepared, read_fixed_record, read_record_name, read_selected_payload,
     record_fields,
 };
 use crate::positional_read::Media;
@@ -54,7 +54,7 @@ fn read_retained_record<M:Media,E,V>(
     assert(fields.0==sequence && fields.1==operation as u8 && fields.2==logical && fields.3@==checksum@);
     let Ok(recovered_name)=read_record_name(media,&span) else { return None; };
     assert(recovered_name@==name@);
-    let Ok(recovered)=read_checked_payload(media,span.payload_offset,payload.len(),verify) else {
+    let Ok(recovered)=read_selected_payload(media,span.payload(),verify) else {
         return None;
     };
     if payload.is_empty() {
