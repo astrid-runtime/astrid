@@ -1,8 +1,12 @@
 //! Checked region updates during container replay.
 #[cfg(not(verus_keep_ghost))]
-use super::super::reclaim_region::{Extent, RegionState, legacy_region_state};
+use super::super::reclaim_region::{
+    Extent, RegionState, install_reclaimed_extent, legacy_region_state,
+};
 #[cfg(verus_keep_ghost)]
-use crate::hosted_volume_reclaim_region::{Extent, RegionState, legacy_region_state};
+use crate::hosted_volume_reclaim_region::{
+    Extent, RegionState, install_reclaimed_extent, legacy_region_state,
+};
 use crate::storage_fields::{self, ReadError};
 use std::collections::BTreeMap;
 use vstd::prelude::*;
@@ -56,6 +60,32 @@ pub(super) fn apply_recovered_write<E,F,O>(
 {
     let (end,length)=recovered_write_bounds(old_length,start,width).ok_or_else(overflow)?;
     install(start,end,physical,length)
+}
+
+/// A first write from zero reconstructs the exact extent of a freshly
+/// rebuilt region. All other writes use the general overlay path.
+pub(super) fn install_first_recovered_extent<Page>(
+    region:&mut RegionState<Page>,start:u64,end:u64,physical:u64,
+) -> (installed:bool)
+    requires vstd::std_specs::btree::btree_map_inv(&old(region).extents),
+        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
+    ensures installed==(
+            start==0 && end>0 && old(region).length==0 && old(region).extents@.is_empty()
+        ),
+        installed ==> final(region).length==end
+            && final(region).extents@==Map::<u64,Extent>::empty().insert(0,Extent{
+                logical_end:end,physical_offset:physical,
+            }),
+        !installed ==> *final(region)==*old(region),
+        final(region).root==old(region).root, final(region).base_limit==old(region).base_limit,
+        vstd::std_specs::btree::btree_map_inv(&final(region).extents),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    if start!=0 || end==0 || region.length!=0 || !region.extents.is_empty() {
+        return false;
+    }
+    install_reclaimed_extent(region,end,physical);
+    true
 }
 
 /// Lend only the region named in the decoded record.

@@ -343,8 +343,10 @@ fn apply_write_record(
         header.payload_offset,
         || invalid_transition("write range overflow"),
         |start, end, physical, length| {
-            overlay_extent(&mut region_state.extents, start, end, physical);
-            region_state.length = length;
+            if !region_create::install_first_recovered_extent(region_state, start, end, physical) {
+                overlay_extent(&mut region_state.extents, start, end, physical);
+                region_state.length = length;
+            }
             Ok(())
         },
     )

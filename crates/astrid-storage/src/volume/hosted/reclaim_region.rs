@@ -755,7 +755,7 @@ pub(super) fn reclaimed_extent(length:u64,at:u64) -> (rows:BTreeMap<u64,Extent>)
         vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
     ensures rows@ == Map::<u64,Extent>::empty().insert(0,Extent{
         logical_end:length,physical_offset:at,
-    }),
+    }), vstd::std_specs::btree::btree_map_inv(&rows),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     let mut rows=BTreeMap::new();
@@ -772,6 +772,7 @@ pub(super) fn install_reclaimed_extent<Page>(state:&mut RegionState<Page>,length
             logical_end:length,physical_offset:at,
         }),
         final(state).root==old(state).root, final(state).base_limit==old(state).base_limit,
+        vstd::std_specs::btree::btree_map_inv(&final(state).extents),
 {
     state.extents=reclaimed_extent(length,at);
     state.length=length;
