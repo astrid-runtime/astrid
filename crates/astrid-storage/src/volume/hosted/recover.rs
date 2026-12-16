@@ -14,6 +14,7 @@ use super::{
 };
 
 mod index;
+mod paged_catalogue;
 mod region_create;
 mod snapshot;
 use super::footer::{self, Boundary};

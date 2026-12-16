@@ -42,22 +42,21 @@ pub(super) fn decode_checkpoint(
         },
         offsets: RefCell::new(BTreeSet::new()),
     };
-    let mut regions = BTreeMap::new();
-    for (name, region) in catalogue {
-        if let Some(root) = region.root() {
-            traversal::verify_tree(&reader, root)?;
-        }
-        regions.insert(
-            name,
-            RegionState {
+    super::paged_catalogue::validate_catalogue(
+        &catalogue,
+        |region| {
+            if let Some(root) = region.root() {
+                traversal::verify_tree(&reader, root)?;
+            }
+            Ok(RegionState {
                 length: region.length(),
                 root: region.root(),
                 base_limit: region.length(),
                 extents: BTreeMap::new(),
-            },
-        );
-    }
-    Ok(regions)
+            })
+        },
+        VolumeRegion::clone,
+    )
 }
 
 // Regions own disjoint physical page records. Reuse within a region across
