@@ -39,6 +39,35 @@ async fn promotes_released_volume_path_before_opening() {
     assert!(!legacy.exists());
 }
 
+#[tokio::test]
+async fn reopens_predecessor_when_canonical_name_is_absent() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(directory.path());
+    home.ensure().unwrap();
+
+    drop(
+        open_runtime_principal_store(&home, unlimited_quota())
+            .await
+            .unwrap(),
+    );
+    let canonical = home.storage_volume_path();
+    let [previous, staging] = crate::volume::HostedFileVolume::recovery_artifact_paths(&canonical);
+    std::fs::rename(&canonical, &previous).unwrap();
+    std::fs::write(&staging, b"incomplete staging").unwrap();
+    assert!(super::volume_migration::existing_volume_available(&home).unwrap());
+    assert!(!canonical.exists());
+
+    drop(
+        open_runtime_principal_store(&home, unlimited_quota())
+            .await
+            .unwrap(),
+    );
+
+    assert!(canonical.is_file());
+    assert!(!previous.exists());
+    assert!(!staging.exists());
+}
+
 #[test]
 fn rejects_conflicting_canonical_and_legacy_volume_paths() {
     let directory = tempfile::tempdir().unwrap();

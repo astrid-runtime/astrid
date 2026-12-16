@@ -62,6 +62,10 @@ impl OpenReclaimLock {
 }
 
 impl HostedFileVolume {
+    pub(crate) fn recovery_artifact_paths(path: &Path) -> [PathBuf; 2] {
+        [reclaim::previous_path(path), reclaim::temp_path(path)]
+    }
+
     /// Open or create one hosted Astrid volume container.
     ///
     /// # Errors
