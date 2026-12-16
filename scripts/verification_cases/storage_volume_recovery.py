@@ -368,8 +368,14 @@ def consumer_defects():
     yield (
         "volume metadata replay returns before processing every entry",
         Path("crates/astrid-storage/src/volume/hosted/region_move.rs"),
-        lambda s: replace_once(s, "    while index<entries.len()",
-                               "    while index<entries.len().saturating_sub(1)"),
+        lambda s: replace_once(s,
+            "    let ghost mut states=seq![regions@];\n    while index<entries.len()",
+            "    let ghost mut states=seq![regions@];\n    while index<entries.len().saturating_sub(1)"),
+    )
+    yield (
+        "volume metadata preflight omits destination occupancy",
+        Path("crates/astrid-storage/src/volume/hosted/region_move.rs"),
+        lambda s: replace_once(s, "        if regions.contains_key(&step.destination) { out.insert(step.destination,()); }\n", ""),
     )
     yield (
         "volume footer decodes a checkpoint at a different offset",

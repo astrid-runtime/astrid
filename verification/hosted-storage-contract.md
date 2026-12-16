@@ -154,9 +154,11 @@ commit runs the same loop on a projection of the touched names before
 append. The lifting theorem starts with matching occupancy at every touched
 name. Given a successful preflight trace and coverage of every source and
 destination, it constructs the same ordered moves over the full namespace.
-It preserves the membership and value of every untouched entry. The native
-projection builder and the locked append handoff still need to establish
-the starting premises for this theorem. Metadata payloads
+It preserves the membership and value of every untouched entry. The native projection builder now uses the same move descriptor as
+application. The checked builder records occupancy of both names for
+every entry, assuming the descriptor yields consistent names, and includes
+only keys present in the full map. The typed descriptor and locked append
+handoff still need to discharge the remaining composition premises. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

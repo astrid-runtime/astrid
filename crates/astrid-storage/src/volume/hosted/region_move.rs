@@ -145,6 +145,65 @@ proof fn lift_preflight<T,K,V,F:Fn(&T)->MoveStep<K>>(
     lifted
 }
 
+/// Project exact occupancy for all named sources and destinations.
+#[expect(clippy::zero_sized_map_values, reason = "Preflight uses the same move transition without copying region data")]
+pub(super) fn project_occupancy<T,K:Ord,V,F:Fn(&T)->MoveStep<K>>(
+    regions:&BTreeMap<K,V>,entries:&[T],describe:&F,
+) -> (out:BTreeMap<K,()>)
+    requires vstd::std_specs::btree::btree_map_inv(regions),
+        vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+        forall|entry:&T| #[trigger] describe.requires((entry,)),
+    ensures vstd::std_specs::btree::btree_map_inv(&out),
+        out@.dom().subset_of(regions@.dom()),
+        forall|i:int,step:MoveStep<K>| 0<=i<entries.len()
+            && #[trigger] describe.ensures((&entries@[i],),step)
+            && (forall|other:MoveStep<K>| #[trigger] describe.ensures((&entries@[i],),other)
+                ==> other.source==step.source && other.destination==step.destination)
+            ==> out@.contains_key(step.source)==regions@.contains_key(step.source)
+                && out@.contains_key(step.destination)==regions@.contains_key(step.destination),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut out=BTreeMap::new();
+    let mut index=0usize;
+    while index<entries.len()
+        invariant index<=entries.len(), vstd::std_specs::btree::btree_map_inv(&out),
+            vstd::std_specs::btree::btree_map_inv(regions),
+            vstd::laws_cmp::obeys_cmp::<K>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<K>(),
+            forall|entry:&T| #[trigger] describe.requires((entry,)),
+            out@.dom().subset_of(regions@.dom()),
+            forall|i:int,step:MoveStep<K>| 0<=i<index
+                && #[trigger] describe.ensures((&entries@[i],),step)
+                && (forall|other:MoveStep<K>| #[trigger] describe.ensures((&entries@[i],),other)
+                    ==> other.source==step.source && other.destination==step.destination)
+                ==> out@.contains_key(step.source)==regions@.contains_key(step.source)
+                    && out@.contains_key(step.destination)==regions@.contains_key(step.destination),
+        decreases entries.len()-index,
+    {
+        let step=describe(&entries[index]);
+        let ghost selected=step;
+        let ghost prior=out@;
+        if regions.contains_key(&step.source) { out.insert(step.source,()); }
+        if regions.contains_key(&step.destination) { out.insert(step.destination,()); }
+        proof {
+            assert forall|i:int,wanted:MoveStep<K>| 0<=i<=index
+                && #[trigger] describe.ensures((&entries@[i],),wanted)
+                && (forall|other:MoveStep<K>| #[trigger] describe.ensures((&entries@[i],),other)
+                    ==> other.source==wanted.source && other.destination==wanted.destination)
+            implies out@.contains_key(wanted.source)==regions@.contains_key(wanted.source)
+                && out@.contains_key(wanted.destination)==regions@.contains_key(wanted.destination) by {
+                if i==index {
+                    assert(describe.ensures((&entries@[i],),selected));
+                } else {
+                    assert(prior.contains_key(wanted.source)==regions@.contains_key(wanted.source));
+                    assert(prior.contains_key(wanted.destination)==regions@.contains_key(wanted.destination));
+                }
+            }
+        }
+        index=index.saturating_add(1);
+    }
+    out
+}
+
 /// Apply entries in wire order, using the previous move's resulting namespace.
 pub(super) fn apply_batch<T,K:Ord,V,F:Fn(&T)->MoveStep<K>>(
     regions:&mut BTreeMap<K,V>,entries:&[T],describe:F,

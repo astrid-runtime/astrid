@@ -653,55 +653,33 @@ fn preflight_metadata_mutations<T>(
     regions: &BTreeMap<VolumeRegion, T>,
     mutations: &[VolumeMetadataMutation],
 ) -> io::Result<()> {
-    // Every transition observes only its two named keys. This closed projection
-    // includes intermediate names while leaving unrelated extents unborrowed.
-    #[expect(
-        clippy::zero_sized_map_values,
-        reason = "The occupancy projection must reuse the exact commit/recovery transition function without copying region data"
-    )]
-    let mut touched = BTreeMap::new();
-    for mutation in mutations {
-        let (source, destination) = match mutation {
-            VolumeMetadataMutation::Rename {
-                source,
-                destination,
-            }
-            | VolumeMetadataMutation::Replace {
-                source,
-                destination,
-            } => (source, destination),
-        };
-        for name in [source, destination] {
-            if regions.contains_key(name) {
-                touched.insert(name.clone(), ());
-            }
-        }
-    }
+    let mut touched = region_move::project_occupancy(regions, mutations, &metadata_move_step);
     apply_metadata_mutations(&mut touched, mutations)
+}
+
+fn metadata_move_step(mutation: &VolumeMetadataMutation) -> region_move::MoveStep<VolumeRegion> {
+    let (source, destination, replace) = match mutation {
+        VolumeMetadataMutation::Rename {
+            source,
+            destination,
+        } => (source, destination, false),
+        VolumeMetadataMutation::Replace {
+            source,
+            destination,
+        } => (source, destination, true),
+    };
+    region_move::MoveStep {
+        source: source.clone(),
+        destination: destination.clone(),
+        replace,
+    }
 }
 
 fn apply_metadata_mutations<T>(
     regions: &mut BTreeMap<VolumeRegion, T>,
     mutations: &[VolumeMetadataMutation],
 ) -> io::Result<()> {
-    region_move::apply_batch(regions, mutations, |mutation| {
-        let (source, destination, replace) = match mutation {
-            VolumeMetadataMutation::Rename {
-                source,
-                destination,
-            } => (source, destination, false),
-            VolumeMetadataMutation::Replace {
-                source,
-                destination,
-            } => (source, destination, true),
-        };
-        region_move::MoveStep {
-            source: source.clone(),
-            destination: destination.clone(),
-            replace,
-        }
-    })
-    .map_err(|error| {
+    region_move::apply_batch(regions, mutations, metadata_move_step).map_err(|error| {
         invalid_transition(match error {
             region_move::BatchError::Rename(region_move::MoveError::Destination) => {
                 "metadata rename destination exists"
