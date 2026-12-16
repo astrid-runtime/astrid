@@ -6,6 +6,25 @@ verus! {
 
 pub(super) enum RecoveryArtifact { Active, Previous, Temporary, Create }
 
+/// Carry the selected handle through locking, path validation and promotion.
+pub(super) fn promote_locked<T,E,L,C,P,A>(
+    file:T,lock:L,check_source:C,promote:P,check_active:A,
+) -> (out:Result<T,E>)
+    where L:FnOnce(&T)->Result<(),E>, C:FnOnce(&T)->Result<(),E>,
+        P:FnOnce()->Result<(),E>, A:FnOnce(&T)->Result<(),E>,
+    requires lock.requires((&file,)), check_source.requires((&file,)),
+        promote.requires(()), check_active.requires((&file,)),
+    ensures out matches Ok(handle) ==> handle==file
+        && lock.ensures((&file,),Ok(())) && check_source.ensures((&file,),Ok(()))
+        && promote.ensures((),Ok(())) && check_active.ensures((&file,),Ok(())),
+{
+    lock(&file)?;
+    check_source(&file)?;
+    promote()?;
+    check_active(&file)?;
+    Ok(file)
+}
+
 /// Preserve the active volume, or select a locked predecessor before staging.
 pub(super) fn select_artifact(active:bool,previous:bool,temporary:bool) -> (out:RecoveryArtifact)
     ensures

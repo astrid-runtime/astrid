@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 
 use fs2::FileExt as _;
 
-use super::reclaim_region::{RecoveryArtifact, select_artifact};
+use super::reclaim_region::{RecoveryArtifact, promote_locked, select_artifact};
 use super::{
     ContainerState, HostedFileVolume, Operation, RegionState, VOLUME_MAGIC, overlay_extent,
 };
@@ -86,21 +86,19 @@ pub(super) fn recover_artifacts(
             #[cfg(windows)]
             runtime_private,
         )?;
-        lock_active(&file)?;
-        super::open::require_current(&file, candidate)?;
         // No overwrite: a concurrent opener may have just created or
         // promoted the active path. Keep the locked source until recovery
         // validates the active container and removes obsolete artifacts.
-        match promote(candidate, path) {
-            Ok(()) => {},
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {},
-            Err(error) => return Err(error),
-        }
-        super::open::require_current(&file, path)?;
-        // Transfer the locked descriptor itself. Closing and reopening
-        // creates a lock handoff gap; a concurrent fork can also retain
-        // the old open description until its exec closes inherited FDs.
-        return Ok(file);
+        return promote_locked(
+            file,
+            lock_active,
+            |handle| super::open::require_current(handle, candidate),
+            || match promote(candidate, path) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                result => result,
+            },
+            |handle| super::open::require_current(handle, path),
+        );
     }
     let file = super::open::open_regular(
         path,

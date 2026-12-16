@@ -8,6 +8,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume recovery returns a promotion handle without checking the active path",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "    check_active(&file)?;\n", ""),
+    )
+    yield (
         "volume recovery prefers staging over an existing predecessor",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "else if previous { RecoveryArtifact::Previous }",
