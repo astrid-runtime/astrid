@@ -4,8 +4,8 @@ use std::io;
 
 pub(in crate::volume::hosted) use super::checkpoint_wire::PAGE_BYTES;
 use super::checkpoint_wire::{
-    EXTENT_BYTES, HEADER_BYTES, PAGE_MAGIC, PageFrameError, decode_page_entries,
-    extent_payload_end, page_frame, read_extent_fields,
+    EXTENT_BYTES, HEADER_BYTES, OrderedSpanError, PAGE_MAGIC, PageFrameError, decode_page_entries,
+    extent_payload_end, ordered_page_span, page_frame, read_extent_fields,
 };
 use super::reference::{
     ExtentCount, ExtentRange, PAGE_REFERENCE_BYTES, PageLevel, PageRef, PayloadOffset,
@@ -160,8 +160,7 @@ impl Page {
                 if entries.is_empty() || entries.len() > LEAF_CAPACITY {
                     return Err(invalid("invalid extent-index leaf size"));
                 }
-                let ranges = entries.iter().map(|entry| entry.range);
-                let range = ordered_range(ranges)?;
+                let range = ordered_range(entries, |entry| entry.range)?;
                 let count = ExtentCount::new(
                     u64::try_from(entries.len()).map_err(|_| invalid("leaf count overflow"))?,
                 )?;
@@ -186,7 +185,7 @@ impl Page {
                         .checked_add(1)
                         .ok_or_else(|| invalid("page level overflow"))?,
                 )?;
-                let range = ordered_range(children.iter().map(|child| child.range()))?;
+                let range = ordered_range(children, |child| child.range())?;
                 let count = children.iter().try_fold(0_u64, |sum, child| {
                     sum.checked_add(child.extent_count().get())
                         .ok_or_else(|| invalid("branch count overflow"))
@@ -197,18 +196,16 @@ impl Page {
     }
 }
 
-fn ordered_range(mut ranges: impl Iterator<Item = ExtentRange>) -> io::Result<ExtentRange> {
-    let first = ranges
-        .next()
-        .ok_or_else(|| invalid("empty extent-index page"))?;
-    let mut end = first.end();
-    for range in ranges {
-        if range.start() < end {
-            return Err(invalid("extent-index entries overlap or are unordered"));
-        }
-        end = range.end();
-    }
-    ExtentRange::new(first.start(), end)
+fn ordered_range<T>(entries: &[T], range: impl Fn(&T) -> ExtentRange) -> io::Result<ExtentRange> {
+    let (start, end) = ordered_page_span(entries, |entry| {
+        let range = range(entry);
+        (range.start(), range.end())
+    })
+    .map_err(|error| match error {
+        OrderedSpanError::Empty => invalid("empty extent-index page"),
+        OrderedSpanError::Overlap => invalid("extent-index entries overlap or are unordered"),
+    })?;
+    ExtentRange::new(start, end)
 }
 
 fn invalid(message: &'static str) -> io::Error {

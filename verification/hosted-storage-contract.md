@@ -97,7 +97,9 @@ page magic, level and count, and requires zero reserved bytes and trailing
 padding. The production leaf decoder reads the exact logical start, logical
 end, and physical offset from each slot. A checked calculation binds the
 physical end to that offset plus the logical width and rejects overflow. This
-calculation supplies the page boundary check. The paged
+calculation supplies the page boundary check. The checked production summary
+uses the exact outer span of the supplied leaf or child ranges. It proves
+that every accepted pair is ordered and disjoint. The paged
 catalogue publication loop
 proves that it returns exactly the source keys and that every returned state
 passed the region callback for its source value. The native callback verifies

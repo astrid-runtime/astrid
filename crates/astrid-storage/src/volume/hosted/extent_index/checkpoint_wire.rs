@@ -488,4 +488,71 @@ pub(super) fn extent_payload_end(start:u64,end:u64,physical:u64) -> (out:Option<
     physical.checked_add(end.saturating_sub(start))
 }
 
+pub(super) enum OrderedSpanError { Empty, Overlap }
+
+/// Return the exact outer span only after checking every range in source order.
+pub(super) fn ordered_page_span<T,F>(entries:&[T],range:F)
+    -> (out:Result<(u64,u64),OrderedSpanError>)
+    where F:Fn(&T)->(u64,u64),
+    requires forall|item:&T| #[trigger] range.requires((item,)),
+        forall|item:&T,r:(u64,u64)| #[trigger] range.ensures((item,),r) ==> r.0<r.1,
+    ensures
+        (out matches Err(OrderedSpanError::Empty))==(entries.len()==0),
+        out matches Ok((start,end)) ==> {
+            &&& entries.len()>0 && start<end
+            &&& exists|ranges:Seq<(u64,u64)>| #[trigger] ranges.len()==entries.len()
+                && ranges[0].0==start && ranges.last().1==end
+                && forall|i:int| 0<=i<entries.len() ==>
+                    range.ensures((&entries@[i],),#[trigger] ranges[i])
+                    && start<=ranges[i].0<ranges[i].1<=end
+                && forall|i:int,j:int| 0<=i<j<entries.len() ==>
+                    (#[trigger] ranges[i]).1<=(#[trigger] ranges[j]).0
+        },
+{
+    if entries.is_empty() { return Err(OrderedSpanError::Empty); }
+    let first=range(&entries[0]);
+    let mut end=first.1;
+    let mut index=1usize;
+    let ghost ranges=seq![first];
+    while index<entries.len()
+        invariant
+            1<=index<=entries.len(), ranges.len()==index, ranges[0].0==first.0,
+            ranges.last().1==end, first.0<end,
+            forall|item:&T| #[trigger] range.requires((item,)),
+            forall|item:&T,r:(u64,u64)| #[trigger] range.ensures((item,),r) ==> r.0<r.1,
+            forall|i:int| 0<=i<index ==> range.ensures((&entries@[i],),#[trigger] ranges[i])
+                && first.0<=ranges[i].0<ranges[i].1<=end,
+            forall|i:int,j:int| 0<=i<j<index ==>
+                (#[trigger] ranges[i]).1<=(#[trigger] ranges[j]).0,
+        decreases entries.len()-index,
+    {
+        let observed=range(&entries[index]);
+        if observed.0<end { return Err(OrderedSpanError::Overlap); }
+        proof {
+            let prior=ranges;
+            ranges=ranges.push(observed);
+            assert(ranges.last()==observed);
+            assert forall|i:int| 0<=i<index+1 implies
+                range.ensures((&entries@[i],),#[trigger] ranges[i])
+                && first.0<=ranges[i].0<ranges[i].1<=observed.1 by {
+                if i==index as int {
+                    assert(range.ensures((&entries@[i],),observed));
+                } else {
+                    assert(ranges[i]==prior[i]);
+                    assert(range.ensures((&entries@[i],),prior[i]));
+                    assert(first.0<=prior[i].0<prior[i].1<=end);
+                }
+            }
+            assert forall|i:int,j:int| 0<=i<j<index+1 implies
+                (#[trigger] ranges[i]).1<=(#[trigger] ranges[j]).0 by {
+                if j==index as int { assert(prior[i].1<=end); }
+                else { assert(prior[i].1<=prior[j].0); }
+            }
+        }
+        end=observed.1;
+        index=index.saturating_add(1);
+    }
+    Ok((first.0,end))
+}
+
 }
