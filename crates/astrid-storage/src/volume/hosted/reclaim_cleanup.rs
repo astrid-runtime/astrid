@@ -116,4 +116,27 @@ pub(super) fn cleanup_confirmed<T,E,B,S,A,R>(
     }
 }
 
+/// Confirm the namespace before acknowledging the selected container's bytes.
+pub(super) fn sync_published<S,E,N,D>(state:S,namespace:N,durable:D)
+    -> (out:Result<(),E>)
+    where N:FnOnce(S)->Result<S,E>, D:FnOnce(S)->Result<(),E>,
+    requires namespace.requires((state,)),
+        forall|prepared:S| namespace.ensures((state,), Ok(prepared))
+            ==> #[trigger] durable.requires((prepared,)),
+    ensures (out matches Err(error) && namespace.ensures((state,),Err(error)))
+        || exists|prepared:S| #[trigger] namespace.ensures((state,),Ok(prepared))
+            && #[trigger] durable.ensures((prepared,),out),
+{
+    let prepared=namespace(state)?;
+    let result=durable(prepared);
+    proof {
+        assert(exists|witness:S| #[trigger] namespace.ensures((state,),Ok(witness))
+            && #[trigger] durable.ensures((witness,),result)) by {
+            assert(namespace.ensures((state,),Ok(prepared)));
+            assert(durable.ensures((prepared,),result));
+        }
+    }
+    result
+}
+
 }

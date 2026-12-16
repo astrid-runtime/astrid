@@ -614,9 +614,14 @@ impl AstridVolume for HostedFileVolume {
 
     fn sync(&self) -> io::Result<()> {
         let _open_guard = self.open_lock.lock();
-        let mut state = self.state.lock();
-        reclaim::finish_publication(&self.path, &mut state)?;
-        Self::make_durable(&mut state)
+        reclaim_cleanup::sync_published(
+            self.state.lock(),
+            |mut state| {
+                reclaim::finish_publication(&self.path, &mut state)?;
+                Ok(state)
+            },
+            |mut state| Self::make_durable(&mut state),
+        )
     }
 }
 
