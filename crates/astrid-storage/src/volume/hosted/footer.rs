@@ -176,6 +176,59 @@ pub(super) fn next_record_chunk(start:u64,length:usize) -> (next:u64)
     start.saturating_add(length.saturating_sub(7) as u64)
 }
 
+/// Treat a failed record as a torn tail only after excluding a later record.
+pub(super) fn uncommitted_tail<E,P>(
+    failed:u64,committed_end:u64,physical_end:u64,protects:P,
+) -> (out:Result<bool,E>)
+    where P:FnOnce(u64,u64)->Result<bool,E>,
+    requires failed>=committed_end ==> protects.requires((failed.saturating_add(1),physical_end)),
+    ensures match out {
+        Ok(true)=>failed>=committed_end && protects.ensures((failed.saturating_add(1),physical_end),Ok(false)),
+        Ok(false)=>failed<committed_end || protects.ensures((failed.saturating_add(1),physical_end),Ok(true)),
+        Err(error)=>failed>=committed_end && protects.ensures((failed.saturating_add(1),physical_end),Err(error)),
+    },
+{
+    if failed<committed_end {
+        return Ok(false);
+    }
+    match protects(failed.saturating_add(1),physical_end) {
+        Ok(protected)=>Ok(!protected),
+        Err(error)=>Err(error),
+    }
+}
+
+/// Admit truncation only when the suffix scan excludes a protective candidate
+/// from the byte after the failed record through the end of the image.
+pub(super) fn scanned_uncommitted_tail<E,R,F>(
+    failed:u64,committed_end:u64,end:u64,scratch:(Vec<u8>,[u8;8]),
+    read:R,candidate:F,image:Ghost<Seq<u8>>,
+) -> (out:Result<bool,E>)
+    where R:Fn(u64,usize,Vec<u8>)->Result<Vec<u8>,E>, F:Fn(u64)->Result<bool,E>+Copy,
+    requires scratch.0.len()>=8, end<=image@.len(),
+        forall|at:u64,n:usize,buf:Vec<u8>|
+            failed.saturating_add(1)<=at && at as int+n<=end && n<=buf.len()
+            ==> #[trigger] read.requires((at,n,buf)),
+        forall|at:u64,n:usize,buf:Vec<u8>,next:Vec<u8>|
+            failed.saturating_add(1)<=at && at as int+n<=end && n<=buf.len()
+            && #[trigger] read.ensures((at,n,buf),Ok(next))
+            ==> next.len()==buf.len() && next@.take(n as int)==image@.subrange(at as int,at as int+n),
+        forall|at:u64| failed.saturating_add(1)<=at && at as int+8<=end
+            ==> #[trigger] candidate.requires((at,)),
+    ensures out matches Ok(true) ==> failed>=committed_end
+        && (forall|at:u64| failed.saturating_add(1)<=at && at as int+8<=end
+            && #[trigger] image@.subrange(at as int,at as int+8)==scratch.1@
+            ==> candidate.ensures((at,),Ok(false))),
+{
+    uncommitted_tail(failed,committed_end,end,|start:u64,limit:u64| -> (scanned:Result<bool,E>)
+        requires start==failed.saturating_add(1), limit==end,
+        ensures scanned matches Ok(false) ==> forall|at:u64| failed.saturating_add(1)<=at
+            && at as int+8<=end && #[trigger] image@.subrange(at as int,at as int+8)==scratch.1@
+            ==> candidate.ensures((at,),Ok(false)),
+    {
+        search_record_suffix(start,limit,scratch.0,scratch.1,read,candidate,image)
+    })
+}
+
 /// Decide whether the candidate conservatively protects later bytes from truncation.
 pub(super) fn protects_suffix<H,E,R,W,P>(
     at:u64,end:u64,read_header:R,is_write:W,read_payload:P,

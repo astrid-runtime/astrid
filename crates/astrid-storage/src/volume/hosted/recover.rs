@@ -236,14 +236,7 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
         let header = match read_header(file, offset, physical_len) {
             Ok(Some(header)) => header,
             Ok(None) => break,
-            Err(_error)
-                if offset >= committed_offset
-                    && !has_physically_valid_record_after(
-                        file,
-                        offset.saturating_add(1),
-                        physical_len,
-                    )? =>
-            {
+            Err(_error) if can_discard_tail(file, offset, committed_offset, physical_len)? => {
                 break;
             },
             Err(error) => return Err(error),
@@ -260,13 +253,7 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
                 })?;
         let payload = match read_record_payload(file, &header) {
             Ok(payload) => payload,
-            Err(_error)
-                if !has_physically_valid_record_after(
-                    file,
-                    offset.saturating_add(1),
-                    physical_len,
-                )? =>
-            {
+            Err(_error) if can_discard_tail(file, offset, committed_offset, physical_len)? => {
                 break;
             },
             Err(error) => return Err(error),
@@ -498,16 +485,14 @@ fn handle_bad_length(
     total_len: u64,
     remaining: u64,
 ) -> io::Result<Option<RecordHeader>> {
-    if total_len > remaining
-        && has_physically_valid_record_after(file, offset.saturating_add(1), physical_len)?
-    {
+    if total_len > remaining {
+        if can_discard_tail(file, offset, offset, physical_len)? {
+            return Ok(None);
+        }
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("invalid interior Astrid volume record length at {offset}"),
         ));
-    }
-    if total_len > remaining {
-        return Ok(None);
     }
     Err(io::Error::new(
         io::ErrorKind::InvalidData,
@@ -723,12 +708,15 @@ pub(super) fn legacy_reader_accepts_terminal_snapshot(
     Ok(!payload.is_empty())
 }
 
-fn has_physically_valid_record_after(file: &File, start: u64, end: u64) -> io::Result<bool> {
-    footer::search_record_suffix(
-        start,
+fn can_discard_tail(file: &File, failed: u64, committed_end: u64, end: u64) -> io::Result<bool> {
+    if failed < committed_end {
+        return Ok(false);
+    }
+    footer::scanned_uncommitted_tail(
+        failed,
+        committed_end,
         end,
-        vec![0_u8; RECOVERY_BUFFER_BYTES],
-        RECORD_MAGIC,
+        (vec![0_u8; RECOVERY_BUFFER_BYTES], RECORD_MAGIC),
         |offset, length, mut buffer| {
             read_exact_at(file, offset, &mut buffer[..length])?;
             Ok(buffer)

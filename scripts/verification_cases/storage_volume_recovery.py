@@ -240,6 +240,11 @@ def consumer_defects():
     )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     yield (
+        "volume fallback treats a protected suffix as an uncommitted tail",
+        footer,
+        lambda s: replace_once(s, "Ok(protected)=>Ok(!protected)", "Ok(protected)=>Ok(protected)"),
+    )
+    yield (
         "volume suffix search protects a non-write record without authenticating it",
         footer,
         lambda s: replace_once(s, "    if is_write(&header) {", "    if !is_write(&header) {"),
