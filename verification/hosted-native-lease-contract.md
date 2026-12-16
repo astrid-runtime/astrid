@@ -390,19 +390,21 @@ token and compares that digest with the replacement's issued digest. The
 proof obtains the installed digest from the checked issuance helper, then
 follows the original V2 request ID, credential and operation through
 decoding and admission. Distinct digest bytes yield an unauthorized result
-on the live replacement before dispatch chooses an operation. The Windows restart
-consumer carries the identifier from the composed endpoint, listener,
-callback and connection drain, and exact registry cleanup receipt into
-fresh-table admission. It verifies that a rejected receipt stops the
-lookup and that a fresh lookup refuses the confirmed identifier. The Unix
-consumer composes the corresponding native receipt with the same boot
-emptiness gate and the exact-ID lookup adapter. It proves that if the
-receipt and boot gate succeed, that adapter must report the identifier
-absent, assuming its lookups agree with the live-table emptiness check.
-The status and sync liveness selector and the explicit revoke selector
-then each return their missing-lease error without selecting a target. For the old credential on the
-replacement listener, it calls the shared production reply builder for the
-selected V1 or V2 response. It checks the protocol version, listener and
+on the live replacement before dispatch chooses an operation.
+
+The Unix and Windows restart consumers carry the confirmed mount identifier from the corresponding
+listener, callback and connection drain and exact registry cleanup
+receipt into fresh-table admission. The Windows path also requires the
+endpoint observation for that same lease. A failed receipt stops before
+the boot lookup. If the receipt and boot gate succeed, a lookup that
+agrees with the live-table emptiness check reports the confirmed
+identifier absent. The status and sync liveness selector and the
+explicit revoke selector each return their missing-lease error without
+selecting a target.
+
+For the old credential on the replacement listener, the proof calls the
+shared production reply builder for the selected V1 or V2 response. It
+checks the protocol version, listener and
 request ID, the `unauthorized` code and the exact diagnostic. The native
 reader and proof use the same selector to map the decoded protocol number
 to the request parser and reply version. Every other number is refused
