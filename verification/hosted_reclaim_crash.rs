@@ -2,7 +2,7 @@
 use vstd::prelude::*;
 use crate::hosted_volume_reclaim_cleanup::{CleanupError, cleanup_confirmed, promote_locked, sync_published};
 
-use crate::hosted_volume_reclaim_region::{RecoveryArtifact, SwapError, publish_prepared, select_artifact};
+use crate::hosted_volume_reclaim_region::{RecoveryArtifact, SwapError, copy_region, publish_prepared, read_reclaimed_window, reclaimed_extent, select_artifact};
 
 verus! {
 
@@ -721,6 +721,40 @@ pub(crate) fn select_certified_regions_after_restarts<Name,Key,Root,Objects>(
         }
     }
     selected
+}
+
+/// Compose the production copy decision and destination extent with full
+/// readback from the stable rebuilt image for one visited region.
+pub(crate) fn readback_copied_region<K,S,E,C>(
+    key:&K, source:&S, length:u64, copy:C,
+    Ghost(original):Ghost<Seq<u8>>, Ghost(rebuilt):Ghost<Seq<u8>>,
+) -> (out:Result<Option<(u64,u64)>,E>)
+    where C:FnOnce(&K,&S,u64)->Result<u64,E>,
+    requires original.len()==length,
+        length!=0 ==> copy.requires((key,source,length)),
+        forall|at:u64| #[trigger] copy.ensures((key,source,length),Ok(at))
+            ==> at as int+length<=rebuilt.len()
+                && original==rebuilt.subrange(at as int,at as int+length),
+    ensures match out {
+        Ok(None)=>original.len()==0,
+        Ok(Some((width,at)))=>width==length && width>0
+            && original==rebuilt.subrange(at as int,at as int+width)
+            && crate::hosted_volume_reclaim_region::paint_extent(
+                rebuilt,Seq::new(width as nat,|_:int| 0u8),0,width,at,0,width,
+            ) == original,
+        Err(_)=>true,
+    },
+{
+    let out=copy_region(key,source,length,copy);
+    if let Ok(Some((width,at)))=out {
+        let rows=reclaimed_extent(width,at);
+        proof {
+            let before=Seq::new(width as nat,|_:int| 0u8);
+            read_reclaimed_window(rows@,rebuilt,original,at,width,0,width,before);
+            assert(original.subrange(0,width as int) =~= original);
+        }
+    }
+    out
 }
 
 /// Map state after the first count entries of a successful reclaim copy.
