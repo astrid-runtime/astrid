@@ -555,4 +555,71 @@ pub(super) fn ordered_page_span<T,F>(entries:&[T],range:F)
     Ok((first.0,end))
 }
 
+/// Check that every child contributes to the same parent level.
+pub(super) fn common_child_level<T,F>(children:&[T],level:F) -> (out:Option<u8>)
+    where F:Fn(&T)->u8,
+    requires !children.is_empty(),
+        forall|child:&T| #[trigger] level.requires((child,)),
+    ensures out matches Some(parent) ==> parent<64 && parent>0
+        && forall|i:int| 0<=i<children.len() ==>
+            #[trigger] level.ensures((&children@[i],),(parent as int-1) as u8),
+{
+    let child=level(&children[0]);
+    let mut index=1usize;
+    while index<children.len()
+        invariant 1<=index<=children.len(),
+            forall|entry:&T| #[trigger] level.requires((entry,)),
+            forall|i:int| 0<=i<index ==> #[trigger] level.ensures((&children@[i],),child),
+        decreases children.len()-index,
+    {
+        if level(&children[index])!=child { return None; }
+        index=index.saturating_add(1);
+    }
+    if child>=63 { return None; }
+    let parent=child.saturating_add(1);
+    assert((parent as int-1) as u8==child);
+    Some(parent)
+}
+
+/// Sum the extent count reported by each child with checked arithmetic.
+pub(super) fn branch_extent_count<T,F>(children:&[T],child_count:F) -> (out:Option<u64>)
+    where F:Fn(&T)->u64,
+    requires forall|child:&T| #[trigger] child_count.requires((child,)),
+    ensures out matches Some(total) ==> exists|counts:Seq<u64>|
+        #[trigger] extent_total(counts)==total && counts.len()==children.len()
+        && forall|i:int| 0<=i<children.len() ==>
+            #[trigger] child_count.ensures((&children@[i],),counts[i]),
+{
+    let mut count=0u64;
+    let mut index=0usize;
+    let ghost counts=Seq::<u64>::empty();
+    while index<children.len()
+        invariant index<=children.len(), counts.len()==index, extent_total(counts)==count,
+            forall|child:&T| #[trigger] child_count.requires((child,)),
+            forall|i:int| 0<=i<index ==> #[trigger] child_count.ensures((&children@[i],),counts[i]),
+        decreases children.len()-index,
+    {
+        let extents=child_count(&children[index]);
+        let total=count.checked_add(extents)?;
+        proof {
+            let prior=counts;
+            counts=counts.push(extents);
+            assert(counts.last()==extents && counts.drop_last() =~= prior);
+            assert(extent_total(counts)==total);
+            assert forall|i:int| 0<=i<index+1 implies
+                #[trigger] child_count.ensures((&children@[i],),counts[i]) by {
+                if i==index as int {
+                    assert(child_count.ensures((&children@[i],),extents));
+                } else {
+                    assert(counts[i]==prior[i]);
+                    assert(child_count.ensures((&children@[i],),prior[i]));
+                }
+            }
+        }
+        count=total;
+        index=index.saturating_add(1);
+    }
+    Some(count)
+}
+
 }

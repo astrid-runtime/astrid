@@ -7,6 +7,7 @@ use super::checkpoint_wire::{
     EXTENT_BYTES, HEADER_BYTES, OrderedSpanError, PAGE_MAGIC, PageFrameError, decode_page_entries,
     extent_payload_end, ordered_page_span, page_frame, read_extent_fields,
 };
+use super::checkpoint_wire::{branch_extent_count, common_child_level};
 use super::reference::{
     ExtentCount, ExtentRange, PAGE_REFERENCE_BYTES, PageLevel, PageRef, PayloadOffset,
     RecordOffset, RecordSequence,
@@ -170,26 +171,12 @@ impl Page {
                 if children.len() < 2 || children.len() > BRANCH_CAPACITY {
                     return Err(invalid("invalid extent-index branch size"));
                 }
-                let first = children
-                    .first()
-                    .ok_or_else(|| invalid("missing branch child"))?;
-                let child_level = first.level().get();
-                if children
-                    .iter()
-                    .any(|child| child.level().get() != child_level)
-                {
-                    return Err(invalid("mixed extent-index child levels"));
-                }
-                let level = PageLevel::new(
-                    child_level
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("page level overflow"))?,
-                )?;
+                let level = common_child_level(children, |child| child.level().get())
+                    .ok_or_else(|| invalid("invalid extent-index branch child levels"))?;
+                let level = PageLevel::new(level)?;
                 let range = ordered_range(children, |child| child.range())?;
-                let count = children.iter().try_fold(0_u64, |sum, child| {
-                    sum.checked_add(child.extent_count().get())
-                        .ok_or_else(|| invalid("branch count overflow"))
-                })?;
+                let count = branch_extent_count(children, |child| child.extent_count().get())
+                    .ok_or_else(|| invalid("branch count overflow"))?;
                 Ok((level, range, ExtentCount::new(count)?))
             },
         }

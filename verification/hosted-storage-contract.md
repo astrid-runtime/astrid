@@ -99,7 +99,9 @@ end, and physical offset from each slot. A checked calculation binds the
 physical end to that offset plus the logical width and rejects overflow. This
 calculation supplies the page boundary check. The checked production summary
 uses the exact outer span of the supplied leaf or child ranges. It proves
-that every accepted pair is ordered and disjoint. The paged
+that every accepted pair is ordered and disjoint. The production branch
+summary also checks that each child is one level below the parent and sums
+all child extent counts without overflow. The paged
 catalogue publication loop
 proves that it returns exactly the source keys and that every returned state
 passed the region callback for its source value. The native callback verifies
