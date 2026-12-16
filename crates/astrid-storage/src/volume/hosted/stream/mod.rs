@@ -199,8 +199,7 @@ fn append_from_inner(
         u64::try_from(checksum.len()).unwrap_or(u64::MAX),
     )
     .ok_or_else(|| io::Error::other("volume checksum offset overflow"))?;
-    state.file.seek(SeekFrom::Start(checksum_at))?;
-    HostedFileVolume::write_append_bytes(&mut state.file, &checksum)?;
+    super::reclaim_region::patch_checksum(&mut state.file, checksum_at, &checksum)?;
     state.boundary_pending = false;
     state.valid_len = state
         .valid_len
@@ -209,6 +208,18 @@ fn append_from_inner(
     state.sequence = next_sequence;
     state.physical_tail = super::PhysicalTail::Exact;
     Ok((physical_payload, payload_len))
+}
+
+impl super::reclaim_region::ChecksumWriter for File {
+    type Error = io::Error;
+
+    fn seek_checksum(&mut self, at: u64) -> io::Result<()> {
+        self.seek(SeekFrom::Start(at)).map(|_| ())
+    }
+
+    fn write_checksum(&mut self, bytes: &[u8]) -> io::Result<()> {
+        HostedFileVolume::write_append_bytes(self, bytes)
+    }
 }
 
 fn copy_and_hash(

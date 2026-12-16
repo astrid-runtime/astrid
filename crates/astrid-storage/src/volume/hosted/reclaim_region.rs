@@ -860,4 +860,38 @@ pub(super) fn checksum_slot(
     }
 }
 
+pub(super) trait ChecksumWriter {
+    type Error;
+    spec fn cursor(&self) -> int;
+    spec fn image(&self) -> Seq<u8>;
+
+    fn seek_checksum(&mut self,at:u64) -> (out:Result<(),Self::Error>)
+        ensures out.is_ok() ==> final(self).cursor()==at
+            && final(self).image()==old(self).image();
+
+    fn write_checksum(&mut self,bytes:&[u8]) -> (out:Result<(),Self::Error>)
+        ensures out.is_ok() && 0<=old(self).cursor()
+            && old(self).cursor()+bytes.len()<=old(self).image().len()
+            ==> final(self).image()==old(self).image().take(old(self).cursor())
+                +bytes@+old(self).image().skip(old(self).cursor()+bytes.len());
+}
+
+/// Patching the checksum preserves the entire suffix after the header slot.
+pub(super) fn patch_checksum<W:ChecksumWriter>(file:&mut W,at:u64,bytes:&[u8])
+    -> (out:Result<(),W::Error>)
+    ensures out.is_ok() && at as int+bytes.len()<=old(file).image().len()
+        ==> final(file).image().skip(at as int+bytes.len())
+            ==old(file).image().skip(at as int+bytes.len()),
+{
+    file.seek_checksum(at)?;
+    file.write_checksum(bytes)?;
+    proof {
+        if at as int+bytes.len()<=old(file).image().len() {
+            let end=at as int+bytes.len();
+            assert(file.image().skip(end) =~= old(file).image().skip(end));
+        }
+    }
+    Ok(())
+}
+
 }

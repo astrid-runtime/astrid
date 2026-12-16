@@ -134,6 +134,12 @@ def consumer_defects():
         lambda s: replace_once(s, "Some(end) if end<=fixed=>start.checked_add(offset),",
                                "Some(_)=>start.checked_add(offset),"),
     )
+    yield (
+        "volume record checksum seeks past its confirmed slot",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "file.seek_checksum(at)?;",
+                               "file.seek_checksum(at.saturating_add(1))?;"),
+    )
     footer = Path("crates/astrid-storage/src/volume/hosted/footer.rs")
     for label, old, new in [
         ("position", " || boundary.end!=offset", ""),
