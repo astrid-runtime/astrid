@@ -354,6 +354,12 @@ def consumer_defects():
                                "rows=rows.push((next,next_sequence,commits,previous));"),
     )
     yield (
+        "volume decodes a write tag as a truncate",
+        Path("crates/astrid-storage/src/volume/hosted/operation.rs"),
+        lambda s: replace_once(s, "            2 => Some(Self::Write),",
+                               "            2 => Some(Self::Truncate),"),
+    )
+    yield (
         "volume footer decodes a checkpoint at a different offset",
         footer,
         lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",

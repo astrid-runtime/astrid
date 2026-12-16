@@ -135,7 +135,9 @@ inside that prefix. The header comparison also covers independently
 derived record spans. Two successful reads of an equal retained prefix at
 the same cursor yield identical physical extents, declared lengths, name
 bytes, operation tag, sequence, logical offset and encoded checksum.
-This uses the production span and fixed-field decoders. Metadata payloads
+This uses the production span and fixed-field decoders. The native
+operation decoder accepts exactly the nine defined on-disk tags and
+returns the operation whose discriminant is the input byte. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

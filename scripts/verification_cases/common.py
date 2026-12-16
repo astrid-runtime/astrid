@@ -57,6 +57,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/volume/hosted/extent_index/checkpoint_wire.rs"),
     Path("crates/astrid-storage/src/volume/hosted/recover/paged_catalogue.rs"),
     Path("verification/hosted_volume_modules.rs"),
+    Path("crates/astrid-storage/src/volume/hosted/operation.rs"),
     Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
     Path("crates/astrid-storage/src/volume/hosted/reclaim_cleanup.rs"),
     Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),

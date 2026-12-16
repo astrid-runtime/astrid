@@ -452,7 +452,12 @@ fn read_header(file: &File, offset: u64, physical_len: u64) -> io::Result<Option
         return handle_bad_length(file, offset, physical_len, total_len, remaining);
     };
     let (sequence, operation, logical_offset, checksum) = footer::record_fields(&fixed);
-    let operation = Operation::decode(operation)?;
+    let operation = Operation::decode(operation).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unknown Astrid volume operation",
+        )
+    })?;
     let name = read_record_name(file, &span)?;
     let name = String::from_utf8(name)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 region name"))?;
@@ -773,8 +778,8 @@ fn read_header_without_tail_scan(
         total_len: span.total,
         sequence,
         operation: match Operation::decode(operation) {
-            Ok(operation) => operation,
-            Err(_) => return Ok(None),
+            Some(operation) => operation,
+            None => return Ok(None),
         },
         logical_offset,
         checksum,

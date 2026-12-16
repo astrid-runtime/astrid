@@ -13,3 +13,6 @@ mod hosted_volume_region_create;
 #[path = "../crates/astrid-storage/src/volume/hosted/reclaim_cleanup.rs"]
 mod hosted_volume_reclaim_cleanup;
 mod hosted_reclaim_crash;
+
+#[path = "../crates/astrid-storage/src/volume/hosted/operation.rs"]
+mod hosted_volume_operation;

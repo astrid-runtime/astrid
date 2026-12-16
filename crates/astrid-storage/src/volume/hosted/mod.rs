@@ -20,6 +20,8 @@ use super::{AstridVolume, MAX_REGION_NAME_BYTES, VolumeMetadataMutation, VolumeR
 mod canonical_open_tests;
 mod extent_index;
 mod footer;
+mod operation;
+use operation::Operation;
 #[cfg(test)]
 mod footer_overwrite_tests;
 mod open;
@@ -643,40 +645,6 @@ impl AstridVolume for HostedFileVolume {
             },
             |mut state| Self::make_durable(&mut state),
         )
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-enum Operation {
-    Create = 1,
-    Write = 2,
-    Truncate = 3,
-    Remove = 4,
-    Rename = 5,
-    Replace = 6,
-    MetadataTransaction = 7,
-    Commit = 8,
-    IndexPage = 9,
-}
-
-impl Operation {
-    fn decode(value: u8) -> io::Result<Self> {
-        match value {
-            1 => Ok(Self::Create),
-            2 => Ok(Self::Write),
-            3 => Ok(Self::Truncate),
-            4 => Ok(Self::Remove),
-            5 => Ok(Self::Rename),
-            6 => Ok(Self::Replace),
-            7 => Ok(Self::MetadataTransaction),
-            8 => Ok(Self::Commit),
-            9 => Ok(Self::IndexPage),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unknown Astrid volume operation",
-            )),
-        }
     }
 }
 
