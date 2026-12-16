@@ -214,8 +214,12 @@ list of operation tags, source names and destination names. At the production
 limit of 1,024 moves, two 512-byte names and five framing bytes per move, plus
 the two-byte count, fit within the recovery reader's two MiB payload bound.
 The proof checks the actual writer offsets and shares the production limits.
-Linking that
-result to durable recovery remains open. Metadata payloads
+The native buffered append now calls a checked writer that emits the header,
+name and payload on the same handle. Under the file adapter's cursor-write
+contract, success records the exact payload interval and preserves the bytes
+outside the record, including any older footer suffix pending cleanup. The
+file adapter and crash persistence still have to establish which image the
+recovery reader observes. Metadata payloads
 also use the retained-media read
 contract, and the reader hands those exact bytes to checksum validation
 before returning them. Two successful payload reads inside equal retained

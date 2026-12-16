@@ -316,19 +316,27 @@ impl HostedFileVolume {
             payload_len,
             &checksum,
         );
-        reclaim_region::write_record_prefix(&mut state.file, &header, name)?;
-        let physical_payload = reclaim_region::record_payload_start(
+        let (physical_payload, end) = reclaim_region::write_buffered_record(
+            &mut state.file,
             state.valid_len,
-            u64::try_from(RECORD_FIXED_BYTES).unwrap_or(u64::MAX),
+            &header,
+            name,
             name_len,
+            payload,
+            total_len,
         )
-        .ok_or_else(|| io::Error::other("volume physical offset overflow"))?;
-        Self::write_append_bytes(&mut state.file, payload)?;
+        .map_err(|error| match error {
+            reclaim_region::BufferedRecordError::Write(error) => error,
+            reclaim_region::BufferedRecordError::PayloadOffset => {
+                io::Error::other("volume physical offset overflow")
+            },
+            reclaim_region::BufferedRecordError::RecordEnd => {
+                state.boundary_pending = false;
+                io::Error::other("volume length overflow")
+            },
+        })?;
         state.boundary_pending = false;
-        state.valid_len = state
-            .valid_len
-            .checked_add(total_len)
-            .ok_or_else(|| io::Error::other("volume length overflow"))?;
+        state.valid_len = end;
         state.sequence = next_sequence;
         // Plain append has no rollback: only a fully published record returns Exact.
         state.physical_tail = PhysicalTail::Exact;
