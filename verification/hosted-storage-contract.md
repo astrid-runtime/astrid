@@ -70,6 +70,14 @@ the supplied name callback is defined and that the source maps satisfy their
 B-tree invariants. Concrete name projection across encode and decode, the
 paged checkpoint path and persistence of the encoded bytes remain open. A nonempty source must read back exactly the source bytes from the extent at the returned physical offset, provided the stable image contains the copied stream there. Connecting stable readback across every visited region remains a production obligation.
 
+Hosted volume publication now requires a successful flush of the record
+prefix before the footer writer receives the file. It confirms durability
+only when the footer write and final flush succeed on that same backing.
+The checked sequence preserves the prior confirmation state on error.
+On retry, the native pending boundary avoids a second commit append.
+This ordering relies on a successful host flush persisting the record prefix;
+the filesystem and device refinement remains open.
+
 The production paged checkpoint decoder uses verified reads for the declared
 region count, exact length-prefixed name, logical length, and optional root
 reference. The reference flag either denotes no reference or selects exactly

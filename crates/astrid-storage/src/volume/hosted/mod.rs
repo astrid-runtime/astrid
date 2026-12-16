@@ -336,7 +336,7 @@ impl HostedFileVolume {
 
     fn make_durable_with(
         state: &mut ContainerState,
-        flush: impl FnOnce(&File) -> io::Result<()>,
+        mut flush: impl FnMut(&File) -> io::Result<()>,
     ) -> io::Result<()> {
         if state.flush_state == FlushState::Confirmed {
             return Ok(());
@@ -363,11 +363,13 @@ impl HostedFileVolume {
             state.durable_len = state.valid_len;
             state.boundary_pending = true;
         }
-        footer::confirm_prepared(
-            &mut state.flush_state,
-            &mut state.file,
-            |file| {
-                if state.footer_pending || state.boundary_pending {
+        if state.footer_pending || state.boundary_pending {
+            let flush = std::cell::RefCell::new(&mut flush);
+            footer::confirm_prepared(
+                &mut state.flush_state,
+                &mut state.file,
+                |file| flush.borrow_mut()(file),
+                |file| {
                     // Until a complete footer write, the physical tail may extend past it.
                     state.physical_tail = PhysicalTail::MayExceed;
                     recover::write_footer(
@@ -377,11 +379,13 @@ impl HostedFileVolume {
                         state.sequence,
                     )?;
                     state.physical_tail = PhysicalTail::Footer;
-                }
-                Ok(file)
-            },
-            |file| flush(file),
-        )?;
+                    Ok(file)
+                },
+                |file| flush.borrow_mut()(file),
+            )?;
+        } else {
+            state.flush_state.confirm(&state.file, flush)?;
+        }
         state.boundary_pending = false;
         state.footer_pending = false;
         Ok(())

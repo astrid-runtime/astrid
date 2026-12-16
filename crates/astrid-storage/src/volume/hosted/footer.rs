@@ -52,20 +52,26 @@ pub(super) fn persist_recovered_length<S,E,T,F>(
     Ok(shortened)
 }
 
-/// A prepared footer must reach the same backing before flush can confirm it.
-pub(super) fn confirm_prepared<S,E,P,F>(
-    state:&mut FlushState,backing:S,prepare:P,flush:F,
+/// Persist the current record prefix before writing a footer that names it,
+/// and confirm publication only after the resulting backing is flushed.
+pub(super) fn confirm_prepared<S,E,B,P,F>(
+    state:&mut FlushState,backing:S,barrier:B,prepare:P,flush:F,
 ) -> (out:Result<(),E>)
-    where P:FnOnce(S)->Result<S,E>, F:FnOnce(&S)->Result<(),E>,
-    requires prepare.requires((backing,)),
+    where B:FnOnce(&S)->Result<(),E>, P:FnOnce(S)->Result<S,E>, F:FnOnce(&S)->Result<(),E>,
+    requires barrier.requires((&backing,)),
+        barrier.ensures((&backing,),Ok(())) ==> prepare.requires((backing,)),
         forall|prepared:S| prepare.ensures((backing,),Ok(prepared))
             ==> #[trigger] flush.requires((&prepared,)),
     ensures
         out.is_ok() ==> *final(state)==FlushState::Confirmed
+            && barrier.ensures((&backing,),Ok(()))
             && (exists|prepared:S| #[trigger] prepare.ensures((backing,),Ok(prepared))
                 && flush.ensures((&prepared,),Ok(()))),
         out.is_err() ==> *final(state)==*old(state),
 {
+    let persisted=barrier(&backing);
+    persisted?;
+    assert(barrier.ensures((&backing,),Ok(())));
     let prepared=prepare(backing)?;
     state.confirm(&prepared,flush)
 }
