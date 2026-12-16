@@ -445,4 +445,49 @@ pub(crate) fn promote_certified_predecessor<T,E,L,C,P,A>(
     promote_locked(file,lock,check_source,promote,check_active)
 }
 
+/// After arbitrarily many interrupted recovery attempts, a successful open
+/// still decodes the certificate for the originally acknowledged state.
+pub(crate) proof fn recover_journal_after_restarts<Key, Root, Objects>(
+    initial_cut: Cut,
+    trace: Seq<Names>,
+    selected: RecoveryArtifact,
+    stable: StableReclaim,
+    reopened: VolumeImage,
+    decode: spec_fn(Seq<u8>) -> JournalRegions,
+    roots: Map<Key, Root>,
+    objects: Objects,
+    recovers: spec_fn(Seq<u8>, Seq<u8>, Map<Key, Root>, Objects) -> bool,
+)
+    requires
+        0<trace.len(),
+        recovered_names(initial_cut,trace[0]),
+        forall|i:int| 0<i<trace.len() ==> #[trigger] recovery_restart(trace[i-1],trace[i]),
+        (selected is Active) == !(trace.last().active is Missing),
+        (selected is Previous) == (trace.last().active is Missing && !(trace.last().previous is Missing)),
+        reopened_selected(trace.last(),selected,stable,reopened),
+        decode(stable.rebuilt.bytes).journal == decode(stable.original.bytes).journal,
+        decode(stable.rebuilt.bytes).arena == decode(stable.original.bytes).arena,
+        recovers(decode(stable.original.bytes).journal,decode(stable.original.bytes).arena,roots,objects),
+    ensures
+        can_resume(trace.last()),
+        selected_image(trace.last(),selected).complete(),
+        recovers(decode(reopened.bytes).journal,decode(reopened.bytes).arena,roots,objects),
+{
+    resume_after_cut(initial_cut,trace[0]);
+    repeated_recovery_preserves_candidate(trace);
+    let names=trace.last();
+    certificates_follow_region_copy(
+        decode(stable.original.bytes),decode(stable.rebuilt.bytes),roots,objects,recovers,
+    );
+    if names.active is Missing {
+        assert(selected is Previous);
+    } else {
+        assert(selected is Active);
+    }
+    match selected_image(names,selected) {
+        Image::Original | Image::Rebuilt => {},
+        _ => assert(false),
+    }
+}
+
 }
