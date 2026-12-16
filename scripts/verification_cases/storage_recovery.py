@@ -8,6 +8,11 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "volume rollback clears restore state without flushing the restored name",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "        restore()?;\n        sync()?;\n", "        restore()?;\n"),
+    )
+    yield (
         "volume publication clears pending without syncing its active name",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "    sync()?;\n    cleanup()?;", "    cleanup()?;"),

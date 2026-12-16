@@ -280,17 +280,23 @@ pub(super) fn reclaim_locked(
 
 pub(super) fn finish_publication(path: &Path, state: &mut ContainerState) -> io::Result<()> {
     #[cfg(windows)]
-    if state.restore == super::RestoreState::Required {
-        if super::open::require_current(&state.file, path).is_err() {
-            super::open::require_current(&state.file, &previous_path(path))?;
-            restore_name(path, state)?;
-        }
-        flush_publication(&state.file)?;
-        if temp_path(path).exists() {
-            std::fs::remove_file(temp_path(path))?;
-        }
-        state.restore = super::RestoreState::NotRequired;
-    }
+    super::reclaim_region::finish_rollback(
+        &mut state.restore,
+        || {
+            if super::open::require_current(&state.file, path).is_err() {
+                super::open::require_current(&state.file, &previous_path(path))?;
+                restore_name(path, &state.file)?;
+            }
+            Ok(())
+        },
+        || flush_publication(&state.file),
+        || {
+            if temp_path(path).exists() {
+                std::fs::remove_file(temp_path(path))?;
+            }
+            Ok(())
+        },
+    )?;
     finish_name_publication(
         &mut state.publication_pending,
         || sync_publication(path, &state.file),
@@ -305,9 +311,9 @@ pub(super) fn finish_publication(path: &Path, state: &mut ContainerState) -> io:
 }
 
 #[cfg(windows)]
-fn restore_name(path: &Path, state: &ContainerState) -> io::Result<()> {
+fn restore_name(path: &Path, file: &File) -> io::Result<()> {
     if let Err(error) = promote(&previous_path(path), path)
-        && super::open::require_current(&state.file, path).is_err()
+        && super::open::require_current(file, path).is_err()
     {
         return Err(error);
     }

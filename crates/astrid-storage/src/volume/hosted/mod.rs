@@ -32,6 +32,8 @@ mod stream;
 
 use footer::FlushState;
 use reclaim_region::Extent;
+#[cfg(windows)]
+use reclaim_region::RestoreState;
 
 const VOLUME_MAGIC: [u8; 8] = *b"ASTVOL1\0";
 const RECORD_MAGIC: [u8; 8] = *b"ASTREG1\0";
@@ -93,13 +95,6 @@ enum PhysicalTail {
     // complete footer write or validated EOF recovery. A record overwrites it.
     Footer,
     MayExceed,
-}
-
-#[cfg(windows)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RestoreState {
-    NotRequired,
-    Required,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
