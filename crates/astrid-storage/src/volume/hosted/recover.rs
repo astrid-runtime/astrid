@@ -724,23 +724,18 @@ pub(super) fn legacy_reader_accepts_terminal_snapshot(
 }
 
 fn has_physically_valid_record_after(file: &File, start: u64, end: u64) -> io::Result<bool> {
-    let mut offset = start;
-    let mut buffer = vec![0_u8; RECOVERY_BUFFER_BYTES].into_boxed_slice();
-    while end.saturating_sub(offset) >= RECORD_MAGIC.len() as u64 {
-        let length = usize::try_from(end.saturating_sub(offset).min(RECOVERY_BUFFER_BYTES as u64))
-            .map_err(|_| invalid_transition("volume suffix scan length overflow"))?;
-        read_exact_at(file, offset, &mut buffer[..length])?;
-        if footer::inspect_record_chunk(&buffer[..length], offset, RECORD_MAGIC, |candidate| {
-            physically_valid_record_at(file, candidate, end)
-        })?
-        .is_some()
-        {
-            return Ok(true);
-        }
-        // Retain every possible start whose magic crosses the read boundary.
-        offset = footer::next_record_chunk(offset, length);
-    }
-    Ok(false)
+    footer::search_record_suffix(
+        start,
+        end,
+        vec![0_u8; RECOVERY_BUFFER_BYTES],
+        RECORD_MAGIC,
+        |offset, length, mut buffer| {
+            read_exact_at(file, offset, &mut buffer[..length])?;
+            Ok(buffer)
+        },
+        |candidate| physically_valid_record_at(file, candidate, end),
+        vstd::prelude::Ghost::assume_new(),
+    )
 }
 
 fn physically_valid_record_at(file: &File, offset: u64, end: u64) -> io::Result<bool> {

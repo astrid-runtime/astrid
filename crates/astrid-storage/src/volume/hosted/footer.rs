@@ -176,6 +176,76 @@ pub(super) fn next_record_chunk(start:u64,length:usize) -> (next:u64)
     start.saturating_add(length.saturating_sub(7) as u64)
 }
 
+/// Search every eligible start using overlapping reads of one image.
+pub(super) fn search_record_suffix<E,R,F>(
+    start:u64,end:u64,mut buffer:Vec<u8>,magic:[u8;8],read:R,candidate:F,_image:Ghost<Seq<u8>>,
+) -> (out:Result<bool,E>)
+    where R:Fn(u64,usize,Vec<u8>)->Result<Vec<u8>,E>, F:Fn(u64)->Result<bool,E>+Copy,
+    requires buffer.len()>=8, end<=_image@.len(),
+        forall|at:u64,n:usize,buf:Vec<u8>| start<=at && at as int+n<=end && n<=buf.len()
+            ==> #[trigger] read.requires((at,n,buf)),
+        forall|at:u64,n:usize,buf:Vec<u8>,next:Vec<u8>|
+            start<=at && at as int+n<=end && n<=buf.len()
+            && #[trigger] read.ensures((at,n,buf),Ok(next))
+            ==> next.len()==buf.len() && next@.take(n as int)==_image@.subrange(at as int,at as int+n),
+        forall|at:u64| start<=at && at as int+8<=end ==> #[trigger] candidate.requires((at,)),
+    ensures match out {
+        Ok(false)=>forall|at:u64| start<=at && at as int+8<=end
+            && #[trigger] _image@.subrange(at as int,at as int+8)==magic@
+            ==> candidate.ensures((at,),Ok(false)),
+        Ok(true)=>exists|at:u64| start<=at && at as int+8<=end
+            && _image@.subrange(at as int,at as int+8)==magic@
+            && #[trigger] candidate.ensures((at,),Ok(true)),
+        Err(_)=>true,
+    },
+{
+    let mut offset=start;
+    while end.saturating_sub(offset)>=8
+        invariant start<=offset, offset<=end || offset==start, buffer.len()>=8, end<=_image@.len(),
+            forall|at:u64,n:usize,buf:Vec<u8>| start<=at && at as int+n<=end && n<=buf.len()
+                ==> #[trigger] read.requires((at,n,buf)),
+            forall|at:u64,n:usize,buf:Vec<u8>,next:Vec<u8>|
+                start<=at && at as int+n<=end && n<=buf.len()
+                && #[trigger] read.ensures((at,n,buf),Ok(next))
+                ==> next.len()==buf.len() && next@.take(n as int)==_image@.subrange(at as int,at as int+n),
+            forall|at:u64| start<=at && at as int+8<=end ==> #[trigger] candidate.requires((at,)),
+            forall|at:u64| start<=at && at<offset && at as int+8<=end
+                && #[trigger] _image@.subrange(at as int,at as int+8)==magic@
+                ==> candidate.ensures((at,),Ok(false)),
+        decreases end as int-offset,
+    {
+        let length=usize::try_from(end.saturating_sub(offset)).unwrap_or(usize::MAX).min(buffer.len());
+        let ghost old_buffer=buffer;
+        buffer=read(offset,length,buffer)?;
+        assert(read.ensures((offset,length,old_buffer),Ok(buffer)));
+        assert(buffer.len()==old_buffer.len());
+        let window=&buffer[..length];
+        assert(window@==_image@.subrange(offset as int,offset as int+length));
+        let hit=inspect_record_chunk(window,offset,magic,candidate)?;
+        if let Some(_at)=hit {
+            proof {
+                crate::storage_fields::subfield(_image@,offset as int,window@,_at as int-offset,8);
+                assert(exists|found:u64| start<=found && found as int+8<=end
+                    && _image@.subrange(found as int,found as int+8)==magic@
+                    && #[trigger] candidate.ensures((found,),Ok(true)));
+            }
+            return Ok(true);
+        }
+        let next=next_record_chunk(offset,length);
+        assert forall|at:u64| start<=at && at<next && at as int+8<=end
+            && #[trigger] _image@.subrange(at as int,at as int+8)==magic@
+            implies candidate.ensures((at,),Ok(false)) by {
+            if at>=offset {
+                let local=at as int-offset;
+                crate::storage_fields::subfield(_image@,offset as int,window@,local,8);
+                assert(window@.subrange(local,local+8)==magic@);
+            }
+        }
+        offset=next;
+    }
+    Ok(false)
+}
+
 pub(super) struct RecordSpan {
     pub(super) total: u64,
     pub(super) name_len: u16,
