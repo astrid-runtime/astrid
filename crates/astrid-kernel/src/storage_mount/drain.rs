@@ -112,8 +112,10 @@ impl MountDrain<'_> {
             let endpoint_matches = std::ptr::eq(self.endpoint.into_lease(), state.as_ref());
             #[cfg(unix)]
             let endpoint_matches = true;
-            lease_authority::retirement::acknowledge_listener_drain(
-                std::ptr::eq(self.listener.into_lease(), state.as_ref()),
+            lease_authority::retirement::acknowledge_observed_listener(
+                Some(self.listener),
+                &state.as_ref(),
+                |observed, expected| std::ptr::eq(observed, *expected),
                 endpoint_matches,
                 subject,
                 |subject| {

@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount drain disregards the observed listener identity",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(
+                text,
+                "acknowledge_listener_drain(same_lease,endpoint_matches,subject,drain)",
+                "acknowledge_listener_drain(true,endpoint_matches,subject,drain)",
+            ),
+        ),
+        (
             "mount listener exit evidence accepts an ordinary channel value",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(

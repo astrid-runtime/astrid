@@ -96,6 +96,30 @@ pub(crate) fn acknowledge_listener_drain<T, Drain>(
     if listener_matches && endpoint_matches { drain(subject) } else { None }
 }
 
+/// Combine an observed listener closure with the other retirement evidence.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn acknowledge_observed_listener<L,T,Match,Drain>(
+    listener: Option<ListenerExited<L>>, expected: &L, matches: Match,
+    endpoint_matches: bool, subject: T, drain: Drain,
+) -> (confirmed: Option<T>)
+    where Match: FnOnce(L,&L)->bool, Drain: FnOnce(T)->Option<T>,
+    requires listener matches Some(exit) ==> matches.requires((exit.subject(),expected)),
+        endpoint_matches && (exists|exit: ListenerExited<L>|
+            listener==Some(exit) && #[trigger] matches.ensures((exit.subject(),expected),true))
+            ==> drain.requires((subject,)),
+    ensures
+        listener.is_none() || !endpoint_matches ==> confirmed.is_none(),
+        listener matches Some(exit) ==> exists|matched:bool|
+            #[trigger] matches.ensures((exit.subject(),expected),matched)
+            && (matched && endpoint_matches ==> drain.ensures((subject,),confirmed))
+            && (!matched || !endpoint_matches ==> confirmed.is_none()),
+{
+    let exit = listener?;
+    let observed = exit.into_lease();
+    let same_lease = matches(observed,expected);
+    acknowledge_listener_drain(same_lease,endpoint_matches,subject,drain)
+}
+
 /// Continue retirement only with drain evidence bound to the lease.
 pub(crate) fn retire_after_drain<T, R, E, Reject, Retire>(
     drained: Option<T>, reject: Reject, retire: Retire,

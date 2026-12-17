@@ -487,14 +487,18 @@ pub(super) fn native_mount_revocation_receipt<V>(
     },
 {
     use crate::mount_retirement::{
-        RegistryObservation, cleanup_and_acknowledge, confirm_registry_removal, observe_listener_exit,
+        ListenerExited, RegistryObservation, cleanup_and_acknowledge, confirm_registry_removal,
         retire_after_drain, select_listener_exit,
     };
     let (listener, observed) = select_listener_exit(&listener,
         |_: &u64| -> (observed: &Result<V, ()>) ensures observed == exit { exit });
-    let evidence = observe_listener_exit(*listener, observed);
-    let drained = crate::mount_retirement::acknowledge_listener_drain(
-        evidence == Some(lease), endpoint_matches, (id, lease),
+    let evidence = ListenerExited::observe(*listener, observed);
+    let drained = crate::mount_retirement::acknowledge_observed_listener(
+        evidence, &lease,
+        |observed:u64, expected:&u64| -> (matched:bool) ensures matched == (observed == *expected) {
+            observed == *expected
+        },
+        endpoint_matches, (id, lease),
         |subject: (u64, u64)| -> (result: Option<(u64, u64)>)
             requires subject == (id, lease),
             ensures result == if callbacks.parts() == (true, 0usize) && connections.parts() == (true, 0usize)
