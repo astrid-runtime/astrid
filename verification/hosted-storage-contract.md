@@ -113,6 +113,8 @@ positioned fixed header, its name and payload spans, and the bytes the
 stream added to the checksum input. The checked stream-and-install
 composition returns this witness only when authentication and installation
 both succeed, using the same authenticated span for installation.
+Native checkpoint-tail replay also checks that the authenticated span
+matches the selected header in both offset and length before installation.
 
 The restart proof distinguishes the two native recovery-promotion operations. Unix adds the active hard link while retaining the predecessor. The operation can return an error after the link succeeds if the parent sync fails. Windows moves the predecessor to the active name within the same volume. A successful active-name identity check identifies the retained file at the time of the check. For a crash before confirmation, the Unix contract requires the predecessor to survive and permits the new link to survive. The Windows contract requires either the original predecessor name or the active name for that file to survive the move. Verus derives the restart invariant from these outcomes. The contracts need filesystem evidence for the interrupted operation, including failed calls that already changed the namespace. The API references above describe the calls Astrid makes and give the basis for these obligations.
 

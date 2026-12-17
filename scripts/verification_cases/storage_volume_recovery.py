@@ -781,6 +781,12 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume write installation accepts checksum evidence for a different length",
+        Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+        lambda s: replace_once(s, "span.offset!=expected.offset || span.length!=expected.length",
+                               "span.offset!=expected.offset"),
+    )
+    yield (
         "volume streamed installation witness replaces authenticated bytes",
         Path("verification/hosted_volume_append_crash.rs"),
         lambda s: replace_once(s, "span@,fields@,name@,authenticated,bytes,",

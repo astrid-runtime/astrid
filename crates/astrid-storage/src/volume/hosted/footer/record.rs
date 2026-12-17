@@ -426,21 +426,25 @@ pub(in super::super) fn stream_payload_hash<M:positional::Media,H:PayloadHash>(
     Ok(())
 }
 
-pub(in super::super) enum TailWriteSpanError { Missing, Unexpected }
+pub(in super::super) enum TailWriteSpanError { Missing, Unexpected, Mismatch }
 
-/// Require streamed-write evidence only for the write application branch.
+/// Require successful authentication of the header's exact physical span.
 pub(in super::super) fn select_tail_write_span(
-    is_write:bool,authenticated:Option<PayloadSpan>,
+    is_write:bool,expected:PayloadSpan,authenticated:Option<PayloadSpan>,
 ) -> (out:Result<Option<PayloadSpan>,TailWriteSpanError>)
     ensures match out {
-        Ok(span)=>span==authenticated && span.is_some()==is_write,
+        Ok(span)=>span==authenticated && span.is_some()==is_write
+            && (span matches Some(selected) ==> selected==expected),
         Err(TailWriteSpanError::Missing)=>is_write && authenticated.is_none(),
         Err(TailWriteSpanError::Unexpected)=>!is_write && authenticated.is_some(),
+        Err(TailWriteSpanError::Mismatch)=>is_write && authenticated.is_some() && authenticated!=Some(expected),
     },
 {
     match (is_write,authenticated) {
         (true,None)=>Err(TailWriteSpanError::Missing),
         (false,Some(_))=>Err(TailWriteSpanError::Unexpected),
+        (true,Some(span)) if span.offset!=expected.offset || span.length!=expected.length
+            =>Err(TailWriteSpanError::Mismatch),
         (_,span)=>Ok(span),
     }
 }

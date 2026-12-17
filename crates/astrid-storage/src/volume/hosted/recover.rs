@@ -653,6 +653,16 @@ fn read_checkpoint(
     Ok(Some((header, payload)))
 }
 
+fn tail_write_span_error(error: &footer::TailWriteSpanError) -> io::Error {
+    invalid_transition(match error {
+        footer::TailWriteSpanError::Missing => "checkpoint tail write lacks checksum evidence",
+        footer::TailWriteSpanError::Unexpected => "checkpoint tail metadata carries write evidence",
+        footer::TailWriteSpanError::Mismatch => {
+            "checkpoint tail checksum evidence has a different payload span"
+        },
+    })
+}
+
 fn replay_checkpoint_tail(
     file: &File,
     regions: BTreeMap<VolumeRegion, RegionState>,
@@ -707,16 +717,10 @@ fn replay_checkpoint_tail(
                 |mut regions, record, authenticated, payload| {
                     let write_span = footer::select_tail_write_span(
                         record.operation == Operation::Write,
+                        record.payload,
                         authenticated,
                     )
-                    .map_err(|error| match error {
-                        footer::TailWriteSpanError::Missing => {
-                            invalid_transition("checkpoint tail write lacks checksum evidence")
-                        },
-                        footer::TailWriteSpanError::Unexpected => {
-                            invalid_transition("checkpoint tail metadata carries write evidence")
-                        },
-                    })?;
+                    .map_err(|error| tail_write_span_error(&error))?;
                     if let Some(span) = write_span {
                         apply_write_record(&mut regions, record, payload.as_deref(), span)?;
                     } else {
