@@ -197,39 +197,32 @@ where
     }
 
     fn build_leaf_level(&mut self, leaves: Vec<NodeHandle>) -> StorageResult<Option<ObjectId>> {
-        if leaves.is_empty() {
-            return Ok(None);
-        }
-        let mut level = leaves;
-        while level.len() > 1 {
-            level = super::checkpoint_branch_writer::build_level(
-                &mut *self,
-                &level,
-                |children| page_fits(branch_record(children), children.len(), 2),
-                branch_split,
-                branch_record,
-                Self::stage_branch,
-                |reason| {
-                    use super::checkpoint_branch_writer::OrphanError;
-                    match reason {
-                        OrphanError::MissingBranch => {
-                            StorageError::Internal("KV bulk branch has an orphan child".to_owned())
-                        },
-                        OrphanError::WrongKind => {
-                            StorageError::Internal("KV bulk branch levels disagree".to_owned())
-                        },
-                        OrphanError::Mismatch => StorageError::Internal(
-                            "staged KV branch does not match the encoded children".to_owned(),
-                        ),
-                    }
-                },
-            )?
-            .1;
-        }
-        level
-            .pop()
-            .map(|root| Some(root.object))
-            .ok_or_else(|| StorageError::Internal("KV bulk root is missing".to_owned()))
+        super::checkpoint_branch_writer::build_root(
+            &mut *self,
+            leaves,
+            |children| page_fits(branch_record(children), children.len(), 2),
+            branch_split,
+            branch_record,
+            Self::stage_branch,
+            |reason| {
+                use super::checkpoint_branch_writer::BuildError;
+                match reason {
+                    BuildError::MissingBranch => {
+                        StorageError::Internal("KV bulk branch has an orphan child".to_owned())
+                    },
+                    BuildError::WrongKind => {
+                        StorageError::Internal("KV bulk branch levels disagree".to_owned())
+                    },
+                    BuildError::MissingRoot => {
+                        StorageError::Internal("KV bulk root is missing".to_owned())
+                    },
+                    BuildError::Mismatch => StorageError::Internal(
+                        "staged KV branch does not match the encoded children".to_owned(),
+                    ),
+                }
+            },
+        )
+        .map(|(_, root)| root)
     }
 
     pub(super) fn visit_entries(

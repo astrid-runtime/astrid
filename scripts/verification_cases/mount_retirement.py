@@ -8,11 +8,20 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "checkpoint build returns a leaf address instead of the constructed root",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_branch_writer.rs"),
+            lambda text: replace_once(
+                replace_once(text, "    let ghost base = pages@;", "    let leaf = pages[0].object;\n    let ghost base = pages@;"),
+                "    Ok((state, Some(root.object)))",
+                "    Ok((state, Some(leaf)))",
+            ),
+        ),
+        (
             "checkpoint parent level omits the final completed branch",
             Path("crates/astrid-storage/src/kv/tree/checkpoint_branch_writer.rs"),
             lambda text: replace_once(
                 text,
-                "        next.push(page);\n        Ok((state, next))",
+                "        next.push(page);\n        proof { level_size(next@, next@.len()); }\n        Ok((state, next))",
                 "        Ok((state, next))",
             ),
         ),

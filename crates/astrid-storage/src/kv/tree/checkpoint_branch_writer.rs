@@ -135,11 +135,11 @@ pub(super) fn append_orphan<S, E, Choose, Encode, Admit, Failure>(
     where Choose: FnOnce(&[Pointer]) -> Result<Option<usize>, E>,
         Encode: Fn(&[Pointer]) -> Result<ObjectRecord, E> + Copy,
         Admit: Fn(S, &ObjectRecord) -> Result<(S, Loaded), E> + Copy,
-        Failure: Fn(OrphanError) -> E + Copy,
+        Failure: Fn(BuildError) -> E + Copy,
     requires forall|rows: &[Pointer]| #[trigger] select_split.requires((rows,)),
         forall|rows: &[Pointer]| #[trigger] encode.requires((rows,)),
         forall|s: S, record: &ObjectRecord| #[trigger] admit.requires((s, record)),
-        forall|reason: OrphanError| #[trigger] failure.requires((reason,)),
+        forall|reason: BuildError| #[trigger] failure.requires((reason,)),
     ensures out matches Ok((_, next)) ==> {
         let i = level@.len() as int - 1;
         &&& level@.len() > 0 && level@[i].node is Branch
@@ -150,13 +150,13 @@ pub(super) fn append_orphan<S, E, Choose, Encode, Admit, Failure>(
     },
 {
     let ghost original = level@;
-    let previous = level.pop().ok_or_else(|| failure(OrphanError::MissingBranch))?;
-    let Node::Branch(branch) = previous.node else { return Err(failure(OrphanError::WrongKind)); };
+    let previous = level.pop().ok_or_else(|| failure(BuildError::MissingBranch))?;
+    let Node::Branch(branch) = previous.node else { return Err(failure(BuildError::WrongKind)); };
     let mut children = branch.children;
     children.push(orphan);
     let cut = select_split(&children)?;
     let (state, mut pages) = pack(state, &children, cut, encode, admit,
-        || failure(OrphanError::Mismatch))?;
+        || failure(BuildError::Mismatch))?;
     let ghost added = pages@;
     level.append(&mut pages);
     proof {
@@ -168,7 +168,7 @@ pub(super) fn append_orphan<S, E, Choose, Encode, Admit, Failure>(
     Ok((state, level))
 }
 
-pub(super) enum OrphanError { MissingBranch, WrongKind, Mismatch }
+pub(super) enum BuildError { MissingBranch, WrongKind, Mismatch, MissingRoot }
 
 pub(super) fn page_pointer(page: &Loaded) -> (out: Pointer)
     ensures pointer(out) == page_pointer_image(*page),
@@ -204,6 +204,31 @@ pub(super) open spec fn level_children(pages: Seq<Loaded>, count: nat)
     }
 }
 
+pub(super) open spec fn branch_level(pages: Seq<Loaded>) -> bool {
+    forall|i: int| 0 <= i < pages.len() ==> page_children(#[trigger] pages[i]).len() >= 2
+}
+
+proof fn level_size(pages: Seq<Loaded>, count: nat)
+    requires branch_level(pages), count <= pages.len(),
+    ensures level_children(pages, count).len() >= 2 * count,
+    decreases count,
+{
+    if count > 0 {
+        level_size(pages, (count - 1) as nat);
+        assert(page_children(pages[count - 1]).len() >= 2);
+    }
+}
+
+proof fn extend_level(pages: Seq<Loaded>, page: Loaded)
+    requires branch_level(pages), page_children(page).len() >= 2,
+    ensures branch_level(pages.push(page)),
+{
+    assert forall|i: int| 0 <= i < pages.len() + 1 implies
+        page_children(#[trigger] pages.push(page)[i]).len() >= 2 by {
+        if i < pages.len() { assert(pages.push(page)[i] == pages[i]); }
+    }
+}
+
 proof fn same_prefix(a: Seq<Loaded>, b: Seq<Loaded>, count: nat)
     requires count <= a.len(), count <= b.len(), a.take(count as int) == b.take(count as int),
     ensures level_children(a, count) == level_children(b, count),
@@ -227,12 +252,13 @@ proof fn append_page(before: Seq<Loaded>, page: Loaded)
 }
 
 proof fn repacked_level(before: Seq<Loaded>, after: Seq<Loaded>, orphan: Pointer, cut: Option<usize>)
-    requires before.len() > 0,
+    requires before.len() > 0, branch_level(before),
         before.len() - 1 <= after.len(),
         before.last().node is Branch,
         after.take(before.len() as int - 1) == before.take(before.len() as int - 1),
         packed(after.skip(before.len() as int - 1), before.last().node->Branch_0.children@.push(orphan), cut),
     ensures level_children(after, after.len()) == level_children(before, before.len()).push(pointer(orphan)),
+        branch_level(after),
 {
     let n = before.len() as int - 1;
     let children = before.last().node->Branch_0.children@.push(orphan);
@@ -253,6 +279,23 @@ proof fn repacked_level(before: Seq<Loaded>, after: Seq<Loaded>, orphan: Pointer
         assert(after[n] == tail[0]);
         assert(level_children(after, after.len()) =~= level_children(before, before.len()).push(pointer(orphan)));
     }
+    assert forall|i: int| 0 <= i < after.len() implies
+        page_children(#[trigger] after[i]).len() >= 2 by {
+        if i < n {
+            assert(after.take(n)[i] == after[i]);
+            assert(before.take(n)[i] == before[i]);
+        } else {
+            assert(after[i] == tail[i - n]);
+            assert(page_children(before.last()).len() >= 2);
+            if let Some(split) = cut {
+                if i == n {
+                    assert(page_children(tail[0]) == child_images(children.take(split as int)));
+                } else {
+                    assert(page_children(tail[1]) == child_images(children.skip(split as int)));
+                }
+            }
+        }
+    }
 }
 
 /// Construct the parent level in order, including a final group of one.
@@ -264,14 +307,16 @@ pub(super) fn build_level<S, E, Fit, Choose, Encode, Admit, Failure>(
         Choose: FnOnce(&[Pointer]) -> Result<Option<usize>, E>,
         Encode: Fn(&[Pointer]) -> Result<ObjectRecord, E> + Copy,
         Admit: Fn(S, &ObjectRecord) -> Result<(S, Loaded), E> + Copy,
-        Failure: Fn(OrphanError) -> E + Copy,
+        Failure: Fn(BuildError) -> E + Copy,
     requires forall|rows: &[Pointer]| #[trigger] fits.requires((rows,)),
         forall|rows: &[Pointer]| #[trigger] select_split.requires((rows,)),
         forall|rows: &[Pointer]| #[trigger] encode.requires((rows,)),
         forall|s: S, record: &ObjectRecord| #[trigger] admit.requires((s, record)),
-        forall|reason: OrphanError| #[trigger] failure.requires((reason,)),
-    ensures out matches Ok((_, next)) ==> level_children(next@, next@.len())
-        == pages@.map(|i: int, p: Loaded| page_pointer_image(p)),
+        forall|reason: BuildError| #[trigger] failure.requires((reason,)),
+    ensures out matches Ok((_, next)) ==> branch_level(next@)
+        && level_children(next@, next@.len()) == pages@.map(|i: int, p: Loaded| page_pointer_image(p))
+        && next@.len() * 2 <= pages@.len()
+        && ((next@.len() == 0) == (pages@.len() == 0)),
 {
     let ghost input = pages@.map(|i: int, p: Loaded| page_pointer_image(p));
     let mut next = Vec::<Loaded>::new();
@@ -280,11 +325,12 @@ pub(super) fn build_level<S, E, Fit, Choose, Encode, Admit, Failure>(
     while index < pages.len()
         invariant
             index <= pages.len(), input == pages@.map(|i: int, p: Loaded| page_pointer_image(p)),
+            branch_level(next@),
             level_children(next@, next@.len()) + child_images(children@) == input.take(index as int),
             forall|rows: &[Pointer]| #[trigger] fits.requires((rows,)),
             forall|rows: &[Pointer]| #[trigger] encode.requires((rows,)),
             forall|s: S, record: &ObjectRecord| #[trigger] admit.requires((s, record)),
-            forall|reason: OrphanError| #[trigger] failure.requires((reason,)),
+            forall|reason: BuildError| #[trigger] failure.requires((reason,)),
         decreases pages.len() - index,
     {
         let child = page_pointer(&pages[index]);
@@ -295,9 +341,13 @@ pub(super) fn build_level<S, E, Fit, Choose, Encode, Admit, Failure>(
             let child = children.pop().expect("candidate branch has at least three children");
             assert(children@ =~= before);
             let (new_state, page) = emit_branch(state, &children, encode, admit,
-                || failure(OrphanError::Mismatch))?;
+                || failure(BuildError::Mismatch))?;
             state = new_state;
-            proof { append_page(next@, page); }
+            proof {
+                assert(children@.len() >= 2);
+                append_page(next@, page);
+                extend_level(next@, page);
+            }
             next.push(page);
             children.clear();
             children.push(child);
@@ -317,16 +367,89 @@ pub(super) fn build_level<S, E, Fit, Choose, Encode, Admit, Failure>(
             let cut = choose|cut: Option<usize>|
                 #[trigger] packed(next@.skip(n), before[n].node->Branch_0.children@.push(child), cut);
             repacked_level(before, next@, child, cut);
+            level_size(next@, next@.len());
         }
         Ok((state, next))
     } else if !children.is_empty() {
-        let (state, page) = emit_branch(state, &children, encode, admit, || failure(OrphanError::Mismatch))?;
-        proof { append_page(next@, page); }
+        let (state, page) = emit_branch(state, &children, encode, admit, || failure(BuildError::Mismatch))?;
+        proof {
+            assert(children@.len() >= 2);
+            append_page(next@, page);
+            extend_level(next@, page);
+        }
         next.push(page);
+        proof { level_size(next@, next@.len()); }
         Ok((state, next))
     } else {
+        proof { level_size(next@, next@.len()); }
         Ok((state, next))
     }
+}
+
+pub(super) open spec fn rooted(levels: Seq<Seq<Loaded>>, base: Seq<Loaded>, root: Loaded) -> bool {
+    &&& levels.len() > 0 && levels.first() == base && levels.last() == seq![root]
+    &&& forall|i: int| 0 <= i < levels.len() - 1 ==> {
+        let lower = #[trigger] levels[i];
+        let upper = levels[i+1];
+        &&& lower.len() > upper.len() > 0
+        &&& branch_level(upper)
+        &&& level_children(upper, upper.len()) == lower.map(|j: int, page: Loaded| page_pointer_image(page))
+    }
+}
+
+/// Build the root by composing the ordered child relation at each level.
+pub(super) fn build_root<S, E, Fit, Choose, Encode, Admit, Failure>(
+    mut state: S, mut pages: Vec<Loaded>, fits: Fit, select_split: Choose,
+    encode: Encode, admit: Admit, failure: Failure,
+) -> (out: Result<(S, Option<ObjectId>), E>)
+    where Fit: Fn(&[Pointer]) -> Result<bool, E> + Copy,
+        Choose: Fn(&[Pointer]) -> Result<Option<usize>, E> + Copy,
+        Encode: Fn(&[Pointer]) -> Result<ObjectRecord, E> + Copy,
+        Admit: Fn(S, &ObjectRecord) -> Result<(S, Loaded), E> + Copy,
+        Failure: Fn(BuildError) -> E + Copy,
+    requires forall|rows: &[Pointer]| #[trigger] fits.requires((rows,)),
+        forall|rows: &[Pointer]| #[trigger] select_split.requires((rows,)),
+        forall|rows: &[Pointer]| #[trigger] encode.requires((rows,)),
+        forall|s: S, record: &ObjectRecord| #[trigger] admit.requires((s, record)),
+        forall|reason: BuildError| #[trigger] failure.requires((reason,)),
+    ensures out matches Ok((_, root)) ==> (root.is_none() == (pages@.len() == 0))
+        && (root matches Some(id) ==> exists|levels: Seq<Seq<Loaded>>, final_page: Loaded|
+            #[trigger] rooted(levels, pages@, final_page) && final_page.object == id),
+{
+    if pages.is_empty() {
+        return Ok((state, None));
+    }
+    let ghost base = pages@;
+    let ghost mut history = seq![base];
+    while pages.len() > 1
+        invariant
+            pages@.len() > 0, history.len() > 0, history.first() == base, history.last() == pages@,
+            forall|i: int| 0 <= i < history.len() - 1 ==> {
+                let lower = #[trigger] history[i];
+                let upper = history[i+1];
+                &&& lower.len() > upper.len() > 0
+                &&& branch_level(upper)
+                &&& level_children(upper, upper.len()) == lower.map(|j: int, page: Loaded| page_pointer_image(page))
+            },
+            forall|rows: &[Pointer]| #[trigger] fits.requires((rows,)),
+            forall|rows: &[Pointer]| #[trigger] select_split.requires((rows,)),
+            forall|rows: &[Pointer]| #[trigger] encode.requires((rows,)),
+            forall|s: S, record: &ObjectRecord| #[trigger] admit.requires((s, record)),
+            forall|reason: BuildError| #[trigger] failure.requires((reason,)),
+        decreases pages.len(),
+    {
+        let ghost earlier = history;
+        let (next_state, next) = build_level(state, &pages, fits, select_split, encode, admit, failure)?;
+        assert(0 < next@.len() < pages@.len());
+        proof { history = history.push(next@); }
+        state = next_state;
+        pages = next;
+    }
+    let ghost top = pages@;
+    let root = pages.pop().ok_or_else(|| failure(BuildError::MissingRoot))?;
+    assert(top =~= seq![root]);
+    assert(rooted(history, base, root));
+    Ok((state, Some(root.object)))
 }
 
 pub(super) open spec fn child_wire(child: Pointer) -> Seq<u8> {
