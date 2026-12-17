@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount recovery interchanges the arena and journal regions",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "let opened = crate::recovery_barrier::open_recovery_regions(volume, open_arena, open_journal);",
+                "let opened = crate::recovery_barrier::open_recovery_regions(volume, open_journal, open_arena);",
+            ),
+        ),
+        (
             "native mount recovery projects journal roots without validating their closure",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(

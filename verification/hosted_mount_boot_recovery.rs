@@ -221,6 +221,40 @@ fn inspect_mount_sync_from_journal<P: Ord, R: crate::frame_repair::FrameReader,
     ready
 }
 
+/// The native opening sequence passes the same selected container to both region openers.
+fn open_mount_sync_volume_regions<V, F, E, Arena, Journal>(
+    volume: &V, container: Ghost<int>, open_arena: Arena, open_journal: Journal,
+    target: Ghost<spec_fn(F) -> (int, Seq<char>)>,
+) -> (out: Result<(F, F), E>)
+    where Arena: FnOnce(&V) -> Result<F, E>, Journal: FnOnce(&V) -> Result<F, E>,
+    requires
+        open_arena.requires((volume,)), open_journal.requires((volume,)),
+        forall|file: F| #[trigger] open_arena.ensures((volume,), Ok(file))
+            ==> (target@)(file) == (container@, "objects.arena"@),
+        forall|file: F| #[trigger] open_journal.ensures((volume,), Ok(file))
+            ==> (target@)(file) == (container@, "roots.journal"@),
+    ensures
+        out matches Ok((arena, journal)) ==>
+            (target@)(arena) == (container@, "objects.arena"@)
+            && (target@)(journal) == (container@, "roots.journal"@)
+            && (target@)(arena).1 != (target@)(journal).1,
+{
+    let opened = crate::recovery_barrier::open_recovery_regions(volume, open_arena, open_journal);
+    if let Ok((arena, journal)) = &opened {
+        assert(open_arena.ensures((volume,), Ok(*arena)));
+        assert(open_journal.ensures((volume,), Ok(*journal)));
+        assert((target@)(*arena) == (container@, "objects.arena"@));
+        assert((target@)(*journal) == (container@, "roots.journal"@));
+        proof {
+            reveal_strlit("objects.arena");
+            reveal_strlit("roots.journal");
+            assert("objects.arena"@[0] == 'o');
+            assert("roots.journal"@[0] == 'r');
+        }
+    }
+    opened
+}
+
 /// Admit volume-backed roots only after repair is stable on the selected container.
 fn inspect_mount_sync_from_volume<P: Ord, R: crate::frame_repair::FrameReader,
     J: crate::frame_repair::Medium, M: crate::positional_read::Media, D: Fn(&[u8]) -> Option<P> + Copy,
