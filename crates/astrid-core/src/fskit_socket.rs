@@ -3,7 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::fskit_name::{fskit_url_safe_symbol, fskit_uuid_index};
 use crate::storage_provider::StorageMountId;
+#[cfg(test)]
 use base64::Engine as _;
 
 /// Resolve the registered extension container endpoint for this mount.
@@ -35,9 +37,7 @@ fn socket_in_home(home: &Path, mount_id: StorageMountId) -> Result<PathBuf, Stri
     crate::platform_fs::validate_private_directory(&directory)
         .map_err(|error| format!("validate private FSKit callback container: {error}"))?;
     // Preserve all UUID bits while fitting more home-directory names into sun_path.
-    let name =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mount_id.as_uuid().as_bytes());
-    let socket = directory.join(name);
+    let socket = directory.join(callback_filename(mount_id));
     let address = nix::libc::sockaddr_un {
         sun_len: 0,
         sun_family: 0,
@@ -47,6 +47,13 @@ fn socket_in_home(home: &Path, mount_id: StorageMountId) -> Result<PathBuf, Stri
         return Err("FSKit callback container path exceeds the Unix socket path limit".to_owned());
     }
     Ok(socket)
+}
+
+fn callback_filename(mount_id: StorageMountId) -> String {
+    let id = mount_id.as_uuid().as_u128();
+    (0..22)
+        .map(|index| char::from(fskit_url_safe_symbol(fskit_uuid_index(id, index))))
+        .collect()
 }
 
 /// Validate the exact managed endpoint, including its native socket type and owner.
@@ -95,6 +102,20 @@ mod tests {
             path,
             socket_in_home(home.path(), StorageMountId::new()).unwrap()
         );
+    }
+
+    #[test]
+    fn callback_filenames_preserve_existing_base64_spelling() {
+        for bit in 0..128 {
+            for value in [1_u128 << bit, !(1_u128 << bit)] {
+                let id = StorageMountId::from_uuid(uuid::Uuid::from_u128(value));
+                assert_eq!(
+                    callback_filename(id),
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .encode(id.as_uuid().as_bytes()),
+                );
+            }
+        }
     }
 
     #[test]

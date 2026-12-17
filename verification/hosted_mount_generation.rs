@@ -1,5 +1,6 @@
 //! Checked transition and wire encoding for a durable mount sequence.
 use vstd::prelude::*;
+use crate::fskit_name::fskit_uuid_index;
 
 verus! {
 
@@ -226,23 +227,6 @@ fn fskit_uuid_sextet_payload(id: u128) -> (payload: (u128, u16))
     (first, last)
 }
 
-// Each alphabet range is disjoint and preserves the index within it.
-fn fskit_url_safe_symbol(index: u8) -> (symbol: u8)
-    requires index < 64,
-    ensures
-        index < 26 ==> symbol == 65 + index,
-        26 <= index < 52 ==> symbol == 97 + (index - 26),
-        52 <= index < 62 ==> symbol == 48 + (index - 52),
-        index == 62 ==> symbol == 45,
-        index == 63 ==> symbol == 95,
-{
-    if index < 26 { b'A' + index }
-    else if index < 52 { b'a' + (index - 26) }
-    else if index < 62 { b'0' + (index - 52) }
-    else if index == 62 { b'-' }
-    else { b'_' }
-}
-
 proof fn same_fskit_sextet_payload_has_same_uuid(
     a: u128, b: u128, first: u128, last: u16,
 )
@@ -251,6 +235,14 @@ proof fn same_fskit_sextet_payload_has_same_uuid(
         (first << 8) | ((last >> 4) as u128) == b,
     ensures a == b,
 {
+}
+
+
+fn fskit_native_suffix(id: u128) -> (suffix: (u8, u8))
+    ensures suffix.0 == ((id >> 2) & 0x3f) as u8,
+        suffix.1 == ((id & 3) << 4) as u8,
+{
+    (fskit_uuid_index(id, 20), fskit_uuid_index(id, 21))
 }
 
 }

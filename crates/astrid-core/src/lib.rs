@@ -35,6 +35,8 @@ pub mod net;
 // Cross-crate filesystem plumbing. Public only because workspace crates are
 // separate Rust packages; this is not a supported external API.
 #[cfg(target_os = "macos")]
+mod fskit_name;
+#[cfg(target_os = "macos")]
 pub mod fskit_socket;
 #[doc(hidden)]
 pub mod platform_fs;

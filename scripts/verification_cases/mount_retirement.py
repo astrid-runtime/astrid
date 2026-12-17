@@ -8,6 +8,14 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native FSKit encoder discards the final UUID index",
+            Path("crates/astrid-core/src/fskit_name.rs"),
+            lambda text: replace_once(
+                text, "        let out = ((id & 3) << 4) as u8;",
+                "        let out = 0;",
+            ),
+        ),
+        (
             "FSKit callback name drops the UUID suffix",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(text, "    (first, last)", "    (first, 0)"),
