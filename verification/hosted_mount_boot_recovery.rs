@@ -49,6 +49,7 @@ fn lookup_after_reclaim_restart<S, C, P, E, K, R, O, Pending, Table, MountId, Le
         Err(error) => out == Err(error),
         Ok(store) => inspect.ensures((&custody, run), ())
             && store_matches(store, reopened)
+            && hosted_reclaim_crash::can_resume(trace.last())
             && certifies(decode(reopened.bytes).journal, decode(reopened.bytes).arena, roots, objects)
             && match out {
                 Ok(Some(ready)) => ready == ((store, custody), Ok(None))

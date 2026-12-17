@@ -17,7 +17,7 @@ def defects():
             ),
         ),
         (
-            "mount reclaim handoff loses the acknowledged journal certificate",
+            "mount reclaim handoff omits proof that interrupted recovery can resume",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
                 text,
