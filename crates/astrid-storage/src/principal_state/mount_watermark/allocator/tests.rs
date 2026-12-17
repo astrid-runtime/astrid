@@ -43,6 +43,8 @@ async fn native_mount_allocator_retains_sequence_and_owner_across_reopen() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_reservations_keep_the_same_owner_and_issue_distinct_ids() {
+    const RESERVATIONS: usize = 16;
+
     let temp = tempfile::tempdir().unwrap();
     let registry = temp.path().join("registry");
     ensure_private_directory(&registry).unwrap();
@@ -57,7 +59,6 @@ async fn concurrent_reservations_keep_the_same_owner_and_issue_distinct_ids() {
     );
     allocator.enroll(7).await.unwrap();
 
-    const RESERVATIONS: usize = 16;
     let start = std::sync::Arc::new(tokio::sync::Barrier::new(RESERVATIONS));
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..RESERVATIONS {
