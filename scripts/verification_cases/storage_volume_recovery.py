@@ -105,17 +105,17 @@ def consumer_defects():
     )
     yield (
         "volume streaming skips the read chunk",
-        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/stream.rs"),
         lambda s: replace_once(s, "hash_and_write(sink,part)?;", "hash_and_write(sink,&[])?;"),
     )
     yield (
         "volume streaming writes bytes different from the checksum input",
-        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/stream.rs"),
         lambda s: replace_once(s, "sink.write(bytes)", "sink.write(&[])"),
     )
     yield (
         "volume reclaim repeats the first logical interval",
-        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/stream.rs"),
         lambda s: replace_once(s, "let result=read(start,length);", "let result=read(0,length);"),
     )
     yield (
@@ -137,13 +137,13 @@ def consumer_defects():
     )
     yield (
         "volume record checksum patch can extend beyond the header",
-        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/checksum.rs"),
         lambda s: replace_once(s, "Some(end) if end<=fixed=>start.checked_add(offset),",
                                "Some(_)=>start.checked_add(offset),"),
     )
     yield (
         "volume record checksum seeks past its confirmed slot",
-        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/checksum.rs"),
         lambda s: replace_once(s, "file.seek_checksum(at)?;",
                                "file.seek_checksum(at.saturating_add(1))?;"),
     )

@@ -3,8 +3,8 @@
 use std::io;
 
 use super::checkpoint_wire::{
-    CountPage, TreeCountError, checked_traversal_page, checked_visible_page, verify_counted_tree,
-    visit_visible_entry,
+    CountPage, LeafRangeVisitor, TreeCountError, checked_traversal_page, checked_visible_page,
+    verify_counted_tree, visit_leaf_range,
 };
 use super::codec::{IndexedExtent, Page};
 use super::reference::{ExtentRange, PageRef};
@@ -106,18 +106,19 @@ fn visit(
     };
     match page {
         Page::Leaf(entries) => {
-            for entry in entries {
-                if let Some(range) = range {
-                    let bounds = entry.range();
-                    visit_visible_entry(
-                        entry,
-                        bounds.start(),
-                        bounds.end(),
-                        range.start(),
-                        range.end(),
-                        &mut *visitor,
-                    )?;
-                } else {
+            if let Some(range) = range {
+                visit_leaf_range(
+                    &entries,
+                    range.start(),
+                    range.end(),
+                    |entry: &IndexedExtent| {
+                        let bounds = entry.range();
+                        (bounds.start(), bounds.end())
+                    },
+                    &mut RangeVisitor(visitor),
+                )?;
+            } else {
+                for entry in entries {
                     visitor(entry)?;
                 }
             }
@@ -131,6 +132,18 @@ fn visit(
         },
     }
     Ok(())
+}
+
+struct RangeVisitor<'a, F>(&'a mut F);
+
+impl<F: FnMut(IndexedExtent) -> io::Result<()>> LeafRangeVisitor<IndexedExtent>
+    for RangeVisitor<'_, F>
+{
+    type Error = io::Error;
+
+    fn visit(&mut self, entry: IndexedExtent) -> io::Result<()> {
+        (self.0)(entry)
+    }
 }
 
 fn invalid(message: &'static str) -> io::Error {

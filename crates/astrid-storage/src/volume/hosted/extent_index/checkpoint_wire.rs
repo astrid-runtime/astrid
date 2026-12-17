@@ -6,6 +6,10 @@ use crate::hosted_volume_footer::has_checkpoint_magic;
 use crate::storage_fields::{self, ReadError};
 use vstd::prelude::*;
 
+#[path = "range_visit.rs"]
+mod range_visit;
+pub(super) use range_visit::{LeafRangeVisitor, visit_leaf_range};
+
 verus! {
 
 pub(super) const CHECKPOINT_MAGIC:[u8;8]=*b"ASTMAP2\0";
@@ -383,23 +387,6 @@ pub(super) fn checked_visible_page<T:Copy,P,E,R,V>(
     }
     let page=checked_traversal_page(reference,read,validate)?;
     Ok(Some(page))
-}
-
-/// Offer the exact decoded leaf entry only if it intersects the read range.
-pub(super) fn visit_visible_entry<T,E,Visit>(
-    entry:T,start:u64,end:u64,wanted_start:u64,wanted_end:u64,visit:Visit,
-) -> (out:Result<(),E>)
-    where Visit:FnOnce(T)->Result<(),E>,
-    requires ranges_intersect(start,end,wanted_start,wanted_end) ==> visit.requires((entry,)),
-    ensures
-        ranges_intersect(start,end,wanted_start,wanted_end) ==> visit.ensures((entry,),out),
-        !ranges_intersect(start,end,wanted_start,wanted_end) ==> out==Ok(()),
-{
-    if page_range_intersects(start,end,wanted_start,wanted_end) {
-        visit(entry)
-    } else {
-        Ok(())
-    }
 }
 
 /// A verified child descends exactly one level, stays in its parent's range,

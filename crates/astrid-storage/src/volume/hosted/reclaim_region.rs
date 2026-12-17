@@ -9,7 +9,14 @@ mod overlay_replay;
 #[path = "reclaim_region/state_update.rs"]
 mod state_update;
 
+#[path = "reclaim_region/checksum.rs"]
+mod checksum;
+#[path = "reclaim_region/stream.rs"]
+mod stream;
+
+pub(super) use checksum::{ChecksumWriter, checksum_slot, patch_checksum};
 pub(super) use state_update::{install_recovered_overlay, install_truncate};
+pub(super) use stream::{StreamInput, StreamOutput, copy_stream, read_next};
 
 verus! {
 
@@ -823,112 +830,6 @@ pub(super) fn extent_slice(start:u64,stop:u64,physical:u64,offset:u64,end:u64)
     Ok(Some((at,from,to)))
 }
 
-pub(super) trait StreamOutput {
-    type Error;
-    spec fn hashed(&self) -> Seq<u8>;
-    spec fn written(&self) -> Seq<u8>;
-
-    fn hash(&mut self,bytes:&[u8])
-        ensures final(self).hashed()==old(self).hashed()+bytes@,
-            final(self).written()==old(self).written();
-
-    fn write(&mut self,bytes:&[u8]) -> (out:Result<(),Self::Error>)
-        ensures final(self).hashed()==old(self).hashed(),
-            out.is_ok() ==> final(self).written()==old(self).written()+bytes@;
-}
-
-pub(super) trait StreamInput {
-    type Error;
-    spec fn remaining(&self) -> Seq<u8>;
-
-    fn fill(&mut self,buffer:&mut [u8]) -> (out:Result<(),Self::Error>)
-        ensures final(buffer).len()==old(buffer).len(),
-            out.is_ok() ==> old(buffer).len()<=old(self).remaining().len()
-                && final(buffer)@==old(self).remaining().take(old(buffer).len() as int)
-                && final(self).remaining()==old(self).remaining().skip(old(buffer).len() as int);
-}
-
-/// Copy the specified prefix in order, using the same stream for the checksum.
-pub(super) fn copy_stream<I:StreamInput,S:StreamOutput<Error=I::Error>>(
-    source:&mut I,sink:&mut S,length:u64,buffer:&mut [u8],
-) -> (out:Result<(),I::Error>)
-    requires length==0 || 0<old(buffer).len()<=u64::MAX,
-    ensures out.is_ok() ==> length<=old(source).remaining().len()
-        && final(source).remaining()==old(source).remaining().skip(length as int)
-        && final(sink).hashed()==old(sink).hashed()+old(source).remaining().take(length as int)
-        && final(sink).written()==old(sink).written()+old(source).remaining().take(length as int),
-{
-    let ghost input=old(source).remaining();
-    let ghost hashed=old(sink).hashed();
-    let ghost written=old(sink).written();
-    let mut remaining=length;
-    while remaining!=0
-        invariant remaining<=length,buffer.len()==old(buffer).len(),
-            length==0 || 0<buffer.len()<=u64::MAX,
-            length as int-remaining<=input.len(),
-            source.remaining()==input.skip(length as int-remaining),
-            sink.hashed()==hashed+input.take(length as int-remaining),
-            sink.written()==written+input.take(length as int-remaining),
-        decreases remaining,
-    {
-        let amount=remaining.min(buffer.len() as u64);
-        let count=usize::try_from(amount).unwrap_or(buffer.len());
-        let ghost prior=source.remaining();
-        let part=&mut buffer[..count];
-        source.fill(part)?;
-        hash_and_write(sink,part)?;
-        let ghost start=length as int-remaining;
-        remaining=remaining.saturating_sub(amount);
-        assert(prior.skip(count as int) =~= input.skip(length as int-remaining));
-        assert(input.take(start)+part@ =~= input.take(length as int-remaining));
-    }
-    Ok(())
-}
-
-/// Hash and submit the same initialized slice, propagating the write outcome.
-pub(super) fn hash_and_write<S:StreamOutput>(sink:&mut S,bytes:&[u8])
-    -> (out:Result<(),S::Error>)
-    ensures final(sink).hashed()==old(sink).hashed()+bytes@,
-        out.is_ok() ==> final(sink).written()==old(sink).written()+bytes@,
-{
-    sink.hash(bytes);
-    sink.write(bytes)
-}
-
-/// Read exactly the next bounded logical interval and advance only on success.
-pub(super) fn read_next<E,F>(offset:&mut u64,end:u64,capacity:usize,read:F)
-    -> (out:Result<usize,E>)
-    where F:FnOnce(u64,usize)->Result<(),E>,
-    requires capacity<=u64::MAX,
-        forall|count:usize| 0<count<=capacity ==> #[trigger] read.requires((*old(offset),count)),
-    ensures match out {
-        Ok(count)=>count as int==(if *old(offset)>=end {0int}
-            else if end as int-*old(offset)<capacity {end as int-*old(offset)}
-            else {capacity as int})
-            && (count>0 ==> read.ensures((*old(offset),count),Ok(()))),
-        Err(_)=>*final(offset)==*old(offset),
-    }, out matches Ok(count) ==> *final(offset)==*old(offset) as int+count,
-{
-    let remaining=end.saturating_sub(*offset);
-    let length=usize::try_from(remaining.min(capacity as u64)).unwrap_or(capacity);
-    if length==0 {
-        return Ok(0);
-    }
-    let start=*offset;
-    let result=read(start,length);
-    assert(read.ensures((start,length),result));
-    match result {
-        Err(error)=>return Err(error),
-        Ok(_value)=>{
-            assert(result==Ok(_value));
-            assert(_value==());
-            assert(read.ensures((start,length),Ok(())));
-        },
-    }
-    *offset=start.saturating_add(length as u64);
-    Ok(length)
-}
-
 /// Leave an empty region empty. Install nonempty bytes using the exact
 /// destination offset returned by copying the selected source.
 pub(super) fn copy_region<K,S,E,C>(key:&K,source:&S,length:u64,copy:C)
@@ -1006,92 +907,6 @@ pub(super) proof fn read_reclaimed_window(
         assert(image.subrange(physical as int+offset,physical as int+end)
             =~= copied.subrange(offset as int,end as int));
     }
-}
-
-/// Locate the checksum slot and establish that its write stays in the header.
-pub(super) fn checksum_slot(
-    start:u64,fixed:u64,offset:u64,width:u64,
-) -> (slot:Option<u64>)
-    ensures slot matches Some(at) ==> at as int==start as int+offset
-        && at as int+width<=start as int+fixed,
-{
-    match offset.checked_add(width) {
-        Some(end) if end<=fixed=>start.checked_add(offset),
-        _=>None,
-    }
-}
-
-pub(super) trait ChecksumWriter {
-    type Error;
-    spec fn cursor(&self) -> int;
-    spec fn image(&self) -> Seq<u8>;
-
-    fn seek_checksum(&mut self,at:u64) -> (out:Result<(),Self::Error>)
-        ensures out.is_ok() ==> final(self).cursor()==at
-            && final(self).image()==old(self).image();
-
-    fn write_checksum(&mut self,bytes:&[u8]) -> (out:Result<(),Self::Error>)
-        ensures out.is_ok() && 0<=old(self).cursor()
-            && old(self).cursor()+bytes.len()<=old(self).image().len()
-            ==> final(self).image()==old(self).image().take(old(self).cursor())
-                +bytes@+old(self).image().skip(old(self).cursor()+bytes.len());
-}
-
-/// Patching the checksum preserves the entire suffix after the header slot.
-pub(super) fn patch_checksum<W:ChecksumWriter>(file:&mut W,at:u64,bytes:&[u8])
-    -> (out:Result<(),W::Error>)
-    ensures out.is_ok() && at as int+bytes.len()<=old(file).image().len()
-        ==> final(file).image().skip(at as int+bytes.len())
-            ==old(file).image().skip(at as int+bytes.len()),
-{
-    file.seek_checksum(at)?;
-    file.write_checksum(bytes)?;
-    proof {
-        if at as int+bytes.len()<=old(file).image().len() {
-            let end=at as int+bytes.len();
-            assert(file.image().skip(end) =~= old(file).image().skip(end));
-        }
-    }
-    Ok(())
-}
-
-/// A header-only rewrite preserves every logical read of the copied payload.
-pub(super) proof fn read_reclaimed_after_checksum(
-    original:Seq<u8>, patched:Seq<u8>, patch_end:int,
-    rows:Map<u64,Extent>, copied:Seq<u8>, physical:u64,
-    length:u64, offset:u64, end:u64, before:Seq<u8>,
-)
-    requires
-        0<=patch_end<=physical,
-        original.skip(patch_end)==patched.skip(patch_end),
-        physical as int+length<=original.len(),
-        physical as int+length<=patched.len(),
-        copied==original.subrange(physical as int,physical as int+length),
-        0<length,
-        rows == Map::<u64,Extent>::empty().insert(0,Extent{
-            logical_end:length,physical_offset:physical,
-        }),
-        offset<=end<=length,
-        before.len()==end as int-offset,
-    ensures
-        paint_extent(patched,before,0,rows[0].logical_end,rows[0].physical_offset,offset,end)
-            == copied.subrange(offset as int,end as int),
-{
-    let start=physical as int;
-    let stop=start+length;
-    assert(patched.subrange(start,stop) =~= original.subrange(start,stop)) by {
-        assert(patched.subrange(start,stop).len()==length);
-        assert(original.subrange(start,stop).len()==length);
-        assert forall|i:int| 0<=i<length implies
-            #[trigger] patched.subrange(start,stop)[i]
-                == #[trigger] original.subrange(start,stop)[i] by {
-            assert(patched.skip(patch_end)[start+i-patch_end]==patched[start+i]);
-            assert(original.skip(patch_end)[start+i-patch_end]==original[start+i]);
-            assert(patched.subrange(start,stop)[i]==patched[start+i]);
-            assert(original.subrange(start,stop)[i]==original[start+i]);
-        }
-    }
-    read_reclaimed_window(rows,patched,copied,physical,length,offset,end,before);
 }
 
 pub(super) trait ReclaimRegionVisitor<K,V> {
