@@ -725,7 +725,7 @@ fn first_retired_mount_sync_at_native_ingress<K, Table, Lease, TableOf, Lookup, 
 /// Derive the retired lookup result from empty table construction at boot.
 /// Intervening mount publications preserve that result when their reserved
 /// sequences are beyond the recovered watermark.
-fn fresh_mount_ingress_denies_retired_sync(
+pub(crate) fn fresh_mount_ingress_denies_retired_sync(
     recovered: Result<u64, u8>, inspected: Result<(), u8>, claimed: bool,
     listener: Option<u64>, retired_id: u128, retired_sequence: u64,
     admissions: &[(u64, u128, u64, bool)], missing: u8, no_listener: u8,

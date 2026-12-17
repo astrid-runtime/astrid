@@ -513,6 +513,77 @@ pub(crate) fn read_acknowledged_system_watermark<P,D,C,H,Load,W>(
         Ghost(arena),Ghost(index),Ghost(rows),Ghost(expected))
 }
 
+/// Carry the acknowledged System watermark into the first post-restart mount lookup.
+#[verifier::spinoff_prover]
+pub(crate) fn deny_retired_sync_after_acknowledged_restart<P,D,C,H,Load,W>(
+    recovered:&crate::hosted_recovered_roots::Loaded<P>,graph:&Graph<P>,system:&P,
+    ack:crate::commit_outcome::Acknowledged<crate::group_receipt::Publication<crate::ArenaLocation,W>>,
+    frame:crate::ArenaLocation, load:Load,
+    predecessor:&crate::delta_writer::DeltaPredecessor,totals:crate::checkpoint_totals::NodeTotals,
+    version:ObjectFormatVersion,scheme:crate::root_wire::Scheme,
+    Ghost(arena):Ghost<Seq<u8>>,Ghost(index):Ghost<Map<ObjectId,crate::ArenaLocation>>,
+    Ghost(journal):Ghost<Seq<u8>>,Ghost(journal_body):Ghost<Seq<u8>>,limit:u64,
+    Ghost(decode):Ghost<D>,Ghost(recode):Ghost<C>,Ghost(hash):Ghost<H>,
+    Ghost(rows):Ghost<Seq<crate::delta_mutation::Mutation>>,Ghost(expected):Ghost<Seq<u8>>,
+    inspected:Result<(),u8>,claimed:bool,listener:Option<u64>,
+    retired_id:u128,retired_sequence:u64,admissions:&[(u64,u128,u64,bool)],
+    recovery_failed:u8,missing:u8,no_listener:u8,
+) -> (out:Result<u64,u8>)
+    where P:Ord,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>,
+        H:Fn([u8;8],u64,&[u8])->[u8;32],
+        Load:Fn(&P,ObjectId)->Result<std::sync::Arc<ObjectRecord>,()>+Copy,
+    requires
+        recovered.journal@ matches Some((_,bytes)) && bytes==journal,
+        crate::hosted_journal_scan::recovered(recovered.history@,journal,recovered.end,limit,scheme,decode,recode,hash),
+        crate::hosted_recovered_roots::retained(recovered,arena,index,scheme),
+        obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
+        recovered.history@.contains_key(*system),
+        ack.binding().1==Some(crate::group_receipt::Publication::Journal(frame)),
+        recovered.history@[*system]==(ack.binding().0.binding().0,frame.offset),
+        frame.payload_len==journal_body.len(),frame.offset as int+52+frame.payload_len<=journal.len(),
+        journal.subrange(frame.offset as int,frame.offset as int+52+frame.payload_len)
+            ==crate::arena_frame::header_bytes(crate::arena_frame::ROOT_MAGIC,
+                crate::arena_frame::FRAME_VERSION,frame.payload_len,frame.checksum)+journal_body,
+        graph.selected.binding().2==recovered.history@[*system].0,
+        graph.links(*system,graph.selected.binding().1,graph.records@[graph.component],version),
+        graph.records@.dom().subset_of(recovered.records@.dom()),
+        forall|id:ObjectId| #[trigger] graph.records@.contains_key(id) ==> recovered.records@[id]==graph.records@[id],
+        forall|id:ObjectId| #[trigger] load.requires((system,id)),
+        forall|id:ObjectId,record:std::sync::Arc<ObjectRecord>|
+            graph.records@.contains_key(id) && #[trigger] load.ensures((system,id),Ok(record))
+            ==> crate::hosted_journal_history::media_record(arena,(id,index[id]),scheme,*record),
+        crate::delta_writer::encodes(graph.records@[graph.component],version,
+            predecessor.head,predecessor.depth,predecessor.bytes,rows,totals),
+        rows.len()==1,rows[0].key@==crate::hosted_mount_generation::mount_watermark_address(),
+        rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
+            && value@==expected && expected.len()==16,
+        (retired_id & 0x3fff_ffff_ffff_ffff) | (((retired_id >> 64) & 3) << 62)
+            == retired_sequence as u128,
+        crate::mount_watermark_codec::decoded_mount_watermark(expected) matches Some((_,watermark)),
+        retired_sequence <= crate::mount_watermark_codec::decoded_mount_watermark(expected).unwrap().1,
+        forall|i:int| 0<=i<admissions@.len() ==>
+            (#[trigger] admissions@[i]).0 > crate::mount_watermark_codec::decoded_mount_watermark(expected).unwrap().1
+            && ((admissions@[i].1 & 0x3fff_ffff_ffff_ffff)
+                | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
+    ensures out == Err(recovery_failed) || out == match inspected {
+        Err(error) => Err(error),
+        Ok(()) => if claimed && listener.is_some() { Err(missing) } else { Err(no_listener) },
+    },
+{
+    let watermark=read_acknowledged_system_watermark::<P,D,C,H,Load,W>(
+        recovered,graph,system,ack,frame,load,predecessor,totals,version,scheme,
+        Ghost(arena),Ghost(index),Ghost(journal),Ghost(journal_body),limit,
+        Ghost(decode),Ghost(recode),Ghost(hash),Ghost(rows),Ghost(expected),
+    );
+    let sequence=match watermark {
+        Ok((_,sequence)) => sequence,
+        Err(()) => return Err(recovery_failed),
+    };
+    crate::hosted_mount_boot_recovery::fresh_mount_ingress_denies_retired_sync(
+        Ok(sequence),inspected,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,
+    )
+}
+
 proof fn reread_retained_record_at<P: Ord>(
     recovered: &crate::hosted_recovered_roots::Loaded<P>, image: &Seq<u8>,
     index: &Map<ObjectId, crate::ArenaLocation>, scheme: crate::root_wire::Scheme,

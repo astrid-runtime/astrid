@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "first post-restart mount lookup substitutes an unverified watermark",
+            Path("verification/hosted_kv_root_publication.rs"),
+            lambda text: replace_once(
+                text,
+                "        Ok(sequence),inspected,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,",
+                "        Ok(0),inspected,claimed,listener,retired_id,retired_sequence,admissions,missing,no_listener,",
+            ),
+        ),
+        (
             "cold mount watermark reads the acknowledged frame without binding it to the System owner",
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(
