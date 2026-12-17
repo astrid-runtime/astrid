@@ -799,6 +799,12 @@ def consumer_defects():
         lambda s: replace_once(s, "    hash.add(&crate::storage_words::little_endian(logical));\n", ""),
     )
     yield (
+        "volume native write installation loses the selected logical address",
+        Path("verification/hosted_volume_append_crash.rs"),
+        lambda s: replace_once(s, "            install.ensures((logical,end,expected.offset,length),Ok(()))",
+                               "            install.ensures((0u64,end,expected.offset,length),Ok(()))"),
+    )
+    yield (
         "volume write installer is called at a different physical location",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
         lambda s: replace_once(s, "    let result=install(span);", "    let result=install(PayloadSpan {offset:0,length:span.length});"),

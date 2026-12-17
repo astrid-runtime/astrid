@@ -477,6 +477,35 @@ pub(crate) fn authenticate_recovered_write<M,H,E,V,F,O>(
     }
 }
 
+/// Compose the native installation wrapper with the checked logical bounds
+/// contract of its callback, preserving the physical span and predecessor length.
+proof fn native_write_installation_coordinates<E,F,O,W,M>(
+    expected:crate::hosted_volume_footer::PayloadSpan,
+    authenticated:crate::hosted_volume_footer::AuthenticatedWrite,has_buffered:bool,
+    old_length:u64,logical:u64,install:F,overflow:O,write:W,map_error:M,
+)
+    where F:FnOnce(u64,u64,u64,u64)->Result<(),E>, O:FnOnce()->E,
+        W:FnOnce(crate::hosted_volume_footer::PayloadSpan)->Result<(),E>,
+        M:FnOnce(crate::hosted_volume_footer::TailWriteSpanError)->E,
+    requires crate::hosted_volume_footer::install_authenticated_write.ensures(
+            (expected,authenticated,has_buffered,write,map_error),Ok(())),
+        forall|span:crate::hosted_volume_footer::PayloadSpan|
+            #[trigger] write.ensures((span,),Ok(())) ==>
+                crate::hosted_volume_region_create::apply_recovered_write.ensures(
+                    (old_length,logical,span,overflow,install),Ok(())),
+    ensures expected==authenticated.span_spec() && expected.length>0 && !has_buffered,
+        logical as int+expected.length<=u64::MAX,
+        ({
+            let end=(logical as int+expected.length) as u64;
+            let length=if old_length>end {old_length} else {end};
+            install.ensures((logical,end,expected.offset,length),Ok(()))
+        }),
+{
+    assert(write.ensures((expected,),Ok(())));
+    assert(crate::hosted_volume_region_create::apply_recovered_write.ensures(
+        (old_length,logical,expected,overflow,install),Ok(())));
+}
+
 /// Relate the authenticated stream used by the installer to the same
 /// record observation used for buffered replay.
 proof fn streamed_write_installation_observation<M:Media,H,E,V,F>(
