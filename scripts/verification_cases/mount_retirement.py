@@ -8,6 +8,14 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount watermark does not compare the observed namespace",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text, "    if observed.namespace != requested_namespace || requested_namespace >= (1u64 << 58) {",
+                "    if requested_namespace >= (1u64 << 58) {",
+            ),
+        ),
+        (
             "native boot ignores a failed projection inspection",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(

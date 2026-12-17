@@ -87,6 +87,51 @@ fn reserve_mount_sequence<E, Commit>(
     Ok(Some((next, mount_namespaced_uuid(next, namespace))))
 }
 
+// The durable observation carries its namespace together with its watermark.
+// CAS compares the whole observation so a namespace replacement cannot
+// authorize issuance with a stale watermark read under another namespace.
+#[derive(Clone, Copy)]
+struct MountWatermark {
+    namespace: u64,
+    sequence: u64,
+}
+
+fn reserve_observed_mount_watermark<E, Commit>(
+    observed: MountWatermark, requested_namespace: u64, rejected: E, exhausted: E, commit: Commit,
+) -> (out: Result<Option<(u64, u128)>, E>)
+    where Commit: FnOnce(MountWatermark, MountWatermark) -> Result<bool, E>,
+    requires
+        observed.namespace == requested_namespace && requested_namespace < (1u64 << 58)
+            && observed.sequence < u64::MAX
+            ==> commit.requires((observed, MountWatermark {
+                namespace: requested_namespace, sequence: (observed.sequence + 1) as u64,
+            })),
+    ensures
+        (observed.namespace != requested_namespace || requested_namespace >= (1u64 << 58))
+            ==> out == Err(rejected),
+        out matches Ok(Some((next, wire))) ==> {
+            &&& observed.namespace == requested_namespace
+            &&& next as int == observed.sequence as int + 1
+            &&& commit.ensures((observed, MountWatermark {
+                namespace: requested_namespace, sequence: next,
+            }), Ok(true))
+            &&& (((wire >> 80) << 10) | ((wire >> 66) & 0x3ff)) == requested_namespace as u128
+        },
+{
+    if observed.namespace != requested_namespace || requested_namespace >= (1u64 << 58) {
+        return Err(rejected);
+    }
+    let commit_record = |before: u64, after: u64| -> (result: Result<bool, E>)
+        requires before == observed.sequence, after as int == before as int + 1,
+        ensures commit.ensures((observed, MountWatermark {
+            namespace: requested_namespace, sequence: after,
+        }), result),
+    {
+        commit(observed, MountWatermark { namespace: requested_namespace, sequence: after })
+    };
+    reserve_mount_sequence(observed.sequence, requested_namespace, exhausted, commit_record)
+}
+
 // If recovery retains at least the last committed watermark, both the
 // old acknowledged UUID and any legacy UUID v4 differ from the new ID.
 proof fn acknowledged_mount_id_cannot_recur(
