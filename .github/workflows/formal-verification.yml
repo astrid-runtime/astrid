@@ -113,8 +113,18 @@ jobs:
         run: |
           test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
             python3 scripts/ci/cargo_test_executable.py astrid_kernel)
-          required=(
+          outside_mount_suite=(
+            "runtime_work::tests::synchronous_reply_poll_holds_work_gate_until_it_returns"
             "kernel_router::admin::storage_mount_handlers::tests::read_authority_inspects_but_cannot_manage_another_lease"
+            "kernel_router::admin::storage_mount_handlers::tests::revoke_rejects_a_changed_requester_even_with_cross_owner_write_authority"
+            "kernel_router::admin::storage_mount_handlers::tests::owner_revoke_reports_cleanup_failure_then_confirms_removal"
+          )
+          required=(
+            "${outside_mount_suite[@]}"
+            "storage_mount::tests::shutdown_tests::aborting_a_queued_mount_worker_releases_its_lock_and_permit"
+            "storage_mount::tests::shutdown_tests::dropping_the_queued_waiter_retains_the_permit_until_the_sealed_worker_exits"
+            "storage_mount::tests::shutdown_tests::mount_worker_unwind_releases_resources_before_drain"
+            "storage_mount::tests::callback_revocation_tests::revoke_drains_administrative_sync_after_its_waiter_is_cancelled"
             "storage_mount::process_broker::pending_mount::tests::claiming_a_mount_releases_only_its_own_shutdown_admission"
             "storage_mount::process_broker::pending_mount::tests::cleanup_channel_transfers_or_returns_the_original_custody"
             "storage_mount::process_broker::pending_mount::tests::cleanup_runtime_start_failure_keeps_fallback_counted"
@@ -131,7 +141,6 @@ jobs:
             "storage_mount::process_broker::process_cleanup::tests::cleanup_retries_after_failed_root_removal"
             "storage_mount::process_broker::process_cleanup::tests::failed_fleet_stop_keeps_all_projection_leases_for_retry"
             "storage_mount::process_broker::pending_mount::tests::undelivered_mount_cleanup_survives_owning_runtime_drop"
-            "runtime_work::tests::synchronous_reply_poll_holds_work_gate_until_it_returns"
             "storage_mount::expiry::tests::reply_poll_holds_the_deadline_lock_and_never_renews_it"
             "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_pending_mount_refusal_flush"
             "storage_mount::tests::callback_revocation_tests::expiry_refuses_to_resume_a_partial_mount_refusal"
@@ -154,10 +163,9 @@ jobs:
             fi
           done
           cargo test --locked -p astrid-kernel --lib storage_mount::
-          cargo test --locked -p astrid-kernel --lib -- \
-            --exact runtime_work::tests::synchronous_reply_poll_holds_work_gate_until_it_returns
-          cargo test --locked -p astrid-kernel --lib -- \
-            --exact kernel_router::admin::storage_mount_handlers::tests::read_authority_inspects_but_cannot_manage_another_lease
+          for test in "${outside_mount_suite[@]}"; do
+            "$test_binary" --exact "$test"
+          done
 
       - name: Check projection cleanup across worker handoff
         run: |
