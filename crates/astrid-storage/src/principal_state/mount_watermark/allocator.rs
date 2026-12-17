@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use astrid_core::dirs::AstridHome;
 use astrid_core::platform_fs::{DirectoryIdentity, private_directory_identity};
 use astrid_core::storage_provider::StorageMountId;
 
@@ -13,7 +14,7 @@ pub struct NativeMountAllocator {
     store: RuntimePrincipalStore,
     registry_root: PathBuf,
     registry_identity: DirectoryIdentity,
-    owner_path: PathBuf,
+    home: AstridHome,
     owner: DirectoryIdentity,
 }
 
@@ -26,24 +27,27 @@ impl NativeMountAllocator {
     pub async fn open(
         store: RuntimePrincipalStore,
         registry_root: &Path,
-        owner_path: &Path,
+        home: &AstridHome,
     ) -> StorageResult<Self> {
         let registry = registry_root.to_owned();
-        let path = owner_path.to_owned();
+        let admitted_home = home.clone();
+        let admitted_store = store.clone();
         let (registry_identity, owner) = tokio::task::spawn_blocking(move || {
-            Ok::<_, std::io::Error>((
-                MountNamespaceRegistry::open(&registry)?.identity(),
-                private_directory_identity(&path)?,
+            admitted_store.require_volume_binding(&admitted_home)?;
+            Ok::<_, StorageError>((
+                MountNamespaceRegistry::open(&registry)
+                    .map_err(storage_error)?
+                    .identity(),
+                private_directory_identity(admitted_home.root()).map_err(storage_error)?,
             ))
         })
         .await
-        .map_err(storage_error)?
-        .map_err(storage_error)?;
+        .map_err(storage_error)??;
         Ok(Self {
             store,
             registry_root: registry_root.to_owned(),
             registry_identity,
-            owner_path: owner_path.to_owned(),
+            home: home.clone(),
             owner,
         })
     }
@@ -61,23 +65,34 @@ impl NativeMountAllocator {
         }
         let registry = self.registry_root.clone();
         let registry_identity = self.registry_identity;
-        let path = self.owner_path.clone();
+        let home = self.home.clone();
+        let store = self.store.clone();
         let owner = self.owner;
         tokio::task::spawn_blocking(move || {
-            require_owner(&path, owner)?;
-            let registry = MountNamespaceRegistry::open(&registry)?;
-            registry.require_identity(registry_identity)?;
-            registry.claim(candidate, owner)
+            store.require_volume_binding(&home)?;
+            require_owner(home.root(), owner).map_err(storage_error)?;
+            let registry = MountNamespaceRegistry::open(&registry).map_err(storage_error)?;
+            registry
+                .require_identity(registry_identity)
+                .map_err(storage_error)?;
+            registry.claim(candidate, owner).map_err(storage_error)
         })
         .await
-        .map_err(storage_error)?
-        .map_err(storage_error)?;
+        .map_err(storage_error)??;
         if !self.store.initialize_mount_watermark(candidate).await? {
             return Err(StorageError::Internal(
                 "mount namespace was initialized concurrently".to_owned(),
             ));
         }
         Ok(())
+    }
+
+    /// Return whether the store has a persisted namespace.
+    ///
+    /// # Errors
+    /// Returns a store or record validation error.
+    pub async fn is_enrolled(&self) -> StorageResult<bool> {
+        Ok(self.store.mount_watermark().await?.is_some())
     }
 
     /// Reserve an ID after checking the exact native namespace and store binding.
@@ -92,17 +107,20 @@ impl NativeMountAllocator {
             })?;
             let registry = self.registry_root.clone();
             let registry_identity = self.registry_identity;
-            let path = self.owner_path.clone();
+            let home = self.home.clone();
+            let store = self.store.clone();
             let owner = self.owner;
             tokio::task::spawn_blocking(move || {
-                require_owner(&path, owner)?;
-                let registry = MountNamespaceRegistry::open(&registry)?;
-                registry.require_identity(registry_identity)?;
-                registry.verify(observed, owner)
+                store.require_volume_binding(&home)?;
+                require_owner(home.root(), owner).map_err(storage_error)?;
+                let registry = MountNamespaceRegistry::open(&registry).map_err(storage_error)?;
+                registry
+                    .require_identity(registry_identity)
+                    .map_err(storage_error)?;
+                registry.verify(observed, owner).map_err(storage_error)
             })
             .await
-            .map_err(storage_error)?
-            .map_err(storage_error)?;
+            .map_err(storage_error)??;
             if let Some(next) = self.store.advance_mount_watermark(observed).await? {
                 return Ok(encode_mount_id(next));
             }

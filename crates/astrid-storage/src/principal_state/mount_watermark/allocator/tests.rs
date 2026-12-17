@@ -14,7 +14,7 @@ async fn native_mount_allocator_retains_sequence_and_owner_across_reopen() {
     let store = open_runtime_principal_store(&home, unlimited_quota())
         .await
         .unwrap();
-    let allocator = NativeMountAllocator::open(store, &registry, home.root())
+    let allocator = NativeMountAllocator::open(store, &registry, &home)
         .await
         .unwrap();
 
@@ -27,11 +27,13 @@ async fn native_mount_allocator_retains_sequence_and_owner_across_reopen() {
     let store = open_runtime_principal_store(&home, unlimited_quota())
         .await
         .unwrap();
-    let wrong = NativeMountAllocator::open(store.clone(), &registry, &different_owner)
-        .await
-        .unwrap();
-    assert!(wrong.reserve().await.is_err());
-    let allocator = NativeMountAllocator::open(store, &registry, home.root())
+    let different_home = AstridHome::from_path(different_owner);
+    assert!(
+        NativeMountAllocator::open(store.clone(), &registry, &different_home)
+            .await
+            .is_err()
+    );
+    let allocator = NativeMountAllocator::open(store, &registry, &home)
         .await
         .unwrap();
     let second = allocator.reserve().await.unwrap();
