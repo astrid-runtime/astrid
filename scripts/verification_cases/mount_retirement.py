@@ -123,7 +123,7 @@ def defects():
             lambda text: replace_once(
                 text,
                 "            version, identify, pending, published, receipt,",
-                "            version, identify, pending, published, prior,",
+                "            version, identify, pending, published, RootState { commit: prior.commit, ..receipt },",
             ),
         ),
         (
