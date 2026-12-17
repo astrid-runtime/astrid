@@ -12,7 +12,7 @@ async fn production_row(
 ) -> astrid_audit::AuditEntry {
     use astrid_audit::AuditAction;
     use astrid_events::{ipc::Topic, kernel_api::AdminKernelRequest};
-    crate::kernel_router::admin::handle_admin_request(
+    Box::pin(crate::kernel_router::admin::handle_admin_request(
         kernel,
         Topic::from_raw("astrid.v1.admin.quota.set"),
         caller.clone().into(),
@@ -24,7 +24,7 @@ async fn production_row(
                 quotas,
             },
         },
-    )
+    ))
     .await;
     let rows: Vec<_> = kernel
         .audit_log
