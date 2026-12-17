@@ -760,6 +760,32 @@ fn read_reclaimed_window_from_media<M:crate::hosted_volume_reclaim_region::Exten
     out
 }
 
+/// Read a journal and arena range through the rebuilt image's exact
+/// certified extent for each region. Both reads use the same selected media.
+fn read_reclaimed_journal_and_arena<M:crate::hosted_volume_reclaim_region::ExtentInput>(
+    media:&M, journal:(u64,u64,u64,u64), arena:(u64,u64,u64,u64),
+    journal_out:&mut [u8], arena_out:&mut [u8],
+    Ghost(bytes):Ghost<JournalRegions>,
+) -> (out:Result<(),crate::hosted_volume_reclaim_region::CopyExtentError<M::Error>>)
+    requires
+        0<journal.1, journal.2<=journal.3<=journal.1,
+        old(journal_out).len()==journal.3 as int-journal.2,
+        journal.0 as int+journal.1<=media.image().len(),
+        bytes.journal==media.image().subrange(journal.0 as int,journal.0 as int+journal.1),
+        0<arena.1, arena.2<=arena.3<=arena.1,
+        old(arena_out).len()==arena.3 as int-arena.2,
+        arena.0 as int+arena.1<=media.image().len(),
+        bytes.arena==media.image().subrange(arena.0 as int,arena.0 as int+arena.1),
+    ensures out.is_ok() ==>
+        final(journal_out)@==bytes.journal.subrange(journal.2 as int,journal.3 as int)
+            && final(arena_out)@==bytes.arena.subrange(arena.2 as int,arena.3 as int),
+{
+    read_reclaimed_window_from_media(media,journal.0,journal.1,journal.2,journal.3,
+        journal_out,Ghost(bytes.journal))?;
+    read_reclaimed_window_from_media(media,arena.0,arena.1,arena.2,arena.3,
+        arena_out,Ghost(bytes.arena))
+}
+
 /// Compose the production copy decision and destination extent with full
 /// readback from the stable rebuilt image for one visited region.
 pub(crate) fn readback_copied_region<K,S,E,C>(
