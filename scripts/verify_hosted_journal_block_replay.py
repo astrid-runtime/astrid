@@ -20,6 +20,8 @@ AFTER = "astrid-acknowledged"
 RECLAIMED = "astrid-reclaimed"
 TORN_FOOTER = "astrid-torn-footer"
 REPAIRED = "astrid-repaired"
+WAL_PUBLISHED = "astrid-wal-published"
+WAL_RETIRED = "astrid-wal-retired"
 
 
 def run(*args, **kwargs):
@@ -78,7 +80,7 @@ def fixture(binary, mountpoint, phase):
         raise RuntimeError(f"{phase} returned {result.returncode}, expected {expected}")
 
 
-def trace_limits(replay_log, trace):
+def trace_limits(replay_log, trace, scenario):
     """Return inclusive limits for a replay that starts at entry zero."""
     def find(*flags):
         result = output(replay_log, "--log", trace, "--find", *flags)
@@ -87,6 +89,17 @@ def trace_limits(replay_log, trace):
         return int(result.split("@", 1)[0])
 
     before = find("--end-mark", BEFORE)
+    if scenario == "retained-wal":
+        published = find("--end-mark", WAL_PUBLISHED)
+        retired = find("--end-mark", WAL_RETIRED)
+        if published <= before + 1 or retired <= published + 1:
+            raise RuntimeError("trace must contain WAL publication and retirement writes")
+        yield "seed", "before", before + 1
+        for entry in range(before + 1, published):
+            yield "wal-publication", "wal-during-publish", entry + 1
+        for entry in range(published, retired + 1):
+            yield "wal-retirement", "wal-after-publish", entry + 1
+        return
     after = find("--end-mark", AFTER)
     reclaimed = find("--end-mark", RECLAIMED)
     torn_footer = find("--end-mark", TORN_FOOTER)
@@ -139,7 +152,7 @@ def sparse_file(path, size):
         file.truncate(size)
 
 
-def qualify(binary, replay_log, trace, scratch):
+def qualify(binary, replay_log, trace, scratch, scenario):
     source = scratch / "source.img"
     copy = scratch / "replay.img"
     mountpoint = scratch / "mount"
@@ -156,19 +169,25 @@ def qualify(binary, replay_log, trace, scratch):
                 fixture(binary, mountpoint, "seed")
                 run("sync", "-f", mountpoint)
                 run("dmsetup", "message", name, "0", "mark", BEFORE)
-                fixture(binary, mountpoint, "append")
-                run("dmsetup", "message", name, "0", "mark", AFTER)
-                fixture(binary, mountpoint, "reclaim")
-                run("dmsetup", "message", name, "0", "mark", RECLAIMED)
-                fixture(binary, mountpoint, "tear-footer")
-                run("dmsetup", "message", name, "0", "mark", TORN_FOOTER)
-                fixture(binary, mountpoint, "after")
-                run("sync", "-f", mountpoint)
-                run("dmsetup", "message", name, "0", "mark", REPAIRED)
+                if scenario == "retained-wal":
+                    fixture(binary, mountpoint, "wal-cut-published")
+                    run("dmsetup", "message", name, "0", "mark", WAL_PUBLISHED)
+                    fixture(binary, mountpoint, "wal-cut-after-retirement")
+                    run("dmsetup", "message", name, "0", "mark", WAL_RETIRED)
+                else:
+                    fixture(binary, mountpoint, "append")
+                    run("dmsetup", "message", name, "0", "mark", AFTER)
+                    fixture(binary, mountpoint, "reclaim")
+                    run("dmsetup", "message", name, "0", "mark", RECLAIMED)
+                    fixture(binary, mountpoint, "tear-footer")
+                    run("dmsetup", "message", name, "0", "mark", TORN_FOOTER)
+                    fixture(binary, mountpoint, "after")
+                    run("sync", "-f", mountpoint)
+                    run("dmsetup", "message", name, "0", "mark", REPAIRED)
 
     run(replay_log, "--log", trace)
     completed = []
-    for phase, expectation, limit in trace_limits(replay_log, trace):
+    for phase, expectation, limit in trace_limits(replay_log, trace, scenario):
         print(f"Replay through entry {limit - 1}: {phase}, expect {expectation}", flush=True)
         sparse_file(copy, source.stat().st_size)
         try:
@@ -200,11 +219,13 @@ def evidence_digest(path):
         return file_digest(file, "sha256").hexdigest()
 
 
-def check_coverage(replay_log, trace, report):
+def check_coverage(replay_log, trace, report, scenario):
+    if report.get("scenario", "default") != scenario:
+        raise RuntimeError("coverage report identifies a different crash scenario")
     # Check against the retained trace, not the report's own counts.
     expected = [
         {"entry": limit - 1, "phase": phase, "expectation": expectation}
-        for phase, expectation, limit in trace_limits(replay_log, trace)
+        for phase, expectation, limit in trace_limits(replay_log, trace, scenario)
     ]
     if report["trace_sha256"] != evidence_digest(trace):
         raise RuntimeError("coverage report identifies a different block trace")
@@ -222,6 +243,7 @@ def main():
     parser.add_argument("replay_log", type=Path)
     parser.add_argument("trace_output", type=Path, help="new file for the retained trace")
     parser.add_argument("--check-coverage", type=Path, metavar="REPORT")
+    parser.add_argument("--scenario", choices=("default", "retained-wal"), default="default")
     args = parser.parse_args()
     if args.check_coverage is not None:
         report = json.loads(args.check_coverage.read_text())
@@ -229,7 +251,7 @@ def main():
             raise RuntimeError("coverage report identifies a different test binary")
         if report["replay_tool_sha256"] != evidence_digest(args.replay_log):
             raise RuntimeError("coverage report identifies a different replay tool")
-        check_coverage(args.replay_log, args.trace_output, report)
+        check_coverage(args.replay_log, args.trace_output, report, args.scenario)
         print(f"Verified crash replay artifact coverage: {report['counts']}", flush=True)
         return
     if not hasattr(os, "uname") or os.uname().sysname != "Linux" or os.geteuid() != 0:
@@ -244,10 +266,11 @@ def main():
     run("uname", "-srmo")
     sparse_file(trace, 256 * MIB)
     with tempfile.TemporaryDirectory(prefix="astrid-block-") as scratch:
-        completed = qualify(binary, replay_log, trace, Path(scratch))
+        completed = qualify(binary, replay_log, trace, Path(scratch), args.scenario)
     report = {
         "kernel": os.uname().release,
         "filesystem": "ext4",
+        "scenario": args.scenario,
         "trace_sha256": evidence_digest(trace),
         "test_binary_sha256": evidence_digest(binary),
         "replay_tool_sha256": evidence_digest(replay_log),
@@ -255,7 +278,7 @@ def main():
         "counts": dict(Counter(case["phase"] for case in completed)),
         "cases": completed,
     }
-    check_coverage(replay_log, trace, report)
+    check_coverage(replay_log, trace, report, args.scenario)
     with trace.with_name(f"{trace.name}.coverage.json").open("x") as file:
         json.dump(report, file, indent=2)
         file.write("\n")

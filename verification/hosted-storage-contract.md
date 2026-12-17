@@ -15,7 +15,15 @@ bytes is a separate premise.
 The Linux formal workflow explicitly discovers and runs legacy-WAL
 replay under the default writer policy, the process-exit recovery
 matrix, and the synthetic retirement publication prefixes. The
-separate ext4 workload exercises the default journal writer.
+ext4 block replay captures separate traces for the default journal and
+retained WAL scenarios. The WAL scenario replays every logged prefix
+from the seed through acknowledged WAL publication and retirement.
+Before publication it allows either complete root. From the publication
+marker forward it requires the successor and its referenced data,
+preserves the unrelated owner's root, and checks WAL retirement on
+two cold reopens. Each report names its scenario and hashes its
+trace and executables. This supplies finite workload evidence for the
+recorded ext4 deployment.
 
 
 ### Native persistence assumptions for hosted reclaim

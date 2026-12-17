@@ -379,22 +379,7 @@ fn hosted_default_journal_block_replay() {
     let path = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_VOLUME").unwrap();
     let path = std::path::Path::new(&path);
     let phase = std::env::var("ASTRID_TEST_BLOCK_REPLAY_PHASE").unwrap();
-    match phase.as_str() {
-        "seed" => assert!(!path.exists(), "seed requires a fresh volume"),
-        "append"
-        | "reclaim"
-        | "before"
-        | "during"
-        | "after"
-        | "tear-footer"
-        | "interrupt-repair"
-        | "interrupt-repair-after-write"
-        | "reopen-settled" => {
-            assert!(path.is_file(), "the acknowledged volume name must survive");
-        },
-        _ => panic!("invalid block replay phase: {phase}"),
-    }
-    if run_block_replay_interruption(path, &phase) {
+    if prepare_block_replay_phase(path, &phase) {
         return;
     }
     if phase == "reopen-settled" {
@@ -403,9 +388,8 @@ fn hosted_default_journal_block_replay() {
         }));
     }
     let volume = match phase.as_str() {
-        "before" | "during" | "after" | "reopen-settled" => {
-            HostedFileVolume::open_existing_canonical(path).unwrap()
-        },
+        "before" | "during" | "after" | "reopen-settled" | "wal-during-publish"
+        | "wal-after-publish" => HostedFileVolume::open_existing_canonical(path).unwrap(),
         _ => HostedFileVolume::open(path).unwrap(),
     };
     let engine = DurableEngine::open_volume(
@@ -419,6 +403,7 @@ fn hosted_default_journal_block_replay() {
     let owner = "alice".to_owned();
     let peer = "bob".to_owned();
     let (previous_id, seed) = kv_transaction(&owner, None, b"acknowledged");
+    let wal_replay = phase.starts_with("wal-");
     let (peer_id, peer_seed) = kv_transaction(&peer, None, b"separate owner");
 
     if phase == "seed" {
@@ -431,7 +416,12 @@ fn hosted_default_journal_block_replay() {
         generation: RootGeneration::new(0),
         commit: previous_id,
     };
-    let (next_id, transaction) = kv_transaction(&owner, Some(previous), b"new root");
+    let successor_value: &[u8] = if wal_replay {
+        b"after process cut"
+    } else {
+        b"new root"
+    };
+    let (next_id, transaction) = kv_transaction(&owner, Some(previous), successor_value);
     let next = RootState {
         generation: previous.generation.checked_next().unwrap(),
         commit: next_id,
@@ -446,15 +436,15 @@ fn hosted_default_journal_block_replay() {
             std::process::exit(PROCESS_CUT_EXIT);
         },
         "before" => assert_eq!(selected, previous),
-        "during" => assert!(selected == previous || selected == next),
-        "reclaim" | "after" | "reopen-settled" => assert_eq!(selected, next),
+        "during" | "wal-during-publish" => assert!(selected == previous || selected == next),
+        "wal-after-publish" | "reclaim" | "after" | "reopen-settled" => assert_eq!(selected, next),
         _ => unreachable!("validated before opening the volume"),
     }
     let peer_state = engine.root(&peer).unwrap().unwrap();
     assert_eq!(peer_state.generation, previous.generation);
     assert_eq!(peer_state.commit, peer_id);
     let expected: &[u8] = if selected == next {
-        b"new root"
+        successor_value
     } else {
         b"acknowledged"
     };
@@ -467,10 +457,47 @@ fn hosted_default_journal_block_replay() {
         assert_ne!(predecessor, same_file::Handle::from_path(path).unwrap());
         std::process::exit(PROCESS_CUT_EXIT);
     }
+    if wal_replay {
+        match volume.region_len(&VolumeRegion::new(WAL_FILE).unwrap()) {
+            Ok(len) => assert_eq!(len, 0),
+            Err(error)
+                if phase == "wal-during-publish"
+                    && error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => panic!("read WAL after recovery: {error}"),
+        }
+    }
     volume.finish_canonical_recovery().unwrap();
     if phase == "reopen-settled" {
         BEFORE_FOOTER_TEST_HOOK.set(None);
     }
+}
+
+#[cfg(unix)]
+fn prepare_block_replay_phase(path: &std::path::Path, phase: &str) -> bool {
+    if let Some(mode) = phase.strip_prefix("wal-cut-") {
+        assert!(path.is_file(), "the acknowledged volume name must survive");
+        assert!(matches!(mode, "published" | "after-retirement"));
+        run_hosted_wal_process_cut(path, mode);
+        return true;
+    }
+    match phase {
+        "seed" => assert!(!path.exists(), "seed requires a fresh volume"),
+        "append"
+        | "reclaim"
+        | "before"
+        | "during"
+        | "after"
+        | "tear-footer"
+        | "interrupt-repair"
+        | "interrupt-repair-after-write"
+        | "reopen-settled"
+        | "wal-during-publish"
+        | "wal-after-publish" => {
+            assert!(path.is_file(), "the acknowledged volume name must survive");
+        },
+        _ => panic!("invalid block replay phase: {phase}"),
+    }
+    run_block_replay_interruption(path, phase)
 }
 
 #[cfg(unix)]

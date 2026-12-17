@@ -420,7 +420,11 @@ jobs:
             "$prefix" --ignored --nocapture --test-threads=1
 
   linux-journal-block-replay:
-    name: Replay hosted journal block cuts on ext4
+    name: Replay hosted journal block cuts on ext4 (${{ matrix.scenario }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [default, retained-wal]
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     env:
@@ -461,6 +465,8 @@ jobs:
           cc -O2 -o replay-log replay-log.c log-writes.c
 
       - name: Capture and check durability trace
+        env:
+          JOURNAL_REPLAY_SCENARIO: ${{ matrix.scenario }}
         run: |
           test_binary=$(cargo test --locked -p astrid-storage --lib --no-run --message-format=json |
             python3 scripts/ci/cargo_test_executable.py astrid_storage)
@@ -468,19 +474,19 @@ jobs:
           mkdir "$RUNNER_TEMP/journal-replay-evidence"
           sudo python3 scripts/verify_hosted_journal_block_replay.py \
             "$test_binary" "$RUNNER_TEMP/journal-replay-tool/replay-log" \
-            "$RUNNER_TEMP/journal-replay-evidence/trace.img" \
+            "$RUNNER_TEMP/journal-replay-evidence/trace.img" --scenario "$JOURNAL_REPLAY_SCENARIO" \
             2>&1 | tee "$RUNNER_TEMP/journal-replay-evidence/replay.log"
 
           python3 scripts/verify_hosted_journal_block_replay.py \
             "$test_binary" "$RUNNER_TEMP/journal-replay-tool/replay-log" \
-            "$RUNNER_TEMP/journal-replay-evidence/trace.img" \
+            "$RUNNER_TEMP/journal-replay-evidence/trace.img" --scenario "$JOURNAL_REPLAY_SCENARIO" \
             --check-coverage "$RUNNER_TEMP/journal-replay-evidence/trace.img.coverage.json"
 
       - name: Retain journal replay evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: journal-block-replay
+          name: journal-block-replay-${{ matrix.scenario }}
           path: ${{ runner.temp }}/journal-replay-evidence
           retention-days: 7
           if-no-files-found: ignore
