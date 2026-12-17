@@ -12,8 +12,10 @@ def defects():
             Path("verification/hosted_recovered_roots.rs"),
             lambda text: replace_once(
                 text,
-                "    let commit = recovered.history@[owner].0.commit;",
-                "    let commit = state;",
+                "    let commit = recovered.history@[owner].0.commit;\n"
+                "    let nodes = choose|nodes:Set<ObjectId>|",
+                "    let commit = state;\n"
+                "    let nodes = choose|nodes:Set<ObjectId>|",
             ),
         ),
         (
