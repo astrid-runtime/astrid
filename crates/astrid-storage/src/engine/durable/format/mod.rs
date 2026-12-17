@@ -432,24 +432,6 @@ pub(super) fn batch_error(error: super::arena_frame::BatchError<io::Error>) -> D
     }
 }
 
-pub(super) fn prepare_frame_batch<T: AsRef<[u8]>, F: DurableIo>(
-    file: &mut F,
-    magic: [u8; 8],
-    payloads: &[T],
-) -> Result<(Vec<u8>, Vec<ArenaLocation>), DurableError> {
-    let buffers = allocate_frame_batch(payloads)?;
-    super::arena_frame::prepare_at_end(
-        file,
-        payloads,
-        AsRef::as_ref,
-        frame_checksum,
-        magic,
-        FRAME_VERSION,
-        buffers,
-    )
-    .map_err(batch_error)
-}
-
 pub(super) fn allocate_frame_batch<T: AsRef<[u8]>>(
     payloads: &[T],
 ) -> Result<(Vec<u8>, Vec<ArenaLocation>), DurableError> {

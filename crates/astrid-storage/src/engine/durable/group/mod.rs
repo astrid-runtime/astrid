@@ -765,14 +765,25 @@ where
         let journals =
             super::frontier::journals(accepted, |entry| entry.prepared.root.journal().as_slice());
         let publication_started = Instant::now();
-        let (encoded, _) =
-            super::format::prepare_frame_batch(&mut files.roots, ROOT_MAGIC, &journals)?;
+        let buffers = super::format::allocate_frame_batch(&journals)?;
         let mut journal = RootJournalBatch {
             file: &mut files.roots,
             accepted,
             publication_started,
         };
-        let receipt = super::frontier::persist_journal(&mut journal, &encoded)?;
+        let receipt = super::frontier::persist_root_batch(
+            &mut journal,
+            &journals,
+            ROOT_MAGIC,
+            super::format::frame_checksum,
+            buffers,
+            |error| match error {
+                super::arena_frame::BatchError::Seek(error)
+                | super::arena_frame::BatchError::Write(error) => error,
+                super::arena_frame::BatchError::Overflow => DurableError::EncodingOverflow,
+            },
+            |payload| payload,
+        )?;
         self.fail_if(FaultPoint::AfterRootCas)?;
         Ok(receipt)
     }
@@ -865,6 +876,21 @@ impl<P: Ord> super::frontier::JournalSink for RootJournalBatch<'_, P> {
             .map_err(|source| io_error("flush grouped root-journal frames", source))?;
         record_group(self.accepted, ProjectionPhase::Flush, started);
         Ok(scope)
+    }
+}
+
+impl<P: Ord> super::arena_frame::BatchFile for RootJournalBatch<'_, P> {
+    type Error = DurableError;
+
+    fn seek_end(&mut self) -> Result<u64, DurableError> {
+        use std::io::{Seek, SeekFrom};
+        self.file
+            .seek(SeekFrom::End(0))
+            .map_err(|source| io_error("seek durable batch append", source))
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), DurableError> {
+        super::frontier::JournalSink::write_batch(self, bytes)
     }
 }
 

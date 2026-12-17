@@ -1,4 +1,5 @@
 //! Keep each accepted group and its persistence result together through publication.
+use super::arena_frame::{self, ArenaLocation, BatchError, BatchFile, FRAME_VERSION};
 use vstd::prelude::*;
 
 verus! {
@@ -158,6 +159,55 @@ pub(super) fn persist_journal<S:JournalSink>(sink:&mut S,bytes:&[u8]) -> (out:Re
 {
     sink.write_batch(bytes)?;
     sink.flush_batch()
+}
+
+/// Frame and flush the selected root payloads on one positioned journal handle.
+pub(super) fn persist_root_batch<'a,S,H,Error,Select>(
+    sink:&mut S,payloads:&'a [&'a [u8]],magic:[u8;8],hash:H,
+    buffers:(Vec<u8>,Vec<ArenaLocation>),map_error:Error,select:Select,
+) -> (out:Result<JournalFlush<S::Container>,<S as JournalSink>::Error>)
+    where S:JournalSink+BatchFile<Error=<S as JournalSink>::Error>,
+        H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
+        Select:Fn(&'a &'a [u8])->&'a [u8],
+        Error:FnOnce(BatchError<<S as JournalSink>::Error>)-><S as JournalSink>::Error,
+    requires buffers.0.len()==0,buffers.1.len()==0,
+        old(sink).target()==old(sink).journal_target(),
+        old(sink).image()==old(sink).pending(),
+        forall|s:S| s.target()==old(sink).target() && s.image()==old(sink).image()
+            && s.cursor()==old(sink).image().len() ==> s.journal_target()==old(sink).journal_target()
+                && s.pending()==old(sink).pending() && s.position()==s.cursor()
+                && s.journal_calls()==old(sink).journal_calls(),
+        forall|n:u64,b:&[u8]| #[trigger] hash.requires((magic,n,b)),
+        forall|i:int| 0<=i<payloads@.len() ==> #[trigger] select.requires((&payloads@[i],)),
+        forall|i:int,body:&'a [u8]| 0<=i<payloads@.len()
+            && #[trigger] select.ensures((&payloads@[i],),body) ==> body==payloads@[i],
+        forall|e:BatchError<<S as JournalSink>::Error>| #[trigger] map_error.requires((e,)),
+    ensures out.is_ok() ==> final(sink).journal_target()==old(sink).journal_target()
+        && exists|encoded:Seq<u8>,rows:Seq<ArenaLocation>|
+            rows.len()==payloads@.len()
+            && #[trigger] arena_frame::packed(payloads,select,hash,old(sink).image().len() as u64,
+                magic,FRAME_VERSION,Seq::empty(),encoded,rows)
+            && journal_completed(old(sink).journal_calls(),final(sink).journal_calls(),encoded,out)
+            && match out {
+                Ok(JournalFlush::StableFile) => final(sink).durable()==old(sink).pending()+encoded,
+                Ok(JournalFlush::AwaitingContainer(c)) =>
+                    (c.container_id(),c.region_id())==old(sink).journal_target()
+                    && c.journal_image()==old(sink).pending()+encoded,
+                Err(_) => false,
+            },
+{
+    let (encoded,_rows)=match arena_frame::prepare_at_end(sink,payloads,select,hash,magic,FRAME_VERSION,buffers) {
+        Ok(batch) => batch,
+        Err(error) => return Err(map_error(error)),
+    };
+    let receipt=persist_journal(sink,&encoded);
+    proof {
+        if receipt.is_ok() {
+            assert(arena_frame::packed(payloads,select,hash,old(sink).image().len() as u64,
+                magic,FRAME_VERSION,Seq::empty(),encoded@,_rows@));
+        }
+    }
+    receipt
 }
 
 /// Publish the index before flushing the exact container retained by the root journal.

@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "default root journal flush drops the framed root batch",
+            Path("crates/astrid-storage/src/engine/durable/frontier.rs"),
+            lambda text: replace_once(
+                text,
+                "    let receipt=persist_journal(sink,&encoded);",
+                "    let receipt=persist_journal(sink,&[]);",
+            ),
+        ),
+        (
             "durable group acknowledgement drops the selected publication descriptor",
             Path("crates/astrid-storage/src/engine/durable/root_transition.rs"),
             lambda text: replace_once(
