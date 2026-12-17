@@ -328,6 +328,38 @@ pub(super) fn resize_buffered<S:ResizeWal>(sink:&mut S,length:u64) -> (out:Resul
     result
 }
 
+/// Resume on one sink and keep the scanner's committed offset for both operations.
+pub(super) fn resume_wal<S,E,End,Resize,Seek,Short>(
+    sink:S, offset:u64, end:End, resize:Resize, seek:Seek, short:Short,
+) -> (out:Result<S,E>)
+    where End:FnOnce(S)->Result<(S,u64),E>,
+        Resize:FnOnce(S,u64)->Result<S,E>,
+        Seek:FnOnce(S,u64)->Result<S,E>,
+        Short:FnOnce()->E,
+    requires
+        end.requires((sink,)),
+        forall|s:S| #[trigger] resize.requires((s,offset)),
+        forall|s:S| #[trigger] seek.requires((s,offset)),
+        short.requires(()),
+    ensures
+        out matches Ok(ready) ==> exists|observed:S,trimmed:S,len:u64|
+            len>=offset
+            && end.ensures((sink,),Ok((observed,len)))
+            && resize.ensures((observed,offset),Ok(trimmed))
+            && seek.ensures((trimmed,offset),Ok(ready)),
+{
+    let (observed,len)=end(sink)?;
+    if len<offset {return Err(short());}
+    let trimmed=resize(observed,offset)?;
+    let ready=seek(trimmed,offset)?;
+    proof {
+        assert(end.ensures((sink,),Ok((observed,len))));
+        assert(resize.ensures((observed,offset),Ok(trimmed)));
+        assert(seek.ensures((trimmed,offset),Ok(ready)));
+    }
+    Ok(ready)
+}
+
 pub(super) enum CheckpointError<E> { Truncate(E), Rewind(E), Sync(E) }
 
 /// Thread one sink through the three checkpoint calls. Only a completed sync releases it.

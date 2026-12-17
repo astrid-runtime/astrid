@@ -205,32 +205,41 @@ where
     }
 
     fn resume_parts(
-        mut sink: S,
+        sink: S,
         identity: I,
         codec: C,
         limits: WalLimits,
         state: WalResumeState,
     ) -> Result<Self, WalError> {
-        let file_len = sink.seek(SeekFrom::End(0)).map_err(|source| WalError::Io {
-            operation: "seek ASTWAL2 resume",
-            source,
-        })?;
         let (append_offset, last_sequence) = state.into_parts();
         let append_offset = append_offset.get();
-        if file_len < append_offset {
-            return Err(WalError::InvalidTransaction(
-                "WAL resume offset is past the sink end",
-            ));
-        }
-        sink.set_len(append_offset).map_err(|source| WalError::Io {
-            operation: "truncate ASTWAL2 stale tail",
-            source,
-        })?;
-        sink.seek(SeekFrom::Start(append_offset))
-            .map_err(|source| WalError::Io {
-                operation: "seek ASTWAL2 resume append",
-                source,
-            })?;
+        let sink = super::super::frontier::resume_wal(
+            sink,
+            append_offset,
+            |mut sink| {
+                let length = sink.seek(SeekFrom::End(0)).map_err(|source| WalError::Io {
+                    operation: "seek ASTWAL2 resume",
+                    source,
+                })?;
+                Ok((sink, length))
+            },
+            |mut sink, length| {
+                sink.set_len(length).map_err(|source| WalError::Io {
+                    operation: "truncate ASTWAL2 stale tail",
+                    source,
+                })?;
+                Ok(sink)
+            },
+            |mut sink, offset| {
+                sink.seek(SeekFrom::Start(offset))
+                    .map_err(|source| WalError::Io {
+                        operation: "seek ASTWAL2 resume append",
+                        source,
+                    })?;
+                Ok(sink)
+            },
+            || WalError::InvalidTransaction("WAL resume offset is past the sink end"),
+        )?;
         Ok(Self {
             sink,
             identity,
