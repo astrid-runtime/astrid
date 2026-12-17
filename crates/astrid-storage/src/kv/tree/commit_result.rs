@@ -2,9 +2,10 @@
 use std::borrow::Borrow;
 
 use crate::engine::{KvProjectionEngine, KvProjectionError, RootTransaction};
-use crate::storage_model::{ModelError, ObjectId, RootState};
+use crate::storage_model::ModelError;
 
-use super::commit_receipt::{self, Mismatch};
+pub(super) use super::commit_receipt::CommitResult;
+use super::commit_receipt::{self, Mismatch, SubmitError};
 use crate::{StorageError, StorageResult};
 
 /// Reject a crossed owner before an engine can commit or publish a checkpoint cache.
@@ -20,25 +21,6 @@ pub(super) fn require_owner<P: PartialEq, A: Borrow<P>>(
     Ok(())
 }
 
-pub(super) enum CommitResult<P> {
-    Published { owner: P, root: RootState },
-    Retry,
-}
-
-fn validate_root(
-    expected: Option<RootState>,
-    commit: ObjectId,
-    root: RootState,
-) -> Result<RootState, KvProjectionError> {
-    commit_receipt::validate(expected, commit, root).map_err(|error| {
-        let message = match error {
-            Mismatch::Commit => "KV engine returned a root for a different commit",
-            Mismatch::Generation => "KV engine returned a root with an unexpected generation",
-        };
-        KvProjectionError::Engine(message.to_owned())
-    })
-}
-
 /// Capture the transaction's owner and commit before handing it to the engine.
 /// Only a root conflict asks the caller to prepare again against a fresh header.
 /// A nonconforming engine may publish a root before returning a mismatched success
@@ -50,21 +32,40 @@ pub(super) fn commit<P: Clone, E: KvProjectionEngine<P>>(
     let owner = transaction.principal().clone();
     let expected = transaction.expected();
     let commit = transaction.commit();
-    match engine.commit_kv_root(transaction) {
-        Ok(outcome) => Ok(CommitResult::Published {
-            owner,
-            root: validate_root(expected, commit, outcome.root())?,
-        }),
-        Err(KvProjectionError::Model(ModelError::RootConflict { .. })) => Ok(CommitResult::Retry),
-        Err(error) => Err(error),
-    }
+    commit_receipt::submit(
+        owner,
+        expected,
+        commit,
+        transaction,
+        |transaction| {
+            engine
+                .commit_kv_root(transaction)
+                .map(crate::engine::CommitOutcome::root)
+        },
+        |error| {
+            matches!(
+                error,
+                KvProjectionError::Model(ModelError::RootConflict { .. })
+            )
+        },
+    )
+    .map_err(|error| match error {
+        SubmitError::Engine(error) => error,
+        SubmitError::Receipt(mismatch) => {
+            let message = match mismatch {
+                Mismatch::Commit => "KV engine returned a root for a different commit",
+                Mismatch::Generation => "KV engine returned a root with an unexpected generation",
+            };
+            KvProjectionError::Engine(message.to_owned())
+        },
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::engine::RootSnapshot;
-    use crate::storage_model::{ObjectRecord, RootGeneration};
+    use crate::storage_model::{ObjectId, ObjectRecord, RootGeneration, RootState};
 
     struct FakeEngine {
         returned: Result<crate::engine::CommitOutcome, KvProjectionError>,

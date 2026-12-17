@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "KV commit submission validates a receipt against its own commit instead of the requested commit",
+            Path("crates/astrid-storage/src/kv/tree/commit_receipt.rs"),
+            lambda text: replace_once(
+                text,
+                "        Ok(root) => match validate(expected,commit,root) {",
+                "        Ok(root) => match validate(expected,root.commit,root) {",
+            ),
+        ),
+        (
             "native KV publication uses the projection head as the commit state",
             Path("crates/astrid-storage/src/storage_model/header_writer.rs"),
             lambda text: replace_once(
