@@ -187,4 +187,62 @@ pub(crate) proof fn equal_fskit_filenames_have_equal_uuid(a: u128, b: u128, name
     equal_indices_have_equal_uuid(a, b);
 }
 
+pub(crate) open spec fn durable_uuid_digit(id: u128, index: int) -> u8 {
+    ((id >> (125 - 5 * index) as u32) & 31) as u8
+}
+
+pub(crate) open spec fn durable_uuid_symbol(digit: u8) -> u8 {
+    if digit < 10 { (48 + digit as int) as u8 }
+    else { (97 + digit as int - 10) as u8 }
+}
+
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::cast_possible_truncation,
+    reason = "the verified index bounds the shift and the mask bounds the extracted digit"
+)]
+fn fskit_durable_digit(id: u128, index: usize) -> (digit: u8)
+    requires index < 26,
+    ensures digit == durable_uuid_digit(id, index as int), digit < 32,
+{
+    let shift = 125 - 5 * index;
+    let digit = ((id >> shift) & 31) as u8;
+    assert(digit < 32) by (bit_vector)
+        requires digit == (((id >> shift) & 31) as u8);
+    digit
+}
+
+#[allow(clippy::arithmetic_side_effects, reason = "the verified digit bounds both alphabet intervals")]
+fn fskit_durable_symbol(digit: u8) -> (symbol: u8)
+    requires digit < 32,
+    ensures symbol == durable_uuid_symbol(digit),
+        48 <= symbol <= 57 || 97 <= symbol <= 118,
+{
+    if digit < 10 { b'0' + digit }
+    else { b'a' + (digit - 10) }
+}
+
+/// Single-case spelling of a durable UUID, including the full suffix.
+pub(crate) fn fskit_durable_filename_bytes(id: u128) -> (out: Vec<u8>)
+    ensures out@.len() == 26,
+        forall|i: int| 0 <= i < 26 ==> #[trigger] out@[i] == durable_uuid_symbol(durable_uuid_digit(id, i)),
+        forall|i: int| 0 <= i < 26 ==> (48 <= #[trigger] out@[i] <= 57 || 97 <= out@[i] <= 118),
+{
+    let mut bytes = Vec::with_capacity(26);
+    let mut index = 0;
+    #[allow(clippy::arithmetic_side_effects, reason = "the verifier bounds the loop to 26 symbols")]
+    while index < 26
+        invariant
+            0 <= index <= 26,
+            bytes@.len() == index,
+            forall|i: int| 0 <= i < index ==> #[trigger] bytes@[i] == durable_uuid_symbol(durable_uuid_digit(id, i)),
+            forall|i: int| 0 <= i < index ==> (48 <= #[trigger] bytes@[i] <= 57 || 97 <= bytes@[i] <= 118),
+        decreases 26 - index,
+    {
+        bytes.push(fskit_durable_symbol(fskit_durable_digit(id, index)));
+        index += 1;
+    }
+    bytes
+}
+
 }

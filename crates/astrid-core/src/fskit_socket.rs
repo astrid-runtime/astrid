@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::fskit_name::fskit_uuid_filename_bytes;
+use crate::fskit_name::{fskit_durable_filename_bytes, fskit_uuid_filename_bytes};
 use crate::storage_provider::StorageMountId;
 #[cfg(test)]
 use base64::Engine as _;
@@ -50,10 +50,14 @@ fn socket_in_home(home: &Path, mount_id: StorageMountId) -> Result<PathBuf, Stri
 }
 
 fn callback_filename(mount_id: StorageMountId) -> String {
-    fskit_uuid_filename_bytes(mount_id.as_uuid().as_u128())
-        .into_iter()
-        .map(char::from)
-        .collect()
+    let uuid = mount_id.as_uuid();
+    let id = uuid.as_u128();
+    let name = if uuid.get_version_num() == 8 {
+        fskit_durable_filename_bytes(id)
+    } else {
+        fskit_uuid_filename_bytes(id)
+    };
+    name.into_iter().map(char::from).collect()
 }
 
 /// Validate the exact managed endpoint, including its native socket type and owner.
@@ -110,11 +114,24 @@ mod tests {
             for value in [1_u128 << bit, !(1_u128 << bit)] {
                 let id = StorageMountId::from_uuid(uuid::Uuid::from_u128(value));
                 assert_eq!(
-                    callback_filename(id),
+                    fskit_uuid_filename_bytes(value),
                     base64::engine::general_purpose::URL_SAFE_NO_PAD
-                        .encode(id.as_uuid().as_bytes()),
+                        .encode(id.as_uuid().as_bytes())
+                        .into_bytes(),
                 );
             }
+        }
+    }
+
+    #[test]
+    fn durable_callback_name_round_trips_with_case_folding() {
+        let base = (8_u128 << 76) | (2_u128 << 62);
+        for bit in (0..128).filter(|bit| !matches!(bit, 62 | 63 | 76..=79)) {
+            let id = base | (1_u128 << bit);
+            let name = callback_filename(StorageMountId::from_uuid(uuid::Uuid::from_u128(id)));
+            assert_eq!(name.len(), 26);
+            assert_eq!(name, name.to_ascii_lowercase());
+            assert_eq!(u128::from_str_radix(&name, 32).unwrap(), id);
         }
     }
 
