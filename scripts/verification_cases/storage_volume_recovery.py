@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume retained write installation comparison permits different physical starts",
+        Path("verification/hosted_volume_append_crash.rs"),
+        lambda s: replace_once(s, "    requires left.offset==right.offset, left.length==right.length,",
+                               "    requires left.length==right.length,"),
+    )
+    yield (
         "volume streamed replay comparison permits a different physical interval",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
         lambda s: replace_once(s,

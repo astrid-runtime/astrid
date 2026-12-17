@@ -463,6 +463,30 @@ pub(crate) fn authenticate_recovered_write<M,H,E,V,F,O>(
     }
 }
 
+/// Matching authenticated write intervals and predecessor lengths drive
+/// the same logical and physical installation on both recovered views.
+pub(crate) proof fn retained_write_installations_agree<E,F,G,O,Q>(
+    old_length:u64,start:u64,left:crate::hosted_volume_footer::PayloadSpan,
+    right:crate::hosted_volume_footer::PayloadSpan,overflow_left:O,overflow_right:Q,
+    install_left:F,install_right:G,
+)
+    where F:FnOnce(u64,u64,u64,u64)->Result<(),E>, G:FnOnce(u64,u64,u64,u64)->Result<(),E>,
+        O:FnOnce()->E, Q:FnOnce()->E,
+    requires left.offset==right.offset, left.length==right.length,
+        crate::hosted_volume_region_create::apply_recovered_write.ensures(
+            (old_length,start,left,overflow_left,install_left),Ok(())),
+        crate::hosted_volume_region_create::apply_recovered_write.ensures(
+            (old_length,start,right,overflow_right,install_right),Ok(())),
+    ensures start as int+left.length<=u64::MAX && ({
+        let end=(start as int+left.length) as u64;
+        let length=if old_length>end { old_length } else { end };
+        install_left.ensures((start,end,left.offset,length),Ok(()))
+            && install_right.ensures((start,end,left.offset,length),Ok(()))
+    }),
+{
+    assert(left==right);
+}
+
 /// A retained emitted Commit with the canonical key and zero logical
 /// offset passes the same boundary admission used by native recovery.
 pub(crate) fn admit_retained_commit(
