@@ -315,6 +315,10 @@ async fn issue_bound_lease(
     if !mountpoint.is_absolute() {
         return Err("native storage mountpoint must be absolute".to_owned());
     }
+    let _work = kernel
+        .runtime_work
+        .admit()
+        .ok_or_else(|| "kernel lifecycle is shutting down".to_owned())?;
     let (requester_uid, allow_cross_owner) = authority.requester(kernel, &caller)?;
     let mount_id = mount_ids::reserve(kernel).await?;
     let requester = Requester::new(&caller, requester_uid);
