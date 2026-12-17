@@ -1,6 +1,16 @@
 //! Administrative flush with the admitted lease and blocking worker in custody.
 
-use super::*;
+use std::sync::{Arc, atomic::Ordering};
+
+use astrid_core::storage_filesystem::StorageFilesystemTargetV1;
+use astrid_core::storage_provider::StorageMountId;
+use astrid_core::{PrincipalId, PrincipalUid};
+use astrid_storage::{AstridFilesystem, WorkspaceBranchStore};
+
+#[cfg(test)]
+use super::pause_mutation_for_test;
+use super::{AcceptedCallback, PrefixedFilesystem, select_admitted_lease};
+use crate::Kernel;
 
 /// Flush one lease from the current test requester.
 #[cfg(test)]
@@ -18,7 +28,7 @@ pub(super) async fn sync_lease(
 pub(crate) async fn sync_admitted_lease(
     kernel: &Kernel,
     caller: &PrincipalId,
-    requester: Option<astrid_core::PrincipalUid>,
+    requester: Option<PrincipalUid>,
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<(), String> {
