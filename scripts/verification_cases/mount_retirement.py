@@ -261,6 +261,15 @@ def defects():
             ),
         ),
         (
+            "mount sync audit drops the admitted UID",
+            Path("verification/hosted_mount_admission.rs"),
+            lambda text: replace_once(
+                text,
+                "    let audit_uid = crate::audit_principal_uid::UidAttribution::Pinned(captured).resolve(observe_alias);",
+                "    let audit_uid = crate::audit_principal_uid::UidAttribution::Pinned(None).resolve(observe_alias);",
+            ),
+        ),
+        (
             "mount sync substitutes the public ID for the selected allocation",
             Path("verification/hosted_mount_admission.rs"),
             lambda text: replace_once(

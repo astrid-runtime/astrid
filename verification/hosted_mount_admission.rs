@@ -127,6 +127,38 @@ fn select_sync_under_captured_requester<Table, L, E, Lookup, Authorize>(
     )
 }
 
+// Specify the pending durable attribution change using the existing
+// pinned-audit contract. The audit keeps the captured UID independently
+// of the directory observation that permits later storage selection.
+fn mount_sync_audit_and_selection<Table, L, E, Observe, Lookup, Authorize>(
+    aliases: &std::collections::HashMap<u64, u64>,
+    principals: &std::collections::HashMap<u64, u64>,
+    alias: &u64, captured: Option<u64>, table: &Table, id: &u64,
+    observe_alias: Observe, lookup: Lookup, authorize: Authorize,
+) -> (out: (Option<u64>, Option<Result<Option<L>, E>>))
+    where Observe: FnOnce() -> Option<u64>, Lookup: FnOnce(&Table, &u64) -> Option<L>,
+        Authorize: FnOnce(Option<u64>, L) -> Result<L, E>,
+    requires
+        vstd::std_specs::hash::hash_map_inv(aliases),
+        vstd::std_specs::hash::hash_map_inv(principals),
+        lookup.requires((table, id)),
+        forall|lease: L| lookup.ensures((table, id), Some(lease))
+            ==> authorize.requires((captured, lease)),
+    ensures
+        out.0 == captured,
+        out.1.is_some() == (aliases@.get(*alias) == captured
+            && (captured matches Some(uid) ==> principals@.get(uid) == Some(*alias))),
+        out.1 matches Some(Ok(Some(lease))) ==> exists|observed: L|
+            #[trigger] lookup.ensures((table, id), Some(observed))
+                && authorize.ensures((captured, observed), Ok(lease)),
+{
+    let audit_uid = crate::audit_principal_uid::UidAttribution::Pinned(captured).resolve(observe_alias);
+    let selected = select_sync_under_captured_requester(
+        aliases, principals, alias, captured, table, id, lookup, authorize,
+    );
+    (audit_uid, selected)
+}
+
 // Administrative sync checks the backing lock, then obtains a fresh permit
 // for the same lease before it can produce a completion receipt.
 pub(super) fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(

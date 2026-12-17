@@ -171,7 +171,16 @@ revoke and writable issue need write or full mount authority for cross-owner use
 It preserves the observed lease and requires either cross-owner authority
 or matching immutable requester identities. An unresolved requester
 confers no owner-local authority. The directory lookup and the capability
-observation still require production refinement. Explicit revoke seals its
+observation still require production refinement.
+
+For administrative sync, the checked audit contract preserves the captured
+requester UID even if the subsequent directory observation no longer admits
+lease selection. The production pre-dispatch durable append still resolves
+the alias at emission. Closing the audit dependency requires integrating
+the pinned attribution in that caller and tracing the stored row through
+append and replay. The checked selector alone establishes no durable row.
+
+Explicit revoke seals its
 `RuntimeWork` gate. The gate counts admission under a mutex. The close
 future registers for notification before observing the drained state.
 Administrative sync and filesystem callback dispatch move their owned
