@@ -6,7 +6,14 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from scripts.verify_hosted_journal_block_replay import check_coverage, check_replay_log, evidence_digest
+from scripts.verify_hosted_journal_block_replay import (
+    BEFORE,
+    WAL_TAIL_TRIMMED,
+    check_coverage,
+    check_replay_log,
+    evidence_digest,
+    trace_limits,
+)
 
 
 class ReplayLogTests(unittest.TestCase):
@@ -40,6 +47,22 @@ class ReplayLogTests(unittest.TestCase):
                         path.write_text(invalid)
                         with self.assertRaisesRegex(RuntimeError, "completed cuts differ"):
                             check_replay_log(path, cases, scenario)
+
+    def test_torn_tail_plan_covers_every_entry_through_trim_publication(self):
+        marks = {BEFORE: "12@0", WAL_TAIL_TRIMMED: "16@0"}
+
+        def find_mark(_tool, _log, _trace, _find, _end_mark, mark):
+            return marks[mark]
+
+        with patch("scripts.verify_hosted_journal_block_replay.output", side_effect=find_mark):
+            self.assertEqual(
+                list(trace_limits("replayer", "trace.img", "torn-wal-tail")),
+                [("seed", "tail-trim-recover", 13)]
+                + [("wal-tail-trim", "tail-trim-recover", limit) for limit in range(14, 18)],
+            )
+            marks[WAL_TAIL_TRIMMED] = "13@0"
+            with self.assertRaisesRegex(RuntimeError, "no block activity"):
+                list(trace_limits("replayer", "trace.img", "torn-wal-tail"))
 
     def test_torn_tail_coverage_binds_the_retained_prefix(self):
         scenario = "torn-wal-tail"
