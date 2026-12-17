@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume checkpoint marker comparison ignores the final byte",
+        Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
+        lambda s: replace_once(s, "identical_journal_bytes(prefix,marker)",
+                               "identical_journal_bytes(&prefix[..7],&marker[..7])"),
+    )
+    yield (
         "volume scan records the snapshot end as its starting address",
         Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
         lambda s: replace_once(s, "(classify(bytes),start,end)", "(classify(bytes),end,end)"),

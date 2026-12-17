@@ -27,7 +27,7 @@ mod replay;
 pub(super) use replay::{
     AuthenticatedReplayError, CheckpointTailError, ScanApplyError, TailRecordBounds,
     TailReplayError, apply_commit_payload, apply_scan_record, finish_checkpoint,
-    replay_authenticated_record, replay_tail, scanned_checkpoint,
+    has_checkpoint_magic, replay_authenticated_record, replay_tail, scanned_checkpoint,
 };
 
 verus! {

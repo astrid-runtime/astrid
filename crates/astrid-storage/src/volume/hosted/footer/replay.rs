@@ -1,4 +1,8 @@
 //! Replay of the bounded record tail following a retained checkpoint.
+#[cfg(verus_keep_ghost)]
+use crate::hosted_volume_region_key::identical_journal_bytes;
+#[cfg(not(verus_keep_ghost))]
+use crate::volume::identical_journal_bytes;
 use vstd::prelude::*;
 
 verus! {
@@ -34,6 +38,20 @@ pub(in super::super) fn apply_scan_record<S,H,P,E,L,A>(
         Err(error)=>return Err(ScanApplyError::Apply(error)),
     };
     Ok((applied,super::advance_commit_frontier(committed,progress,is_commit),payload))
+}
+
+/// Select one snapshot decoder using the exact leading wire marker.
+pub(in super::super) fn has_checkpoint_magic(payload:&[u8],magic:[u8;8]) -> (matched:bool)
+    ensures matched==(payload.len()>=8 && payload@.take(8)==magic@),
+{
+    if payload.len()<8 { return false; }
+    let prefix=&payload[..8];
+    let marker=&magic[..];
+    proof {
+        assert(prefix@ =~= payload@.take(8));
+        assert(marker@ =~= magic@);
+    }
+    identical_journal_bytes(prefix,marker)
 }
 
 /// Update checkpoint metadata from the payload of the applied scan record.

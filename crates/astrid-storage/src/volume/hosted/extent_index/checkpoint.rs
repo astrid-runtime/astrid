@@ -111,7 +111,7 @@ pub(in crate::volume::hosted) fn decode(
         || u64::try_from(bytes.len())
             .ok()
             .is_none_or(|length| length > MAX_COMMIT_SNAPSHOT_BYTES)
-        || bytes[..8] != CHECKPOINT_MAGIC
+        || !super::super::footer::has_checkpoint_magic(bytes, CHECKPOINT_MAGIC)
     {
         return Err(invalid("invalid extent-index checkpoint framing"));
     }

@@ -15,7 +15,7 @@ use super::{
 };
 
 pub(super) fn checkpoint_format(payload: &[u8]) -> CheckpointFormat {
-    if payload.starts_with(&checkpoint::CHECKPOINT_MAGIC) {
+    if super::footer::has_checkpoint_magic(payload, checkpoint::CHECKPOINT_MAGIC) {
         CheckpointFormat::Paged
     } else {
         CheckpointFormat::Legacy

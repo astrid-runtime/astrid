@@ -152,7 +152,10 @@ The first scan updates checkpoint metadata only after successful application
 of a Commit with a nonempty payload. Its checked transition derives the
 format from that payload and preserves the selected record's physical start
 and end. Empty commits and other records leave the prior checkpoint metadata
-intact. An empty committed prefix remains valid. A checked fallback Commit application keeps
+intact. Recovery dispatch and paged decoder admission use the same checked
+eight-byte comparison against the paged format marker. A matching marker
+selects the paged decoder, which still validates the catalogue and its
+referenced pages before returning a namespace. An empty committed prefix remains valid. A checked fallback Commit application keeps
 the current namespace for an empty Commit. For a nonempty snapshot it
 passes the exact bytes, record offset and sequence to the checkpoint
 decoder and installs only a successful result. An applied Commit installs
