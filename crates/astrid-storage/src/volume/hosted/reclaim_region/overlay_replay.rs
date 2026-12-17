@@ -1,7 +1,7 @@
 //! Extent selection and namespace agreement during journal replay.
 use super::{
     Extent, ReadExtent, RegionState, overlap_in_scan, push_overlap, replaced_prefix,
-    truncate_map_key, truncated_prefix,
+    truncate_in_scan, truncate_map_key, truncated_prefix,
 };
 use vstd::prelude::*;
 
@@ -328,6 +328,56 @@ spec fn selects_truncate_rows(map:Map<u64,Extent>,rows:Seq<ReadExtent>,length:u6
     &&& forall|key:u64| #[trigger] map.contains_key(key)
         && (key>=length || map[key].logical_end>length)
         ==> exists|i:int| 0<=i<rows.len() && (#[trigger] rows[i]).start==key
+}
+
+/// The inclusive suffix scan and affected-row filter preserve source
+/// fidelity and include the crossing predecessor when there is one.
+proof fn bounded_truncate_selection(
+    map:Map<u64,Extent>,source:Seq<ReadExtent>,observed:Seq<ReadExtent>,
+    selected:Seq<ReadExtent>,length:u64,previous:int,first:u64,
+)
+    requires -1<=previous<source.len(),
+        previous>=0 ==> source[previous].start<=length,
+        forall|i:int| previous<i<source.len() ==> (#[trigger] source[i]).start>length,
+        forall|i:int,j:int| 0<=i<j<source.len() ==> (#[trigger] source[i]).stop<=(#[trigger] source[j]).start,
+        first==if previous>=0 && source[previous].stop>length {source[previous].start} else {length},
+        forall|key:u64| #[trigger] map.contains_key(key) ==> exists|i:int|
+            0<=i<source.len() && (#[trigger] source[i]).start==key
+            && source[i].stop==map[key].logical_end,
+        forall|i:int| 0<=i<source.len() ==> {
+            let row=#[trigger] source[i];
+            &&& row.start<row.stop
+            &&& map.contains_key(row.start)
+            &&& map[row.start]==(Extent{logical_end:row.stop,physical_offset:row.physical})
+        },
+        observed==source.filter(|row:ReadExtent| first<=row.start),
+        selected==observed.filter(|row:ReadExtent| row.start>=length || row.stop>length),
+    ensures selects_truncate_rows(map,selected,length),
+{
+    let suffix=|row:ReadExtent| first<=row.start;
+    let affected=|row:ReadExtent| row.start>=length || row.stop>length;
+    assert forall|i:int| 0<=i<selected.len() implies {
+        let row=#[trigger] selected[i];
+        map.contains_key(row.start)
+            && map[row.start]==(Extent{logical_end:row.stop,physical_offset:row.physical})
+    } by {
+        let row=selected[i];
+        assert(selected.contains(row));
+        observed.lemma_filter_contains_rev(affected,row);
+        source.lemma_filter_contains_rev(suffix,row);
+        let at=choose|j:int| 0<=j<source.len() && source[j]==row;
+    }
+    assert forall|key:u64| #[trigger] map.contains_key(key)
+        && (key>=length || map[key].logical_end>length)
+        implies exists|i:int| 0<=i<selected.len() && (#[trigger] selected[i]).start==key by {
+        let i=choose|i:int| 0<=i<source.len() && (#[trigger] source[i]).start==key
+            && source[i].stop==map[key].logical_end;
+        let row=source[i];
+        truncate_in_scan(source,length,previous,first,i);
+        source.lemma_filter_contains(suffix,i);
+        let at=choose|j:int| 0<=j<observed.len() && observed[j]==row;
+        observed.lemma_filter_contains(affected,at);
+    }
 }
 
 /// Matching truncations preserve the exact retained extent offsets, the

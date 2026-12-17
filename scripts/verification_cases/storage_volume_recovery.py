@@ -779,6 +779,16 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume truncate scan excludes its overlapping predecessor",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
+        lambda s: replace_once(
+            replace_once(s, "observed==source.filter(|row:ReadExtent| first<=row.start),",
+                         "observed==source.filter(|row:ReadExtent| first<row.start),"),
+            "let suffix=|row:ReadExtent| first<=row.start;",
+            "let suffix=|row:ReadExtent| first<row.start;",
+        ),
+    )
+    yield (
         "volume truncate replay can expand the stored base visibility",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
         lambda s: replace_once(s,
