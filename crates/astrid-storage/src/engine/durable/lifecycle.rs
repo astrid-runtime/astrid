@@ -1,6 +1,7 @@
 //! Explicit flush and close lifecycle for the durable engine.
 
 use crate::storage_model::{ObjectId, RootState};
+use crate::volume::AstridVolume;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -14,6 +15,22 @@ use super::{
 
 #[path = "lifecycle/flush.rs"]
 mod flush;
+
+fn authority_file_matches_volume(file: &File, volume: Option<&Arc<dyn AstridVolume>>) -> bool {
+    match (file, volume) {
+        (File::Native(_), None) => true,
+        (File::Volume(file), Some(volume)) => file.shares_container(volume),
+        _ => false,
+    }
+}
+
+fn flush_volume(volume: Option<Arc<dyn AstridVolume>>) -> Result<(), DurableError> {
+    flush::flush_selected_volume(volume, |selected| {
+        selected
+            .sync()
+            .map_err(|source| io_error("flush volume container", source))
+    })
+}
 
 impl<P, I, C> DurableEngine<P, I, C>
 where
@@ -244,30 +261,40 @@ where
                 },
             };
             // Keep the representation guard through the container barrier.
-            let result = flush::flush_direct_authority(
-                || {
-                    files
-                        .arena
-                        .sync_data()
-                        .map_err(|source| io_error("flush object arena", source))
-                },
-                || {
-                    if let Some(store) = representations.as_mut() {
-                        if let Some(update) = representation_update {
-                            store.publish_direct_update(update)?;
-                        }
-                        store.flush()?;
-                    }
-                    Ok(())
-                },
-                || {
-                    files
-                        .roots
-                        .sync_data()
-                        .map_err(|source| io_error("flush root journal", source))
-                },
-                || self.sync_volume(),
+            let volume = self.volume.read().as_ref().cloned();
+            let backing = flush::validate_authority_backing(
+                authority_file_matches_volume(&files.arena, volume.as_ref()),
+                authority_file_matches_volume(&files.roots, volume.as_ref()),
+                DurableError::InvalidRepresentationState(
+                    "authority files disagree with the engine volume",
+                ),
             );
+            let result = backing.and_then(|()| {
+                flush::flush_direct_authority(
+                    || {
+                        files
+                            .arena
+                            .sync_data()
+                            .map_err(|source| io_error("flush object arena", source))
+                    },
+                    || {
+                        if let Some(store) = representations.as_mut() {
+                            if let Some(update) = representation_update {
+                                store.publish_direct_update(update)?;
+                            }
+                            store.flush()?;
+                        }
+                        Ok(())
+                    },
+                    || {
+                        files
+                            .roots
+                            .sync_data()
+                            .map_err(|source| io_error("flush root journal", source))
+                    },
+                    || flush_volume(volume),
+                )
+            });
             if result.is_err() {
                 self.mark_requires_recovery(inner);
             }
@@ -278,11 +305,7 @@ where
 
     pub(super) fn sync_volume(&self) -> Result<(), DurableError> {
         let volume = self.volume.read().as_ref().cloned();
-        flush::flush_selected_volume(volume, |selected| {
-            selected
-                .sync()
-                .map_err(|source| io_error("flush volume container", source))
-        })
+        flush_volume(volume)
     }
 
     pub(in crate::engine::durable) fn checkpoint_transaction_wal(

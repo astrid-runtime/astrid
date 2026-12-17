@@ -234,6 +234,10 @@ impl fmt::Debug for VolumeFile {
 }
 
 impl VolumeFile {
+    pub(crate) fn shares_container(&self, volume: &Arc<dyn AstridVolume>) -> bool {
+        Arc::ptr_eq(&self.volume, volume)
+    }
+
     /// Open or create a volume region.
     ///
     /// # Errors

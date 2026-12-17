@@ -333,6 +333,15 @@ def defects():
             ),
         ),
         (
+            "direct mount sync accepts an unrelated root journal",
+            Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
+            lambda text: replace_once(
+                text,
+                "    if arena_matches && roots_match { Ok(()) } else { Err(mismatch) }",
+                "    if arena_matches { Ok(()) } else { Err(mismatch) }",
+            ),
+        ),
+        (
             "sync revocation acknowledges a different allocation",
             Path("verification/hosted_sync_drain_trace.rs"),
             lambda text: replace_once(
