@@ -161,6 +161,7 @@ jobs:
             "storage_mount::tests::callback_revocation_tests::admin_revocation_acknowledges_only_after_an_admitted_write_finishes"
             "storage_mount::tests::callback_revocation_tests::admin_revocation_drains_an_admitted_write_with_a_cancelled_waiter"
             "storage_mount::tests::callback_revocation_tests::cancelled_revocation_still_drains_an_admitted_read"
+            "storage_mount::tests::restart_tests::reopening_after_management_sync_recovers_bytes_without_retirement"
             "storage_mount::tests::restart_tests::reopening_after_acknowledged_revocation_rejects_the_old_credential"
             "storage_mount::tests::restart_tests::reopening_after_cancelled_revocation_rejects_the_old_credential"
             "storage_mount::tests::restart_tests::reopening_while_revocation_was_draining_a_cancelled_worker"

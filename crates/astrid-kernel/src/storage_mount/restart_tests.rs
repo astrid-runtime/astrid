@@ -10,6 +10,7 @@ const CHILD_REVOKE: &str = "ASTRID_MOUNT_RESTART_TEST_REVOKE";
 #[derive(Clone, Copy)]
 enum BeforeExit {
     Published,
+    ManagementSync,
     Acknowledged,
     Cancelled,
     WorkerStillDraining,
@@ -19,6 +20,7 @@ impl BeforeExit {
     fn argument(self) -> &'static str {
         match self {
             Self::Published => "no",
+            Self::ManagementSync => "management-sync",
             Self::Acknowledged => "yes",
             Self::Cancelled => "cancelled",
             Self::WorkerStillDraining => "worker-still-draining",
@@ -26,7 +28,7 @@ impl BeforeExit {
     }
 
     fn retired(self) -> bool {
-        !matches!(self, Self::Published)
+        !matches!(self, Self::Published | Self::ManagementSync)
     }
 }
 
@@ -131,7 +133,7 @@ async fn exit_with_a_published_mount() {
         true
     );
     let revocation_mode = std::env::var(CHILD_REVOKE);
-    let router = if revocation_mode.as_deref() == Ok("yes") {
+    let router = if matches!(revocation_mode.as_deref(), Ok("yes" | "management-sync")) {
         seed_operator(&kernel).await;
         let router = crate::kernel_router::spawn_kernel_router(Arc::clone(&kernel));
         assert_mount_sync_through_router(&kernel, lease.mount_id).await;
@@ -163,7 +165,7 @@ async fn exit_with_a_published_mount() {
         Ok("worker-still-draining") => {
             exit_during_mount_worker_drain(&kernel, &root, system, &lease).await;
         },
-        Ok("no") => {},
+        Ok("no" | "management-sync") => {},
         _ => panic!("mount restart subprocess requires a revocation mode"),
     }
     if let Some(router) = router {
@@ -524,6 +526,13 @@ async fn reopening_the_same_home_recovers_synced_bytes_and_requires_a_new_creden
     check_mount_restart(false, "").await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopening_after_management_sync_recovers_bytes_without_retirement() {
+    for system in [false, true] {
+        check_mount_restart_with_revocation(system, "", BeforeExit::ManagementSync).await;
+    }
+}
+
 #[tokio::test]
 async fn reopening_an_acknowledged_system_projection_preserves_host_and_volume_bytes() {
     check_mount_restart(true, "").await;
@@ -703,7 +712,8 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
     if revoke {
         retain_mount_manifest(&old, &old_manifest);
     }
-    let kernel = reopen_mount_test_kernel(&home, root.path(), revoke).await;
+    let management_sync = matches!(mode, BeforeExit::ManagementSync);
+    let kernel = reopen_mount_test_kernel(&home, root.path(), revoke || management_sync).await;
     if !system && interrupt.is_empty() {
         assert_eq!(
             owner_file_root(&kernel).as_slice(),
@@ -728,11 +738,14 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
         );
     }
     assert!(lease_status(&kernel, &PrincipalId::default(), system, old.mount_id).is_err());
-    let router = revoke.then(|| crate::kernel_router::spawn_kernel_router(Arc::clone(&kernel)));
+    let router = (revoke || management_sync)
+        .then(|| crate::kernel_router::spawn_kernel_router(Arc::clone(&kernel)));
     if revoke {
         #[cfg(unix)]
         assert!(retained_projection.as_ref().unwrap().is_dir());
         assert!(old_manifest.is_file());
+    }
+    if router.is_some() {
         assert_stale_mount_management(&kernel, old.mount_id).await;
         assert!(kernel.storage_mounts.is_empty());
         assert!(kernel.pending_mount_issues.lock().is_empty());
@@ -757,7 +770,7 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
     if let Some(router) = router {
         assert_stale_mount_management(&kernel, old.mount_id).await;
         assert_live_mount_management(&kernel, fresh.mount_id).await;
-        if matches!(mode, BeforeExit::Acknowledged) {
+        if management_sync || matches!(mode, BeforeExit::Acknowledged) {
             assert_mount_sync_through_router(&kernel, fresh.mount_id).await;
         }
         router.abort();

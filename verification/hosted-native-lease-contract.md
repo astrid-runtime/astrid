@@ -326,6 +326,14 @@ the old mount ID before and after replacement, and a management sync
 receipt for the fresh ID. This is process-restart evidence for principal
 and system-owner mounts. Later retirement also runs before process exit,
 so this fixture does not isolate the earlier sync barrier from retirement.
+The separate management-only restart fixture exits after the sync
+acknowledgement with the mount still published, without revocation or
+orderly shutdown. The reopened kernel checks the recovered owner root
+and bytes, refuses the old mount ID and credential, and accepts sync on
+the replacement. This exercises abrupt process exit for principal and
+system-owner mounts. The OS can retain cached writes across process exit,
+so physical power-loss persistence still requires the storage proof and
+platform qualification.
 
 The listener cancellation regression holds an admitted filesystem mutation
 inside the native worker, drops the serving future and drains its accepted
