@@ -190,7 +190,9 @@ The harness replays each prefix onto a fresh scratch image. Before mounting, the
 reported every requested entry and flushes the replay device. Every cut
 after acknowledgement must retain the
 exact successor, including cuts during staging and replacement. The runner
-mounts each image twice. Each pass opens the already-existing canonical
+mounts each image twice. For post-acknowledgement cuts, the second open
+must also succeed without attempting footer repair. Separate cases exit
+before the repair footer write and after the write but before its final flush. Each pass opens the already-existing canonical
 volume through the same native open used by daemon recovery, checks the
 expected roots and object bytes, then invokes the artifact cleanup that
 follows successful recovery. The fixture exercises the volume and engine

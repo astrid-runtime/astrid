@@ -381,38 +381,31 @@ fn hosted_default_journal_block_replay() {
     let phase = std::env::var("ASTRID_TEST_BLOCK_REPLAY_PHASE").unwrap();
     match phase.as_str() {
         "seed" => assert!(!path.exists(), "seed requires a fresh volume"),
-        "append" | "reclaim" | "before" | "during" | "after" | "tear-footer"
-        | "interrupt-repair" => {
+        "append"
+        | "reclaim"
+        | "before"
+        | "during"
+        | "after"
+        | "tear-footer"
+        | "interrupt-repair"
+        | "interrupt-repair-after-write"
+        | "reopen-settled" => {
             assert!(path.is_file(), "the acknowledged volume name must survive");
         },
         _ => panic!("invalid block replay phase: {phase}"),
     }
-    if phase == "tear-footer" {
-        use std::io::{Read as _, Seek as _, SeekFrom};
-
-        let mut file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .unwrap();
-        let footer_start = file.seek(SeekFrom::End(-64)).unwrap();
-        let mut magic = [0; 8];
-        file.read_exact(&mut magic).unwrap();
-        assert_eq!(&magic, b"ASTFTR1\0");
-        file.set_len(footer_start.strict_add(13)).unwrap();
-        file.sync_all().unwrap();
+    if run_block_replay_interruption(path, &phase) {
         return;
     }
-    if phase == "interrupt-repair" {
-        BEFORE_FOOTER_TEST_HOOK.set(Some(|file, end| {
-            assert_eq!(file.metadata().unwrap().len(), end);
-            std::process::exit(PROCESS_CUT_EXIT);
+    if phase == "reopen-settled" {
+        BEFORE_FOOTER_TEST_HOOK.set(Some(|_, _| {
+            panic!("settled reopen tried to repair the footer")
         }));
-        drop(HostedFileVolume::open_existing_canonical(path).unwrap());
-        panic!("canonical open skipped footer repair");
     }
     let volume = match phase.as_str() {
-        "before" | "during" | "after" => HostedFileVolume::open_existing_canonical(path).unwrap(),
+        "before" | "during" | "after" | "reopen-settled" => {
+            HostedFileVolume::open_existing_canonical(path).unwrap()
+        },
         _ => HostedFileVolume::open(path).unwrap(),
     };
     let engine = DurableEngine::open_volume(
@@ -454,7 +447,7 @@ fn hosted_default_journal_block_replay() {
         },
         "before" => assert_eq!(selected, previous),
         "during" => assert!(selected == previous || selected == next),
-        "reclaim" | "after" => assert_eq!(selected, next),
+        "reclaim" | "after" | "reopen-settled" => assert_eq!(selected, next),
         _ => unreachable!("validated before opening the volume"),
     }
     let peer_state = engine.root(&peer).unwrap().unwrap();
@@ -475,6 +468,46 @@ fn hosted_default_journal_block_replay() {
         std::process::exit(PROCESS_CUT_EXIT);
     }
     volume.finish_canonical_recovery().unwrap();
+    if phase == "reopen-settled" {
+        BEFORE_FOOTER_TEST_HOOK.set(None);
+    }
+}
+
+#[cfg(unix)]
+fn run_block_replay_interruption(path: &std::path::Path, phase: &str) -> bool {
+    if phase == "tear-footer" {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        let footer_start = file.seek(SeekFrom::End(-64)).unwrap();
+        let mut magic = [0; 8];
+        file.read_exact(&mut magic).unwrap();
+        assert_eq!(&magic, b"ASTFTR1\0");
+        file.set_len(footer_start.strict_add(13)).unwrap();
+        file.sync_all().unwrap();
+        return true;
+    }
+    if phase == "interrupt-repair" {
+        BEFORE_FOOTER_TEST_HOOK.set(Some(|file, end| {
+            assert_eq!(file.metadata().unwrap().len(), end);
+            std::process::exit(PROCESS_CUT_EXIT);
+        }));
+        drop(HostedFileVolume::open_existing_canonical(path).unwrap());
+        panic!("canonical open skipped footer repair");
+    }
+    if phase == "interrupt-repair-after-write" {
+        AFTER_FOOTER_TEST_HOOK.set(Some(|file, end| {
+            assert_eq!(file.metadata().unwrap().len(), end.strict_add(64));
+            std::process::exit(PROCESS_CUT_EXIT);
+        }));
+        drop(HostedFileVolume::open_existing_canonical(path).unwrap());
+        panic!("canonical open skipped the replacement footer write");
+    }
+    false
 }
 
 fn assert_commit_and_child(

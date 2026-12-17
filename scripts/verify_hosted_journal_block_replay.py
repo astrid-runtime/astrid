@@ -71,7 +71,9 @@ def fixture(binary, mountpoint, phase):
         ),
         check=False,
     )
-    expected = 86 if phase in {"append", "reclaim", "interrupt-repair"} else 0
+    expected = 86 if phase in {
+        "append", "reclaim", "interrupt-repair", "interrupt-repair-after-write",
+    } else 0
     if result.returncode != expected:
         raise RuntimeError(f"{phase} returned {result.returncode}, expected {expected}")
 
@@ -112,6 +114,7 @@ def trace_limits(replay_log, trace):
         for entry in range(first, last + 1):
             yield phase, "after", entry + 1
     yield "interrupted repair", "after", after + 1
+    yield "interrupted repair after write", "after", after + 1
 
 
 def replay_prefix(replay_log, trace, device, limit):
@@ -171,15 +174,21 @@ def qualify(binary, replay_log, trace, scratch):
         try:
             with loop_device(copy) as device:
                 replay_prefix(replay_log, trace, device, limit)
-                if phase == "interrupted repair":
+                interruptions = {
+                    "interrupted repair": ("interrupt-repair", 2),
+                    "interrupted repair after write": ("interrupt-repair-after-write", 1),
+                }
+                if phase in interruptions:
+                    interruption, count = interruptions[phase]
                     with mounted(device, mountpoint):
                         fixture(binary, mountpoint, "tear-footer")
-                    for _ in range(2):
+                    for _ in range(count):
                         with mounted(device, mountpoint):
-                            fixture(binary, mountpoint, "interrupt-repair")
-                for _ in range(2):
-                    with mounted(device, mountpoint):
-                        fixture(binary, mountpoint, expectation)
+                            fixture(binary, mountpoint, interruption)
+                with mounted(device, mountpoint):
+                    fixture(binary, mountpoint, expectation)
+                with mounted(device, mountpoint):
+                    fixture(binary, mountpoint, "reopen-settled" if expectation == "after" else expectation)
             completed.append({"entry": limit - 1, "phase": phase, "expectation": expectation})
         finally:
             copy.unlink()
