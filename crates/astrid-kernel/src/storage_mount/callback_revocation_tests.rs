@@ -735,19 +735,29 @@ async fn revoke_drains_administrative_sync_after_its_waiter_is_cancelled() {
     check_worker_drain(WorkerCase::CancelledAdminSync).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admitted_administrative_sync_finishes_before_revocation_acknowledges() {
+    check_worker_drain(WorkerCase::CancelledAdmittedAdminSync).await;
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum WorkerCase {
     Write,
     CancelledWrite,
     CancelledAdminSync,
+    CancelledAdmittedAdminSync,
 }
 
 pub(super) fn hold_worker(state: &StorageMountLeaseState) -> Arc<WorkerTestGate> {
+    park_worker_at(&state.mutation_test_gate)
+}
+
+fn park_worker_at(slot: &std::sync::Mutex<Option<Arc<WorkerTestGate>>>) -> Arc<WorkerTestGate> {
     let gate = Arc::new(WorkerTestGate {
         entered: tokio::sync::Semaphore::new(0),
         release: tokio::sync::Semaphore::new(0),
     });
-    *state.mutation_test_gate.lock().unwrap() = Some(Arc::clone(&gate));
+    *slot.lock().unwrap() = Some(Arc::clone(&gate));
     gate
 }
 
@@ -759,7 +769,10 @@ pub(super) fn start_worker(
     token: String,
 ) -> tokio::task::JoinHandle<StorageFilesystemOutcomeV1> {
     tokio::spawn(async move {
-        if matches!(case, WorkerCase::CancelledAdminSync) {
+        if matches!(
+            case,
+            WorkerCase::CancelledAdminSync | WorkerCase::CancelledAdmittedAdminSync
+        ) {
             sync_lease(&kernel, &caller, true, state.issued.scope.id)
                 .await
                 .unwrap();
@@ -779,7 +792,8 @@ pub(super) fn start_worker(
 }
 
 async fn check_worker_drain(case: WorkerCase) {
-    let sync = matches!(case, WorkerCase::CancelledAdminSync);
+    let admitted_sync = matches!(case, WorkerCase::CancelledAdmittedAdminSync);
+    let sync = admitted_sync || matches!(case, WorkerCase::CancelledAdminSync);
     let temporary = tempfile::tempdir().unwrap();
     let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
     let kernel = Arc::new(crate::test_kernel_with_home(home).await);
@@ -809,7 +823,11 @@ async fn check_worker_drain(case: WorkerCase) {
         );
     }
     let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
-    let gate = hold_worker(&state);
+    let gate = if admitted_sync {
+        park_worker_at(&state.effect_test_gate)
+    } else {
+        hold_worker(&state)
+    };
     let mutation = start_worker(
         case,
         Arc::clone(&kernel),
@@ -825,7 +843,9 @@ async fn check_worker_drain(case: WorkerCase) {
     assert_eq!(state.dirty.load(Ordering::Acquire), sync);
     let waiter = match case {
         WorkerCase::Write => Some(mutation),
-        WorkerCase::CancelledWrite | WorkerCase::CancelledAdminSync => {
+        WorkerCase::CancelledWrite
+        | WorkerCase::CancelledAdminSync
+        | WorkerCase::CancelledAdmittedAdminSync => {
             mutation.abort();
             assert!(mutation.await.unwrap_err().is_cancelled());
             None
@@ -859,7 +879,9 @@ async fn check_worker_drain(case: WorkerCase) {
         lease.mount_id
     );
     assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 0);
-    assert_eq!(state.dirty.load(Ordering::Acquire), sync);
+    // A worker already past admission must publish its successful bookkeeping
+    // despite sealing. A worker sealed before admission must leave it dirty.
+    assert_eq!(state.dirty.load(Ordering::Acquire), sync && !admitted_sync);
     assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
     assert!(!lease.callback_path.exists());
     let fenced =

@@ -133,6 +133,7 @@ jobs:
             "storage_mount::tests::shutdown_tests::dropping_the_queued_waiter_retains_the_permit_until_the_sealed_worker_exits"
             "storage_mount::tests::shutdown_tests::mount_worker_unwind_releases_resources_before_drain"
             "storage_mount::tests::callback_revocation_tests::revoke_drains_administrative_sync_after_its_waiter_is_cancelled"
+            "storage_mount::tests::callback_revocation_tests::admitted_administrative_sync_finishes_before_revocation_acknowledges"
             "storage_mount::process_broker::pending_mount::tests::claiming_a_mount_releases_only_its_own_shutdown_admission"
             "storage_mount::process_broker::pending_mount::tests::cleanup_channel_transfers_or_returns_the_original_custody"
             "storage_mount::process_broker::pending_mount::tests::cleanup_runtime_start_failure_keeps_fallback_counted"
