@@ -454,6 +454,58 @@ pub(super) proof fn overlap_in_scan(
     }
 }
 
+/// A bounded raw scan followed by the overlap filter retains exactly the
+/// extents that can affect the window, in their original order.
+pub(super) proof fn complete_overlap_selection(
+    rows:Seq<ReadExtent>,offset:u64,end:u64,previous:int,first:u64,
+)
+    requires
+        offset<end, -1<=previous<rows.len(),
+        previous>=0 ==> rows[previous].start<=offset,
+        forall|i:int| previous<i<rows.len() ==> (#[trigger] rows[i]).start>offset,
+        forall|i:int,j:int| 0<=i<j<rows.len() ==> (#[trigger] rows[i]).stop<=(#[trigger] rows[j]).start,
+        first==if previous>=0 && rows[previous].stop>offset {rows[previous].start} else {offset},
+    ensures
+        rows.filter(|row:ReadExtent| first<=row.start<end)
+            .filter(|row:ReadExtent| row.start<end && row.stop>offset)
+        ==rows.filter(|row:ReadExtent| row.start<end && row.stop>offset),
+{
+    let candidate=|row:ReadExtent| first<=row.start<end;
+    let overlaps=|row:ReadExtent| row.start<end && row.stop>offset;
+    assert forall|row:ReadExtent| rows.contains(row) && overlaps(row) implies candidate(row) by {
+        let index=rows.index_of(row);
+        assert(rows[index]==row);
+        overlap_in_scan(rows,offset,end,previous,first,index);
+    }
+    filter_covering_selection(rows,candidate,overlaps);
+}
+
+proof fn filter_covering_selection(
+    rows:Seq<ReadExtent>,candidate:spec_fn(ReadExtent)->bool,keep:spec_fn(ReadExtent)->bool,
+)
+    requires forall|r:ReadExtent| #[trigger] rows.contains(r) && keep(r) ==> candidate(r),
+    ensures rows.filter(candidate).filter(keep)==rows.filter(keep),
+    decreases rows.len(),
+{
+    reveal_with_fuel(Seq::<_>::filter,3);
+    if rows.len()>0 {
+        let prior=rows.drop_last();
+        assert forall|r:ReadExtent| #[trigger] prior.contains(r) implies rows.contains(r) by {
+            assert(rows[prior.index_of(r)]==r);
+        }
+        filter_covering_selection(prior,candidate,keep);
+        let last=rows.last();
+        assert(rows.contains(last));
+        if candidate(last) {
+            let filtered=prior.filter(candidate);
+            assert(filtered.push(last).drop_last() =~= filtered);
+            assert(filtered.push(last).last()==last);
+        } else {
+            assert(!keep(last));
+        }
+    }
+}
+
 pub(super) open spec fn painted(
     image:Seq<u8>,rows:Seq<ReadExtent>,count:nat,initial:Seq<u8>,offset:u64,end:u64,
 ) -> Seq<u8>
