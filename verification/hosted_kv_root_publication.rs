@@ -325,6 +325,87 @@ fn read_cold_watermark_delta<P>(
     crate::mount_watermark_codec::read_mount_watermark_bytes(value.as_slice()).ok_or(())
 }
 
+/// Use the production root walker to obtain the cold watermark component
+/// from the exact System owner and root, without an independent component input.
+fn read_watermark_at_cold_system_root<P, Load>(
+    graph: &Graph<P>, system: &P, root: RootState, load: Load,
+    predecessor: &crate::delta_writer::DeltaPredecessor,
+    totals: crate::checkpoint_totals::NodeTotals, version: ObjectFormatVersion,
+    Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
+    Ghost(expected): Ghost<Seq<u8>>,
+) -> (out: Result<(u64, u64), ()>)
+    where Load: Fn(&P, ObjectId) -> Result<std::sync::Arc<ObjectRecord>, ()> + Copy,
+    requires
+        graph.selected.binding().2 == root,
+        graph.links(*system, graph.selected.binding().1, graph.records@[graph.component], version),
+        forall|id: ObjectId| #[trigger] load.requires((system, id)),
+        forall|id: ObjectId, record: std::sync::Arc<ObjectRecord>|
+            graph.records@.contains_key(id) && #[trigger] load.ensures((system, id), Ok(record))
+            ==> crate::hosted_record_roundtrip::same_fields(*record, graph.records@[id]),
+        crate::delta_writer::encodes(graph.records@[graph.component], version,
+            predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
+        rows.len() == 1,
+        rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
+            && value@ == expected && expected.len() == 16,
+    ensures
+        out.is_ok() ==> crate::mount_watermark_codec::decoded_mount_watermark(expected) == out.ok(),
+        out.is_ok() ==> exists|record: std::sync::Arc<ObjectRecord>|
+            #[trigger] load.ensures((system, graph.component), Ok(record))
+            && crate::hosted_record_roundtrip::same_fields(*record, graph.records@[graph.component]),
+{
+    let (resolved, component) = header_graph::read_kv(system, root, version, load).map_err(|_| ())?;
+    proof {
+        let commit = graph.records@[root.commit];
+        let state = graph.records@[graph.state];
+        assert(crate::hosted_record_roundtrip::same_fields(*resolved.commit, commit));
+        let left = resolved.commit.contents().3;
+        let right = commit.contents().3;
+        same_selected_reference(left, right, header_graph::STATE@, 0, left.len() as int);
+        assert(header_graph::state_edge(*resolved.commit) matches Some(edge)
+            && edge.fields() == (header_graph::STATE@, graph.state, ReferenceKind::Owns));
+        assert(resolved.state_id == graph.state);
+        assert(crate::hosted_record_roundtrip::same_fields(*resolved.state, state));
+        let left = resolved.state.contents().3;
+        let right = state.contents().3;
+        same_selected_reference(left, right, header_graph::KV@, 0, left.len() as int);
+        assert(header_graph::kv_edge(*resolved.state) matches Some(edge)
+            && edge.fields() == (header_graph::KV@, graph.component, ReferenceKind::Owns));
+        assert(component == Some(graph.component));
+    }
+    let component = component.ok_or(())?;
+    let loaded = load(system, component)?;
+    assert(crate::hosted_record_roundtrip::same_fields(*loaded, graph.records@[graph.component]));
+    read_cold_watermark_delta(graph, &loaded, predecessor, totals, version, Ghost(rows), Ghost(expected))
+}
+
+proof fn same_selected_reference(
+    left: Seq<ObjectReference>, right: Seq<ObjectReference>, label: Seq<u8>, lo: int, hi: int,
+)
+    requires left.len() == right.len(), 0 <= lo <= hi <= left.len(),
+        forall|i: int| 0 <= i < left.len() ==> (#[trigger] left[i]).fields() == right[i].fields(),
+    ensures match (crate::reference_lookup::selected(left, label, lo, hi),
+        crate::reference_lookup::selected(right, label, lo, hi)) {
+        (Some(a), Some(b)) => a.fields() == b.fields(),
+        (None, None) => true,
+        _ => false,
+    },
+    decreases hi - lo,
+{
+    if lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        assert(lo <= mid < hi);
+        assert(left[mid].fields() == right[mid].fields());
+        if left[mid].fields().0 != label {
+            if ObjectRecord::label_before(left[mid].fields().0, label) {
+                same_selected_reference(left, right, label, mid + 1, hi);
+            } else {
+                same_selected_reference(left, right, label, lo, mid);
+            }
+        }
+    }
+}
+
 proof fn selected_member(refs:Seq<ObjectReference>,label:Seq<u8>,lo:int,hi:int,edge:ObjectReference)
     requires crate::reference_lookup::selected(refs,label,lo,hi)==Some(edge),
     ensures refs.contains(edge),

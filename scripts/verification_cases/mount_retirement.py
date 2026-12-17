@@ -137,6 +137,15 @@ def defects():
             ),
         ),
         (
+            "cold watermark recovery loads a different object after the System root walk",
+            Path("verification/hosted_kv_root_publication.rs"),
+            lambda text: replace_once(
+                text,
+                "    let loaded = load(system, component)?;",
+                "    let loaded = load(system, root.commit)?;",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
