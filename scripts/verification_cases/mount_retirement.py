@@ -12,8 +12,8 @@ def defects():
             Path("verification/hosted_mount_admission.rs"),
             lambda text: replace_once(
                 text,
-                "        mount_id, allocation, target, backing, lock, guard, live, held_callback,",
-                "        mount_id, mount_id, target, backing, lock, guard, live, held_callback,",
+                "                id, lease, target, backing, lock, guard, live, *callback,",
+                "                id, id, target, backing, lock, guard, live, *callback,",
             ),
         ),
         (

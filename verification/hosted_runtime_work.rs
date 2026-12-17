@@ -20,7 +20,7 @@ fn mount_shutdown_signal_uses_the_sealed_lease<L, Callbacks, Connections, Signal
 }
 
 // The same queued resources and borrowed callback permit reach the worker.
-fn started_mount_worker_receives_queued_pair<P, C, R, Run>(payload: P, callback: C, run: Run)
+pub(super) fn started_mount_worker_receives_queued_pair<P, C, R, Run>(payload: P, callback: C, run: Run)
     -> (result: R)
     where Run: FnOnce(P, &C) -> R,
     requires run.requires((payload, &callback)),

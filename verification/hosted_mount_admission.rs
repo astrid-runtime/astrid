@@ -239,9 +239,28 @@ fn sync_selected_row<E: Copy, Complete: FnOnce(&u64)>(
 {
     let Some(Ok(Some((mount_id, allocation, target, backing, lock)))) = selection
         else { return None; };
-    sync_receipt_for_allocation(
-        mount_id, allocation, target, backing, lock, guard, live, held_callback,
-        permit, authority, checkpoint, complete,
+    crate::hosted_runtime_work::started_mount_worker_receives_queued_pair(
+        ((mount_id, allocation, target, backing, lock), guard),
+        held_callback,
+        |owned: ((u64, u64, u64, u64, u64), u64), callback: &u64|
+            -> (receipt: Option<Result<u64, E>>)
+            requires owned == ((mount_id, allocation, target, backing, lock), guard),
+                *callback == held_callback,
+            ensures
+                receipt.is_some() == (live && owned.1 == owned.0.4
+                    && *callback == owned.0.1 && permit == Some(owned.0.1)),
+                receipt == Some(Ok(owned.0.0)) ==> complete.ensures((&owned.0.1,), ()),
+                receipt matches Some(result) ==> result == match authority {
+                    Ok(()) => match checkpoint { Ok(()) => Ok(owned.0.0), Err(error) => Err(error) },
+                    Err(error) => Err(error),
+                },
+        {
+            let ((id, lease, target, backing, lock), guard) = owned;
+            sync_receipt_for_allocation(
+                id, lease, target, backing, lock, guard, live, *callback,
+                permit, authority, checkpoint, complete,
+            )
+        },
     )
 }
 
