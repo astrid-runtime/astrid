@@ -8,6 +8,15 @@ from .common import replace_once
 
 def consumer_defects():
     yield (
+        "stream rollback restores a footer for a pending commit",
+        Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
+        lambda text: replace_once(
+            text,
+            "    !pending && commit != 0 && start == durable",
+            "    commit != 0 && start == durable",
+        ),
+    )
+    yield (
         "volume rollback clears restore state without flushing the restored name",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_cleanup.rs"),
         lambda s: replace_once(s, "        restore()?;\n        sync()?;\n", "        restore()?;\n"),

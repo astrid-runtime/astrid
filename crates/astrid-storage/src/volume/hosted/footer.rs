@@ -48,6 +48,14 @@ verus! {
 pub(super) const MAGIC: [u8;8] = [b'A',b'S',b'T',b'F',b'T',b'R',b'1',0];
 pub(super) const WIDTH: usize = 64;
 
+/// Rollback may restore an earlier footer only when no newer boundary awaits sync.
+pub(super) fn can_restore_footer(pending: bool, commit: u64, start: u64, durable: u64)
+    -> (out: bool)
+    ensures out == (!pending && commit != 0 && start == durable),
+{
+    !pending && commit != 0 && start == durable
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum FlushState {
     Required,

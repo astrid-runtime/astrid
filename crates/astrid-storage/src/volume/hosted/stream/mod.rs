@@ -110,7 +110,12 @@ pub(super) fn append_from_with(
                 Err(_) => state.physical_tail = super::PhysicalTail::MayExceed,
             }
             let _ = state.file.seek(SeekFrom::Start(start));
-            if state.last_commit_offset != 0 && start == state.durable_len {
+            if super::footer::can_restore_footer(
+                state.boundary_pending,
+                state.last_commit_offset,
+                start,
+                state.durable_len,
+            ) {
                 // Restore marks MayExceed before any footer IO.
                 state.physical_tail = super::PhysicalTail::MayExceed;
                 // Preflight failures never reach prepare_append, so obligate the
