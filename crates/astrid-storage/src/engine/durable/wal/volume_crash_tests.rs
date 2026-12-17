@@ -527,6 +527,7 @@ fn run_explicit_flush_block_phase(path: &std::path::Path, phase: &str, settled: 
         std::process::exit(PROCESS_CUT_EXIT);
     }
     let recovered = engine.object(id).unwrap();
+    let present = recovered.is_some();
     match phase {
         "explicit-flush-before" => assert!(recovered.is_none()),
         "explicit-flush-during" => assert!(recovered.is_none() || recovered == Some(record)),
@@ -548,6 +549,7 @@ fn run_explicit_flush_block_phase(path: &std::path::Path, phase: &str, settled: 
         assert_commit_and_child(&engine, commit, bytes);
     }
     volume.finish_canonical_recovery().unwrap();
+    println!("ASTRID_EXPLICIT_FLUSH_OBJECT_PRESENT={present}");
 }
 
 #[cfg(unix)]

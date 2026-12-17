@@ -64,21 +64,39 @@ def log_mapping(name, device, log_device):
 
 
 def fixture(binary, mountpoint, phase):
+    observe = phase.startswith("explicit-flush-") and phase != "explicit-flush-write"
+    args = [binary, "--ignored", "--exact", TEST]
+    if observe:
+        args.append("--nocapture")
     result = subprocess.run(
-        [binary, "--ignored", "--exact", TEST],
+        args,
         env=dict(
             os.environ,
             ASTRID_TEST_BLOCK_REPLAY_VOLUME=str(mountpoint / "astrid.volume"),
             ASTRID_TEST_BLOCK_REPLAY_PHASE=phase,
         ),
+        stdout=subprocess.PIPE if observe else None,
+        text=True,
         check=False,
     )
+    if observe:
+        print(result.stdout, end="", flush=True)
     expected = 86 if phase in {
         "append", "reclaim", "interrupt-repair", "interrupt-repair-after-write",
         "explicit-flush-write",
     } else 0
     if result.returncode != expected:
         raise RuntimeError(f"{phase} returned {result.returncode}, expected {expected}")
+    if observe:
+        observations = re.findall(
+            r"^ASTRID_EXPLICIT_FLUSH_OBJECT_PRESENT=(true|false)$",
+            result.stdout,
+            re.MULTILINE,
+        )
+        if len(observations) != 1:
+            raise RuntimeError(f"{phase} must report exactly one object observation")
+        return observations[0]
+    return None
 
 
 def trace_limits(replay_log, trace, scenario):
@@ -217,7 +235,7 @@ def qualify(binary, replay_log, trace, scratch, scenario):
                         with mounted(device, mountpoint):
                             fixture(binary, mountpoint, interruption)
                 with mounted(device, mountpoint):
-                    fixture(binary, mountpoint, expectation)
+                    first = fixture(binary, mountpoint, expectation)
                 if expectation.startswith(("wal-", "explicit-flush-")):
                     reopened = f"{expectation}-settled"
                 elif expectation == "after":
@@ -225,7 +243,9 @@ def qualify(binary, replay_log, trace, scratch, scenario):
                 else:
                     reopened = expectation
                 with mounted(device, mountpoint):
-                    fixture(binary, mountpoint, reopened)
+                    second = fixture(binary, mountpoint, reopened)
+                if first != second:
+                    raise RuntimeError(f"{phase} changed its recovered object across reopens")
             completed.append({"entry": limit - 1, "phase": phase, "expectation": expectation})
         finally:
             copy.unlink()
