@@ -246,7 +246,10 @@ def qualify(binary, replay_log, trace, scratch, scenario):
                     second = fixture(binary, mountpoint, reopened)
                 if first != second:
                     raise RuntimeError(f"{phase} changed its recovered object across reopens")
-            completed.append({"entry": limit - 1, "phase": phase, "expectation": expectation})
+            case = {"entry": limit - 1, "phase": phase, "expectation": expectation}
+            if scenario == "explicit-flush":
+                case["object_present"] = [first == "true", second == "true"]
+            completed.append(case)
         finally:
             copy.unlink()
     return completed
@@ -267,7 +270,24 @@ def check_coverage(replay_log, trace, report, scenario):
     ]
     if report["trace_sha256"] != evidence_digest(trace):
         raise RuntimeError("coverage report identifies a different block trace")
-    if report["cases"] != expected:
+    cases = report["cases"]
+    if scenario == "explicit-flush":
+        for case in cases:
+            observations = case.get("object_present")
+            if observations not in ([False, False], [True, True]) or not all(
+                isinstance(value, bool) for value in observations
+            ):
+                raise RuntimeError("explicit flush reopens must agree on staged-object presence")
+            expectation = case["expectation"]
+            if expectation == "explicit-flush-before" and observations[0]:
+                raise RuntimeError("staged object exists before the explicit flush workload")
+            if expectation == "explicit-flush-after" and not observations[0]:
+                raise RuntimeError("acknowledged explicit flush lost the staged object")
+        cases = [
+            {key: value for key, value in case.items() if key != "object_present"}
+            for case in cases
+        ]
+    if cases != expected:
         raise RuntimeError("coverage report does not enumerate the retained trace's planned cuts")
     if report["reopens_per_case"] != 2 or report["counts"] != dict(
         Counter(case["phase"] for case in expected)
