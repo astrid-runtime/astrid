@@ -53,33 +53,40 @@ fn inspect_after_reclaim_restart<S, C, P, E, K, R, O, Inspect>(
     inspect_after_recovery(recovered, custody, run, inspect)
 }
 
-/// Successful recovery and retained-launch inspection preserve custody into
-/// the first management lookup on the same freshly initialized live table.
-fn first_mount_lookup_after_recovery<S, C, P, E, K, L, Inspect, Lookup, Authorize>(
+/// Once a caller has accepted successful recovery, failure to establish
+/// fresh authority withholds the boot handoff. On success, the native
+/// lookup adapter must return no entry for the retired ID on that table.
+fn first_mount_lookup_after_recovery<S, C, P, E, Pending, Table, K, L, Inspect,
+    PendingEmpty, LiveEmpty, Lookup, Authorize>(
     recovered: Result<S, E>, custody: C, run: &P, inspect: Inspect,
-    pending_count: u64, live_count: u64, old_id: &K, lookup: Lookup, authorize: Authorize,
+    pending: Pending, live: Table, old_id: &K,
+    pending_empty: PendingEmpty, live_empty: LiveEmpty, lookup: Lookup, authorize: Authorize,
 ) -> (out: Result<Option<((S, C), Result<Option<L>, E>)>, E>)
-    where Inspect: FnOnce(&C, &P), Lookup: FnOnce(&u64, &K) -> Option<L>,
+    where Inspect: FnOnce(&C, &P), PendingEmpty: FnOnce(&Pending) -> bool,
+        LiveEmpty: FnOnce(&Table) -> bool, Lookup: FnOnce(&Table, &K) -> Option<L>,
         Authorize: FnOnce(L) -> Result<L, E>,
     requires
         recovered.is_ok() ==> inspect.requires((&custody, run)),
-        live_count == 0 ==> lookup.requires((&live_count, old_id)),
-        live_count == 0 ==> forall|entry: L| !lookup.ensures((&live_count, old_id), Some(entry)),
-    ensures out == match recovered {
-        Err(error) => Err(error),
-        Ok(store) => if pending_count == 0 && live_count == 0 {
-            Ok(Some(((store, custody), Ok(None))))
-        } else {
-            Ok(None)
+        recovered.is_ok() ==> pending_empty.requires((&pending,)) && live_empty.requires((&live,)),
+        recovered.is_ok() && live_empty.ensures((&live,), true) ==> lookup.requires((&live, old_id)),
+        recovered.is_ok() && live_empty.ensures((&live,), true) ==>
+            forall|entry: L| !lookup.ensures((&live, old_id), Some(entry)),
+    ensures match recovered {
+        Err(error) => out == Err(error),
+        Ok(store) => inspect.ensures((&custody, run), ()) && match out {
+            Ok(Some(ready)) => ready == ((store, custody), Ok(None))
+                && pending_empty.ensures((&pending,), true)
+                && live_empty.ensures((&live,), true)
+                && lookup.ensures((&live, old_id), None),
+            Ok(None) => pending_empty.ensures((&pending,), false)
+                || (pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), false)),
+            Err(_) => false,
         },
-    }, out.is_ok() ==> inspect.ensures((&custody, run), ()),
+    },
 {
     let boot = inspect_after_recovery(recovered, custody, run, inspect)?;
     let first_lookup = crate::lease_model::fresh_boot_mount_lookup(
-        pending_count, live_count, old_id,
-        |pending: &u64| -> (empty: bool) ensures empty == (*pending == 0) { *pending == 0 },
-        |live: &u64| -> (empty: bool) ensures empty == (*live == 0) { *live == 0 },
-        lookup, authorize,
+        pending, live, old_id, pending_empty, live_empty, lookup, authorize,
     );
     Ok(match first_lookup {
         Some(result) => Some((boot, result)),

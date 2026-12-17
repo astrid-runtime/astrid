@@ -95,7 +95,7 @@ def defects():
             lambda text: replace_once(
                 replace_once(text, "    pending: P, live: Table, old_id: &K,",
                              "    pending: P, live: Table, old_id: &K, error: E,"),
-                "    Some(crate::storage_lease_requester::resolve_live_entry(old_id, first_lookup, authorize))",
+                "    Some(selected)",
                 "    Some(Err(error))",
             ),
         ),

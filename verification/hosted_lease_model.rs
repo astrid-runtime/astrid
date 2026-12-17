@@ -406,7 +406,8 @@ pub(super) fn fresh_boot_mount_lookup<P, Table, K, L, E, PendingEmpty, LiveEmpty
         live_empty.ensures((&live,), true) ==> forall|entry: L|
             !lookup.ensures((&live, old_id), Some(entry)),
     ensures result.is_some() ==> result == Some(Ok(None))
-        && pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true),
+        && pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), true)
+        && lookup.ensures((&live, old_id), None),
         result.is_none() ==> pending_empty.ensures((&pending,), false)
             || (pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), false)),
 {
@@ -417,7 +418,7 @@ pub(super) fn fresh_boot_mount_lookup<P, Table, K, L, E, PendingEmpty, LiveEmpty
     ) else { return None; };
     let first_lookup = |id: &K| -> (entry: Option<L>)
         requires *id == *old_id,
-        ensures entry.is_none(),
+        ensures entry.is_none(), lookup.ensures((&table, id), entry),
     {
         let entry = lookup(&table, id);
         proof {
@@ -428,7 +429,9 @@ pub(super) fn fresh_boot_mount_lookup<P, Table, K, L, E, PendingEmpty, LiveEmpty
         }
         entry
     };
-    Some(crate::storage_lease_requester::resolve_live_entry(old_id, first_lookup, authorize))
+    let selected = crate::storage_lease_requester::resolve_live_entry(old_id, first_lookup, authorize);
+    assert(first_lookup.ensures((old_id,), None));
+    Some(selected)
 }
 
 fn refuse_unbound_mount_management<L>(lease: L, issued: Option<[u8; 32]>)
