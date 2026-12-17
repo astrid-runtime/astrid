@@ -1,0 +1,137 @@
+//! Determinism and coverage of extent selections used by write replay.
+use super::{Extent, ReadExtent, overlap_in_scan, replaced_prefix};
+use vstd::prelude::*;
+
+verus! {
+
+/// Sorted, complete overlap scans of the same extent map select the same
+/// old rows. The native BTreeMap scan supplies the ordering.
+pub(super) open spec fn selects_write_overlaps(
+    map:Map<u64,Extent>,write:ReadExtent,rows:Seq<ReadExtent>,
+) -> bool {
+    &&& forall|i:int| 0<=i<rows.len() ==> {
+        let row=#[trigger] rows[i];
+        &&& row.start<write.stop && write.start<row.stop
+        &&& map.contains_key(row.start)
+        &&& map[row.start]==(Extent{logical_end:row.stop,physical_offset:row.physical})
+    }
+    &&& forall|i:int,j:int| 0<=i<j<rows.len() ==> (#[trigger] rows[i]).start<(#[trigger] rows[j]).start
+    &&& forall|key:u64| #[trigger] map.contains_key(key)
+        && key<write.stop && write.start<map[key].logical_end
+        ==> exists|i:int| 0<=i<rows.len() && (#[trigger] rows[i]).start==key
+}
+
+pub(super) proof fn equal_overlay_selections(
+    map:Map<u64,Extent>,write:ReadExtent,left:Seq<ReadExtent>,right:Seq<ReadExtent>,
+)
+    requires selects_write_overlaps(map,write,left), selects_write_overlaps(map,write,right),
+    ensures left==right,
+    decreases left.len(),
+{
+    if left.len()==0 {
+        if right.len()>0 {
+            let key=right[0].start;
+            assert(exists|i:int| 0<=i<left.len() && (#[trigger] left[i]).start==key);
+        }
+    } else {
+        let key=left[0].start;
+        let j=choose|j:int| 0<=j<right.len() && (#[trigger] right[j]).start==key;
+        let other=right[0].start;
+        let i=choose|i:int| 0<=i<left.len() && (#[trigger] left[i]).start==other;
+        assert(i==0 && j==0);
+        assert(left[0]==right[0]);
+        let tail_map=map.remove(key);
+        let left_tail=left.drop_first();
+        let right_tail=right.drop_first();
+        proof_overlap_tail(map,write,left);
+        proof_overlap_tail(map,write,right);
+        equal_overlay_selections(tail_map,write,left_tail,right_tail);
+        assert(left.len()==right.len());
+        assert forall|at:int| 0<=at<left.len() implies left[at]==right[at] by {
+            if at>0 {
+                assert(left[at]==left_tail[at-1]);
+                assert(right[at]==right_tail[at-1]);
+            }
+        }
+        assert(left =~= right);
+    }
+}
+
+proof fn proof_overlap_tail(map:Map<u64,Extent>,write:ReadExtent,rows:Seq<ReadExtent>)
+    requires selects_write_overlaps(map,write,rows), rows.len()>0,
+    ensures selects_write_overlaps(map.remove(rows[0].start),write,rows.drop_first()),
+{
+    let tail=rows.drop_first();
+    let removed=rows[0].start;
+    let remainder=map.remove(removed);
+    assert forall|i:int| 0<=i<tail.len() implies {
+        let item=#[trigger] tail[i];
+        &&& item.start<write.stop && write.start<item.stop
+        &&& remainder.contains_key(item.start)
+        &&& remainder[item.start]==(Extent{logical_end:item.stop,physical_offset:item.physical})
+    } by {
+        assert(tail[i]==rows[i+1]);
+        assert(rows[0].start<rows[i+1].start);
+    }
+    assert forall|i:int,j:int| 0<=i<j<tail.len() implies
+        (#[trigger] tail[i]).start<(#[trigger] tail[j]).start by {
+        assert(tail[i]==rows[i+1] && tail[j]==rows[j+1]);
+    }
+    assert forall|key:u64| #[trigger] remainder.contains_key(key)
+        && key<write.stop && write.start<remainder[key].logical_end
+        implies exists|i:int| 0<=i<tail.len() && (#[trigger] tail[i]).start==key by {
+        let i=choose|i:int| 0<=i<rows.len() && (#[trigger] rows[i]).start==key;
+        assert(i>0);
+        assert(tail[i-1]==rows[i]);
+    }
+}
+
+/// Once native selection meets the sorted, complete overlap contract,
+/// the production overlay fold yields one extent map for a recovered write.
+pub(super) proof fn recovered_overlays_agree(
+    initial:Map<u64,Extent>,write:ReadExtent,left:Seq<ReadExtent>,right:Seq<ReadExtent>,
+    left_result:Map<u64,Extent>,right_result:Map<u64,Extent>,
+)
+    requires selects_write_overlaps(initial,write,left), selects_write_overlaps(initial,write,right),
+        left_result==replaced_prefix(initial,left,left.len() as nat,write.start,write.stop)
+            .insert(write.start,Extent{logical_end:write.stop,physical_offset:write.physical}),
+        right_result==replaced_prefix(initial,right,right.len() as nat,write.start,write.stop)
+            .insert(write.start,Extent{logical_end:write.stop,physical_offset:write.physical}),
+    ensures left_result==right_result,
+{
+    equal_overlay_selections(initial,write,left,right);
+}
+
+/// A complete ordered source view and the native range bounds are enough
+/// to show that every overlapping map row survives the bounded filter.
+proof fn bounded_overlay_scan_covers(
+    map:Map<u64,Extent>,write:ReadExtent,source:Seq<ReadExtent>,selected:Seq<ReadExtent>,
+    previous:int,first:u64,
+)
+    requires write.start<write.stop, -1<=previous<source.len(),
+        previous>=0 ==> source[previous].start<=write.start,
+        forall|i:int| previous<i<source.len() ==> (#[trigger] source[i]).start>write.start,
+        forall|i:int,j:int| 0<=i<j<source.len() ==> (#[trigger] source[i]).stop<=(#[trigger] source[j]).start,
+        first==if previous>=0 && source[previous].stop>write.start {source[previous].start} else {write.start},
+        forall|key:u64| #[trigger] map.contains_key(key) ==> exists|i:int|
+            0<=i<source.len() && (#[trigger] source[i]).start==key
+            && source[i].stop==map[key].logical_end && source[i].physical==map[key].physical_offset,
+        forall|i:int| 0<=i<source.len() && first<=(#[trigger] source[i]).start<write.stop
+            && source[i].stop>write.start ==> selected.contains(source[i]),
+    ensures forall|key:u64| #[trigger] map.contains_key(key)
+        && key<write.stop && write.start<map[key].logical_end
+        ==> exists|i:int| 0<=i<selected.len() && (#[trigger] selected[i]).start==key,
+{
+    assert forall|key:u64| #[trigger] map.contains_key(key)
+        && key<write.stop && write.start<map[key].logical_end
+        implies exists|i:int| 0<=i<selected.len() && (#[trigger] selected[i]).start==key by {
+        let index=choose|i:int| 0<=i<source.len() && (#[trigger] source[i]).start==key
+            && source[i].stop==map[key].logical_end && source[i].physical==map[key].physical_offset;
+        overlap_in_scan(source,write.start,write.stop,previous,first,index);
+        let row=source[index];
+        assert(selected.contains(row));
+        let found=choose|i:int| 0<=i<selected.len() && selected[i]==row;
+        assert(selected[found].start==key);
+    }
+}
+}

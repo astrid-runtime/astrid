@@ -70,6 +70,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/volume/region_key/utf8.rs"),
     Path("crates/astrid-storage/src/volume/hosted/region_move.rs"),
     Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+    Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
     Path("crates/astrid-storage/src/volume/hosted/reclaim_cleanup.rs"),
     Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
     Path("crates/astrid-kernel/src/session_close.rs"),
