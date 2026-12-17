@@ -158,31 +158,56 @@ fn poll_native_mount_sync_reply(
     (result, pending)
 }
 
-/// Offer bytes from the same serialized receipt only through an authorized
-/// poll. Later acceptance and write progress belong to the frame writer.
+/// An authorized poll offers only the unaccepted part of the active segment.
 fn offer_native_mount_sync_frame<'a, Encode>(
     receipt: Option<u64>, scope_live: bool, device_live: bool,
-    prefix: &'a [u8; 4], body: &'a [u8], header_written: bool, encode: Encode,
+    prefix: &'a [u8; 4], body: &'a [u8], header_written: usize, body_written: usize,
+    encode: Encode,
 ) -> (offer: Option<&'a [u8]>)
     where Encode: FnOnce(u64) -> &'a [u8],
-    requires scope_live && device_live ==> match receipt {
-        Some(id) => encode.requires((id,)) &&
-            forall|bytes: &'a [u8]| #[trigger] encode.ensures((id,), bytes) ==> bytes@ == body@,
-        None => true,
-    },
-    ensures offer.is_some() == (receipt.is_some() && scope_live && device_live),
-        offer matches Some(bytes) ==> bytes@ == if header_written { body@ } else { prefix@ },
+    requires
+        header_written <= 4,
+        body_written <= body.len(),
+        body_written != 0 ==> header_written == 4,
+        scope_live && device_live ==> match receipt {
+            Some(id) => encode.requires((id,)) &&
+                forall|bytes: &'a [u8]| #[trigger] encode.ensures((id,), bytes) ==> bytes@ == body@,
+            None => true,
+        },
+    ensures
+        offer.is_some() == (receipt.is_some() && scope_live && device_live),
+        offer matches Some(bytes) ==> bytes@ == if header_written == 4 {
+            body@.skip(body_written as int)
+        } else {
+            prefix@.skip(header_written as int)
+        },
 {
     let id = poll_native_mount_sync_reply(receipt, scope_live, device_live).0?;
     let encoded = encode(id);
     assert(encoded@ == body@);
     let mut frame = crate::native_frame_segments::FrameSegments::new(prefix, encoded);
-    if header_written {
-        let accepted = frame.accept(4);
+    if header_written != 0 {
+        let accepted = frame.accept(header_written);
         assert(accepted);
-        assert((prefix@ + body@).skip(4) =~= body@);
+        assert((prefix@ + body@).skip(header_written as int)
+            =~= prefix@.skip(header_written as int) + body@);
     }
-    Some(frame.next())
+    if header_written == 4 {
+        assert(prefix@.skip(header_written as int) =~= Seq::<u8>::empty());
+        assert(frame.remaining() =~= body@);
+        if body_written != 0 {
+            let accepted = frame.accept(body_written);
+            assert(accepted);
+        }
+        assert(frame.remaining() =~= body@.skip(body_written as int));
+    }
+    let bytes = frame.next();
+    assert(bytes@ =~= if header_written == 4 {
+        body@.skip(body_written as int)
+    } else {
+        prefix@.skip(header_written as int)
+    });
+    Some(bytes)
 }
 
 /// Matching a ticket is insufficient when its request owner is another socket.

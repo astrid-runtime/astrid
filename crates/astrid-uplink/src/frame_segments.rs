@@ -98,8 +98,16 @@ impl<'a> FrameSegments<'a> {
     pub(super) fn accept(&mut self, count: usize) -> (ok: bool)
         ensures
             ok == (0 < count <= old(self).offered()),
-            ok && count == old(self).prefix_remaining() ==>
-                final(self).offered() == final(self).remaining().len(),
+            final(self).prefix_remaining() == if ok && count <= old(self).prefix_remaining() {
+                old(self).prefix_remaining() - count
+            } else {
+                old(self).prefix_remaining() as int
+            },
+            final(self).offered() == if final(self).prefix_remaining() == 0 {
+                final(self).remaining().len()
+            } else {
+                final(self).prefix_remaining()
+            },
             final(self).remaining() == if ok { old(self).remaining().skip(count as int) }
                 else { old(self).remaining() },
     {
