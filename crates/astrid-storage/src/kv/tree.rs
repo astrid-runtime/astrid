@@ -47,6 +47,7 @@ mod checkpoint_fold;
 mod checkpoint_header;
 mod checkpoint_key_field;
 mod checkpoint_leaf;
+mod checkpoint_leaf_rebuild;
 mod checkpoint_leaf_record;
 mod checkpoint_leaf_summary;
 mod checkpoint_pack;

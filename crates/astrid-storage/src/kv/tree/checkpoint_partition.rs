@@ -101,7 +101,7 @@ pub(super) open spec fn joined(windows: Seq<Vec<Row>>) -> Seq<Row>
     }
 }
 
-proof fn append_window(windows: Seq<Vec<Row>>, window: Vec<Row>)
+pub(super) proof fn append_window(windows: Seq<Vec<Row>>, window: Vec<Row>)
     ensures joined(windows.push(window)) == joined(windows) + window@,
 {
     reveal_with_fuel(joined, 2);

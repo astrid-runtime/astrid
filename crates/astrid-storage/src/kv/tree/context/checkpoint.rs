@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::super::{
     checkpoint_coalesce,
     checkpoint_fold::{self, FoldError},
-    checkpoint_partition, checkpoint_window,
+    checkpoint_leaf_rebuild, checkpoint_partition,
     delta::projection_error,
     projection_record::{self, LoadError},
     validation::validate_composite_key,
@@ -44,24 +44,28 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
             ));
         }
         let windows = checkpoint_partition::partition(entries, &leaves);
-        let mut rebuilt = Vec::new();
-        for (source, window) in leaves.into_iter().zip(windows) {
-            if window.is_empty() {
-                continue;
-            }
-            let original = self.node(source.object)?;
-            let Node::Leaf(leaf) = &original.node else {
-                return Err(invalid(
-                    source.object,
-                    "sealed KV leaf window is not a leaf",
-                ));
-            };
-            if checkpoint_window::same_rows(&leaf.entries, &window) {
-                rebuilt.push(original);
-            } else {
-                rebuilt.extend(self.pack_leaf_entries(window)?);
-            }
-        }
+        let (_, rebuilt) = checkpoint_leaf_rebuild::build(
+            &mut *self,
+            &leaves,
+            windows,
+            |context: &mut Self, id| {
+                let leaf = context.node(id)?;
+                Ok((context, leaf))
+            },
+            |context: &mut Self, rows| {
+                let leaves = context.pack_leaf_entries(rows)?;
+                Ok((context, leaves))
+            },
+        )
+        .map_err(|error| match error {
+            checkpoint_leaf_rebuild::Error::Source(error) => error,
+            checkpoint_leaf_rebuild::Error::Branch(object) => {
+                invalid(object, "sealed KV leaf window is not a leaf")
+            },
+            checkpoint_leaf_rebuild::Error::WindowCount => {
+                StorageError::Internal("KV checkpoint left unresolved rows".to_owned())
+            },
+        })?;
         let leaves = self.coalesce_checkpoint_leaves(rebuilt)?;
         self.build_leaf_level(leaves)
     }

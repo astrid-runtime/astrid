@@ -27,3 +27,6 @@ mod checkpoint_coalesce;
 
 #[path = "../crates/astrid-storage/src/kv/tree/checkpoint_partition.rs"]
 mod checkpoint_partition;
+
+#[path = "../crates/astrid-storage/src/kv/tree/checkpoint_leaf_rebuild.rs"]
+mod checkpoint_leaf_rebuild;

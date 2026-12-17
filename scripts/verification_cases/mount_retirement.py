@@ -292,6 +292,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint rebuild drops all materialized pages for a window",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_leaf_rebuild.rs"),
+            lambda text: replace_once(
+                text,
+                "        rebuilt.append(&mut pages);",
+                "        pages.clear();",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
