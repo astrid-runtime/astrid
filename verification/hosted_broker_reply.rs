@@ -210,6 +210,66 @@ fn offer_native_mount_sync_frame<'a, Encode>(
     Some(bytes)
 }
 
+/// Replay completed socket writes using the same transitions as the async writer.
+fn mount_sync_frame_write_history<'a>(
+    prefix: &'a [u8; 4], body: &'a [u8], counts: &[usize],
+) -> (result: (crate::native_frame_segments::FrameSegments<'a>, usize))
+    ensures
+        result.1 <= counts.len(),
+        result.0.remaining() =~= (prefix@ + body@).skip(
+            mount_sync_written(counts@.take(result.1 as int))
+        ),
+        result.1 < counts.len() ==> result.0.remaining().len() == 0
+            || counts@[result.1 as int] == 0
+            || counts@[result.1 as int] > result.0.offered(),
+{
+    let mut frame = crate::native_frame_segments::FrameSegments::new(prefix, body);
+    let mut index = 0usize;
+    while index < counts.len()
+        invariant
+            index <= counts.len(),
+            frame.remaining() =~= (prefix@ + body@).skip(
+                mount_sync_written(counts@.take(index as int))
+            ),
+            0 <= mount_sync_written(counts@.take(index as int)) <= (prefix@ + body@).len(),
+        decreases counts.len() - index,
+    {
+        let offered = frame.next();
+        if offered.is_empty() {
+            return (frame, index);
+        }
+        let count = counts[index];
+        if count == 0 || count > offered.len() {
+            return (frame, index);
+        }
+        let ghost before = frame.remaining();
+        let ghost written = mount_sync_written(counts@.take(index as int));
+        let progress = frame.record_write(count);
+        assert(matches!(progress, crate::native_frame_segments::WriteProgress::Advanced));
+        proof {
+            let previous = counts@.take(index as int);
+            let next = counts@.take(index as int + 1);
+            assert(next.drop_last() =~= previous);
+            assert(next.last() == count);
+            reveal(mount_sync_written);
+            assert(mount_sync_written(next) == written + count);
+            assert(before.skip(count as int) =~= (prefix@ + body@).skip(written + count));
+            assert(written + count <= (prefix@ + body@).len());
+            assert(frame.remaining() =~= (prefix@ + body@).skip(mount_sync_written(next)));
+        }
+        index += 1;
+    }
+    (frame, index)
+}
+
+spec fn mount_sync_written(counts: Seq<usize>) -> int
+    decreases counts.len(),
+{
+    if counts.len() == 0 { 0 } else {
+        mount_sync_written(counts.drop_last()) + counts.last()
+    }
+}
+
 /// Matching a ticket is insufficient when its request owner is another socket.
 fn different_owner_refused(
     topic: &[u8], principal: &[u8], uid: &[u8; 32],
