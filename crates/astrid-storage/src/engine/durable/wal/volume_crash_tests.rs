@@ -203,6 +203,57 @@ fn torn_wal_tail_on_volume_stays_invisible() {
 }
 
 #[test]
+fn hosted_wal_survives_process_exit_after_trimming_a_torn_tail() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("astrid.volume");
+    let (volume, engine) = open_volume(&directory);
+    let owner = "alice".to_owned();
+    let (committed, first) = kv_transaction(&owner, None, b"retained committed prefix");
+    let first_root = engine.commit(first).unwrap().root();
+    let wal = VolumeRegion::new(WAL_FILE).unwrap();
+    let committed_len = volume.region_len(&wal).unwrap();
+    assert!(committed_len > 0);
+    let mut committed_prefix = vec![0; usize::try_from(committed_len).unwrap()];
+    assert_eq!(
+        volume
+            .read_region_at(&wal, 0, &mut committed_prefix)
+            .unwrap(),
+        committed_prefix.len()
+    );
+
+    let (incomplete, second) = kv_transaction(&owner, Some(first_root), b"incomplete suffix");
+    engine.commit(second).unwrap();
+    let second_len = volume.region_len(&wal).unwrap();
+    drop(engine);
+
+    let removed = second_len.checked_sub(committed_len).unwrap() / 2;
+    assert!(removed > 0);
+    volume
+        .set_region_len(&wal, committed_len.checked_add(removed).unwrap())
+        .unwrap();
+    volume.sync().unwrap();
+    drop(volume);
+
+    run_hosted_wal_process_cut(&path, "after-tail-trim");
+
+    let volume: Arc<dyn AstridVolume> = HostedFileVolume::open(&path).unwrap();
+    let mut retained_prefix = vec![0; committed_prefix.len()];
+    assert_eq!(
+        volume
+            .read_region_at(&wal, 0, &mut retained_prefix)
+            .unwrap(),
+        retained_prefix.len()
+    );
+    assert_eq!(retained_prefix, committed_prefix);
+    let engine =
+        DurableEngine::open_volume(volume, TestIdentity, Utf8Codec, limits(), wal_policy())
+            .unwrap();
+    assert_eq!(engine.root(&owner).unwrap(), Some(first_root));
+    assert_commit_and_child(&engine, committed, b"retained committed prefix");
+    assert!(engine.object(incomplete).unwrap().is_none());
+}
+
+#[test]
 fn disabled_wal_policy_still_replays_published_volume_wal() {
     let directory = tempfile::tempdir().unwrap();
     let (volume, engine) = open_volume(&directory);
@@ -779,6 +830,11 @@ fn hosted_wal_process_cut_child() {
                 std::process::exit(PROCESS_CUT_EXIT);
             }
         })),
+        "after-tail-trim" => CHECKPOINT_TEST_HOOK.set(Some(|stage| {
+            if stage == CheckpointStage::ResumeTailTrimmed {
+                std::process::exit(PROCESS_CUT_EXIT);
+            }
+        })),
         "after-truncate" => CHECKPOINT_TEST_HOOK.set(Some(|stage| {
             if stage == CheckpointStage::Truncated {
                 std::process::exit(PROCESS_CUT_EXIT);
@@ -836,6 +892,7 @@ fn hosted_wal_process_cut_child() {
         ),
         "acknowledged"
         | "before-retirement"
+        | "after-tail-trim"
         | "after-truncate"
         | "after-rewind"
         | "before-retirement-footer"

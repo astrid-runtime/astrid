@@ -399,6 +399,7 @@ jobs:
             "engine::durable::wal::volume_crash_tests::disabled_wal_volume_preserves_acknowledgements_across_append_prefixes"
             "engine::durable::wal::volume_crash_tests::disabled_wal_policy_still_replays_published_volume_wal"
             "engine::durable::wal::volume_crash_tests::hosted_wal_survives_process_exit_during_commit_and_recovery"
+            "engine::durable::wal::volume_crash_tests::hosted_wal_survives_process_exit_after_trimming_a_torn_tail"
             "engine::durable::wal::volume_crash_tests::hosted_wal_recovers_every_prefix_of_retirement_publication"
           )
           for test in "${tests[@]}"; do

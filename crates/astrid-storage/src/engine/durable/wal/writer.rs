@@ -102,6 +102,7 @@ impl WalSink for BufWriter<super::super::File> {
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum CheckpointStage {
+    ResumeTailTrimmed,
     Truncated,
     Rewound,
 }
@@ -228,6 +229,8 @@ where
                     operation: "truncate ASTWAL2 stale tail",
                     source,
                 })?;
+                #[cfg(test)]
+                checkpoint_test_hook(CheckpointStage::ResumeTailTrimmed);
                 Ok(sink)
             },
             |mut sink, offset| {
