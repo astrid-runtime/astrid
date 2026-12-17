@@ -75,6 +75,33 @@ fn lookup_after_reclaim_restart<S, C, P, E, K, R, O, Pending, Table, MountId, Le
     )
 }
 
+/// Withhold native boot inspection when the selected arena or root recovery fails.
+fn inspect_mount_sync_after_index_recovery<C, P, S, Recover, Inspect>(
+    cached: Option<u64>, scanned: Result<u64, u8>, published: Result<(), u8>,
+    durable_arena: u64, custody: C, run: &P, recover_roots: Recover, inspect: Inspect,
+) -> (out: Result<(S, C), u8>)
+    where Recover: FnOnce(u64) -> Result<S, u8>, Inspect: FnOnce(&C, &P),
+    requires
+        cached.is_some() ==> cached == Some(durable_arena),
+        scanned.is_ok() ==> scanned == Ok(durable_arena),
+        recover_roots.requires((durable_arena,)),
+        inspect.requires((&custody, run)),
+    ensures
+        cached.is_none() ==> match scanned { Err(error) => out == Err(error), Ok(_) => true },
+        cached.is_none() && scanned.is_ok() ==> match published { Err(error) => out == Err(error), Ok(()) => true },
+        out matches Ok((store, returned)) ==> returned == custody
+            && recover_roots.ensures((durable_arena,), Ok(store))
+            && inspect.ensures((&custody, run), ()),
+{
+    let recovered = match crate::hosted_mount_admission::recover_mount_sync_arena(
+        cached, scanned, published, durable_arena,
+    ) {
+        Ok(arena) => recover_roots(arena),
+        Err(error) => Err(error),
+    };
+    inspect_after_recovery(recovered, custody, run, inspect)
+}
+
 /// Once a caller has accepted successful recovery, failure to establish
 /// fresh authority withholds the boot handoff. On success, the native
 /// lookup adapter must return no entry for the retired ID on that table.

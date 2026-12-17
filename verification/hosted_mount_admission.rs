@@ -142,7 +142,7 @@ pub(super) fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
 }
 
 /// A validated cache and a successful rebuild expose the same arena authority.
-fn recover_mount_sync_arena(
+pub(crate) fn recover_mount_sync_arena(
     cached: Option<u64>, scanned: Result<u64, u8>, published: Result<(), u8>, durable_arena: u64,
 ) -> (recovered: Result<u64, u8>)
     requires
