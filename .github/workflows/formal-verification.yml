@@ -448,6 +448,11 @@ jobs:
             "$RUNNER_TEMP/journal-replay-evidence/trace.img" \
             2>&1 | tee "$RUNNER_TEMP/journal-replay-evidence/replay.log"
 
+          python3 scripts/verify_hosted_journal_block_replay.py \
+            "$test_binary" "$RUNNER_TEMP/journal-replay-tool/replay-log" \
+            "$RUNNER_TEMP/journal-replay-evidence/trace.img" \
+            --check-coverage "$RUNNER_TEMP/journal-replay-evidence/trace.img.coverage.json"
+
       - name: Retain journal replay evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

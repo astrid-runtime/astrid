@@ -199,7 +199,10 @@ tests. Keep the trace, the runner output,
 and the exact tested commit and tool versions. The runner reports kernel,
 mount options and replay entry numbers. Its coverage JSON records each
 successful cut, its capture phase and required recovery outcome. The
-report is written only after every planned cut passes both reopens. The formal verification workflow
+report is written only after every planned cut passes both reopens.
+It identifies the trace, test binary and replay tool by SHA-256. The
+coverage check independently extracts the cut list from the retained
+trace and rejects mismatched digests, skipped cuts, or inconsistent counts. The formal verification workflow
 runs this on a Linux runner and retains the resulting trace and log for
 the tested run. Replay checks cover the logged ordering and chosen cuts.
 Fallback scan entry selection checks the marker and remaining physical

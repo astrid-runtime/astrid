@@ -4,6 +4,7 @@
 import argparse
 from collections import Counter
 from contextlib import contextmanager
+from hashlib import file_digest
 import json
 import os
 from pathlib import Path
@@ -185,12 +186,43 @@ def qualify(binary, replay_log, trace, scratch):
     return completed
 
 
+def evidence_digest(path):
+    with path.open("rb") as file:
+        return file_digest(file, "sha256").hexdigest()
+
+
+def check_coverage(replay_log, trace, report):
+    # Check against the retained trace, not the report's own counts.
+    expected = [
+        {"entry": limit - 1, "phase": phase, "expectation": expectation}
+        for phase, expectation, limit in trace_limits(replay_log, trace)
+    ]
+    if report["trace_sha256"] != evidence_digest(trace):
+        raise RuntimeError("coverage report identifies a different block trace")
+    if report["cases"] != expected:
+        raise RuntimeError("coverage report does not enumerate the retained trace's planned cuts")
+    if report["reopens_per_case"] != 2 or report["counts"] != dict(
+        Counter(case["phase"] for case in expected)
+    ):
+        raise RuntimeError("coverage report has inconsistent reopen or phase counts")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("test_binary", type=Path)
     parser.add_argument("replay_log", type=Path)
     parser.add_argument("trace_output", type=Path, help="new file for the retained trace")
+    parser.add_argument("--check-coverage", type=Path, metavar="REPORT")
     args = parser.parse_args()
+    if args.check_coverage is not None:
+        report = json.loads(args.check_coverage.read_text())
+        if report["test_binary_sha256"] != evidence_digest(args.test_binary):
+            raise RuntimeError("coverage report identifies a different test binary")
+        if report["replay_tool_sha256"] != evidence_digest(args.replay_log):
+            raise RuntimeError("coverage report identifies a different replay tool")
+        check_coverage(args.replay_log, args.trace_output, report)
+        print(f"Verified crash replay artifact coverage: {report['counts']}", flush=True)
+        return
     if not hasattr(os, "uname") or os.uname().sysname != "Linux" or os.geteuid() != 0:
         parser.error("Linux root is required for the scratch loop devices and mounts")
     binary = args.test_binary.resolve(strict=True)
@@ -207,10 +239,14 @@ def main():
     report = {
         "kernel": os.uname().release,
         "filesystem": "ext4",
+        "trace_sha256": evidence_digest(trace),
+        "test_binary_sha256": evidence_digest(binary),
+        "replay_tool_sha256": evidence_digest(replay_log),
         "reopens_per_case": 2,
         "counts": dict(Counter(case["phase"] for case in completed)),
         "cases": completed,
     }
+    check_coverage(replay_log, trace, report)
     with trace.with_name(f"{trace.name}.coverage.json").open("x") as file:
         json.dump(report, file, indent=2)
         file.write("\n")
