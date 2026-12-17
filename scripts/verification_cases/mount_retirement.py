@@ -118,6 +118,15 @@ def defects():
             ),
         ),
         (
+            "watermark CAS accepts a receipt from a different System root",
+            Path("verification/hosted_kv_root_publication.rs"),
+            lambda text: replace_once(
+                text,
+                "            version, identify, pending, published, receipt,",
+                "            version, identify, pending, published, prior,",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

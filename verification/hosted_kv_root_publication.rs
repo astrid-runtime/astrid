@@ -194,6 +194,91 @@ fn prepare_delta<P:Ord,I:Fn(&ObjectRecord)->ObjectId+Copy>(
     Ok(graph)
 }
 
+/// Acknowledging the watermark requires the selected System root to own
+/// the exact delta that encodes the advancing row.
+fn publish_watermark_delta<Identify>(
+    system: u64, prior: RootState, namespace: u64, sequence: u64, observed: Option<Vec<u8>>,
+    predecessor: &crate::delta_writer::DeltaPredecessor,
+    totals: crate::checkpoint_totals::NodeTotals,
+    state_refs: Vec<ObjectReference>, commit_refs: Vec<ObjectReference>,
+    version: ObjectFormatVersion, identify: Identify,
+    pending: &BTreeMap<u64, RootState>, published: &BTreeMap<u64, RootState>,
+    receipt: RootState,
+) -> (out: Result<Option<bool>, u8>)
+    where Identify: Fn(&ObjectRecord) -> ObjectId + Copy,
+    requires namespace < (1u64 << 58),
+        obeys_cmp::<ObjectReference>(), obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_concrete_eq::<ObjectRecord>(), obeys_cmp::<u64>(), obeys_cmp_concrete_eq::<u64>(),
+        btree_map_inv(pending), btree_map_inv(published),
+        forall|r: &ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out == Ok(Some(true)) ==> {
+        &&& sequence < u64::MAX
+        &&& exists|g: Graph<u64>, rows: Seq<crate::delta_mutation::Mutation>|
+            g.links(system, Some(prior), g.records@[g.component], version)
+            && g.selected.binding().2 == receipt
+            && #[trigger] crate::delta_writer::encodes(g.records@[g.component], version,
+                predecessor.head, predecessor.depth, predecessor.bytes, rows, totals)
+            && rows.len() == 1
+            && rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address()
+            && (rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
+                && crate::mount_watermark_codec::decoded_mount_watermark(value@)
+                    == Some((namespace, (sequence + 1) as u64)))
+    },
+{
+    use crate::hosted_mount_generation::{acknowledge_native_watermark_cas, mount_watermark_address};
+    use crate::kv_replacement::Replacement;
+    let publish = |sampled: RootState, replacements: Vec<Replacement>| -> (out: Result<bool, u8>)
+        requires sampled == prior, replacements.len() == 1,
+            replacements@[0].fields().0 == mount_watermark_address(),
+        ensures out == Ok(true) ==> exists|g: Graph<u64>, rows: Seq<crate::delta_mutation::Mutation>|
+            g.links(system, Some(prior), g.records@[g.component], version)
+            && g.selected.binding().2 == receipt
+            && #[trigger] crate::delta_writer::encodes(g.records@[g.component], version,
+                predecessor.head, predecessor.depth, predecessor.bytes, rows, totals)
+            && rows.len() == 1 && rows[0].key@ == replacements@[0].fields().0
+            && (rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
+                && replacements@[0].fields().1 == Some(value@)),
+    {
+        let mut incoming = replacements;
+        let row = incoming.pop().ok_or(2u8)?;
+        assert(row == replacements@[0]);
+        let (key, _, value) = row.into_parts();
+        let value = value.ok_or(2u8)?;
+        let slot = crate::delta_mutation::encode(value.as_slice(), |_: &[u8], _: u64|
+            -> (out: Result<ObjectId, u8>) ensures out == Err(2u8) { Err(2u8) })?;
+        let rows = [crate::delta_mutation::Mutation {
+            key, value: Some(slot),
+        }];
+        let graph = prepare_delta(
+            system, Some(sampled), predecessor, &rows, totals, state_refs, commit_refs,
+            version, identify, pending, published, receipt,
+        );
+        match graph {
+            Ok(g) => {
+                assert(rows@[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(inline))
+                    && inline@ == value@);
+                assert(g.links(system, Some(prior), g.records@[g.component], version));
+                Ok(true)
+            },
+            Err(DeltaGraphError::Graph(Error::Selection(root_transition::SelectionError::Conflict{..}))) => Ok(false),
+            Err(_) => Err(2),
+        }
+    };
+    let out = acknowledge_native_watermark_cas(prior, namespace, sequence, Ok(observed), 1u8, publish);
+    proof {
+        if out == Ok(Some(true)) {
+            let replacements = choose|replacements: Vec<Replacement>|
+                #[trigger] publish.ensures((prior, replacements), Ok(true))
+                && replacements.len() == 1 && replacements@[0].fields().0 == mount_watermark_address()
+                && (replacements@[0].fields().1 matches Some(next)
+                    && crate::mount_watermark_codec::decoded_mount_watermark(next)
+                        == Some((namespace, (sequence + 1) as u64)));
+            assert(publish.ensures((prior, replacements), Ok(true)));
+        }
+    }
+    out
+}
+
 proof fn selected_member(refs:Seq<ObjectReference>,label:Seq<u8>,lo:int,hi:int,edge:ObjectReference)
     requires crate::reference_lookup::selected(refs,label,lo,hi)==Some(edge),
     ensures refs.contains(edge),

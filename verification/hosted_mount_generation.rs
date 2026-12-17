@@ -85,7 +85,7 @@ proof fn recovered_mount_watermark_covers_acknowledged_row(
 
 // Carry the exact owner's installed root into the row read. The reader
 // supplies the projection and decoding contract for that root and key.
-spec fn mount_watermark_address() -> Seq<u8> {
+pub(super) open spec fn mount_watermark_address() -> Seq<u8> {
     b"system:control:mount-watermark"@ + seq![0u8] + b"sequence-v1"@
 }
 
@@ -197,7 +197,7 @@ fn reserve_from_native_watermark_rows<E, Commit>(
 
 /// A successful advancing CAS must publish exactly one replacement at the
 /// System watermark address, using the root sampled for its comparison.
-fn acknowledge_native_watermark_cas<E: Copy, Publish>(
+pub(super) fn acknowledge_native_watermark_cas<E: Copy, Publish>(
     root: crate::RootState, namespace: u64, sequence: u64,
     observed: Result<Option<Vec<u8>>, E>, exhausted: E, publish: Publish,
 ) -> (out: Result<Option<bool>, E>)
