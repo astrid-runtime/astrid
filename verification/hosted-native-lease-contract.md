@@ -345,8 +345,11 @@ and the failure continuation receives that exact error. On Unix the
 native bind leaves an already occupied path in place. On Windows the
 first pipe instance already claims an exclusive name. The failed-bind
 continuation cleans only the attempted lease's resource directory.
-The socket still needs native identity evidence through later
-connection and retirement.
+The checked retirement operation invokes removal on the exact path
+selected by the retiring allocation. It permits retry when the adapter
+reports absence and forwards any other error before manifest cleanup or
+acknowledgement. The native adapter's lookup and unlink must still refer
+to the same filesystem entry throughout the operation.
 The restart test checks the successful management revoke response before
 exiting the old process.
 Its management fixture injects a registered device stamp at the management

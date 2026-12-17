@@ -5,7 +5,7 @@ verus! {
 
 // The actual endpoint failure must reach the receipt boundary without registry removal.
 fn failed_endpoint_cannot_acknowledge_mount_retirement<Prepare, Manifest, Root, Remove>(
-    id: u64, root: u64, error: String, prepare: Prepare, manifest: Manifest,
+    id: u64, root: u64, endpoint: u64, error: String, prepare: Prepare, manifest: Manifest,
     directory: Root, remove: Remove,
 ) -> (receipt: Result<u64, String>)
     where Prepare: FnOnce(&u64) -> Result<(), String>, Manifest: FnOnce(&u64) -> Result<(), String>,
@@ -18,8 +18,21 @@ fn failed_endpoint_cannot_acknowledge_mount_retirement<Prepare, Manifest, Root, 
             requires *selected == root,
             ensures outcome == Err(error),
         {
+            let removed = crate::mount_retirement::remove_after(
+                Ok(()),
+                &endpoint,
+                |actual: &u64| -> (res: Result<(), String>)
+                    requires *actual == endpoint, ensures res == Err(error),
+                { Err(error) },
+            );
+            let removed = crate::mount_retirement::absent_is_removed(
+                removed,
+                |observed: &String| -> (missing: bool)
+                    requires *observed == error, ensures !missing,
+                { false },
+            );
             crate::mount_retirement::finish_resource_cleanup(
-                Err(error), selected, prepare, manifest, directory,
+                removed, selected, prepare, manifest, directory,
             )
         },
         remove,

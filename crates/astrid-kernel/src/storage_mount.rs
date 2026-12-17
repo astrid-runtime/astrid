@@ -876,7 +876,11 @@ fn remove_mount_resources(resource_path: &Path, callback_path: &Path) -> io::Res
             error.kind() == io::ErrorKind::NotFound
         })
     };
-    let endpoint = absent_ok(local_transport::remove_endpoint(callback_path));
+    let endpoint = absent_ok(lease_authority::retirement::remove_after(
+        Ok(()),
+        callback_path,
+        local_transport::remove_endpoint,
+    ));
     let prepare = cfg_select! {
         windows => astrid_core::platform_fs::retire_private_file_transaction_lock,
         _ => |_: &Path| Ok(()),
