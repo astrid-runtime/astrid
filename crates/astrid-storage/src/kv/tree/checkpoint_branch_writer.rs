@@ -81,6 +81,48 @@ pub(super) fn emit_branch<S, E, Encode, Admit>(
     Ok((next, admitted))
 }
 
+pub(super) open spec fn carries(page: Loaded, children: Seq<Pointer>) -> bool {
+    page.node is Branch && child_images(page.node->Branch_0.children@) == child_images(children)
+}
+
+/// Emit one branch or two adjacent branches without changing the child sequence.
+pub(super) fn pack<S, E, Encode, Admit, Mismatch>(
+    state: S, children: &[Pointer], split: Option<usize>,
+    encode: Encode, admit: Admit, mismatch: Mismatch,
+) -> (out: Result<(S, Vec<Loaded>), E>)
+    where Encode: Fn(&[Pointer]) -> Result<ObjectRecord, E> + Copy,
+        Admit: Fn(S, &ObjectRecord) -> Result<(S, Loaded), E> + Copy,
+        Mismatch: Fn() -> E + Copy,
+    requires forall|rows: &[Pointer]| #[trigger] encode.requires((rows,)), mismatch.requires(()),
+        forall|s: S, record: &ObjectRecord| #[trigger] admit.requires((s, record)),
+    ensures out matches Ok((_, pages)) ==> match split {
+        None => pages.len() == 1 && carries(pages@[0], children@),
+        Some(cut) => pages.len() == 2 && 2 <= cut && cut as int + 2 <= children.len()
+            && carries(pages@[0], children@.take(cut as int))
+            && carries(pages@[1], children@.skip(cut as int)),
+    },
+{
+    let mut pages = Vec::new();
+    if let Some(cut) = split {
+        if cut < 2 || children.len().saturating_sub(cut) < 2 {
+            return Err(mismatch());
+        }
+        let left = vstd::slice::slice_subrange(children, 0, cut);
+        let right = vstd::slice::slice_subrange(children, cut, children.len());
+        let (state, first) = emit_branch(state, left, encode, admit, mismatch)?;
+        let (state, second) = emit_branch(state, right, encode, admit, mismatch)?;
+        pages.push(first);
+        pages.push(second);
+        assert(left@ =~= children@.take(cut as int));
+        assert(right@ =~= children@.skip(cut as int));
+        Ok((state, pages))
+    } else {
+        let (state, page) = emit_branch(state, children, encode, admit, mismatch)?;
+        pages.push(page);
+        Ok((state, pages))
+    }
+}
+
 pub(super) open spec fn child_wire(child: Pointer) -> Seq<u8> {
     crate::storage_words::word32(child.lower_bound.len() as u32)
         + child.lower_bound@ + child.totals.wire()

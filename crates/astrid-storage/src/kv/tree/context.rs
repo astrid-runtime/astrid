@@ -490,18 +490,22 @@ where
                 "persistent KV branch underflow".to_owned(),
             ));
         }
-        if page_fits(branch_record(children), children.len(), 2)? {
-            return Ok(vec![self.make_branch_page(children)?]);
-        }
-        let split = best_split(children.len(), 2, |range| {
-            branch_record(&children[range]).and_then(|record| page_retained(&record))
-        })?;
-        let right = &children[split..];
-        let left = &children[..split];
-        Ok(vec![
-            self.make_branch_page(left)?,
-            self.make_branch_page(right)?,
-        ])
+        let split = if page_fits(branch_record(children), children.len(), 2)? {
+            None
+        } else {
+            Some(best_split(children.len(), 2, |range| {
+                branch_record(&children[range]).and_then(|record| page_retained(&record))
+            })?)
+        };
+        super::checkpoint_branch_writer::pack(
+            self,
+            children,
+            split,
+            branch_record,
+            Self::stage_branch,
+            branch_mismatch,
+        )
+        .map(|(_, pages)| pages)
     }
 
     fn make_leaf_page(&mut self, entries: &[LeafEntry]) -> StorageResult<NodeHandle> {
@@ -523,17 +527,15 @@ where
             self,
             children,
             branch_record,
-            |context: &mut Self, record| {
-                let branch = context.insert_node(record)?;
-                Ok((context, branch))
-            },
-            || {
-                StorageError::Internal(
-                    "staged KV branch does not match the encoded children".to_owned(),
-                )
-            },
+            Self::stage_branch,
+            branch_mismatch,
         )
         .map(|(_, branch)| branch)
+    }
+
+    fn stage_branch(&mut self, record: &ObjectRecord) -> StorageResult<(&mut Self, NodeHandle)> {
+        let branch = self.insert_node(record)?;
+        Ok((self, branch))
     }
 
     fn validate_pointer(&mut self, pointer: &ChildPointer) -> StorageResult<()> {
@@ -654,6 +656,10 @@ where
         crate::engine::transaction_records::insert(&mut self.records, object, record)
             .map_err(|id| map_engine(&ModelError::ObjectCollision(id).into()))
     }
+}
+
+fn branch_mismatch() -> StorageError {
+    StorageError::Internal("staged KV branch does not match the encoded children".to_owned())
 }
 
 fn page_retained(record: &ObjectRecord) -> StorageResult<u64> {

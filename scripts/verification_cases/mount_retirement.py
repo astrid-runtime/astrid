@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "checkpoint branch split emits the two child partitions in reverse order",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_branch_writer.rs"),
+            lambda text: replace_once(
+                text,
+                "        pages.push(first);\n        pages.push(second);",
+                "        pages.push(second);\n        pages.push(first);",
+            ),
+        ),
+        (
             "checkpoint staging returns an unchecked decoded branch",
             Path("crates/astrid-storage/src/kv/tree/checkpoint_branch_writer.rs"),
             lambda text: replace_once(
