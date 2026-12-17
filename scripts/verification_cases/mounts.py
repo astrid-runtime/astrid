@@ -22,6 +22,15 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount revoke ignores the captured requester binding",
+            Path("verification/hosted_mount_retirement_receipts.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !crate::principal_binding::matches_pair(alias,pinned,forward,reverse) {",
+                "    if !cross_owner && !crate::principal_binding::matches_pair(alias,pinned,forward,reverse) {",
+            ),
+        ),
+        (
             "Projection cleanup releases its permit before dropping kernel custody",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/shutdown.rs"),
             lambda text: replace_once(

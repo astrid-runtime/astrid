@@ -573,17 +573,35 @@ impl MountRevocation {
     }
 }
 
-/// Revoke one lease and drain its accepted callbacks before cleanup.
+/// Revoke one lease from the current test requester.
+#[cfg(test)]
 pub(crate) async fn revoke_lease(
     kernel: &Kernel,
     caller: &PrincipalId,
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<MountRevocation, String> {
-    let state = lease_authority::retirement::retirement_target(
-        lookup_lease(kernel, caller, allow_cross_owner, mount_id),
-        || format!("storage mount lease {mount_id} was not found"),
-    )?;
+    let requester = kernel.principal_directory.uid_for(caller).ok();
+    revoke_admitted_lease(kernel, caller, requester, allow_cross_owner, mount_id).await
+}
+
+/// Select and retain the exact lease while the admitted requester binding is current.
+pub(crate) async fn revoke_admitted_lease(
+    kernel: &Kernel,
+    caller: &PrincipalId,
+    requester: Option<astrid_core::PrincipalUid>,
+    allow_cross_owner: bool,
+    mount_id: StorageMountId,
+) -> Result<MountRevocation, String> {
+    let state = kernel
+        .principal_directory
+        .with_alias_binding_for(Some((caller, requester)), caller, |observed| {
+            select_lease(kernel, || observed, allow_cross_owner, mount_id)
+        })
+        .ok_or_else(|| "storage mount requester changed during authorization".to_owned())?;
+    let state = lease_authority::retirement::retirement_target(state, || {
+        format!("storage mount lease {mount_id} was not found")
+    })?;
     lease_authority::shutdown::check_retirement(
         &mount_id,
         retire_lease(Some(kernel), &state).await,
@@ -645,6 +663,20 @@ fn lookup_lease(
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<Option<Arc<StorageMountLeaseState>>, String> {
+    select_lease(
+        kernel,
+        || kernel.principal_directory.uid_for(caller).ok(),
+        allow_cross_owner,
+        mount_id,
+    )
+}
+
+fn select_lease(
+    kernel: &Kernel,
+    resolve_requester: impl FnOnce() -> Option<astrid_core::PrincipalUid>,
+    allow_cross_owner: bool,
+    mount_id: StorageMountId,
+) -> Result<Option<Arc<StorageMountLeaseState>>, String> {
     lease_authority::resolve_live_entry(
         &mount_id,
         |id: &StorageMountId| {
@@ -664,13 +696,7 @@ fn lookup_lease(
                 state,
                 issued,
                 allow_cross_owner,
-                || {
-                    kernel
-                        .principal_directory
-                        .uid_for(caller)
-                        .ok()
-                        .map(|uid| *uid.as_bytes())
-                },
+                || resolve_requester().map(|uid| *uid.as_bytes()),
                 || "storage mount lease belongs to another principal".to_owned(),
             )
         },

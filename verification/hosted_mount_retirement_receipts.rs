@@ -269,6 +269,29 @@ pub(super) fn resolve_explicit_revocation_target<L, E>(
     )
 }
 
+/// A registered requester needs the exact two-way binding before either
+/// ordinary or cross-owner authority can select a retirement allocation.
+fn resolve_bound_revocation_target<L,E>(
+    alias:&[u8], pinned:&[u8;32], forward:Option<&[u8;32]>, reverse:Option<&[u8]>,
+    id:u64, current:Option<L>, issued:Option<[u8;32]>, cross_owner:bool,
+    changed:E, missing:E, denied:E,
+) -> (target:Result<L,E>)
+    ensures target == if (forward matches Some(uid) && uid@==pinned@)
+        && (reverse matches Some(name) && name@==alias@) {
+        match current {
+            None=>Err(missing),
+            Some(lease)=>if cross_owner || (issued matches Some(owner) && owner@==pinned@) {
+                Ok(lease)
+            } else { Err(denied) },
+        }
+    } else { Err(changed) },
+{
+    if !crate::principal_binding::matches_pair(alias,pinned,forward,reverse) {
+        return Err(changed);
+    }
+    resolve_explicit_revocation_target(id,current,issued,Some(*pinned),cross_owner,missing,denied)
+}
+
 fn cleanup_paths_belong_to_the_retired_lease(lease: &(u64, u64, u64)) -> (paths: (u64, u64))
     ensures paths == (lease.1, lease.2),
 {
