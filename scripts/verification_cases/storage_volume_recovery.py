@@ -781,6 +781,14 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume streamed observation starts one byte beyond its framed payload",
+        Path("verification/hosted_volume_append_crash.rs"),
+        lambda s: replace_once(
+            s, "let payload=media.image().subrange(body.offset as int,body.offset as int+body.length);",
+            "let payload=media.image().subrange(body.offset as int+1,body.offset as int+body.length);",
+        ),
+    )
+    yield (
         "volume streamed write observation disconnects authenticated payload bytes",
         Path("verification/hosted_volume_append_crash.rs"),
         lambda s: replace_once(

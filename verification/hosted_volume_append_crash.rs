@@ -500,6 +500,33 @@ proof fn streamed_write_installation_observation<M:Media,H,E,V,F>(
     }
 }
 
+/// Build the observation from decoded header/name witnesses and the
+/// bytes added by successful streaming of that header's own payload.
+proof fn observe_streamed_write<M:Media,H,E,V>(
+    media:&M,offset:u64,end:u64,name_limit:usize,fixed:[u8;75],
+    span:crate::hosted_volume_footer::RecordSpan,fields:(u64,u8,u64,[u8;32]),name:Vec<u8>,
+    body:crate::hosted_volume_footer::PayloadSpan,before:&H,after:&H,verify:V,
+) -> (observation:ReplayObservation)
+    where H:crate::hosted_volume_footer::PayloadHash, V:FnOnce(&H)->Result<(),E>,
+    requires
+        crate::hosted_volume_footer::read_fixed_record.ensures((media,offset),Ok(fixed)),
+        crate::hosted_volume_footer::record_span.ensures((&fixed,offset,end,name_limit),Some(span)),
+        crate::hosted_volume_footer::record_fields.ensures((&fixed,),fields),
+        crate::hosted_volume_footer::read_record_name.ensures((media,&span),Ok(name)),
+        crate::hosted_volume_footer::RecordSpan::payload.ensures((&span,),body),
+        fields.1==crate::hosted_volume_operation::Operation::Write as u8, body.length>0,
+        crate::hosted_volume_footer::final_hash_prefix(media,body.offset,body.length,after.added(),before.added()),
+        verify.ensures((after,),Ok(())),
+    ensures
+        observation.start==offset && observation.length==span.total,
+        observation.sequence==fields.0 && observation.operation==fields.1 && observation.logical_offset==fields.2,
+        observation.checksum==fields.3@ && observation.name==name@ && observation.payload_span==body,
+        observation.payload.len()==body.length && after.added()==before.added()+observation.payload,
+{
+    let payload=media.image().subrange(body.offset as int,body.offset as int+body.length);
+    crate::hosted_volume_footer::replay_observation(span,fields,name@,body,payload)
+}
+
 /// Matching authenticated write intervals and predecessor lengths drive
 /// the same logical and physical installation on both recovered views.
 pub(crate) proof fn retained_write_installations_agree<E,F,G,O,Q>(
