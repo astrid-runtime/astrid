@@ -163,19 +163,23 @@ fn inspect_mount_sync_from_arena<P: Ord, M: crate::positional_read::Media,
     inspect_after_recovery(roots, custody, run, inspect)
 }
 
-/// Read the measured journal before preloading or inspecting native state.
+/// Admit a native-file journal only after any discarded tail is durably repaired.
 fn inspect_mount_sync_from_journal<P: Ord, R: crate::frame_repair::FrameReader,
-    M: crate::positional_read::Media, D: Fn(&[u8]) -> Option<P> + Copy,
+    J: crate::frame_repair::Medium, M: crate::positional_read::Media, D: Fn(&[u8]) -> Option<P> + Copy,
     Encode: Fn(&P) -> Vec<u8> + Copy, H: Fn([u8; 8], u64, &[u8]) -> [u8; 32] + Copy,
     I: Fn(&crate::ObjectRecord) -> [u8; 32] + Copy, C, Path, Inspect: FnOnce(&C, &Path)>(
-    journal: &mut R, end: u64, journal_limit: u64, decode: D, recode: Encode,
+    journal: &mut R, journal_file: &mut J, end: u64, protected: u64,
+    journal_limit: u64, decode: D, recode: Encode,
     index: &std::collections::BTreeMap<crate::ObjectId, crate::ArenaLocation>,
     arena: &M, span_target: u64, format: crate::indexed_frame::Format,
     hash: H, identify: I, candidate: std::collections::BTreeMap<P, crate::RootState>,
     custody: C, run: &Path, inspect: Inspect,
 ) -> (out: Result<(std::collections::BTreeMap<P, crate::RootState>, C), ()>)
     requires
-        old(journal).position() == 0, end <= old(journal).image().len(),
+        old(journal).position() == 0, protected <= end == old(journal).image().len(),
+        old(journal_file).syncs_file(),
+        old(journal).target() == old(journal_file).target(),
+        old(journal).image() == old(journal_file).bytes(),
         btree_map_inv(index), btree_map_inv(&candidate),
         obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(),
         obeys_cmp::<crate::ObjectId>(), obeys_cmp_concrete_eq::<crate::ObjectId>(),
@@ -187,15 +191,23 @@ fn inspect_mount_sync_from_journal<P: Ord, R: crate::frame_repair::FrameReader,
     ensures
         out matches Ok((roots, retained)) ==> retained == custody
             && inspect.ensures((&custody, run), ())
-            && exists|history: Map<P, (crate::RootState, u64)>|
+            && final(journal_file).target() == old(journal).target()
+            && exists|history: Map<P, (crate::RootState, u64)>, at: u64|
                 #[trigger] crate::hosted_journal_scan::recovered(
-                    history, old(journal).image(), end, journal_limit, format.scheme,
+                    history, final(journal_file).bytes(), at, journal_limit, format.scheme,
                     decode, recode, hash,
-                ) && roots@ == history.map_values(|entry: (crate::RootState, u64)| entry.0),
+                ) && protected <= at <= end
+                    && (at < end ==> final(journal_file).durable() == final(journal_file).bytes())
+                    && roots@ == history.map_values(|entry: (crate::RootState, u64)| entry.0),
 {
-    let history = crate::hosted_journal_scan::recover(
-        journal, end, journal_limit, format.scheme, decode, recode, hash,
-    ).map_err(|_| ())?;
+    use crate::hosted_journal_scan::{self, Live};
+    let (history, at) = match hosted_journal_scan::recover_live(
+        journal, journal_file, end, protected, journal_limit, format.scheme, decode, recode, hash,
+    ) {
+        Live::Complete(history) => (history, end),
+        Live::Repaired(at, _, history) => (history, at),
+        _ => return Err(()),
+    };
     let ready = inspect_mount_sync_from_arena(
         index, &history, arena, span_target, format, hash, identify, candidate,
         custody, run, inspect,
@@ -203,7 +215,7 @@ fn inspect_mount_sync_from_journal<P: Ord, R: crate::frame_repair::FrameReader,
     if let Ok((roots, _)) = &ready {
         assert(roots@ == history@.map_values(|entry: (crate::RootState, u64)| entry.0));
         assert(crate::hosted_journal_scan::recovered(
-            history@, journal.image(), end, journal_limit, format.scheme, decode, recode, hash,
+            history@, journal_file.bytes(), at, journal_limit, format.scheme, decode, recode, hash,
         ));
     }
     ready
