@@ -122,14 +122,19 @@ async fn native_boot_refuses_a_redirected_parent_of_an_absent_projection_root() 
     std::os::unix::fs::symlink(&redirected, &run).unwrap();
     assert!(!redirected.join("process-storage").exists());
 
-    let Err(error) = open(&home).await else {
-        panic!("boot accepted a redirected parent of an absent projection root");
-    };
+    // Boot can refuse the redirected runtime tree before projection
+    // inspection. Exercise the inspection itself so this also checks
+    // its handling of NotFound behind a redirected ancestor.
+    let error = crate::storage_mount::inspect_previous_launches(&run).unwrap_err();
     assert!(
         error
             .to_string()
             .contains("inspect retained projection root"),
         "{error}"
+    );
+    assert!(
+        open(&home).await.is_err(),
+        "boot accepted a redirected run directory"
     );
     assert_eq!(std::fs::read_link(&run).unwrap(), redirected);
     assert!(!redirected.join("process-storage").exists());
