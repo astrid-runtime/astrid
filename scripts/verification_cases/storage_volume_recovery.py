@@ -283,6 +283,11 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume paged checkpoint reads the catalogue count from the wrong position",
+        Path("crates/astrid-storage/src/volume/hosted/extent_index/checkpoint_wire.rs"),
+        lambda s: replace_once(s, "let mut cursor=8;", "let mut cursor=7;"),
+    )
+    yield (
         "volume checkpoint marker comparison ignores the final byte",
         Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
         lambda s: replace_once(s, "identical_journal_bytes(prefix,marker)",

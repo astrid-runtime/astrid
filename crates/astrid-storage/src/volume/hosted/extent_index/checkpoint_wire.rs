@@ -1,10 +1,35 @@
 //! Wire fields for a checkpoint backed by immutable extent pages.
+#[cfg(not(verus_keep_ghost))]
+use super::super::footer::has_checkpoint_magic;
+#[cfg(verus_keep_ghost)]
+use crate::hosted_volume_footer::has_checkpoint_magic;
 use crate::storage_fields::{self, ReadError};
 use vstd::prelude::*;
 
 verus! {
 
-pub(super) fn read_count(bytes:&[u8],cursor:&mut usize) -> (out:Result<u32,ReadError>)
+pub(super) const CHECKPOINT_MAGIC:[u8;8]=*b"ASTMAP2\0";
+
+/// Admit the bounded wire header and read the row count from that header.
+pub(super) fn read_catalogue_header(bytes:&[u8],limit:u64) -> (out:Option<(u32,usize)>)
+    ensures
+        out.is_some()==(12<=bytes.len()<=limit && bytes@.take(8)==CHECKPOINT_MAGIC@),
+        out matches Some((count,cursor)) ==> cursor==12
+            && count==vstd::bytes::spec_u32_from_le_bytes(bytes@.subrange(8,12)),
+{
+    if bytes.len()<12 || (bytes.len() as u128)>u128::from(limit)
+        || !has_checkpoint_magic(bytes,CHECKPOINT_MAGIC) {
+        return None;
+    }
+    let mut cursor=8;
+    let Ok(count)=read_count(bytes,&mut cursor) else {
+        assert(false);
+        return None;
+    };
+    Some((count,cursor))
+}
+
+fn read_count(bytes:&[u8],cursor:&mut usize) -> (out:Result<u32,ReadError>)
     ensures
         out.is_ok()==(*old(cursor) as int+4<=bytes.len()),
         out matches Ok(count) ==> *final(cursor) as int==*old(cursor) as int+4

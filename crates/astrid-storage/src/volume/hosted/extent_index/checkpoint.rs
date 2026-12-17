@@ -9,7 +9,7 @@ use crate::storage_fields::ReadError;
 use super::super::{VolumeRegion, recover::MAX_COMMIT_SNAPSHOT_BYTES};
 use super::reference::{PAGE_REFERENCE_BYTES, PageRef, RecordOffset, RecordSequence};
 
-pub(in crate::volume::hosted) const CHECKPOINT_MAGIC: [u8; 8] = *b"ASTMAP2\0";
+pub(in crate::volume::hosted) const CHECKPOINT_MAGIC: [u8; 8] = wire::CHECKPOINT_MAGIC;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::volume::hosted) struct RegionRoot {
@@ -107,16 +107,8 @@ pub(in crate::volume::hosted) fn decode(
     offset: RecordOffset,
     sequence: RecordSequence,
 ) -> io::Result<BTreeMap<VolumeRegion, RegionRoot>> {
-    if bytes.len() < 12
-        || u64::try_from(bytes.len())
-            .ok()
-            .is_none_or(|length| length > MAX_COMMIT_SNAPSHOT_BYTES)
-        || !super::super::footer::has_checkpoint_magic(bytes, CHECKPOINT_MAGIC)
-    {
-        return Err(invalid("invalid extent-index checkpoint framing"));
-    }
-    let mut cursor = 8_usize;
-    let count = wire::read_count(bytes, &mut cursor).map_err(wire_read_error)?;
+    let (count, mut cursor) = wire::read_catalogue_header(bytes, MAX_COMMIT_SNAPSHOT_BYTES)
+        .ok_or_else(|| invalid("invalid extent-index checkpoint framing"))?;
     let mut regions = BTreeMap::new();
     for _ in 0..count {
         let name_bytes = wire::read_name(bytes, &mut cursor).map_err(wire_read_error)?;

@@ -154,8 +154,10 @@ format from that payload and preserves the selected record's physical start
 and end. Empty commits and other records leave the prior checkpoint metadata
 intact. Recovery dispatch and paged decoder admission use the same checked
 eight-byte comparison against the paged format marker. A matching marker
-selects the paged decoder, which still validates the catalogue and its
-referenced pages before returning a namespace. An empty committed prefix remains valid. A checked fallback Commit application keeps
+selects the paged decoder, whose checked header reader validates the size bound and
+decodes the little-endian catalogue count at bytes 8 through 11. It supplies
+byte 12 as the first row position. The decoder still validates the rows and
+their referenced pages before returning a namespace. An empty committed prefix remains valid. A checked fallback Commit application keeps
 the current namespace for an empty Commit. For a nonempty snapshot it
 passes the exact bytes, record offset and sequence to the checkpoint
 decoder and installs only a successful result. An applied Commit installs
