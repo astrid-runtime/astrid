@@ -35,6 +35,13 @@ journal and arena regions from that table.
 
 The verified `publish_stable_rebuild` consumer applies the production publication helper to a synchronization contract for the exact staged handle and its bytes. Both successful publication and a publication-phase error carry that synchronization evidence. A preparation error supplies no such evidence to recovery. This distinction matters on Windows because a move may have changed the active name before reporting failure.
 
+The native volume opener now sends the locked, current media handle into
+the checked replay-and-repair sequence. Replay returns that handle alongside
+its recovered state. Tail repair takes that pair and the volume installs the
+returned file with the corresponding recovered state. The checked sequencing
+proves that success follows replay and repair of its result. The native
+adapters still supply handle identity, recovered bytes and replay semantics.
+
 For the modeled cuts to compose with journal recovery, a selected name must open the same retained file whose synchronized payload carries the journal and reachable-object certificate. The filesystem and device must preserve bytes reported as durable and must not arbitrarily roll back or substitute an earlier valid volume. For buffered journal
 records inside equal retained prefixes, successful positioned reads with
 independent checksum callbacks return byte-identical payloads from the

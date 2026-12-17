@@ -213,8 +213,18 @@ impl HostedFileVolume {
                 ));
             }
         }
-        let recovery = recover::recover_container(&mut file)?;
-        let file = repair_recovered_tail(file, recovery.valid_len, recovery.footer_present)?;
+        let (file, recovery) = super::footer::recover_then_repair(
+            file,
+            |mut file| {
+                let recovery = recover::recover_container(&mut file)?;
+                Ok((file, recovery))
+            },
+            |(file, recovery)| {
+                let file =
+                    repair_recovered_tail(file, recovery.valid_len, recovery.footer_present)?;
+                Ok((file, recovery))
+            },
+        )?;
         let footer_pending = !recovery.footer_present;
         let mut state = ContainerState {
             checkpoint_format: recovery.checkpoint_format,

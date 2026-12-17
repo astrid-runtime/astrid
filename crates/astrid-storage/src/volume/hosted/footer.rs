@@ -120,6 +120,23 @@ pub(super) fn repair_recovered_tail<S,E,T,F>(
     }
 }
 
+/// Replay the selected backing and repair that same backing before exposing the
+/// recovered state. The native repair adapter must preserve backing identity.
+pub(super) fn recover_then_repair<S,R,E,Replay,Repair>(
+    backing:S,replay:Replay,repair:Repair,
+) -> (out:Result<(S,R),E>)
+    where Replay:FnOnce(S)->Result<(S,R),E>, Repair:FnOnce((S,R))->Result<(S,R),E>,
+    requires replay.requires((backing,)),
+        forall|parsed:(S,R)| replay.ensures((backing,),Ok(parsed))
+            ==> #[trigger] repair.requires((parsed,)),
+    ensures out.is_ok() ==> exists|parsed:(S,R)|
+        replay.ensures((backing,),Ok(parsed))
+            && #[trigger] repair.ensures((parsed,),out),
+{
+    let parsed=replay(backing)?;
+    repair(parsed)
+}
+
 /// Persist the records and resulting footer on the same borrowed backing.
 pub(super) fn confirm_prepared<S,E,B,P,F>(
     state:&mut FlushState,backing:&S,barrier:B,prepare:P,flush:F,
