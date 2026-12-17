@@ -1,7 +1,7 @@
 //! Extent selection and namespace agreement during journal replay.
 use super::{
-    Extent, ReadExtent, RegionState, overlap_in_scan, push_overlap, push_truncate, replaced_prefix,
-    truncate_in_scan, truncate_map_key, truncated_prefix,
+    Extent, ReadExtent, RegionState, overlap_in_scan, push_overlap, push_truncate,
+    recovered_overlay, replaced_prefix, truncate_in_scan, truncate_map_key, truncated_prefix,
 };
 use crate::hosted_volume_region_move::{MoveStep, batch_edge, batch_trace};
 use vstd::prelude::*;
@@ -167,6 +167,33 @@ proof fn replayed_region_update_preserves_namespace_agreement<K,Page>(
             assert(after_left[key]==before_left[key] && after_right[key]==before_right[key]);
         }
     }
+}
+
+/// A write applied through the checked overlay on each view preserves the
+/// entire namespace relation for the recorded region and all other keys.
+proof fn replayed_overwrite_keeps_namespace_agreement<K,Page>(
+    before_left:Map<K,RegionState<Page>>,before_right:Map<K,RegionState<Page>>,
+    after_left:Map<K,RegionState<Page>>,after_right:Map<K,RegionState<Page>>,
+    name:K,left:&RegionState<Page>,right:&RegionState<Page>,
+    left_selection:&[ReadExtent],right_selection:&[ReadExtent],write:ReadExtent,length:u64,
+)
+    requires namespaces_agree(before_left,before_right), before_left.contains_key(name),
+        selects_write_overlaps(before_left[name].extents@,write,left_selection@),
+        selects_write_overlaps(before_right[name].extents@,write,right_selection@),
+        recovered_overlay(before_left[name],*left,left_selection@,write,length),
+        recovered_overlay(before_right[name],*right,right_selection@,write,length),
+        length==if before_left[name].length>write.stop {before_left[name].length} else {write.stop},
+        after_left==before_left.insert(name,*left),
+        after_right==before_right.insert(name,*right),
+    ensures namespaces_agree(after_left,after_right),
+{
+    assert(regions_agree(before_left[name],before_right[name]));
+    recovered_region_transitions_agree(
+        &before_left[name],&before_right[name],left,right,write,left_selection@,right_selection@,
+    );
+    replayed_region_update_preserves_namespace_agreement(
+        before_left,before_right,after_left,after_right,name,*left,*right,
+    );
 }
 
 /// Replay Create inserts the same empty state on both views, or rejects

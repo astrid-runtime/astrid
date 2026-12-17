@@ -799,6 +799,13 @@ def consumer_defects():
         lambda s: replace_once(s, "    hash.add(&crate::storage_words::little_endian(logical));\n", ""),
     )
     yield (
+        "volume replayed overwrite updates an unrelated named region",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
+        lambda s: replace_once(s,
+                               "        after_right==before_right.insert(name,*right),",
+                               "        after_right==before_right,"),
+    )
+    yield (
         "volume recovered overwrite stores a length that drops earlier data",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "install_overlay(&mut state.extents,selected,write);\n    state.length=length;",

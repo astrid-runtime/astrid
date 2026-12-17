@@ -236,6 +236,15 @@ pub(super) fn install_overlay(rows:&mut BTreeMap<u64,Extent>,selected:&[ReadExte
     rows.insert(write.start,Extent{logical_end:write.stop,physical_offset:write.physical});
 }
 
+pub(super) open spec fn recovered_overlay<Page>(
+    before:RegionState<Page>,after:RegionState<Page>,selected:Seq<ReadExtent>,write:ReadExtent,length:u64,
+) -> bool {
+    &&& after.extents@==replaced_prefix(before.extents@,selected,selected.len() as nat,write.start,write.stop)
+        .insert(write.start,Extent{logical_end:write.stop,physical_offset:write.physical})
+    &&& after.length==length
+    &&& after.root==before.root && after.base_limit==before.base_limit
+}
+
 /// Apply the selected overwrite and its checked resulting length together.
 pub(super) fn install_recovered_overlay<Page>(
     state:&mut RegionState<Page>,selected:&[ReadExtent],write:ReadExtent,length:u64,
@@ -247,10 +256,7 @@ pub(super) fn install_recovered_overlay<Page>(
         forall|i:int| 0<=i<selected.len() ==> (#[trigger] selected@[i]).start<write.stop
             && write.start<selected@[i].stop,
     ensures vstd::std_specs::btree::btree_map_inv(&final(state).extents),
-        final(state).extents@==replaced_prefix(old(state).extents@,selected@,selected.len() as nat,write.start,write.stop)
-            .insert(write.start,Extent{logical_end:write.stop,physical_offset:write.physical}),
-        final(state).length==length,
-        final(state).root==old(state).root, final(state).base_limit==old(state).base_limit,
+        recovered_overlay(*old(state),*final(state),selected@,write,length),
 {
     install_overlay(&mut state.extents,selected,write);
     state.length=length;
