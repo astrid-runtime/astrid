@@ -9,9 +9,10 @@ use astrid_core::PrincipalId;
 use astrid_core::kernel_api::{AdminRequestKind, AdminResponseBody};
 use astrid_core::local_transport::{self, ConnectOutcome};
 use astrid_core::storage_filesystem::{
-    STORAGE_FILESYSTEM_PROTOCOL_V1, StorageFilesystemEntryKindV1, StorageFilesystemOperationV1,
-    StorageFilesystemOutcomeV1, StorageFilesystemRequestV1, StorageFilesystemResponseV1,
-    StorageFilesystemSuccessV1, StorageMountLeaseV1,
+    STORAGE_FILESYSTEM_PROTOCOL_V1, StorageFilesystemEntryKindV1,
+    StorageFilesystemOperationV1 as Operation, StorageFilesystemOutcomeV1,
+    StorageFilesystemRequestV1, StorageFilesystemResponseV1, StorageFilesystemSuccessV1,
+    StorageMountLeaseV1,
 };
 use astrid_core::storage_provider::{StorageProviderAccessV1, StorageProviderViewV1};
 use astrid_uplink::AdminClient;
@@ -87,7 +88,6 @@ async fn mount_client_child() {
     match std::env::var(PHASE).unwrap().as_str() {
         "revoke" => {
             let lease = issue_mount(&mut client, owner.clone()).await;
-            use StorageFilesystemOperationV1 as Operation;
             for operation in [
                 Operation::Create {
                     path: CHECKPOINT_FILE.to_owned(),
@@ -145,7 +145,6 @@ async fn mount_client_child() {
             }
             let fresh = issue_mount(&mut client, owner).await;
             assert_ne!(fresh.mount_id, mount_id);
-            use StorageFilesystemOperationV1 as Operation;
             let stale_write = Operation::Write {
                 path: CHECKPOINT_FILE.to_owned(),
                 offset: 0,
@@ -182,7 +181,7 @@ async fn mount_client_child() {
 async fn callback(
     lease: &StorageMountLeaseV1,
     token: &str,
-    operation: StorageFilesystemOperationV1,
+    operation: Operation,
 ) -> StorageFilesystemOutcomeV1 {
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut stream = local_transport::connect(&lease.callback_path)
