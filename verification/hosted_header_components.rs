@@ -3,6 +3,51 @@ use crate::{header_components as c,ObjectReference,ObjectId,ReferenceKind,RootSt
 use vstd::prelude::*;
 
 verus! {
+/// Rewriting the content catalog preserves the exact KV component edge.
+fn replace_catalog_preserving_kv<P,C,E,F,Q>(
+    owner: &P, root: RootState, refs: &[ObjectReference], at: usize,
+    catalog: F, charge: Q, replacement: Option<ObjectId>,
+) -> (out: Result<Vec<ObjectReference>,c::Error<E>>)
+    where F:Fn(&P,ObjectId,RootState)->Result<C,E>,
+        Q:Fn(&P,c::Charge,&ObjectReference,RootState)->Result<u64,E>,
+    requires at < refs.len(), refs@[at as int].fields().0 == b"kv"@,
+        forall|id:ObjectId| #[trigger] catalog.requires((owner,id,root)),
+        forall|k:c::Charge,r:&ObjectReference| #[trigger] charge.requires((owner,k,r,root)),
+    ensures out matches Ok(edges) ==> edges@.map_values(|edge:ObjectReference| edge.fields())
+        .contains(refs@[at as int].fields()),
+{
+    let parts = c::fold(owner,root,refs,catalog,charge)?;
+    let ghost preserved = parts.preserved@;
+    let ghost keep = |r:ObjectReference| r.fields().0 != crate::component_labels::CONTENT@;
+    proof {
+        let edge = refs@[at as int];
+        assert(refs@.contains(edge));
+        assert(edge.fields().0.len() == 2);
+        assert(crate::component_labels::CONTENT@.len() == 7);
+        assert(keep(edge));
+        refs@.lemma_filter_contains(keep, at as int);
+        let kept = refs@.filter(keep);
+        let i = choose|i:int| 0 <= i < kept.len() && #[trigger] kept[i] == edge;
+        let fields = |r:ObjectReference| r.fields();
+        assert(preserved.map_values(fields) == kept.map_values(fields));
+        assert(preserved.map_values(fields).len() == preserved.len());
+        assert(kept.map_values(fields).len() == kept.len());
+        assert(preserved.len() == kept.len());
+        assert(preserved.map_values(fields)[i] == edge.fields());
+        assert(preserved[i].fields() == edge.fields());
+        assert(preserved.map_values(fields).contains(edge.fields()));
+    }
+    let edges = crate::commit_candidate::state_with_catalog(parts.preserved,replacement);
+    proof {
+        let fields = |r:ObjectReference| r.fields();
+        let prior = refs@[at as int].fields();
+        let i = choose|i:int| 0 <= i < preserved.len() && #[trigger] preserved[i].fields() == prior;
+        assert(edges@[i] == preserved[i]);
+        assert(edges@.map_values(fields)[i] == prior);
+    }
+    Ok(edges)
+}
+
 fn decode_one<P,C,E,F,Q>(owner:&P,root:RootState,refs:&[ObjectReference],catalog:F,charge:Q)
     -> (out:Result<c::Components<C>,c::Error<E>>)
     where F:Fn(&P,ObjectId,RootState)->Result<C,E>,Q:Fn(&P,c::Charge,&ObjectReference,RootState)->Result<u64,E>,

@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "System content rewrite discards the preserved KV component",
+            Path("verification/hosted_header_components.rs"),
+            lambda text: replace_once(
+                text,
+                "crate::commit_candidate::state_with_catalog(parts.preserved,replacement)",
+                "crate::commit_candidate::state_with_catalog(Vec::new(),replacement)",
+            ),
+        ),
+        (
             "mount watermark recovery asks for a different control key",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
