@@ -4,7 +4,11 @@ use super::RuntimePrincipalStore;
 use crate::error::{StorageError, StorageResult};
 
 #[cfg(any(unix, windows))]
+mod allocator;
+#[cfg(any(unix, windows))]
 mod namespace;
+#[cfg(any(unix, windows))]
+pub use allocator::NativeMountAllocator;
 #[cfg(any(unix, windows))]
 pub use namespace::MountNamespaceRegistry;
 

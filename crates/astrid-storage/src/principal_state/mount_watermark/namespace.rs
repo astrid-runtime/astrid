@@ -39,6 +39,17 @@ impl MountNamespaceRegistry {
         })
     }
 
+    pub(super) const fn identity(&self) -> DirectoryIdentity {
+        self.identity
+    }
+
+    pub(super) fn require_identity(&self, expected: DirectoryIdentity) -> io::Result<()> {
+        if self.identity != expected {
+            return Err(invalid("mount namespace registry identity changed"));
+        }
+        Ok(())
+    }
+
     /// Claim an unused namespace for the admitted store directory.
     ///
     /// # Errors
