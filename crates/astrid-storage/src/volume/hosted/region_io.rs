@@ -6,7 +6,7 @@ use std::io;
 use super::extent_index::{records::RecordReader, reference::ExtentRange, traversal};
 use super::reclaim_region::{
     CopyExtentError, ExtentError, ExtentInput, RegionLayers, apply_overlay, read_extent,
-    read_layers, region_read_window,
+    read_layers, read_region_window,
 };
 use super::{Extent, RegionState, overlapping_extents, recover};
 
@@ -16,19 +16,17 @@ pub(super) fn read(
     offset: u64,
     buffer: &mut [u8],
 ) -> io::Result<usize> {
-    let Some((wanted, end)) = region_read_window(region.length, offset, buffer.len()) else {
-        return Ok(0);
-    };
-    read_layers(
-        &RegionRead {
-            file,
-            region,
-            offset,
-            end,
-        },
-        &mut buffer[..wanted],
-    )?;
-    Ok(wanted)
+    read_region_window(region.length, offset, buffer, |offset, end, part| {
+        read_layers(
+            &RegionRead {
+                file,
+                region,
+                offset,
+                end,
+            },
+            part,
+        )
+    })
 }
 
 struct RegionRead<'a> {

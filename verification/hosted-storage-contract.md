@@ -52,7 +52,9 @@ validated reachable object closure in the retained arena. An absent row
 stays absent at this sample, before live slot updates. The native hosted
 region reader now uses the checked read-window selector. That selector
 preserves the exact requested offset and clamps the read to the logical
-region end and available buffer before sparse layers are applied.
+region end and available buffer before sparse layers are applied. The
+checked adapter passes only the selected buffer prefix to the native
+layer reader and preserves the caller's remaining bytes on success.
 
 For the modeled cuts to compose with journal recovery, a selected name must open the same retained file whose synchronized payload carries the journal and reachable-object certificate. The filesystem and device must preserve bytes reported as durable and must not arbitrarily roll back or substitute an earlier valid volume. For buffered journal
 records inside equal retained prefixes, successful positioned reads with

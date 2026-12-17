@@ -579,6 +579,27 @@ pub(super) fn read_layers<S:RegionLayers>(source:&S,buffer:&mut [u8])
     Ok(())
 }
 
+/// Limit the native layer reader to the exact window and leave the buffer
+/// beyond the returned count untouched.
+pub(super) fn read_region_window<E,Read>(
+    length:u64,offset:u64,buffer:&mut [u8],read:Read,
+) -> (out:Result<usize,E>)
+    where Read:FnOnce(u64,u64,&mut [u8])->Result<(),E>,
+    requires forall|end:u64,part:&mut [u8]|
+        #[trigger] read.requires((offset,end,part)),
+    ensures final(buffer).len()==old(buffer).len(),
+        out matches Ok(count) ==> final(buffer)@.skip(count as int)==old(buffer)@.skip(count as int)
+            && count<=old(buffer).len()
+            && if offset>=length {count==0}
+                else {count as int==if length as int-offset<old(buffer).len()
+                    {length as int-offset} else {old(buffer).len() as int}},
+{
+    let Some((count,end))=region_read_window(length,offset,buffer.len()) else {return Ok(0);};
+    read(offset,end,&mut buffer[..count])?;
+    assert(buffer@.skip(count as int) =~= old(buffer)@.skip(count as int));
+    Ok(count)
+}
+
 pub(super) trait ExtentInput {
     type Error;
     spec fn image(&self) -> Seq<u8>;
