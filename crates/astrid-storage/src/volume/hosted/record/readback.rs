@@ -362,6 +362,11 @@ fn recover_barriered_commit<M:Media,T,S,E,R,A,C,V,D>(
         out matches Ok(Some((_,_,recovered))) ==> verify.ensures((&recovered,),Ok(())),
         out matches Ok(Some((state,_,recovered))) ==>
             decoded_barriered_namespace(decode,start,sequence,recovered@,state),
+        out matches Ok(Some((state,_,_))) ==> (payload.len()==0 ==>
+            exists|trace:Seq<(u64,u64,S)>|
+                #[trigger] crate::hosted_volume_footer::prefix_trace(trace,first,initial,start,read,apply)
+                && trace.last().0==start && trace.last().2==state
+                && sequence as int==(if trace.last().1==u64::MAX {u64::MAX as int} else {trace.last().1 as int+1})),
 {
     let ghost header=choose|header:[u8;75]|
         #[trigger] encode_record_fixed_header.ensures((total,sequence,Operation::Commit,name_len,0u64,payload_len,checksum),header)
@@ -374,6 +379,7 @@ fn recover_barriered_commit<M:Media,T,S,E,R,A,C,V,D>(
         cut,previous,Ghost(record),footer,
     )? else { return Ok(None); };
     assert(progress.end==end && progress.sequence==sequence);
+    let ghost predecessor=state;
     let published=publish_barriered_commit(&mut state,media,start,end,total,sequence,name,name_len,
         payload,payload_len,checksum,name_limit,verify,decode,cut,previous,footer,&progress,(start,0));
     match published {
@@ -382,6 +388,14 @@ fn recover_barriered_commit<M:Media,T,S,E,R,A,C,V,D>(
             assert(recovered@==payload@ && verify.ensures((&recovered,),Ok(())));
             proof {
                 reveal(decoded_barriered_namespace);
+                if payload.len()==0 {
+                    assert(state==predecessor);
+                    let trace=choose|trace:Seq<(u64,u64,S)>|
+                        #[trigger] crate::hosted_volume_footer::prefix_trace(trace,first,initial,start,read,apply)
+                        && trace.last().0==start && trace.last().2==predecessor
+                        && sequence as int==(if trace.last().1==u64::MAX {u64::MAX as int} else {trace.last().1 as int+1});
+                    assert(trace.last().2==state);
+                }
                 if payload.len()>0 {
                     let selected=choose|bytes:&[u8]|
                         #[trigger] decode.ensures((bytes,start,sequence),Ok(state)) && bytes@==recovered@;

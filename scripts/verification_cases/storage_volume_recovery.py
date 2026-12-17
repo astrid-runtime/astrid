@@ -781,6 +781,11 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume retained empty commit loses the replayed predecessor guarantee",
+        Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
+        lambda s: replace_once(s, "            && (payload.len()==0 ==> *final(current)==*old(current))\n", ""),
+    )
+    yield (
         "volume empty commit replay allows snapshot payloads into the tail",
         Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
         lambda s: replace_once(
