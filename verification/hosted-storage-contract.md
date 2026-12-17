@@ -116,7 +116,12 @@ payload loader to the application callback and returns it with the
 resulting namespace. The checked loader selects buffered reads for
 bounded metadata and commits and returns only the bytes authenticated at
 the selected physical interval. Write records are handled by the
-streaming checksum path during application. A payload-read failure keeps the original namespace
+streaming checksum path during checkpoint-tail recovery. Its checked
+checksum step uses the typed payload interval from the header and calls
+verification only after streaming the bytes of that interval in order.
+The native digest implementation and positioned I/O supply the media
+and hashing contracts. The fallback writer check is being delivered
+separately for the shared runtime branch. A payload-read failure keeps the original namespace
 for tail classification. An application failure aborts recovery. Only
 successful application advances the frontier.
 An applied Commit installs its exact end and sequence. For a contiguous

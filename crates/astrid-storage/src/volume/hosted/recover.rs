@@ -601,15 +601,17 @@ fn verify_tail_write_checksum(
     buffer: &mut [u8],
 ) -> io::Result<()> {
     let mut hasher = record_hasher(header)?;
-    footer::stream_payload_hash(
+    footer::verify_streamed_payload(
         &HostedPositionalFile(file),
-        header.payload.offset,
-        header.payload.length,
+        header.payload,
         buffer,
         &mut hasher,
+        |context| check_record_hash(header, context.finalize()),
     )
-    .map_err(read_error)?;
-    check_record_hash(header, hasher.finalize())
+    .map_err(|error| match error {
+        footer::PayloadReadError::Read(error) => read_error(error),
+        footer::PayloadReadError::Verify(error) => error,
+    })
 }
 
 fn check_record_hash(header: &RecordHeader, hash: blake3::Hash) -> io::Result<()> {

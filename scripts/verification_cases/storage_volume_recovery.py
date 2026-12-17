@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume streamed checksum sees bytes outside the selected payload",
+        Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+        lambda s: replace_once(s, "stream_payload_hash(media,span.offset,span.length,buffer,hash)",
+                               "stream_payload_hash(media,span.offset,0,buffer,hash)"),
+    )
+    yield (
         "volume fallback omits the buffered payload of a metadata record",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
         lambda s: replace_once(s, "if streamed { return Ok(None); }",
