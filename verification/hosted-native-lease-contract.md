@@ -312,25 +312,26 @@ through each crash cut remains a durability premise.
 The checked admitted-sync trace runs the retained-store flush after the
 gate seals, while both the effect and callback counts still prevent a drain.
 The selected allocation receives bookkeeping only after the authority
-barrier and index checkpoint succeed on the retained store. The checked
-trace composes those two steps with the drain, preserving the exact
-error if either step fails.
-An absent store or a backend error produces a refusal, and both permits
-still release before the zero-count drain can be observed. This trace
-models the scheduled worker independently of its waiting handle. The
-native regressions exercise waiter cancellation on either side of effect
-admission. Before handoff, the waiting future owns the callback permit.
-A checked count trace keeps the gate occupied while the caller waits
-for the backing lock and releases that count on cancellation. The native
-regression holds the backing lock through both observations and checks
-that cancelling the future lets the sealed gate drain. In the checked queued trace, cancellation leaves the callback
-count in the worker. If retirement seals before fresh admission, the
-worker's checked acquire-and-run returns no effect result and the sync
-returns its stale error. This trace uses the same queued handoff as the
-production wrapper, moving the exact lock and destination together and
-borrowing its callback permit while handling the refusal. The retained callback must then release before
-drain can be observed. Executor and destructor correspondence and full
-cold-recovery composition remain open. The acknowledged-revocation restart regression
+barrier and index checkpoint succeed on the retained store. An absent
+store or either storage error produces a refusal. Both permits release
+before the sealed gate can report zero outstanding work.
+
+Before handoff, the waiting future owns the callback permit. A checked
+count trace keeps the gate occupied while the caller waits for the backing
+lock and releases that count on cancellation. The native regression holds
+the backing lock through both observations and checks that cancelling the
+future lets the sealed gate drain.
+
+After handoff, the queued task owns the same lock and destination and
+borrows its callback permit while running. If retirement seals before
+fresh admission, the checked acquire-and-run returns no effect result and
+sync returns its stale error. The retained callback then releases before
+drain can be observed. Native regressions cancel the waiter on either
+side of effect admission. The checked traces rely on Tokio retaining the
+queue payload, Rust dropping the permit at the specified lifetime boundary,
+and the gate notifier waking a registered drain waiter.
+
+The acknowledged-revocation restart regression
 now obtains the management sync receipt through the native kernel router
 before retirement and process exit. It checks recovered bytes, refusal of
 the old mount ID before and after replacement, and a management sync
