@@ -202,46 +202,29 @@ where
         }
         let mut level = leaves;
         while level.len() > 1 {
-            let mut next = Vec::new();
-            let mut children = Vec::new();
-            for page in level {
-                let pointer = page.pointer();
-                let mut candidate = children.clone();
-                candidate.push(pointer.clone());
-                if children.len() >= 2 && !page_fits(branch_record(&candidate), candidate.len(), 2)?
-                {
-                    let completed = std::mem::take(&mut children);
-                    next.push(self.make_branch_page(&completed)?);
-                }
-                children.push(pointer);
-            }
-            if children.len() == 1 {
-                let orphan = children.remove(0);
-                next = super::checkpoint_branch_writer::append_orphan(
-                    &mut *self,
-                    next,
-                    orphan,
-                    branch_split,
-                    branch_record,
-                    Self::stage_branch,
-                    |reason| {
-                        use super::checkpoint_branch_writer::OrphanError;
-                        match reason {
-                            OrphanError::MissingBranch => StorageError::Internal(
-                                "KV bulk branch has an orphan child".to_owned(),
-                            ),
-                            OrphanError::WrongKind => {
-                                StorageError::Internal("KV bulk branch levels disagree".to_owned())
-                            },
-                            OrphanError::Mismatch => branch_mismatch(),
-                        }
-                    },
-                )?
-                .1;
-            } else if !children.is_empty() {
-                next.push(self.make_branch_page(&children)?);
-            }
-            level = next;
+            level = super::checkpoint_branch_writer::build_level(
+                &mut *self,
+                &level,
+                |children| page_fits(branch_record(children), children.len(), 2),
+                branch_split,
+                branch_record,
+                Self::stage_branch,
+                |reason| {
+                    use super::checkpoint_branch_writer::OrphanError;
+                    match reason {
+                        OrphanError::MissingBranch => {
+                            StorageError::Internal("KV bulk branch has an orphan child".to_owned())
+                        },
+                        OrphanError::WrongKind => {
+                            StorageError::Internal("KV bulk branch levels disagree".to_owned())
+                        },
+                        OrphanError::Mismatch => StorageError::Internal(
+                            "staged KV branch does not match the encoded children".to_owned(),
+                        ),
+                    }
+                },
+            )?
+            .1;
         }
         level
             .pop()
@@ -506,17 +489,6 @@ where
         .map(|(_, leaf)| leaf)
     }
 
-    fn make_branch_page(&mut self, children: &[ChildPointer]) -> StorageResult<NodeHandle> {
-        super::checkpoint_branch_writer::emit_branch(
-            self,
-            children,
-            branch_record,
-            Self::stage_branch,
-            branch_mismatch,
-        )
-        .map(|(_, branch)| branch)
-    }
-
     fn stage_branch(&mut self, record: &ObjectRecord) -> StorageResult<(&mut Self, NodeHandle)> {
         let branch = self.insert_node(record)?;
         Ok((self, branch))
@@ -655,10 +627,6 @@ fn branch_split(children: &[ChildPointer]) -> StorageResult<Option<usize>> {
         branch_record(&children[range]).and_then(|record| page_retained(&record))
     })
     .map(Some)
-}
-
-fn branch_mismatch() -> StorageError {
-    StorageError::Internal("staged KV branch does not match the encoded children".to_owned())
 }
 
 fn page_retained(record: &ObjectRecord) -> StorageResult<u64> {

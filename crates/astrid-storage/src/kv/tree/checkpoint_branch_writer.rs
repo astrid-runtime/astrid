@@ -143,6 +143,7 @@ pub(super) fn append_orphan<S, E, Choose, Encode, Admit, Failure>(
     ensures out matches Ok((_, next)) ==> {
         let i = level@.len() as int - 1;
         &&& level@.len() > 0 && level@[i].node is Branch
+        &&& next@.len() >= i
         &&& next@.take(i) == level@.take(i)
         &&& exists|split: Option<usize>|
             #[trigger] packed(next@.skip(i), level@[i].node->Branch_0.children@.push(orphan), split)
@@ -168,6 +169,165 @@ pub(super) fn append_orphan<S, E, Choose, Encode, Admit, Failure>(
 }
 
 pub(super) enum OrphanError { MissingBranch, WrongKind, Mismatch }
+
+pub(super) fn page_pointer(page: &Loaded) -> (out: Pointer)
+    ensures pointer(out) == page_pointer_image(*page),
+{
+    let key = page.node.minimum_key();
+    let mut lower_bound = Vec::with_capacity(key.len());
+    lower_bound.extend_from_slice(key);
+    Pointer {
+        lower_bound,
+        object: page.object,
+        level: page.node.level(),
+        totals: page.node.totals(),
+    }
+}
+
+pub(super) open spec fn page_pointer_image(page: Loaded) -> (Seq<u8>, ObjectId, u16, NodeTotals) {
+    (page.node.lower(), page.object, page.node.height(), page.node.summary())
+}
+
+pub(super) open spec fn page_children(page: Loaded) -> Seq<(Seq<u8>, ObjectId, u16, NodeTotals)> {
+    match page.node {
+        Node::Branch(branch) => child_images(branch.children@),
+        Node::Leaf(_) => Seq::empty(),
+    }
+}
+
+pub(super) open spec fn level_children(pages: Seq<Loaded>, count: nat)
+    -> Seq<(Seq<u8>, ObjectId, u16, NodeTotals)>
+    decreases count,
+{
+    if count == 0 { Seq::empty() } else {
+        level_children(pages, (count - 1) as nat) + page_children(pages[count - 1])
+    }
+}
+
+proof fn same_prefix(a: Seq<Loaded>, b: Seq<Loaded>, count: nat)
+    requires count <= a.len(), count <= b.len(), a.take(count as int) == b.take(count as int),
+    ensures level_children(a, count) == level_children(b, count),
+    decreases count,
+{
+    if count > 0 {
+        assert(a.take(count as int)[count - 1] == a[count - 1]);
+        assert(b.take(count as int)[count - 1] == b[count - 1]);
+        assert(a[count - 1] == b[count - 1]);
+        assert(a.take(count as int - 1) =~= b.take(count as int - 1));
+        same_prefix(a, b, (count - 1) as nat);
+    }
+}
+
+proof fn append_page(before: Seq<Loaded>, page: Loaded)
+    ensures level_children(before.push(page), before.len() + 1)
+        == level_children(before, before.len()) + page_children(page),
+{
+    assert(before.push(page).take(before.len() as int) =~= before.take(before.len() as int));
+    same_prefix(before.push(page), before, before.len());
+}
+
+proof fn repacked_level(before: Seq<Loaded>, after: Seq<Loaded>, orphan: Pointer, cut: Option<usize>)
+    requires before.len() > 0,
+        before.len() - 1 <= after.len(),
+        before.last().node is Branch,
+        after.take(before.len() as int - 1) == before.take(before.len() as int - 1),
+        packed(after.skip(before.len() as int - 1), before.last().node->Branch_0.children@.push(orphan), cut),
+    ensures level_children(after, after.len()) == level_children(before, before.len()).push(pointer(orphan)),
+{
+    let n = before.len() as int - 1;
+    let children = before.last().node->Branch_0.children@.push(orphan);
+    let tail = after.skip(n);
+    same_prefix(after, before, n as nat);
+    assert(child_images(children) =~= page_children(before.last()).push(pointer(orphan)));
+    reveal_with_fuel(level_children, 3);
+    if let Some(split) = cut {
+        assert(tail.len() == 2 && after.len() == n + 2);
+        assert(tail[0] == after[n] && tail[1] == after[n+1]);
+        assert(after[n] == tail[0] && after[n+1] == tail[1]);
+        assert(child_images(children.take(split as int)) + child_images(children.skip(split as int))
+            =~= child_images(children));
+        assert(level_children(after, after.len()) =~= level_children(before, before.len()).push(pointer(orphan)));
+    } else {
+        assert(tail.len() == 1 && after.len() == n + 1);
+        assert(tail[0] == after[n]);
+        assert(after[n] == tail[0]);
+        assert(level_children(after, after.len()) =~= level_children(before, before.len()).push(pointer(orphan)));
+    }
+}
+
+/// Construct the parent level in order, including a final group of one.
+pub(super) fn build_level<S, E, Fit, Choose, Encode, Admit, Failure>(
+    mut state: S, pages: &[Loaded], fits: Fit, select_split: Choose,
+    encode: Encode, admit: Admit, failure: Failure,
+) -> (out: Result<(S, Vec<Loaded>), E>)
+    where Fit: Fn(&[Pointer]) -> Result<bool, E>,
+        Choose: FnOnce(&[Pointer]) -> Result<Option<usize>, E>,
+        Encode: Fn(&[Pointer]) -> Result<ObjectRecord, E> + Copy,
+        Admit: Fn(S, &ObjectRecord) -> Result<(S, Loaded), E> + Copy,
+        Failure: Fn(OrphanError) -> E + Copy,
+    requires forall|rows: &[Pointer]| #[trigger] fits.requires((rows,)),
+        forall|rows: &[Pointer]| #[trigger] select_split.requires((rows,)),
+        forall|rows: &[Pointer]| #[trigger] encode.requires((rows,)),
+        forall|s: S, record: &ObjectRecord| #[trigger] admit.requires((s, record)),
+        forall|reason: OrphanError| #[trigger] failure.requires((reason,)),
+    ensures out matches Ok((_, next)) ==> level_children(next@, next@.len())
+        == pages@.map(|i: int, p: Loaded| page_pointer_image(p)),
+{
+    let ghost input = pages@.map(|i: int, p: Loaded| page_pointer_image(p));
+    let mut next = Vec::<Loaded>::new();
+    let mut children = Vec::<Pointer>::new();
+    let mut index = 0usize;
+    while index < pages.len()
+        invariant
+            index <= pages.len(), input == pages@.map(|i: int, p: Loaded| page_pointer_image(p)),
+            level_children(next@, next@.len()) + child_images(children@) == input.take(index as int),
+            forall|rows: &[Pointer]| #[trigger] fits.requires((rows,)),
+            forall|rows: &[Pointer]| #[trigger] encode.requires((rows,)),
+            forall|s: S, record: &ObjectRecord| #[trigger] admit.requires((s, record)),
+            forall|reason: OrphanError| #[trigger] failure.requires((reason,)),
+        decreases pages.len() - index,
+    {
+        let child = page_pointer(&pages[index]);
+        let ghost before = children@;
+        children.push(child);
+        assert(child_images(children@) =~= child_images(before).push(input[index as int]));
+        if children.len() >= 3 && !fits(&children)? {
+            let child = children.pop().expect("candidate branch has at least three children");
+            assert(children@ =~= before);
+            let (new_state, page) = emit_branch(state, &children, encode, admit,
+                || failure(OrphanError::Mismatch))?;
+            state = new_state;
+            proof { append_page(next@, page); }
+            next.push(page);
+            children.clear();
+            children.push(child);
+            assert(child_images(children@) =~= seq![input[index as int]]);
+        }
+        assert(input.take(index as int + 1) =~= input.take(index as int).push(input[index as int]));
+        assert(level_children(next@, next@.len()) + child_images(children@) =~= input.take(index as int + 1));
+        index = index.saturating_add(1);
+    }
+    assert(input.take(input.len() as int) =~= input);
+    if children.len() == 1 {
+        let child = children.pop().expect("one unpaired child remains");
+        let ghost before = next@;
+        let (state, next) = append_orphan(state, next, child, select_split, encode, admit, failure)?;
+        proof {
+            let n = before.len() as int - 1;
+            let cut = choose|cut: Option<usize>|
+                #[trigger] packed(next@.skip(n), before[n].node->Branch_0.children@.push(child), cut);
+            repacked_level(before, next@, child, cut);
+        }
+        Ok((state, next))
+    } else if !children.is_empty() {
+        let (state, page) = emit_branch(state, &children, encode, admit, || failure(OrphanError::Mismatch))?;
+        proof { append_page(next@, page); }
+        next.push(page);
+        Ok((state, next))
+    } else {
+        Ok((state, next))
+    }
+}
 
 pub(super) open spec fn child_wire(child: Pointer) -> Seq<u8> {
     crate::storage_words::word32(child.lower_bound.len() as u32)

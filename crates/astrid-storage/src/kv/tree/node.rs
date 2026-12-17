@@ -55,12 +55,7 @@ pub(super) type NodeHandle = super::checkpoint_page::Handle<ObjectId, NodeTotals
 
 impl NodeHandle {
     pub(super) fn pointer(&self) -> ChildPointer {
-        ChildPointer {
-            lower_bound: self.node.minimum_key().to_vec(),
-            object: self.object,
-            level: self.node.level(),
-            totals: self.node.totals(),
-        }
+        super::checkpoint_branch_writer::page_pointer(self)
     }
 }
 

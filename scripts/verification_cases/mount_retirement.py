@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "checkpoint parent level omits the final completed branch",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_branch_writer.rs"),
+            lambda text: replace_once(
+                text,
+                "        next.push(page);\n        Ok((state, next))",
+                "        Ok((state, next))",
+            ),
+        ),
+        (
             "checkpoint level repacking drops the final unpaired child",
             Path("crates/astrid-storage/src/kv/tree/checkpoint_branch_writer.rs"),
             lambda text: replace_once(text, "    children.push(orphan);", ""),
