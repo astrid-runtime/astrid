@@ -5,10 +5,10 @@ use std::io;
 
 use super::extent_index::{records::RecordReader, reference::ExtentRange, traversal};
 use super::reclaim_region::{
-    CopyExtentError, ExtentError, ExtentInput, RegionLayers, apply_overlay, paged_base_window,
-    read_extent, read_layers, read_region_window,
+    CopyExtentError, ExtentError, ExtentInput, ReadExtent, RegionLayers, apply_overlay,
+    paged_base_window, read_layers, read_paged_extent, read_region_window,
 };
-use super::{Extent, RegionState, overlapping_extents, recover};
+use super::{RegionState, overlapping_extents, recover};
 
 pub(super) fn read(
     file: &File,
@@ -56,17 +56,19 @@ impl RegionLayers for RegionRead<'_> {
                 root,
                 ExtentRange::new(self.offset, base_end)?,
                 &mut |entry| {
-                    copy_extent(
+                    read_paged_extent(
                         self.file,
-                        entry.range().start(),
-                        Extent {
-                            logical_end: entry.range().end().min(base_end),
-                            physical_offset: entry.physical().get(),
+                        ReadExtent {
+                            start: entry.range().start(),
+                            stop: entry.range().end(),
+                            physical: entry.physical().get(),
                         },
                         self.offset,
                         self.end,
+                        base_end,
                         buffer,
                     )
+                    .map_err(extent_error)
                 },
             )?;
         }
@@ -77,26 +79,6 @@ impl RegionLayers for RegionRead<'_> {
         let rows = overlapping_extents(self.region, self.offset, self.end);
         apply_overlay(self.file, &rows, self.offset, self.end, buffer).map_err(extent_error)
     }
-}
-
-fn copy_extent(
-    file: &File,
-    start: u64,
-    extent: Extent,
-    offset: u64,
-    end: u64,
-    buffer: &mut [u8],
-) -> io::Result<()> {
-    read_extent(
-        file,
-        start,
-        extent.logical_end,
-        extent.physical_offset,
-        offset,
-        end,
-        buffer,
-    )
-    .map_err(extent_error)
 }
 
 fn extent_error(error: CopyExtentError<io::Error>) -> io::Error {

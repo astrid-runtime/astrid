@@ -918,11 +918,11 @@ fn read_visible_paged_entry<M:crate::hosted_volume_reclaim_region::ExtentInput,R
             {media.image()[entry.physical as int+offset+at-entry.start]}
             else {old(buffer)@[at]}),
 {
-    use crate::hosted_volume_reclaim_region::{paged_base_window,read_extent,ReadExtent,painted_byte_matches_layers};
+    use crate::hosted_volume_reclaim_region::{paged_base_window,read_paged_extent,ReadExtent,painted_byte_matches_layers};
     let Some((_,base_end))=paged_base_window(root,offset,end,base_limit) else {return Ok(());};
     let stop=if entry.stop<base_end {entry.stop} else {base_end};
     let ghost initial=buffer@;
-    let result=read_extent(media,entry.start,stop,entry.physical,offset,end,buffer);
+    let result=read_paged_extent(media,entry,offset,end,base_end,buffer);
     proof {
         if result.is_ok() {
             if stop<=entry.start {

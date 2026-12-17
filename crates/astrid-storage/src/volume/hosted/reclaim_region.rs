@@ -786,6 +786,19 @@ pub(super) fn read_extent<S:ExtentInput>(
     }
 }
 
+/// Copy the part of a decoded paged extent that survives the base cutoff.
+pub(super) fn read_paged_extent<S:ExtentInput>(
+    source:&S,entry:ReadExtent,offset:u64,end:u64,base_end:u64,buffer:&mut [u8],
+) -> (out:Result<(),CopyExtentError<S::Error>>)
+    requires end as int<=offset as int+old(buffer).len(),
+    ensures final(buffer).len()==old(buffer).len(),
+        out.is_ok() ==> final(buffer)@==paint_extent(source.image(),old(buffer)@,entry.start,
+            if entry.stop<base_end {entry.stop} else {base_end},entry.physical,offset,end),
+{
+    let stop=if entry.stop<base_end {entry.stop} else {base_end};
+    read_extent(source,entry.start,stop,entry.physical,offset,end,buffer)
+}
+
 /// Translate the intersection of a logical extent and a read into one copy.
 pub(super) fn extent_slice(start:u64,stop:u64,physical:u64,offset:u64,end:u64)
     -> (out:Result<Option<(u64,usize,usize)>,ExtentError>)
