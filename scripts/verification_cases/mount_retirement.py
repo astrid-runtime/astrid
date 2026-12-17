@@ -104,8 +104,8 @@ def defects():
             Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
             lambda text: replace_once(
                 text,
-                "        Some(next) => Some((namespace, next)),",
-                "        Some(next) => Some((0, next)),",
+                "    Some((namespace, next))",
+                "    Some((0, next))",
             ),
         ),
         (

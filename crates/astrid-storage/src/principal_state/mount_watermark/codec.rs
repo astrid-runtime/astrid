@@ -103,10 +103,8 @@ pub(crate) fn encode_mount_watermark_bytes(namespace: u64, sequence: u64) -> (ro
 pub(crate) fn next_mount_watermark(namespace: u64, sequence: u64) -> (next: Option<(u64, u64)>)
     ensures next == if sequence == u64::MAX { None } else { Some((namespace, (sequence + 1) as u64)) },
 {
-    match sequence.checked_add(1) {
-        Some(next) => Some((namespace, next)),
-        None => None,
-    }
+    let next = sequence.checked_add(1)?;
+    Some((namespace, next))
 }
 
 #[allow(
