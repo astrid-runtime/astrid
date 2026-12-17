@@ -239,50 +239,36 @@ where
                     return Err(error);
                 },
             };
-            if let Err(error) = files
-                .arena
-                .sync_data()
-                .map_err(|source| io_error("flush object arena", source))
-            {
-                self.mark_requires_recovery(inner);
-                poison.disarm();
-                return Err(error);
-            }
-            if let Some(store) = representations.as_mut() {
-                if let Some(update) = representation_update
-                    && let Err(error) = store.publish_direct_update(update)
-                {
-                    self.mark_requires_recovery(inner);
-                    poison.disarm();
-                    return Err(error);
-                }
-                if let Err(error) = store.flush() {
-                    self.mark_requires_recovery(inner);
-                    poison.disarm();
-                    return Err(error);
-                }
-            }
-            if let Err(error) = files
-                .roots
-                .sync_data()
-                .map_err(|source| io_error("flush root journal", source))
-            {
-                self.mark_requires_recovery(inner);
-                poison.disarm();
-                return Err(error);
-            }
-            // Hold the physical guard through volume durability.
-            match self.sync_volume() {
-                Ok(()) => {
-                    poison.disarm();
+            // Keep the representation guard through the container barrier.
+            let result = flush::flush_direct_authority(
+                || {
+                    files
+                        .arena
+                        .sync_data()
+                        .map_err(|source| io_error("flush object arena", source))
+                },
+                || {
+                    if let Some(store) = representations.as_mut() {
+                        if let Some(update) = representation_update {
+                            store.publish_direct_update(update)?;
+                        }
+                        store.flush()?;
+                    }
                     Ok(())
                 },
-                Err(error) => {
-                    self.mark_requires_recovery(inner);
-                    poison.disarm();
-                    Err(error)
+                || {
+                    files
+                        .roots
+                        .sync_data()
+                        .map_err(|source| io_error("flush root journal", source))
                 },
+                || self.sync_volume(),
+            );
+            if result.is_err() {
+                self.mark_requires_recovery(inner);
             }
+            poison.disarm();
+            result
         }
     }
 

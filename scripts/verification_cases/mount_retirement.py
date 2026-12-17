@@ -8,6 +8,11 @@ from .common import replace_once
 def defects():
     return [
         (
+            "direct mount sync skips the root journal barrier",
+            Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
+            lambda text: replace_once(text, "    let roots_result = roots();", "    let roots_result = Ok(());"),
+        ),
+        (
             "sync revocation acknowledges a different allocation",
             Path("verification/hosted_sync_drain_trace.rs"),
             lambda text: replace_once(

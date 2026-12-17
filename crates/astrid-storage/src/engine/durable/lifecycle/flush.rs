@@ -18,4 +18,49 @@ pub(super) fn authority_then_checkpoint<S, E, Checkpoint>(
     checkpoint(state)
 }
 
+/// Order the direct authority barriers before the index checkpoint.
+pub(super) fn flush_direct_authority<E, Arena, Retain, Roots, Volume>(
+    arena: Arena, retain: Retain, roots: Roots, volume: Volume,
+) -> (out: Result<(), E>)
+    where Arena: FnOnce() -> Result<(), E>, Retain: FnOnce() -> Result<(), E>,
+        Roots: FnOnce() -> Result<(), E>, Volume: FnOnce() -> Result<(), E>,
+    requires
+        arena.requires(()),
+        (exists|success: Result<(), E>| #[trigger] arena.ensures((), success) && success.is_ok()) ==> retain.requires(()),
+        (exists|success: Result<(), E>| #[trigger] arena.ensures((), success) && success.is_ok()) && (exists|success: Result<(), E>| #[trigger] retain.ensures((), success) && success.is_ok()) ==> roots.requires(()),
+        (exists|success: Result<(), E>| #[trigger] arena.ensures((), success) && success.is_ok()) && (exists|success: Result<(), E>| #[trigger] retain.ensures((), success) && success.is_ok())
+            && (exists|success: Result<(), E>| #[trigger] roots.ensures((), success) && success.is_ok()) ==> volume.requires(()),
+    ensures
+        out.is_ok() ==> {
+            &&& (exists|success: Result<(), E>| #[trigger] arena.ensures((), success) && success.is_ok())
+            &&& (exists|success: Result<(), E>| #[trigger] retain.ensures((), success) && success.is_ok())
+            &&& (exists|success: Result<(), E>| #[trigger] roots.ensures((), success) && success.is_ok())
+            &&& (exists|success: Result<(), E>| #[trigger] volume.ensures((), success) && success.is_ok())
+        },
+        out matches Err(error) ==> {
+            ||| arena.ensures((), Err(error))
+            ||| (exists|success: Result<(), E>| #[trigger] arena.ensures((), success) && success.is_ok()) && retain.ensures((), Err(error))
+            ||| (exists|success: Result<(), E>| #[trigger] arena.ensures((), success) && success.is_ok()) && (exists|success: Result<(), E>| #[trigger] retain.ensures((), success) && success.is_ok())
+                && roots.ensures((), Err(error))
+            ||| (exists|success: Result<(), E>| #[trigger] arena.ensures((), success) && success.is_ok()) && (exists|success: Result<(), E>| #[trigger] retain.ensures((), success) && success.is_ok())
+                && (exists|success: Result<(), E>| #[trigger] roots.ensures((), success) && success.is_ok()) && volume.ensures((), Err(error))
+        },
+{
+    let arena_result = arena();
+    let ghost arena_observed = arena_result;
+    arena_result?;
+    assert(arena_observed.is_ok());
+    let retained = retain();
+    let ghost retain_observed = retained;
+    retained?;
+    assert(retain_observed.is_ok());
+    let roots_result = roots();
+    let ghost roots_observed = roots_result;
+    roots_result?;
+    assert(roots_observed.is_ok());
+    let result = volume();
+    assert(volume.ensures((), result));
+    result
+}
+
 }
