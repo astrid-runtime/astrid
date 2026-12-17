@@ -40,6 +40,35 @@ fn prepare_content_journal<P:Ord,E,F>(
     })
 }
 
+/// Apply the actual untrusted-declaration identity checks before
+/// selecting a replacement and submitting its journal transition.
+fn admit_and_prepare_content_journal<P:Ord,E,F,H>(
+    pending: &BTreeMap<P,RootState>, published: &BTreeMap<P,RootState>,
+    declaration: root_declaration::Declaration<P,u8>, identify: H, encode: F,
+) -> (out: Result<Result<Result<(root_transition::PreparedRoot<P,RootState>,Vec<(ObjectId,ObjectRecord)>),E>,
+    root_transition::SelectionError>,(ObjectId,ObjectId)>)
+    where H:Fn(&ObjectRecord)->ObjectId,
+        F:FnOnce(&P,Option<RootState>,RootState)->Result<Vec<u8>,E>,
+    requires obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(),
+        btree_map_inv(pending), btree_map_inv(published),
+        declaration.proof_source() is Untrusted,
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+        forall|p:&P,r:RootState| *p == declaration.payload().principal
+            && r.commit == declaration.payload().commit
+            ==> #[trigger] encode.requires((p,declaration.payload().expected,r)),
+    ensures out matches Ok(Ok(Ok((prepared,rows)))) ==> {
+        let (owner,expected,replacement,journal) = prepared.binding();
+        &&& owner == declaration.payload().principal && expected == declaration.payload().expected
+        &&& replacement.commit == declaration.payload().commit && rows == declaration.payload().records
+        &&& encode.ensures((&owner,expected,replacement),Ok(journal))
+        &&& forall|i:int| 0 <= i < rows.len() ==> #[trigger] transaction_records::authentic(rows@[i],identify)
+    },
+{
+    let (update,admission) = declaration.admit(&0,|a:&u8,b:&u8| *a == *b,identify)?;
+    assert(admission is Rechecked);
+    Ok(prepare_content_journal(pending,published,update,encode))
+}
+
 /// An unsealed content transaction must recheck every supplied row before the
 /// durable preparation can select a generation under the transaction's owner.
 fn admit_content<P:Ord,H:Fn(&ObjectRecord)->ObjectId>(pending:&BTreeMap<P,RootState>,published:&BTreeMap<P,RootState>,

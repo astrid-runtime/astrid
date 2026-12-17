@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "content journal preparation accepts an unchecked identity source",
+            Path("verification/hosted_wal_writer_trace.rs"),
+            lambda text: replace_once(
+                text,
+                "        declaration.proof_source() is Untrusted,\n",
+                "",
+            ),
+        ),
+        (
             "content root declaration drops all sealed rows",
             Path("verification/hosted_header_components.rs"),
             lambda text: replace_once(
