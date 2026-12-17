@@ -145,7 +145,9 @@ preserves the candidate. The proof assumes the retained image contains the
 emitted record and takes the snapshot decoder as a callback. When a torn suffix
 forces a second pass, the committed-prefix replay also requires the final
 record in a nonempty interval to be a Commit ending at the selected boundary.
-The application must still succeed before replay releases the private namespace.
+The recovery witness ties that same terminal record to its successful
+application starting from the private namespace immediately before it.
+The successful application produces the namespace returned by replay.
 An empty committed prefix remains valid. A checked fallback Commit application keeps
 the current namespace for an empty Commit. For a nonempty snapshot it
 passes the exact bytes, record offset and sequence to the checkpoint

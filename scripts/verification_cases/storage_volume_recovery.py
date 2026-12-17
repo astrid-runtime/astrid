@@ -289,6 +289,12 @@ def consumer_defects():
                                "*current=decode(bytes,0,sequence)?;"),
     )
     yield (
+        "volume terminal commit substitutes the initial namespace for its predecessor",
+        Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
+        lambda s: replace_once(s, "terminal=Some((offset,record,length,old_state));",
+                               "terminal=Some((offset,record,length,initial));"),
+    )
+    yield (
         "volume committed prefix accepts a terminal operation other than Commit",
         Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
         lambda s: replace_once(s, "            if !committed {\n                return Err(PrefixError::Terminal);\n            }\n", ""),

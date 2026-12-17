@@ -876,7 +876,14 @@ proof fn committed_prefix_step<T,S,E,R,Q,A>(
     assert(left[i]==right[i]);
 }
 
-type CommittedPrefix<S,T,E> = Result<(u64,S,Ghost<Option<(u64,T,u64)>>),PrefixError<E>>;
+closed spec fn terminal_prefix_application<T,S,E,A>(
+    terminal:Option<(u64,T,u64,S)>,state:S,apply:A,
+) -> bool where A:Fn(S,T)->Result<S,E> {
+    terminal matches Some((_,record,_,predecessor))
+        && apply.ensures((predecessor,record),Ok(state))
+}
+
+type CommittedPrefix<S,T,E> = Result<(u64,S,Ghost<Option<(u64,T,u64,S)>>),PrefixError<E>>;
 
 /// Replay each record in the committed interval into a private namespace.
 pub(super) fn replay_committed_prefix<T,S,E,R,A,C>(
@@ -892,15 +899,16 @@ pub(super) fn replay_committed_prefix<T,S,E,R,A,C>(
     ensures
         out matches Ok((sequence,state,_)) ==> exists|trace:Seq<(u64,u64,S)>|
             #[trigger] prefix_trace(trace,first,initial,end,read,apply) && trace.last()==(end,sequence,state),
-        out matches Ok((sequence,_,terminal)) ==> (first<end ==>
-            (terminal@ matches Some((at,record,length))
+        out matches Ok((sequence,state,terminal)) ==> (first<end ==>
+            (terminal@ matches Some((at,record,length,predecessor))
                 && read.ensures((at,end),Ok(Some((record,length,sequence))))
-                && at<end && at as int+length==end && is_commit.ensures((&record,),true))),
+                && at<end && at as int+length==end && is_commit.ensures((&record,),true)
+                && apply.ensures((predecessor,record),Ok(state)))),
 {
     let mut offset=first;
     let mut sequence=0u64;
     let mut state=initial;
-    let ghost mut terminal=None::<(u64,T,u64)>;
+    let ghost mut terminal=None::<(u64,T,u64,S)>;
     let ghost mut trace=seq![(first,0u64,initial)];
     while offset<end
         invariant
@@ -909,9 +917,10 @@ pub(super) fn replay_committed_prefix<T,S,E,R,A,C>(
             forall|at:u64| at<end ==> #[trigger] read.requires((at,end)),
             forall|at:u64,record:T,length:u64,seq:u64| at<end
                 && #[trigger] read.ensures((at,end),Ok(Some((record,length,seq)))) ==> length>0,
-            offset==end && first<end ==> (terminal matches Some((at,record,length))
+            offset==end && first<end ==> (terminal matches Some((at,record,length,_))
                 && read.ensures((at,end),Ok(Some((record,length,sequence))))
-                && at<end && at as int+length==end && is_commit.ensures((&record,),true)),
+                && at<end && at as int+length==end && is_commit.ensures((&record,),true)
+                && terminal_prefix_application(terminal,state,apply)),
             forall|record:&T| #[trigger] is_commit.requires((record,)),
             forall|s:S,r:T| #[trigger] apply.requires((s,r)),
             forall|i:int| 0<=i<trace.len()-1 ==> {
@@ -941,9 +950,6 @@ pub(super) fn replay_committed_prefix<T,S,E,R,A,C>(
                 return Err(PrefixError::Terminal);
             }
         }
-        proof {
-            if next==end { terminal=Some((offset,record,length)); }
-        }
         let ghost old_state=state;
         state=match apply(state,record) {
             Ok(state)=>state,
@@ -952,7 +958,14 @@ pub(super) fn replay_committed_prefix<T,S,E,R,A,C>(
         assert(exists|r:T,n:u64|
             #[trigger] read.ensures((offset,end),Ok(Some((r,n,observed))))
             && offset as int+n==next && apply.ensures((old_state,r),Ok(state)));
-        proof { trace=trace.push((next,observed,state)); }
+        proof {
+            if next==end {
+                terminal=Some((offset,record,length,old_state));
+                reveal(terminal_prefix_application);
+                assert(terminal_prefix_application(terminal,state,apply));
+            }
+            trace=trace.push((next,observed,state));
+        }
         offset=next;
         sequence=observed;
     }
@@ -962,6 +975,7 @@ pub(super) fn replay_committed_prefix<T,S,E,R,A,C>(
     assert(prefix_trace(trace,first,initial,end,read,apply));
     assert(exists|rows:Seq<(u64,u64,S)>|
         #[trigger] prefix_trace(rows,first,initial,end,read,apply) && rows.last()==(end,sequence,state));
+    reveal(terminal_prefix_application);
     Ok((sequence,state,Ghost(terminal)))
 }
 
