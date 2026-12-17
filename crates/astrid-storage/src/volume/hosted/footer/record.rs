@@ -488,6 +488,27 @@ pub(in super::super) fn select_tail_write_span(
     }
 }
 
+/// Reveal the authenticated interval only if the selected record names it
+/// exactly and the Write carries a nonempty streamed payload.
+pub(in super::super) fn admitted_write_span(
+    expected:PayloadSpan,authenticated:AuthenticatedWrite,has_buffered:bool,
+) -> (out:Result<PayloadSpan,TailWriteSpanError>)
+    ensures match out {
+        Ok(span)=>span==expected && span==authenticated.span_spec() && span.length>0 && !has_buffered,
+        Err(TailWriteSpanError::Mismatch)=>expected!=authenticated.span_spec(),
+        Err(TailWriteSpanError::Unexpected)=>expected==authenticated.span_spec()
+            && (has_buffered || expected.length==0),
+        Err(TailWriteSpanError::Missing)=>false,
+    },
+{
+    select_tail_write_span(true,expected,Some(authenticated))?;
+    let span=authenticated.span();
+    if has_buffered || span.length==0 {
+        return Err(TailWriteSpanError::Unexpected);
+    }
+    Ok(span)
+}
+
 /// Validate the completed checksum for exactly the write interval from
 /// the header before the caller can use its physical location.
 pub(in super::super) fn verify_streamed_payload<M:positional::Media,H:PayloadHash,E,V>(

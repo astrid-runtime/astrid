@@ -799,6 +799,12 @@ def consumer_defects():
         lambda s: replace_once(s, "    hash.add(&crate::storage_words::little_endian(logical));\n", ""),
     )
     yield (
+        "volume authenticated write admission accepts a buffered payload",
+        Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+        lambda s: replace_once(s, "if has_buffered || span.length==0 {",
+                               "if span.length==0 {"),
+    )
+    yield (
         "volume write installation accepts checksum evidence for a different length",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
         lambda s: replace_once(s, "span.0.offset!=expected.offset || span.0.length!=expected.length",

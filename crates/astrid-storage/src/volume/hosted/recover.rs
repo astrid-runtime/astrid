@@ -370,12 +370,13 @@ fn apply_write_record(
     payload: Option<&[u8]>,
     selected: footer::AuthenticatedWrite,
 ) -> io::Result<()> {
-    footer::select_tail_write_span(true, header.payload, Some(selected))
-        .map_err(|error| tail_write_span_error(&error))?;
-    let selected = selected.span();
-    if payload.is_some() || selected.length == 0 {
-        return Err(invalid_transition("write retained an unexpected payload"));
-    }
+    let selected = footer::admitted_write_span(header.payload, selected, payload.is_some())
+        .map_err(|error| match error {
+            footer::TailWriteSpanError::Unexpected => {
+                invalid_transition("write retained an unexpected payload")
+            },
+            error => tail_write_span_error(&error),
+        })?;
     let region_state = region_create::select_recovered_region(regions, &header.name)
         .ok_or_else(|| invalid_transition("write before create"))?;
     region_create::apply_recovered_write(
