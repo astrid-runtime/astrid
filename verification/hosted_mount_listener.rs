@@ -17,7 +17,10 @@ fn listener_exit_evidence_names_the_closed_lease(lease: u64, wait: Result<(), ()
     -> (observed: Option<u64>)
     ensures observed.is_some() == wait.is_err(), observed matches Some(id) ==> id == lease,
 {
-    crate::mount_retirement::observe_listener_exit(lease, &wait)
+    match crate::mount_retirement::ListenerExited::observe(lease, &wait) {
+        Some(exit) => Some(exit.into_lease()),
+        None => None,
+    }
 }
 
 // Orderly listener retirement closes its own endpoint before releasing its

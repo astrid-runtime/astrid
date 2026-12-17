@@ -58,6 +58,30 @@ pub(crate) fn observe_listener_exit<L, V>(
     }
 }
 
+/// A listener exit witness retains the exact subject observed at closure.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) struct ListenerExited<L> {
+    lease: L,
+}
+
+#[cfg(any(unix, windows, verus_keep_ghost))]
+impl<L> ListenerExited<L> {
+    pub(crate) closed spec fn subject(self) -> L { self.lease }
+
+    pub(crate) fn observe<V>(lease: L, observation: &Result<V, ()>) -> (out: Option<Self>)
+        ensures out.is_some() == observation.is_err(),
+            out matches Some(exit) ==> exit.subject() == lease,
+    {
+        Some(Self { lease: observe_listener_exit(lease, observation)? })
+    }
+
+    pub(crate) fn into_lease(self) -> (lease: L)
+        ensures lease == self.subject(),
+    {
+        self.lease
+    }
+}
+
 /// Bind listener exit and any required endpoint observation before consulting the drains.
 #[cfg(any(unix, windows, verus_keep_ghost))]
 pub(crate) fn acknowledge_listener_drain<T, Drain>(

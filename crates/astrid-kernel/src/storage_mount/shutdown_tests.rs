@@ -90,7 +90,7 @@ async fn listener_exit_waiter_ignores_values_until_sender_closure() {
     let lease = tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
         .await
         .unwrap();
-    assert_eq!(lease, 7);
+    assert_eq!(lease.into_lease(), 7);
 }
 
 #[tokio::test]
@@ -190,7 +190,7 @@ async fn cancelled_mount_listener_drains_its_admitted_worker() {
         "revocation must wait for the worker"
     );
     let lease_id = tokio::time::timeout(deadline, observer).await.unwrap();
-    assert_eq!(lease_id, lease.mount_id);
+    assert_eq!(lease_id.into_lease(), lease.mount_id);
     assert_cancelled_mount_transport_closed(&mut stream, &path, deadline).await;
     let receipt = tokio::time::timeout(deadline, revoke)
         .await
@@ -260,7 +260,13 @@ async fn another_leases_drain_evidence_cannot_authorize_mount_cleanup() {
     // Keep the target listener alive so its autonomous retirement cannot
     // race the assertions. Supply the target identity in the single-gate
     // mismatch cases to isolate each gate check.
-    let target_exit = target_state.as_ref();
+    let target_exit = || {
+        lease_authority::retirement::ListenerExited::observe(
+            target_state.as_ref(),
+            &Err::<(), ()>(()),
+        )
+        .unwrap()
+    };
     let foreign_receipts = [
         MountDrain {
             #[cfg(windows)]
@@ -273,21 +279,21 @@ async fn another_leases_drain_evidence_cannot_authorize_mount_cleanup() {
             #[cfg(windows)]
             endpoint: target_state.as_ref(),
             callbacks: peer_state.callbacks.close_and_drain().await,
-            listener: target_exit,
+            listener: target_exit(),
             connections: target_state.connections.close_and_drain().await,
         },
         MountDrain {
             #[cfg(windows)]
             endpoint: target_state.as_ref(),
             callbacks: target_state.callbacks.close_and_drain().await,
-            listener: target_exit,
+            listener: target_exit(),
             connections: peer_state.connections.close_and_drain().await,
         },
         #[cfg(windows)]
         MountDrain {
             endpoint: peer_state.as_ref(),
             callbacks: target_state.callbacks.close_and_drain().await,
-            listener: target_exit,
+            listener: target_exit(),
             connections: target_state.connections.close_and_drain().await,
         },
     ];

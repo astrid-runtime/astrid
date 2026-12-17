@@ -6,6 +6,8 @@ use super::{
     Kernel, MountRevocation, StorageMountId, StorageMountLeaseState, lease_authority,
     remove_mount_resources,
 };
+#[cfg(any(unix, windows))]
+use lease_authority::retirement::ListenerExited;
 use lease_authority::retirement::{RegistryObservation, SealedLease};
 use std::sync::Arc;
 #[cfg(any(unix, windows))]
@@ -67,7 +69,7 @@ pub(super) async fn drain_retired_lease(
 #[cfg(any(unix, windows))]
 pub(super) async fn wait_for_mount_listener_exit(
     state: &StorageMountLeaseState,
-) -> &StorageMountLeaseState {
+) -> ListenerExited<&StorageMountLeaseState> {
     let (state, receiver) = lease_authority::retirement::select_listener_exit(
         state,
         |lease: &StorageMountLeaseState| lease.listener_exit.clone(),
@@ -76,10 +78,13 @@ pub(super) async fn wait_for_mount_listener_exit(
 }
 
 #[cfg(any(unix, windows))]
-pub(super) async fn observe_mount_listener_exit<L>(lease: L, mut exit: watch::Receiver<()>) -> L {
+pub(super) async fn observe_mount_listener_exit<L>(
+    lease: L,
+    mut exit: watch::Receiver<()>,
+) -> ListenerExited<L> {
     // Only sender closure witnesses listener exit. Values carry no evidence.
     let observation = exit.wait_for(|()| false).await.map_err(|_| ());
-    lease_authority::retirement::observe_listener_exit(lease, &observation)
+    ListenerExited::observe(lease, &observation)
         .expect("a false listener exit predicate cannot observe a successful value")
 }
 
@@ -88,7 +93,7 @@ pub(super) struct MountDrain<'a> {
     pub(super) endpoint: &'a StorageMountLeaseState,
     pub(super) callbacks: crate::runtime_work::DrainedWork<'a>,
     #[cfg(any(unix, windows))]
-    pub(super) listener: &'a StorageMountLeaseState,
+    pub(super) listener: ListenerExited<&'a StorageMountLeaseState>,
     #[cfg(any(unix, windows))]
     pub(super) connections: crate::runtime_work::DrainedWork<'a>,
 }
@@ -106,7 +111,7 @@ impl MountDrain<'_> {
             #[cfg(unix)]
             let endpoint_matches = true;
             lease_authority::retirement::acknowledge_listener_drain(
-                std::ptr::eq(self.listener, state.as_ref()),
+                std::ptr::eq(self.listener.into_lease(), state.as_ref()),
                 endpoint_matches,
                 subject,
                 |subject| {

@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount listener exit evidence accepts an ordinary channel value",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(
+                text,
+                "Some(Self { lease: observe_listener_exit(lease, observation)? })",
+                "Some(Self { lease })",
+            ),
+        ),
+        (
             "mount scheduling loses the queued pair provenance",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
             lambda text: replace_once(
