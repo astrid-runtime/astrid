@@ -31,33 +31,44 @@ pub(super) fn decode_checkpoint(
     if checkpoint_format(payload) == CheckpointFormat::Legacy {
         return decode_region_snapshot(payload, offset);
     }
-    let offset = RecordOffset::new(offset)?;
-    let sequence = RecordSequence::new(sequence)?;
-    let catalogue = checkpoint::decode(payload, offset, sequence)?;
-    let reader = CheckpointPages {
-        reader: RecordReader {
-            file,
-            published_before: offset,
-            commit_sequence: sequence,
-        },
-        offsets: RefCell::new(BTreeSet::new()),
-    };
-    super::paged_catalogue::validate_catalogue(
-        &catalogue,
-        |region| {
-            super::paged_catalogue::validated_region(
-                region.length(),
-                region.root(),
-                |root| traversal::verify_tree(&reader, root),
-                |length, root| RegionState {
-                    length,
-                    root,
-                    base_limit: length,
-                    extents: BTreeMap::new(),
-                },
+    super::paged_catalogue::decode_paged_namespace(
+        payload,
+        offset,
+        sequence,
+        |payload, offset, sequence| {
+            checkpoint::decode(
+                payload,
+                RecordOffset::new(offset)?,
+                RecordSequence::new(sequence)?,
             )
         },
-        VolumeRegion::clone,
+        |catalogue, offset, sequence| {
+            let reader = CheckpointPages {
+                reader: RecordReader {
+                    file,
+                    published_before: RecordOffset::new(offset)?,
+                    commit_sequence: RecordSequence::new(sequence)?,
+                },
+                offsets: RefCell::new(BTreeSet::new()),
+            };
+            super::paged_catalogue::validate_catalogue(
+                &catalogue,
+                |region| {
+                    super::paged_catalogue::validated_region(
+                        region.length(),
+                        region.root(),
+                        |root| traversal::verify_tree(&reader, root),
+                        |length, root| RegionState {
+                            length,
+                            root,
+                            base_limit: length,
+                            extents: BTreeMap::new(),
+                        },
+                    )
+                },
+                VolumeRegion::clone,
+            )
+        },
     )
 }
 

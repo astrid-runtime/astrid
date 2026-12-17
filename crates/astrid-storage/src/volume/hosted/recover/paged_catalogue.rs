@@ -4,6 +4,26 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Release a namespace only after validation of the catalogue decoded from
+/// this payload and Commit boundary.
+pub(super) fn decode_paged_namespace<'a,C,N,E,D,V>(
+    payload:&'a [u8],offset:u64,sequence:u64,decode:D,validate:V,
+) -> (out:Result<N,E>)
+    where D:FnOnce(&'a [u8],u64,u64)->Result<C,E>,
+        V:FnOnce(C,u64,u64)->Result<N,E>,
+    requires decode.requires((payload,offset,sequence)),
+        forall|catalogue:C| #[trigger] decode.ensures((payload,offset,sequence),Ok(catalogue))
+            ==> validate.requires((catalogue,offset,sequence)),
+    ensures out matches Ok(namespace) ==> exists|catalogue:C|
+        #[trigger] decode.ensures((payload,offset,sequence),Ok(catalogue))
+        && validate.ensures((catalogue,offset,sequence),Ok(namespace)),
+{
+    let decoded=decode(payload,offset,sequence);
+    let catalogue=decoded?;
+    assert(decode.ensures((payload,offset,sequence),Ok(catalogue)));
+    validate(catalogue,offset,sequence)
+}
+
 /// Build the replacement privately. Each source entry must pass the caller's
 /// complete region check before it can become part of the returned namespace.
 pub(super) fn validate_catalogue<'a,K:Ord,V,W,E,F,C>(

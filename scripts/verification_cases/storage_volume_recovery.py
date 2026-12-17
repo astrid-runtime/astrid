@@ -283,6 +283,11 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume paged namespace validates the catalogue against a different Commit",
+        Path("crates/astrid-storage/src/volume/hosted/recover/paged_catalogue.rs"),
+        lambda s: replace_once(s, "    validate(catalogue,offset,sequence)", "    validate(catalogue,0,sequence)"),
+    )
+    yield (
         "volume paged region constructor drops its validated root",
         Path("crates/astrid-storage/src/volume/hosted/recover/paged_catalogue.rs"),
         lambda s: replace_once(s, "Ok(construct(length,root))", "Ok(construct(length,None))"),
