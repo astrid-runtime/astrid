@@ -61,7 +61,11 @@ positioned media read contract, a successful read yields the certified
 logical bytes for any window within that extent. The durable recovery
 adapter opens the arena and journal on the same selected volume. The
 checked opener preserves each returned region handle in its designated
-position before either can be consumed by replay.
+position before either can be consumed by replay. Sequential volume reads,
+including the journal scan, now use the checked cursor handoff. It passes
+the original cursor to the region read, advances by the actual read count,
+and leaves the cursor unchanged on error. The read's backing region and
+response bytes still come from the native adapter.
 
 For the modeled cuts to compose with journal recovery, a selected name must open the same retained file whose synchronized payload carries the journal and reachable-object certificate. The filesystem and device must preserve bytes reported as durable and must not arbitrarily roll back or substitute an earlier valid volume. For buffered journal
 records inside equal retained prefixes, successful positioned reads with

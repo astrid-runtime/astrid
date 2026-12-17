@@ -36,3 +36,6 @@ mod hosted_volume_metadata_mutation;
 
 #[path = "../crates/astrid-storage/src/volume/region_key.rs"]
 mod hosted_volume_region_key;
+
+#[path = "../crates/astrid-storage/src/volume/read_cursor.rs"]
+mod hosted_volume_read_cursor;

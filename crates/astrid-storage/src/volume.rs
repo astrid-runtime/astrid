@@ -12,6 +12,7 @@ use std::sync::Arc;
 #[cfg(not(target_family = "wasm"))]
 mod hosted;
 
+mod read_cursor;
 mod vectored;
 
 #[cfg(not(target_family = "wasm"))]
@@ -353,14 +354,11 @@ impl VolumeFile {
 
 impl Read for VolumeFile {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let read = self
-            .volume
-            .read_region_at(&self.region, self.cursor, buffer)?;
-        self.cursor = self
-            .cursor
-            .checked_add(read as u64)
-            .ok_or_else(|| io::Error::other("volume cursor overflow"))?;
-        Ok(read)
+        read_cursor::read(
+            &mut self.cursor,
+            |offset| self.volume.read_region_at(&self.region, offset, buffer),
+            || io::Error::other("volume cursor overflow"),
+        )
     }
 }
 
