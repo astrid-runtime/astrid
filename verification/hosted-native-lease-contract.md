@@ -311,7 +311,10 @@ through each crash cut remains a durability premise.
 
 The checked admitted-sync trace runs the retained-store flush after the
 gate seals, while both the effect and callback counts still prevent a drain.
-The selected allocation receives bookkeeping only after a successful flush.
+The selected allocation receives bookkeeping only after the authority
+barrier and index checkpoint succeed on the retained store. The checked
+trace composes those two steps with the drain, preserving the exact
+error if either step fails.
 An absent store or a backend error produces a refusal, and both permits
 still release before the zero-count drain can be observed. This trace
 models the scheduled worker independently of its waiting handle. The
