@@ -221,14 +221,14 @@ where
 
     /// Consume a scanner that reached clean EOF or a truncatable tail.
     pub(super) fn into_scanned(self) -> Result<ScannedWal<R, I, C, P>, WalError> {
-        if !self.finished {
-            return Err(WalError::InvalidTransaction(
-                "WAL scanner has not reached a resume boundary",
-            ));
-        }
-        let append_offset = self.resume_offset.ok_or(WalError::InvalidTransaction(
-            "WAL scanner has no resume offset",
-        ))?;
+        use super::interior::{ScanFinish, finished_offset};
+        let append_offset =
+            finished_offset(self.finished, self.resume_offset).map_err(|error| {
+                WalError::InvalidTransaction(match error {
+                    ScanFinish::StillScanning => "WAL scanner has not reached a resume boundary",
+                    ScanFinish::MissingOffset => "WAL scanner has no resume offset",
+                })
+            })?;
         Ok(ScannedWal {
             reader: self.reader,
             identity: self.identity,

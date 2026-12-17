@@ -877,6 +877,17 @@ def consumer_defects():
         lambda s: replace_once(s, "resize_buffered(&mut s,length)?;", "resize_buffered(&mut s,0)?;"),
         barrier,
     )
+    scanner_interior = Path("crates/astrid-storage/src/engine/durable/wal/interior.rs")
+    yield (
+        "WAL scanner releases a resume offset before reaching a terminal boundary",
+        scanner_interior,
+        lambda s: replace_once(
+            s,
+            "    if !finished {\n        return Err(ScanFinish::StillScanning);\n    }\n",
+            "",
+        ),
+        scanner_interior,
+    )
     cold_snapshot = Path("verification/hosted_cold_snapshot.rs")
     for label, clause, consumer in [
         ("writer rows", "snapshot::matches_rows(roots@,img@.wire)", cold_snapshot),

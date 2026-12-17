@@ -21,6 +21,21 @@ pub(super) fn boundary(active_begin:Option<u64>,cursor:u64,damaged:bool) -> (out
     }
 }
 
+/// Release a resume offset only after the scanner reaches a terminal boundary.
+pub(super) fn finished_offset<T>(finished: bool, offset: Option<T>) -> (out: Result<T, ScanFinish>)
+    ensures
+        !finished ==> out is Err && out->Err_0 is StillScanning,
+        finished && offset.is_none() ==> out is Err && out->Err_0 is MissingOffset,
+        finished && offset.is_some() ==> out is Ok && out->Ok_0 == offset->Some_0,
+{
+    if !finished {
+        return Err(ScanFinish::StillScanning);
+    }
+    offset.ok_or(ScanFinish::MissingOffset)
+}
+
+pub(super) enum ScanFinish { StillScanning, MissingOffset }
+
 pub(super) open spec fn observed<R,E,F:Fn(R,u64)->(R,Result<Probe,E>)>(probe:F, at:u64, value:Result<Probe,E>) -> bool {
     exists|before:R,after:R| #[trigger] probe.ensures((before,at),(after,value))
 }
