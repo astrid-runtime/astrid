@@ -740,6 +740,47 @@ async fn admitted_administrative_sync_finishes_before_revocation_acknowledges() 
     check_worker_drain(WorkerCase::CancelledAdmittedAdminSync).await;
 }
 
+#[tokio::test]
+async fn cancelling_administrative_sync_before_worker_handoff_releases_admission() {
+    let temporary = tempfile::tempdir().unwrap();
+    let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
+    let kernel = crate::test_kernel_with_home(home).await;
+    let caller = PrincipalId::default();
+    let lease = issue_lease(
+        &kernel,
+        caller.clone(),
+        true,
+        StorageProviderViewV1::Admin,
+        astrid_core::storage_filesystem::StorageFilesystemTargetV1::OwnerRoot,
+        StorageProviderAccessV1::ReadWrite,
+        "test-provider".to_owned(),
+        temporary.path().join("mount"),
+    )
+    .await
+    .unwrap();
+    let guard = kernel.storage_mount_mutations.lock().await;
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+
+    let mut drained = std::pin::pin!(state.callbacks.close_and_drain());
+    {
+        let mut sync = std::pin::pin!(sync_lease(&kernel, &caller, true, lease.mount_id));
+        std::future::poll_fn(|cx| {
+            assert!(sync.as_mut().poll(cx).is_pending());
+            assert!(drained.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+    }
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), drained)
+        .await
+        .expect("dropping the sync before worker handoff must release callback admission");
+    drop(guard);
+    revoke_lease(&kernel, &caller, true, lease.mount_id)
+        .await
+        .unwrap();
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum WorkerCase {
     Write,
