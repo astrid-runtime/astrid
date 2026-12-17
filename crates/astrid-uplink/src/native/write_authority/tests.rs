@@ -172,11 +172,11 @@ fn pending_frame_flush_rechecks_authority_before_polling_again() {
     let uid = PrincipalUid::from_bytes([1; 32]);
     let identity = identity(uid);
     let live = Arc::new(Mutex::new(true));
-    let writes = Arc::new(AtomicUsize::new(0));
+    let backend_polls = Arc::new(AtomicUsize::new(0));
     let flushes = Arc::new(AtomicUsize::new(0));
     let socket = RecordingSocket {
         live: Arc::clone(&live),
-        writes: Arc::clone(&writes),
+        writes: Arc::clone(&backend_polls),
         flushes: Arc::clone(&flushes),
         shutdowns: Arc::new(AtomicUsize::new(0)),
         suspend_body: false,
@@ -189,14 +189,14 @@ fn pending_frame_flush_rechecks_authority_before_polling_again() {
     let mut cx = Context::from_waker(Waker::noop());
 
     assert!(frame.as_mut().poll(&mut cx).is_pending());
-    assert_eq!(writes.load(Ordering::Relaxed), 2);
+    assert_eq!(backend_polls.load(Ordering::Relaxed), 2);
     assert_eq!(flushes.load(Ordering::Relaxed), 1);
     *live.try_lock().expect("no guard across Pending") = false;
     let Poll::Ready(Err(error)) = frame.as_mut().poll(&mut cx) else {
         panic!("a changed binding must terminate the pending flush");
     };
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-    assert_eq!(writes.load(Ordering::Relaxed), 2);
+    assert_eq!(backend_polls.load(Ordering::Relaxed), 2);
     assert_eq!(flushes.load(Ordering::Relaxed), 1);
 }
 
