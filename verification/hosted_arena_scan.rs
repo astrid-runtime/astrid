@@ -236,10 +236,11 @@ spec fn stable_region<V:crate::frontier::JournalContainer>(fence:Option<V>,targe
 /// and read the selected objects through a positional handle after journal repair.
 #[verifier::spinoff_prover]
 fn reopen_volume<S:FrameReader,T:Medium,A:crate::positional_read::Media,R:FrameReader,M:Medium,P:Ord,I,C,H,D,E,F,O,
-    V:crate::frontier::JournalContainer,J:crate::frontier::JournalContainer,AV:FnOnce(&T)->V,JV:FnOnce(&M)->J>(
+    V:crate::frontier::JournalContainer,J:crate::frontier::JournalContainer,AV:FnOnce(&T)->V,JV:FnOnce(&M)->J, Custody, Path, Inspect:FnOnce(&Custody,&Path)>(
     scan:&mut S,backing:&mut T,open:O,arena_region:AV,reader:&mut R,journal:&mut M,root_region:JV,arena_end:u64,arena_protected:u64,
-    end:u64,protected:u64,batch:u64,limit:u64,scheme:Scheme,identify:I,checksum:C,hash:H,decode:D,recode:E,project:F)
-    -> (out:Option<VolumeRoots<P,V,J>>)
+    end:u64,protected:u64,batch:u64,limit:u64,scheme:Scheme,identify:I,checksum:C,hash:H,decode:D,recode:E,project:F,
+    custody:Custody,run:&Path,inspect:Inspect)
+    -> (out:Option<(VolumeRoots<P,V,J>,Custody)>)
     where I:Fn(&ObjectRecord)->ObjectId+Copy,C:Fn(u64,&[u8])->[u8;32]+Copy,H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
         D:Fn(&[u8])->Option<P>+Copy,E:Fn(&P)->Vec<u8>+Copy,O:FnOnce(&T)->Option<A>,
         F:FnOnce(&BTreeMap<P,(crate::RootState,u64)>)->BTreeMap<P,crate::RootState>,
@@ -261,8 +262,10 @@ fn reopen_volume<S:FrameReader,T:Medium,A:crate::positional_read::Media,R:FrameR
         forall|b:&[u8]| #[trigger] decode.requires((b,)),forall|p:&P| #[trigger] recode.requires((p,)),
         forall|h:&BTreeMap<P,(crate::RootState,u64)>| #[trigger] project.requires((h,)),
         forall|h:&BTreeMap<P,(crate::RootState,u64)>,t:BTreeMap<P,crate::RootState>| #[trigger] project.ensures((h,),t) ==> btree_map_inv(&t),
-    ensures out matches Some(v) ==> {
+        inspect.requires((&custody,run)),
+    ensures out matches Some((v,retained)) ==> {
         let r=v.state;
+        &&& retained==custody && inspect.ensures((&custody,run),())
         &&& final(backing).target()==old(scan).target() && final(journal).target()==old(reader).target()
         &&& final(backing).target().0==final(journal).target().0 && final(backing).target().1!=final(journal).target().1
         &&& arena_protected<=r.arena_end<=arena_end && protected<=r.loaded.end<=end
@@ -292,7 +295,24 @@ fn reopen_volume<S:FrameReader,T:Medium,A:crate::positional_read::Media,R:FrameR
         {let id=identify(r);*id.as_bytes()};
     let loaded=crate::hosted_recovered_roots::load_history(history,re,&arena,&index,batch,limit,scheme,hash,digest,project)?;
     let state=Reopened{loaded,arena_end:ae,index:Ghost(index@),tail:Ghost(tail)};
-    Some(VolumeRoots{state,arena_fence:af,root_fence:rf})
+    let volume=VolumeRoots{state,arena_fence:af,root_fence:rf};
+    inspect_reopened_volume(Some(volume),(),custody,run,inspect).ok()
+}
+
+
+/// Hand the exact paired recovery result to native boot under its original custody.
+fn inspect_reopened_volume<P, V, J, C, Path, E, Inspect: FnOnce(&C, &Path)>(
+    recovery: Option<VolumeRoots<P, V, J>>, failed: E, custody: C, run: &Path, inspect: Inspect,
+) -> (out: Result<(VolumeRoots<P, V, J>, C), E>)
+    requires recovery.is_some() ==> inspect.requires((&custody, run)),
+    ensures
+        recovery.is_none() ==> out == Err(failed),
+        recovery matches Some(volume) ==> out == Ok((volume, custody))
+            && inspect.ensures((&custody, run), ()),
+{
+    crate::native_recovered_store::inspect_after_recovery(
+        recovery.ok_or(failed), custody, run, inspect,
+    )
 }
 
 }
