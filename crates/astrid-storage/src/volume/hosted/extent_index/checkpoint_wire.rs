@@ -75,6 +75,49 @@ fn read_count(bytes:&[u8],cursor:&mut usize) -> (out:Result<u32,ReadError>)
     Ok(u32::from_le_bytes(storage_fields::fixed::<4>(bytes,cursor)?))
 }
 
+pub(super) struct CatalogueRow<'a> {
+    pub(super) name:&'a [u8],
+    pub(super) length:u64,
+    pub(super) root:Option<&'a [u8]>,
+    pub(super) end:usize,
+}
+
+pub(super) enum CatalogueRowError {
+    Name(ReadError),
+    Shape(ShapeError),
+}
+
+/// Bind the name, logical length and optional root to one contiguous row.
+pub(super) fn read_catalogue_row(bytes:&[u8],start:usize)
+    -> (out:Result<CatalogueRow<'_>,CatalogueRowError>)
+    ensures out matches Ok(row) ==> {
+        let at=start as int;
+        let size=vstd::bytes::spec_u16_from_le_bytes(bytes@.subrange(at,at+2));
+        let shape=at+2+size;
+        &&& row.name@.len()==size
+        &&& storage_fields::at(bytes@,at+2,row.name@)
+        &&& row.length==vstd::bytes::spec_u64_from_le_bytes(bytes@.subrange(shape,shape+8))
+        &&& start<row.end<=bytes.len()
+        &&& match row.root {
+            None=>bytes@[shape+8]==0 && row.end==shape+9,
+            Some(reference)=>bytes@[shape+8]==1 && row.end==shape+9+PAGE_REFERENCE_BYTES
+                && reference@.len()==PAGE_REFERENCE_BYTES
+                && storage_fields::at(bytes@,shape+9,reference@),
+        }
+    },
+{
+    let mut cursor=start;
+    let name=match read_name(bytes,&mut cursor) {
+        Ok(name)=>name,
+        Err(error)=>return Err(CatalogueRowError::Name(error)),
+    };
+    let (length,root)=match read_shape::<PAGE_REFERENCE_BYTES>(bytes,&mut cursor) {
+        Ok(shape)=>shape,
+        Err(error)=>return Err(CatalogueRowError::Shape(error)),
+    };
+    Ok(CatalogueRow { name,length,root,end:cursor })
+}
+
 pub(super) fn read_name<'a>(bytes:&'a [u8],cursor:&mut usize)
     -> (out:Result<&'a [u8],ReadError>)
     ensures ({

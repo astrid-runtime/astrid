@@ -159,7 +159,9 @@ decodes the little-endian catalogue count at bytes 8 through 11. It supplies
 byte 12 as the first row position. The checked production row driver runs
 the decoder for every declared row, passes its private state and cursor
 to the next row, and releases the catalogue only at the exact payload end.
-The native decoder validates name order and each root reference. Recovery
+The checked row reader binds the name, logical length, optional root bytes
+and next cursor to one contiguous wire row. The native decoder validates
+name order and each decoded root reference. Recovery
 checks the referenced trees before publishing a namespace. An empty committed prefix remains valid. A checked fallback Commit application keeps
 the current namespace for an empty Commit. For a nonempty snapshot it
 passes the exact bytes, record offset and sequence to the checkpoint

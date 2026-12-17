@@ -114,10 +114,18 @@ pub(in crate::volume::hosted) fn decode(
         first,
         bytes.len(),
         BTreeMap::new(),
-        |mut regions, mut cursor| {
-            let name_bytes = wire::read_name(bytes, &mut cursor).map_err(wire_read_error)?;
+        |mut regions, cursor| {
+            let row = wire::read_catalogue_row(bytes, cursor).map_err(|error| match error {
+                wire::CatalogueRowError::Name(error)
+                | wire::CatalogueRowError::Shape(wire::ShapeError::Read(error)) => {
+                    wire_read_error(error)
+                },
+                wire::CatalogueRowError::Shape(wire::ShapeError::Flag) => {
+                    invalid("invalid extent-index root flag")
+                },
+            })?;
             let name = crate::volume::decode_region_text(
-                name_bytes,
+                row.name,
                 || invalid("extent-index region name is not UTF-8"),
                 |_| invalid("invalid extent-index region name"),
             )?;
@@ -129,15 +137,10 @@ pub(in crate::volume::hosted) fn decode(
                     "extent-index catalogue names are not ordered and unique",
                 ));
             }
-            let (length, root_bytes) = wire::read_shape::<PAGE_REFERENCE_BYTES>(bytes, &mut cursor)
-                .map_err(|error| match error {
-                    wire::ShapeError::Read(error) => wire_read_error(error),
-                    wire::ShapeError::Flag => invalid("invalid extent-index root flag"),
-                })?;
-            let root = root_bytes.map(PageRef::decode).transpose()?;
-            let region = RegionRoot::new(length, root, offset, sequence)?;
+            let root = row.root.map(PageRef::decode).transpose()?;
+            let region = RegionRoot::new(row.length, root, offset, sequence)?;
             regions.insert(name, region);
-            Ok((regions, cursor))
+            Ok((regions, row.end))
         },
     )?
     .ok_or_else(|| invalid("extent-index checkpoint has trailing bytes"))
