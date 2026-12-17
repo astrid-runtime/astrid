@@ -128,6 +128,41 @@ fn validate_mount_sync_roots<P: Ord>(
     Some((roots, known))
 }
 
+/// Admit only the journal roots backed by records read from the selected arena.
+fn inspect_mount_sync_from_arena<P: Ord, M: crate::positional_read::Media,
+    H: Fn([u8; 8], u64, &[u8]) -> [u8; 32] + Copy,
+    I: Fn(&crate::ObjectRecord) -> [u8; 32] + Copy, C, Path, Inspect: FnOnce(&C, &Path)>(
+    index: &std::collections::BTreeMap<crate::ObjectId, crate::ArenaLocation>,
+    history: &std::collections::BTreeMap<P, (crate::RootState, u64)>,
+    arena: &M, span_target: u64, format: crate::indexed_frame::Format,
+    hash: H, identify: I, candidate: std::collections::BTreeMap<P, crate::RootState>,
+    custody: C, run: &Path, inspect: Inspect,
+) -> (out: Result<(std::collections::BTreeMap<P, crate::RootState>, C), ()>)
+    requires
+        btree_map_inv(index), btree_map_inv(history), btree_map_inv(&candidate),
+        obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(),
+        obeys_cmp::<crate::ObjectId>(), obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|m: [u8; 8], n: u64, p: &[u8]| #[trigger] hash.requires((m, n, p)),
+        forall|r: &crate::ObjectRecord| #[trigger] identify.requires((r,)),
+        inspect.requires((&custody, run)),
+    ensures
+        out matches Ok((roots, retained)) ==> retained == custody
+            && roots@ == history@.map_values(|entry: (crate::RootState, u64)| entry.0)
+            && inspect.ensures((&custody, run), ()),
+{
+    let recovery = crate::hosted_journal_history::preload_closure(
+        index, history, arena, span_target, format, hash, identify, candidate,
+    );
+    let roots = match recovery {
+        Some((roots, _)) => {
+            assert(roots@ =~= history@.map_values(|entry: (crate::RootState, u64)| entry.0));
+            Ok(roots)
+        },
+        None => Err(()),
+    };
+    inspect_after_recovery(roots, custody, run, inspect)
+}
+
 /// Once a caller has accepted successful recovery, failure to establish
 /// fresh authority withholds the boot handoff. On success, the native
 /// lookup adapter must return no entry for the retired ID on that table.
