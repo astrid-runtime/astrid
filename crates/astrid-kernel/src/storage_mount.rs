@@ -666,7 +666,7 @@ fn bind_private_listener(
     resource_path: &Path,
     callback_path: &Path,
 ) -> Result<LocalListener, String> {
-    let listener = local_transport::bind(callback_path).map_err(|error| {
+    let listener = local_transport::bind_exclusive(callback_path).map_err(|error| {
         // This attempt did not acquire the endpoint. Remove only its empty
         // resource directory, which may be separate from the endpoint.
         let _ = std::fs::remove_dir(resource_path);
