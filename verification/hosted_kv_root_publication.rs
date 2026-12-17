@@ -379,6 +379,92 @@ fn read_watermark_at_cold_system_root<P, Load>(
     read_cold_watermark_delta(graph, &loaded, predecessor, totals, version, Ghost(rows), Ghost(expected))
 }
 
+/// Compose the cold root walk with the arena certification of the records
+/// retained by journal recovery. A read of another frame cannot supply a row.
+fn read_watermark_from_retained_arena<P: Ord, Load>(
+    recovered: &crate::hosted_recovered_roots::Loaded<P>, graph: &Graph<P>,
+    system: &P, load: Load, predecessor: &crate::delta_writer::DeltaPredecessor,
+    totals: crate::checkpoint_totals::NodeTotals, version: ObjectFormatVersion,
+    scheme: crate::root_wire::Scheme,
+    Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, crate::ArenaLocation>>,
+    Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
+    Ghost(expected): Ghost<Seq<u8>>,
+) -> (out: Result<(u64, u64), ()>)
+    where Load: Fn(&P, ObjectId) -> Result<std::sync::Arc<ObjectRecord>, ()> + Copy,
+    requires
+        crate::hosted_recovered_roots::retained(recovered, image, index, scheme),
+        obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(),
+        recovered.history@.contains_key(*system),
+        graph.selected.binding().2 == recovered.history@[*system].0,
+        graph.links(*system, graph.selected.binding().1, graph.records@[graph.component], version),
+        graph.records@.dom().subset_of(recovered.records@.dom()),
+        forall|id: ObjectId| #[trigger] graph.records@.contains_key(id) ==>
+            recovered.records@[id] == graph.records@[id],
+        forall|id: ObjectId| #[trigger] load.requires((system, id)),
+        forall|id: ObjectId, record: std::sync::Arc<ObjectRecord>|
+            graph.records@.contains_key(id) && #[trigger] load.ensures((system, id), Ok(record))
+            ==> crate::hosted_journal_history::media_record(image, (id, index[id]), scheme, *record),
+        crate::delta_writer::encodes(graph.records@[graph.component], version,
+            predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
+        rows.len() == 1,
+        rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
+            && value@ == expected && expected.len() == 16,
+    ensures
+        out.is_ok() ==> crate::mount_watermark_codec::decoded_mount_watermark(expected) == out.ok(),
+        out.is_ok() ==> exists|record: std::sync::Arc<ObjectRecord>|
+            #[trigger] load.ensures((system, graph.component), Ok(record))
+            && crate::hosted_journal_history::media_record(
+                image, (graph.component, index[graph.component]), scheme, *record),
+{
+    let root = *recovered.roots.get(system).ok_or(())?;
+    let ghost media_image = &image;
+    let ghost media_index = &index;
+    let read = |owner: &P, id: ObjectId| -> (out: Result<std::sync::Arc<ObjectRecord>, ()>)
+        requires owner == system,
+        ensures load.ensures((owner, id), out),
+            graph.records@.contains_key(id) ==> (out matches Ok(record)
+                ==> crate::hosted_record_roundtrip::same_fields(*record, graph.records@[id])),
+    {
+        let out = load(owner, id);
+        proof {
+            if let Ok(record) = &out {
+                if graph.records@.contains_key(id) {
+                    reread_retained_record_at(
+                        recovered, media_image, media_index, scheme, id, record,
+                    );
+                }
+            }
+        }
+        out
+    };
+    let out = read_watermark_at_cold_system_root(
+        graph, system, root, read, predecessor, totals, version, Ghost(rows), Ghost(expected),
+    );
+    proof {
+        if out.is_ok() {
+            let record = choose|r: std::sync::Arc<ObjectRecord>|
+                #[trigger] read.ensures((system, graph.component), Ok(r))
+                && crate::hosted_record_roundtrip::same_fields(*r, graph.records@[graph.component]);
+            assert(load.ensures((system, graph.component), Ok(record)));
+        }
+    }
+    out
+}
+
+proof fn reread_retained_record_at<P: Ord>(
+    recovered: &crate::hosted_recovered_roots::Loaded<P>, image: &Seq<u8>,
+    index: &Map<ObjectId, crate::ArenaLocation>, scheme: crate::root_wire::Scheme,
+    id: ObjectId, record: &ObjectRecord,
+)
+    requires crate::hosted_recovered_roots::retained(recovered, *image, *index, scheme),
+        recovered.records@.contains_key(id),
+        crate::hosted_journal_history::media_record(*image, (id, (*index)[id]), scheme, *record),
+    ensures record.same_contents(&recovered.records@[id]),
+{
+    crate::hosted_recovered_roots::reread_retained_record(recovered, *image, *index, scheme, id, record);
+}
+
 proof fn same_selected_reference(
     left: Seq<ObjectReference>, right: Seq<ObjectReference>, label: Seq<u8>, lo: int, hi: int,
 )

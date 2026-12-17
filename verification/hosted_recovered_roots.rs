@@ -110,17 +110,17 @@ fn publish_retained_root<P:Ord,S,F>(
 /// Re-reading a retained object's same indexed frame preserves its contents.
 pub(crate) proof fn reread_retained_record<P:Ord>(
     recovered:&Loaded<P>,image:Seq<u8>,index:Map<ObjectId,ArenaLocation>,
-    scheme:root_wire::Scheme,id:ObjectId,read:ObjectRecord,
+    scheme:root_wire::Scheme,id:ObjectId,read:&ObjectRecord,
 )
     requires retained(recovered,image,index,scheme), recovered.records@.contains_key(id),
-        crate::hosted_journal_history::media_record(image,(id,index[id]),scheme,read),
+        crate::hosted_journal_history::media_record(image,(id,index[id]),scheme,*read),
     ensures read.same_contents(&recovered.records@[id]),
 {
     assert(crate::hosted_journal_history::media_record(
         image,(id,index[id]),scheme,recovered.records@[id],
     ));
     crate::hosted_journal_history::same_media_record(
-        image,(id,index[id]),scheme,read,recovered.records@[id],
+        image,(id,index[id]),scheme,*read,recovered.records@[id],
     );
 }
 
@@ -152,9 +152,9 @@ proof fn reread_retained_system_kv_chain<P:Ord>(
         #[trigger] journal_closure::admitted(&recovered.records,commit,nodes)
         && nodes.subset_of(recovered.known@);
     assert(recovered.records@.contains_key(commit));
-    reread_retained_record(recovered,image,index,scheme,commit,commit_read);
-    reread_retained_record(recovered,image,index,scheme,state,state_read);
-    reread_retained_record(recovered,image,index,scheme,kv,kv_read);
+    reread_retained_record(recovered,image,index,scheme,commit,&commit_read);
+    reread_retained_record(recovered,image,index,scheme,state,&state_read);
+    reread_retained_record(recovered,image,index,scheme,kv,&kv_read);
 }
 
 /// The production current-generation indexed read agrees with retained recovery.
@@ -185,7 +185,7 @@ fn read_retained_frame<M,H,I>(
                 crate::verified_record::record_at(bytes@,40,format.scheme,*read);
             assert(bytes.len() >= 40);
             crate::hosted_journal_history::certify_media_record(reader.file.image(),(id,loc),format.scheme,*read);
-            reread_retained_record(recovered,reader.file.image(),index@,format.scheme,id,*read);
+            reread_retained_record(recovered,reader.file.image(),index@,format.scheme,id,read);
         }
     }
     out

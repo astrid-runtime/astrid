@@ -146,6 +146,15 @@ def defects():
             ),
         ),
         (
+            "cold watermark arena read associates the bytes with another indexed object",
+            Path("verification/hosted_kv_root_publication.rs"),
+            lambda text: replace_once(
+                text,
+                "                        recovered, media_image, media_index, scheme, id, record,",
+                "                        recovered, media_image, media_index, scheme, graph.component, record,",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
