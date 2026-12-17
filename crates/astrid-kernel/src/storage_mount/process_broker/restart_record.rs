@@ -582,13 +582,16 @@ fn report_process_lifetime(
 pub(crate) fn inspect_previous_launches(run: &Path) -> io::Result<()> {
     let directory = run.join("process-storage");
     let inspect = || -> io::Result<()> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let (canonical_directory, mounts) = inspect_mount_table(run)?;
-        match astrid_core::platform_fs::validate_private_directory(&directory) {
-            Ok(()) => {},
+        // A fresh or stopped home can have no runtime directory yet.
+        // Observe the leaf without following it before inspecting the mount table.
+        match std::fs::symlink_metadata(&directory) {
+            Ok(_) => {},
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error),
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let (canonical_directory, mounts) = inspect_mount_table(run)?;
+        astrid_core::platform_fs::validate_private_directory(&directory)?;
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let mut seen_reclaims = std::collections::HashSet::new();
         for entry in std::fs::read_dir(&directory)? {
