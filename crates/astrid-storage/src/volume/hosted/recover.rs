@@ -368,10 +368,11 @@ fn apply_write_record(
     regions: &mut BTreeMap<VolumeRegion, RegionState>,
     header: &RecordHeader,
     payload: Option<&[u8]>,
-    selected: footer::PayloadSpan,
+    selected: footer::AuthenticatedWrite,
 ) -> io::Result<()> {
     footer::select_tail_write_span(true, header.payload, Some(selected))
         .map_err(|error| tail_write_span_error(&error))?;
+    let selected = selected.span();
     if payload.is_some() || selected.length == 0 {
         return Err(invalid_transition("write retained an unexpected payload"));
     }
@@ -563,7 +564,7 @@ fn handle_bad_length(
 }
 
 enum ScannedPayload {
-    Write(footer::PayloadSpan),
+    Write(footer::AuthenticatedWrite),
     Buffered(Option<Vec<u8>>),
 }
 
@@ -669,7 +670,7 @@ fn verify_tail_write_checksum(
     file: &File,
     header: &RecordHeader,
     buffer: &mut [u8],
-) -> io::Result<footer::PayloadSpan> {
+) -> io::Result<footer::AuthenticatedWrite> {
     let mut hasher = record_hasher(header)?;
     footer::verify_streamed_payload(
         &HostedPositionalFile(file),

@@ -516,8 +516,8 @@ def consumer_defects():
     yield (
         "volume streamed validation returns a different authenticated interval",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
-        lambda s: replace_once(s, "Ok(span)\n        },\n        Err(mismatch)",
-                               "Ok(PayloadSpan {offset:0,length:span.length})\n        },\n        Err(mismatch)"),
+        lambda s: replace_once(s, "Ok(AuthenticatedWrite(span))\n        },\n        Err(mismatch)",
+                               "Ok(AuthenticatedWrite(PayloadSpan {offset:0,length:span.length}))\n        },\n        Err(mismatch)"),
     )
     yield (
         "volume streamed checksum sees bytes outside the selected payload",
@@ -801,8 +801,8 @@ def consumer_defects():
     yield (
         "volume write installation accepts checksum evidence for a different length",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
-        lambda s: replace_once(s, "span.offset!=expected.offset || span.length!=expected.length",
-                               "span.offset!=expected.offset"),
+        lambda s: replace_once(s, "span.0.offset!=expected.offset || span.0.length!=expected.length",
+                               "span.0.offset!=expected.offset"),
     )
     yield (
         "volume streamed installation witness replaces authenticated bytes",

@@ -123,6 +123,9 @@ replay both use the checked load-and-apply helper. Its success contract
 binds the selected header and exact returned payload to the applied state.
 Native checkpoint-tail replay also checks that the authenticated span
 matches the selected header in both offset and length before installation.
+Both native replay paths require an authenticated Write token for the
+installer. The token's constructor is private to the checksum module,
+and the streaming helper returns it only after verification succeeds.
 
 The restart proof distinguishes the two native recovery-promotion operations. Unix adds the active hard link while retaining the predecessor. The operation can return an error after the link succeeds if the parent sync fails. Windows moves the predecessor to the active name within the same volume. A successful active-name identity check identifies the retained file at the time of the check. For a crash before confirmation, the Unix contract requires the predecessor to survive and permits the new link to survive. The Windows contract requires either the original predecessor name or the active name for that file to survive the move. Verus derives the restart invariant from these outcomes. The contracts need filesystem evidence for the interrupted operation, including failed calls that already changed the namespace. The API references above describe the calls Astrid makes and give the basis for these obligations.
 

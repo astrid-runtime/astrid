@@ -458,6 +458,7 @@ pub(crate) fn authenticate_recovered_write<M,H,E,V,F,O>(
 {
     let Ok(authenticated)=crate::hosted_volume_footer::verify_streamed_payload(media,payload,buffer,hash,verify)
     else { return None; };
+    let authenticated=authenticated.span();
     let installation=crate::hosted_volume_region_create::apply_recovered_write(
         old_length,start,authenticated,overflow,install,
     );

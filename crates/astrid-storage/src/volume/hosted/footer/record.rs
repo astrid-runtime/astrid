@@ -453,24 +453,36 @@ pub(in super::super) fn stream_payload_hash<M:positional::Media,H:PayloadHash>(
     Ok(())
 }
 
+/// A physical payload interval whose streamed checksum passed.
+#[derive(Clone, Copy)]
+pub(in super::super) struct AuthenticatedWrite(PayloadSpan);
+
+impl AuthenticatedWrite {
+    pub(in super::super) closed spec fn span_spec(self) -> PayloadSpan { self.0 }
+
+    pub(in super::super) fn span(self) -> (out:PayloadSpan)
+        ensures out==self.span_spec(),
+    { self.0 }
+}
+
 pub(in super::super) enum TailWriteSpanError { Missing, Unexpected, Mismatch }
 
 /// Require successful authentication of the header's exact physical span.
 pub(in super::super) fn select_tail_write_span(
-    is_write:bool,expected:PayloadSpan,authenticated:Option<PayloadSpan>,
-) -> (out:Result<Option<PayloadSpan>,TailWriteSpanError>)
+    is_write:bool,expected:PayloadSpan,authenticated:Option<AuthenticatedWrite>,
+) -> (out:Result<Option<AuthenticatedWrite>,TailWriteSpanError>)
     ensures match out {
         Ok(span)=>span==authenticated && span.is_some()==is_write
-            && (span matches Some(selected) ==> selected==expected),
+            && (span matches Some(selected) ==> selected.span_spec()==expected),
         Err(TailWriteSpanError::Missing)=>is_write && authenticated.is_none(),
         Err(TailWriteSpanError::Unexpected)=>!is_write && authenticated.is_some(),
-        Err(TailWriteSpanError::Mismatch)=>is_write && authenticated.is_some() && authenticated!=Some(expected),
+        Err(TailWriteSpanError::Mismatch)=>is_write && authenticated.is_some() && (authenticated matches Some(selected) && selected.span_spec()!=expected),
     },
 {
     match (is_write,authenticated) {
         (true,None)=>Err(TailWriteSpanError::Missing),
         (false,Some(_))=>Err(TailWriteSpanError::Unexpected),
-        (true,Some(span)) if span.offset!=expected.offset || span.length!=expected.length
+        (true,Some(span)) if span.0.offset!=expected.offset || span.0.length!=expected.length
             =>Err(TailWriteSpanError::Mismatch),
         (_,span)=>Ok(span),
     }
@@ -480,13 +492,13 @@ pub(in super::super) fn select_tail_write_span(
 /// the header before the caller can use its physical location.
 pub(in super::super) fn verify_streamed_payload<M:positional::Media,H:PayloadHash,E,V>(
     media:&M,span:PayloadSpan,buffer:&mut [u8],hash:&mut H,verify:V,
-) -> (out:Result<PayloadSpan,PayloadReadError<M::Error,E>>)
+) -> (out:Result<AuthenticatedWrite,PayloadReadError<M::Error,E>>)
     where V:FnOnce(&H)->Result<(),E>,
     requires old(buffer).len()>0, span.offset as int+span.length<=u64::MAX,
         forall|context:&H| final_hash_prefix(media,span.offset,span.length,context.added(),old(hash).added())
             ==> #[trigger] verify.requires((context,)),
-    ensures out matches Ok(authenticated) ==> authenticated==span
-        && final_hash_prefix(media,authenticated.offset,authenticated.length,final(hash).added(),old(hash).added())
+    ensures out matches Ok(authenticated) ==> authenticated.span_spec()==span
+        && final_hash_prefix(media,span.offset,span.length,final(hash).added(),old(hash).added())
         && verify.ensures((&*final(hash),),Ok(())),
 {
     let streamed=stream_payload_hash(media,span.offset,span.length,buffer,hash);
@@ -504,7 +516,7 @@ pub(in super::super) fn verify_streamed_payload<M:positional::Media,H:PayloadHas
                 assert(checked==Ok(()));
                 assert(verify.ensures((&*hash,),Ok(())));
             }
-            Ok(span)
+            Ok(AuthenticatedWrite(span))
         },
         Err(mismatch)=>Err(PayloadReadError::Verify(mismatch)),
     }
