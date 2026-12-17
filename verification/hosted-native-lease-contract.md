@@ -314,8 +314,12 @@ An absent store or a backend error produces a refusal, and both permits
 still release before the zero-count drain can be observed. This trace
 models the scheduled worker independently of its waiting handle. The
 native regressions exercise waiter cancellation on either side of effect
-admission. Executor and destructor correspondence and full cold-recovery
-composition remain open.
+admission. In the checked queued trace, cancellation leaves the callback
+count in the worker. If retirement seals before fresh admission, the
+worker's checked acquire-and-run returns no effect result and the sync
+returns its stale error. The retained callback must then release before
+drain can be observed. Executor and destructor correspondence and full
+cold-recovery composition remain open.
 
 The listener cancellation regression holds an admitted filesystem mutation
 inside the native worker, drops the serving future and drains its accepted

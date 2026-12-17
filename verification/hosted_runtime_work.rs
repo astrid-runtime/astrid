@@ -667,7 +667,11 @@ fn refuse_queued_mount_effect<G, P, E, R, F>(
 {
     let permit = state.admit_permit(|| -> (accepted: bool) ensures accepted { true }, || ());
     crate::worker::Worker::new(guard, effect).retain(callback)
-        .run_matching(permit, |_, _| true, sink)
+        .acquire_and_run(
+            |_: &E| -> (out: Option<()>) ensures out == permit { permit },
+            |_, _| true,
+            sink,
+        ).1
 }
 
 // A transport accepted before the listener sees shutdown still needs admission
@@ -724,6 +728,41 @@ fn discard_queued_mount_callback<P, W, Notify: FnOnce()>(
     let released = state.release_and_notify(notify);
     assert(released.is_some());
     (queued, state.observe_drain().is_some())
+}
+
+// A cancelled administrative sync can still start its queued worker.
+// The original callback keeps the sealed gate occupied until that worker refuses.
+fn refuse_cancelled_queued_mount_sync<E, Notify, Flush>(
+    state: &mut State, peers: usize, id: u64, allocation: u64, guard: u64,
+    target: u64, backing: u64, stale: E, notify: Notify, flush: Flush,
+) -> (result: (Result<u64, E>, bool))
+    where E: Copy, Notify: FnOnce(), Flush: FnOnce(u64, u64) -> Result<(), E>,
+    requires
+        !old(state).parts().0,
+        old(state).parts().1 as int == peers as int + 1,
+        peers == 0 ==> notify.requires(()),
+        flush.requires((target, backing)),
+    ensures
+        result == (Err(stale), peers == 0),
+        final(state).parts() == (true, peers),
+        peers == 0 ==> notify.ensures((), ()),
+{
+    let (guard, (id, allocation, target, backing)) = cancelled_mount_waiter_keeps_queued_admission(
+        state, peers, (guard, (id, allocation, target, backing)), (),
+    );
+    let receipt = refuse_queued_mount_effect(
+        state, guard, allocation, (id, allocation, target, backing),
+        |_: &(), _: &(u64, u64), selected: (u64, u64, u64, u64)|
+            -> (out: Result<u64, E>)
+            requires selected == (id, allocation, target, backing),
+        {
+            crate::worker::sync_selected(selected.0, &selected.1, selected.2, selected.3,
+                flush, |_| ())
+        },
+    );
+    let released = state.release_and_notify(notify);
+    assert(released.is_some());
+    (receipt.unwrap_or(Err(stale)), state.observe_drain().is_some())
 }
 
 fn last_mount_worker_release_notifies_retirement<Notify: FnOnce()>(state: &mut State, notify: Notify)
