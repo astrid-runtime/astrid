@@ -746,6 +746,10 @@ fn resolve_device_key_id(message: &IpcMessage) -> Option<String> {
     message.device_key_id.clone()
 }
 
+/// Captured storage identity, including an intentionally profile-only operator.
+#[derive(Clone, Copy, Debug)]
+struct MountRevokeRequester(Option<astrid_core::PrincipalUid>);
+
 /// Authorization inputs pinned at the request's policy decision point.
 #[derive(Debug)]
 struct AuthorizedRequest {
@@ -756,6 +760,7 @@ struct AuthorizedRequest {
     device_key_id: Option<astrid_core::profile::DeviceKeyId>,
     authenticated_public_key: Option<[u8; 32]>,
     profile_state_target: Option<admin::profile_state::ProfileStateTarget>,
+    mount_revoke_requester: Option<MountRevokeRequester>,
 }
 
 impl AuthorizedRequest {
@@ -897,6 +902,7 @@ fn authorize_request(
         device_key_id: authenticated_device_id,
         authenticated_public_key,
         profile_state_target: None,
+        mount_revoke_requester: None,
     })
 }
 
