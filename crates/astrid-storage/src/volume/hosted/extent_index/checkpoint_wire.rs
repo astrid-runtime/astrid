@@ -29,6 +29,42 @@ pub(super) fn read_catalogue_header(bytes:&[u8],limit:u64) -> (out:Option<(u32,u
     Some((count,cursor))
 }
 
+/// Run the row decoder once per declared row before releasing the catalogue.
+pub(super) fn decode_catalogue_rows<S,E,D>(
+    count:u32,first:usize,end:usize,initial:S,decode:D,
+) -> (out:Result<Option<S>,E>)
+    where D:Fn(S,usize)->Result<(S,usize),E>,
+    requires forall|state:S,cursor:usize| #[trigger] decode.requires((state,cursor)),
+    ensures out matches Ok(Some(state)) ==> exists|trace:Seq<(S,usize)>|
+        trace.len()==count as int+1 && trace[0]==(initial,first) && trace.last()==(state,end)
+        && forall|i:int| 0<=i<count ==> #[trigger] decode.ensures((trace[i].0,trace[i].1),Ok(trace[i+1])),
+{
+    let mut remaining=count;
+    let mut state=initial;
+    let mut cursor=first;
+    let ghost mut trace=seq![(initial,first)];
+    while remaining>0
+        invariant
+            remaining<=count, trace.len()==count as int-remaining+1,
+            trace[0]==(initial,first), trace.last()==(state,cursor),
+            forall|s:S,at:usize| #[trigger] decode.requires((s,at)),
+            forall|i:int| 0<=i<trace.len()-1 ==>
+                #[trigger] decode.ensures((trace[i].0,trace[i].1),Ok(trace[i+1])),
+        decreases remaining,
+    {
+        let decoded=decode(state,cursor)?;
+        proof { trace=trace.push(decoded); }
+        state=decoded.0;
+        cursor=decoded.1;
+        remaining=remaining.saturating_sub(1);
+    }
+    if cursor!=end { return Ok(None); }
+    assert(exists|rows:Seq<(S,usize)>|
+        rows.len()==count as int+1 && rows[0]==(initial,first) && rows.last()==(state,end)
+        && forall|i:int| 0<=i<count ==> #[trigger] decode.ensures((rows[i].0,rows[i].1),Ok(rows[i+1])));
+    Ok(Some(state))
+}
+
 fn read_count(bytes:&[u8],cursor:&mut usize) -> (out:Result<u32,ReadError>)
     ensures
         out.is_ok()==(*old(cursor) as int+4<=bytes.len()),

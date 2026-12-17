@@ -107,37 +107,40 @@ pub(in crate::volume::hosted) fn decode(
     offset: RecordOffset,
     sequence: RecordSequence,
 ) -> io::Result<BTreeMap<VolumeRegion, RegionRoot>> {
-    let (count, mut cursor) = wire::read_catalogue_header(bytes, MAX_COMMIT_SNAPSHOT_BYTES)
+    let (count, first) = wire::read_catalogue_header(bytes, MAX_COMMIT_SNAPSHOT_BYTES)
         .ok_or_else(|| invalid("invalid extent-index checkpoint framing"))?;
-    let mut regions = BTreeMap::new();
-    for _ in 0..count {
-        let name_bytes = wire::read_name(bytes, &mut cursor).map_err(wire_read_error)?;
-        let name = crate::volume::decode_region_text(
-            name_bytes,
-            || invalid("extent-index region name is not UTF-8"),
-            |_| invalid("invalid extent-index region name"),
-        )?;
-        if regions
-            .last_key_value()
-            .is_some_and(|(previous, _)| previous >= &name)
-        {
-            return Err(invalid(
-                "extent-index catalogue names are not ordered and unique",
-            ));
-        }
-        let (length, root_bytes) = wire::read_shape::<PAGE_REFERENCE_BYTES>(bytes, &mut cursor)
-            .map_err(|error| match error {
-                wire::ShapeError::Read(error) => wire_read_error(error),
-                wire::ShapeError::Flag => invalid("invalid extent-index root flag"),
-            })?;
-        let root = root_bytes.map(PageRef::decode).transpose()?;
-        let region = RegionRoot::new(length, root, offset, sequence)?;
-        regions.insert(name, region);
-    }
-    if cursor != bytes.len() {
-        return Err(invalid("extent-index checkpoint has trailing bytes"));
-    }
-    Ok(regions)
+    wire::decode_catalogue_rows(
+        count,
+        first,
+        bytes.len(),
+        BTreeMap::new(),
+        |mut regions, mut cursor| {
+            let name_bytes = wire::read_name(bytes, &mut cursor).map_err(wire_read_error)?;
+            let name = crate::volume::decode_region_text(
+                name_bytes,
+                || invalid("extent-index region name is not UTF-8"),
+                |_| invalid("invalid extent-index region name"),
+            )?;
+            if regions
+                .last_key_value()
+                .is_some_and(|(previous, _)| previous >= &name)
+            {
+                return Err(invalid(
+                    "extent-index catalogue names are not ordered and unique",
+                ));
+            }
+            let (length, root_bytes) = wire::read_shape::<PAGE_REFERENCE_BYTES>(bytes, &mut cursor)
+                .map_err(|error| match error {
+                    wire::ShapeError::Read(error) => wire_read_error(error),
+                    wire::ShapeError::Flag => invalid("invalid extent-index root flag"),
+                })?;
+            let root = root_bytes.map(PageRef::decode).transpose()?;
+            let region = RegionRoot::new(length, root, offset, sequence)?;
+            regions.insert(name, region);
+            Ok((regions, cursor))
+        },
+    )?
+    .ok_or_else(|| invalid("extent-index checkpoint has trailing bytes"))
 }
 
 fn wire_read_error(error: ReadError) -> io::Error {

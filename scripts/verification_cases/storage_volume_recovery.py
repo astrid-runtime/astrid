@@ -283,6 +283,11 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume paged checkpoint releases a catalogue with unconsumed bytes",
+        Path("crates/astrid-storage/src/volume/hosted/extent_index/checkpoint_wire.rs"),
+        lambda s: replace_once(s, "    if cursor!=end { return Ok(None); }\n", ""),
+    )
+    yield (
         "volume paged checkpoint reads the catalogue count from the wrong position",
         Path("crates/astrid-storage/src/volume/hosted/extent_index/checkpoint_wire.rs"),
         lambda s: replace_once(s, "let mut cursor=8;", "let mut cursor=7;"),
