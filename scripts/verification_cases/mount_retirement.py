@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "checkpoint head stages the accounting without its tree reference",
+            Path("crates/astrid-storage/src/kv/tree/projection_record.rs"),
+            lambda text: replace_once(
+                text,
+                "    let record = checkpoint(version,label,tree,totals);",
+                "    let record = checkpoint(version,label,None,totals);",
+            ),
+        ),
+        (
             "checkpoint build returns a leaf address instead of the constructed root",
             Path("crates/astrid-storage/src/kv/tree/checkpoint_branch_writer.rs"),
             lambda text: replace_once(

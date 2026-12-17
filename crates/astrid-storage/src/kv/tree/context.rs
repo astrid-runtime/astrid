@@ -7,9 +7,7 @@ use crate::engine::{KvIdentitySession, KvProjectionEngine, RootTransaction};
 use crate::storage_model::{ModelError, ObjectId, ObjectRecord};
 
 use super::FORMAT_VERSION;
-use super::delta::{
-    Head, Projection, checkpoint_record, decode_head, delta_record, mutation_payload_bytes,
-};
+use super::delta::{Head, Projection, decode_head, delta_record, mutation_payload_bytes};
 use super::header::TreeHeader;
 use super::node::{
     ChildPointer, INLINE_VALUE_MAX, LeafEntry, NODE_MAX_ENTRIES, NODE_MAX_RETAINED_BYTES, Node,
@@ -261,7 +259,7 @@ where
         let totals = tree.map_or(Ok(NodeTotals::default()), |tree| {
             Ok(self.node(tree)?.node.totals())
         })?;
-        let head = self.insert(checkpoint_record(tree, totals))?;
+        let head = self.stage_checkpoint(tree, totals)?;
         self.finish_head(header, head)
     }
 
@@ -400,7 +398,7 @@ where
         }
         tail.reverse();
 
-        let mut head = self.insert(checkpoint_record(tree, checkpoint_totals))?;
+        let mut head = self.stage_checkpoint(tree, checkpoint_totals)?;
         let mut overlay = super::overlay::OverlayMap::default();
         let mut depth = 0_u64;
         let mut delta_bytes = 0_u64;
@@ -579,6 +577,27 @@ where
             Error::Collision(id) => map_engine(&ModelError::ObjectCollision(id).into()),
             Error::Decode(id, error) => super::node::decode_error(id, error),
         })
+    }
+
+    fn stage_checkpoint(
+        &mut self,
+        tree: Option<ObjectId>,
+        totals: NodeTotals,
+    ) -> StorageResult<ObjectId> {
+        let identity_session = self.identity_session;
+        let engine = self.engine;
+        super::projection_record::stage_checkpoint(
+            &mut self.records,
+            FORMAT_VERSION,
+            super::ROOT_LABEL,
+            tree,
+            totals,
+            |record| match identity_session {
+                Some(session) => session.identify(record),
+                None => engine.identify_kv_object(record),
+            },
+        )
+        .map_err(|id| map_engine(&ModelError::ObjectCollision(id).into()))
     }
 
     pub(super) fn insert(&mut self, record: ObjectRecord) -> StorageResult<ObjectId> {

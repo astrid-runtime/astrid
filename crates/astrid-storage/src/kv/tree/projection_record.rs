@@ -3,9 +3,20 @@ use super::{
     ObjectClass, ObjectFormatVersion, ObjectId, ObjectKind, ObjectRecord, ObjectReference,
     ReferenceLabel, checkpoint_totals::NodeTotals, delta_chain::Head, delta_recovery as delta,
 };
+#[cfg(not(verus_keep_ghost))]
+use crate::engine::transaction_records;
 use crate::storage_fields::fixed;
 use crate::storage_words::little_endian;
+#[cfg(verus_keep_ghost)]
+use crate::transaction_records;
+use std::collections::BTreeMap;
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::{
+    laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq},
+    laws_eq::obeys_concrete_eq,
+    std_specs::btree::btree_map_inv,
+};
 
 verus! {
 pub(super) const ROOT_LABEL:&[u8;4]=b"root";
@@ -15,6 +26,16 @@ pub(super) const DELTA:u8 = 1;
 
 pub(super) open spec fn checkpoint_bytes(t:NodeTotals) -> Seq<u8> {
     seq![CHECKPOINT] + vstd::bytes::spec_u64_to_le_bytes(t.entries) + vstd::bytes::spec_u64_to_le_bytes(t.quota_bytes)
+}
+
+pub(super) open spec fn checkpoint_contents(
+    record:ObjectRecord, version:ObjectFormatVersion, label:Seq<u8>,
+    tree:Option<ObjectId>, totals:NodeTotals,
+) -> bool {
+    let f = record.contents();
+    &&& f.0 is NamespaceMap && f.1 == version.number() && f.5 is Metadata
+    &&& f.4 == totals.logical_bytes && f.2 == checkpoint_bytes(totals)
+    &&& base_tree(f.3,label,tree)
 }
 
 pub(super) fn checkpoint(version:ObjectFormatVersion,label:&[u8],tree:Option<ObjectId>,totals:NodeTotals) -> (r:ObjectRecord)
@@ -41,6 +62,28 @@ pub(super) fn checkpoint(version:ObjectFormatVersion,label:&[u8],tree:Option<Obj
     }
     ObjectRecord::from_fields(ObjectKind::NamespaceMap,version,bytes,refs,totals.logical_bytes,ObjectClass::Metadata)
         .expect("a checkpoint has at most one owning reference")
+}
+
+/// Stage the checkpoint head under the identity of the exact root reference and accounting.
+pub(super) fn stage_checkpoint<F:FnOnce(&ObjectRecord)->ObjectId>(
+    records:&mut BTreeMap<ObjectId,ObjectRecord>, version:ObjectFormatVersion, label:&[u8],
+    tree:Option<ObjectId>, totals:NodeTotals, identify:F,
+) -> (out:Result<ObjectId,ObjectId>)
+    requires btree_map_inv(old(records)), obeys_cmp::<ObjectId>(),
+        obeys_cmp_concrete_eq::<ObjectId>(), obeys_concrete_eq::<ObjectRecord>(),
+        forall|r:&ObjectRecord| checkpoint_contents(*r,version,label@,tree,totals)
+            ==> #[trigger] identify.requires((r,)),
+    ensures btree_map_inv(final(records)),
+        match out {
+            Ok(id) => final(records)@.contains_key(id)
+                && checkpoint_contents(final(records)@[id],version,label@,tree,totals)
+                && identify.ensures((&final(records)@[id],),id)
+                && final(records)@ == old(records)@.insert(id,final(records)@[id]),
+            Err(id) => final(records)@ == old(records)@ && old(records)@.contains_key(id),
+        },
+{
+    let record = checkpoint(version,label,tree,totals);
+    transaction_records::stage(records,record,identify)
 }
 
 pub(super) enum Error<E> { Type,Truncated,Tag,Trailing,Root,Delta(delta::Error<E>) }

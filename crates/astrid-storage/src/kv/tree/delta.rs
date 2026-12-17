@@ -40,10 +40,6 @@ impl Projection {
 
 pub(super) use super::delta_chain::Head;
 
-pub(super) fn checkpoint_record(tree: Option<ObjectId>, totals: NodeTotals) -> ObjectRecord {
-    super::projection_record::checkpoint(FORMAT_VERSION, ROOT_LABEL, tree, totals)
-}
-
 pub(super) fn delta_record(
     previous: Option<ObjectId>,
     previous_depth: u64,
