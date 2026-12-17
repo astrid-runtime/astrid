@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount startup returns fresh tables without checking their emptiness",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+            lambda text: replace_once(
+                text,
+                "let out=confirm_fresh_tables(pending,live,pending_empty,live_empty);",
+                "let out=Some((pending,live));",
+            ),
+        ),
+        (
             "mount retirement ignores the registry slot observation",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(
