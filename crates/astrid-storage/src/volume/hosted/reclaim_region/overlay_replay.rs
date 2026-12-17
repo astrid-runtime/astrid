@@ -1,5 +1,5 @@
 //! Determinism and coverage of extent selections used by write replay.
-use super::{Extent, ReadExtent, overlap_in_scan, push_overlap, replaced_prefix};
+use super::{Extent, ReadExtent, RegionState, overlap_in_scan, push_overlap, replaced_prefix};
 use vstd::prelude::*;
 
 verus! {
@@ -100,6 +100,31 @@ pub(super) proof fn recovered_overlays_agree(
     ensures left_result==right_result,
 {
     equal_overlay_selections(initial,write,left,right);
+}
+
+/// Compare the entire recovered region after equal replayed overwrites.
+proof fn recovered_region_transitions_agree<Page>(
+    before_left:&RegionState<Page>,before_right:&RegionState<Page>,
+    after_left:&RegionState<Page>,after_right:&RegionState<Page>,write:ReadExtent,
+    left:Seq<ReadExtent>,right:Seq<ReadExtent>,
+)
+    requires before_left.extents@==before_right.extents@,
+        before_left.length==before_right.length,
+        before_left.root==before_right.root, before_left.base_limit==before_right.base_limit,
+        selects_write_overlaps(before_left.extents@,write,left),
+        selects_write_overlaps(before_right.extents@,write,right),
+        after_left.extents@==replaced_prefix(before_left.extents@,left,left.len() as nat,write.start,write.stop)
+            .insert(write.start,Extent{logical_end:write.stop,physical_offset:write.physical}),
+        after_right.extents@==replaced_prefix(before_right.extents@,right,right.len() as nat,write.start,write.stop)
+            .insert(write.start,Extent{logical_end:write.stop,physical_offset:write.physical}),
+        after_left.length==if before_left.length>write.stop {before_left.length} else {write.stop},
+        after_right.length==if before_right.length>write.stop {before_right.length} else {write.stop},
+        after_left.root==before_left.root, after_right.root==before_right.root,
+        after_left.base_limit==before_left.base_limit, after_right.base_limit==before_right.base_limit,
+    ensures after_left.extents@==after_right.extents@, after_left.length==after_right.length,
+        after_left.root==after_right.root, after_left.base_limit==after_right.base_limit,
+{
+    recovered_overlays_agree(before_left.extents@,write,left,right,after_left.extents@,after_right.extents@);
 }
 
 /// A complete ordered source view and the native range bounds are enough

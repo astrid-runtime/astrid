@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume recovered region equality allows a changed base limit",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
+        lambda s: replace_once(s, "after_left.base_limit==before_left.base_limit, after_right.base_limit==before_right.base_limit,",
+                               "after_left.base_limit==before_left.base_limit,"),
+    )
+    yield (
         "volume complete overlay selection admits unfiltered range rows",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
         lambda s: replace_once(s,
