@@ -826,6 +826,7 @@ mod recovery;
 mod hosted_retirement_recovery;
 #[path = "../crates/astrid-kernel/src/native_boot/recovered_store.rs"]
 mod native_recovered_store;
+mod hosted_mount_boot_recovery;
 #[path = "../crates/astrid-kernel/src/authority_recovery/publication.rs"]
 mod retirement_publication;
 #[path = "../crates/astrid-mcp/src/server/supervision_policy.rs"]

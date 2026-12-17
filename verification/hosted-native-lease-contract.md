@@ -331,7 +331,12 @@ The native boot sequence acquires the home singleton, opens recovered
 storage and inspects retained process launch records before binding the
 local management endpoint. The checked recovery handoff returns the same
 store and singleton handle after inspection. On a failed recovery the
-handoff returns the error without invoking the scanner. The OS can queue a connection before kernel
+handoff returns the error without invoking the scanner. The reclaim
+composition carries the acknowledged journal certificate into this
+handoff after any finite trace of supported interrupted recovery steps.
+It assumes the native opener returned the store corresponding to the
+selected recovered image. The certificate remains about the recovered
+journal and reachable objects through inspection and into assembly. The OS can queue a connection before kernel
 assembly finishes. The shipped daemon claims the listener and starts its
 accept task only after the kernel has installed the fresh tables and returned.
 An integration test starts that binary twice and uses signed management
