@@ -58,6 +58,16 @@ mod endpoint_retirement;
 mod expiry;
 mod filesystem;
 mod lease_token;
+#[cfg(any(unix, windows))]
+mod mount_ids;
+#[cfg(not(any(unix, windows)))]
+mod mount_ids {
+    pub(super) async fn reserve(
+        _: &crate::Kernel,
+    ) -> Result<astrid_core::storage_provider::StorageMountId, String> {
+        Err("native mount ID allocation is unavailable on this platform".to_owned())
+    }
+}
 mod volume_info;
 use callback_frame::{CallbackRequest, CallbackResponse, response_v2};
 #[cfg(any(unix, windows))]
@@ -274,7 +284,7 @@ async fn issue_bound_lease(
         .admit()
         .ok_or_else(|| "kernel lifecycle is shutting down".to_owned())?;
     let requester_uid = admitted_requester_uid(kernel, &caller, authority)?;
-    let mount_id = StorageMountId::new();
+    let mount_id = mount_ids::reserve(kernel).await?;
     let requester = Requester::new(&caller, requester_uid);
     let issue = Issue::admit(kernel, mount_id, &caller, &requester).await?;
     let (owner, target) =
