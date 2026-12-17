@@ -772,22 +772,27 @@ pub(super) fn branch_extent_count<T,F>(children:&[T],child_count:F) -> (out:Opti
 }
 
 /// Use the same admitted header for the payload read and the page decoder.
-pub(crate) fn decode_referenced_payload<H,P,E,R,D,V>(
-    header:&H,read:R,decode:D,validate:V,
+pub(crate) fn decode_referenced_payload<H,P,E,A,R,D,V>(
+    header:&H,admit:A,read:R,decode:D,validate:V,
 ) -> (out:Result<P,E>)
-    where R:FnOnce(&H)->Result<Option<Vec<u8>>,E>,
+    where A:FnOnce(&H)->Result<(),E>, R:FnOnce(&H)->Result<Option<Vec<u8>>,E>,
         D:FnOnce(&H,&Option<Vec<u8>>)->Result<P,E>, V:FnOnce(&P)->Result<(),E>,
-    requires read.requires((header,)),
+    requires admit.requires((header,)),
+        admit.ensures((header,),Ok(())) ==> read.requires((header,)),
         forall|payload:Option<Vec<u8>>| #[trigger] read.ensures((header,),Ok(payload))
             ==> decode.requires((header,&payload)),
         forall|payload:Option<Vec<u8>>,page:P|
             #[trigger] decode.ensures((header,&payload),Ok(page))
             && read.ensures((header,),Ok(payload)) ==> validate.requires((&page,)),
-    ensures out matches Ok(page) ==> exists|payload:Option<Vec<u8>>|
+    ensures out matches Ok(page) ==> admit.ensures((header,),Ok(()))
+        && exists|payload:Option<Vec<u8>>|
         #[trigger] read.ensures((header,),Ok(payload))
         && decode.ensures((header,&payload),Ok(page))
         && validate.ensures((&page,),Ok(())),
 {
+    let admission=admit(header);
+    admission?;
+    assert(admit.ensures((header,),Ok(())));
     let loaded=read(header);
     let payload=loaded?;
     assert(read.ensures((header,),Ok(payload)));

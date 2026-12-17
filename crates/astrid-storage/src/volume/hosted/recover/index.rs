@@ -116,11 +116,11 @@ pub(in crate::volume::hosted) fn read_index_page(
             Ok((header, sequence, checksum))
         },
         |header| {
-            require_envelope(&header)?;
             decode_referenced_payload(
                 &header,
+                require_envelope,
                 |header| read_record_payload(file, header),
-                |header, payload| validate_index_page(header, payload.as_deref()),
+                |header, payload| decode_index_page(header, payload.as_deref()),
                 |page| page.validate_reference(reference),
             )
         },
@@ -133,6 +133,10 @@ pub(super) fn validate_index_page(
     payload: Option<&[u8]>,
 ) -> io::Result<Page> {
     require_envelope(header)?;
+    decode_index_page(header, payload)
+}
+
+fn decode_index_page(header: &RecordHeader, payload: Option<&[u8]>) -> io::Result<Page> {
     let payload = payload.ok_or_else(|| invalid_transition("missing extent-index page payload"))?;
     let page = Page::decode(payload)?;
     page.reference(
