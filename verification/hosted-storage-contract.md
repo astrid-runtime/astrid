@@ -52,7 +52,11 @@ comparison lifts that agreement to the resulting length, paged root and
 base limit using the decoded write's length update and preservation of the
 prior base fields. Applying matching writes to the same named region
 preserves agreement of the complete namespace. Every other region retains
-its prior state, and the maps may use different allocations. The native selection
+its prior state, and the maps may use different allocations. The
+committed-prefix trace theorem now carries a specified state relation
+through consecutive replay steps. With matching record observations and
+per-step preservation of that relation, both traces end at the same
+cursor and sequence with related namespaces. The native selection
 scan must still establish its correspondence to the ordered source view.
 The bounded scan proof establishes that starting at an overlapping
 predecessor, or at the write start otherwise, covers every overlapping row

@@ -215,4 +215,87 @@ pub(in super::super) fn replay_committed_prefix<T,S,E,R,A,C>(
     Ok((sequence,state,Ghost(terminal)))
 }
 
+/// Lift corresponding record observations and related state transitions to
+/// agreement across complete prefix traces, without equating allocations.
+proof fn related_prefixes_agree<T,S,E,R,Q,A,B>(
+    left:Seq<(u64,u64,S)>,right:Seq<(u64,u64,S)>,first:u64,left_initial:S,right_initial:S,end:u64,
+    read_left:R,read_right:Q,apply_left:A,apply_right:B,related:spec_fn(S,S)->bool,
+)
+    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        Q:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        A:Fn(S,T)->Result<S,E>, B:Fn(S,T)->Result<S,E>,
+    requires prefix_trace(left,first,left_initial,end,read_left,apply_left),
+        prefix_trace(right,first,right_initial,end,read_right,apply_right),
+        related(left_initial,right_initial),
+        forall|at:u64,l:(T,u64,u64),r:(T,u64,u64)|
+            #[trigger] prefix_row(read_left,at,end,l)
+            && #[trigger] prefix_row(read_right,at,end,r) ==> l==r,
+        forall|l:S,r:S,row:T,after_left:S,after_right:S| related(l,r)
+            && #[trigger] prefix_apply(apply_left,l,row,after_left)
+            && #[trigger] prefix_apply(apply_right,r,row,after_right)
+            ==> related(after_left,after_right),
+    ensures left.len()==right.len(),
+        forall|i:int| 0<=i<left.len() ==> (#[trigger] left[i]).0==right[i].0
+            && left[i].1==right[i].1 && related(left[i].2,right[i].2),
+{
+    let common=if left.len()<right.len() {left.len()} else {right.len()} as int;
+    assert forall|i:int| 0<=i<common implies (#[trigger] left[i]).0==right[i].0
+        && left[i].1==right[i].1 && related(left[i].2,right[i].2) by {
+        related_prefix_step(left,right,first,left_initial,right_initial,end,read_left,read_right,
+            apply_left,apply_right,related,i);
+    }
+    if common<left.len() {
+        assert(common==right.len() && common>0);
+        assert(left[common-1].0==right.last().0);
+        assert(left[common-1].0<left[common].0<=end);
+    }
+    if common<right.len() {
+        assert(common==left.len() && common>0);
+        assert(right[common-1].0==left.last().0);
+        assert(right[common-1].0<right[common].0<=end);
+    }
+}
+
+proof fn related_prefix_step<T,S,E,R,Q,A,B>(
+    left:Seq<(u64,u64,S)>,right:Seq<(u64,u64,S)>,first:u64,left_initial:S,right_initial:S,end:u64,
+    read_left:R,read_right:Q,apply_left:A,apply_right:B,related:spec_fn(S,S)->bool,i:int,
+)
+    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        Q:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        A:Fn(S,T)->Result<S,E>, B:Fn(S,T)->Result<S,E>,
+    requires prefix_trace(left,first,left_initial,end,read_left,apply_left),
+        prefix_trace(right,first,right_initial,end,read_right,apply_right),
+        related(left_initial,right_initial), 0<=i<left.len(), 0<=i<right.len(),
+        forall|at:u64,l:(T,u64,u64),r:(T,u64,u64)|
+            #[trigger] prefix_row(read_left,at,end,l)
+            && #[trigger] prefix_row(read_right,at,end,r) ==> l==r,
+        forall|l:S,r:S,row:T,after_left:S,after_right:S| related(l,r)
+            && #[trigger] prefix_apply(apply_left,l,row,after_left)
+            && #[trigger] prefix_apply(apply_right,r,row,after_right)
+            ==> related(after_left,after_right),
+    ensures left[i].0==right[i].0, left[i].1==right[i].1, related(left[i].2,right[i].2),
+    decreases i,
+{
+    if i>0 {
+        related_prefix_step(left,right,first,left_initial,right_initial,end,read_left,read_right,
+            apply_left,apply_right,related,i-1);
+        let (at,_,left_state)=left[i-1];
+        let (_,_,right_state)=right[i-1];
+        let (left_next,left_seq,left_result)=left[i];
+        let (right_next,right_seq,right_result)=right[i];
+        let (left_row,left_len)=choose|row:T,length:u64|
+            #[trigger] read_left.ensures((at,end),Ok(Some((row,length,left_seq))))
+            && at as int+length==left_next && apply_left.ensures((left_state,row),Ok(left_result));
+        let (right_row,right_len)=choose|row:T,length:u64|
+            #[trigger] read_right.ensures((at,end),Ok(Some((row,length,right_seq))))
+            && at as int+length==right_next && apply_right.ensures((right_state,row),Ok(right_result));
+        assert(prefix_row(read_left,at,end,(left_row,left_len,left_seq)));
+        assert(prefix_row(read_right,at,end,(right_row,right_len,right_seq)));
+        assert((left_row,left_len,left_seq)==(right_row,right_len,right_seq));
+        assert(prefix_apply(apply_left,left_state,left_row,left_result));
+        assert(prefix_apply(apply_right,right_state,left_row,right_result));
+    }
+}
+
+
 }
