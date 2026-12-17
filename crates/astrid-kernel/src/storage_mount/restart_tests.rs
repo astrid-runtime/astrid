@@ -12,6 +12,7 @@ enum BeforeExit {
     Published,
     Acknowledged,
     Cancelled,
+    WorkerStillDraining,
 }
 
 impl BeforeExit {
@@ -20,6 +21,7 @@ impl BeforeExit {
             Self::Published => "no",
             Self::Acknowledged => "yes",
             Self::Cancelled => "cancelled",
+            Self::WorkerStillDraining => "worker-still-draining",
         }
     }
 
@@ -148,6 +150,9 @@ async fn exit_with_a_published_mount() {
         Ok("yes") => save_and_revoke_mount(&kernel, &root, system, &lease).await,
         Ok("cancelled") => {
             cancel_revocation_and_wait_for_listener(&kernel, &root, system, &lease).await;
+        },
+        Ok("worker-still-draining") => {
+            exit_during_mount_worker_drain(&kernel, &root, system, &lease).await;
         },
         Ok("no") => {},
         _ => panic!("mount restart subprocess requires a revocation mode"),
@@ -296,6 +301,47 @@ async fn cancel_revocation_and_wait_for_listener(
     .await
     .expect("listener finishes retirement without the waiter");
     assert!(!lease.resource_path.exists());
+}
+
+async fn exit_during_mount_worker_drain(
+    kernel: &Arc<Kernel>,
+    root: &Path,
+    system: bool,
+    lease: &StorageMountLeaseV1,
+) -> ! {
+    std::fs::copy(
+        lease.resource_path.join(LEASE_MANIFEST_NAME),
+        root.join("revoked-lease.json"),
+    )
+    .unwrap();
+    seed_operator(kernel).await;
+    let state = Arc::clone(kernel.storage_mounts.get(&lease.mount_id).unwrap().value());
+    let gate = super::callback_revocation_tests::hold_worker(&state);
+    let worker = tokio::spawn({
+        let state = Arc::clone(&state);
+        let token = lease.lease_token.clone();
+        async move { dispatch_v1_operation(&state, &token, create("interrupted-worker.txt")).await }
+    });
+    let deadline = std::time::Duration::from_secs(5);
+    tokio::time::timeout(deadline, gate.entered.acquire())
+        .await
+        .expect("worker reaches the pause before effect admission")
+        .unwrap()
+        .forget();
+    worker.abort();
+    assert!(worker.await.unwrap_err().is_cancelled());
+
+    let caller = PrincipalId::default();
+    let mut revoke = std::pin::pin!(revoke_lease(kernel, &caller, system, lease.mount_id));
+    std::future::poll_fn(|cx| {
+        assert!(revoke.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    assert!(!state.is_live());
+    assert_eq!(state.in_flight_mutations.load(Ordering::Acquire), 1);
+    assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
+    std::process::exit(ISSUED);
 }
 
 async fn mount_request_through_router(
@@ -510,6 +556,12 @@ async fn reopening_after_cancelled_revocation_rejects_the_old_credential() {
     check_mount_restart_with_revocation(true, "", BeforeExit::Cancelled).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopening_while_revocation_was_draining_a_cancelled_worker() {
+    check_mount_restart_with_revocation(false, "", BeforeExit::WorkerStillDraining).await;
+    check_mount_restart_with_revocation(true, "", BeforeExit::WorkerStillDraining).await;
+}
+
 #[tokio::test]
 async fn delayed_retirement_preserves_a_replaced_registry_entry() {
     let root = tempfile::tempdir().unwrap();
@@ -683,6 +735,9 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
             b"keep the unrelated host edit"
         );
     }
+    if matches!(mode, BeforeExit::WorkerStillDraining) {
+        assert_interrupted_worker_left_no_file(&fresh).await;
+    }
     if revoke {
         assert_replacement_writes(&fresh).await;
     }
@@ -690,6 +745,20 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
         .await
         .unwrap();
     cleanup_resource(&old.resource_path, &old.callback_path);
+}
+
+async fn assert_interrupted_worker_left_no_file(fresh: &StorageMountLeaseV1) {
+    assert!(matches!(
+        callback(
+            fresh,
+            &fresh.lease_token,
+            StorageFilesystemOperationV1::Stat {
+                path: "interrupted-worker.txt".to_owned(),
+            },
+        )
+        .await,
+        StorageFilesystemOutcomeV1::Failure(ref error) if error.code == "not-found"
+    ));
 }
 
 async fn assert_replacement_writes(fresh: &StorageMountLeaseV1) {

@@ -139,6 +139,7 @@ $RequiredMountTests = @(
     "storage_mount::tests::retained_shutdown_tests::held_manifest_lock_leaves_the_same_mount_sealed_for_retry",
     "storage_mount::tests::restart_tests::reopening_after_acknowledged_revocation_rejects_the_old_credential",
     "storage_mount::tests::restart_tests::reopening_after_cancelled_revocation_rejects_the_old_credential",
+    "storage_mount::tests::restart_tests::reopening_while_revocation_was_draining_a_cancelled_worker",
     "storage_mount::tests::projection_snapshot_tests::foreign_shared_row_refuses_retirement_before_sealing_any_lease",
     "storage_mount::tests::projection_snapshot_tests::projection_retirement_reports_cleanup_failure_after_draining_later_roles"
 )
