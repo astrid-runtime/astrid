@@ -73,7 +73,10 @@ and its exact predecessor. Composing that selection with the native
 overlay fold yields the same byte as applying the full set of intersecting
 extents. Paged base traversal also uses a checked overlap predicate. When
 a validated page is disjoint from the requested range, containment of
-its children proves none can intersect the request.
+its children proves none can intersect the request. The native traversal now uses
+the checked page-opening sequence. An intersecting reference returns
+a page only after reading and validating that page against the same
+reference. A disjoint reference is pruned before its page is opened.
 
 For the modeled cuts to compose with journal recovery, a selected name must open the same retained file whose synchronized payload carries the journal and reachable-object certificate. The filesystem and device must preserve bytes reported as durable and must not arbitrarily roll back or substitute an earlier valid volume. For buffered journal
 records inside equal retained prefixes, successful positioned reads with

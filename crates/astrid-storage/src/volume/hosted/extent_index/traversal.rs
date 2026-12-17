@@ -3,7 +3,8 @@
 use std::io;
 
 use super::checkpoint_wire::{
-    CountPage, TreeCountError, checked_traversal_page, page_range_intersects, verify_counted_tree,
+    CountPage, TreeCountError, checked_traversal_page, checked_visible_page, page_range_intersects,
+    verify_counted_tree,
 };
 use super::codec::{IndexedExtent, Page};
 use super::reference::{ExtentRange, PageRef};
@@ -84,14 +85,25 @@ fn visit(
     range: Option<ExtentRange>,
     visitor: &mut impl FnMut(IndexedExtent) -> io::Result<()>,
 ) -> io::Result<()> {
-    if range.is_some_and(|range| !overlaps(reference.range(), range)) {
-        return Ok(());
-    }
-    let page = checked_traversal_page(
-        reference,
-        |reference| reader.read_page(reference),
-        Page::validate_reference,
-    )?;
+    let read = |reference| reader.read_page(reference);
+    let page = if let Some(range) = range {
+        let bounds = reference.range();
+        let Some(page) = checked_visible_page(
+            reference,
+            bounds.start(),
+            bounds.end(),
+            range.start(),
+            range.end(),
+            read,
+            Page::validate_reference,
+        )?
+        else {
+            return Ok(());
+        };
+        page
+    } else {
+        checked_traversal_page(reference, read, Page::validate_reference)?
+    };
     match page {
         Page::Leaf(entries) => {
             for entry in entries {

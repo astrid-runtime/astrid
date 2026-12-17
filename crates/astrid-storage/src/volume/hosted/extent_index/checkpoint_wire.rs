@@ -364,6 +364,27 @@ pub(super) fn checked_traversal_page<T:Copy,P,E,R,V>(
     Ok(page)
 }
 
+/// Prune by the selected reference's range before opening its page.
+pub(super) fn checked_visible_page<T:Copy,P,E,R,V>(
+    reference:T,start:u64,end:u64,wanted_start:u64,wanted_end:u64,read:R,validate:V,
+) -> (out:Result<Option<P>,E>)
+    where R:FnOnce(T)->Result<P,E>, V:FnOnce(&P,T)->Result<(),E>,
+    requires ranges_intersect(start,end,wanted_start,wanted_end) ==> read.requires((reference,)),
+        forall|page:P| ranges_intersect(start,end,wanted_start,wanted_end)
+            && #[trigger] read.ensures((reference,),Ok(page))
+            ==> validate.requires((&page,reference)),
+    ensures
+        (out==Ok(None))==!ranges_intersect(start,end,wanted_start,wanted_end),
+        out matches Ok(Some(page)) ==> read.ensures((reference,),Ok(page))
+            && validate.ensures((&page,reference),Ok(())),
+{
+    if !page_range_intersects(start,end,wanted_start,wanted_end) {
+        return Ok(None);
+    }
+    let page=checked_traversal_page(reference,read,validate)?;
+    Ok(Some(page))
+}
+
 /// A verified child descends exactly one level, stays in its parent's range,
 /// and represents fewer extents.
 pub(super) fn child_summary_matches(
