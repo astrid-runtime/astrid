@@ -28,9 +28,22 @@ pub(super) fn decode_checkpoint(
     offset: u64,
     sequence: u64,
 ) -> io::Result<BTreeMap<VolumeRegion, RegionState>> {
-    if checkpoint_format(payload) == CheckpointFormat::Legacy {
-        return decode_region_snapshot(payload, offset);
-    }
+    super::paged_catalogue::decode_snapshot(
+        payload,
+        offset,
+        sequence,
+        checkpoint_format(payload) == CheckpointFormat::Paged,
+        decode_region_snapshot,
+        |payload, offset, sequence| decode_paged_checkpoint(file, payload, offset, sequence),
+    )
+}
+
+fn decode_paged_checkpoint(
+    file: &File,
+    payload: &[u8],
+    offset: u64,
+    sequence: u64,
+) -> io::Result<BTreeMap<VolumeRegion, RegionState>> {
     super::paged_catalogue::decode_paged_namespace(
         payload,
         offset,

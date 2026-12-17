@@ -4,6 +4,25 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Dispatch the authenticated snapshot without changing its bytes or address.
+pub(super) fn decode_snapshot<'a,N,E,L,P>(
+    payload:&'a [u8],offset:u64,sequence:u64,paged:bool,legacy:L,decode_paged:P,
+) -> (out:Result<N,E>)
+    where L:FnOnce(&'a [u8],u64)->Result<N,E>,
+        P:FnOnce(&'a [u8],u64,u64)->Result<N,E>,
+    requires
+        paged ==> decode_paged.requires((payload,offset,sequence)),
+        !paged ==> legacy.requires((payload,offset)),
+    ensures if paged { decode_paged.ensures((payload,offset,sequence),out) }
+        else { legacy.ensures((payload,offset),out) },
+{
+    if paged {
+        decode_paged(payload,offset,sequence)
+    } else {
+        legacy(payload,offset)
+    }
+}
+
 /// Release a namespace only after validation of the catalogue decoded from
 /// this payload and Commit boundary.
 pub(super) fn decode_paged_namespace<'a,C,N,E,D,V>(

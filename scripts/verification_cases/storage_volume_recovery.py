@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume snapshot dispatch substitutes the paged Commit sequence",
+        Path("crates/astrid-storage/src/volume/hosted/recover/paged_catalogue.rs"),
+        lambda s: replace_once(s, "        decode_paged(payload,offset,sequence)",
+                               "        decode_paged(payload,offset,0)"),
+    )
+    yield (
         "volume paged namespace validates the catalogue against a different Commit",
         Path("crates/astrid-storage/src/volume/hosted/recover/paged_catalogue.rs"),
         lambda s: replace_once(s, "    validate(catalogue,offset,sequence)", "    validate(catalogue,0,sequence)"),
