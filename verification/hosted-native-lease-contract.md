@@ -343,6 +343,10 @@ selected backing. Given the reclaim copy and namespace recovery contracts,
 reopening after any modeled reclaim cut and any finite sequence of
 interrupted recoveries preserves that certificate. Connecting the
 production barriers and reopen observations to these premises remains open.
+The named-volume composition takes separate namespace and byte-barrier
+observations. A successful receipt requires both for the selected
+backing, and the recovered certificate follows those bytes. The native
+filesystem and device still supply the persistence observations.
 
 The listener cancellation regression holds an admitted filesystem mutation
 inside the native worker, drops the serving future and drains its accepted

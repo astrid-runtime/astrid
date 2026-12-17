@@ -146,6 +146,15 @@ def defects():
             ),
         ),
         (
+            "named volume mount sync accepts an unpublished backing",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "identity(prepared) == stable.original.identity && named(identity(prepared))",
+                "identity(prepared) == stable.original.identity",
+            ),
+        ),
+        (
             "mount sync recovery loses the original backing identity",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(

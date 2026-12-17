@@ -104,7 +104,10 @@ fn mount_sync_certificate_survives_reclaim<K, R, O>(
         hosted_reclaim_crash::reopened_selected(trace.last(), selected, stable, reopened),
         decode(stable.rebuilt.bytes).journal == decode(stable.original.bytes).journal,
         decode(stable.rebuilt.bytes).arena == decode(stable.original.bytes).arena,
-    ensures receipt matches Some(Ok(mount)) ==>
+    ensures
+        receipt.is_some() == (live && guard == lock && callback == id && permit == Some(id)),
+        receipt.is_some() && receipt.unwrap().is_ok() ==> authority.is_ok() && checkpoint.is_ok(),
+        receipt matches Some(Ok(mount)) ==>
         mount == id && stable.original.identity == backing as int
         && hosted_reclaim_crash::can_resume(trace.last())
         && certifies(decode(reopened.bytes).journal, decode(reopened.bytes).arena, roots, objects),
@@ -119,6 +122,65 @@ fn mount_sync_certificate_survives_reclaim<K, R, O>(
             );
         }
     }
+    receipt
+}
+
+/// Compose the named-volume sync observation with the authorized mount
+/// receipt and reclaim recovery. The callbacks model the native barriers.
+fn mount_sync_after_named_volume_barriers<S, K, R, O, Namespace, Durable>(
+    id: u64, target: u64, backing: u64, lock: u64, guard: u64,
+    live: bool, callback: u64, permit: Option<u64>, checkpoint: Result<(), u8>,
+    state: S, namespace: Namespace, durable: Durable,
+    Ghost(identity): Ghost<spec_fn(S) -> int>,
+    Ghost(named): Ghost<spec_fn(int) -> bool>,
+    Ghost(stable_bytes): Ghost<spec_fn(int, Seq<u8>) -> bool>,
+    Ghost(cut): Ghost<Cut>, Ghost(trace): Ghost<Seq<Names>>,
+    Ghost(selected): Ghost<RecoveryArtifact>, Ghost(stable): Ghost<StableReclaim>,
+    Ghost(reopened): Ghost<VolumeImage>, Ghost(decode): Ghost<spec_fn(Seq<u8>) -> JournalRegions>,
+    Ghost(roots): Ghost<Map<K, R>>, Ghost(objects): Ghost<O>,
+    Ghost(certifies): Ghost<spec_fn(Seq<u8>, Seq<u8>, Map<K, R>, O) -> bool>,
+) -> (receipt: Option<Result<u64, u8>>)
+    where Namespace: FnOnce(S) -> Result<S, u8>, Durable: FnOnce(S) -> Result<(), u8>,
+    requires
+        stable.original.identity == backing as int,
+        namespace.requires((state,)),
+        forall|prepared: S| #[trigger] namespace.ensures((state,), Ok(prepared)) ==>
+            identity(prepared) == stable.original.identity && named(identity(prepared))
+                && durable.requires((prepared,)),
+        forall|prepared: S| #[trigger] durable.ensures((prepared,), Ok(()))
+            && identity(prepared) == stable.original.identity ==>
+            stable_bytes(identity(prepared), stable.original.bytes)
+                && certifies(decode(stable.original.bytes).journal,
+                    decode(stable.original.bytes).arena, roots, objects),
+        0 < trace.len(),
+        hosted_reclaim_crash::recovered_names(cut, trace[0]),
+        forall|i: int| 0 < i < trace.len() ==>
+            #[trigger] hosted_reclaim_crash::recovery_restart(trace[i - 1], trace[i]),
+        (selected is Active) == !(trace.last().active is Missing),
+        (selected is Previous) == (trace.last().active is Missing && !(trace.last().previous is Missing)),
+        hosted_reclaim_crash::reopened_selected(trace.last(), selected, stable, reopened),
+        decode(stable.rebuilt.bytes).journal == decode(stable.original.bytes).journal,
+        decode(stable.rebuilt.bytes).arena == decode(stable.original.bytes).arena,
+    ensures
+        receipt.is_some() == (live && guard == lock && callback == id && permit == Some(id)),
+        receipt matches Some(Ok(mount)) ==>
+        mount == id && named(backing as int) && stable_bytes(backing as int, stable.original.bytes)
+        && hosted_reclaim_crash::can_resume(trace.last())
+        && certifies(decode(reopened.bytes).journal, decode(reopened.bytes).arena, roots, objects),
+{
+    if !live || guard != lock || callback != id || permit != Some(id) {
+        return None;
+    }
+    let authority = hosted_reclaim_crash::acknowledge_named_journal::<S, u8, Namespace, Durable, K, R, O>(
+        state, namespace, durable, Ghost(stable.original), Ghost(identity), Ghost(named),
+        Ghost(stable_bytes), Ghost(decode), Ghost(roots), Ghost(objects), Ghost(certifies),
+    );
+    let receipt = mount_sync_certificate_survives_reclaim::<K, R, O>(
+        id, target, backing, lock, guard, live, callback, permit, authority, checkpoint,
+        Ghost(cut), Ghost(trace), Ghost(selected), Ghost(stable), Ghost(reopened),
+        Ghost(decode), Ghost(roots), Ghost(objects), Ghost(certifies),
+    );
+    assert(receipt.is_some() && receipt.unwrap().is_ok() ==> authority.is_ok());
     receipt
 }
 
