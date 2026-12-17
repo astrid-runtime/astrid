@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount retirement ignores the registry slot observation",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
+            lambda text: replace_once(
+                text,
+                "let receipt=cleanup_and_acknowledge(id,lease,observation,replaced,cleanup,remove);",
+                "let receipt=cleanup_and_acknowledge(id,lease,RegistryObservation::Absent,replaced,cleanup,remove);",
+            ),
+        ),
+        (
             "mount drain disregards the observed listener identity",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(

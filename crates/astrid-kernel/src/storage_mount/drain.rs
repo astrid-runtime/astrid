@@ -152,21 +152,20 @@ fn remove_drained_lease(
 ) -> Result<MountRevocation, String> {
     // Keep path cleanup ordered against reserving the same mount ID again.
     let _issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
-    let observation = match kernel {
-        None => RegistryObservation::Selected,
-        Some(kernel) => {
-            let current = kernel.storage_mounts.get(&id);
-            RegistryObservation::observe(
-                current.as_ref().map(dashmap::mapref::one::Ref::value),
-                &state,
-                |left, right| Arc::ptr_eq(left, right),
-            )
-        },
-    };
-    lease_authority::retirement::cleanup_and_acknowledge(
+    lease_authority::retirement::observe_cleanup_and_acknowledge(
         id,
         state,
-        observation,
+        |key, selected| match kernel {
+            None => RegistryObservation::Selected,
+            Some(kernel) => {
+                let current = kernel.storage_mounts.get(key);
+                RegistryObservation::observe(
+                    current.as_ref().map(dashmap::mapref::one::Ref::value),
+                    &selected,
+                    |left, right| Arc::ptr_eq(left, right),
+                )
+            },
+        },
         format!("storage mount {id} was replaced during retirement"),
         |retired| {
             lease_authority::retirement::remove_selected_paths(

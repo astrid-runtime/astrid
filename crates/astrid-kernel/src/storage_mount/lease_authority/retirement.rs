@@ -446,6 +446,27 @@ pub(crate) fn cleanup_and_acknowledge<I, L, Cleanup, Remove>(
     retirement_receipt(id, outcome)
 }
 
+/// Observe the exact key and allocation before applying the cleanup decision.
+pub(crate) fn observe_cleanup_and_acknowledge<I,L,Observe,Cleanup,Remove>(
+    id:I, lease:&L, observe:Observe, replaced:String, cleanup:Cleanup, remove:Remove,
+) -> (receipt:Result<I,String>)
+    where Observe:FnOnce(&I,&L)->RegistryObservation,
+        Cleanup:FnOnce(&L)->Result<(),String>, Remove:FnOnce(&I,&L)->Result<(),String>,
+    requires observe.requires((&id,lease)), cleanup.requires((lease,)),
+        cleanup.ensures((lease,),Ok(())) ==> remove.requires((&id,lease)),
+    ensures exists|observation:RegistryObservation| #[trigger] observe.ensures((&id,lease),observation)
+        && cleanup_and_acknowledge.ensures((id,lease,observation,replaced,cleanup,remove),receipt),
+{
+    let observation=observe(&id,lease);
+    let ghost observed=observation;
+    let receipt=cleanup_and_acknowledge(id,lease,observation,replaced,cleanup,remove);
+    proof {
+        assert(observe.ensures((&id,lease),observed));
+        assert(cleanup_and_acknowledge.ensures((id,lease,observed,replaced,cleanup,remove),receipt));
+    }
+    receipt
+}
+
 /// Pass both cleanup paths from the retired lease to the same removal.
 pub(crate) fn remove_selected_paths<'a, L, P, R, Paths, Remove>(
     lease: &'a L, paths: Paths, remove: Remove,
