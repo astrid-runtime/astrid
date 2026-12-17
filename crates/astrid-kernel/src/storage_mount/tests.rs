@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _};
 
+use super::filesystem::CallbackFilesystem;
 use super::*;
 
 #[path = "retirement_retry_tests.rs"]

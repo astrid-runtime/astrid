@@ -10,7 +10,7 @@ use tracing::warn;
 
 use super::audit_handlers;
 use crate::kernel_router::{
-    AdminAuditEntry, AuthorizedRequest, MountRevokeRequester, admit_management_request,
+    AdminAuditEntry, AuthorizedRequest, MountRequester, admit_management_request,
     record_admin_audit,
 };
 
@@ -107,8 +107,11 @@ pub(super) async fn authorize_admin_request(
         },
         _ => None,
     };
-    let mount_revoke_requester = matches!(kind, AdminRequestKind::StorageMountRevoke { .. })
-        .then(|| MountRevokeRequester(kernel.principal_directory.uid_for(context.caller).ok()));
+    let mount_requester = matches!(
+        kind,
+        AdminRequestKind::StorageMountSync { .. } | AdminRequestKind::StorageMountRevoke { .. }
+    )
+    .then(|| MountRequester(kernel.principal_directory.uid_for(context.caller).ok()));
     let mut authorization = match admit_management_request(
         kernel,
         context.caller,
@@ -126,7 +129,7 @@ pub(super) async fn authorize_admin_request(
     };
 
     authorization.profile_state_target = profile_state_target;
-    authorization.mount_revoke_requester = mount_revoke_requester;
+    authorization.mount_requester = mount_requester;
 
     // Anchoring polls read the audit log itself. Denials above stay audited,
     // and the caller records the request if its handler fails.
