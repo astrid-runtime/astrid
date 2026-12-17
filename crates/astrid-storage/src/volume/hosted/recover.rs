@@ -9,7 +9,7 @@ use std::io::{self, Seek, SeekFrom, Write};
 use super::{
     CheckpointFormat, MAX_REGION_NAME_BYTES, METADATA_TRANSACTION_REGION, Operation,
     RECORD_FIXED_BYTES, RECORD_MAGIC, RegionState, VOLUME_MAGIC, VolumeRegion, invalid_transition,
-    metadata_apply_error, metadata_decode_error, metadata_replay, overlay_extent, truncate_extents,
+    metadata_apply_error, metadata_decode_error, metadata_replay, truncate_extents,
 };
 
 mod index;

@@ -799,6 +799,12 @@ def consumer_defects():
         lambda s: replace_once(s, "    hash.add(&crate::storage_words::little_endian(logical));\n", ""),
     )
     yield (
+        "volume recovered overwrite stores a length that drops earlier data",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "install_overlay(&mut state.extents,selected,write);\n    state.length=length;",
+                               "install_overlay(&mut state.extents,selected,write);\n    state.length=write.stop;"),
+    )
+    yield (
         "volume native write installation loses the selected logical address",
         Path("verification/hosted_volume_append_crash.rs"),
         lambda s: replace_once(s, "            install.ensures((logical,end,expected.offset,length),Ok(()))",

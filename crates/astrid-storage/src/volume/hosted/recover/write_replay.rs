@@ -1,7 +1,8 @@
 //! Installation of checksum-verified streamed records during recovery.
+use super::super::{collect_overwrite_extents, reclaim_region};
 use super::{
     BTreeMap, RecordHeader, RegionState, VolumeRegion, footer, invalid_transition, io,
-    overlay_extent, region_create, tail_write_span_error,
+    region_create, tail_write_span_error,
 };
 
 pub(super) fn apply_write_record(
@@ -24,8 +25,17 @@ pub(super) fn apply_write_record(
                 || invalid_transition("write range overflow"),
                 |start, end, physical, length| {
                     if !region_create::install_first_recovered_extent(state, start, end, physical) {
-                        overlay_extent(&mut state.extents, start, end, physical);
-                        state.length = length;
+                        let overlapping = collect_overwrite_extents(&state.extents, start, end);
+                        reclaim_region::install_recovered_overlay(
+                            state,
+                            &overlapping,
+                            reclaim_region::ReadExtent {
+                                start,
+                                stop: end,
+                                physical,
+                            },
+                            length,
+                        );
                     }
                     Ok(())
                 },

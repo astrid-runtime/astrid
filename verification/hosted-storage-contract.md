@@ -107,7 +107,9 @@ decoded fields, name bytes, and bytes presented for authentication.
 The checked positioned buffered reader now returns this observation
 as a proof witness for the record it actually authenticated. The streamed
 Write proof connects the same observation to the exact bytes appended to
-the checksum input and the physical span passed to the extent installer.
+the checksum input and the physical span passed to the extent installer. The native overwrite uses a checked state update that
+applies the selected extent changes and the new length together while
+preserving the paged root and base visibility.
 For a successful nonempty stream, the observation is built from the
 positioned fixed header, its name and payload spans, and the bytes the
 stream added to the checksum input. The checked stream-and-install
