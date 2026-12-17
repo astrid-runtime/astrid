@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume overlay agreement permits an incomplete overlap selection",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "    requires selects_write_overlaps(map,write,left), selects_write_overlaps(map,write,right),",
+                               "    requires selects_write_overlaps(map,write,left),"),
+    )
+    yield (
         "volume retained write installation comparison permits different physical starts",
         Path("verification/hosted_volume_append_crash.rs"),
         lambda s: replace_once(s, "    requires left.offset==right.offset, left.length==right.length,",
