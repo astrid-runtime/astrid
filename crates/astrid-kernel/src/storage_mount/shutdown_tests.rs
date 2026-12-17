@@ -956,9 +956,9 @@ async fn failed_mount_cleanup_retains_the_sealed_lease_for_retry() {
     assert_eq!(std::fs::read(&retained).unwrap(), b"leave untouched");
 
     std::fs::remove_file(retained).unwrap();
-    let receipt = revoke_lease(&kernel, &caller, false, lease.mount_id)
-        .await
-        .unwrap();
+    // The listener can finish retiring this lease as soon as the obstruction
+    // is gone. Retry the selected lease even if the registry row is gone.
+    let receipt = retire_lease(Some(&kernel), &state).await.unwrap();
     assert_eq!(receipt.mount_id(), lease.mount_id);
     assert!(!kernel.storage_mounts.contains_key(&lease.mount_id));
     assert!(!lease.resource_path.exists());
