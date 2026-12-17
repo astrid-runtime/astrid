@@ -53,6 +53,8 @@ base limit using the decoded write's length update and preservation of the
 prior base fields. Applying matching writes to the same named region
 preserves agreement of the complete namespace. Every other region retains
 its prior state, and the maps may use different allocations. Matching
+removals agree on whether the name exists, remove exactly that name, and
+preserve agreement on every surviving region. Matching
 truncations also preserve region agreement when the scan supplies faithful
 rows and covers all affected extents. The retained extents keep their
 physical offsets, and the new logical length cannot increase the existing

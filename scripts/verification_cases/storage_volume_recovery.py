@@ -292,8 +292,9 @@ def consumer_defects():
     yield (
         "volume replayed namespace agreement permits mismatched initial regions",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
-        lambda s: replace_once(s, "    requires namespaces_agree(before_left,before_right),",
-                               "    requires before_left.dom()==before_right.dom(),"),
+        lambda s: replace_once(s,
+                               "    requires namespaces_agree(before_left,before_right),\n        regions_agree(left,right),",
+                               "    requires before_left.dom()==before_right.dom(),\n        regions_agree(left,right),"),
     )
     yield (
         "volume recovered region equality allows a changed base limit",
@@ -778,6 +779,12 @@ def consumer_defects():
         Path("crates/astrid-storage/src/volume/metadata_mutation.rs"),
         lambda s: replace_once(s, "            1=>Some(Self::Rename {source,destination}),",
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
+    )
+    yield (
+        "volume remove replay leaves the deleted region present in one view",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
+        lambda s: replace_once(s, "        after_right==before_right.remove(name),",
+                               "        after_right==before_right,"),
     )
     yield (
         "volume truncate filter drops extents starting after the new end",
