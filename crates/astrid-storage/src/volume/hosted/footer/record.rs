@@ -509,6 +509,40 @@ pub(in super::super) fn admitted_write_span(
     Ok(span)
 }
 
+/// Invoke the Write installer only with the exact admitted physical span.
+pub(in super::super) fn install_authenticated_write<E,F,M>(
+    expected:PayloadSpan,authenticated:AuthenticatedWrite,has_buffered:bool,
+    install:F,map_error:M,
+) -> (out:Result<(),E>)
+    where F:FnOnce(PayloadSpan)->Result<(),E>, M:FnOnce(TailWriteSpanError)->E,
+    requires forall|span:PayloadSpan|
+        #[trigger] admitted_write_span.ensures((expected,authenticated,has_buffered),Ok(span))
+        ==> install.requires((span,)),
+        forall|error:TailWriteSpanError|
+            #[trigger] admitted_write_span.ensures((expected,authenticated,has_buffered),Err(error))
+            ==> map_error.requires((error,)),
+    ensures out.is_ok() ==> expected==authenticated.span_spec() && expected.length>0
+        && !has_buffered && install.ensures((expected,),Ok(())),
+{
+    let span=match admitted_write_span(expected,authenticated,has_buffered) {
+        Ok(span)=>span,
+        Err(error)=>return Err(map_error(error)),
+    };
+    assert(span==expected && span==authenticated.span_spec() && span.length>0 && !has_buffered);
+    let result=install(span);
+    assert(install.ensures((span,),result));
+    match result {
+        Ok(_value)=>{
+            proof {
+                assert(_value==());
+                assert(result==Ok(()));
+            }
+            Ok(())
+        },
+        Err(error)=>Err(error),
+    }
+}
+
 /// Validate the completed checksum for exactly the write interval from
 /// the header before the caller can use its physical location.
 pub(in super::super) fn verify_streamed_payload<M:positional::Media,H:PayloadHash,E,V>(

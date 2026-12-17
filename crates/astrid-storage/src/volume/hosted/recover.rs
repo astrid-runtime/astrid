@@ -364,35 +364,8 @@ fn replay_committed_namespace(
     Ok(regions)
 }
 
-fn apply_write_record(
-    regions: &mut BTreeMap<VolumeRegion, RegionState>,
-    header: &RecordHeader,
-    payload: Option<&[u8]>,
-    selected: footer::AuthenticatedWrite,
-) -> io::Result<()> {
-    let selected = footer::admitted_write_span(header.payload, selected, payload.is_some())
-        .map_err(|error| match error {
-            footer::TailWriteSpanError::Unexpected => {
-                invalid_transition("write retained an unexpected payload")
-            },
-            error => tail_write_span_error(&error),
-        })?;
-    let region_state = region_create::select_recovered_region(regions, &header.name)
-        .ok_or_else(|| invalid_transition("write before create"))?;
-    region_create::apply_recovered_write(
-        region_state.length,
-        header.logical_offset,
-        selected,
-        || invalid_transition("write range overflow"),
-        |start, end, physical, length| {
-            if !region_create::install_first_recovered_extent(region_state, start, end, physical) {
-                overlay_extent(&mut region_state.extents, start, end, physical);
-                region_state.length = length;
-            }
-            Ok(())
-        },
-    )
-}
+mod write_replay;
+use write_replay::apply_write_record;
 
 fn apply_record(
     file: &File,

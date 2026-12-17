@@ -799,6 +799,11 @@ def consumer_defects():
         lambda s: replace_once(s, "    hash.add(&crate::storage_words::little_endian(logical));\n", ""),
     )
     yield (
+        "volume write installer is called at a different physical location",
+        Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+        lambda s: replace_once(s, "    let result=install(span);", "    let result=install(PayloadSpan {offset:0,length:span.length});"),
+    )
+    yield (
         "volume authenticated write admission accepts a buffered payload",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
         lambda s: replace_once(s, "if has_buffered || span.length==0 {",
