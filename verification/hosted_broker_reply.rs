@@ -187,8 +187,8 @@ fn offer_native_mount_sync_frame<'a, Encode>(
     assert(encoded@ == body@);
     let mut frame = crate::native_frame_segments::FrameSegments::new(prefix, encoded);
     if header_written != 0 {
-        let accepted = frame.accept(header_written);
-        assert(accepted);
+        let progress = frame.record_write(header_written);
+        assert(matches!(progress, crate::native_frame_segments::WriteProgress::Advanced));
         assert((prefix@ + body@).skip(header_written as int)
             =~= prefix@.skip(header_written as int) + body@);
     }
@@ -196,8 +196,8 @@ fn offer_native_mount_sync_frame<'a, Encode>(
         assert(prefix@.skip(header_written as int) =~= Seq::<u8>::empty());
         assert(frame.remaining() =~= body@);
         if body_written != 0 {
-            let accepted = frame.accept(body_written);
-            assert(accepted);
+            let progress = frame.record_write(body_written);
+            assert(matches!(progress, crate::native_frame_segments::WriteProgress::Advanced));
         }
         assert(frame.remaining() =~= body@.skip(body_written as int));
     }

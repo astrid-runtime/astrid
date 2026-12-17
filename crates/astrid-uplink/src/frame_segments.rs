@@ -57,6 +57,12 @@ pub(super) fn incoming(bytes: &[u8], limit: usize) -> (result: Incoming<'_>)
     Incoming::Complete { body, consumed: 4 + len as usize }
 }
 
+pub(super) enum WriteProgress {
+    Advanced,
+    WriteZero,
+    BeyondOffer,
+}
+
 pub(super) struct FrameSegments<'a> {
     prefix: &'a [u8],
     body: &'a [u8],
@@ -92,6 +98,38 @@ impl<'a> FrameSegments<'a> {
             (bytes.len() == 0) == (self.remaining().len() == 0),
     {
         if self.prefix.is_empty() { self.body } else { self.prefix }
+    }
+
+    /// Classify one completed write before polling the transport again.
+    pub(super) fn record_write(&mut self, count: usize) -> (progress: WriteProgress)
+        ensures
+            matches!(progress, WriteProgress::Advanced) == (0 < count <= old(self).offered()),
+            matches!(progress, WriteProgress::WriteZero) == (count == 0),
+            matches!(progress, WriteProgress::BeyondOffer) == (count > old(self).offered()),
+            final(self).prefix_remaining() == if matches!(progress, WriteProgress::Advanced)
+                && count <= old(self).prefix_remaining() {
+                old(self).prefix_remaining() - count
+            } else {
+                old(self).prefix_remaining() as int
+            },
+            final(self).offered() == if final(self).prefix_remaining() == 0 {
+                final(self).remaining().len()
+            } else {
+                final(self).prefix_remaining()
+            },
+            final(self).remaining() == if matches!(progress, WriteProgress::Advanced) {
+                old(self).remaining().skip(count as int)
+            } else {
+                old(self).remaining()
+            },
+    {
+        if count == 0 {
+            WriteProgress::WriteZero
+        } else if self.accept(count) {
+            WriteProgress::Advanced
+        } else {
+            WriteProgress::BeyondOffer
+        }
     }
 
     /// Advance only by a positive count reported for the slice actually offered.
