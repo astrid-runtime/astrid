@@ -1,6 +1,6 @@
 //! Byte-retention obligations at in-place append and footer crash cuts.
 
-use crate::hosted_volume_footer::{Boundary, CheckpointTailError, MAGIC, WIDTH, admit, eof_footer_offset, finish_checkpoint, load_checkpoint, read_footer_bytes};
+use crate::hosted_volume_footer::{Boundary, ReplayObservation, CheckpointTailError, MAGIC, WIDTH, admit, eof_footer_offset, finish_checkpoint, load_checkpoint, read_footer_bytes};
 use crate::hosted_volume_record::{RECORD_FIXED_BYTES, RECORD_MAGIC, overlay_record};
 use crate::positional_read::Media;
 use crate::storage_fields;
@@ -460,6 +460,43 @@ pub(crate) fn authenticate_recovered_write<M,H,E,V,F,O>(
             true
         },
         Err(_)=>false,
+    }
+}
+
+/// Relate the authenticated stream used by the installer to the same
+/// record observation used for buffered replay.
+proof fn streamed_write_installation_observation<M:Media,H,E,V,F>(
+    media:&M,observation:ReplayObservation,before:&H,after:&H,
+    old_length:u64,verify:V,install:F,
+)
+    where H:crate::hosted_volume_footer::PayloadHash,
+        V:FnOnce(&H)->Result<(),E>, F:FnOnce(u64,u64,u64,u64)->Result<(),E>,
+    requires observation.operation==crate::hosted_volume_operation::Operation::Write as u8,
+        observation.payload.len()==observation.payload_span.length,
+        observation.logical_offset as int+observation.payload_span.length<=u64::MAX,
+        crate::hosted_volume_footer::final_hash_prefix(
+            media,observation.payload_span.offset,observation.payload_span.length,
+            after.added(),before.added()),
+        observation.payload_span.offset as int+observation.payload_span.length<=media.image().len(),
+        observation.payload==media.image().subrange(observation.payload_span.offset as int,
+            observation.payload_span.offset as int+observation.payload_span.length),
+        verify.ensures((after,),Ok(())),
+        ({
+            let end=(observation.logical_offset as int+observation.payload_span.length) as u64;
+            let length=if old_length>end {old_length} else {end};
+            install.ensures((observation.logical_offset,end,observation.payload_span.offset,length),Ok(()))
+        }),
+    ensures after.added()==before.added()+observation.payload,
+        ({
+            let end=(observation.logical_offset as int+observation.payload_span.length) as u64;
+            let length=if old_length>end {old_length} else {end};
+            verify.ensures((after,),Ok(()))
+                && install.ensures((observation.logical_offset,end,observation.payload_span.offset,length),Ok(()))
+        }),
+{
+    if observation.payload_span.length==0 {
+        assert(observation.payload =~= Seq::<u8>::empty());
+        assert(before.added()+observation.payload =~= before.added());
     }
 }
 

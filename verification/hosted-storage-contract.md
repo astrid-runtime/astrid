@@ -105,7 +105,9 @@ record values. The buffered and streamed read proofs both derive equality
 of the same observation, including the physical record and payload spans,
 decoded fields, name bytes, and bytes presented for authentication.
 The checked positioned buffered reader now returns this observation
-as a proof witness for the record it actually authenticated.
+as a proof witness for the record it actually authenticated. The streamed
+Write proof connects the same observation to the exact bytes appended to
+the checksum input and the physical span passed to the extent installer.
 
 The restart proof distinguishes the two native recovery-promotion operations. Unix adds the active hard link while retaining the predecessor. The operation can return an error after the link succeeds if the parent sync fails. Windows moves the predecessor to the active name within the same volume. A successful active-name identity check identifies the retained file at the time of the check. For a crash before confirmation, the Unix contract requires the predecessor to survive and permits the new link to survive. The Windows contract requires either the original predecessor name or the active name for that file to survive the move. Verus derives the restart invariant from these outcomes. The contracts need filesystem evidence for the interrupted operation, including failed calls that already changed the namespace. The API references above describe the calls Astrid makes and give the basis for these obligations.
 

@@ -781,6 +781,15 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume streamed write observation disconnects authenticated payload bytes",
+        Path("verification/hosted_volume_append_crash.rs"),
+        lambda s: replace_once(
+            s,
+            "        observation.payload==media.image().subrange(observation.payload_span.offset as int,\n            observation.payload_span.offset as int+observation.payload_span.length),\n",
+            "",
+        ),
+    )
+    yield (
         "volume positioned buffered read attaches an unrelated payload span",
         Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
         lambda s: replace_once(
