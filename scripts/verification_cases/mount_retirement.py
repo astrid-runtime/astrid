@@ -229,6 +229,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint leaf proof compares a decoded slot against another encoded row",
+            Path("verification/hosted_checkpoint_leaf_roundtrip.rs"),
+            lambda text: replace_once(
+                text,
+                "path[count as int], parsed[i], validate);",
+                "path[count as int], parsed[0], validate);",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

@@ -59,6 +59,7 @@ pub(super) open spec fn encoded(
     &&& fields.3.map(|_, reference: ObjectReference| reference.fields()) == reference_prefix(rows, rows.len())
     &&& fields.4 == 0 && fields.5 == ObjectClass::Metadata
     &&& 0 < rows.len() <= NODE_MAX_ENTRIES
+    &&& forall|i: int| 0 <= i < rows.len() ==> (#[trigger] rows[i]).key@.len() <= u32::MAX
     &&& exists|totals: NodeTotals|
         fields.2 == header::wire(Kind::Leaf, Header { level: 0, count: rows.len() as usize, totals })
             + wire_prefix(rows, rows.len())
@@ -88,6 +89,7 @@ pub(super) fn encode(entries: &[Entry<ValueSlot>], version: ObjectFormatVersion)
             0 < entries.len() <= NODE_MAX_ENTRIES,
             header.count == entries.len(), header.level == 0, header.totals == totals,
             totals.entries == entries.len(),
+            forall|i: int| 0 <= i < index ==> (#[trigger] entries@[i]).key@.len() <= u32::MAX,
             summary::usage(entries@, entries.len() as nat) ==
                 (totals.logical_bytes as nat, totals.quota_bytes as nat),
             references@.map(|_, reference: ObjectReference| reference.fields()) ==
@@ -104,6 +106,7 @@ pub(super) fn encode(entries: &[Entry<ValueSlot>], version: ObjectFormatVersion)
             return Err(EncodeError::Value(reason));
         }
         proof {
+            assert(entry.key@.len() <= u32::MAX);
             reveal_with_fuel(wire_prefix, 2);
             reveal_with_fuel(reference_prefix, 2);
             if entry.value is Spilled {
