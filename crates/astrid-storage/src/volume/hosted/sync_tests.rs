@@ -189,3 +189,35 @@ fn footer_is_written_only_after_its_records_flush() {
     assert_eq!(reopened.read_region_at(&region, 0, &mut bytes).unwrap(), 7);
     assert_eq!(&bytes, b"durable");
 }
+
+#[test]
+fn failed_stream_cannot_publish_a_footer_for_an_unflushed_commit() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("astrid.volume");
+    let volume = HostedFileVolume::open(&path).unwrap();
+    let region = VolumeRegion::new("objects").unwrap();
+    volume.create_region(&region, true).unwrap();
+    volume.write_region_at(&region, 0, b"original").unwrap();
+
+    let commit_end = {
+        let mut state = volume.state.lock();
+        HostedFileVolume::make_durable_with(&mut state, |_| {
+            Err(io::Error::other("injected record flush failure"))
+        })
+        .unwrap_err();
+        assert!(state.boundary_pending);
+        state.durable_len
+    };
+    let error = volume
+        .write_region_from(&region, 0, 8, &mut &b"short"[..])
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), commit_end);
+
+    assert_eq!(counted_sync(&volume), 2);
+    drop(volume);
+    let reopened = HostedFileVolume::open(path).unwrap();
+    let mut bytes = [0; 8];
+    assert_eq!(reopened.read_region_at(&region, 0, &mut bytes).unwrap(), 8);
+    assert_eq!(&bytes, b"original");
+}
