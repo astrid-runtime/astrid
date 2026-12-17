@@ -241,6 +241,25 @@ fn poll_mount_sync_segment<Poll>(
     })
 }
 
+/// The final flush poll is available only after all frame bytes were accepted.
+fn poll_mount_sync_flush<Flush>(
+    frame: &crate::native_frame_segments::FrameSegments<'_>,
+    scope_live: bool, retired: bool, flush: Flush,
+) -> (result: Option<Result<Option<()>, u8>>)
+    where Flush: FnOnce() -> Result<Option<()>, u8>,
+    requires frame.remaining().len() == 0 && scope_live && !retired ==> flush.requires(()),
+    ensures
+        result.is_some() == (frame.remaining().len() == 0 && scope_live && !retired),
+        result matches Some(status) ==> flush.ensures((), status),
+{
+    if !frame.next().is_empty() || !scope_live {
+        return None;
+    }
+    let mut operation = Some(flush);
+    let callback = crate::native_transport_identity::take_poll(&mut operation).unwrap();
+    crate::device_session_phase::poll_live(retired, callback)
+}
+
 /// Replay completed socket writes using the same transitions as the async writer.
 fn mount_sync_frame_write_history<'a>(
     prefix: &'a [u8; 4], body: &'a [u8], counts: &[usize],
