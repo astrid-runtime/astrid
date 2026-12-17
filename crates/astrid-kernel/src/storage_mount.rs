@@ -67,6 +67,16 @@ mod callback_resolver;
 mod expiry;
 mod filesystem;
 mod lease_token;
+#[cfg(any(unix, windows))]
+mod mount_ids;
+#[cfg(not(any(unix, windows)))]
+mod mount_ids {
+    pub(super) async fn reserve(
+        _: &crate::Kernel,
+    ) -> Result<astrid_core::storage_provider::StorageMountId, String> {
+        Err("native mount ID allocation is unavailable on this platform".to_owned())
+    }
+}
 mod volume_info;
 use expiry::LeaseExpiry;
 use filesystem::execute_blocking;
@@ -306,7 +316,7 @@ async fn issue_bound_lease(
         return Err("native storage mountpoint must be absolute".to_owned());
     }
     let (requester_uid, allow_cross_owner) = authority.requester(kernel, &caller)?;
-    let mount_id = StorageMountId::new();
+    let mount_id = mount_ids::reserve(kernel).await?;
     let requester = Requester::new(&caller, requester_uid);
     let issue = Issue::admit(kernel, mount_id, &caller, &requester).await?;
     let target = resolve_owner(

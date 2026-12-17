@@ -97,65 +97,6 @@ struct MountWatermark {
     sequence: u64,
 }
 
-// The persisted record has two big-endian 64-bit fields. Use the same
-// byte order for the decoder contract and the committed-row relation.
-spec fn watermark_u64_be(bytes: Seq<u8>) -> u64
-    recommends bytes.len() == 8,
-{
-    vstd::bytes::spec_u64_from_le_bytes(Seq::new(8, |i: int| bytes[7 - i]))
-}
-
-spec fn decoded_mount_watermark(bytes: Seq<u8>) -> Option<MountWatermark> {
-    if bytes.len() != 16 {
-        None
-    } else {
-        let namespace = watermark_u64_be(bytes.subrange(0, 8));
-        if namespace >= (1u64 << 58) {
-            None
-        } else {
-            Some(MountWatermark {
-                namespace,
-                sequence: watermark_u64_be(bytes.subrange(8, 16)),
-            })
-        }
-    }
-}
-
-fn read_watermark_u64_be(bytes: &[u8]) -> (value: u64)
-    requires bytes.len() == 8,
-    ensures value == watermark_u64_be(bytes@),
-{
-    let mut reversed = Vec::new();
-    let mut i = 0usize;
-    while i < 8
-        invariant
-            bytes.len() == 8,
-            i <= 8,
-            reversed.len() == i,
-            forall|j: int| 0 <= j < i ==> #[trigger] reversed@[j] == bytes@[7 - j],
-        decreases 8 - i,
-    {
-        reversed.push(bytes[7 - i]);
-        i += 1;
-    }
-    assert(reversed@ =~= Seq::new(8, |j: int| bytes@[7 - j]));
-    vstd::bytes::u64_from_le_bytes(reversed.as_slice())
-}
-
-fn read_mount_watermark_bytes(bytes: &[u8]) -> (out: Option<MountWatermark>)
-    ensures out == decoded_mount_watermark(bytes@),
-{
-    if bytes.len() != 16 {
-        return None;
-    }
-    let namespace = read_watermark_u64_be(vstd::slice::slice_subrange(bytes, 0, 8));
-    if namespace >= (1u64 << 58) {
-        return None;
-    }
-    let sequence = read_watermark_u64_be(vstd::slice::slice_subrange(bytes, 8, 16));
-    Some(MountWatermark { namespace, sequence })
-}
-
 // Keep absence, a failed storage read and malformed contents separate.
 fn decode_recovered_mount_row<E>(
     row: Result<Option<Vec<u8>>, E>, absent: E, malformed: E,
@@ -163,14 +104,15 @@ fn decode_recovered_mount_row<E>(
     ensures out == match row {
         Err(error) => Err(error),
         Ok(None) => Err(absent),
-        Ok(Some(bytes)) => match decoded_mount_watermark(bytes@) {
-            Some(value) => Ok(value),
+        Ok(Some(bytes)) => match crate::mount_watermark_codec::decoded_mount_watermark(bytes@) {
+            Some((namespace, sequence)) => Ok(MountWatermark { namespace, sequence }),
             None => Err(malformed),
         },
     },
 {
     let bytes = row?.ok_or(absent)?;
-    read_mount_watermark_bytes(bytes.as_slice()).ok_or(malformed)
+    let (namespace, sequence) = crate::mount_watermark_codec::read_mount_watermark_bytes(bytes.as_slice()).ok_or(malformed)?;
+    Ok(MountWatermark { namespace, sequence })
 }
 
 // A recovered root selects one row from this owner's committed history.

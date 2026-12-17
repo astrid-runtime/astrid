@@ -433,6 +433,10 @@ fn control_namespaces_require_admitted_immutable_uids() {
         resolver.resolve("system:control:pair-tokens").unwrap(),
         StateOwner::System
     );
+    assert_eq!(
+        resolver.resolve("system:control:mount-watermark").unwrap(),
+        StateOwner::System
+    );
     assert!(matches!(
         resolver.resolve("system:control:unknown"),
         Err(StorageError::InvalidKey(message))

@@ -64,6 +64,10 @@ pub use legacy_snapshot::{
     capture_authorized_legacy_retirement_stage, resume_legacy_retirement,
     resume_staged_legacy_retirement, with_legacy_kv_snapshot,
 };
+mod mount_watermark;
+pub use mount_watermark::MountWatermark;
+#[cfg(any(unix, windows))]
+pub use mount_watermark::{MountNamespaceRegistry, NativeMountAllocator};
 mod native_io;
 #[cfg(test)]
 mod native_kv_scale_probe_tests;
@@ -306,7 +310,12 @@ impl KvPrincipalResolver<StateOwner> for StateOwnerResolver {
             if principal == "system"
                 && matches!(
                     control,
-                    "audit" | "audit-lane" | "invites" | "pair-tokens" | "install-env-journal"
+                    "audit"
+                        | "audit-lane"
+                        | "invites"
+                        | "pair-tokens"
+                        | "install-env-journal"
+                        | "mount-watermark"
                 )
             {
                 return Ok(StateOwner::System);

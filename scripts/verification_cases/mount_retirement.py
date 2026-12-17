@@ -9,7 +9,7 @@ def defects():
     return [
         (
             "mount watermark decoder uses the namespace bytes as the sequence",
-            Path("verification/hosted_mount_generation.rs"),
+            Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
             lambda text: replace_once(
                 text,
                 "    let sequence = read_watermark_u64_be(vstd::slice::slice_subrange(bytes, 8, 16));",

@@ -831,6 +831,8 @@ mod durable_explicit_flush;
 mod hosted_mount_boot_recovery;
 mod hosted_mount_id_history;
 mod hosted_mount_generation;
+#[path = "../crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"]
+mod mount_watermark_codec;
 #[path = "../crates/astrid-core/src/fskit_name.rs"]
 mod fskit_name;
 #[path = "../crates/astrid-kernel/src/native_listener_claim.rs"]
