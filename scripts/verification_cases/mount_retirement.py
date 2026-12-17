@@ -8,6 +8,25 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native mount sync write poll ignores device retirement",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "        if device_live { claimed } else { None }",
+                "        claimed",
+            ),
+        ),
+        (
+            "native mount sync receipt ignores the captured request owner",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !crate::native_recipient::management_owner(owner, socket_owner)\n"
+                "        || !crate::native_recipient::admits(",
+                "    if !crate::native_recipient::admits(",
+            ),
+        ),
+        (
             "gateway remaps the successful mount sync receipt to another ID",
             Path("verification/hosted_gateway_admin_reply.rs"),
             lambda text: replace_once(

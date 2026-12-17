@@ -99,6 +99,65 @@ fn broker_reply_to_socket(
     ticket_ok && owner_ok && recipient_ok && transport_ok
 }
 
+/// Compose the sync completion with the production native recipient checks.
+fn native_mount_sync_reply(
+    lease: u64, target: u64, backing: u64, lock: u64, guard: u64,
+    live: bool, callback: u64, permit: Option<u64>,
+    authority: Result<(), u8>, checkpoint: Result<(), u8>,
+    owner: Option<u128>, socket_owner: u128,
+    offered: &crate::native_recipient::Address<'_>,
+    socket: &crate::native_recipient::Address<'_>,
+    socket_uid: Option<&[u8; 32]>, current_uid: Option<&[u8; 32]>,
+    reply_uid: Option<&[u8; 32]>, require_uid: bool, scope_live: bool, device_live: bool,
+) -> (reply: Option<u64>)
+    ensures reply matches Some(receipt) ==> receipt == lease && authority.is_ok()
+        && checkpoint.is_ok() && scope_live && device_live && owner == Some(socket_owner)
+        && crate::native_recipient::present_equal(offered.principal, socket.principal)
+        && (offered.device.is_some() ==> crate::native_recipient::present_equal(offered.device, socket.device)
+            && offered.registration == socket.registration)
+        && (match socket_uid {
+            Some(uid) => (current_uid matches Some(current) && current@ == uid@)
+                && (match reply_uid { Some(target) => target@ == uid@, None => true }),
+            None => !require_uid && reply_uid.is_none(),
+        }),
+        owner != Some(socket_owner) ==> reply.is_none(),
+        authority.is_err() || checkpoint.is_err() || !scope_live || !device_live ==> reply.is_none(),
+{
+    if !crate::native_recipient::management_owner(owner, socket_owner)
+        || !crate::native_recipient::admits(
+            offered, socket, true, false, crate::native_recipient::FrameKind::Ordinary,
+        )
+        || !crate::native_transport_identity::allows(
+            socket_uid, current_uid, reply_uid, require_uid,
+        ) {
+        return None;
+    }
+    let receipt = match crate::hosted_mount_admission::administrative_sync_receipt(
+        lease, target, backing, lock, guard, live, callback, permit, authority, checkpoint, |_| (),
+    ) {
+        Some(Ok(receipt)) => Some(receipt),
+        _ => None,
+    };
+    poll_native_mount_sync_reply(receipt, scope_live, device_live).0
+}
+
+/// A queued completion can supply at most one operation to a scoped poll.
+fn poll_native_mount_sync_reply(
+    receipt: Option<u64>, scope_live: bool, device_live: bool,
+) -> (poll: (Option<u64>, Option<u64>))
+    ensures poll.0 == if scope_live && device_live { receipt } else { None },
+        poll.1 == if scope_live { None } else { receipt },
+{
+    let mut pending = receipt;
+    let result = if scope_live {
+        let claimed = crate::native_transport_identity::take_poll(&mut pending);
+        if device_live { claimed } else { None }
+    } else {
+        None
+    };
+    (result, pending)
+}
+
 /// Matching a ticket is insufficient when its request owner is another socket.
 fn different_owner_refused(
     topic: &[u8], principal: &[u8], uid: &[u8; 32],
