@@ -734,6 +734,32 @@ pub(crate) fn select_certified_regions_after_restarts<Name,Key,Root,Objects>(
     selected
 }
 
+/// An indexed read of one recovered legacy extent transfers the certified
+/// logical bytes from the rebuilt image into the supplied read window.
+fn read_reclaimed_window_from_media<M:crate::hosted_volume_reclaim_region::ExtentInput>(
+    media:&M, physical:u64, length:u64, offset:u64, end:u64, buffer:&mut [u8],
+    Ghost(copied):Ghost<Seq<u8>>,
+) -> (out:Result<(),crate::hosted_volume_reclaim_region::CopyExtentError<M::Error>>)
+    requires
+        0<length, offset<=end<=length, old(buffer).len()==end as int-offset,
+        physical as int+length<=media.image().len(),
+        copied==media.image().subrange(physical as int,physical as int+length),
+    ensures out.is_ok() ==> final(buffer)@==copied.subrange(offset as int,end as int),
+{
+    use crate::hosted_volume_reclaim_region::{Extent, read_extent};
+    let ghost original=buffer@;
+    let out=read_extent(media,0,length,physical,offset,end,buffer);
+    proof {
+        if out.is_ok() {
+            let rows=Map::<u64,Extent>::empty().insert(0,Extent{
+                logical_end:length,physical_offset:physical,
+            });
+            read_reclaimed_window(rows,media.image(),copied,physical,length,offset,end,original);
+        }
+    }
+    out
+}
+
 /// Compose the production copy decision and destination extent with full
 /// readback from the stable rebuilt image for one visited region.
 pub(crate) fn readback_copied_region<K,S,E,C>(
