@@ -4,7 +4,7 @@ use astrid_audit::{AuditAction, AuditOutcome};
 use astrid_events::ipc::{IpcMessage, IpcPayload, Topic};
 use tracing::warn;
 
-use super::AdminAuditEntry;
+use super::{AdminAuditEntry, MountRequester};
 
 /// Append an `AdminRequest` audit entry for the given outcome.
 /// Persists to the on-disk log AND publishes a live event on
@@ -12,6 +12,14 @@ use super::AdminAuditEntry;
 /// the request — the audit log degrades to "continue + alert" by
 /// design. A bus-publish failure is similarly best-effort.
 pub(super) async fn record_admin_audit(kernel: &crate::Kernel, entry: AdminAuditEntry<'_>) {
+    record_admin_audit_with_mount_requester(kernel, entry, None).await;
+}
+
+pub(super) async fn record_admin_audit_with_mount_requester(
+    kernel: &crate::Kernel,
+    entry: AdminAuditEntry<'_>,
+    captured: Option<MountRequester>,
+) {
     let AdminAuditEntry {
         caller,
         caller_uid,
@@ -30,17 +38,34 @@ pub(super) async fn record_admin_audit(kernel: &crate::Kernel, entry: AdminAudit
         params: params.clone(),
         device_key_id: device_key_id.map(str::to_owned),
     };
-    if let Err(e) = kernel
-        .audit_log
-        .append_with_principal(
-            kernel.session_id.clone(),
-            caller.clone(),
-            action,
-            authorization.clone(),
-            outcome.clone(),
-        )
-        .await
-    {
+    let appended = match captured {
+        Some(MountRequester(uid)) => {
+            kernel
+                .audit_log
+                .append_with_pinned_attribution(
+                    kernel.session_id.clone(),
+                    caller.clone(),
+                    uid,
+                    action,
+                    authorization,
+                    outcome.clone(),
+                )
+                .await
+        },
+        None => {
+            kernel
+                .audit_log
+                .append_with_principal(
+                    kernel.session_id.clone(),
+                    caller.clone(),
+                    action,
+                    authorization,
+                    outcome.clone(),
+                )
+                .await
+        },
+    };
+    if let Err(e) = appended {
         warn!(
             security_event = true,
             principal = %caller,
@@ -77,7 +102,7 @@ pub(super) async fn record_admin_audit(kernel: &crate::Kernel, entry: AdminAudit
         &kernel.event_bus,
         astrid_events::AstridEvent::Ipc {
             metadata: astrid_events::EventMetadata::new("kernel_router::audit")
-                .with_audit_principal_uid(caller_uid),
+                .with_audit_principal_uid(captured.map_or(caller_uid, |requester| requester.0)),
             message: msg,
         },
     );

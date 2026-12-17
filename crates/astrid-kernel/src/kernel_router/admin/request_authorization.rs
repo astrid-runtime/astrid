@@ -12,7 +12,7 @@ use super::audit_handlers;
 use super::profile_state::{ProfileChanges, ProfileStateTarget};
 use crate::kernel_router::{
     AdminAuditEntry, AuthorizedRequest, MountRequester, admit_management_request,
-    record_admin_audit,
+    audit_emit::record_admin_audit_with_mount_requester, record_admin_audit,
 };
 
 pub(super) struct AdminAuthorizationContext<'a> {
@@ -260,15 +260,16 @@ pub(super) async fn authorize_admin_request(
         return Ok(authorization);
     }
 
-    record_admin_success(kernel, context).await;
+    record_admin_success(kernel, context, mount_requester).await;
     Ok(authorization)
 }
 
 async fn record_admin_success(
     kernel: &Arc<crate::Kernel>,
     context: &AdminAuthorizationContext<'_>,
+    mount_requester: Option<MountRequester>,
 ) {
-    record_admin_audit(
+    record_admin_audit_with_mount_requester(
         kernel,
         AdminAuditEntry {
             caller: context.caller,
@@ -281,6 +282,7 @@ async fn record_admin_success(
             authorization: allowed_admin_authorization(context),
             outcome: AuditOutcome::success(),
         },
+        mount_requester,
     )
     .await;
 }
@@ -296,14 +298,14 @@ pub(super) async fn record_pair_profile_outcome(
         Ok(
             AdminResponseBody::PairDeviceListed(_) | AdminResponseBody::PairDeviceRevoked { .. },
         ) => {
-            record_admin_success(kernel, context).await;
+            record_admin_success(kernel, context, None).await;
         },
         Ok(AdminResponseBody::PairDeviceActivationCancelled { .. }) => {
             let cancellation = AdminAuthorizationContext {
                 method: "admin.auth.pair.activation.cancel",
                 ..*context
             };
-            record_admin_success(kernel, &cancellation).await;
+            record_admin_success(kernel, &cancellation, None).await;
         },
         Err(PairIssueError::Unauthorized(error)) => {
             record_admin_authorization_failure(kernel, context, error).await;
@@ -346,7 +348,7 @@ pub(super) async fn record_pair_issue_outcome(
         audit_params: params.as_ref(),
     };
     match pair_issue_result::audit(result) {
-        Audit::Success => record_admin_success(kernel, &context).await,
+        Audit::Success => record_admin_success(kernel, &context, None).await,
         Audit::Denied(error) => {
             record_admin_authorization_failure(kernel, &context, error).await;
         },
