@@ -474,9 +474,35 @@ impl AuditLog {
         authorization: AuthorizationProof,
         outcome: AuditOutcome,
     ) -> AuditResult<AuditEntryId> {
+        let uid = self.capture_principal_uid(Some(&principal));
+        self.append_with_pinned_attribution(
+            session_id,
+            principal,
+            uid,
+            action,
+            authorization,
+            outcome,
+        )
+        .await
+    }
+
+    /// Append using the caller attribution already captured by the operation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the entry cannot be stored or the chain head cannot be updated.
+    pub async fn append_with_pinned_attribution(
+        &self,
+        session_id: SessionId,
+        principal: astrid_core::PrincipalId,
+        uid: Option<astrid_core::PrincipalUid>,
+        action: AuditAction,
+        authorization: AuthorizationProof,
+        outcome: AuditOutcome,
+    ) -> AuditResult<AuditEntryId> {
         self.append_inner(EntryRequest {
             session_id,
-            principal_uid: self.capture_principal_uid(Some(&principal)),
+            principal_uid: uid,
             principal: Some(principal),
             actor: None,
             action,
