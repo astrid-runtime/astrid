@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "fresh mount publication does not preserve retired key absence",
+            Path("verification/hosted_mount_admission.rs"),
+            lambda text: replace_once(
+                text,
+                "publish_mount_keys(mounts,published.drop_last()).insert(key,mount)",
+                "publish_mount_keys(mounts,published.drop_last()).insert(0,mount)",
+            ),
+        ),
+        (
             "mount recovery can inspect prior launches but skip fresh authority",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
