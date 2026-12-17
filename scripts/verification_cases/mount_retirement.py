@@ -220,6 +220,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint leaf encoder rewrites a selected slot with the first slot",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_leaf_record.rs"),
+            lambda text: replace_once(
+                text,
+                "value::append(&mut canonical, &mut references, index, &entry.value)",
+                "value::append(&mut canonical, &mut references, index, &entries[0].value)",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

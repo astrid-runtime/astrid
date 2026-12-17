@@ -66,45 +66,15 @@ pub(super) fn value_record(bytes: Vec<u8>) -> ObjectRecord {
 }
 
 pub(super) fn leaf_record(entries: &[LeafEntry]) -> StorageResult<ObjectRecord> {
-    use super::checkpoint_value::WriteError;
+    use super::{checkpoint_leaf_record::{self, EncodeError}, checkpoint_value::WriteError};
 
-    if entries.is_empty() || entries.len() > NODE_MAX_ENTRIES {
-        return Err(serialization("invalid KV leaf entry count"));
-    }
-    let totals = leaf_totals(entries)?;
-    let mut canonical = Vec::new();
-    if !checkpoint_header::append(
-        &mut canonical,
-        Kind::Leaf,
-        Header {
-            level: 0,
-            count: entries.len(),
-            totals,
-        },
-    ) {
-        return Err(arithmetic_overflow());
-    }
-    let mut references = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
-        if !super::checkpoint_key_field::append(&mut canonical, &entry.key) {
-            return Err(arithmetic_overflow());
-        }
-        super::checkpoint_value::append(&mut canonical, &mut references, index, &entry.value)
-            .map_err(|reason| match reason {
-                WriteError::Overflow => arithmetic_overflow(),
-                WriteError::Oversized => serialization("oversized inline KV value"),
-                WriteError::SmallSpill => serialization("small KV value was not inlined"),
-            })?;
-    }
-    ObjectRecord::new(
-        ObjectKind::KvLeaf,
-        FORMAT_VERSION,
-        canonical,
-        references,
-        0,
-        ObjectClass::Metadata,
-    )
-    .map_err(|error| model_error(&error))
+    checkpoint_leaf_record::encode(entries, FORMAT_VERSION).map_err(|error| match error {
+        EncodeError::Count => serialization("invalid KV leaf entry count"),
+        EncodeError::Overflow | EncodeError::Value(WriteError::Overflow) => arithmetic_overflow(),
+        EncodeError::Value(WriteError::Oversized) => serialization("oversized inline KV value"),
+        EncodeError::Value(WriteError::SmallSpill) => serialization("small KV value was not inlined"),
+        EncodeError::References => model_error(&crate::storage_model::ModelError::NonCanonicalReferences),
+    })
 }
 
 pub(super) fn branch_record(children: &[ChildPointer]) -> StorageResult<ObjectRecord> {
@@ -271,10 +241,6 @@ fn branch_error(
             DecodeError::Finish(FinishError::Overflow) => arithmetic_overflow(),
         },
     }
-}
-
-fn leaf_totals(entries: &[LeafEntry]) -> StorageResult<NodeTotals> {
-    super::checkpoint_leaf_summary::sum(entries).ok_or_else(arithmetic_overflow)
 }
 
 fn arithmetic_overflow() -> StorageError {

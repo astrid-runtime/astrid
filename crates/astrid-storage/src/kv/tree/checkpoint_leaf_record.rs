@@ -1,21 +1,128 @@
 //! Assemble the persisted leaf only after every byte, owning reference and advertised total agrees.
 #[cfg(verus_keep_ghost)]
-use super::checkpoint_entries::Row;
+use super::{ObjectId, ReferenceKind, checkpoint_entries::Row, checkpoint_reference::{self as edge, Relation}};
 use super::{
-    ObjectReference,
+    ObjectClass, ObjectFormatVersion, ObjectKind, ObjectRecord, ObjectReference,
     checkpoint_branch::{Header, NODE_MAX_ENTRIES},
     checkpoint_entries as entries,
     checkpoint_header::{self as header, Kind},
+    checkpoint_key_field as key,
+    checkpoint_leaf::Entry,
     checkpoint_leaf_summary as summary,
     checkpoint_page::Leaf,
     checkpoint_totals::NodeTotals,
-    checkpoint_value::ValueSlot,
+    checkpoint_value::{self as value, ValueSlot},
 };
 use vstd::prelude::*;
 
 verus! {
 pub(super) enum Error<E> { Prefix(header::Error), Count, Entries(entries::Error<E>), Summary(summary::Error) }
 pub(super) type DecodedLeaf = Leaf<ValueSlot,NodeTotals>;
+
+pub(super) enum EncodeError { Count, Overflow, Value(value::WriteError), References }
+
+pub(super) open spec fn row_wire(row: Entry<ValueSlot>) -> Seq<u8> {
+    crate::storage_words::word32(row.key.len() as u32) + row.key@ + value::wire(row.value)
+}
+
+pub(super) open spec fn wire_prefix(rows: Seq<Entry<ValueSlot>>, count: nat) -> Seq<u8>
+    decreases count,
+{
+    if count == 0 {
+        Seq::empty()
+    } else {
+        wire_prefix(rows, (count - 1) as nat) + row_wire(rows[count - 1])
+    }
+}
+
+pub(super) open spec fn reference_prefix(rows: Seq<Entry<ValueSlot>>, count: nat)
+    -> Seq<(Seq<u8>, ObjectId, ReferenceKind)>
+    decreases count,
+{
+    if count == 0 {
+        Seq::empty()
+    } else {
+        let prior = reference_prefix(rows, (count - 1) as nat);
+        match rows[count - 1].value {
+            ValueSlot::Inline(_) => prior,
+            ValueSlot::Spilled { object, .. } =>
+                prior.push((edge::wire(Relation::Value, (count - 1) as usize), object, ReferenceKind::Owns)),
+        }
+    }
+}
+
+pub(super) open spec fn encoded(
+    record: ObjectRecord, version: ObjectFormatVersion, rows: Seq<Entry<ValueSlot>>,
+) -> bool {
+    let fields = record.contents();
+    &&& fields.0 == ObjectKind::KvLeaf && fields.1 == version.number()
+    &&& fields.3.map(|_, reference: ObjectReference| reference.fields()) == reference_prefix(rows, rows.len())
+    &&& fields.4 == 0 && fields.5 == ObjectClass::Metadata
+    &&& 0 < rows.len() <= NODE_MAX_ENTRIES
+    &&& exists|totals: NodeTotals|
+        fields.2 == header::wire(Kind::Leaf, Header { level: 0, count: rows.len() as usize, totals })
+            + wire_prefix(rows, rows.len())
+        && summary::usage(rows, rows.len()) == (totals.logical_bytes as nat, totals.quota_bytes as nat)
+        && totals.entries == rows.len()
+}
+
+/// Encode the exact slot sequence selected for a leaf page.
+pub(super) fn encode(entries: &[Entry<ValueSlot>], version: ObjectFormatVersion)
+    -> (out: Result<ObjectRecord, EncodeError>)
+    ensures out matches Ok(record) ==> encoded(record, version, entries@),
+{
+    if entries.is_empty() || entries.len() > NODE_MAX_ENTRIES {
+        return Err(EncodeError::Count);
+    }
+    let Some(totals) = summary::sum(entries) else { return Err(EncodeError::Overflow); };
+    let header = Header { level: 0, count: entries.len(), totals };
+    let mut canonical = Vec::new();
+    if !header::append(&mut canonical, Kind::Leaf, header) {
+        return Err(EncodeError::Overflow);
+    }
+    let mut references = Vec::new();
+    let mut index = 0;
+    while index < entries.len()
+        invariant
+            0 <= index <= entries.len(),
+            0 < entries.len() <= NODE_MAX_ENTRIES,
+            header.count == entries.len(), header.level == 0, header.totals == totals,
+            totals.entries == entries.len(),
+            summary::usage(entries@, entries.len() as nat) ==
+                (totals.logical_bytes as nat, totals.quota_bytes as nat),
+            references@.map(|_, reference: ObjectReference| reference.fields()) ==
+                reference_prefix(entries@, index as nat),
+            canonical@ == header::wire(Kind::Leaf, header) + wire_prefix(entries@, index as nat),
+        decreases entries.len() - index,
+    {
+        let entry = &entries[index];
+        let ghost prior_refs = references@;
+        if !key::append(&mut canonical, &entry.key) {
+            return Err(EncodeError::Overflow);
+        }
+        if let Err(reason) = value::append(&mut canonical, &mut references, index, &entry.value) {
+            return Err(EncodeError::Value(reason));
+        }
+        proof {
+            reveal_with_fuel(wire_prefix, 2);
+            reveal_with_fuel(reference_prefix, 2);
+            if entry.value is Spilled {
+                assert(references@ =~= prior_refs.push(references@.last()));
+                assert(references@.map(|_, reference: ObjectReference| reference.fields()) =~=
+                    prior_refs.map(|_, reference: ObjectReference| reference.fields()).push(references@.last().fields()));
+            }
+            assert(canonical@ =~= header::wire(Kind::Leaf, header)
+                + wire_prefix(entries@, (index + 1) as nat));
+        }
+        index = index.saturating_add(1);
+    }
+    match ObjectRecord::from_fields(
+        ObjectKind::KvLeaf, version, canonical, references, 0, ObjectClass::Metadata,
+    ) {
+        Some(record) => Ok(record),
+        None => Err(EncodeError::References),
+    }
+}
 
 pub(super) open spec fn body<E,F:Fn(&[u8])->Result<(),E>>(
     bytes:Seq<u8>,refs:Seq<ObjectReference>,start:usize,h:Header,validate:F,out:Result<DecodedLeaf,Error<E>>,
