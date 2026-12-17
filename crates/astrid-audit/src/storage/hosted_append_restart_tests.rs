@@ -2,6 +2,10 @@ use super::*;
 use crate::{EntryV2Config, PrincipalUidResolver, entry_v2::KeyRole};
 use astrid_core::{PrincipalId, PrincipalUid};
 
+const CHILD_ROOT: &str = "ASTRID_HOSTED_AUDIT_REPLAY_FIXTURE_ROOT";
+const CHILD_STAGE: &str = "ASTRID_HOSTED_AUDIT_REPLAY_FIXTURE_STAGE";
+const INTERRUPTED: i32 = 77;
+
 struct ResolvedUid(PrincipalUid);
 
 impl PrincipalUidResolver for ResolvedUid {
@@ -38,10 +42,6 @@ fn pinned_attribution_survives_abrupt_exit_on_hosted_audit_projection() {
 }
 
 fn exercise_abrupt_append_replay(captured: Option<PrincipalUid>) {
-    use astrid_core::dirs::AstridHome;
-    use astrid_storage::{KvQuotaResolver, StateOwner, open_runtime_principal_store};
-
-    const CHILD_ROOT: &str = "ASTRID_HOSTED_AUDIT_REPLAY_FIXTURE_ROOT";
     let test = if captured.is_some() {
         concat!(
             "storage::tests::hosted_append_restart_tests",
@@ -53,16 +53,12 @@ fn exercise_abrupt_append_replay(captured: Option<PrincipalUid>) {
             "::append_intent_survives_abrupt_exit_on_hosted_audit_projection"
         )
     };
-    const CHILD_STAGE: &str = "ASTRID_HOSTED_AUDIT_REPLAY_FIXTURE_STAGE";
-    const INTERRUPTED: i32 = 77;
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    let quota: Arc<dyn KvQuotaResolver<StateOwner>> = Arc::new(|_: &StateOwner| Ok(None));
     let key = Arc::new(KeyPair::from_secret_key(&[42; 32]).unwrap());
-    let session = SessionId::SYSTEM;
     if let Some(path) = std::env::var_os(CHILD_ROOT) {
         let stage = match std::env::var(CHILD_STAGE).as_deref() {
             Ok("Sequence") => AppendFailureStage::Sequence,
@@ -71,58 +67,7 @@ fn exercise_abrupt_append_replay(captured: Option<PrincipalUid>) {
             Ok("Global") => AppendFailureStage::Global,
             stage => panic!("unexpected audit restart fixture stage: {stage:?}"),
         };
-        runtime.block_on(async {
-            let home = AstridHome::from_path(path);
-            let store = open_runtime_principal_store(&home, quota).await.unwrap();
-            let backend = store.system_control_kv("audit").unwrap().backend();
-            let scoped: Arc<dyn KvStore> = Arc::new(AuditSystemNamespace::new(backend).unwrap());
-            let fault = Arc::new(FailAfterAppendStageStore {
-                inner: Arc::clone(&scoped),
-                stage,
-                fired: AtomicBool::new(false),
-            });
-            let log = crate::AuditLog::with_test_storage(
-                Box::new(KvAuditStorage::from_test_store(fault)),
-                key,
-            );
-            let authorization = AuthorizationProof::System {
-                reason: "interrupted append".into(),
-            };
-            let result = if let Some(uid) = captured {
-                log.enable_entry_v2(v2_config(8)).await.unwrap();
-                log.append_with_pinned_attribution(
-                    session,
-                    PrincipalId::new("alice").unwrap(),
-                    Some(uid),
-                    AuditAction::ConfigReloaded,
-                    authorization,
-                    AuditOutcome::success(),
-                )
-                .await
-            } else {
-                log.append(
-                    session,
-                    AuditAction::ConfigReloaded,
-                    authorization,
-                    AuditOutcome::success(),
-                )
-                .await
-            };
-            let error = result.expect_err("the fault must interrupt the append");
-            assert!(
-                error
-                    .to_string()
-                    .contains(&format!("injected single-append failure after {stage:?}"))
-            );
-            assert!(
-                scoped
-                    .get(NS_APPEND_INTENTS, "current")
-                    .await
-                    .unwrap()
-                    .is_some()
-            );
-            std::process::exit(INTERRUPTED);
-        });
+        runtime.block_on(interrupt_append(path, stage, key, captured));
     }
 
     for stage in ["Sequence", "EntryHead", "Metadata", "Global"] {
@@ -148,6 +93,67 @@ fn exercise_abrupt_append_replay(captured: Option<PrincipalUid>) {
             captured,
         ));
     }
+}
+
+async fn interrupt_append(
+    path: std::ffi::OsString,
+    stage: AppendFailureStage,
+    key: Arc<KeyPair>,
+    captured: Option<PrincipalUid>,
+) -> ! {
+    use astrid_core::dirs::AstridHome;
+    use astrid_storage::{KvQuotaResolver, StateOwner, open_runtime_principal_store};
+
+    let quota: Arc<dyn KvQuotaResolver<StateOwner>> = Arc::new(|_: &StateOwner| Ok(None));
+    let session = SessionId::SYSTEM;
+    let home = AstridHome::from_path(path);
+    let store = open_runtime_principal_store(&home, quota).await.unwrap();
+    let backend = store.system_control_kv("audit").unwrap().backend();
+    let scoped: Arc<dyn KvStore> = Arc::new(AuditSystemNamespace::new(backend).unwrap());
+    let fault = Arc::new(FailAfterAppendStageStore {
+        inner: Arc::clone(&scoped),
+        stage,
+        fired: AtomicBool::new(false),
+    });
+    let log =
+        crate::AuditLog::with_test_storage(Box::new(KvAuditStorage::from_test_store(fault)), key);
+    let authorization = AuthorizationProof::System {
+        reason: "interrupted append".into(),
+    };
+    let result = if let Some(uid) = captured {
+        log.enable_entry_v2(v2_config(8)).await.unwrap();
+        log.append_with_pinned_attribution(
+            session,
+            PrincipalId::new("alice").unwrap(),
+            Some(uid),
+            AuditAction::ConfigReloaded,
+            authorization,
+            AuditOutcome::success(),
+        )
+        .await
+    } else {
+        log.append(
+            session,
+            AuditAction::ConfigReloaded,
+            authorization,
+            AuditOutcome::success(),
+        )
+        .await
+    };
+    let error = result.expect_err("the fault must interrupt the append");
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("injected single-append failure after {stage:?}"))
+    );
+    assert!(
+        scoped
+            .get(NS_APPEND_INTENTS, "current")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    std::process::exit(INTERRUPTED);
 }
 
 async fn assert_hosted_append_replay(

@@ -23,6 +23,10 @@ pub(crate) closed spec fn decoded_mount_watermark(bytes: Seq<u8>) -> Option<(u64
     }
 }
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "Verus checks that i < 8 at both arithmetic operations"
+)]
 fn read_watermark_u64_be(bytes: &[u8]) -> (value: u64)
     requires bytes.len() == 8,
     ensures value == watermark_u64_be(bytes@),
