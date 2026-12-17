@@ -107,3 +107,6 @@ pub(super) async fn record_admin_audit_with_mount_requester(
         },
     );
 }
+
+#[cfg(test)]
+mod tests;

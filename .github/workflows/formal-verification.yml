@@ -146,6 +146,7 @@ jobs:
           test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
             python3 scripts/ci/cargo_test_executable.py astrid_kernel)
           outside_mount_suite=(
+            "kernel_router::audit_emit::tests::mount_audit_emits_the_same_captured_uid_in_storage_and_on_the_bus"
             "native_boot::tests::native_boot_refuses_an_uninspectable_projection_root"
             "native_boot::tests::native_boot_preserves_classified_and_unclassified_projection_roots"
             "native_boot::tests::native_boot_keeps_the_recovered_principal_fences"
