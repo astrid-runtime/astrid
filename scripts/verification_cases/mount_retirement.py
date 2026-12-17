@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from .common import replace_once
+from .common import edit_function, replace_once
 
 
 def defects():
@@ -237,6 +237,16 @@ def defects():
                 text,
                 "    Ok(Some((next, mount_namespaced_uuid(next, namespace))))",
                 "    Ok(Some((next, mount_namespaced_uuid(next, 0))))",
+            ),
+        ),
+        (
+            "native mount UUID drops the upper sequence bits",
+            Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
+            lambda text: edit_function(
+                text,
+                "mount_sequence_uuid",
+                "    encoded\n",
+                "    encoded & !(3u128 << 64)\n",
             ),
         ),
         (

@@ -1,66 +1,9 @@
 //! Checked transition and wire encoding for a durable mount sequence.
 use vstd::prelude::*;
 use crate::fskit_name::fskit_uuid_index;
+use crate::mount_watermark_codec::mount_namespaced_uuid;
 
 verus! {
-
-// UUID version 8 distinguishes this sequence from previously issued v4 IDs.
-// Put the two highest sequence bits above the RFC variant field.
-fn mount_sequence_uuid(sequence: u64) -> (encoded: u128)
-    ensures
-        (encoded >> 76) & 0xf == 8,
-        (encoded >> 62) & 3 == 2,
-        (encoded & 0x3fff_ffff_ffff_ffff) | (((encoded >> 64) & 3) << 62) == sequence as u128,
-        (encoded >> 80) == 0,
-        (encoded >> 66) & 0x3ff == 0,
-{
-    let low = (sequence & 0x3fff_ffff_ffff_ffff) as u128;
-    let high = (sequence >> 62) as u128;
-    let encoded = (8u128 << 76) | (high << 64) | (2u128 << 62) | low;
-    assert(
-        ((encoded >> 76) & 0xf == 8)
-        && ((encoded >> 62) & 3 == 2)
-        && ((encoded & 0x3fff_ffff_ffff_ffff) | (((encoded >> 64) & 3) << 62) == sequence as u128)
-        && (encoded >> 80) == 0
-        && ((encoded >> 66) & 0x3ff) == 0
-    ) by (bit_vector) requires
-        low == (sequence & 0x3fff_ffff_ffff_ffffu64) as u128,
-        high == (sequence >> 62) as u128,
-        encoded == ((8u128 << 76) | (high << 64) | (2u128 << 62) | low),
-    ;
-    encoded
-}
-
-// The remaining 58 payload bits distinguish stores that share a native
-// resource namespace. The adapter must establish namespace uniqueness.
-fn mount_namespaced_uuid(sequence: u64, namespace: u64) -> (encoded: u128)
-    requires namespace < (1u64 << 58),
-    ensures
-        (encoded >> 76) & 0xf == 8,
-        (encoded >> 62) & 3 == 2,
-        (encoded & 0x3fff_ffff_ffff_ffff) | (((encoded >> 64) & 3) << 62) == sequence as u128,
-        (((encoded >> 80) << 10) | ((encoded >> 66) & 0x3ff)) == namespace as u128,
-{
-    let base = mount_sequence_uuid(sequence);
-    let payload = namespace as u128;
-    let encoded = base | ((payload & 0x3ff) << 66) | ((payload >> 10) << 80);
-    assert(
-        ((encoded >> 76) & 0xf == 8)
-        && ((encoded >> 62) & 3 == 2)
-        && ((encoded & 0x3fff_ffff_ffff_ffff) | (((encoded >> 64) & 3) << 62) == sequence as u128)
-        && ((((encoded >> 80) << 10) | ((encoded >> 66) & 0x3ff)) == namespace as u128)
-    ) by (bit_vector) requires
-        namespace < (1u64 << 58),
-        payload == namespace as u128,
-        (base >> 76) & 0xf == 8,
-        (base >> 62) & 3 == 2,
-        (base & 0x3fff_ffff_ffff_ffff) | (((base >> 64) & 3) << 62) == sequence as u128,
-        (base >> 80) == 0,
-        (base >> 66) & 0x3ff == 0,
-        encoded == (base | ((payload & 0x3ff) << 66) | ((payload >> 10) << 80)),
-    ;
-    encoded
-}
 
 // A native adapter must provide a durable compare-and-swap on the same
 // system key. A mismatch or failed or ambiguous write releases no ID.

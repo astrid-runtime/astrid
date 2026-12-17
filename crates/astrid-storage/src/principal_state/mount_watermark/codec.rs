@@ -2,6 +2,66 @@
 use vstd::prelude::*;
 
 verus! {
+// UUID version 8 distinguishes this sequence from previously issued v4 IDs.
+// Put the two highest sequence bits above the RFC variant field.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+fn mount_sequence_uuid(sequence: u64) -> (encoded: u128)
+    ensures
+        (encoded >> 76) & 0xf == 8,
+        (encoded >> 62) & 3 == 2,
+        (encoded & 0x3fff_ffff_ffff_ffff) | (((encoded >> 64) & 3) << 62) == sequence as u128,
+        (encoded >> 80) == 0,
+        (encoded >> 66) & 0x3ff == 0,
+{
+    let low = u128::from(sequence & 0x3fff_ffff_ffff_ffff);
+    let high = u128::from(sequence >> 62);
+    let encoded = (8u128 << 76) | (high << 64) | (2u128 << 62) | low;
+    assert(
+        ((encoded >> 76) & 0xf == 8)
+        && ((encoded >> 62) & 3 == 2)
+        && ((encoded & 0x3fff_ffff_ffff_ffff) | (((encoded >> 64) & 3) << 62) == sequence as u128)
+        && (encoded >> 80) == 0
+        && ((encoded >> 66) & 0x3ff) == 0
+    ) by (bit_vector) requires
+        low == (sequence & 0x3fff_ffff_ffff_ffffu64) as u128,
+        high == (sequence >> 62) as u128,
+        encoded == ((8u128 << 76) | (high << 64) | (2u128 << 62) | low),
+    ;
+    encoded
+}
+
+// The remaining 58 payload bits distinguish stores that share a native
+// resource namespace. The adapter must establish namespace uniqueness.
+#[cfg(any(unix, windows, verus_keep_ghost))]
+pub(crate) fn mount_namespaced_uuid(sequence: u64, namespace: u64) -> (encoded: u128)
+    requires namespace < (1u64 << 58),
+    ensures
+        (encoded >> 76) & 0xf == 8,
+        (encoded >> 62) & 3 == 2,
+        (encoded & 0x3fff_ffff_ffff_ffff) | (((encoded >> 64) & 3) << 62) == sequence as u128,
+        (((encoded >> 80) << 10) | ((encoded >> 66) & 0x3ff)) == namespace as u128,
+{
+    let base = mount_sequence_uuid(sequence);
+    let payload = u128::from(namespace);
+    let encoded = base | ((payload & 0x3ff) << 66) | ((payload >> 10) << 80);
+    assert(
+        ((encoded >> 76) & 0xf == 8)
+        && ((encoded >> 62) & 3 == 2)
+        && ((encoded & 0x3fff_ffff_ffff_ffff) | (((encoded >> 64) & 3) << 62) == sequence as u128)
+        && ((((encoded >> 80) << 10) | ((encoded >> 66) & 0x3ff)) == namespace as u128)
+    ) by (bit_vector) requires
+        namespace < (1u64 << 58),
+        payload == namespace as u128,
+        (base >> 76) & 0xf == 8,
+        (base >> 62) & 3 == 2,
+        (base & 0x3fff_ffff_ffff_ffff) | (((base >> 64) & 3) << 62) == sequence as u128,
+        (base >> 80) == 0,
+        (base >> 66) & 0x3ff == 0,
+        encoded == (base | ((payload & 0x3ff) << 66) | ((payload >> 10) << 80)),
+    ;
+    encoded
+}
+
 // The persisted record has two big-endian 64-bit fields. Use the same
 // byte order for the decoder contract and the committed-row relation.
 spec fn watermark_u64_be(bytes: Seq<u8>) -> u64

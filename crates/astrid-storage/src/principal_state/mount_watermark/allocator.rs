@@ -139,14 +139,7 @@ fn require_owner(path: &Path, expected: DirectoryIdentity) -> std::io::Result<()
 }
 
 fn encode_mount_id(watermark: MountWatermark) -> StorageMountId {
-    let namespace = u128::from(watermark.namespace());
-    let sequence = u128::from(watermark.sequence());
-    let wire = (8 << 76)
-        | (2 << 62)
-        | ((sequence >> 62) << 64)
-        | (sequence & 0x3fff_ffff_ffff_ffff)
-        | ((namespace & 0x3ff) << 66)
-        | ((namespace >> 10) << 80);
+    let wire = super::codec::mount_namespaced_uuid(watermark.sequence(), watermark.namespace());
     StorageMountId::from_uuid(uuid::Uuid::from_u128(wire))
 }
 
