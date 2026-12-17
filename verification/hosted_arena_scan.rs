@@ -369,4 +369,38 @@ fn publish_recovered_mount_ingress<P, V, J, C, Tables, Kernel, E, Install, Start
     crate::recovery_barrier::install_before_ready(recovery, install, start)
 }
 
+
+/// Refuse ingress unless both tables installed with the recovered volume are empty.
+fn start_recovered_mount_ingress<P, V, J, C, Pending, Live, Kernel,
+    PendingEmpty, LiveEmpty, Install, Start>(
+    recovery: Option<(VolumeRoots<P, V, J>, C)>, pending: Pending, live: Live,
+    pending_empty: PendingEmpty, live_empty: LiveEmpty, install: Install, start: Start,
+) -> (out: Option<Kernel>)
+    where PendingEmpty: FnOnce(&Pending) -> bool, LiveEmpty: FnOnce(&Live) -> bool,
+        Install: FnOnce(((VolumeRoots<P, V, J>, C), (Pending, Live))) -> Kernel,
+        Start: FnOnce(&Kernel),
+    requires
+        recovery.is_some() ==> pending_empty.requires((&pending,)) && live_empty.requires((&live,)),
+        forall|state: (VolumeRoots<P, V, J>, C)| recovery == Some(state)
+            ==> #[trigger] install.requires(((state, (pending, live)),)),
+        forall|state: (VolumeRoots<P, V, J>, C), kernel: Kernel|
+            recovery == Some(state) && #[trigger] install.ensures(((state, (pending, live)),), kernel)
+                ==> start.requires((&kernel,)),
+    ensures
+        recovery.is_none() ==> out.is_none(),
+        out matches Some(kernel) ==> (
+            recovery matches Some(state)
+                && install.ensures(((state, (pending, live)),), kernel)
+                && start.ensures((&kernel,), ())
+                && pending_empty.ensures((&pending,), true)
+                && live_empty.ensures((&live,), true)
+        ),
+{
+    let state = recovery?;
+    let tables = crate::storage_lease_requester::confirm_fresh_tables(
+        pending, live, pending_empty, live_empty,
+    )?;
+    publish_recovered_mount_ingress(Ok::<_, ()>((state, tables)), install, start).ok()
+}
+
 }

@@ -8,6 +8,17 @@ from .common import replace_once
 def defects():
     return [
         (
+            "boot starts mount ingress without confirming fresh tables",
+            Path("verification/hosted_arena_scan.rs"),
+            lambda text: replace_once(
+                text,
+                "    let tables = crate::storage_lease_requester::confirm_fresh_tables(\n"
+                "        pending, live, pending_empty, live_empty,\n"
+                "    )?;",
+                "    let tables = (pending, live);",
+            ),
+        ),
+        (
             "mount boot omits ingress start on the installed kernel",
             Path("verification/hosted_arena_scan.rs"),
             lambda text: replace_once(
