@@ -261,6 +261,15 @@ def defects():
             ),
         ),
         (
+            "mount sync accepts a replacement in the forward requester binding",
+            Path("crates/astrid-storage/src/principal_directory/binding.rs"),
+            lambda text: replace_once(
+                text,
+                "        (Some(uid),Some(observed)) if U::eq(&uid,observed)=>{",
+                "        (Some(uid),Some(_))=>{",
+            ),
+        ),
+        (
             "mount sync audit drops the admitted UID",
             Path("verification/hosted_mount_admission.rs"),
             lambda text: replace_once(
