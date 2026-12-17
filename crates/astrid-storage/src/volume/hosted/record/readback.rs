@@ -5,7 +5,8 @@ use super::{
     write::{RecordPrefixWriter, write_buffered_record},
 };
 use crate::hosted_volume_footer::{
-    FlushState, apply_commit_payload, confirm_prepared, decode_fixed_record, read_fixed_record,
+    FlushState, apply_commit_payload, confirm_prepared, decode_fixed_record,
+    empty_commit_recoveries_agree, prefix_apply, prefix_row, prefix_trace, read_fixed_record,
     read_record_name, read_scan_payload,
 };
 use crate::positional_read::Media;
@@ -327,6 +328,22 @@ closed spec fn decoded_barriered_namespace<S,E,D>(
         #[trigger] decode.ensures((bytes,offset,sequence),Ok(namespace)) && bytes@==recovered
 }
 
+/// Successful positioned recovery of an empty commit retains the namespace
+/// reached at the preceding prefix boundary and publishes the marker end.
+closed spec fn recovered_empty_commit<T,S,E,R,A>(
+    recovered:(S,(u64,u64),Vec<u8>),first:u64,start:u64,end:u64,initial:S,read:R,apply:A,
+) -> bool
+    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        A:Fn(S,T)->Result<S,E>,
+{
+    &&& recovered.1.0==end
+    &&& recovered.2.len()==0
+    &&& exists|trace:Seq<(u64,u64,S)>|
+        #[trigger] prefix_trace(trace,first,initial,start,read,apply)
+        && trace.last().0==start && trace.last().2==recovered.0
+        && recovered.1.1 as int==(if trace.last().1==u64::MAX {u64::MAX as int} else {trace.last().1 as int+1})
+}
+
 /// Compose bounded prefix replay, the positioned scan, authenticated
 /// application and frontier publication for one post-barrier Commit.
 #[verifier::rlimit(20)]
@@ -362,11 +379,9 @@ fn recover_barriered_commit<M:Media,T,S,E,R,A,C,V,D>(
         out matches Ok(Some((_,_,recovered))) ==> verify.ensures((&recovered,),Ok(())),
         out matches Ok(Some((state,_,recovered))) ==>
             decoded_barriered_namespace(decode,start,sequence,recovered@,state),
-        out matches Ok(Some((state,_,_))) ==> (payload.len()==0 ==>
-            exists|trace:Seq<(u64,u64,S)>|
-                #[trigger] crate::hosted_volume_footer::prefix_trace(trace,first,initial,start,read,apply)
-                && trace.last().0==start && trace.last().2==state
-                && sequence as int==(if trace.last().1==u64::MAX {u64::MAX as int} else {trace.last().1 as int+1})),
+        out matches Ok(Some(recovered)) ==> (payload.len()==0 ==>
+            recovered_empty_commit(recovered,first,start,end,initial,read,apply)),
+
 {
     let ghost header=choose|header:[u8;75]|
         #[trigger] encode_record_fixed_header.ensures((total,sequence,Operation::Commit,name_len,0u64,payload_len,checksum),header)
@@ -395,6 +410,8 @@ fn recover_barriered_commit<M:Media,T,S,E,R,A,C,V,D>(
                         && trace.last().0==start && trace.last().2==predecessor
                         && sequence as int==(if trace.last().1==u64::MAX {u64::MAX as int} else {trace.last().1 as int+1});
                     assert(trace.last().2==state);
+                    reveal(recovered_empty_commit);
+                    assert(recovered_empty_commit((state,frontier,recovered),first,start,end,initial,read,apply));
                 }
                 if payload.len()>0 {
                     let selected=choose|bytes:&[u8]|
@@ -409,6 +426,42 @@ fn recover_barriered_commit<M:Media,T,S,E,R,A,C,V,D>(
         Err(error)=>Err(crate::hosted_volume_append_crash::BarrieredScanError::Prefix(
             crate::hosted_volume_footer::PrefixError::Apply(error))),
     }
+}
+
+/// Compare successful retained outcomes using the prefix witnesses
+/// furnished by positioned recovery.
+proof fn retained_empty_commits_agree<T,S,E,R,Q,A,B>(
+    left:(S,(u64,u64),Vec<u8>),right:(S,(u64,u64),Vec<u8>),first:u64,start:u64,end:u64,
+    left_initial:S,right_initial:S,read_left:R,read_right:Q,apply_left:A,apply_right:B,
+    related:spec_fn(S,S)->bool,
+)
+    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        Q:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        A:Fn(S,T)->Result<S,E>, B:Fn(S,T)->Result<S,E>,
+    requires recovered_empty_commit(left,first,start,end,left_initial,read_left,apply_left),
+        recovered_empty_commit(right,first,start,end,right_initial,read_right,apply_right),
+        related(left_initial,right_initial),
+        forall|at:u64,l:(T,u64,u64),r:(T,u64,u64)|
+            #[trigger] prefix_row(read_left,at,start,l)
+            && #[trigger] prefix_row(read_right,at,start,r) ==> l==r,
+        forall|l:S,r:S,row:T,after_left:S,after_right:S| related(l,r)
+            && #[trigger] prefix_apply(apply_left,l,row,after_left)
+            && #[trigger] prefix_apply(apply_right,r,row,after_right)
+            ==> related(after_left,after_right),
+    ensures left.1==right.1, related(left.0,right.0), left.2@==right.2@,
+{
+    reveal(recovered_empty_commit);
+    let left_trace=choose|trace:Seq<(u64,u64,S)>|
+        #[trigger] prefix_trace(trace,first,left_initial,start,read_left,apply_left)
+        && trace.last().0==start && trace.last().2==left.0
+        && left.1.1 as int==(if trace.last().1==u64::MAX {u64::MAX as int} else {trace.last().1 as int+1});
+    let right_trace=choose|trace:Seq<(u64,u64,S)>|
+        #[trigger] prefix_trace(trace,first,right_initial,start,read_right,apply_right)
+        && trace.last().0==start && trace.last().2==right.0
+        && right.1.1 as int==(if trace.last().1==u64::MAX {u64::MAX as int} else {trace.last().1 as int+1});
+    empty_commit_recoveries_agree(left_trace,right_trace,first,start,end,left_initial,right_initial,
+        left.0,right.0,left.1,right.1,read_left,read_right,apply_left,apply_right,related);
+    assert(left.2@ =~= right.2@);
 }
 
 /// A successfully applied retained paged snapshot came from the same

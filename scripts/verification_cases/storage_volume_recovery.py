@@ -781,6 +781,15 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume retained empty commit outcomes drop the matching record premise",
+        Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
+        lambda s: replace_once(
+            s,
+            "            && #[trigger] prefix_row(read_right,at,start,r) ==> l==r,",
+            "            && #[trigger] prefix_row(read_right,at,start,r) ==> l.1==r.1,",
+        ),
+    )
+    yield (
         "volume empty commit comparison permits a different recovered extent end",
         Path("crates/astrid-storage/src/volume/hosted/footer/prefix.rs"),
         lambda s: replace_once(s, "        left_frontier.0==record_end, right_frontier.0==record_end,",

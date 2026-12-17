@@ -300,7 +300,7 @@ proof fn related_prefix_step<T,S,E,R,Q,A,B>(
 
 /// Compare the successful empty-marker outcomes after independent prefix
 /// replays. The marker advances the frontier while retaining each prior state.
-proof fn empty_commit_recoveries_agree<T,S,E,R,Q,A,B>(
+pub(in super::super) proof fn empty_commit_recoveries_agree<T,S,E,R,Q,A,B>(
     left:Seq<(u64,u64,S)>,right:Seq<(u64,u64,S)>,first:u64,start:u64,record_end:u64,
     left_initial:S,right_initial:S,left_state:S,right_state:S,
     left_frontier:(u64,u64),right_frontier:(u64,u64),
