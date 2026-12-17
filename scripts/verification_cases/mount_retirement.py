@@ -109,6 +109,15 @@ def defects():
             ),
         ),
         (
+            "watermark CAS acknowledges a changed row before publication",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "    let result = crate::mutation_ack::finish(matched, rows, changed,",
+                "    let result = crate::mutation_ack::finish(matched, rows, false,",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
