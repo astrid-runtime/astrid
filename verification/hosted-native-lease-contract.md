@@ -327,6 +327,17 @@ for the new ID succeeds. Both the production restart regression and the
 composed Verus consumer carry the ID returned in the retirement acknowledgement
 into the new kernel's management lookup. The Verus trace connects the
 empty-table check to refusal before publication.
+The native boot sequence acquires the home singleton, opens recovered
+storage and inspects retained process launch records before binding the
+local management endpoint. The OS can queue a connection before kernel
+assembly finishes. The shipped daemon claims the listener and starts its
+accept task only after the kernel has installed the fresh tables and returned.
+An integration test starts that binary twice and uses signed management
+ingress. It checks stale ID denial before the first mount issue and
+observes the old endpoint absent or stale. The replacement callback denies
+the retired credential and accepts its own. This exercises the Unix
+process-exit path after acknowledgement. The platform transport ordering,
+live retained providers and physical power-loss cuts require separate evidence.
 The same regression sends all ten supported callback operations using
 the old credential against the replacement listener over both wire
 versions. Each request returns the fixed unauthorized response. A composed

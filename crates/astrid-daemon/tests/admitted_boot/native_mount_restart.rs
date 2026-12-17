@@ -1,13 +1,20 @@
 //! Exercise the first mount management requests over the shipped daemon's local transport.
 
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use astrid_core::PrincipalId;
 use astrid_core::kernel_api::{AdminRequestKind, AdminResponseBody};
-use astrid_core::storage_filesystem::StorageMountLeaseV1;
+use astrid_core::local_transport::{self, ConnectOutcome};
+use astrid_core::storage_filesystem::{
+    STORAGE_FILESYSTEM_PROTOCOL_V1, StorageFilesystemOperationV1, StorageFilesystemOutcomeV1,
+    StorageFilesystemRequestV1, StorageFilesystemResponseV1, StorageMountLeaseV1,
+};
 use astrid_core::storage_provider::{StorageProviderAccessV1, StorageProviderViewV1};
 use astrid_uplink::AdminClient;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::native_device_fence::{
     kill_owned_daemon, save_device_profile, seed_identity, write_signing_key,
@@ -73,10 +80,14 @@ fn run_mount_client(home: &AstridHome, workspace: &Path, phase: &str) {
 async fn mount_client_child() {
     let owner = PrincipalId::new(PRINCIPAL).unwrap();
     let mut client = AdminClient::connect(owner.clone()).await.unwrap();
-    let receipt_path = Path::new("revoked-mount-id");
+    let lease_path = Path::new("retired-test-lease.json");
     match std::env::var(PHASE).unwrap().as_str() {
         "revoke" => {
             let lease = issue_mount(&mut client, owner.clone()).await;
+            assert!(matches!(
+                callback_sync(&lease, &lease.lease_token).await,
+                StorageFilesystemOutcomeV1::Success(_)
+            ));
             let mount_id = lease.mount_id;
             let response = client
                 .request(AdminRequestKind::StorageMountRevoke { mount_id })
@@ -84,13 +95,25 @@ async fn mount_client_child() {
                 .unwrap();
             assert!(matches!(response, AdminResponseBody::Success(value)
                 if value["mount_id"] == serde_json::json!(mount_id)));
-            std::fs::write(receipt_path, mount_id.to_string()).unwrap();
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(lease_path)
+                .unwrap();
+            serde_json::to_writer(file, &lease).unwrap();
         },
         "reopen" => {
-            let mount_id = std::fs::read_to_string(receipt_path)
-                .unwrap()
-                .parse()
-                .unwrap();
+            let retired: StorageMountLeaseV1 =
+                serde_json::from_reader(std::fs::File::open(lease_path).unwrap()).unwrap();
+            std::fs::remove_file(lease_path).unwrap();
+            let mount_id = retired.mount_id;
+            assert!(matches!(
+                local_transport::connect_outcome(&retired.callback_path)
+                    .await
+                    .unwrap(),
+                ConnectOutcome::Absent | ConnectOutcome::Stale
+            ));
             let missing = format!("storage mount lease {mount_id} was not found");
             for request in [
                 AdminRequestKind::StorageMountStatus { mount_id },
@@ -105,6 +128,14 @@ async fn mount_client_child() {
             }
             let fresh = issue_mount(&mut client, owner).await;
             assert_ne!(fresh.mount_id, mount_id);
+            assert!(matches!(
+                callback_sync(&fresh, &retired.lease_token).await,
+                StorageFilesystemOutcomeV1::Failure(error) if error.code == "unauthorized"
+            ));
+            assert!(matches!(
+                callback_sync(&fresh, &fresh.lease_token).await,
+                StorageFilesystemOutcomeV1::Success(_)
+            ));
             let mount_id = fresh.mount_id;
             assert!(matches!(
                 client.request(AdminRequestKind::StorageMountSync { mount_id }).await.unwrap(),
@@ -117,6 +148,34 @@ async fn mount_client_child() {
         },
         _ => panic!("unexpected mount client phase"),
     }
+}
+
+async fn callback_sync(lease: &StorageMountLeaseV1, token: &str) -> StorageFilesystemOutcomeV1 {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut stream = local_transport::connect(&lease.callback_path)
+            .await
+            .unwrap();
+        let request = StorageFilesystemRequestV1 {
+            protocol_version: STORAGE_FILESYSTEM_PROTOCOL_V1,
+            request_id: "restart-sync".to_owned(),
+            lease_token: token.to_owned(),
+            operation: StorageFilesystemOperationV1::Sync,
+        };
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let length = u32::try_from(bytes.len()).unwrap();
+        stream.write_all(&length.to_be_bytes()).await.unwrap();
+        stream.write_all(&bytes).await.unwrap();
+        let length = stream.read_u32().await.unwrap();
+        assert!(length <= 4096, "unexpected callback sync response size");
+        let mut body = vec![0; length as usize];
+        stream.read_exact(&mut body).await.unwrap();
+        let response: StorageFilesystemResponseV1 = serde_json::from_slice(&body).unwrap();
+        assert_eq!(response.protocol_version, request.protocol_version);
+        assert_eq!(response.request_id, request.request_id);
+        response.outcome
+    })
+    .await
+    .expect("mount callback must reply within five seconds")
 }
 
 async fn issue_mount(client: &mut AdminClient, owner: PrincipalId) -> StorageMountLeaseV1 {

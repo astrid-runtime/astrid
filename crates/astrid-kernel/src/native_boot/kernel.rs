@@ -134,10 +134,9 @@ impl Kernel {
         )
         .await?;
 
-        // Bind the secure Unix socket (the singleton lock is already held). The
-        // socket is bound here, but not yet listened on. The token is generated
-        // before any capsule can accept connections, preventing a race where a
-        // client connects before the token file exists.
+        // The singleton is held while the native transport binds the endpoint.
+        // The OS can queue connections here. No task accepts them until kernel
+        // assembly and token publication complete and the listener is claimed.
         let listener = socket::bind_listener(&home)?;
         // Record our PID immediately after acquiring the singleton lock, so the
         // PID on disk always belongs to the process that holds the state-db
