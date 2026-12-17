@@ -161,11 +161,24 @@ pub(super) fn persist_journal<S:JournalSink>(sink:&mut S,bytes:&[u8]) -> (out:Re
     sink.flush_batch()
 }
 
+/// Root offsets remain paired with the exact file or container flush that produced them.
+#[derive(Debug)]
+pub(super) struct RootBatch<C> {
+    flush: JournalFlush<C>,
+    rows: Vec<ArenaLocation>,
+}
+
+impl<C> RootBatch<C> {
+    pub(super) closed spec fn binding(&self) -> (JournalFlush<C>, Seq<ArenaLocation>) {
+        (self.flush,self.rows@)
+    }
+}
+
 /// Frame and flush the selected root payloads on one positioned journal handle.
 pub(super) fn persist_root_batch<'a,S,H,Error,Select>(
     sink:&mut S,payloads:&'a [&'a [u8]],magic:[u8;8],hash:H,
     buffers:(Vec<u8>,Vec<ArenaLocation>),map_error:Error,select:Select,
-) -> (out:Result<JournalFlush<S::Container>,<S as JournalSink>::Error>)
+) -> (out:Result<RootBatch<S::Container>,<S as JournalSink>::Error>)
     where S:JournalSink+BatchFile<Error=<S as JournalSink>::Error>,
         H:Fn([u8;8],u64,&[u8])->[u8;32]+Copy,
         Select:Fn(&'a &'a [u8])->&'a [u8],
@@ -182,32 +195,51 @@ pub(super) fn persist_root_batch<'a,S,H,Error,Select>(
         forall|i:int,body:&'a [u8]| 0<=i<payloads@.len()
             && #[trigger] select.ensures((&payloads@[i],),body) ==> body==payloads@[i],
         forall|e:BatchError<<S as JournalSink>::Error>| #[trigger] map_error.requires((e,)),
-    ensures out.is_ok() ==> final(sink).journal_target()==old(sink).journal_target()
-        && exists|encoded:Seq<u8>,rows:Seq<ArenaLocation>|
-            rows.len()==payloads@.len()
+    ensures out matches Ok(batch) ==> final(sink).journal_target()==old(sink).journal_target()
+        && exists|encoded:Seq<u8>|
+            batch.binding().1.len()==payloads@.len()
             && #[trigger] arena_frame::packed(payloads,select,hash,old(sink).image().len() as u64,
-                magic,FRAME_VERSION,Seq::empty(),encoded,rows)
-            && journal_completed(old(sink).journal_calls(),final(sink).journal_calls(),encoded,out)
-            && match out {
-                Ok(JournalFlush::StableFile) => final(sink).durable()==old(sink).pending()+encoded,
-                Ok(JournalFlush::AwaitingContainer(c)) =>
+                magic,FRAME_VERSION,Seq::empty(),encoded,batch.binding().1)
+            && journal_completed(old(sink).journal_calls(),final(sink).journal_calls(),encoded,Ok(batch.binding().0))
+            && match batch.binding().0 {
+                JournalFlush::StableFile => final(sink).durable()==old(sink).pending()+encoded,
+                JournalFlush::AwaitingContainer(c) =>
                     (c.container_id(),c.region_id())==old(sink).journal_target()
                     && c.journal_image()==old(sink).pending()+encoded,
-                Err(_) => false,
             },
 {
-    let (encoded,_rows)=match arena_frame::prepare_at_end(sink,payloads,select,hash,magic,FRAME_VERSION,buffers) {
+    let (encoded,rows)=match arena_frame::prepare_at_end(sink,payloads,select,hash,magic,FRAME_VERSION,buffers) {
         Ok(batch) => batch,
         Err(error) => return Err(map_error(error)),
     };
+    let ghost base = old(sink).image().len() as u64;
+    let ghost prior = old(sink).pending();
+    let ghost calls = old(sink).journal_calls();
+    let ghost target = old(sink).journal_target();
     let receipt=persist_journal(sink,&encoded);
+    let flush=receipt?;
+    let batch=RootBatch {flush,rows};
     proof {
-        if receipt.is_ok() {
-            assert(arena_frame::packed(payloads,select,hash,old(sink).image().len() as u64,
-                magic,FRAME_VERSION,Seq::empty(),encoded@,_rows@));
-        }
+        assert(batch.binding()==(flush,rows@));
+        assert(sink.journal_target()==target);
+        assert(batch.binding().1.len()==payloads@.len());
+        assert(arena_frame::packed(payloads,select,hash,base,magic,FRAME_VERSION,Seq::empty(),encoded@,rows@));
+        assert(journal_completed(calls,sink.journal_calls(),encoded@,Ok(flush)));
+        assert(match flush {
+            JournalFlush::StableFile => sink.durable()==prior+encoded@,
+            JournalFlush::AwaitingContainer(c) =>
+                (c.container_id(),c.region_id())==target && c.journal_image()==prior+encoded@,
+        });
+        assert(exists|wire:Seq<u8>| #[trigger] arena_frame::packed(payloads,select,hash,base,
+            magic,FRAME_VERSION,Seq::empty(),wire,batch.binding().1)
+            && journal_completed(calls,sink.journal_calls(),wire,Ok(flush))
+            && match flush {
+                JournalFlush::StableFile => sink.durable()==prior+wire,
+                JournalFlush::AwaitingContainer(c) =>
+                    (c.container_id(),c.region_id())==target && c.journal_image()==prior+wire,
+            });
     }
-    receipt
+    Ok(batch)
 }
 
 /// Publish the index before flushing the exact container retained by the root journal.
@@ -227,6 +259,27 @@ pub(super) fn finish_journal<C:JournalContainer,F:FnOnce()->Result<(),C::Error>>
         JournalFlush::StableFile=>Ok(None),
         JournalFlush::AwaitingContainer(mut c)=>{c.sync_container()?;Ok(Some(c))}
     }
+}
+
+/// Return the same framed positions only after index publication and the remaining media sync.
+pub(super) fn finish_root_batch<C:JournalContainer,F:FnOnce()->Result<(),C::Error>>(
+    batch:RootBatch<C>,advance:F,
+) -> (out:Result<(Vec<ArenaLocation>,Option<C>),C::Error>)
+    requires advance.requires(()),
+    ensures
+        out matches Ok((rows,stable)) ==> rows@==batch.binding().1 && advance.ensures((),Ok(()))
+            && match stable {
+                None => batch.binding().0 is StableFile,
+                Some(media) => batch.binding().0 matches JournalFlush::AwaitingContainer(submitted)
+                    && media.durable_image()==submitted.journal_image()
+                    && media.container_id()==submitted.container_id()
+                    && media.region_id()==submitted.region_id(),
+            },
+        out matches Err(error) ==> advance.ensures((),Err(error)) || (advance.ensures((),Ok(()))
+            && (batch.binding().0 matches JournalFlush::AwaitingContainer(c) && c.sync_failed(error))),
+{
+    let stable=finish_journal(batch.flush,advance)?;
+    Ok((batch.rows,stable))
 }
 
 /// `BufWriter::flush` writes pending bytes and flushes the underlying handle.

@@ -747,7 +747,7 @@ pub(in crate::engine::durable) use media::{DurableIo, File, StoreLock};
 #[derive(Debug)]
 enum CommitFrontier {
     Wal(Vec<wal::WalCommitDescriptor>),
-    Journal(frontier::JournalFlush<crate::volume::VolumeFile>),
+    Journal(frontier::RootBatch<crate::volume::VolumeFile>),
 }
 
 #[derive(Debug)]

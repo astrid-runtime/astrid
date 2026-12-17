@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "default root journal frontier drops its persisted frame positions",
+            Path("crates/astrid-storage/src/engine/durable/frontier.rs"),
+            lambda text: replace_once(
+                text,
+                "    Ok((batch.rows,stable))",
+                "    Ok((Vec::new(),stable))",
+            ),
+        ),
+        (
             "default root journal flush drops the framed root batch",
             Path("crates/astrid-storage/src/engine/durable/frontier.rs"),
             lambda text: replace_once(

@@ -627,7 +627,7 @@ where
                 Ok(Some(commits))
             },
             super::CommitFrontier::Journal(receipt) => {
-                super::frontier::finish_journal(receipt, || {
+                super::frontier::finish_root_batch(receipt, || {
                     self.advance_index_frontier(inner, arena_len)
                 })
                 .map(|_| None)
@@ -761,7 +761,7 @@ where
         &self,
         files: &mut DurableFiles,
         accepted: &[AcceptedCommit<P>],
-    ) -> Result<super::frontier::JournalFlush<crate::volume::VolumeFile>, DurableError> {
+    ) -> Result<super::frontier::RootBatch<crate::volume::VolumeFile>, DurableError> {
         let journals =
             super::frontier::journals(accepted, |entry| entry.prepared.root.journal().as_slice());
         let publication_started = Instant::now();
