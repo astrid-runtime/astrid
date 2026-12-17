@@ -357,10 +357,7 @@ pub(super) fn resume_wal<S,E,End,Resize,Seek,Short>(
                 && resize.ensures((observed,offset),Ok(trimmed))
                 && seek.ensures((trimmed,offset),Err(error))),
 {
-    let (observed,len)=match end(sink) {
-        Ok(value)=>value,
-        Err(error)=>return Err(error),
-    };
+    let (observed,len)=end(sink)?;
     if len<offset {
         let error=short();
         assert(end.ensures((sink,),Ok((observed,len))));
