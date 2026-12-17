@@ -8,6 +8,13 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native mount ingress reads the listener without claiming it",
+            Path("crates/astrid-kernel/src/native_listener_claim.rs"),
+            lambda text: replace_once(
+                text, "    if claim() { read() } else { None }", "    read()",
+            ),
+        ),
+        (
             "WAL-recovered mount boot opens ingress with unchecked tables",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(

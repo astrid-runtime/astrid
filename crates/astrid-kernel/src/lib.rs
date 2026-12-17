@@ -104,6 +104,7 @@ mod legacy_migration_barrier;
 #[cfg(unix)]
 mod native_boot;
 mod native_input;
+mod native_listener_claim;
 mod principal_install_gate;
 mod runtime_work;
 mod session_close;
@@ -712,14 +713,14 @@ impl Kernel {
     /// plane.
     #[must_use]
     pub fn claim_native_uplink_listener(&self) -> Option<astrid_capsule::context::UplinkListener> {
-        if self
-            .native_uplink_owns_listener
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return None;
-        }
-        self.cli_socket_listener.clone()
+        native_listener_claim::claim_listener(
+            || {
+                self.native_uplink_owns_listener
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            },
+            || self.cli_socket_listener.clone(),
+        )
     }
 
     /// Astrid's authoritative human-to-fleet ownership store.
