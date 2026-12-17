@@ -301,6 +301,15 @@ def defects():
             ),
         ),
         (
+            "native checkpoint emitter admits a staged leaf with different rows",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_window.rs"),
+            lambda text: replace_once(
+                text,
+                "    if same_rows(&leaf.entries, rows) { Some(page) } else { None }",
+                "    Some(page)",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

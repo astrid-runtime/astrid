@@ -505,8 +505,17 @@ where
     }
 
     fn make_leaf_page(&mut self, entries: &[LeafEntry]) -> StorageResult<NodeHandle> {
-        let record = leaf_record(entries)?;
-        self.insert_node(&record)
+        super::checkpoint_window::emit_leaf(
+            self,
+            entries,
+            leaf_record,
+            |context: &mut Self, record| {
+                let leaf = context.insert_node(record)?;
+                Ok((context, leaf))
+            },
+            || StorageError::Internal("staged KV leaf does not match the encoded rows".to_owned()),
+        )
+        .map(|(_, leaf)| leaf)
     }
 
     fn make_branch_page(&mut self, children: &[ChildPointer]) -> StorageResult<NodeHandle> {

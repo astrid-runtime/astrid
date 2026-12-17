@@ -1,5 +1,8 @@
 //! Compare and join checkpoint leaf windows using their exact key and slot contents.
-use super::{checkpoint_entries::Row, checkpoint_value::ValueSlot, encoding};
+use super::{
+    checkpoint_descent::Loaded, checkpoint_entries::Row, checkpoint_page::Node,
+    checkpoint_value::ValueSlot, encoding,
+};
 use vstd::prelude::*;
 
 verus! {
@@ -72,6 +75,8 @@ pub(super) fn same_rows(left: &[Row], right: &[Row]) -> (same: bool)
     ensures same == (images(left@) == images(right@)),
 {
     if left.len() != right.len() {
+        assert(images(left@).len() == left.len());
+        assert(images(right@).len() == right.len());
         return false;
     }
     let mut index = 0;
@@ -92,6 +97,41 @@ pub(super) fn same_rows(left: &[Row], right: &[Row]) -> (same: bool)
     }
     assert(images(left@) =~= images(right@));
     true
+}
+
+
+/// Check the admitted handle before handing it back to page construction.
+pub(super) fn admit_leaf(rows: &[Row], page: Loaded) -> (out: Option<Loaded>)
+    ensures out matches Some(leaf) ==> leaf == page && leaf.node is Leaf
+        && images(leaf.node->Leaf_0.entries@) == images(rows@),
+        match page.node {
+        Node::Leaf(leaf) => out.is_some() == (images(leaf.entries@) == images(rows@)),
+        Node::Branch(_) => out.is_none(),
+    },
+{
+    let Node::Leaf(leaf) = &page.node else { return None; };
+    if same_rows(&leaf.entries, rows) { Some(page) } else { None }
+}
+
+/// Carry the same state through encoding, staging and admission.
+pub(super) fn emit_leaf<S, E, Encode, Admit>(
+    state: S, rows: &[Row], encode: Encode, admit: Admit, mismatch: impl FnOnce() -> E,
+) -> (out: Result<(S, Loaded), E>)
+    where Encode: FnOnce(&[Row]) -> Result<super::ObjectRecord, E>,
+        Admit: FnOnce(S, &super::ObjectRecord) -> Result<(S, Loaded), E>,
+    requires encode.requires((rows,)), mismatch.requires(()),
+        forall|record: &super::ObjectRecord| #[trigger] admit.requires((state, record)),
+    ensures out matches Ok((next, page)) ==> page.node is Leaf
+        && images(page.node->Leaf_0.entries@) == images(rows@)
+        && exists|record: &super::ObjectRecord, admitted: Loaded|
+            #[trigger] encode.ensures((rows,), Ok(*record))
+            && #[trigger] admit.ensures((state, record), Ok((next, admitted)))
+            && page == admitted,
+{
+    let record = encode(rows)?;
+    let (next, page) = admit(state, &record)?;
+    let admitted = admit_leaf(rows, page).ok_or_else(mismatch)?;
+    Ok((next, admitted))
 }
 
 }
