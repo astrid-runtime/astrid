@@ -21,7 +21,8 @@ from the seed through acknowledged WAL publication and retirement.
 Before publication it allows either complete root. From the publication
 marker forward it requires the successor and its referenced data,
 preserves the unrelated owner's root, and checks WAL retirement on
-two cold reopens. Each report names its scenario and hashes its
+two cold reopens. The second reopen rejects attempts by the volume opener to repair
+the footer and inspects the WAL length before engine assembly. Each report names its scenario and hashes its
 trace and executables. This supplies finite workload evidence for the
 recorded ext4 deployment.
 

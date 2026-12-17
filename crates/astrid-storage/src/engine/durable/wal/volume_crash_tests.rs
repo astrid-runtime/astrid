@@ -378,20 +378,39 @@ fn disabled_wal_volume_preserves_acknowledgements_across_append_prefixes() {
 fn hosted_default_journal_block_replay() {
     let path = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_VOLUME").unwrap();
     let path = std::path::Path::new(&path);
-    let phase = std::env::var("ASTRID_TEST_BLOCK_REPLAY_PHASE").unwrap();
-    if prepare_block_replay_phase(path, &phase) {
+    let requested_phase = std::env::var("ASTRID_TEST_BLOCK_REPLAY_PHASE").unwrap();
+    let (phase, settled) = requested_phase
+        .strip_suffix("-settled")
+        .filter(|phase| phase.starts_with("wal-"))
+        .map_or(
+            (
+                requested_phase.as_str(),
+                requested_phase == "reopen-settled",
+            ),
+            |phase| {
+                assert!(matches!(phase, "wal-during-publish" | "wal-after-publish"));
+                (phase, true)
+            },
+        );
+    if prepare_block_replay_phase(path, phase) {
         return;
     }
-    if phase == "reopen-settled" {
+    if settled {
         BEFORE_FOOTER_TEST_HOOK.set(Some(|_, _| {
-            panic!("settled reopen tried to repair the footer")
+            panic!("settled volume open tried to repair the footer")
         }));
     }
-    let volume = match phase.as_str() {
+    let volume = match phase {
         "before" | "during" | "after" | "reopen-settled" | "wal-during-publish"
         | "wal-after-publish" => HostedFileVolume::open_existing_canonical(path).unwrap(),
         _ => HostedFileVolume::open(path).unwrap(),
     };
+    if settled {
+        BEFORE_FOOTER_TEST_HOOK.set(None);
+        if phase.starts_with("wal-") {
+            assert_block_replay_wal_retired(volume.as_ref(), phase);
+        }
+    }
     let engine = DurableEngine::open_volume(
         volume.clone(),
         TestIdentity,
@@ -427,7 +446,7 @@ fn hosted_default_journal_block_replay() {
         commit: next_id,
     };
     let selected = engine.root(&owner).unwrap().unwrap();
-    match phase.as_str() {
+    match phase {
         "append" => {
             assert_eq!(selected, previous);
             assert_eq!(engine.commit(transaction).unwrap().root(), next);
@@ -458,17 +477,18 @@ fn hosted_default_journal_block_replay() {
         std::process::exit(PROCESS_CUT_EXIT);
     }
     if wal_replay {
-        match volume.region_len(&VolumeRegion::new(WAL_FILE).unwrap()) {
-            Ok(len) => assert_eq!(len, 0),
-            Err(error)
-                if phase == "wal-during-publish"
-                    && error.kind() == std::io::ErrorKind::NotFound => {},
-            Err(error) => panic!("read WAL after recovery: {error}"),
-        }
+        assert_block_replay_wal_retired(volume.as_ref(), phase);
     }
     volume.finish_canonical_recovery().unwrap();
-    if phase == "reopen-settled" {
-        BEFORE_FOOTER_TEST_HOOK.set(None);
+}
+
+#[cfg(unix)]
+fn assert_block_replay_wal_retired(volume: &dyn AstridVolume, phase: &str) {
+    match volume.region_len(&VolumeRegion::new(WAL_FILE).unwrap()) {
+        Ok(len) => assert_eq!(len, 0),
+        Err(error)
+            if phase == "wal-during-publish" && error.kind() == std::io::ErrorKind::NotFound => {},
+        Err(error) => panic!("read WAL after recovery: {error}"),
     }
 }
 
