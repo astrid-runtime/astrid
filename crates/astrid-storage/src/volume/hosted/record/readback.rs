@@ -5,9 +5,9 @@ use super::{
     write::{RecordPrefixWriter, write_buffered_record},
 };
 use crate::hosted_volume_footer::{
-    FlushState, apply_commit_payload, confirm_prepared, decode_fixed_record,
+    FlushState, ReplayObservation, apply_commit_payload, confirm_prepared, decode_fixed_record,
     empty_commit_recoveries_agree, prefix_apply, prefix_row, prefix_trace, read_fixed_record,
-    read_record_name, read_scan_payload,
+    read_record_name, read_scan_payload, replay_observation,
 };
 use crate::positional_read::Media;
 use crate::storage_fields;
@@ -22,6 +22,7 @@ struct RetainedRecord {
     operation:u8,
     logical_offset:u64,
     payload:Vec<u8>,
+    observation:Ghost<ReplayObservation>,
 }
 
 /// Read a complete retained record using the production positioned readers.
@@ -42,6 +43,14 @@ fn read_retained_record<M:Media,E,V>(
         && recovered.name@==name@ && recovered.start==start && recovered.sequence==sequence
         && recovered.operation==operation as u8 && recovered.logical_offset==logical
         && verify.ensures((&recovered.payload,),Ok(())),
+        out matches Some(recovered) ==> recovered.observation@==(ReplayObservation {
+            start,length:total,sequence,operation:operation as u8,logical_offset:logical,
+            checksum:checksum@,name:name@,
+            payload_span:crate::hosted_volume_footer::PayloadSpan {
+                offset:(start as int+75+name_len) as u64,length:payload_len,
+            },
+            payload:payload@,
+        }),
 {
     let Ok(fixed)=read_fixed_record(media,start) else { return None; };
     proof {
@@ -77,12 +86,14 @@ fn read_retained_record<M:Media,E,V>(
     assert(fields.0==sequence && fields.1==operation as u8 && fields.2==logical && fields.3@==checksum@);
     let Ok(recovered_name)=read_record_name(media,&span) else { return None; };
     assert(recovered_name@==name@);
-    let Ok(Some(recovered))=read_scan_payload(media,span.payload(),false,true,verify) else {
+    let body=span.payload();
+    let Ok(Some(recovered))=read_scan_payload(media,body,false,true,verify) else {
         return None;
     };
     if payload.is_empty() {
         assert(recovered@ =~= payload@);
     }
+    let ghost observation=replay_observation(span,fields,recovered_name@,body,recovered@);
     Some(RetainedRecord {
         start:span.start,
         name:recovered_name,
@@ -90,6 +101,7 @@ fn read_retained_record<M:Media,E,V>(
         operation:fields.1,
         logical_offset:fields.2,
         payload:recovered,
+        observation:Ghost(observation),
     })
 }
 

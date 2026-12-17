@@ -84,7 +84,7 @@ pub(in super::super) fn read_fixed_record<M:positional::Media>(
     Ok(fixed)
 }
 
-type RecordFields = (u64,u8,u64,[u8;32]);
+pub(in super::super) type RecordFields = (u64,u8,u64,[u8;32]);
 
 /// Decode the fixed header fields used by both normal open and the
 /// fallback scan from the same bytes used to derive the record span.
@@ -216,20 +216,20 @@ proof fn retained_authenticated_payloads_agree<L:positional::Media,R:positional:
 
 /// The decoded fields and authenticated bytes that determine journal replay.
 #[cfg(verus_keep_ghost)]
-struct ReplayObservation {
-    start:u64,
-    length:u64,
-    sequence:u64,
-    operation:u8,
-    logical_offset:u64,
-    checksum:Seq<u8>,
-    name:Seq<u8>,
-    payload_span:PayloadSpan,
-    payload:Seq<u8>,
+pub(in super::super) struct ReplayObservation {
+    pub(in super::super) start:u64,
+    pub(in super::super) length:u64,
+    pub(in super::super) sequence:u64,
+    pub(in super::super) operation:u8,
+    pub(in super::super) logical_offset:u64,
+    pub(in super::super) checksum:Seq<u8>,
+    pub(in super::super) name:Seq<u8>,
+    pub(in super::super) payload_span:PayloadSpan,
+    pub(in super::super) payload:Seq<u8>,
 }
 
 #[cfg(verus_keep_ghost)]
-spec fn replay_observation(
+pub(in super::super) open spec fn replay_observation(
     span:RecordSpan,fields:RecordFields,name:Seq<u8>,body:PayloadSpan,payload:Seq<u8>,
 ) -> ReplayObservation {
     ReplayObservation {

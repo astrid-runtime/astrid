@@ -274,7 +274,7 @@ def consumer_defects():
     yield (
         "volume retained record authenticates bytes at the header rather than the payload",
         Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
-        lambda s: replace_once(s, "read_scan_payload(media,span.payload(),false,true,verify)",
+        lambda s: replace_once(s, "read_scan_payload(media,body,false,true,verify)",
                                "read_scan_payload(media,crate::hosted_volume_footer::PayloadSpan {offset:start,length:payload_len},false,true,verify)"),
     )
     yield (
@@ -779,6 +779,14 @@ def consumer_defects():
         Path("crates/astrid-storage/src/volume/metadata_mutation.rs"),
         lambda s: replace_once(s, "            1=>Some(Self::Rename {source,destination}),",
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
+    )
+    yield (
+        "volume positioned buffered read attaches an unrelated payload span",
+        Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
+        lambda s: replace_once(
+            s, "let ghost observation=replay_observation(span,fields,recovered_name@,body,recovered@);",
+            "let ghost observation=replay_observation(span,fields,recovered_name@,crate::hosted_volume_footer::PayloadSpan {offset:0,length:body.length},recovered@);",
+        ),
     )
     yield (
         "volume buffered observation compares a different physical payload span",
