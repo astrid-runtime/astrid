@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume fallback decodes a commit snapshot at the wrong record offset",
+        Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
+        lambda s: replace_once(s, "*current=decode(bytes,offset,sequence)?;",
+                               "*current=decode(bytes,0,sequence)?;"),
+    )
+    yield (
         "volume retained commit readback substitutes a decoded logical offset",
         Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
         lambda s: replace_once(s, "logical_offset:fields.2,",

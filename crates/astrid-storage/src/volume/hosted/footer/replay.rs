@@ -36,6 +36,33 @@ pub(in super::super) fn apply_scan_record<S,H,P,E,L,A>(
     Ok((applied,super::advance_commit_frontier(committed,progress,is_commit),payload))
 }
 
+/// Empty commits retain the accumulated namespace. A snapshot decodes from
+/// its authenticated bytes at the exact Commit address and sequence.
+pub(in super::super) fn apply_commit_payload<S,E,D>(
+    current:&mut S,payload:Option<&[u8]>,offset:u64,sequence:u64,decode:D,
+) -> (out:Result<(),E>)
+    where D:FnOnce(&[u8],u64,u64)->Result<S,E>,
+    requires forall|bytes:&[u8]| payload==Some(bytes) && bytes.len()>0
+        ==> #[trigger] decode.requires((bytes,offset,sequence)),
+    ensures match payload {
+        None=>out==Ok(()) && *final(current)==*old(current),
+        Some(bytes)=>if bytes.len()==0 {
+            out==Ok(()) && *final(current)==*old(current)
+        } else {
+            match out {
+                Ok(())=>decode.ensures((bytes,offset,sequence),Ok(*final(current))),
+                Err(error)=>*final(current)==*old(current)
+                    && decode.ensures((bytes,offset,sequence),Err(error)),
+            }
+        },
+    },
+{
+    let Some(bytes)=payload else { return Ok(()); };
+    if bytes.is_empty() { return Ok(()); }
+    *current=decode(bytes,offset,sequence)?;
+    Ok(())
+}
+
 pub(in super::super) enum TailReplayError<E> { Record(E), Commit, Boundary }
 
 pub(in super::super) enum CheckpointTailError<E> {

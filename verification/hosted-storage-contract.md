@@ -137,7 +137,10 @@ The shared Commit boundary check admits the Commit tag, canonical
 region name and zero logical offset. Native fallback application and
 checkpoint selection use this same check. The retained record proof
 applies it to the decoded identity from the same readback that returned
-the authenticated payload. An applied Commit installs
+the authenticated payload. A checked fallback Commit application keeps
+the current namespace for an empty Commit. For a nonempty snapshot it
+passes the exact bytes, record offset and sequence to the checkpoint
+decoder and installs only a successful result. An applied Commit installs
 its exact end and sequence. For a contiguous
 successful trace ending in that Commit, the checked composition preserves
 the exact payload and private-state transition at each step and identifies

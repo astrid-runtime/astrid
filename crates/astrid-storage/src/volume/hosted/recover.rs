@@ -386,18 +386,18 @@ fn apply_record(
             ) {
                 return Err(invalid_transition("invalid volume commit boundary"));
             }
-            if let Some(payload) = payload.filter(|payload| !payload.is_empty()) {
-                if index::checkpoint_format(payload) == CheckpointFormat::Paged {
-                    *regions = index::decode_checkpoint(
-                        file,
-                        payload,
-                        header_start(header)?,
-                        header.sequence,
-                    )?;
-                } else {
-                    *regions = snapshot::decode_region_snapshot(payload, header_start(header)?)?;
-                }
-            }
+            let offset = if payload.is_some_and(|bytes| !bytes.is_empty()) {
+                header_start(header)?
+            } else {
+                0
+            };
+            footer::apply_commit_payload(
+                regions,
+                payload,
+                offset,
+                header.sequence,
+                |bytes, offset, sequence| index::decode_checkpoint(file, bytes, offset, sequence),
+            )?;
         },
         Operation::Write => apply_write_record(regions, header, payload, header.payload)?,
         Operation::Create => {
