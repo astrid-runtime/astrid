@@ -80,7 +80,7 @@ fn hosted_volume_recovers_regions_without_host_directory_projection() {
 }
 
 #[test]
-fn legacy_empty_commit_recovers_without_hashing_write_payloads() {
+fn legacy_empty_commit_rejects_invalid_write_checksum() {
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("astrid.volume");
     std::fs::write(&path, VOLUME_MAGIC).unwrap();
@@ -98,14 +98,12 @@ fn legacy_empty_commit_recovers_without_hashing_write_payloads() {
     let create_length = u64::from_le_bytes(bytes[16..24].try_into().unwrap());
     let write_offset = VOLUME_MAGIC.len() as u64 + create_length;
     bytes[usize::try_from(write_offset).unwrap() + 43] ^= 0x80;
-    std::fs::write(&path, bytes).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
 
-    let volume = HostedFileVolume::open(&path).unwrap();
-    let mut recovered = [0_u8; 6];
-    volume
-        .read_region_at(&VolumeRegion::new("objects").unwrap(), 0, &mut recovered)
-        .unwrap();
-    assert_eq!(&recovered, b"legacy");
+    let error = HostedFileVolume::open(&path).expect_err("legacy write must authenticate");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("checksum"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }
 
 #[test]

@@ -400,6 +400,43 @@ fn sparse_tail_rejects_corrupt_write_header_checksum_and_payload() {
 }
 
 #[test]
+fn fallback_requires_integrity_of_committed_write_records() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().join("writer.volume");
+    std::fs::write(&path, VOLUME_MAGIC).unwrap();
+    append_legacy_record(&path, 1, Operation::Create, b"objects", 0, &[]);
+    append_legacy_record(&path, 2, Operation::Write, b"objects", 0, b"value");
+    append_legacy_record(
+        &path,
+        3,
+        Operation::Commit,
+        COMMIT_REGION.as_bytes(),
+        0,
+        &[],
+    );
+    let mut bytes = std::fs::read(&path).unwrap();
+    let recovered = HostedFileVolume::open(&path).unwrap();
+    let region = VolumeRegion::new("objects").unwrap();
+    let mut contents = [0; 5];
+    assert_eq!(
+        recovered.read_region_at(&region, 0, &mut contents).unwrap(),
+        5
+    );
+    assert_eq!(&contents, b"value");
+    drop(recovered);
+
+    let damaged = temporary.path().join("damaged.volume");
+    let write_payload = VOLUME_MAGIC.len() + 2 * (RECORD_FIXED_BYTES + b"objects".len());
+    assert_eq!(&bytes[write_payload..write_payload + 5], b"value");
+    bytes[write_payload] ^= 1;
+    std::fs::write(&damaged, &bytes).unwrap();
+    let error = HostedFileVolume::open(&damaged).expect_err("committed write must authenticate");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("checksum"), "{error}");
+    assert_eq!(std::fs::read(&damaged).unwrap(), bytes);
+}
+
+#[test]
 fn fallback_recovery_does_not_clone_all_extents_at_every_commit() {
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("astrid.volume");
