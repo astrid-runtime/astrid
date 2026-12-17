@@ -158,6 +158,33 @@ fn poll_native_mount_sync_reply(
     (result, pending)
 }
 
+/// Offer bytes from the same serialized receipt only through an authorized
+/// poll. Later acceptance and write progress belong to the frame writer.
+fn offer_native_mount_sync_frame<'a, Encode>(
+    receipt: Option<u64>, scope_live: bool, device_live: bool,
+    prefix: &'a [u8; 4], body: &'a [u8], header_written: bool, encode: Encode,
+) -> (offer: Option<&'a [u8]>)
+    where Encode: FnOnce(u64) -> &'a [u8],
+    requires scope_live && device_live ==> match receipt {
+        Some(id) => encode.requires((id,)) &&
+            forall|bytes: &'a [u8]| #[trigger] encode.ensures((id,), bytes) ==> bytes@ == body@,
+        None => true,
+    },
+    ensures offer.is_some() == (receipt.is_some() && scope_live && device_live),
+        offer matches Some(bytes) ==> bytes@ == if header_written { body@ } else { prefix@ },
+{
+    let id = poll_native_mount_sync_reply(receipt, scope_live, device_live).0?;
+    let encoded = encode(id);
+    assert(encoded@ == body@);
+    let mut frame = crate::native_frame_segments::FrameSegments::new(prefix, encoded);
+    if header_written {
+        let accepted = frame.accept(4);
+        assert(accepted);
+        assert((prefix@ + body@).skip(4) =~= body@);
+    }
+    Some(frame.next())
+}
+
 /// Matching a ticket is insufficient when its request owner is another socket.
 fn different_owner_refused(
     topic: &[u8], principal: &[u8], uid: &[u8; 32],

@@ -68,9 +68,16 @@ impl<'a> FrameSegments<'a> {
     }
 
     pub(super) fn new(prefix: &'a [u8; 4], body: &'a [u8]) -> (frame: Self)
-        ensures frame.remaining() == prefix@ + body@,
+        ensures
+            frame.remaining() == prefix@ + body@,
+            frame.prefix_remaining() == 4,
+            frame.offered() == 4,
     {
         Self { prefix: prefix.as_slice(), body }
+    }
+
+    pub(super) closed spec fn prefix_remaining(&self) -> nat {
+        self.prefix@.len()
     }
 
     pub(super) closed spec fn offered(&self) -> nat {
@@ -91,6 +98,8 @@ impl<'a> FrameSegments<'a> {
     pub(super) fn accept(&mut self, count: usize) -> (ok: bool)
         ensures
             ok == (0 < count <= old(self).offered()),
+            ok && count == old(self).prefix_remaining() ==>
+                final(self).offered() == final(self).remaining().len(),
             final(self).remaining() == if ok { old(self).remaining().skip(count as int) }
                 else { old(self).remaining() },
     {
