@@ -207,4 +207,50 @@ proof fn recovered_mount_endpoint_differs<Endpoint>(
 {
 }
 
+// Represent the 22 URL-safe base64 indices for a 16-byte UUID. The
+// first 20 indices consume 120 bits, and the final two consume the
+// remaining byte followed by four fixed zero bits.
+fn fskit_uuid_sextet_payload(id: u128) -> (payload: (u128, u16))
+    ensures
+        payload.0 == id >> 8,
+        payload.1 < 4096,
+        (payload.0 << 8) | ((payload.1 >> 4) as u128) == id,
+{
+    let first = id >> 8;
+    let last = ((id & 0xff) as u16) << 4;
+    assert((first << 8) | ((last >> 4) as u128) == id && last < 4096)
+        by (bit_vector) requires
+            first == id >> 8,
+            last == (((id & 0xff) as u16) << 4),
+    ;
+    (first, last)
+}
+
+// Each alphabet range is disjoint and preserves the index within it.
+fn fskit_url_safe_symbol(index: u8) -> (symbol: u8)
+    requires index < 64,
+    ensures
+        index < 26 ==> symbol == 65 + index,
+        26 <= index < 52 ==> symbol == 97 + (index - 26),
+        52 <= index < 62 ==> symbol == 48 + (index - 52),
+        index == 62 ==> symbol == 45,
+        index == 63 ==> symbol == 95,
+{
+    if index < 26 { b'A' + index }
+    else if index < 52 { b'a' + (index - 26) }
+    else if index < 62 { b'0' + (index - 52) }
+    else if index == 62 { b'-' }
+    else { b'_' }
+}
+
+proof fn same_fskit_sextet_payload_has_same_uuid(
+    a: u128, b: u128, first: u128, last: u16,
+)
+    requires
+        (first << 8) | ((last >> 4) as u128) == a,
+        (first << 8) | ((last >> 4) as u128) == b,
+    ensures a == b,
+{
+}
+
 }

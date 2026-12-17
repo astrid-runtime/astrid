@@ -8,6 +8,11 @@ from .common import replace_once
 def defects():
     return [
         (
+            "FSKit callback name drops the UUID suffix",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(text, "    (first, last)", "    (first, 0)"),
+        ),
+        (
             "mount endpoint resolution substitutes a different UUID",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
