@@ -7,6 +7,26 @@ from .common import LEASE_CALLBACK, replace_once
 
 def consumer_defects():
     yield (
+        "queued mount worker loses the no-effect guarantee after fresh admission refuses",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(
+            source,
+            "None => result.1.is_none(),",
+            "None => true,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
+        "mount sync loses the retained store and flush result",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(retained) => flush.ensures((retained, target), completion),",
+            "Some(_) => true,",
+        ),
+        Path("verification/hosted_mount_sync_worker.rs"),
+    )
+    yield (
         "journal commit evidence drops the written payload",
         Path("verification/hosted_acknowledged_root.rs"),
         lambda source: replace_once(

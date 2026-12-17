@@ -923,6 +923,7 @@ mod runtime_work_state;
 mod session_close;
 mod hosted_mount_retirement_receipts;
 mod hosted_runtime_work;
+mod hosted_mount_sync_worker;
 mod hosted_runtime_work_diagnostic;
 mod hosted_sync_drain_trace;
 mod hosted_mount_reply_progress;

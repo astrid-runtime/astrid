@@ -1,0 +1,129 @@
+//! Administrative mount sync across queued cancellation and revocation.
+use crate::hosted_runtime_work::{
+    cancelled_mount_waiter_keeps_queued_admission, finish_admitted_mount_effect,
+    refuse_queued_mount_effect,
+};
+use crate::runtime_work_state::State;
+use vstd::prelude::*;
+
+verus! {
+
+// A successful receipt requires the flush of the selected backing's store.
+fn mount_sync_receipt_requires_retained_store(
+    id: u64, lease: &u64, target: u64, store: Option<&u64>, flushed: Result<(), u8>,
+) -> (receipt: Result<u64, u8>)
+    ensures receipt == match store {
+        Some(_) => match flushed { Ok(()) => Ok(id), Err(error) => Err(error) },
+        None => Err(0),
+    },
+{
+    crate::worker::sync_selected(id, lease, target, store,
+        |actual_target: u64, actual_store: Option<&u64>| -> (out: Result<(), u8>)
+            requires actual_target == target, actual_store == store,
+            ensures out == if store.is_some() { flushed } else { Err(0) },
+        {
+            crate::worker::flush_retained_store(actual_store, actual_target,
+                || -> (error: u8) ensures error == 0 { 0 },
+                |retained: &u64, selected: u64| -> (out: Result<(), u8>)
+                    requires Some(retained) == store, selected == target,
+                    ensures out == flushed,
+                { flushed },
+            )
+        },
+        |_| (),
+    )
+}
+
+// A cancelled administrative sync can still start its queued worker.
+// The original callback keeps the sealed gate occupied until that worker refuses.
+fn refuse_cancelled_queued_mount_sync<E, Notify, Flush>(
+    state: &mut State, peers: usize, id: u64, allocation: u64, guard: u64,
+    target: u64, backing: u64, stale: E, notify: Notify, flush: Flush,
+) -> (result: (Result<u64, E>, bool))
+    where E: Copy, Notify: FnOnce(), Flush: FnOnce(u64, u64) -> Result<(), E>,
+    requires
+        !old(state).parts().0,
+        old(state).parts().1 as int == peers as int + 1,
+        peers == 0 ==> notify.requires(()),
+        flush.requires((target, backing)),
+    ensures
+        result == (Err(stale), peers == 0),
+        final(state).parts() == (true, peers),
+        peers == 0 ==> notify.ensures((), ()),
+{
+    let (guard, (id, allocation, target, backing)) = cancelled_mount_waiter_keeps_queued_admission(
+        state, peers, (guard, (id, allocation, target, backing)), (),
+    );
+    let receipt = refuse_queued_mount_effect(
+        state, guard, allocation, (id, allocation, target, backing),
+        |_: &(), _: &(u64, u64), selected: (u64, u64, u64, u64)|
+            -> (out: Result<u64, E>)
+            requires selected == (id, allocation, target, backing),
+        {
+            crate::worker::sync_selected(selected.0, &selected.1, selected.2, selected.3,
+                flush, |_| ())
+        },
+    );
+    let released = state.release_and_notify(notify);
+    assert(released.is_some());
+    (receipt.unwrap_or(Err(stale)), state.observe_drain().is_some())
+}
+
+// Once sync has entered the effect gate, revocation must drain the
+// selected worker even if the requester can no longer receive its result.
+fn finish_sync_before_revocation_drain<E: Copy, Notify: FnOnce(), Complete: FnOnce(&u64)>(
+    state: &mut State, peers: usize, mount_id: u64, allocation: u64,
+    guard: u64, target: u64, store: Option<&u64>, missing: E, backend: Result<(), E>,
+    complete: Complete, notify: Notify,
+) -> (receipt: Result<u64, E>)
+    requires
+        peers as int + 2 <= usize::MAX,
+        !old(state).parts().0,
+        old(state).parts().1 as int == peers as int + 1,
+        store.is_some() && backend.is_ok() ==> complete.requires((&allocation,)),
+        peers == 0 ==> notify.requires(()),
+    ensures
+        final(state).parts() == (true, peers),
+        receipt == match store {
+            None => Err(missing),
+            Some(_) => match backend { Ok(()) => Ok(mount_id), Err(error) => Err(error) },
+        },
+        receipt == Ok(mount_id) ==> complete.ensures((&allocation,), ()),
+        peers == 0 ==> notify.ensures((), ()),
+{
+    let effect = (mount_id, allocation, target, store);
+    finish_admitted_mount_effect(
+        state, peers, guard, allocation, effect,
+        |_: &(), retained: &(u64, u64), selected: (u64, u64, u64, Option<&u64>)|
+            -> (result: Result<u64, E>)
+            requires *retained == (guard, allocation), selected == effect,
+            ensures
+                result == match store {
+                    None => Err(missing),
+                    Some(_) => match backend { Ok(()) => Ok(mount_id), Err(error) => Err(error) },
+                },
+                result == Ok(mount_id) ==> complete.ensures((&allocation,), ()),
+        {
+            crate::worker::sync_selected(
+                selected.0, &selected.1, selected.2, selected.3,
+                |selected_target: u64, selected_store: Option<&u64>| -> (flushed: Result<(), E>)
+                    requires selected_target == target, selected_store == store,
+                    ensures flushed == if store.is_some() { backend } else { Err(missing) },
+                {
+                    crate::worker::flush_retained_store(
+                        selected_store, selected_target,
+                        || -> (error: E) ensures error == missing { missing },
+                        |retained: &u64, actual_target: u64| -> (result: Result<(), E>)
+                            requires Some(retained) == store, actual_target == target,
+                            ensures result == backend,
+                        { backend },
+                    )
+                },
+                complete,
+            )
+        },
+        notify,
+    )
+}
+
+}

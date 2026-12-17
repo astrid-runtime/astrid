@@ -386,19 +386,7 @@ fn hosted_default_journal_block_replay() {
         run_explicit_flush_block_phase(path, phase, settled);
         return;
     }
-    let (phase, settled) = requested_phase
-        .strip_suffix("-settled")
-        .filter(|phase| phase.starts_with("wal-"))
-        .map_or(
-            (
-                requested_phase.as_str(),
-                requested_phase == "reopen-settled",
-            ),
-            |phase| {
-                assert!(matches!(phase, "wal-during-publish" | "wal-after-publish"));
-                (phase, true)
-            },
-        );
+    let (phase, settled) = journal_replay_reopen_phase(&requested_phase);
     if prepare_block_replay_phase(path, phase) {
         return;
     }
@@ -487,6 +475,20 @@ fn hosted_default_journal_block_replay() {
         assert_block_replay_wal_retired(volume.as_ref(), phase);
     }
     volume.finish_canonical_recovery().unwrap();
+}
+
+#[cfg(unix)]
+fn journal_replay_reopen_phase(requested_phase: &str) -> (&str, bool) {
+    requested_phase
+        .strip_suffix("-settled")
+        .filter(|phase| phase.starts_with("wal-"))
+        .map_or(
+            (requested_phase, requested_phase == "reopen-settled"),
+            |phase| {
+                assert!(matches!(phase, "wal-during-publish" | "wal-after-publish"));
+                (phase, true)
+            },
+        )
 }
 
 #[cfg(unix)]

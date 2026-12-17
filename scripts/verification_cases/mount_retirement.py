@@ -233,7 +233,7 @@ def defects():
         ),
         (
             "mount sync drain completes a different allocation",
-            Path("verification/hosted_runtime_work.rs"),
+            Path("verification/hosted_mount_sync_worker.rs"),
             lambda text: replace_once(
                 text,
                 "                selected.0, &selected.1, selected.2, selected.3,",
