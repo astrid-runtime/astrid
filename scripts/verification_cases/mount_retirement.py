@@ -184,6 +184,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint compaction skips the first decoded mutation in a delta",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_fold.rs"),
+            lambda text: replace_once(
+                text,
+                "    let mut iter = rows.into_iter();",
+                "    let mut iter = rows.into_iter();\n    let _ = iter.next();",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

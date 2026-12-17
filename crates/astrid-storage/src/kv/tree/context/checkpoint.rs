@@ -155,9 +155,7 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
                     ..
                 } => {
                     depth = depth.checked_add(1).ok_or_else(arithmetic_overflow)?;
-                    for mutation in mutations {
-                        super::super::checkpoint_fold::retain_latest(&mut updates, mutation.key, mutation.value);
-                    }
+                    super::super::checkpoint_fold::retain_delta(&mut updates, mutations);
                     cursor = previous;
                 },
             }
