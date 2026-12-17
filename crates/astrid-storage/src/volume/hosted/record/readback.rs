@@ -207,6 +207,55 @@ fn apply_retained_commit<M:Media,S,E,V,D>(
     Some((result,record.payload))
 }
 
+/// Apply a newly barriered Commit under either footer outcome. Derive the
+/// readback premise from the cut image and the exact emitted record.
+fn apply_barriered_commit<M:Media,S,E,V,D>(
+    current:&mut S,media:&M,start:u64,end:u64,total:u64,sequence:u64,name:&[u8],name_len:u16,
+    payload:&[u8],payload_len:u64,checksum:&[u8;32],name_limit:usize,verify:V,decode:D,
+    cut:Ghost<crate::hosted_volume_append_crash::AppendCut>,previous:Ghost<Seq<u8>>,footer:Ghost<Seq<u8>>,
+) -> (out:Option<(Result<(),E>,Vec<u8>)>)
+    where V:FnOnce(&Vec<u8>)->Result<(),E>, D:FnOnce(&[u8],u64,u64)->Result<S,E>,
+    requires name@==crate::hosted_volume_operation::COMMIT_REGION_BYTES@,
+        0<name_len<=name_limit, name_len==name.len(), payload_len==payload.len(),
+        total as int==75+name_len+payload_len, start as int+total==end,
+        forall|buf:Vec<u8>| buf.len()==payload.len() ==> #[trigger] verify.requires((&buf,)),
+        forall|bytes:&[u8]| bytes@==payload@ && bytes.len()>0
+            ==> #[trigger] decode.requires((bytes,start,sequence)),
+        !(cut@ is WritingRecord), start==previous@.len(), footer@.len()==crate::hosted_volume_footer::WIDTH,
+        exists|header:[u8;75]|
+            #[trigger] encode_record_fixed_header.ensures((total,sequence,Operation::Commit,name_len,0u64,payload_len,checksum),header)
+            && crate::hosted_volume_append_crash::retained_at_append_cut(
+                cut@,previous@,previous@+(header@+name@+payload@),footer@,media.image()),
+    ensures
+        out.is_none() ==> *final(current)==*old(current),
+        out matches Some((result,recovered)) ==> verify.ensures((&recovered,),Ok(()))
+            && recovered@==payload@
+            && (payload.len()==0 ==> result==Ok(()) && *final(current)==*old(current))
+            && (payload.len()>0 ==> exists|bytes:&[u8]|
+                #[trigger] decode.requires((bytes,start,sequence)) && bytes@==recovered@
+                && match result {
+                    Ok(())=>decode.ensures((bytes,start,sequence),Ok(*final(current))),
+                    Err(error)=>*final(current)==*old(current)
+                        && decode.ensures((bytes,start,sequence),Err(error)),
+                }),
+{
+    proof {
+        let header=choose|header:[u8;75]|
+            #[trigger] encode_record_fixed_header.ensures((total,sequence,Operation::Commit,name_len,0u64,payload_len,checksum),header)
+            && crate::hosted_volume_append_crash::retained_at_append_cut(
+                cut@,previous@,previous@+(header@+name@+payload@),footer@,media.image());
+        let record=header@+name@+payload@;
+        crate::hosted_volume_append_crash::append_cut_retains_positioned_record(
+            cut@,previous@,record,footer@,media.image(),start as int,record,
+        );
+        assert(exists|encoded:[u8;75]|
+            #[trigger] encode_record_fixed_header.ensures((total,sequence,Operation::Commit,name_len,0u64,payload_len,checksum),encoded)
+            && storage_fields::at(media.image(),start as int,encoded@+name@+payload@));
+    }
+    apply_retained_commit(current,media,start,end,total,sequence,name,name_len,payload,payload_len,
+        checksum,name_limit,verify,decode)
+}
+
 /// A successfully applied retained paged snapshot came from the same
 /// authenticated bytes and Commit boundary in both decoder stages.
 proof fn retained_paged_commit_uses_validated_catalogue<C,N,E,V,D,T,P>(

@@ -463,7 +463,10 @@ complete footer unless a later publication supersedes it. Under these
 retention premises, an exact positioned record in the prior committed
 prefix survives every append cut. The new record becomes available at its
 exact append address after the record barrier, even if the footer is absent
-or torn. For reclaim, the
+or torn. The retained Commit proof now derives its positioned record
+premise from that append cut and then calls authenticated readback and
+snapshot application. It does not require a readable footer for this
+specific record application. For reclaim, the
 separate obligation is preservation of one certified backing through the
 platform namespace changes. These obligations apply to the filesystem,
 mount configuration, backing device and cache in combination. Process-exit

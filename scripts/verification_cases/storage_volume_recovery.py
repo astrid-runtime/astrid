@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume retained Commit application drops the record barrier requirement",
+        Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
+        lambda s: replace_once(s, "        !(cut@ is WritingRecord), start==previous@.len(),",
+                               "        start==previous@.len(),"),
+    )
+    yield (
         "volume append cut claims that an unbarriered new record is retained",
         Path("verification/hosted_volume_append_crash.rs"),
         lambda s: replace_once(s,
