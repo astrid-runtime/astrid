@@ -439,4 +439,56 @@ fn boot_mount_volume_after_wal_checkpoint(
     )
 }
 
+// Retained WAL recovery and fresh mount authority must both finish
+// before the installed kernel can be handed to ingress.
+fn start_mount_ingress_after_wal_recovery<Kernel, Install, Start>(
+    volume: u64, replay: Result<(u64, Option<u64>), u8>, checkpoint: Result<u64, u8>,
+    pending: u64, live: u64, pending_empty: bool, live_empty: bool, tables_error: u8,
+    install: Install, start: Start,
+) -> (out: Result<Kernel, u8>)
+    where Install: FnOnce(((u64, u64, Option<u64>), (u64, u64))) -> Kernel,
+        Start: FnOnce(&Kernel),
+    requires
+        forall|state: u64, writer: Option<u64>|
+            #[trigger] install.requires((((volume, state, writer), (pending, live)),)),
+        forall|state: u64, writer: Option<u64>, installed: Kernel|
+            #[trigger] install.ensures((((volume, state, writer), (pending, live)),), installed)
+                ==> start.requires((&installed,)),
+    ensures
+        replay matches Err(error) ==> out == Err(error),
+        match (replay, checkpoint) {
+            (Ok((_, Some(_))), Err(error)) => out == Err(error),
+            _ => true,
+        },
+        out matches Ok(kernel) ==> {
+            &&& pending_empty && live_empty
+            &&& start.ensures((&kernel,), ())
+            &&& exists|state: u64, writer: Option<u64>|
+                #[trigger] install.ensures((((volume, state, writer), (pending, live)),), kernel)
+                && match replay {
+                    Err(_) => false,
+                    Ok((original, None)) => state == original && writer.is_none(),
+                    Ok((original, Some(_))) => checkpoint matches Ok(updated)
+                        && state == original && writer == Some(updated),
+                }
+        },
+{
+    let recovered = boot_mount_volume_after_wal_checkpoint(volume, replay, checkpoint)?;
+    let tables = crate::storage_lease_requester::confirm_fresh_tables(
+        pending, live,
+        |_: &u64| -> (empty: bool) ensures empty == pending_empty { pending_empty },
+        |_: &u64| -> (empty: bool) ensures empty == live_empty { live_empty },
+    ).ok_or(tables_error)?;
+    let result = crate::recovery_barrier::install_before_ready(Ok((recovered, tables)), install, start);
+    proof {
+        assert(tables == (pending, live));
+        assert(pending_empty && live_empty);
+        if let Ok(kernel) = &result {
+            assert(install.ensures(((recovered, tables),), *kernel));
+            assert(start.ensures((kernel,), ()));
+        }
+    }
+    result
+}
+
 }

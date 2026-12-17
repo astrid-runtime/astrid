@@ -8,6 +8,19 @@ from .common import replace_once
 def defects():
     return [
         (
+            "WAL-recovered mount boot opens ingress with unchecked tables",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "    let tables = crate::storage_lease_requester::confirm_fresh_tables(\n"
+                "        pending, live,\n"
+                "        |_: &u64| -> (empty: bool) ensures empty == pending_empty { pending_empty },\n"
+                "        |_: &u64| -> (empty: bool) ensures empty == live_empty { live_empty },\n"
+                "    ).ok_or(tables_error)?;",
+                "    let tables = (pending, live);",
+            ),
+        ),
+        (
             "mount boot publishes recovered state before checkpointing its WAL",
             Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
             lambda text: replace_once(
