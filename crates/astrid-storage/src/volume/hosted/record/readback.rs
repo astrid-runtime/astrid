@@ -433,7 +433,7 @@ fn recover_barriered_commit<M:Media,T,S,E,R,A,C,V,D>(
 proof fn retained_empty_commits_agree<T,S,E,R,Q,A,B>(
     left:(S,(u64,u64),Vec<u8>),right:(S,(u64,u64),Vec<u8>),first:u64,start:u64,end:u64,
     left_initial:S,right_initial:S,read_left:R,read_right:Q,apply_left:A,apply_right:B,
-    related:spec_fn(S,S)->bool,
+    related:spec_fn(S,S)->bool,record_matches:spec_fn(T,T)->bool,
 )
     where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
         Q:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
@@ -443,10 +443,11 @@ proof fn retained_empty_commits_agree<T,S,E,R,Q,A,B>(
         related(left_initial,right_initial),
         forall|at:u64,l:(T,u64,u64),r:(T,u64,u64)|
             #[trigger] prefix_row(read_left,at,start,l)
-            && #[trigger] prefix_row(read_right,at,start,r) ==> l==r,
-        forall|l:S,r:S,row:T,after_left:S,after_right:S| related(l,r)
-            && #[trigger] prefix_apply(apply_left,l,row,after_left)
-            && #[trigger] prefix_apply(apply_right,r,row,after_right)
+            && #[trigger] prefix_row(read_right,at,start,r) ==> l.1==r.1 && l.2==r.2 && record_matches(l.0,r.0),
+        forall|l:S,r:S,left_row:T,right_row:T,after_left:S,after_right:S| related(l,r)
+            && record_matches(left_row,right_row)
+            && #[trigger] prefix_apply(apply_left,l,left_row,after_left)
+            && #[trigger] prefix_apply(apply_right,r,right_row,after_right)
             ==> related(after_left,after_right),
     ensures left.1==right.1, related(left.0,right.0), left.2@==right.2@,
 {
@@ -460,7 +461,7 @@ proof fn retained_empty_commits_agree<T,S,E,R,Q,A,B>(
         && trace.last().0==start && trace.last().2==right.0
         && right.1.1 as int==(if trace.last().1==u64::MAX {u64::MAX as int} else {trace.last().1 as int+1});
     empty_commit_recoveries_agree(left_trace,right_trace,first,start,end,left_initial,right_initial,
-        left.0,right.0,left.1,right.1,read_left,read_right,apply_left,apply_right,related);
+        left.0,right.0,left.1,right.1,read_left,read_right,apply_left,apply_right,related,record_matches);
     assert(left.2@ =~= right.2@);
 }
 

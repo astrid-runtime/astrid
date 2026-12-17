@@ -785,7 +785,7 @@ def consumer_defects():
         Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
         lambda s: replace_once(
             s,
-            "            && #[trigger] prefix_row(read_right,at,start,r) ==> l==r,",
+            "            && #[trigger] prefix_row(read_right,at,start,r) ==> l.1==r.1 && l.2==r.2 && record_matches(l.0,r.0),",
             "            && #[trigger] prefix_row(read_right,at,start,r) ==> l.1==r.1,",
         ),
     )
