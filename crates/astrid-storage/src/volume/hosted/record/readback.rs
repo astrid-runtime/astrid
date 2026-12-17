@@ -256,6 +256,43 @@ fn apply_barriered_commit<M:Media,S,E,V,D>(
         checksum,name_limit,verify,decode)
 }
 
+/// Advance the committed frontier only after the barriered record's
+/// authenticated application succeeds at the scanner's checked end.
+fn publish_barriered_commit<M:Media,S,E,V,D>(
+    current:&mut S,media:&M,start:u64,end:u64,total:u64,sequence:u64,name:&[u8],name_len:u16,
+    payload:&[u8],payload_len:u64,checksum:&[u8;32],name_limit:usize,verify:V,decode:D,
+    cut:Ghost<crate::hosted_volume_append_crash::AppendCut>,previous:Ghost<Seq<u8>>,footer:Ghost<Seq<u8>>,
+    progress:&crate::hosted_volume_footer::RecordProgress,committed:(u64,u64),
+) -> (out:Result<Option<((u64,u64),Vec<u8>)>,E>)
+    where V:FnOnce(&Vec<u8>)->Result<(),E>, D:FnOnce(&[u8],u64,u64)->Result<S,E>,
+    requires name@==crate::hosted_volume_operation::COMMIT_REGION_BYTES@,
+        0<name_len<=name_limit, name_len==name.len(), payload_len==payload.len(),
+        total as int==75+name_len+payload_len, start as int+total==end,
+        progress.end==end, progress.sequence==sequence, committed.0<=start,
+        forall|buf:Vec<u8>| buf.len()==payload.len() ==> #[trigger] verify.requires((&buf,)),
+        forall|bytes:&[u8]| bytes@==payload@ && bytes.len()>0
+            ==> #[trigger] decode.requires((bytes,start,sequence)),
+        !(cut@ is WritingRecord), start==previous@.len(), footer@.len()==crate::hosted_volume_footer::WIDTH,
+        exists|header:[u8;75]|
+            #[trigger] encode_record_fixed_header.ensures((total,sequence,Operation::Commit,name_len,0u64,payload_len,checksum),header)
+            && crate::hosted_volume_append_crash::retained_at_append_cut(
+                cut@,previous@,previous@+(header@+name@+payload@),footer@,media.image()),
+    ensures
+        !(out matches Ok(Some(_))) ==> *final(current)==*old(current),
+        out matches Ok(Some((frontier,recovered))) ==> frontier==(end,sequence)
+            && recovered@==payload@ && verify.ensures((&recovered,),Ok(()))
+            && (payload.len()==0 ==> *final(current)==*old(current))
+            && (payload.len()>0 ==> exists|bytes:&[u8]|
+                #[trigger] decode.ensures((bytes,start,sequence),Ok(*final(current))) && bytes@==recovered@),
+{
+    let Some((result,recovered))=apply_barriered_commit(current,media,start,end,total,sequence,
+        name,name_len,payload,payload_len,checksum,name_limit,verify,decode,cut,previous,footer)
+    else { return Ok(None); };
+    result?;
+    let frontier=crate::hosted_volume_footer::advance_commit_frontier(committed,progress,true);
+    Ok(Some((frontier,recovered)))
+}
+
 /// A successfully applied retained paged snapshot came from the same
 /// authenticated bytes and Commit boundary in both decoder stages.
 proof fn retained_paged_commit_uses_validated_catalogue<C,N,E,V,D,T,P>(

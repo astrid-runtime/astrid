@@ -470,7 +470,10 @@ specific record application. If fallback has reached that record's start,
 the positioned fixed-header read drives its real record classification and
 advances the scanner to the emitted record end and sequence. The proof
 assumes successful I/O, an admissible frame and the scanner's arrival at
-that cursor. For reclaim, the
+that cursor. The composed Commit step advances the committed frontier to
+that checked end and sequence only after successful authentication and
+application. A missing record or failed application preserves the prior
+private namespace. For reclaim, the
 separate obligation is preservation of one certified backing through the
 platform namespace changes. These obligations apply to the filesystem,
 mount configuration, backing device and cache in combination. Process-exit
