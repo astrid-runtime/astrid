@@ -541,31 +541,31 @@ fn handle_bad_length(
 }
 
 fn read_record_payload(file: &File, header: &RecordHeader) -> io::Result<Option<Vec<u8>>> {
-    if header.operation == Operation::Write {
-        return Ok(None);
-    }
     let fits = if header.operation == Operation::Commit {
         header.payload.length <= MAX_COMMIT_SNAPSHOT_BYTES
     } else {
         metadata_payload_fits(header.payload.length)
     };
-    if !fits {
-        return Err(invalid_transition(
-            "Astrid volume metadata payload exceeds the recovery bound",
-        ));
-    }
-    footer::read_selected_payload(&HostedPositionalFile(file), header.payload, |payload| {
-        verify_record_checksum(header, payload)
-    })
-    .map(Some)
+    footer::read_scan_payload(
+        &HostedPositionalFile(file),
+        header.payload,
+        header.operation == Operation::Write,
+        fits,
+        |payload| verify_record_checksum(header, payload),
+    )
     .map_err(|error| match error {
-        footer::SelectedPayloadError::Length => {
+        footer::ScanPayloadError::Bound => {
+            invalid_transition("Astrid volume metadata payload exceeds the recovery bound")
+        },
+        footer::ScanPayloadError::Read(footer::SelectedPayloadError::Length) => {
             invalid_transition("volume metadata payload too large")
         },
-        footer::SelectedPayloadError::Read(footer::PayloadReadError::Read(error)) => {
-            read_error(error)
-        },
-        footer::SelectedPayloadError::Read(footer::PayloadReadError::Verify(error)) => error,
+        footer::ScanPayloadError::Read(footer::SelectedPayloadError::Read(
+            footer::PayloadReadError::Read(error),
+        )) => read_error(error),
+        footer::ScanPayloadError::Read(footer::SelectedPayloadError::Read(
+            footer::PayloadReadError::Verify(error),
+        )) => error,
     })
 }
 

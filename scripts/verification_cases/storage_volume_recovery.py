@@ -273,14 +273,20 @@ def consumer_defects():
     yield (
         "volume retained record authenticates bytes at the header rather than the payload",
         Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
-        lambda s: replace_once(s, "read_selected_payload(media,span.payload(),verify)",
-                               "read_selected_payload(media,crate::hosted_volume_footer::PayloadSpan {offset:start,length:payload_len},verify)"),
+        lambda s: replace_once(s, "read_scan_payload(media,span.payload(),false,true,verify)",
+                               "read_scan_payload(media,crate::hosted_volume_footer::PayloadSpan {offset:start,length:payload_len},false,true,verify)"),
     )
     yield (
         "volume footer crash retains only the pre-append record prefix",
         Path("verification/hosted_volume_append_crash.rs"),
         lambda s: replace_once(s, "AppendCut::WritingFooter=>retains_prefix(observed,records)",
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
+    )
+    yield (
+        "volume fallback omits the buffered payload of a metadata record",
+        Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+        lambda s: replace_once(s, "if streamed { return Ok(None); }",
+                               "if !streamed { return Ok(None); }"),
     )
     yield (
         "volume fallback trace ends without requiring a terminal commit",

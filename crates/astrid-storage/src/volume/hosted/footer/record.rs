@@ -210,6 +210,31 @@ pub(in super::super) fn read_selected_payload<M:positional::Media,E,V>(
     }
 }
 
+/// Select the bounded buffered payload for a scanned record. Streaming
+/// writes are checked separately by their application path.
+pub(in super::super) enum ScanPayloadError<I,E> { Bound, Read(SelectedPayloadError<I,E>) }
+
+pub(in super::super) fn read_scan_payload<M:positional::Media,E,V>(
+    media:&M,span:PayloadSpan,streamed:bool,fits:bool,verify:V,
+) -> (out:Result<Option<Vec<u8>>,ScanPayloadError<M::Error,E>>)
+    where V:FnOnce(&Vec<u8>)->Result<(),E>,
+    requires forall|buf:Vec<u8>| !streamed && fits && buf.len()==span.length
+        ==> #[trigger] verify.requires((&buf,)),
+    ensures
+        streamed ==> out==Ok(None),
+        !streamed && !fits ==> out==Err(ScanPayloadError::Bound),
+        out matches Ok(Some(bytes)) ==> !streamed && fits
+            && read_selected_payload.ensures((media,span,verify),Ok(bytes)),
+        !streamed && fits ==> !(out matches Ok(None)),
+{
+    if streamed { return Ok(None); }
+    if !fits { return Err(ScanPayloadError::Bound); }
+    match read_selected_payload(media,span,verify) {
+        Ok(bytes)=>Ok(Some(bytes)),
+        Err(error)=>Err(ScanPayloadError::Read(error)),
+    }
+}
+
 /// Read the exact declared payload from the retained media and release it only
 /// after the checksum callback sees those same bytes.
 pub(in super::super) fn read_checked_payload<M:positional::Media,E,V>(

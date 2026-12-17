@@ -13,8 +13,8 @@ use vstd::prelude::*;
 mod record;
 
 pub(super) use record::{
-    PayloadHash, PayloadReadError, PayloadSpan, RecordSpan, SelectedPayloadError,
-    decode_fixed_record, read_fixed_record, read_record_name, read_selected_payload,
+    PayloadHash, PayloadReadError, PayloadSpan, RecordSpan, ScanPayloadError, SelectedPayloadError,
+    decode_fixed_record, read_fixed_record, read_record_name, read_scan_payload,
     stream_payload_hash,
 };
 

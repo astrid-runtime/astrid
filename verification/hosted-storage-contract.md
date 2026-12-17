@@ -113,7 +113,10 @@ the expected sequence encoded at that cursor.
 Fallback header recovery passes the scanned header and private namespace
 to a checked load-and-apply step. It supplies the exact result of the
 payload loader to the application callback and returns it with the
-resulting namespace. A payload-read failure keeps the original namespace
+resulting namespace. The checked loader selects buffered reads for
+bounded metadata and commits and returns only the bytes authenticated at
+the selected physical interval. Write records are handled by the
+streaming checksum path during application. A payload-read failure keeps the original namespace
 for tail classification. An application failure aborts recovery. Only
 successful application advances the frontier.
 An applied Commit installs its exact end and sequence. For a contiguous
