@@ -781,6 +781,14 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume empty commit replay allows snapshot payloads into the tail",
+        Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
+        lambda s: replace_once(
+            s, "replay_authenticated_record(record,bounds,state,verify,load,apply)",
+            "replay_authenticated_record(record,TailRecordBounds {commits:false,..bounds},state,verify,load,apply)",
+        ),
+    )
+    yield (
         "volume metadata batch replay permits unrelated starting namespaces",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
         lambda s: replace_once(s, "        namespaces_agree(left[0],right[0]), 0<=index<left.len(),",

@@ -167,6 +167,35 @@ pub(in super::super) fn replay_authenticated_record<T,N,S,E,V,L,A>(
     Ok(AppliedRecord {end,sequence:bounds.sequence,state:result,payload:Ghost(payload),receipt:Ghost(receipt)})
 }
 
+/// Authenticate and advance an empty commit marker while retaining the
+/// exact private namespace accumulated by the preceding replay steps.
+#[cfg(verus_keep_ghost)]
+fn replay_empty_commit<T,N,S,E,V,L,D>(
+    record:&T,bounds:TailRecordBounds,state:N,verify:V,load:L,decode:D,
+) -> (out:Result<AppliedRecord<N,S>,AuthenticatedReplayError<E>>)
+    where V:FnOnce(&T)->Result<S,E>, L:FnOnce(&T)->Result<Option<Vec<u8>>,E>,
+        D:Fn(&[u8],u64,u64)->Result<N,E>+Copy,
+    requires bounds.commits, verify.requires((record,)), load.requires((record,)),
+        forall|bytes:&[u8]| #[trigger] decode.requires((bytes,bounds.offset,bounds.sequence)),
+    ensures out matches Ok(result) ==> result.state==state
+        && result.end as int==bounds.offset as int+bounds.length && result.end<=bounds.limit
+        && result.sequence==bounds.sequence
+        && verify.ensures((record,),Ok(result.receipt@))
+        && load.ensures((record,),Ok(result.payload@))
+        && match result.payload@ { Some(bytes)=>bytes.len()==0, None=>true },
+{
+    let apply=|current:N,_record:&T,_receipt:S,payload:Option<Vec<u8>>| -> (result:Result<N,E>)
+        ensures (match payload {Some(bytes)=>bytes.len()==0,None=>true})
+            ==> result==Ok(current),
+    {
+        let mut next=current;
+        let bytes=match &payload { Some(bytes)=>Some(bytes.as_slice()), None=>None };
+        apply_commit_payload(&mut next,bytes,bounds.offset,bounds.sequence,decode)?;
+        Ok(next)
+    };
+    replay_authenticated_record(record,bounds,state,verify,load,apply)
+}
+
 /// Carry the admitted footer's exact end and sequence through tail replay.
 pub(in super::super) fn finish_checkpoint<N,E,R>(
     boundary:&super::Boundary,length:u64,sequence:u64,state:N,replay:R,
