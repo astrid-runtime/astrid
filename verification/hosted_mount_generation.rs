@@ -122,6 +122,38 @@ proof fn recovered_mount_watermark_covers_acknowledged_row(
     }
 }
 
+// Carry the exact owner's installed root into the row read. The reader
+// supplies the projection and decoding contract for that root and key.
+fn read_recovered_mount_watermark<P: Ord, E, Read>(
+    recovered: &crate::hosted_recovered_roots::Loaded<P>,
+    system: &P, missing: E, read: Read,
+    Ghost(history_rows): Ghost<Map<crate::RootState, MountWatermark>>,
+) -> (out: Result<MountWatermark, E>)
+    where Read: FnOnce(crate::RootState) -> Result<MountWatermark, E>,
+    requires
+        vstd::std_specs::btree::btree_map_inv(&recovered.roots),
+        vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
+        recovered.roots@.dom() == recovered.history@.dom(),
+        forall|p: P| #[trigger] recovered.history@.contains_key(p)
+            ==> recovered.roots@[p] == recovered.history@[p].0,
+        recovered.history@.contains_key(*system) ==> {
+            let root = recovered.history@[*system].0;
+            &&& history_rows.contains_key(root)
+            &&& read.requires((root,))
+            &&& forall|row: MountWatermark| #[trigger] read.ensures((root,), Ok(row))
+                ==> row == history_rows[root]
+        },
+    ensures
+        !recovered.history@.contains_key(*system) ==> out == Err(missing),
+        out matches Ok(value) ==> {
+            &&& recovered.history@.contains_key(*system)
+            &&& value == history_rows[recovered.history@[*system].0]
+        },
+{
+    let root = *recovered.roots.get(system).ok_or(missing)?;
+    read(root)
+}
+
 fn reserve_observed_mount_watermark<E, Commit>(
     observed: MountWatermark, requested_namespace: u64, rejected: E, exhausted: E, commit: Commit,
 ) -> (out: Result<Option<(u64, u128)>, E>)

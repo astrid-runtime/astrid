@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount watermark read substitutes a different recovered root",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "    read(root)\n}",
+                "    read(crate::RootState { generation: crate::RootGeneration::new(0), ..root })\n}",
+            ),
+        ),
+        (
             "mount watermark recovery accepts a root before the acknowledged row",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
