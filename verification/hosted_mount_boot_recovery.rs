@@ -525,6 +525,7 @@ fn spawn_mount_ingress_with_boot_authority<K, Task, Start>(
     ensures
         boot matches Err(error) ==> out == Err(error),
         boot.is_ok() && (!claimed || listener.is_none()) ==> out == Err(missing),
+        boot.is_ok() && claimed && listener.is_some() ==> out.is_ok(),
         out matches Ok((task, selected)) ==> {
             &&& claimed
             &&& boot == Ok(selected@.0)
@@ -538,6 +539,45 @@ fn spawn_mount_ingress_with_boot_authority<K, Task, Start>(
     let task = start(kernel, endpoint);
     assert(start.ensures((selected, endpoint), task));
     Ok((task, Ghost((selected, endpoint))))
+}
+
+// The first sync dispatched for the retired ID must resolve against
+// the live table installed on the claimed kernel.
+fn first_retired_mount_sync_at_native_ingress<K, Table, Lease, TableOf, Lookup, Authorize, Live>(
+    boot: Result<K, u8>, claimed: bool, listener: Option<u64>, no_listener: u8,
+    retired_id: u64, missing: u8, stale: u8,
+    table_of: TableOf, lookup: Lookup, authorize: Authorize, live: Live,
+) -> (out: Result<Lease, u8>)
+    where TableOf: FnOnce(&K) -> Table, Lookup: FnOnce(&Table, &u64) -> Option<Lease>,
+        Authorize: FnOnce(Lease) -> Result<Lease, u8>, Live: FnOnce(&Lease) -> bool,
+    requires
+        forall|kernel: K| boot == Ok(kernel) ==> #[trigger] table_of.requires((&kernel,)),
+        forall|kernel: K, table: Table| boot == Ok(kernel)
+            && #[trigger] table_of.ensures((&kernel,), table) ==> lookup.requires((&table, &retired_id))
+                && (forall|lease: Lease| !#[trigger] lookup.ensures((&table, &retired_id), Some(lease))),
+    ensures
+        boot matches Err(error) ==> out == Err(error),
+        boot.is_ok() && (!claimed || listener.is_none()) ==> out == Err(no_listener),
+        boot.is_ok() && claimed && listener.is_some() ==> out == Err(missing),
+{
+    let (outcome, _) = spawn_mount_ingress_with_boot_authority(
+        boot, claimed, listener, no_listener,
+        |kernel: K, endpoint: u64| -> (result: Result<Lease, u8>)
+            requires boot == Ok(kernel), claimed, listener == Some(endpoint),
+            ensures result == Err(missing),
+        {
+            let table = table_of(&kernel);
+            let selected = crate::storage_lease_requester::resolve_from_live_table(
+                &table, &retired_id, lookup, authorize,
+            );
+            assert(selected == Ok(None));
+            crate::storage_lease_requester::require_live_entry(
+                selected, || -> (error: u8) ensures error == missing { missing },
+                stale, live,
+            )
+        },
+    )?;
+    outcome
 }
 
 }

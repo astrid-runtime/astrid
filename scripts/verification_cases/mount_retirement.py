@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "first native mount sync substitutes the request key after boot",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "                &table, &retired_id, lookup, authorize,",
+                "                &table, &0, lookup, authorize,",
+            ),
+        ),
+        (
             "native mount ingress starts with a different listener",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
