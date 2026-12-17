@@ -347,17 +347,46 @@ pub(super) fn resume_wal<S,E,End,Resize,Seek,Short>(
             && end.ensures((sink,),Ok((observed,len)))
             && resize.ensures((observed,offset),Ok(trimmed))
             && seek.ensures((trimmed,offset),Ok(ready)),
+        out matches Err(error) ==>
+            end.ensures((sink,),Err(error))
+            || (exists|observed:S,len:u64| end.ensures((sink,),Ok((observed,len)))
+                && (len<offset && short.ensures((),error)
+                    || len>=offset && resize.ensures((observed,offset),Err(error))))
+            || (exists|observed:S,trimmed:S,len:u64| len>=offset
+                && end.ensures((sink,),Ok((observed,len)))
+                && resize.ensures((observed,offset),Ok(trimmed))
+                && seek.ensures((trimmed,offset),Err(error))),
 {
-    let (observed,len)=end(sink)?;
-    if len<offset {return Err(short());}
-    let trimmed=resize(observed,offset)?;
-    let ready=seek(trimmed,offset)?;
+    let (observed,len)=match end(sink) {
+        Ok(value)=>value,
+        Err(error)=>return Err(error),
+    };
+    if len<offset {
+        let error=short();
+        assert(end.ensures((sink,),Ok((observed,len))));
+        return Err(error);
+    }
+    let trimmed=match resize(observed,offset) {
+        Ok(sink)=>sink,
+        Err(error)=>{
+            assert(end.ensures((sink,),Ok((observed,len))));
+            return Err(error);
+        },
+    };
     proof {
         assert(end.ensures((sink,),Ok((observed,len))));
         assert(resize.ensures((observed,offset),Ok(trimmed)));
-        assert(seek.ensures((trimmed,offset),Ok(ready)));
     }
-    Ok(ready)
+    match seek(trimmed,offset) {
+        Ok(ready)=>{
+            assert(seek.ensures((trimmed,offset),Ok(ready)));
+            Ok(ready)
+        },
+        Err(error)=>{
+            assert(seek.ensures((trimmed,offset),Err(error)));
+            Err(error)
+        },
+    }
 }
 
 pub(super) enum CheckpointError<E> { Truncate(E), Rewind(E), Sync(E) }

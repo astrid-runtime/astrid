@@ -848,7 +848,27 @@ def consumer_defects():
     yield (
         "WAL resume repositions at a different offset",
         frontier,
-        lambda s: replace_once(s, "let ready=seek(trimmed,offset)?;", "let ready=seek(trimmed,0)?;"),
+        lambda s: replace_once(s, "match seek(trimmed,offset) {", "match seek(trimmed,0) {"),
+        frontier,
+    )
+    yield (
+        "WAL resume reports success without repositioning",
+        frontier,
+        lambda s: replace_once(
+            s,
+            """    match seek(trimmed,offset) {
+        Ok(ready)=>{
+            assert(seek.ensures((trimmed,offset),Ok(ready)));
+            Ok(ready)
+        },
+        Err(error)=>{
+            assert(seek.ensures((trimmed,offset),Err(error)));
+            Err(error)
+        },
+    }
+""",
+            "    Ok(trimmed)\n",
+        ),
         frontier,
     )
     cold_snapshot = Path("verification/hosted_cold_snapshot.rs")
