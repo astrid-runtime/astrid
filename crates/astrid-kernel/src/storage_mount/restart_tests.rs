@@ -651,6 +651,25 @@ async fn reopen_mount_test_kernel(
     crate::test_kernel_with_home(home.clone()).await
 }
 
+fn retain_mount_manifest(old: &StorageMountLeaseV1, old_manifest: &Path) {
+    // Exercise retained provider metadata even when retirement removed it
+    // before the child exited. An interrupted drain can leave it in place.
+    match std::fs::read(old_manifest) {
+        Ok(bytes) => {
+            let retained: StorageMountLeaseV1 = serde_json::from_slice(&bytes).unwrap();
+            assert!(
+                &retained == old,
+                "the retained manifest must match the old lease"
+            );
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            astrid_core::platform_fs::ensure_private_directory(&old.resource_path).unwrap();
+            write_private_manifest(old_manifest, old).unwrap();
+        },
+        Err(error) => panic!("cannot read the retained mount manifest: {error}"),
+    }
+}
+
 async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode: BeforeExit) {
     let revoke = mode.retired();
     let root = tempfile::tempdir().unwrap();
@@ -662,22 +681,7 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
     #[cfg(unix)]
     let retained_projection = revoke.then(|| create_unreadable_projection(&home));
     if revoke {
-        // Exercise retained provider metadata even when retirement removed it
-        // before the child exited. An interrupted drain can leave it in place.
-        match std::fs::read(&old_manifest) {
-            Ok(bytes) => {
-                let retained: StorageMountLeaseV1 = serde_json::from_slice(&bytes).unwrap();
-                assert!(
-                    retained == old,
-                    "the retained manifest must match the old lease"
-                );
-            },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                astrid_core::platform_fs::ensure_private_directory(&old.resource_path).unwrap();
-                write_private_manifest(&old_manifest, &old).unwrap();
-            },
-            Err(error) => panic!("cannot read the retained mount manifest: {error}"),
-        }
+        retain_mount_manifest(&old, &old_manifest);
     }
     let kernel = reopen_mount_test_kernel(&home, root.path(), revoke).await;
     if !system && interrupt.is_empty() {
