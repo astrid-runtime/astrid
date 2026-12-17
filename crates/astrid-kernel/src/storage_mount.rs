@@ -445,13 +445,33 @@ pub(crate) async fn sync_lease(
 }
 
 /// Revoke one lease and drain accepted callbacks before cleanup.
+#[cfg(test)]
 pub(crate) async fn revoke_lease(
     kernel: &Kernel,
     caller: &PrincipalId,
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<(), String> {
-    let state = lookup_lease(kernel, caller, allow_cross_owner, mount_id)?
+    let requester = kernel.principal_directory.uid_for(caller).ok();
+    revoke_admitted_lease(kernel, caller, requester, allow_cross_owner, mount_id).await
+}
+
+/// Select a lease while the binding captured by management admission is current.
+pub(crate) async fn revoke_admitted_lease(
+    kernel: &Kernel,
+    caller: &PrincipalId,
+    requester: Option<astrid_core::PrincipalUid>,
+    allow_cross_owner: bool,
+    mount_id: StorageMountId,
+) -> Result<(), String> {
+    let state = kernel
+        .principal_directory
+        .with_alias_binding(caller, |live| {
+            if live != requester {
+                return Err("storage mount requester changed during authorization".to_owned());
+            }
+            select_lease(kernel, requester, allow_cross_owner, mount_id)
+        })?
         .ok_or_else(|| format!("storage mount lease {mount_id} was not found"))?;
     finish_revoke(kernel, state).await
 }
@@ -480,6 +500,16 @@ fn lookup_lease(
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<Option<Arc<StorageMountLeaseState>>, String> {
+    let requester = kernel.principal_directory.uid_for(caller).ok();
+    select_lease(kernel, requester, allow_cross_owner, mount_id)
+}
+
+fn select_lease(
+    kernel: &Kernel,
+    requester: Option<astrid_core::PrincipalUid>,
+    allow_cross_owner: bool,
+    mount_id: StorageMountId,
+) -> Result<Option<Arc<StorageMountLeaseState>>, String> {
     let Some(state) = kernel
         .storage_mounts
         .get(&mount_id)
@@ -487,7 +517,7 @@ fn lookup_lease(
     else {
         return Ok(None);
     };
-    if !allow_cross_owner && !state.is_owned_by(kernel.principal_directory.uid_for(caller).ok()) {
+    if !allow_cross_owner && !state.is_owned_by(requester) {
         return Err("storage mount lease belongs to another principal".to_owned());
     }
     Ok(Some(state))
