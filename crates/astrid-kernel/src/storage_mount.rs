@@ -63,7 +63,7 @@ use callback_frame::{CallbackRequest, CallbackResponse, response_v2};
 #[cfg(any(unix, windows))]
 use callback_frame::{read_request, write_response};
 use expiry::LeaseExpiry;
-use filesystem::{CallbackFilesystem, PrefixedFilesystem, execute_blocking};
+use filesystem::{PrefixedFilesystem, execute_blocking};
 use lease_token::{generate_lease_token, token_matches};
 #[cfg(any(unix, windows))]
 mod process_broker;

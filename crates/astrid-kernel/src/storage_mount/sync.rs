@@ -7,9 +7,10 @@ use astrid_core::storage_provider::StorageMountId;
 use astrid_core::{PrincipalId, PrincipalUid};
 use astrid_storage::{AstridFilesystem, WorkspaceBranchStore};
 
+use super::filesystem::{CallbackFilesystem, PrefixedFilesystem};
 #[cfg(test)]
 use super::pause_mutation_for_test;
-use super::{AcceptedCallback, PrefixedFilesystem, select_admitted_lease};
+use super::{AcceptedCallback, select_admitted_lease};
 use crate::Kernel;
 
 /// Flush one lease from the current test requester.
