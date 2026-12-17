@@ -1,6 +1,10 @@
 //! Compare durable roots by their generation and the full commit identity.
 use super::RootState;
+#[cfg(all(not(target_family = "wasm"), verus_keep_ghost))]
+use crate::commit_outcome::Acknowledged;
 use crate::engine::CommitOutcome;
+#[cfg(all(not(target_family = "wasm"), not(verus_keep_ghost)))]
+use crate::engine::commit_outcome::Acknowledged;
 use std::collections::{BTreeMap, BTreeSet};
 use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
@@ -517,6 +521,27 @@ impl<P:Ord+Clone> PreparedRoot<P,RootState> {
     {
         let (root,retired) = self.publish(writer,memo,visible);
         (CommitOutcome::published(root,objects_inserted),retired)
+    }
+
+    /// Keep this entry's publication descriptor beside the root installed for its owner.
+    pub(super) fn acknowledge<T,F,V,W>(&self,writer:&mut BTreeMap<P,RootState>,
+        objects_inserted:u64,publication:Option<W>,memo:F,visible:V) -> (out:(Acknowledged<W>,T))
+        where F:FnOnce(&BTreeMap<P,RootState>,&P,RootState)->T,V:FnOnce(&P,RootState,&T),
+        requires obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(), obeys_clone_eq::<P>(), btree_map_inv(old(writer)),
+            forall|w:&BTreeMap<P,RootState>| w@ == old(writer)@.insert(self.binding().0,self.binding().2)
+                ==> #[trigger] memo.requires((w,&self.binding().0,self.binding().2)),
+            forall|w:&BTreeMap<P,RootState>,t:&T| w@ == old(writer)@.insert(self.binding().0,self.binding().2) &&
+                #[trigger] memo.ensures((w,&self.binding().0,self.binding().2),*t)
+                ==> visible.requires((&self.binding().0,self.binding().2,t)),
+        ensures out.0.binding().0.binding() == (self.binding().2,objects_inserted),
+            out.0.binding().1 == publication, btree_map_inv(final(writer)),
+            final(writer)@ == old(writer)@.insert(self.binding().0, self.binding().2),
+            memo.ensures((&*final(writer),&self.binding().0,self.binding().2),out.1),
+            visible.ensures((&self.binding().0,self.binding().2,&out.1),()),
+    {
+        let (outcome,retired) = self.publish_outcome(writer,objects_inserted,memo,visible);
+        assert(outcome.binding() == (self.binding().2,objects_inserted));
+        (Acknowledged::new(outcome,publication),retired)
     }
 }
 

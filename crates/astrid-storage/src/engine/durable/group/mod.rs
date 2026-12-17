@@ -556,7 +556,8 @@ where
                     (inner, retired_projections, published_commits),
                     |(inner, retired_projections, published_commits),
                      (mut prepared, publication)| {
-                        let (outcome, retired) = self.publish_durable_root(inner, &mut prepared);
+                        let (acknowledged, retired) =
+                            self.publish_durable_root(inner, &mut prepared, publication);
                         retired_projections.extend(retired);
                         if let Some((id, payload)) = prepared.commit.take()
                             && let Some(location) = inner.index.get(&id).copied()
@@ -565,7 +566,7 @@ where
                             published_commits.insert(
                                 prepared.root.owner().clone(),
                                 PublishedCommitPayload {
-                                    root: outcome.root(),
+                                    root: acknowledged.outcome().root(),
                                     arena_generation: inner.arena_generation,
                                     location,
                                     payload,
@@ -574,7 +575,7 @@ where
                         }
                         (
                             (inner, retired_projections, published_commits),
-                            DurableAcknowledgement::new(outcome, publication),
+                            acknowledged,
                         )
                     },
                 );
@@ -594,11 +595,16 @@ where
         &self,
         inner: &mut DurableInner<P>,
         prepared: &mut Prepared<P>,
-    ) -> (CommitOutcome, Option<crate::kv::RetiredKvProjection>) {
+        publication: Option<super::wal::WalCommitDescriptor>,
+    ) -> (
+        DurableAcknowledgement,
+        Option<crate::kv::RetiredKvProjection>,
+    ) {
         inner.validated.extend(prepared.validated.iter().copied());
-        prepared.root.publish_outcome(
+        prepared.root.acknowledge(
             &mut inner.roots_by_principal,
             prepared.objects_inserted,
+            publication,
             |_, _, replacement| {
                 prepared
                     .kv_checkpoint_publication

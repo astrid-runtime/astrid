@@ -78,6 +78,10 @@ impl<W> Acknowledged<W> {
     pub(super) fn into_parts(self) -> (parts:(CommitOutcome, Option<W>))
         ensures parts == self.binding(),
     { (self.outcome,self.publication) }
+
+    pub(super) const fn outcome(&self) -> (out:CommitOutcome)
+        ensures out == self.binding().0,
+    { self.outcome }
 }
 
 }

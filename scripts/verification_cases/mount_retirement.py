@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "durable group acknowledgement drops the selected publication descriptor",
+            Path("crates/astrid-storage/src/engine/durable/root_transition.rs"),
+            lambda text: replace_once(
+                text,
+                "        (Acknowledged::new(outcome,publication),retired)",
+                "        (Acknowledged::new(outcome,None),retired)",
+            ),
+        ),
+        (
             "KV commit submission validates a receipt against its own commit instead of the requested commit",
             Path("crates/astrid-storage/src/kv/tree/commit_receipt.rs"),
             lambda text: replace_once(
