@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "content commit sealing drops the candidate references",
+            Path("verification/hosted_header_components.rs"),
+            lambda text: replace_once(
+                text,
+                "        let sorted = crate::commit_candidate::sort_metadata_references(refs);",
+                "        let sorted = crate::commit_candidate::sort_metadata_references(Vec::new());",
+            ),
+        ),
+        (
             "System content commit attaches its prior root instead of its staged state",
             Path("verification/hosted_header_components.rs"),
             lambda text: replace_once(

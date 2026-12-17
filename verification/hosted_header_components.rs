@@ -112,6 +112,51 @@ fn stage_content_candidate_with_kv<P,F:FnOnce(&crate::ObjectRecord)->ObjectId>(
     Ok(crate::commit_candidate::Candidate::new(owner,Some(expected),prior,state))
 }
 
+/// Seal the candidate using the production metadata sorter and stager.
+/// The staged commit retains every candidate reference, including state.
+fn seal_content_candidate<P,F:FnOnce(&crate::ObjectRecord)->ObjectId>(
+    candidate: crate::commit_candidate::Candidate<P>,
+    records: std::collections::BTreeMap<ObjectId,crate::ObjectRecord>,
+    version: crate::ObjectFormatVersion, identify: F,
+) -> (out: Result<(P,Option<RootState>,ObjectId,std::collections::BTreeMap<ObjectId,crate::ObjectRecord>),
+    crate::commit_candidate::MetadataError>)
+    requires
+        vstd::std_specs::btree::btree_map_inv(&records),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::laws_eq::obeys_concrete_eq::<crate::ObjectRecord>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectReference>(),
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok((owner,prior,id,staged)) ==> {
+        &&& owner == candidate.parts().0 && prior == candidate.parts().1
+        &&& staged@.contains_key(id)
+        &&& staged@[id].contents().0 == crate::ObjectKind::Commit
+        &&& staged@[id].contents().3.to_multiset() == candidate.parts().2@.to_multiset()
+        &&& forall|existing: ObjectId| #[trigger] records@.contains_key(existing)
+            ==> staged@.contains_key(existing) && staged@[existing] == records@[existing]
+    },
+{
+    let ghost before = records@;
+    candidate.seal(move |refs: Vec<ObjectReference>| -> (result: Result<
+        (ObjectId,std::collections::BTreeMap<ObjectId,crate::ObjectRecord>),
+        crate::commit_candidate::MetadataError>)
+        ensures result matches Ok((id,staged)) ==> {
+            &&& staged@.contains_key(id)
+            &&& staged@[id].contents().0 == crate::ObjectKind::Commit
+            &&& staged@[id].contents().3.to_multiset() == refs@.to_multiset()
+            &&& forall|existing: ObjectId| #[trigger] before.contains_key(existing)
+                ==> staged@.contains_key(existing) && staged@[existing] == before[existing]
+        },
+    {
+        let mut records = records;
+        let sorted = crate::commit_candidate::sort_metadata_references(refs);
+        let id = crate::commit_candidate::stage_metadata(
+            &mut records,crate::ObjectKind::Commit,version,sorted,identify,
+        )?;
+        Ok((id,records))
+    })
+}
+
 fn decode_one<P,C,E,F,Q>(owner:&P,root:RootState,refs:&[ObjectReference],catalog:F,charge:Q)
     -> (out:Result<c::Components<C>,c::Error<E>>)
     where F:Fn(&P,ObjectId,RootState)->Result<C,E>,Q:Fn(&P,c::Charge,&ObjectReference,RootState)->Result<u64,E>,
