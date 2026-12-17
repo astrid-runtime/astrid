@@ -322,4 +322,33 @@ pub(crate) proof fn equal_durable_fskit_names_have_equal_uuid(a: u128, b: u128, 
     ;
 }
 
+/// Validate the offered endpoint using the observation of that same path.
+pub(crate) fn verify_fskit_endpoint<P: ?Sized, E, Matches, Observe, PathError, SocketError>(
+    expected: &P, offered: &P, owner: u32, matches: Matches, observe: Observe,
+    wrong_path: PathError, wrong_socket: SocketError,
+) -> (result: Result<(), E>)
+    where Matches: FnOnce(&P, &P) -> bool,
+        Observe: FnOnce(&P) -> Result<(bool, u32, u32), E>,
+        PathError: FnOnce() -> E, SocketError: FnOnce() -> E,
+    requires
+        matches.requires((expected, offered)),
+        matches.ensures((expected, offered), true) ==> observe.requires((offered,)),
+        wrong_path.requires(()), wrong_socket.requires(()),
+    ensures
+        result.is_ok() ==> matches.ensures((expected, offered), true)
+            && observe.ensures((offered,), Ok((true, owner, 0o600))),
+        !matches.ensures((expected, offered), true) ==> result.is_err(),
+        result matches Err(error) ==> wrong_path.ensures((), error)
+            || wrong_socket.ensures((), error) || observe.ensures((offered,), Err(error)),
+{
+    if !matches(expected, offered) {
+        return Err(wrong_path());
+    }
+    let (socket, uid, mode) = observe(offered)?;
+    if !socket || uid != owner || mode != 0o600 {
+        return Err(wrong_socket());
+    }
+    Ok(())
+}
+
 }

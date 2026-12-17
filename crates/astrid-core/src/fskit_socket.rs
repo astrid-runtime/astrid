@@ -3,7 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::fskit_name::{fskit_durable_filename_bytes, fskit_uuid_filename_bytes};
+use crate::fskit_name::{
+    fskit_durable_filename_bytes, fskit_uuid_filename_bytes, verify_fskit_endpoint,
+};
 use crate::storage_provider::StorageMountId;
 #[cfg(test)]
 use base64::Engine as _;
@@ -71,17 +73,22 @@ pub fn validate_callback_path(mount_id: StorageMountId, path: &Path) -> Result<(
 
 fn validate_endpoint(expected: &Path, path: &Path) -> Result<(), String> {
     use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-    if path != expected {
-        return Err("FSKit callback path is not the managed mount endpoint".to_owned());
-    }
-    let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
-    if !metadata.file_type().is_socket()
-        || metadata.uid() != nix::unistd::getuid().as_raw()
-        || metadata.mode() & 0o777 != 0o600
-    {
-        return Err("FSKit callback endpoint must be an owner-private socket".to_owned());
-    }
-    Ok(())
+    verify_fskit_endpoint(
+        expected,
+        path,
+        nix::unistd::getuid().as_raw(),
+        |expected: &Path, path: &Path| path.as_os_str() == expected.as_os_str(),
+        |path: &Path| {
+            let metadata = std::fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+            Ok((
+                metadata.file_type().is_socket(),
+                metadata.uid(),
+                metadata.mode() & 0o777,
+            ))
+        },
+        || "FSKit callback path is not the managed mount endpoint".to_owned(),
+        || "FSKit callback endpoint must be an owner-private socket".to_owned(),
+    )
 }
 
 #[cfg(test)]
@@ -185,9 +192,12 @@ mod tests {
         };
         let root = tempfile::tempdir_in("/private/tmp").unwrap();
         let socket = root.path().join("socket");
+        let aliased_spelling = root.path().join("./socket");
         let _listener = UnixListener::bind(&socket).unwrap();
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(validate_endpoint(&socket, &socket).is_ok());
+        assert_eq!(socket, aliased_spelling);
+        assert!(validate_endpoint(&socket, &aliased_spelling).is_err());
         assert!(validate_endpoint(&root.path().join("wrong-mount"), &socket).is_err());
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
         assert!(validate_endpoint(&socket, &socket).is_err());

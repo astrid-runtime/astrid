@@ -8,6 +8,13 @@ from .common import replace_once
 def defects():
     return [
         (
+            "FSKit endpoint validation accepts another owner",
+            Path("crates/astrid-core/src/fskit_name.rs"),
+            lambda text: replace_once(
+                text, "if !socket || uid != owner || mode != 0o600", "if !socket || mode != 0o600",
+            ).replace("let (socket, uid, mode)", "let (socket, _uid, mode)", 1),
+        ),
+        (
             "replacement FSKit filename uses the retired UUID",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

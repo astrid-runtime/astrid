@@ -324,6 +324,15 @@ A retained legacy name has 22 bytes, preserving separation from a
 durable name in the same directory under ASCII case folding. The native
 adapter still has to bind the compared directory and name to the
 filesystem entry at bind, lookup and retirement.
+The FSKit provider's validation calls the checked gate with the path
+resolved for the lease UUID and the offered callback path. The gate
+requires a matching path and calls the native metadata adapter on the
+offered path. Success requires the observation to identify a socket
+owned by the current UID with mode 0600. The native adapter supplies
+exact path comparison and a non-following leaf metadata observation.
+These observations apply at validation. Persistent namespace identity
+and custody between validation, connection and retirement remain
+separate proof obligations.
 The restart test checks the successful management revoke response before
 exiting the old process.
 Its management fixture injects a registered device stamp at the management
