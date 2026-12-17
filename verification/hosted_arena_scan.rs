@@ -347,4 +347,26 @@ fn first_mount_lookup_from_reopened_volume<P, V, J, C, Pending, Table, K, L, E,
     Some(ready)
 }
 
+
+/// Publish mount ingress only on the kernel assembled from recovery and fresh authority.
+fn publish_recovered_mount_ingress<P, V, J, C, Tables, Kernel, E, Install, Start>(
+    recovery: Result<((VolumeRoots<P, V, J>, C), Tables), E>,
+    install: Install, start: Start,
+) -> (out: Result<Kernel, E>)
+    where Install: FnOnce(((VolumeRoots<P, V, J>, C), Tables)) -> Kernel,
+        Start: FnOnce(&Kernel),
+    requires
+        recovery matches Ok(input) ==> install.requires((input,)),
+        forall|input: ((VolumeRoots<P, V, J>, C), Tables), kernel: Kernel|
+            recovery == Ok(input) && #[trigger] install.ensures((input,), kernel)
+                ==> start.requires((&kernel,)),
+    ensures match recovery {
+        Err(error) => out == Err(error),
+        Ok(input) => out matches Ok(kernel)
+            && install.ensures((input,), kernel) && start.ensures((&kernel,), ()),
+    },
+{
+    crate::recovery_barrier::install_before_ready(recovery, install, start)
+}
+
 }

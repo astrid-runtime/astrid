@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount boot omits ingress start on the installed kernel",
+            Path("verification/hosted_arena_scan.rs"),
+            lambda text: replace_once(
+                text,
+                "    crate::recovery_barrier::install_before_ready(recovery, install, start)",
+                "    Ok(install(recovery?))",
+            ),
+        ),
+        (
             "paired recovery skips boot inspection",
             Path("verification/hosted_arena_scan.rs"),
             lambda text: replace_once(
