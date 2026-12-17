@@ -134,6 +134,35 @@ proof fn bounded_overlay_scan_covers(
         assert(selected[found].start==key);
     }
 }
+/// Derive completeness from the exact bounded iterator and the checked
+/// overlap filter, without asking the caller to supply filtered membership.
+proof fn exact_range_filter_covers_overlay(
+    map:Map<u64,Extent>,write:ReadExtent,source:Seq<ReadExtent>,observed:Seq<ReadExtent>,
+    selected:Seq<ReadExtent>,previous:int,first:u64,
+)
+    requires write.start<write.stop, -1<=previous<source.len(),
+        previous>=0 ==> source[previous].start<=write.start,
+        forall|i:int| previous<i<source.len() ==> (#[trigger] source[i]).start>write.start,
+        forall|i:int,j:int| 0<=i<j<source.len() ==> (#[trigger] source[i]).stop<=(#[trigger] source[j]).start,
+        first==if previous>=0 && source[previous].stop>write.start {source[previous].start} else {write.start},
+        forall|key:u64| #[trigger] map.contains_key(key) ==> exists|i:int|
+            0<=i<source.len() && (#[trigger] source[i]).start==key
+            && source[i].stop==map[key].logical_end && source[i].physical==map[key].physical_offset,
+        observed==source.filter(|row:ReadExtent| first<=row.start<write.stop),
+        selected==observed.filter(|row:ReadExtent| row.start<write.stop && write.start<row.stop),
+    ensures forall|key:u64| #[trigger] map.contains_key(key)
+        && key<write.stop && write.start<map[key].logical_end
+        ==> exists|i:int| 0<=i<selected.len() && (#[trigger] selected[i]).start==key,
+{
+    assert forall|i:int| 0<=i<source.len() && first<=(#[trigger] source[i]).start<write.stop
+        && source[i].stop>write.start implies selected.contains(source[i]) by {
+        source.lemma_filter_contains(|row:ReadExtent| first<=row.start<write.stop,i);
+        let at=choose|j:int| 0<=j<observed.len() && observed[j]==source[i];
+        observed.lemma_filter_contains(|row:ReadExtent| row.start<write.stop && write.start<row.stop,at);
+    }
+    bounded_overlay_scan_covers(map,write,source,selected,previous,first);
+}
+
 /// Fold the production filter over ordered range observations. It preserves
 /// the order and contains exactly those observed rows that overlap.
 fn collect_overlay_observations(observed:&[ReadExtent],write:ReadExtent)

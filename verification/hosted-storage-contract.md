@@ -54,7 +54,10 @@ predecessor, or at the write start otherwise, covers every overlapping row
 when the range adapter supplies all keys within those bounds. The production
 overwrite scan now uses the checked per-row overlap filter. Its proof
 composition preserves order and retains exactly the overlapping rows
-supplied by the range iterator. Filesystem and device fault testing can check a documented configuration and cut. The platform list alone does not establish those properties or supply independent rollback detection.
+supplied by the range iterator. The proof derives complete overlap
+membership by composing that exact filter with the inclusive lower and
+exclusive upper range projection. The pinned verifier's library model
+leaves native range enumeration as an adapter premise. Filesystem and device fault testing can check a documented configuration and cut. The platform list alone does not establish those properties or supply independent rollback detection.
 
 The restart proof distinguishes the two native recovery-promotion operations. Unix adds the active hard link while retaining the predecessor. The operation can return an error after the link succeeds if the parent sync fails. Windows moves the predecessor to the active name within the same volume. A successful active-name identity check identifies the retained file at the time of the check. For a crash before confirmation, the Unix contract requires the predecessor to survive and permits the new link to survive. The Windows contract requires either the original predecessor name or the active name for that file to survive the move. Verus derives the restart invariant from these outcomes. The contracts need filesystem evidence for the interrupted operation, including failed calls that already changed the namespace. The API references above describe the calls Astrid makes and give the basis for these obligations.
 

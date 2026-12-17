@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume overlay coverage allows the native range to omit its first key",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
+        lambda s: replace_once(s, "        observed==source.filter(|row:ReadExtent| first<=row.start<write.stop),",
+                               "        observed==source.filter(|row:ReadExtent| first<row.start<write.stop),"),
+    )
+    yield (
         "volume bounded overlay filter drops a scanned row",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
         lambda s: replace_once(s, "        push_overlap(&mut selected,row,write.start,write.stop);\n", ""),
@@ -290,8 +296,8 @@ def consumer_defects():
     yield (
         "volume bounded overlay scan permits skipping the overlapping predecessor",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
-        lambda s: replace_once(s, "        first==if previous>=0 && source[previous].stop>write.start {source[previous].start} else {write.start},",
-                               "        first==write.start,"),
+        lambda s: s.replace("        first==if previous>=0 && source[previous].stop>write.start {source[previous].start} else {write.start},",
+                            "        first==write.start,", 1),
     )
     yield (
         "volume overlay agreement permits an incomplete overlap selection",
