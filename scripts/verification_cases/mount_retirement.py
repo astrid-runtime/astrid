@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native startup substitutes an unrelated arena",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "        Ok(arena) => recover_roots(arena),",
+                "        Ok(_) => recover_roots(0),",
+            ),
+        ),
+        (
             "mount recovery publishes the arena after an index replacement error",
             Path("verification/hosted_mount_admission.rs"),
             lambda text: replace_once(
