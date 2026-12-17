@@ -283,9 +283,17 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume streamed replay comparison permits a different physical interval",
+        Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+        lambda s: replace_once(s,
+            "        RecordSpan::payload.ensures((&right_span,),right_body),\n        final_hash_prefix(left",
+            "        final_hash_prefix(left"),
+    )
+    yield (
         "volume replay record comparison drops the right header-to-payload binding",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
-        lambda s: replace_once(s, "        RecordSpan::payload.ensures((&right_span,),right_body),\n", ""),
+        lambda s: replace_once(s, "        RecordSpan::payload.ensures((&right_span,),right_body),\n        read_selected_payload.ensures((left",
+                               "        read_selected_payload.ensures((left"),
     )
     yield (
         "volume retained payload comparison omits the equal-prefix premise",

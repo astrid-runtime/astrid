@@ -40,7 +40,10 @@ records inside equal retained prefixes, successful positioned reads with
 independent checksum callbacks return byte-identical payloads from the
 same physical interval. The composed buffered-record lemma derives that
 interval separately from each positioned header and proves agreement on the
-decoded record fields, region name and authenticated payload. Filesystem and device fault testing can check a documented configuration and cut. The platform list alone does not establish those properties or supply independent rollback detection.
+decoded record fields, region name and authenticated payload. For streamed
+writes, the matching framed intervals give identical checksum input
+sequences even when the readers split those intervals into different
+chunks. Filesystem and device fault testing can check a documented configuration and cut. The platform list alone does not establish those properties or supply independent rollback detection.
 
 The restart proof distinguishes the two native recovery-promotion operations. Unix adds the active hard link while retaining the predecessor. The operation can return an error after the link succeeds if the parent sync fails. Windows moves the predecessor to the active name within the same volume. A successful active-name identity check identifies the retained file at the time of the check. For a crash before confirmation, the Unix contract requires the predecessor to survive and permits the new link to survive. The Windows contract requires either the original predecessor name or the active name for that file to survive the move. Verus derives the restart invariant from these outcomes. The contracts need filesystem evidence for the interrupted operation, including failed calls that already changed the namespace. The API references above describe the calls Astrid makes and give the basis for these obligations.
 

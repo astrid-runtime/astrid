@@ -484,4 +484,39 @@ proof fn retained_streams_agree<L:positional::Media,R:positional::Media>(
         assert(left_bytes =~= right_bytes);
     }
 }
+/// Replay of a streamed Write derives matching record identity and checksum
+/// input from the independently framed spans on the two retained views.
+proof fn retained_streamed_records_agree<L:positional::Media,R:positional::Media>(
+    left:&L,right:&R,offset:u64,end:u64,name_limit:usize,
+    left_fixed:[u8;75],right_fixed:[u8;75],left_span:RecordSpan,right_span:RecordSpan,
+    left_name:Vec<u8>,right_name:Vec<u8>,
+    left_fields:(u64,u8,u64,[u8;32]),right_fields:(u64,u8,u64,[u8;32]),
+    left_body:PayloadSpan,right_body:PayloadSpan,left_bytes:Seq<u8>,right_bytes:Seq<u8>,
+)
+    requires
+        end<=left.image().len(), end<=right.image().len(),
+        left.image().take(end as int)==right.image().take(end as int),
+        offset as int+75<=end,
+        read_fixed_record.ensures((left,offset),Ok(left_fixed)),
+        read_fixed_record.ensures((right,offset),Ok(right_fixed)),
+        record_span.ensures((&left_fixed,offset,end,name_limit),Some(left_span)),
+        record_span.ensures((&right_fixed,offset,end,name_limit),Some(right_span)),
+        read_record_name.ensures((left,&left_span),Ok(left_name)),
+        read_record_name.ensures((right,&right_span),Ok(right_name)),
+        record_fields.ensures((&left_fixed,),left_fields),
+        record_fields.ensures((&right_fixed,),right_fields),
+        RecordSpan::payload.ensures((&left_span,),left_body),
+        RecordSpan::payload.ensures((&right_span,),right_body),
+        final_hash_prefix(left,left_body.offset,left_body.length,left_bytes,Seq::empty()),
+        final_hash_prefix(right,right_body.offset,right_body.length,right_bytes,Seq::empty()),
+    ensures left_span.start==right_span.start && left_span.total==right_span.total
+        && left_fields==right_fields && left_name@==right_name@ && left_body==right_body
+        && left_bytes==right_bytes,
+{
+    retained_record_headers_agree(left,right,offset,end,name_limit,left_fixed,right_fixed,
+        left_span,right_span,left_name,right_name,left_fields,right_fields);
+    assert(left_body==right_body);
+    retained_streams_agree(left,right,left_body.offset,left_body.length,end,left_bytes,right_bytes);
+}
+
 }
