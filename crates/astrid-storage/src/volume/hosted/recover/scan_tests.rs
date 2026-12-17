@@ -79,3 +79,34 @@ fn committed_prefix_requires_an_applied_terminal_commit() {
     assert_eq!(recovered.len(), 1);
     assert!(recovered.keys().any(|region| region.as_str() == "objects"));
 }
+
+#[test]
+fn committed_prefix_refuses_a_terminal_commit_when_payload_loading_fails() {
+    let temporary = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(temporary.path(), VOLUME_MAGIC).unwrap();
+    append_legacy_record(temporary.path(), 1, Operation::Create, b"objects", 0, b"");
+    let commit_start = temporary.as_file().metadata().unwrap().len();
+    append_legacy_record(
+        temporary.path(),
+        2,
+        Operation::Commit,
+        &super::super::operation::COMMIT_REGION_BYTES,
+        0,
+        b"",
+    );
+    let mut bytes = std::fs::read(temporary.path()).unwrap();
+    let end = u64::try_from(bytes.len()).unwrap();
+    let file = File::open(temporary.path()).unwrap();
+    let recovered = replay_committed_namespace(&file, end, 2).unwrap();
+    assert_eq!(recovered.len(), 1);
+    drop(file);
+
+    let checksum = commit_start + super::super::record::RECORD_CHECKSUM_OFFSET;
+    bytes[usize::try_from(checksum).unwrap()] ^= 0x80;
+    std::fs::write(temporary.path(), bytes).unwrap();
+
+    let file = File::open(temporary.path()).unwrap();
+    let error = replay_committed_namespace(&file, end, 2).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("record checksum mismatch"));
+}
