@@ -156,8 +156,11 @@ where
     volume
         .check_backing()
         .map_err(|source| io_error("validate recovery volume backing", source))?;
-    let mut arena = super::File::volume(Arc::clone(volume), ARENA_FILE, true)?;
-    let mut roots = super::File::volume(Arc::clone(volume), ROOT_FILE, true)?;
+    let (mut arena, mut roots) = super::recovery_barrier::open_recovery_regions(
+        volume,
+        |selected| super::File::volume(Arc::clone(selected), ARENA_FILE, true),
+        |selected| super::File::volume(Arc::clone(selected), ROOT_FILE, true),
+    )?;
     let mut index_cache = super::File::volume(Arc::clone(volume), INDEX_FILE, true).ok();
     let wal_file = open_optional_volume_wal(volume, create_wal)?;
     volume

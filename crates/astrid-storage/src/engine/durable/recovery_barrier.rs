@@ -71,6 +71,21 @@ pub(super) fn publish_recovered<S, E, Publish: FnOnce(&S) -> Result<(), E>>(
     Ok(state)
 }
 
+/// Open the two durable recovery inputs on the same selected volume.
+pub(super) fn open_recovery_regions<V,F,E,A,J>(
+    volume:&V,open_arena:A,open_journal:J,
+) -> (out:Result<(F,F),E>)
+    where A:FnOnce(&V)->Result<F,E>, J:FnOnce(&V)->Result<F,E>,
+    requires open_arena.requires((volume,)), open_journal.requires((volume,)),
+    ensures out matches Ok((arena,journal)) ==>
+        open_arena.ensures((volume,),Ok(arena))
+            && open_journal.ensures((volume,),Ok(journal)),
+{
+    let arena=open_arena(volume)?;
+    let journal=open_journal(volume)?;
+    Ok((arena,journal))
+}
+
 /// Assemble the engine from the recovery result and the volume it came from.
 pub(super) fn assemble_recovered_volume<V,S,T,E,Replay,Assemble>(
     volume:V,replay:Replay,assemble:Assemble,
