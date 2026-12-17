@@ -284,7 +284,7 @@ proof fn equal_durable_fskit_digits_preserve_uuid(
 
 fn fskit_durable_recovered_filename_pair(a: u128, b: u128) -> (names: (Vec<u8>, Vec<u8>))
     requires a != b,
-    ensures names.0@ != names.1@,
+    ensures names.0@ != names.1@, names.0@.len() == 26, names.1@.len() == 26,
         forall|i: int| 0 <= i < 26 ==> (48 <= #[trigger] names.0@[i] <= 57 || 97 <= names.0@[i] <= 118),
         forall|i: int| 0 <= i < 26 ==> (48 <= #[trigger] names.1@[i] <= 57 || 97 <= names.1@[i] <= 118),
 {
@@ -307,6 +307,40 @@ fn fskit_legacy_and_durable_filename_pair(a: u128, b: u128) -> (names: (Vec<u8>,
         crate::fskit_name::fskit_uuid_filename_bytes(a),
         crate::fskit_name::fskit_durable_filename_bytes(b),
     )
+}
+
+/// The cleanup adapter receives the retired endpoint, which differs from
+/// the replacement endpoint under the same directory and exact-name relation.
+fn retire_fskit_endpoint_after_recovery(
+    retired_sequence: u64, recovered_sequence: u64, replacement_sequence: u64,
+    namespace: u64, retired_root: u64, directory: u64,
+) -> (selected: (Ghost<(u64, Seq<u8>)>, Ghost<(u64, Seq<u8>)>, Vec<u8>, Vec<u8>))
+    requires
+        retired_sequence <= recovered_sequence, recovered_sequence < replacement_sequence,
+        namespace < (1u64 << 58),
+    ensures
+        selected.0@ == (retired_root, Seq::<u8>::empty()),
+        selected.1@ == (directory, selected.2@),
+        selected.1@ != (directory, selected.3@),
+        selected.2@.len() == 26, selected.3@.len() == 26,
+{
+    let retired_id = mount_namespaced_uuid(retired_sequence, namespace);
+    let replacement_id = mount_namespaced_uuid(replacement_sequence, namespace);
+    assert(retired_id != replacement_id);
+    let (retired, replacement) = fskit_durable_recovered_filename_pair(retired_id, replacement_id);
+    let lease = (Ghost((retired_root, Seq::<u8>::empty())), Ghost((directory, retired@)));
+    let (root, endpoint) = crate::mount_retirement::remove_selected_paths(
+        &lease,
+        |lease: &(Ghost<(u64, Seq<u8>)>, Ghost<(u64, Seq<u8>)>)|
+            -> (paths: (Ghost<(u64, Seq<u8>)>, Ghost<(u64, Seq<u8>)>))
+            ensures paths == *lease,
+        { *lease },
+        |root: Ghost<(u64, Seq<u8>)>, endpoint: Ghost<(u64, Seq<u8>)>|
+            -> (outcome: (Ghost<(u64, Seq<u8>)>, Ghost<(u64, Seq<u8>)>))
+            ensures outcome == (root, endpoint),
+        { (root, endpoint) },
+    );
+    (root, endpoint, retired, replacement)
 }
 
 }

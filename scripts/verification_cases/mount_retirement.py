@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "FSKit retirement cleanup substitutes the replacement endpoint",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "Ghost((directory, retired@)));",
+                "Ghost((directory, replacement@)));",
+            ),
+        ),
+        (
             "FSKit endpoint validation accepts another owner",
             Path("crates/astrid-core/src/fskit_name.rs"),
             lambda text: replace_once(

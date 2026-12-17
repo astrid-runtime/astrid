@@ -333,6 +333,12 @@ exact path comparison and a non-following leaf metadata observation.
 These observations apply at validation. Persistent namespace identity
 and custody between validation, connection and retirement remain
 separate proof obligations.
+The retirement composition uses a recovered watermark at or above the
+retired sequence and a replacement sequence above that watermark.
+It derives distinct durable names and passes the retired resource and
+endpoint to the same cleanup path selector used by the kernel. This
+establishes which endpoint cleanup requests under the same-directory
+name model. Native binding and removal must still refine that model.
 The restart test checks the successful management revoke response before
 exiting the old process.
 Its management fixture injects a registered device stamp at the management
