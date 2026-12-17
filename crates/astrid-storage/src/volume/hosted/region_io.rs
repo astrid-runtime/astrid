@@ -5,8 +5,8 @@ use std::io;
 
 use super::extent_index::{records::RecordReader, reference::ExtentRange, traversal};
 use super::reclaim_region::{
-    CopyExtentError, ExtentError, ExtentInput, RegionLayers, apply_overlay, read_extent,
-    read_layers, read_region_window,
+    CopyExtentError, ExtentError, ExtentInput, RegionLayers, apply_overlay, paged_base_window,
+    read_extent, read_layers, read_region_window,
 };
 use super::{Extent, RegionState, overlapping_extents, recover};
 
@@ -44,10 +44,12 @@ impl RegionLayers for RegionRead<'_> {
     }
 
     fn base(&self, buffer: &mut [u8]) -> io::Result<()> {
-        let base_end = self.end.min(self.region.base_limit);
-        if let Some(root) = self.region.root
-            && self.offset < base_end
-        {
+        if let Some((root, base_end)) = paged_base_window(
+            self.region.root,
+            self.offset,
+            self.end,
+            self.region.base_limit,
+        ) {
             let reader = RecordReader::for_root(self.file, root)?;
             traversal::visit_range(
                 &reader,

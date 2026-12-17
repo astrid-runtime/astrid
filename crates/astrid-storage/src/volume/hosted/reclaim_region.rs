@@ -666,6 +666,21 @@ pub(super) fn region_read_window(length:u64,offset:u64,capacity:usize)
     Some((count,offset+count as u64))
 }
 
+/// Limit paged base traversal to the part of the window still backed by
+/// the checkpoint. A truncation may leave an older root with a longer range.
+pub(super) fn paged_base_window<R:Copy>(
+    root:Option<R>,offset:u64,end:u64,base_limit:u64,
+) -> (out:Option<(R,u64)>)
+    ensures
+        out matches Some((selected,stop)) ==> root==Some(selected)
+            && offset<stop<=end && stop<=base_limit && (stop==end || stop==base_limit),
+        out.is_none() == (root.is_none() || offset>=end || offset>=base_limit),
+{
+    let root=root?;
+    let stop=if end<base_limit {end} else {base_limit};
+    if offset<stop {Some((root,stop))} else {None}
+}
+
 /// Assemble sparse bytes, giving the overlay priority over the base.
 pub(super) fn read_layers<S:RegionLayers>(source:&S,buffer:&mut [u8])
     -> (out:Result<(),S::Error>)
