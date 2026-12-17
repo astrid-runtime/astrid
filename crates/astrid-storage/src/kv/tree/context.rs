@@ -7,7 +7,7 @@ use crate::engine::{KvIdentitySession, KvProjectionEngine, RootTransaction};
 use crate::storage_model::{ModelError, ObjectId, ObjectRecord};
 
 use super::FORMAT_VERSION;
-use super::delta::{Head, Projection, decode_head, delta_record, mutation_payload_bytes};
+use super::delta::{Head, Projection, decode_head, mutation_payload_bytes};
 use super::header::TreeHeader;
 use super::node::{
     ChildPointer, INLINE_VALUE_MAX, LeafEntry, NODE_MAX_ENTRIES, NODE_MAX_RETAINED_BYTES, Node,
@@ -404,8 +404,28 @@ where
         let mut delta_bytes = 0_u64;
         let mut totals = checkpoint_totals;
         for (mutations, declared_totals) in tail {
-            let record = delta_record(Some(head), depth, delta_bytes, &mutations, declared_totals)?;
-            head = self.insert(record)?;
+            use super::delta_writer::{self, DeltaPredecessor, StageError};
+            let identity_session = self.identity_session;
+            let engine = self.engine;
+            head = delta_writer::stage_rebased(
+                &mut self.records,
+                FORMAT_VERSION,
+                &DeltaPredecessor {
+                    head: Some(head),
+                    depth,
+                    bytes: delta_bytes,
+                },
+                &mutations,
+                declared_totals,
+                |record| match identity_session {
+                    Some(session) => session.identify(record),
+                    None => engine.identify_kv_object(record),
+                },
+            )
+            .map_err(|error| match error {
+                StageError::Encode(cause) => super::delta::delta_encode_error(&cause),
+                StageError::Collision(id) => map_engine(&ModelError::ObjectCollision(id).into()),
+            })?;
             depth = depth.checked_add(1).ok_or_else(arithmetic_overflow)?;
             delta_bytes = delta_bytes
                 .checked_add(mutation_payload_bytes(&mutations)?)

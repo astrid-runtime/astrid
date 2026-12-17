@@ -8,7 +8,18 @@ use super::{
     delta_mutation::{Mutation, WriteError},
     projection_record::DELTA,
 };
+#[cfg(not(verus_keep_ghost))]
+use crate::engine::transaction_records;
+#[cfg(verus_keep_ghost)]
+use crate::transaction_records;
+use std::collections::BTreeMap;
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::{
+    laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq},
+    laws_eq::obeys_concrete_eq,
+    std_specs::btree::btree_map_inv,
+};
 
 verus! {
 pub(super) enum EncodeError { Keys, Overflow, References, Row(WriteError) }
@@ -78,6 +89,38 @@ pub(super) struct DeltaPredecessor {
     pub(super) head: Option<ObjectId>,
     pub(super) depth: u64,
     pub(super) bytes: u64,
+}
+
+pub(super) enum StageError { Encode(EncodeError), Collision(ObjectId) }
+
+/// Bind a rebased delta to its exact predecessor and stage the encoded record at its identity.
+pub(super) fn stage_rebased<F:FnOnce(&ObjectRecord)->ObjectId>(
+    records:&mut BTreeMap<ObjectId,ObjectRecord>, version:ObjectFormatVersion,
+    previous:&DeltaPredecessor, rows:&[Mutation], totals:NodeTotals, identify:F,
+) -> (out:Result<ObjectId,StageError>)
+    requires btree_map_inv(old(records)), obeys_cmp::<ObjectId>(),
+        obeys_cmp_concrete_eq::<ObjectId>(), obeys_concrete_eq::<ObjectRecord>(),
+        forall|r:&ObjectRecord| encodes(*r,version,previous.head,previous.depth,previous.bytes,rows@,totals)
+            ==> #[trigger] identify.requires((r,)),
+    ensures btree_map_inv(final(records)),
+        match out {
+            Ok(id) => final(records)@.contains_key(id)
+                && encodes(final(records)@[id],version,previous.head,previous.depth,previous.bytes,rows@,totals)
+                && identify.ensures((&final(records)@[id],),id)
+                && final(records)@ == old(records)@.insert(id,final(records)@[id]),
+            Err(_) => final(records)@ == old(records)@,
+        },
+{
+    let encoded = record(version,previous.head,previous.depth,previous.bytes,rows,totals);
+    let encoded = match encoded {
+        Ok(encoded) => encoded,
+        Err(error) => return Err(StageError::Encode(error)),
+    };
+    assert(encodes(encoded,version,previous.head,previous.depth,previous.bytes,rows@,totals));
+    match transaction_records::stage(records,encoded,identify) {
+        Ok(id) => Ok(id),
+        Err(id) => Err(StageError::Collision(id)),
+    }
 }
 
 pub(super) open spec fn encoding_failed<E,Map:FnOnce(&EncodeError)->E>(map:Map,error:E) -> bool {

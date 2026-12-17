@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "rebased projection delta loses its predecessor reference",
+            Path("crates/astrid-storage/src/kv/tree/delta_writer.rs"),
+            lambda text: replace_once(
+                text,
+                "    let encoded = record(version,previous.head,previous.depth,previous.bytes,rows,totals)",
+                "    let encoded = record(version,None,previous.depth,previous.bytes,rows,totals)",
+            ),
+        ),
+        (
             "checkpoint head stages the accounting without its tree reference",
             Path("crates/astrid-storage/src/kv/tree/projection_record.rs"),
             lambda text: replace_once(

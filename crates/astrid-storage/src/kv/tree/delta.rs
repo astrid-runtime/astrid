@@ -40,6 +40,7 @@ impl Projection {
 
 pub(super) use super::delta_chain::Head;
 
+#[cfg(test)]
 pub(super) fn delta_record(
     previous: Option<ObjectId>,
     previous_depth: u64,
