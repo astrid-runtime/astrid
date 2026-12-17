@@ -8,6 +8,14 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount endpoint resolution substitutes a different UUID",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text, "    let endpoint = resolve(provider, id)?;",
+                "    let endpoint = resolve(provider, 0)?;",
+            ),
+        ),
+        (
             "recovered mount issue would publish the retired UUID",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(

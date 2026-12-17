@@ -168,4 +168,43 @@ proof fn acknowledged_mount_id_cannot_recur(
 {
 }
 
+// Resolve the success receipt into an endpoint only if it preserves the
+// issued UUID and namespace of the requested native provider.
+fn resolve_reserved_mount_endpoint<E, Endpoint, Resolve>(
+    reserved: Result<u128, E>, provider: u64, resolve: Resolve,
+    Ghost(valid): Ghost<spec_fn(u64, u128, Endpoint) -> bool>,
+) -> (out: Result<(u128, Endpoint), E>)
+    where Resolve: FnOnce(u64, u128) -> Result<Endpoint, E>,
+    requires
+        forall|id: u128| reserved == Ok(id) ==> #[trigger] resolve.requires((provider, id)),
+        forall|id: u128, endpoint: Endpoint|
+            #[trigger] resolve.ensures((provider, id), Ok(endpoint))
+                ==> valid(provider, id, endpoint),
+    ensures
+        reserved matches Err(error) ==> out == Err(error),
+        out matches Ok((id, endpoint)) ==> reserved == Ok(id)
+            && resolve.ensures((provider, id), Ok(endpoint))
+            && valid(provider, id, endpoint),
+{
+    let id = reserved?;
+    let endpoint = resolve(provider, id)?;
+    Ok((id, endpoint))
+}
+
+// With a lossless endpoint name within the selected provider namespace,
+// a newer sequence cannot resolve to the retired endpoint.
+proof fn recovered_mount_endpoint_differs<Endpoint>(
+    provider: u64, old_id: u128, new_id: u128, retired: Endpoint, fresh: Endpoint,
+    valid: spec_fn(u64, u128, Endpoint) -> bool,
+)
+    requires
+        old_id != new_id,
+        valid(provider, old_id, retired), valid(provider, new_id, fresh),
+        forall|a: u128, b: u128, endpoint: Endpoint|
+            #[trigger] valid(provider, a, endpoint) && #[trigger] valid(provider, b, endpoint)
+                ==> a == b,
+    ensures retired != fresh,
+{
+}
+
 }
