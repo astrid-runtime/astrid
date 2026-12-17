@@ -131,20 +131,10 @@ async fn mount_client_child() {
                     .unwrap(),
                 ConnectOutcome::Absent | ConnectOutcome::Stale
             ));
-            let missing = format!("storage mount lease {mount_id} was not found");
-            for request in [
-                AdminRequestKind::StorageMountStatus { mount_id },
-                AdminRequestKind::StorageMountSync { mount_id },
-                AdminRequestKind::StorageMountRevoke { mount_id },
-            ] {
-                let response = client.request(request).await.unwrap();
-                assert!(
-                    matches!(response, AdminResponseBody::Error(ref error) if *error == missing),
-                    "{response:?}"
-                );
-            }
+            assert_retired_mount_is_missing(&mut client, mount_id).await;
             let fresh = issue_mount(&mut client, owner).await;
             assert_ne!(fresh.mount_id, mount_id);
+            assert_retired_mount_is_missing(&mut client, mount_id).await;
             let stale_write = Operation::Write {
                 path: CHECKPOINT_FILE.to_owned(),
                 offset: 0,
@@ -211,6 +201,24 @@ async fn callback(
     })
     .await
     .expect("mount callback must reply within five seconds")
+}
+
+async fn assert_retired_mount_is_missing(
+    client: &mut AdminClient,
+    mount_id: astrid_core::storage_provider::StorageMountId,
+) {
+    let missing = format!("storage mount lease {mount_id} was not found");
+    for request in [
+        AdminRequestKind::StorageMountStatus { mount_id },
+        AdminRequestKind::StorageMountSync { mount_id },
+        AdminRequestKind::StorageMountRevoke { mount_id },
+    ] {
+        let response = client.request(request).await.unwrap();
+        assert!(
+            matches!(response, AdminResponseBody::Error(ref error) if *error == missing),
+            "{response:?}"
+        );
+    }
 }
 
 async fn issue_mount(client: &mut AdminClient, owner: PrincipalId) -> StorageMountLeaseV1 {
