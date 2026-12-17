@@ -255,6 +255,29 @@ fn open_mount_sync_volume_regions<V, F, E, Arena, Journal>(
     opened
 }
 
+/// Tie the opening certificate to the byte-addressed handles used for recovery.
+proof fn volume_recovery_addresses<M: crate::positional_read::Media, J: crate::frame_repair::Medium>(
+    arena: &M, journal: &J, container: int,
+    arena_name: Seq<char>, journal_name: Seq<char>,
+)
+    requires
+        arena.target().0 == container, journal.target().0 == container,
+        arena.target().1.map_values(|byte: u8| byte as char) == arena_name,
+        journal.target().1.map_values(|byte: u8| byte as char) == journal_name,
+        arena_name == "objects.arena"@, journal_name == "roots.journal"@,
+    ensures
+        arena.target().0 == journal.target().0,
+        arena.target().1 != journal.target().1,
+{
+    reveal_strlit("objects.arena");
+    reveal_strlit("roots.journal");
+    assert(arena_name[0] == 'o');
+    assert(journal_name[0] == 'r');
+    if arena.target().1 == journal.target().1 {
+        assert(arena_name == journal_name);
+    }
+}
+
 /// Admit volume-backed roots only after repair is stable on the selected container.
 fn inspect_mount_sync_from_volume<P: Ord, R: crate::frame_repair::FrameReader,
     J: crate::frame_repair::Medium, M: crate::positional_read::Media, D: Fn(&[u8]) -> Option<P> + Copy,
@@ -264,6 +287,7 @@ fn inspect_mount_sync_from_volume<P: Ord, R: crate::frame_repair::FrameReader,
     C, Path, Inspect: FnOnce(&C, &Path)>(
     journal: &mut R, journal_region: &mut J, capture: Capture, end: u64, protected: u64,
     journal_limit: u64, decode: D, recode: Encode,
+    Ghost(container): Ghost<int>,
     index: &std::collections::BTreeMap<crate::ObjectId, crate::ArenaLocation>,
     arena: &M, span_target: u64, format: crate::indexed_frame::Format,
     hash: H, identify: I, candidate: std::collections::BTreeMap<P, crate::RootState>,
@@ -272,8 +296,9 @@ fn inspect_mount_sync_from_volume<P: Ord, R: crate::frame_repair::FrameReader,
     requires
         old(journal).position() == 0, protected <= end == old(journal).image().len(),
         !old(journal_region).syncs_file(),
-        arena.target().0 == old(journal_region).target().0,
-        arena.target().1 != old(journal_region).target().1,
+        arena.target().0 == container, old(journal_region).target().0 == container,
+        arena.target().1.map_values(|byte: u8| byte as char) == "objects.arena"@,
+        old(journal_region).target().1.map_values(|byte: u8| byte as char) == "roots.journal"@,
         forall|m: &J| m.target() == old(journal_region).target() && !m.syncs_file()
             ==> #[trigger] capture.requires((m,)),
         forall|m: &J, v: V| #[trigger] capture.ensures((m,), v)
@@ -304,6 +329,9 @@ fn inspect_mount_sync_from_volume<P: Ord, R: crate::frame_repair::FrameReader,
                     && roots@ == history.map_values(|entry: (crate::RootState, u64)| entry.0),
 {
     use crate::hosted_journal_scan::{self, VolumeRecovery};
+    proof {
+        volume_recovery_addresses(arena, journal_region, container, "objects.arena"@, "roots.journal"@);
+    }
     let (history, at, stable) = match hosted_journal_scan::recover_volume(
         journal, journal_region, end, protected, journal_limit, format.scheme, decode, recode, hash,
         capture,
