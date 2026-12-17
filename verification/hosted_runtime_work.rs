@@ -773,6 +773,48 @@ fn finish_admitted_mount_effect<G, P, E, R, F, Notify>(
     result.unwrap()
 }
 
+// Once sync has entered the effect gate, revocation must drain the
+// selected worker even if the requester can no longer receive its result.
+fn finish_sync_before_revocation_drain<E: Copy, Notify: FnOnce(), Complete: FnOnce(&u64)>(
+    state: &mut State, peers: usize, mount_id: u64, allocation: u64,
+    guard: u64, target: u64, backing: u64, backend: Result<(), E>,
+    complete: Complete, notify: Notify,
+) -> (receipt: Result<u64, E>)
+    requires
+        peers as int + 2 <= usize::MAX,
+        !old(state).parts().0,
+        old(state).parts().1 as int == peers as int + 1,
+        backend.is_ok() ==> complete.requires((&allocation,)),
+        peers == 0 ==> notify.requires(()),
+    ensures
+        final(state).parts() == (true, peers),
+        receipt == match backend { Ok(()) => Ok(mount_id), Err(error) => Err(error) },
+        receipt == Ok(mount_id) ==> complete.ensures((&allocation,), ()),
+        peers == 0 ==> notify.ensures((), ()),
+{
+    let effect = (mount_id, allocation, target, backing);
+    finish_admitted_mount_effect(
+        state, peers, guard, allocation, effect,
+        |_: &(), retained: &(u64, u64), selected: (u64, u64, u64, u64)|
+            -> (result: Result<u64, E>)
+            requires *retained == (guard, allocation), selected == effect,
+            ensures
+                result == match backend { Ok(()) => Ok(mount_id), Err(error) => Err(error) },
+                result == Ok(mount_id) ==> complete.ensures((&allocation,), ()),
+        {
+            crate::worker::sync_selected(
+                selected.0, &selected.1, selected.2, selected.3,
+                |selected_target: u64, selected_backing: u64| -> (flushed: Result<(), E>)
+                    requires selected_target == target, selected_backing == backing,
+                    ensures flushed == backend,
+                { backend },
+                complete,
+            )
+        },
+        notify,
+    )
+}
+
 // Compose the admitted worker, drain acknowledgement, and replacement
 // listener under the replacement credential mismatch assumption.
 fn revoke_mount_then_restart<'a, G, P, E, R, F, I, L, Q, Cleanup, Remove, S: ?Sized, Hash, Compare>(

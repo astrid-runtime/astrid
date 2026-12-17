@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount sync drain completes a different allocation",
+            Path("verification/hosted_runtime_work.rs"),
+            lambda text: replace_once(
+                text,
+                "                selected.0, &selected.1, selected.2, selected.3,",
+                "                selected.0, &selected.0, selected.2, selected.3,",
+            ),
+        ),
+        (
             "mount sync substitutes the public ID for the selected allocation",
             Path("verification/hosted_mount_admission.rs"),
             lambda text: replace_once(
