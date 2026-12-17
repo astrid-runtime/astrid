@@ -1,6 +1,8 @@
 //! Compose journal reclaim recovery with the native mount boot handoff.
 use vstd::prelude::*;
+use vstd::{laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq}, std_specs::btree::btree_map_inv};
 
+use crate::closure_walk::Source;
 use crate::hosted_reclaim_crash::{
     self, Cut, JournalRegions, Names, StableReclaim, VolumeImage,
 };
@@ -100,6 +102,30 @@ fn inspect_mount_sync_after_index_recovery<C, P, S, Recover, Inspect>(
         Err(error) => Err(error),
     };
     inspect_after_recovery(recovered, custody, run, inspect)
+}
+
+/// Validate the recovered journal's owning closures before exposing the root map.
+fn validate_mount_sync_roots<P: Ord>(
+    history: &std::collections::BTreeMap<P, (crate::RootState, u64)>,
+    preload: &std::collections::BTreeMap<crate::ObjectId, crate::ObjectRecord>,
+    candidate: std::collections::BTreeMap<P, crate::RootState>,
+) -> (out: Option<(std::collections::BTreeMap<P, crate::RootState>, std::collections::BTreeSet<crate::ObjectId>)>)
+    requires
+        btree_map_inv(history), btree_map_inv(&candidate),
+        obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(),
+        crate::closure_load::Preload(preload).valid(),
+    ensures
+        out matches Some((roots, known)) ==>
+            roots@ == history@.map_values(|entry: (crate::RootState, u64)| entry.0)
+            && forall|owner: P| #[trigger] history@.contains_key(owner) ==>
+                exists|closure: Set<crate::ObjectId>|
+                    #[trigger] crate::journal_closure::admitted(
+                        preload, history@[owner].0.commit, closure,
+                    ) && closure.subset_of(known@),
+{
+    let known = crate::journal_closure::validate(history, preload).ok()?;
+    let roots = crate::journal_closure::project(history, candidate)?;
+    Some((roots, known))
 }
 
 /// Once a caller has accepted successful recovery, failure to establish
