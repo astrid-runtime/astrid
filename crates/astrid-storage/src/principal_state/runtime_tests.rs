@@ -460,6 +460,31 @@ async fn audit_lane_control_projection_is_writable() {
 
 #[cfg(feature = "legacy-surrealkv")]
 #[tokio::test]
+async fn legacy_migration_refuses_mount_watermark_namespace() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(directory.path().join("home"));
+    seed_legacy_layout(&home);
+    let legacy = SurrealKvStore::open(home.state_db_path()).unwrap();
+    legacy
+        .set("system:control:mount-watermark", "sequence-v1", vec![0; 16])
+        .await
+        .unwrap();
+    drop(legacy);
+
+    let result = open_runtime_principal_store(&home, unlimited_quota()).await;
+    let Err(error) = result else {
+        panic!("legacy data supplied a native mount watermark");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("reserved native mount watermark")
+    );
+    assert!(home.state_db_path().exists());
+}
+
+#[cfg(feature = "legacy-surrealkv")]
+#[tokio::test]
 async fn first_boot_migrates_verifies_and_preserves_legacy_state() {
     let directory = tempfile::tempdir().unwrap();
     let home = AstridHome::from_path(directory.path());
