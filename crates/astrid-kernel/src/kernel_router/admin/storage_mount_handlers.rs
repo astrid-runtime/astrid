@@ -76,16 +76,8 @@ pub(super) async fn dispatch(
             }
         },
         AdminRequestKind::StorageMountRevoke { mount_id } => {
-            let requester = authorization.and_then(|request| request.mount_revoke_requester);
-            #[cfg(test)]
-            let requester = requester.or_else(|| {
-                authorization.is_none().then(|| {
-                    crate::kernel_router::MountRevokeRequester(
-                        kernel.principal_directory.uid_for(caller).ok(),
-                    )
-                })
-            });
-            let Some(requester) = requester else {
+            let Some(requester) = authorization.and_then(|request| request.mount_revoke_requester)
+            else {
                 return AdminResponseBody::Error(
                     "storage mount revoke requires captured requester authorization".to_owned(),
                 );
@@ -216,13 +208,13 @@ mod tests {
         let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
         let kernel = Arc::new(crate::test_kernel_with_home(home).await);
         let owner = PrincipalId::default();
+        super::super::seed_operator(&kernel).await;
         let lease = issue_admin_mount(&kernel, &owner, temporary.path()).await;
         let retained = lease.resource_path.join("retained");
         std::fs::write(&retained, b"keep").unwrap();
-        let blocked = dispatch(
+        let blocked = super::super::dispatch_as_operator(
             &kernel,
             &owner,
-            None,
             AdminRequestKind::StorageMountRevoke {
                 mount_id: lease.mount_id,
             },
@@ -236,10 +228,9 @@ mod tests {
         assert_eq!(std::fs::read(&retained).unwrap(), b"keep");
         std::fs::remove_file(retained).unwrap();
 
-        let self_revoke = dispatch(
+        let self_revoke = super::super::dispatch_as_operator(
             &kernel,
             &owner,
-            None,
             AdminRequestKind::StorageMountRevoke {
                 mount_id: lease.mount_id,
             },
@@ -251,10 +242,9 @@ mod tests {
                 if value["mount_id"] == serde_json::json!(lease.mount_id)
         ));
 
-        let absent = dispatch(
+        let absent = super::super::dispatch_as_operator(
             &kernel,
             &owner,
-            None,
             AdminRequestKind::StorageMountRevoke {
                 mount_id: lease.mount_id,
             },
@@ -325,6 +315,14 @@ mod tests {
         assert!(matches!(denied, AdminResponseBody::Error(message)
             if message == "storage mount requester changed during authorization"));
         assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
+
+        authorization.mount_revoke_requester = None;
+        for missing_capture in [None, Some(&authorization)] {
+            let denied = dispatch(&kernel, &caller, missing_capture, request()).await;
+            assert!(matches!(denied, AdminResponseBody::Error(message)
+                if message == "storage mount revoke requires captured requester authorization"));
+            assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
+        }
 
         authorization.expected_uid = Some(replacement);
         authorization.mount_revoke_requester = Some(MountRevokeRequester(Some(replacement)));
