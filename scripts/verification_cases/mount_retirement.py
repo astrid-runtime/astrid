@@ -8,6 +8,13 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount publication revives a retired ID",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text, "        let _ = live.insert(issued, allocation);", "        let _ = live.insert(retired, allocation);",
+            ),
+        ),
+        (
             "first native mount sync substitutes the request key after boot",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(

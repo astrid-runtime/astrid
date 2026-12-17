@@ -829,6 +829,7 @@ mod native_recovered_store;
 #[path = "../crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"]
 mod durable_explicit_flush;
 mod hosted_mount_boot_recovery;
+mod hosted_mount_id_history;
 #[path = "../crates/astrid-kernel/src/native_listener_claim.rs"]
 mod native_listener_claim;
 #[path = "../crates/astrid-kernel/src/authority_recovery/publication.rs"]
