@@ -15,6 +15,8 @@ TEST = "engine::durable::wal::volume_crash_tests::hosted_default_journal_block_r
 BEFORE = "astrid-seeded"
 AFTER = "astrid-acknowledged"
 RECLAIMED = "astrid-reclaimed"
+TORN_FOOTER = "astrid-torn-footer"
+REPAIRED = "astrid-repaired"
 
 
 def run(*args, **kwargs):
@@ -82,10 +84,16 @@ def trace_limits(replay_log, trace):
     before = find("--end-mark", BEFORE)
     after = find("--end-mark", AFTER)
     reclaimed = find("--end-mark", RECLAIMED)
+    torn_footer = find("--end-mark", TORN_FOOTER)
+    repaired = find("--end-mark", REPAIRED)
     if after <= before + 1:
         raise RuntimeError("trace has no block activity between seed and acknowledgement")
     if reclaimed <= after + 1:
         raise RuntimeError("trace has no block activity between acknowledgement and reclaim")
+    if torn_footer <= reclaimed + 1:
+        raise RuntimeError("trace has no block activity creating a torn footer")
+    if repaired <= torn_footer + 1:
+        raise RuntimeError("trace has no block activity repairing the torn footer")
     yield "before", before + 1
     # Include every logged entry, including writes adjacent to a barrier.
     # Enumerating every prefix also avoids treating an absent search result
@@ -93,7 +101,7 @@ def trace_limits(replay_log, trace):
     for entry in range(before + 1, after):
         yield "during", entry + 1
     # After acknowledgement, no interrupted replacement may roll that root back.
-    for entry in range(after, reclaimed + 1):
+    for entry in range(after, repaired + 1):
         yield "after", entry + 1
     yield "interrupted repair", after + 1
 
@@ -141,6 +149,11 @@ def qualify(binary, replay_log, trace, scratch):
                 run("dmsetup", "message", name, "0", "mark", AFTER)
                 fixture(binary, mountpoint, "reclaim")
                 run("dmsetup", "message", name, "0", "mark", RECLAIMED)
+                fixture(binary, mountpoint, "tear-footer")
+                run("dmsetup", "message", name, "0", "mark", TORN_FOOTER)
+                fixture(binary, mountpoint, "after")
+                run("sync", "-f", mountpoint)
+                run("dmsetup", "message", name, "0", "mark", REPAIRED)
 
     run(replay_log, "--log", trace)
     for phase, limit in trace_limits(replay_log, trace):
