@@ -283,6 +283,13 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume retained payload comparison omits the equal-prefix premise",
+        Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+        lambda s: replace_once(s,
+            "        left.image().take(end as int)==right.image().take(end as int),\n        span.offset as int+span.length<=end,",
+            "        span.offset as int+span.length<=end,"),
+    )
+    yield (
         "volume composed barriered recovery reports the previous frontier",
         Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
         lambda s: replace_once(s, "            Ok(Some((state,frontier,recovered)))",

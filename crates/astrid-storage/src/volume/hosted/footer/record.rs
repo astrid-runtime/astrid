@@ -188,6 +188,32 @@ proof fn retained_record_headers_agree<L:positional::Media,R:positional::Media>(
     assert(left_name@ =~= right_name@);
 }
 
+/// Successful buffered authentication on either retained view supplies
+/// identical payload bytes from the same framed physical interval.
+proof fn retained_authenticated_payloads_agree<L:positional::Media,R:positional::Media,E,V,W>(
+    left:&L,right:&R,span:PayloadSpan,end:u64,verify_left:V,verify_right:W,
+    left_payload:Vec<u8>,right_payload:Vec<u8>,
+)
+    where V:FnOnce(&Vec<u8>)->Result<(),E>, W:FnOnce(&Vec<u8>)->Result<(),E>,
+    requires
+        end<=left.image().len(), end<=right.image().len(),
+        left.image().take(end as int)==right.image().take(end as int),
+        span.offset as int+span.length<=end,
+        read_selected_payload.ensures((left,span,verify_left),Ok(left_payload)),
+        read_selected_payload.ensures((right,span,verify_right),Ok(right_payload)),
+    ensures left_payload@==right_payload@
+        && verify_left.ensures((&left_payload,),Ok(())) && verify_right.ensures((&right_payload,),Ok(())),
+{
+    if span.length>0 {
+        assert forall|i:int| 0<=i<span.length implies #[trigger] left_payload@[i]==right_payload@[i] by {
+            let at=span.offset as int+i;
+            assert(left.image().take(end as int)[at]==left.image()[at]);
+            assert(right.image().take(end as int)[at]==right.image()[at]);
+        }
+    }
+    assert(left_payload@ =~= right_payload@);
+}
+
 pub(in super::super) enum PayloadReadError<I,E> { Read(positional::Error<I>), Verify(E) }
 
 pub(in super::super) enum SelectedPayloadError<I,E> {
