@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::super::{
+    checkpoint_coalesce,
     checkpoint_fold::{self, FoldError},
     checkpoint_window,
     delta::projection_error,
@@ -12,8 +13,8 @@ use super::super::{
 use super::FORMAT_VERSION;
 
 use super::{
-    ChildPointer, KvProjectionEngine, LeafEntry, NODE_MAX_ENTRIES, Node, NodeHandle, NodeTotals,
-    ObjectId, StorageError, StorageResult, TreeContext, TreeHeader, arithmetic_overflow, invalid,
+    ChildPointer, KvProjectionEngine, LeafEntry, Node, NodeHandle, NodeTotals, ObjectId,
+    StorageError, StorageResult, TreeContext, TreeHeader, arithmetic_overflow, invalid,
     leaf_record, page_fits,
 };
 
@@ -86,31 +87,22 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
         &mut self,
         leaves: Vec<NodeHandle>,
     ) -> StorageResult<Vec<NodeHandle>> {
-        let mut packed: Vec<NodeHandle> = Vec::new();
-        for leaf in leaves {
-            let Some(previous) = packed.last() else {
-                packed.push(leaf);
-                continue;
-            };
-            let (Node::Leaf(left), Node::Leaf(right)) = (&previous.node, &leaf.node) else {
-                return Err(invalid(
-                    leaf.object,
-                    "KV checkpoint coalescing requires leaves",
-                ));
-            };
-            if left.entries.len().strict_add(right.entries.len()) > NODE_MAX_ENTRIES {
-                packed.push(leaf);
-                continue;
-            }
-            let combined = checkpoint_window::join(&left.entries, &right.entries);
-            if page_fits(leaf_record(&combined), combined.len(), 1)? {
-                packed.pop();
-                packed.push(self.make_leaf_page(&combined)?);
-            } else {
-                packed.push(leaf);
-            }
-        }
-        Ok(packed)
+        checkpoint_coalesce::coalesce(
+            self,
+            leaves,
+            |candidate| page_fits(leaf_record(candidate), candidate.len(), 1),
+            |context: &mut Self, rows| {
+                let leaf = context.make_leaf_page(rows)?;
+                Ok((context, leaf))
+            },
+        )
+        .map(|(_, leaves)| leaves)
+        .map_err(|error| match error {
+            checkpoint_coalesce::Error::Source(error) => error,
+            checkpoint_coalesce::Error::Branch(object) => {
+                invalid(object, "KV checkpoint coalescing requires leaves")
+            },
+        })
     }
 
     // Repack the exact head's previously admitted, content-addressed value

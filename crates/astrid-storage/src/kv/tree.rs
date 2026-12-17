@@ -40,6 +40,7 @@ use crate::storage_model::ReferenceKind;
 mod checkpoint_branch;
 mod checkpoint_cache;
 mod checkpoint_child;
+mod checkpoint_coalesce;
 mod checkpoint_descent;
 mod checkpoint_entries;
 mod checkpoint_fold;

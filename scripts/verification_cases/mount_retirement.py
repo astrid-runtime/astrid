@@ -274,6 +274,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint coalescing leaves the consumed left leaf in the output",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_coalesce.rs"),
+            lambda text: replace_once(
+                text,
+                "                packed.pop();\n                packed.push(merged);",
+                "                packed.push(merged);",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

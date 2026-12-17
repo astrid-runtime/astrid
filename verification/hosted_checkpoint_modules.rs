@@ -21,3 +21,6 @@ mod hosted_checkpoint_membership;
 
 #[path = "../crates/astrid-storage/src/kv/tree/checkpoint_window.rs"]
 mod checkpoint_window;
+
+#[path = "../crates/astrid-storage/src/kv/tree/checkpoint_coalesce.rs"]
+mod checkpoint_coalesce;
