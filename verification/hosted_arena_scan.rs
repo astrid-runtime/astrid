@@ -315,4 +315,36 @@ fn inspect_reopened_volume<P, V, J, C, Path, E, Inspect: FnOnce(&C, &Path)>(
     )
 }
 
+
+/// Check the first retired-ID lookup without replacing the inspected recovery state.
+fn first_mount_lookup_from_reopened_volume<P, V, J, C, Pending, Table, K, L, E,
+    PendingEmpty, LiveEmpty, Lookup, Authorize>(
+    recovery: Option<(VolumeRoots<P, V, J>, C)>, pending: Pending, live: Table, old_id: &K,
+    pending_empty: PendingEmpty, live_empty: LiveEmpty, lookup: Lookup, authorize: Authorize,
+) -> (out: Option<(VolumeRoots<P, V, J>, C)>)
+    where PendingEmpty: FnOnce(&Pending) -> bool, LiveEmpty: FnOnce(&Table) -> bool,
+        Lookup: FnOnce(&Table, &K) -> Option<L>, Authorize: FnOnce(L) -> Result<L, E>,
+    requires
+        recovery.is_some() ==> pending_empty.requires((&pending,)) && live_empty.requires((&live,)),
+        recovery.is_some() && live_empty.ensures((&live,), true) ==> lookup.requires((&live, old_id)),
+        recovery.is_some() && live_empty.ensures((&live,), true) ==>
+            forall|entry: L| !lookup.ensures((&live, old_id), Some(entry)),
+    ensures
+        recovery.is_none() ==> out.is_none(),
+        out.is_some() ==> out == recovery
+            && pending_empty.ensures((&pending,), true)
+            && live_empty.ensures((&live,), true)
+            && lookup.ensures((&live, old_id), None),
+        recovery.is_some() && out.is_none() ==>
+            pending_empty.ensures((&pending,), false)
+            || (pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), false)),
+{
+    let ready = recovery?;
+    let first_lookup = crate::lease_model::fresh_boot_mount_lookup(
+        pending, live, old_id, pending_empty, live_empty, lookup, authorize,
+    )?;
+    assert(first_lookup == Ok(None));
+    Some(ready)
+}
+
 }
