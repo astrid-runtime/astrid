@@ -45,3 +45,33 @@ fn mount_watermark_refuses_malformed_records() {
     };
     assert_eq!(MountWatermark::decode(&maximum.encode()).unwrap(), maximum);
 }
+
+#[tokio::test]
+async fn system_content_publication_preserves_the_mount_watermark() {
+    use crate::filesystem::AstridFilesystem;
+    use crate::principal_state::StateOwner;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = AstridHome::from_path(directory.path().join("home"));
+    let store = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .unwrap();
+    assert!(store.initialize_mount_watermark(7).await.unwrap());
+    let before = store.mount_watermark().await.unwrap().unwrap();
+    let committed = store
+        .advance_mount_watermark(before)
+        .await
+        .unwrap()
+        .unwrap();
+    let content = AstridFilesystem::new(store.content(), StateOwner::System);
+    let path = crate::FilesystemPath::new("mount-watermark-peer").unwrap();
+    content.write(&path, b"system content").unwrap();
+    assert_eq!(store.mount_watermark().await.unwrap(), Some(committed));
+    drop(content);
+    drop(store);
+
+    let reopened = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .unwrap();
+    assert_eq!(reopened.mount_watermark().await.unwrap(), Some(committed));
+}
