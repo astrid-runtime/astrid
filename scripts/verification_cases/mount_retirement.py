@@ -146,6 +146,15 @@ def defects():
             ),
         ),
         (
+            "mount sync recovery loses the original backing identity",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "            &&& stable.original.identity == backing as int\n",
+                "",
+            ),
+        ),
+        (
             "first native mount sync substitutes the request key after boot",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
@@ -392,10 +401,11 @@ def defects():
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
                 text,
+                "    if recovered.is_ok() {\n        proof {\n"
                 "            hosted_reclaim_crash::recover_journal_after_restarts(\n"
                 "                cut, trace, selected, stable, reopened, decode, roots, objects, certifies,\n"
                 "            );\n",
-                "",
+                "    if recovered.is_ok() {\n        proof {\n",
             ),
         ),
         (

@@ -335,6 +335,13 @@ system-owner mounts. The OS can retain cached writes across process exit,
 so physical power-loss persistence still requires the storage proof and
 platform qualification.
 
+The checked receipt-to-reclaim composition requires a successful
+authority barrier and checkpoint to certify the journal and arena of the
+selected backing. Given the reclaim copy and namespace recovery contracts,
+reopening after any modeled reclaim cut and any finite sequence of
+interrupted recoveries preserves that certificate. Connecting the
+production barriers and reopen observations to these premises remains open.
+
 The listener cancellation regression holds an admitted filesystem mutation
 inside the native worker, drops the serving future and drains its accepted
 connection while the worker is still held. It checks that the worker

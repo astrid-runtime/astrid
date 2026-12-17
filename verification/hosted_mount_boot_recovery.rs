@@ -78,6 +78,50 @@ fn lookup_after_reclaim_restart<S, C, P, E, K, R, O, Pending, Table, MountId, Le
     )
 }
 
+/// A mount sync receipt carries the certified journal and arena of its
+/// selected backing through interrupted volume reclaim and reopening.
+fn mount_sync_certificate_survives_reclaim<K, R, O>(
+    id: u64, target: u64, backing: u64, lock: u64, guard: u64,
+    live: bool, callback: u64, permit: Option<u64>, authority: Result<(), u8>, checkpoint: Result<(), u8>,
+    Ghost(cut): Ghost<Cut>, Ghost(trace): Ghost<Seq<Names>>,
+    Ghost(selected): Ghost<RecoveryArtifact>, Ghost(stable): Ghost<StableReclaim>,
+    Ghost(reopened): Ghost<VolumeImage>, Ghost(decode): Ghost<spec_fn(Seq<u8>) -> JournalRegions>,
+    Ghost(roots): Ghost<Map<K, R>>, Ghost(objects): Ghost<O>,
+    Ghost(certifies): Ghost<spec_fn(Seq<u8>, Seq<u8>, Map<K, R>, O) -> bool>,
+) -> (receipt: Option<Result<u64, u8>>)
+    requires
+        authority.is_ok() && checkpoint.is_ok() ==> {
+            &&& stable.original.identity == backing as int
+            &&& certifies(decode(stable.original.bytes).journal,
+                decode(stable.original.bytes).arena, roots, objects)
+        },
+        0 < trace.len(),
+        hosted_reclaim_crash::recovered_names(cut, trace[0]),
+        forall|i: int| 0 < i < trace.len() ==>
+            #[trigger] hosted_reclaim_crash::recovery_restart(trace[i - 1], trace[i]),
+        (selected is Active) == !(trace.last().active is Missing),
+        (selected is Previous) == (trace.last().active is Missing && !(trace.last().previous is Missing)),
+        hosted_reclaim_crash::reopened_selected(trace.last(), selected, stable, reopened),
+        decode(stable.rebuilt.bytes).journal == decode(stable.original.bytes).journal,
+        decode(stable.rebuilt.bytes).arena == decode(stable.original.bytes).arena,
+    ensures receipt matches Some(Ok(mount)) ==>
+        mount == id && stable.original.identity == backing as int
+        && hosted_reclaim_crash::can_resume(trace.last())
+        && certifies(decode(reopened.bytes).journal, decode(reopened.bytes).arena, roots, objects),
+{
+    let receipt = crate::hosted_mount_admission::administrative_sync_receipt(
+        id, target, backing, lock, guard, live, callback, permit, authority, checkpoint, |_| (),
+    );
+    if receipt.is_some() && receipt.unwrap().is_ok() {
+        proof {
+            hosted_reclaim_crash::recover_journal_after_restarts(
+                cut, trace, selected, stable, reopened, decode, roots, objects, certifies,
+            );
+        }
+    }
+    receipt
+}
+
 /// A whole-root inspection error withholds assembly under the original
 /// boot custody. Recovery and inspection errors keep their original values.
 fn assemble_after_successful_projection_inspection<S, C, P, E, K, Inspect, Assemble>(
