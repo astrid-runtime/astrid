@@ -92,17 +92,13 @@ pub(super) fn write_footer(
     durable_len: u64,
     sequence: u64,
 ) -> io::Result<()> {
-    if last_commit_offset == 0 {
-        return Err(invalid_transition("volume footer has no commit"));
-    }
-    footer::write(
+    footer::write_frontier(
         &mut file,
-        &Boundary {
-            checkpoint: last_commit_offset,
-            end: durable_len,
-            sequence,
-        },
+        last_commit_offset,
+        durable_len,
+        sequence,
         footer_checksum,
+        || invalid_transition("volume footer has no commit"),
     )
 }
 

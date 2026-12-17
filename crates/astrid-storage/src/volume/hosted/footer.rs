@@ -533,6 +533,31 @@ pub(super) fn write<S:Output,F:FnOnce(&[u8;32])->[u8;32]>(sink:&mut S,boundary:&
     result
 }
 
+/// Publish the footer for the exact commit frontier passed by the caller.
+pub(super) fn write_frontier<S:Output,H,N>(
+    sink:&mut S,checkpoint:u64,end:u64,sequence:u64,hash:H,no_commit:N,
+) -> (out:Result<(),S::Error>)
+    where H:FnOnce(&[u8;32])->[u8;32], N:FnOnce()->S::Error,
+    requires checkpoint!=0 ==> end<=old(sink).image().len(),
+        forall|prefix:&[u8;32]| #[trigger] hash.requires((prefix,)),
+        checkpoint==0 ==> no_commit.requires(()),
+    ensures final(sink).backing()==old(sink).backing(),
+        checkpoint==0 ==> final(sink).image()==old(sink).image()
+            && final(sink).position()==old(sink).position()
+            && out.is_err() && no_commit.ensures((),out.unwrap_err()),
+        checkpoint!=0 ==> final(sink).image().len()>=end
+            && final(sink).image().take(end as int)==old(sink).image().take(end as int),
+        out.is_ok() ==> checkpoint!=0 && final(sink).position()==end as int+WIDTH
+            && (exists|prefix:[u8;32],digest:[u8;32]| #[trigger] hash.ensures((&prefix,),digest)
+                && prefix@==MAGIC@+(Boundary {checkpoint,end,sequence}).fields()
+                && final(sink).image()==old(sink).image().take(end as int)+prefix@+digest@),
+{
+    if checkpoint==0 {
+        return Err(no_commit());
+    }
+    write(sink,&Boundary {checkpoint,end,sequence},hash)
+}
+
 /// Retrying a footer edit cannot change the selected record prefix, regardless
 /// of which attempt was interrupted. Each observed image holds that prefix.
 pub(super) proof fn footer_retry_preserves_records(

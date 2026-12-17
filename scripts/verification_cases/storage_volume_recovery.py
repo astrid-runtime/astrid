@@ -988,6 +988,7 @@ def consumer_defects():
         ("position", " || boundary.end!=offset", ""),
         ("checkpoint extent", " || boundary.checkpoint>=boundary.end", ""),
         ("checksum", "footer[32..]!=digest || ", ""),
+        ("published frontier sequence", "write(sink,&Boundary {checkpoint,end,sequence},hash)", "write(sink,&Boundary {checkpoint,end,sequence:0},hash)"),
         ("write position", "sink.seek_to(boundary.end)?;", "sink.seek_to(0)?;"),
         ("written checksum", "let result=sink.write_bytes(&digest);", "let result=sink.write_bytes(&prefix);"),
         ("flush failure", "flush(backing)?;", "let _=flush(backing);"),
