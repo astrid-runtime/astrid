@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native frame discards a nonempty offered segment",
+            Path("crates/astrid-uplink/src/frame_segments.rs"),
+            lambda text: replace_once(
+                text,
+                "if bytes.is_empty() { None } else { Some(bytes) }",
+                "if bytes.is_empty() { None } else { None }",
+            ),
+        ),
+        (
             "native mount sync write poll ignores device retirement",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(

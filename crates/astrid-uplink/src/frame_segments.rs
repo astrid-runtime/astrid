@@ -100,6 +100,18 @@ impl<'a> FrameSegments<'a> {
         if self.prefix.is_empty() { self.body } else { self.prefix }
     }
 
+    /// Borrow the next nonempty segment, or signal that it is time to flush.
+    pub(super) fn next_write(&self) -> (offer: Option<&'a [u8]>)
+        ensures
+            offer.is_none() == (self.remaining().len() == 0),
+            offer matches Some(bytes) ==> bytes.len() > 0 && bytes.len() == self.offered()
+                && bytes.len() <= self.remaining().len()
+                && bytes@ == self.remaining().take(bytes.len() as int),
+    {
+        let bytes = self.next();
+        if bytes.is_empty() { None } else { Some(bytes) }
+    }
+
     /// Classify one completed write before polling the transport again.
     pub(super) fn record_write(&mut self, count: usize) -> (progress: WriteProgress)
         ensures

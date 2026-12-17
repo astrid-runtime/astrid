@@ -9,8 +9,8 @@ pub(super) async fn write_frame(
 ) -> std::io::Result<()> {
     let prefix = body_prefix(body).ok_or_else(|| std::io::Error::other("frame exceeds 4 GiB"))?;
     let mut frame = FrameSegments::new(&prefix, body);
-    while !frame.next().is_empty() {
-        let count = writer.write(frame.next()).await?;
+    while let Some(bytes) = frame.next_write() {
+        let count = writer.write(bytes).await?;
         match frame.record_write(count) {
             WriteProgress::Advanced => {},
             WriteProgress::WriteZero => return Err(std::io::ErrorKind::WriteZero.into()),

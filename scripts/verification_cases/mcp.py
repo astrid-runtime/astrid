@@ -736,8 +736,8 @@ def defects():
     for label, original, changed in [
         ("payload", "body@ == bytes@.subrange(4, consumed as int)", "body.len() == consumed - 4"),
         ("boundary", "consumed == 4 + declared(bytes@)", "consumed >= 4 + declared(bytes@)"),
-        ("offered bytes", "bytes@ == self.remaining().take(bytes.len() as int)", "true"),
-        ("advanced bytes", "old(self).remaining().skip(count as int)", "final(self).remaining()"),
+        ("offered bytes", "bytes@ == self.remaining().take(bytes.len() as int),\n            bytes.len()", "true,\n            bytes.len()"),
+        ("advanced bytes", "if ok { old(self).remaining().skip(count as int) }", "if ok { final(self).remaining() }"),
     ]:
         yield (
             f"broker frame round trip loses {label}", frames,
