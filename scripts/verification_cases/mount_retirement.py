@@ -270,6 +270,15 @@ def defects():
             ),
         ),
         (
+            "mount sync receipt drops its captured audit identity",
+            Path("verification/hosted_mount_admission.rs"),
+            lambda text: replace_once(
+                text,
+                "    (audit_uid, receipt)",
+                "    (None, receipt)",
+            ),
+        ),
+        (
             "mount sync substitutes the public ID for the selected allocation",
             Path("verification/hosted_mount_admission.rs"),
             lambda text: replace_once(

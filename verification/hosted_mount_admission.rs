@@ -300,16 +300,17 @@ fn sync_selected_row<E: Copy, Complete: FnOnce(&u64)>(
     )
 }
 
-// A successful receipt has the provenance of the exact authorized table row.
-fn sync_from_live_registry<Table, Lookup, Authorize, Complete>(
+// Preserve the admitted audit identity through the selected row and worker receipt.
+fn sync_from_live_registry<Table, Observe, Lookup, Authorize, Complete>(
     aliases: &std::collections::HashMap<u64, u64>,
     principals: &std::collections::HashMap<u64, u64>,
     alias: &u64, requester: Option<u64>, table: &Table, id: &u64,
-    lookup: Lookup, authorize: Authorize, complete: Complete,
+    observe_alias: Observe, lookup: Lookup, authorize: Authorize, complete: Complete,
     guard: u64, live: bool, held_callback: u64, permit: Option<u64>,
     authority: Result<(), u8>, checkpoint: Result<(), u8>,
-) -> (out: Option<Result<u64, u8>>)
-    where Lookup: FnOnce(&Table, &u64) -> Option<(u64, u64, u64, u64, u64)>,
+) -> (out: (Option<u64>, Option<Result<u64, u8>>))
+    where Observe: FnOnce() -> Option<u64>,
+        Lookup: FnOnce(&Table, &u64) -> Option<(u64, u64, u64, u64, u64)>,
         Authorize: FnOnce(Option<u64>, (u64, u64, u64, u64, u64))
             -> Result<(u64, u64, u64, u64, u64), u8>,
         Complete: FnOnce(&u64),
@@ -325,22 +326,27 @@ fn sync_from_live_registry<Table, Lookup, Authorize, Complete>(
             #[trigger] authorize.ensures((requester, row), Ok(allowed)) ==> allowed == row,
         forall|row: (u64, u64, u64, u64, u64)| lookup.ensures((table, id), Some(row))
             && authority.is_ok() && checkpoint.is_ok() ==> complete.requires((&row.1,)),
-    ensures out matches Some(Ok(mount_id)) ==> {
-        &&& aliases@.get(*alias) == requester
-        &&& (requester matches Some(uid) ==> principals@.get(uid) == Some(*alias))
-        &&& mount_id == *id
-        &&& authority.is_ok() && checkpoint.is_ok() && live
-        &&& exists|row: (u64, u64, u64, u64, u64)|
-            #[trigger] lookup.ensures((table, id), Some(row))
-            && authorize.ensures((requester, row), Ok(row))
-            && guard == row.4 && held_callback == row.1 && permit == Some(row.1)
-            && complete.ensures((&row.1,), ())
-    },
+    ensures
+        out.0 == requester,
+        out.1 matches Some(Ok(mount_id)) ==> {
+            &&& aliases@.get(*alias) == requester
+            &&& (requester matches Some(uid) ==> principals@.get(uid) == Some(*alias))
+            &&& mount_id == *id
+            &&& authority.is_ok() && checkpoint.is_ok() && live
+            &&& exists|row: (u64, u64, u64, u64, u64)|
+                #[trigger] lookup.ensures((table, id), Some(row))
+                && authorize.ensures((requester, row), Ok(row))
+                && guard == row.4 && held_callback == row.1 && permit == Some(row.1)
+                && complete.ensures((&row.1,), ())
+        },
 {
-    let selection = select_sync_under_captured_requester(
-        aliases, principals, alias, requester, table, id, lookup, authorize,
+    let (audit_uid, selection) = mount_sync_audit_and_selection(
+        aliases, principals, alias, requester, table, id, observe_alias, lookup, authorize,
     );
-    sync_selected_row(selection, guard, live, held_callback, permit, authority, checkpoint, complete)
+    let receipt = sync_selected_row(
+        selection, guard, live, held_callback, permit, authority, checkpoint, complete,
+    );
+    (audit_uid, receipt)
 }
 
 // A direct store's mount receipt observes each authoritative barrier and
