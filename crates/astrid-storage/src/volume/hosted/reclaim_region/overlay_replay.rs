@@ -134,6 +134,42 @@ proof fn bounded_overlay_scan_covers(
         assert(selected[found].start==key);
     }
 }
+proof fn filter_preserves_extent_order(source:Seq<ReadExtent>,keep:spec_fn(ReadExtent)->bool)
+    requires forall|i:int,j:int| 0<=i<j<source.len() ==> (#[trigger] source[i]).start<(#[trigger] source[j]).start,
+    ensures ({
+        let out=source.filter(keep);
+        forall|i:int,j:int| 0<=i<j<out.len() ==> (#[trigger] out[i]).start<(#[trigger] out[j]).start
+    }),
+    decreases source.len(),
+{
+    if source.len()>0 {
+        let prefix=source.drop_last();
+        let last=source.last();
+        assert forall|i:int,j:int| 0<=i<j<prefix.len() implies
+            (#[trigger] prefix[i]).start<(#[trigger] prefix[j]).start by {
+            assert(prefix[i]==source[i] && prefix[j]==source[j]);
+        }
+        filter_preserves_extent_order(prefix,keep);
+        prefix.lemma_filter_push(last,keep);
+        assert(prefix.push(last) =~= source);
+        let filtered=prefix.filter(keep);
+        let out=source.filter(keep);
+        assert forall|i:int,j:int| 0<=i<j<out.len() implies
+            (#[trigger] out[i]).start<(#[trigger] out[j]).start by {
+            if j<filtered.len() {
+                assert(out[i]==filtered[i] && out[j]==filtered[j]);
+            } else {
+                assert(j==filtered.len() && keep(last));
+                assert(out[i]==filtered[i] && out[j]==last);
+                assert(filtered.contains(out[i]));
+                prefix.lemma_filter_contains_rev(keep,out[i]);
+                let at=choose|at:int| 0<=at<prefix.len() && prefix[at]==out[i];
+                assert(prefix[at]==source[at] && last==source[source.len()-1]);
+            }
+        }
+    }
+}
+
 /// Derive completeness from the exact bounded iterator and the checked
 /// overlap filter, without asking the caller to supply filtered membership.
 proof fn exact_range_filter_covers_overlay(
@@ -148,11 +184,15 @@ proof fn exact_range_filter_covers_overlay(
         forall|key:u64| #[trigger] map.contains_key(key) ==> exists|i:int|
             0<=i<source.len() && (#[trigger] source[i]).start==key
             && source[i].stop==map[key].logical_end && source[i].physical==map[key].physical_offset,
+        forall|i:int| 0<=i<source.len() ==> {
+            let row=#[trigger] source[i];
+            &&& row.start<row.stop
+            &&& map.contains_key(row.start)
+            &&& map[row.start]==(Extent{logical_end:row.stop,physical_offset:row.physical})
+        },
         observed==source.filter(|row:ReadExtent| first<=row.start<write.stop),
         selected==observed.filter(|row:ReadExtent| row.start<write.stop && write.start<row.stop),
-    ensures forall|key:u64| #[trigger] map.contains_key(key)
-        && key<write.stop && write.start<map[key].logical_end
-        ==> exists|i:int| 0<=i<selected.len() && (#[trigger] selected[i]).start==key,
+    ensures selects_write_overlaps(map,write,selected),
 {
     assert forall|i:int| 0<=i<source.len() && first<=(#[trigger] source[i]).start<write.stop
         && source[i].stop>write.start implies selected.contains(source[i]) by {
@@ -161,6 +201,25 @@ proof fn exact_range_filter_covers_overlay(
         observed.lemma_filter_contains(|row:ReadExtent| row.start<write.stop && write.start<row.stop,at);
     }
     bounded_overlay_scan_covers(map,write,source,selected,previous,first);
+    assert forall|i:int,j:int| 0<=i<j<source.len() implies
+        (#[trigger] source[i]).start<(#[trigger] source[j]).start by {
+        assert(source[i].start<source[i].stop<=source[j].start);
+    }
+    filter_preserves_extent_order(source,|row:ReadExtent| first<=row.start<write.stop);
+    filter_preserves_extent_order(observed,|row:ReadExtent| row.start<write.stop && write.start<row.stop);
+    assert forall|i:int| 0<=i<selected.len() implies {
+        let row=#[trigger] selected[i];
+        &&& row.start<write.stop && write.start<row.stop
+        &&& map.contains_key(row.start)
+        &&& map[row.start]==(Extent{logical_end:row.stop,physical_offset:row.physical})
+    } by {
+        let row=selected[i];
+        observed.lemma_filter_pred(|r:ReadExtent| r.start<write.stop && write.start<r.stop,i);
+        assert(selected.contains(row));
+        observed.lemma_filter_contains_rev(|r:ReadExtent| r.start<write.stop && write.start<r.stop,row);
+        source.lemma_filter_contains_rev(|r:ReadExtent| first<=r.start<write.stop,row);
+        let at=choose|at:int| 0<=at<source.len() && source[at]==row;
+    }
 }
 
 /// Fold the production filter over ordered range observations. It preserves

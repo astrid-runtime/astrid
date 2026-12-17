@@ -283,6 +283,13 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume complete overlay selection admits unfiltered range rows",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
+        lambda s: replace_once(s,
+            "        selected==observed.filter(|row:ReadExtent| row.start<write.stop && write.start<row.stop),",
+            "        selected==observed,"),
+    )
+    yield (
         "volume overlay coverage allows the native range to omit its first key",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
         lambda s: replace_once(s, "        observed==source.filter(|row:ReadExtent| first<=row.start<write.stop),",
