@@ -15,6 +15,7 @@ struct RecordingSocket {
     flushes: Arc<AtomicUsize>,
     shutdowns: Arc<AtomicUsize>,
     suspend_body: bool,
+    suspend_flush: bool,
 }
 
 impl RecordingSocket {
@@ -44,7 +45,11 @@ impl AsyncWrite for RecordingSocket {
     fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.assert_scoped();
         self.flushes.fetch_add(1, Ordering::Relaxed);
-        Poll::Ready(Ok(()))
+        if self.suspend_flush {
+            Poll::Pending
+        } else {
+            Poll::Ready(Ok(()))
+        }
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -100,6 +105,7 @@ fn frame_cannot_resume_writing_after_its_principal_loses_authority() {
         flushes: Arc::new(AtomicUsize::new(0)),
         shutdowns: Arc::new(AtomicUsize::new(0)),
         suspend_body: true,
+        suspend_flush: false,
     };
     let authority = authority(&live, uid);
     let session = session_for(&DeviceSessions::default(), &identity);
@@ -132,6 +138,7 @@ fn flush_and_shutdown_also_require_authority_and_poll_once() {
         flushes: Arc::clone(&flushes),
         shutdowns: Arc::clone(&shutdowns),
         suspend_body: false,
+        suspend_flush: false,
     };
     let authority = authority(&live, uid);
     let session = session_for(&DeviceSessions::default(), &identity);
@@ -158,6 +165,39 @@ fn flush_and_shutdown_also_require_authority_and_poll_once() {
     }
     assert_eq!(flushes.load(Ordering::Relaxed), 1);
     assert_eq!(shutdowns.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn pending_frame_flush_rechecks_authority_before_polling_again() {
+    let uid = PrincipalUid::from_bytes([1; 32]);
+    let identity = identity(uid);
+    let live = Arc::new(Mutex::new(true));
+    let writes = Arc::new(AtomicUsize::new(0));
+    let flushes = Arc::new(AtomicUsize::new(0));
+    let socket = RecordingSocket {
+        live: Arc::clone(&live),
+        writes: Arc::clone(&writes),
+        flushes: Arc::clone(&flushes),
+        shutdowns: Arc::new(AtomicUsize::new(0)),
+        suspend_body: false,
+        suspend_flush: true,
+    };
+    let authority = authority(&live, uid);
+    let session = session_for(&DeviceSessions::default(), &identity);
+    let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&session));
+    let mut frame = pin!(crate::native::framing::write_frame(&mut writer, b"reply"));
+    let mut cx = Context::from_waker(Waker::noop());
+
+    assert!(frame.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(writes.load(Ordering::Relaxed), 2);
+    assert_eq!(flushes.load(Ordering::Relaxed), 1);
+    *live.try_lock().expect("no guard across Pending") = false;
+    let Poll::Ready(Err(error)) = frame.as_mut().poll(&mut cx) else {
+        panic!("a changed binding must terminate the pending flush");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(writes.load(Ordering::Relaxed), 2);
+    assert_eq!(flushes.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -201,6 +241,7 @@ fn partial_frame_cannot_resume_after_the_exact_device_session_retires() {
         flushes: Arc::new(AtomicUsize::new(0)),
         shutdowns: Arc::new(AtomicUsize::new(0)),
         suspend_body: true,
+        suspend_flush: false,
     };
     let mut retire = pin!(sessions.retire(&identity.principal, &key));
     let mut cx = Context::from_waker(Waker::noop());
@@ -260,6 +301,7 @@ async fn contended_hosted_poll_checks_fresh_authority_once_before_touching_the_s
             flushes: Arc::new(AtomicUsize::new(0)),
             shutdowns: Arc::new(AtomicUsize::new(0)),
             suspend_body: false,
+            suspend_flush: false,
         };
         let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&session));
         let mut write = pin!(writer.write(b"reply"));
@@ -408,6 +450,7 @@ async fn broker_reply_retirement_straddles_dequeue_and_scoped_socket_write() {
         flushes: Arc::default(),
         shutdowns: Arc::default(),
         suspend_body: false,
+        suspend_flush: false,
     };
     let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&device));
     let bus = Arc::new(EventBus::new());
@@ -481,6 +524,7 @@ async fn cancelled_prompt_is_discarded_from_the_signed_queue_before_any_frame_by
         flushes: Arc::default(),
         shutdowns: Arc::default(),
         suspend_body: false,
+        suspend_flush: false,
     };
     let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&device));
     let bus = Arc::new(EventBus::new());
@@ -534,6 +578,7 @@ async fn retiring_a_partially_written_prompt_refuses_the_next_socket_poll() {
         flushes: Arc::default(),
         shutdowns: Arc::default(),
         suspend_body: true,
+        suspend_flush: false,
     };
     let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&device));
     let binding = NativeDeliveryBinding {
@@ -604,6 +649,7 @@ async fn queued_audit_frame_cannot_resume_after_export_permission_is_revoked() {
         flushes: Arc::new(AtomicUsize::new(0)),
         shutdowns: Arc::new(AtomicUsize::new(0)),
         suspend_body: true,
+        suspend_flush: false,
     };
     let mut writer = ScopedWriter::new(socket, &identity, Some(&authority), Some(&session));
     let binding = NativeDeliveryBinding {
