@@ -206,26 +206,34 @@ where
     ) -> Result<Self, DurableError> {
         let identity = super::SharedIdentity::new(identity);
         let principal_codec = super::SharedPrincipalCodec::new(principal_codec);
-        let (recovered, wal) = recover_volume(
-            &volume,
-            &principal_codec,
-            &identity,
-            limits,
-            policy.transaction_wal.is_enabled(),
-            faults.as_ref(),
-        )
-        .and_then(super::recovery::checkpoint_recovered_wal)?;
-        Self::from_recovered(
-            None,
-            None,
-            Some(volume),
-            StoreLock::Volume,
-            identity,
-            principal_codec,
-            limits,
-            EngineOpenOptions { policy, faults },
-            recovered,
-            wal,
+        super::recovery_barrier::assemble_recovered_volume(
+            volume,
+            |volume| {
+                recover_volume(
+                    volume,
+                    &principal_codec,
+                    &identity,
+                    limits,
+                    policy.transaction_wal.is_enabled(),
+                    faults.as_ref(),
+                )
+                .and_then(super::recovery::checkpoint_recovered_wal)
+                .map(|recovery| (identity, principal_codec, policy, faults, recovery))
+            },
+            |volume, (identity, principal_codec, policy, faults, (recovered, wal))| {
+                Self::from_recovered(
+                    None,
+                    None,
+                    Some(volume),
+                    StoreLock::Volume,
+                    identity,
+                    principal_codec,
+                    limits,
+                    EngineOpenOptions { policy, faults },
+                    recovered,
+                    wal,
+                )
+            },
         )
     }
 

@@ -71,6 +71,21 @@ pub(super) fn publish_recovered<S, E, Publish: FnOnce(&S) -> Result<(), E>>(
     Ok(state)
 }
 
+/// Assemble the engine from the recovery result and the volume it came from.
+pub(super) fn assemble_recovered_volume<V,S,T,E,Replay,Assemble>(
+    volume:V,replay:Replay,assemble:Assemble,
+) -> (out:Result<T,E>)
+    where Replay:FnOnce(&V)->Result<S,E>, Assemble:FnOnce(V,S)->Result<T,E>,
+    requires replay.requires((&volume,)),
+        forall|state:S| replay.ensures((&volume,),Ok(state))
+            ==> #[trigger] assemble.requires((volume,state)),
+    ensures out.is_ok() ==> exists|state:S| replay.ensures((&volume,),Ok(state))
+        && #[trigger] assemble.ensures((volume,state),out),
+{
+    let state=replay(&volume)?;
+    assemble(volume,state)
+}
+
 /// Enable readers only after installing the durably prepared state.
 pub(super) fn install_before_ready<S, T, E, Install, Ready>(
     recovered: Result<S, E>, install: Install, ready: Ready,

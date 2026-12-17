@@ -41,6 +41,11 @@ its recovered state. Tail repair takes that pair and the volume installs the
 returned file with the corresponding recovered state. The checked sequencing
 proves that success follows replay and repair of its result. The native
 adapters still supply handle identity, recovered bytes and replay semantics.
+The durable engine opener passes that same volume into replay and then
+moves it into engine assembly with the replayed state and checkpointed WAL.
+The checked handoff preserves that pairing. Native decoding and the
+correspondence between the recovered bytes and the restored store's logical
+roots remain separate obligations.
 
 For the modeled cuts to compose with journal recovery, a selected name must open the same retained file whose synchronized payload carries the journal and reachable-object certificate. The filesystem and device must preserve bytes reported as durable and must not arbitrarily roll back or substitute an earlier valid volume. For buffered journal
 records inside equal retained prefixes, successful positioned reads with
