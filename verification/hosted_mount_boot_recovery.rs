@@ -221,6 +221,74 @@ fn inspect_mount_sync_from_journal<P: Ord, R: crate::frame_repair::FrameReader,
     ready
 }
 
+/// Admit volume-backed roots only after repair is stable on the selected container.
+fn inspect_mount_sync_from_volume<P: Ord, R: crate::frame_repair::FrameReader,
+    J: crate::frame_repair::Medium, M: crate::positional_read::Media, D: Fn(&[u8]) -> Option<P> + Copy,
+    Encode: Fn(&P) -> Vec<u8> + Copy, H: Fn([u8; 8], u64, &[u8]) -> [u8; 32] + Copy,
+    I: Fn(&crate::ObjectRecord) -> [u8; 32] + Copy,
+    V: crate::frontier::JournalContainer, Capture: FnOnce(&J) -> V,
+    C, Path, Inspect: FnOnce(&C, &Path)>(
+    journal: &mut R, journal_region: &mut J, capture: Capture, end: u64, protected: u64,
+    journal_limit: u64, decode: D, recode: Encode,
+    index: &std::collections::BTreeMap<crate::ObjectId, crate::ArenaLocation>,
+    arena: &M, span_target: u64, format: crate::indexed_frame::Format,
+    hash: H, identify: I, candidate: std::collections::BTreeMap<P, crate::RootState>,
+    custody: C, run: &Path, inspect: Inspect,
+) -> (out: Result<(std::collections::BTreeMap<P, crate::RootState>, C, Option<V>), ()>)
+    requires
+        old(journal).position() == 0, protected <= end == old(journal).image().len(),
+        !old(journal_region).syncs_file(),
+        arena.target().0 == old(journal_region).target().0,
+        arena.target().1 != old(journal_region).target().1,
+        forall|m: &J| m.target() == old(journal_region).target() && !m.syncs_file()
+            ==> #[trigger] capture.requires((m,)),
+        forall|m: &J, v: V| #[trigger] capture.ensures((m,), v)
+            ==> (v.container_id(), v.region_id()) == m.target() && v.journal_image() == m.bytes(),
+        old(journal).target() == old(journal_region).target(),
+        old(journal).image() == old(journal_region).bytes(),
+        btree_map_inv(index), btree_map_inv(&candidate),
+        obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(),
+        obeys_cmp::<crate::ObjectId>(), obeys_cmp_concrete_eq::<crate::ObjectId>(),
+        forall|bytes: &[u8]| #[trigger] decode.requires((bytes,)),
+        forall|principal: &P| #[trigger] recode.requires((principal,)),
+        forall|magic: [u8; 8], count: u64, bytes: &[u8]| #[trigger] hash.requires((magic, count, bytes)),
+        forall|record: &crate::ObjectRecord| #[trigger] identify.requires((record,)),
+        inspect.requires((&custody, run)),
+    ensures
+        out matches Ok((roots, retained, volume)) ==> retained == custody
+            && inspect.ensures((&custody, run), ())
+            && final(journal_region).target() == old(journal).target()
+            && exists|history: Map<P, (crate::RootState, u64)>, at: u64|
+                #[trigger] crate::hosted_journal_scan::recovered(
+                    history, final(journal_region).bytes(), at, journal_limit, format.scheme,
+                    decode, recode, hash,
+                ) && protected <= at <= end
+                    && (at < end ==> (volume matches Some(stable)
+                        && stable.container_id() == arena.target().0
+                        && stable.region_id() == old(journal).target().1
+                        && stable.durable_image() == final(journal_region).bytes()))
+                    && roots@ == history.map_values(|entry: (crate::RootState, u64)| entry.0),
+{
+    use crate::hosted_journal_scan::{self, VolumeRecovery};
+    let (history, at, stable) = match hosted_journal_scan::recover_volume(
+        journal, journal_region, end, protected, journal_limit, format.scheme, decode, recode, hash,
+        capture,
+    ) {
+        VolumeRecovery::Unmodified(history) => (history, end, None),
+        VolumeRecovery::Persisted(at, history, stable) => (history, at, Some(stable)),
+        _ => return Err(()),
+    };
+    let (roots, retained) = inspect_mount_sync_from_arena(
+        index, &history, arena, span_target, format, hash, identify, candidate,
+        custody, run, inspect,
+    )?;
+    assert(roots@ == history@.map_values(|entry: (crate::RootState, u64)| entry.0));
+    assert(crate::hosted_journal_scan::recovered(
+        history@, journal_region.bytes(), at, journal_limit, format.scheme, decode, recode, hash,
+    ));
+    Ok((roots, retained, stable))
+}
+
 /// Once a caller has accepted successful recovery, failure to establish
 /// fresh authority withholds the boot handoff. On success, the native
 /// lookup adapter must return no entry for the retired ID on that table.
