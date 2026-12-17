@@ -371,6 +371,7 @@ INPUTS = [
     Path("crates/astrid-kernel/src/native_listener_claim.rs"),
     Path("verification/hosted_mount_boot_recovery.rs"),
     Path("verification/hosted_mount_id_history.rs"),
+    Path("verification/hosted_mount_generation.rs"),
     Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
     Path("verification/hosted_reclaim_crash.rs"),
     Path("verification/hosted_reclaim_crash/readback.rs"),

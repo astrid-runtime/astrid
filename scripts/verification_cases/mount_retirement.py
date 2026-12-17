@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount generation releases an ID after a rejected watermark update",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !commit(watermark, next)? { return Ok(None); }",
+                "    let _ = commit(watermark, next)?;",
+            ),
+        ),
+        (
             "mount publication revives a retired ID",
             Path("verification/hosted_mount_id_history.rs"),
             lambda text: replace_once(
