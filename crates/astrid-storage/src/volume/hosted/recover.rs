@@ -697,7 +697,19 @@ fn replay_checkpoint_tail(
                 },
                 |selected| read_record_payload(file, selected),
                 |mut regions, record, authenticated, payload| {
-                    if let Some(span) = authenticated {
+                    let write_span = footer::select_tail_write_span(
+                        record.operation == Operation::Write,
+                        authenticated,
+                    )
+                    .map_err(|error| match error {
+                        footer::TailWriteSpanError::Missing => {
+                            invalid_transition("checkpoint tail write lacks checksum evidence")
+                        },
+                        footer::TailWriteSpanError::Unexpected => {
+                            invalid_transition("checkpoint tail metadata carries write evidence")
+                        },
+                    })?;
+                    if let Some(span) = write_span {
                         apply_write_record(&mut regions, record, payload.as_deref(), span)?;
                     } else {
                         apply_record(file, &mut regions, record, payload.as_deref())?;

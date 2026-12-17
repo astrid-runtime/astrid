@@ -125,7 +125,9 @@ extent installer. It ties the streamed checksum input to the physical
 offset used for installation and to the write length within the logical
 range. Native checkpoint-tail replay also forwards the successful
 verification result into its application callback. For a streamed
-write, that callback installs the returned span.
+write, that callback installs the returned span. The checked dispatch
+withholds write installation when checksum evidence is missing and
+refuses unexpected write evidence on the metadata branch.
 The native digest implementation and positioned I/O supply the media
 and hashing contracts. The fallback writer check is being delivered
 separately for the shared runtime branch. A payload-read failure keeps the original namespace

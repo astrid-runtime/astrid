@@ -333,6 +333,25 @@ pub(in super::super) fn stream_payload_hash<M:positional::Media,H:PayloadHash>(
     Ok(())
 }
 
+pub(in super::super) enum TailWriteSpanError { Missing, Unexpected }
+
+/// Require streamed-write evidence only for the write application branch.
+pub(in super::super) fn select_tail_write_span(
+    is_write:bool,authenticated:Option<PayloadSpan>,
+) -> (out:Result<Option<PayloadSpan>,TailWriteSpanError>)
+    ensures match out {
+        Ok(span)=>span==authenticated && span.is_some()==is_write,
+        Err(TailWriteSpanError::Missing)=>is_write && authenticated.is_none(),
+        Err(TailWriteSpanError::Unexpected)=>!is_write && authenticated.is_some(),
+    },
+{
+    match (is_write,authenticated) {
+        (true,None)=>Err(TailWriteSpanError::Missing),
+        (false,Some(_))=>Err(TailWriteSpanError::Unexpected),
+        (_,span)=>Ok(span),
+    }
+}
+
 /// Validate the completed checksum for exactly the write interval from
 /// the header before the caller can use its physical location.
 pub(in super::super) fn verify_streamed_payload<M:positional::Media,H:PayloadHash,E,V>(

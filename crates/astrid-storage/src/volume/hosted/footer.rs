@@ -14,8 +14,8 @@ mod record;
 
 pub(super) use record::{
     PayloadHash, PayloadReadError, PayloadSpan, RecordSpan, ScanPayloadError, SelectedPayloadError,
-    decode_fixed_record, read_fixed_record, read_record_name, read_scan_payload,
-    verify_streamed_payload,
+    TailWriteSpanError, decode_fixed_record, read_fixed_record, read_record_name,
+    read_scan_payload, select_tail_write_span, verify_streamed_payload,
 };
 
 #[cfg(verus_keep_ghost)]

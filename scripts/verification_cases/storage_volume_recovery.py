@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume checkpoint tail accepts a write without checksum evidence",
+        Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+        lambda s: replace_once(s, "(true,None)=>Err(TailWriteSpanError::Missing),",
+                               "(true,None)=>Ok(None),"),
+    )
+    yield (
         "volume streamed validation returns a different authenticated interval",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
         lambda s: replace_once(s, "Ok(span)\n        },\n        Err(mismatch)",
