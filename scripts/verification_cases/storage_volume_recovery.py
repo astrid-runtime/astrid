@@ -788,6 +788,12 @@ def consumer_defects():
                                "        Ok((_,payload))=>load.ensures((header,),Ok(payload)),"),
     )
     yield (
+        "volume recovered tail repair also truncates a retained footer",
+        Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
+        lambda s: replace_once(s, "    if footer_present || physical==selected {",
+                               "    if physical==selected {"),
+    )
+    yield (
         "volume checksum header binding shifts the semantic field window",
         Path("crates/astrid-storage/src/volume/hosted/record/mod.rs"),
         lambda s: replace_once(s, ")==header@.subrange(16,43)+name,",

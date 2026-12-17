@@ -61,6 +61,25 @@ impl OpenReclaimLock {
     }
 }
 
+fn repair_recovered_tail(
+    file: std::fs::File,
+    selected: u64,
+    footer_present: bool,
+) -> io::Result<std::fs::File> {
+    let physical = file.metadata()?.len();
+    super::footer::repair_recovered_tail(
+        file,
+        physical,
+        selected,
+        footer_present,
+        |file, length| {
+            file.set_len(length)?;
+            Ok(file)
+        },
+        std::fs::File::sync_all,
+    )
+}
+
 impl HostedFileVolume {
     pub(crate) fn recovery_artifact_paths(path: &Path) -> [PathBuf; 2] {
         [reclaim::previous_path(path), reclaim::temp_path(path)]
@@ -195,17 +214,7 @@ impl HostedFileVolume {
             }
         }
         let recovery = recover::recover_container(&mut file)?;
-        if file.metadata()?.len() != recovery.valid_len && !recovery.footer_present {
-            file = super::footer::persist_recovered_length(
-                file,
-                recovery.valid_len,
-                |file, length| {
-                    file.set_len(length)?;
-                    Ok(file)
-                },
-                std::fs::File::sync_all,
-            )?;
-        }
+        let file = repair_recovered_tail(file, recovery.valid_len, recovery.footer_present)?;
         let footer_pending = !recovery.footer_present;
         let mut state = ContainerState {
             checkpoint_format: recovery.checkpoint_format,

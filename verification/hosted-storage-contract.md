@@ -192,7 +192,11 @@ after acknowledgement must retain the
 exact successor, including cuts during staging and replacement. The runner
 mounts each image twice. For post-acknowledgement cuts, the second open
 must also succeed without attempting footer repair. Separate cases exit
-before the repair footer write and after the write but before its final flush. Each pass opens the already-existing canonical
+before the repair footer write and after the write but before its final flush.
+Canonical open uses a checked tail repair dispatcher. A retained footer
+or an already exact physical length returns the existing backing. A
+footerless length mismatch resizes to the selected end and flushes that
+same backing before open proceeds. Each pass opens the already-existing canonical
 volume through the same native open used by daemon recovery, checks the
 expected roots and object bytes, then invokes the artifact cleanup that
 follows successful recovery. The fixture exercises the volume and engine

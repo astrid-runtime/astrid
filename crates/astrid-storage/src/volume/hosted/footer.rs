@@ -94,6 +94,32 @@ pub(super) fn persist_recovered_length<S,E,T,F>(
     Ok(shortened)
 }
 
+/// Repair only a footerless image whose physical length differs from the
+/// selected replay end. Transfer the same backing across resize and flush.
+pub(super) fn repair_recovered_tail<S,E,T,F>(
+    backing:S,physical:u64,selected:u64,footer_present:bool,truncate:T,flush:F,
+) -> (out:Result<S,E>)
+    where T:FnOnce(S,u64)->Result<S,E>, F:FnOnce(&S)->Result<(),E>,
+    requires !footer_present && physical!=selected ==> truncate.requires((backing,selected)),
+        forall|shortened:S| truncate.ensures((backing,selected),Ok(shortened))
+            ==> #[trigger] flush.requires((&shortened,)),
+    ensures if footer_present || physical==selected {out==Ok(backing)} else {
+        match out {
+            Ok(shortened)=>truncate.ensures((backing,selected),Ok(shortened))
+                && flush.ensures((&shortened,),Ok(())),
+            Err(error)=>truncate.ensures((backing,selected),Err(error))
+                || (exists|shortened:S| #[trigger] truncate.ensures((backing,selected),Ok(shortened))
+                    && flush.ensures((&shortened,),Err(error))),
+        }
+    },
+{
+    if footer_present || physical==selected {
+        Ok(backing)
+    } else {
+        persist_recovered_length(backing,selected,truncate,flush)
+    }
+}
+
 /// Persist the records and resulting footer on the same borrowed backing.
 pub(super) fn confirm_prepared<S,E,B,P,F>(
     state:&mut FlushState,backing:&S,barrier:B,prepare:P,flush:F,
