@@ -127,6 +127,16 @@ def defects():
             ),
         ),
         (
+            "cold watermark recovery advances the published sequence a second time",
+            Path("verification/hosted_kv_root_publication.rs"),
+            lambda text: replace_once(
+                text,
+                "    crate::mount_watermark_codec::read_mount_watermark_bytes(value.as_slice()).ok_or(())",
+                "    let (namespace, sequence) = crate::mount_watermark_codec::read_mount_watermark_bytes(value.as_slice()).ok_or(())?;\n"
+                "    Ok((namespace, sequence.wrapping_add(1)))",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

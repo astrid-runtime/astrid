@@ -279,6 +279,52 @@ fn publish_watermark_delta<Identify>(
     out
 }
 
+/// Read the advancing row from a cold-loaded copy of the exact selected
+/// KV delta. Recovery must establish the component's identity and fields.
+fn read_cold_watermark_delta<P>(
+    graph: &Graph<P>, cold_component: &ObjectRecord,
+    predecessor: &crate::delta_writer::DeltaPredecessor,
+    totals: crate::checkpoint_totals::NodeTotals, version: ObjectFormatVersion,
+    Ghost(rows): Ghost<Seq<crate::delta_mutation::Mutation>>,
+    Ghost(expected): Ghost<Seq<u8>>,
+) -> (out: Result<(u64, u64), ()>)
+    requires
+        crate::hosted_record_roundtrip::same_fields(*cold_component, graph.records@[graph.component]),
+        crate::delta_writer::encodes(graph.records@[graph.component], version,
+            predecessor.head, predecessor.depth, predecessor.bytes, rows, totals),
+        rows.len() == 1,
+        rows[0].key@ == crate::hosted_mount_generation::mount_watermark_address(),
+        rows[0].value matches Some(crate::checkpoint_value::ValueSlot::Inline(value))
+            && value@ == expected && expected.len() == 16,
+    ensures out.is_ok() ==> crate::mount_watermark_codec::decoded_mount_watermark(expected)
+        == out.ok(),
+{
+    use crate::{checkpoint_key_field, checkpoint_value::ValueSlot, delta_mutation, storage_words};
+    let bytes = cold_component.canonical_bytes();
+    let refs = cold_component.references();
+    let mut cursor = 37usize;
+    let row = delta_mutation::Mutation::decode(bytes, &mut cursor, refs, 0,
+        |_: &[u8]| -> (out: Option<()>) ensures out.is_none() { None },
+    ).map_err(|_| ())?;
+    proof {
+        let address = crate::hosted_mount_generation::mount_watermark_address();
+        let n = address.len() as int;
+        let tag = 41 + n;
+        reveal_with_fuel(crate::delta_writer::body_prefix, 2);
+        vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+        assert(bytes@.subrange(37,41) =~= storage_words::word32(n as u32));
+        checkpoint_key_field::encoded_length(bytes@,37,n as u32);
+        assert(bytes@.subrange(41,tag) =~= address);
+        assert(bytes@[tag] == delta_mutation::INLINE);
+        assert(bytes@.subrange(tag+1,tag+9) =~= vstd::bytes::spec_u64_to_le_bytes(16));
+        assert(bytes@.subrange(tag+9,tag+25) =~= expected);
+        assert(row.key@ == address);
+        assert(row.value matches Some(ValueSlot::Inline(value)) && value@ == expected);
+    }
+    let Some(ValueSlot::Inline(value)) = row.value else { return Err(()); };
+    crate::mount_watermark_codec::read_mount_watermark_bytes(value.as_slice()).ok_or(())
+}
+
 proof fn selected_member(refs:Seq<ObjectReference>,label:Seq<u8>,lo:int,hi:int,edge:ObjectReference)
     requires crate::reference_lookup::selected(refs,label,lo,hi)==Some(edge),
     ensures refs.contains(edge),
