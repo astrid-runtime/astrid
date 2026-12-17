@@ -471,14 +471,16 @@ fn boot_mount_volume_after_wal_checkpoint(
 
 // Retained WAL recovery and fresh mount authority must both finish
 // before the installed kernel can be handed to ingress.
-fn start_mount_ingress_after_wal_recovery<Kernel, Install, Start>(
+fn start_mount_ingress_after_wal_recovery<Kernel, Inspect, Install, Start>(
     volume: u64, replay: Result<(u64, Option<u64>), u8>, checkpoint: Result<u64, u8>,
     pending: u64, live: u64, pending_empty: bool, live_empty: bool, tables_error: u8,
-    install: Install, start: Start,
+    boot_custody: u64, run: &u64, inspect: Inspect, install: Install, start: Start,
 ) -> (out: Result<Kernel, u8>)
-    where Install: FnOnce(((u64, u64, Option<u64>), (u64, u64))) -> Kernel,
+    where Inspect: FnOnce(&u64, &u64) -> Result<(), u8>,
+        Install: FnOnce(((u64, u64, Option<u64>), (u64, u64))) -> Kernel,
         Start: FnOnce(&Kernel),
     requires
+        inspect.requires((&boot_custody, run)),
         forall|state: u64, writer: Option<u64>|
             #[trigger] install.requires((((volume, state, writer), (pending, live)),)),
         forall|state: u64, writer: Option<u64>, installed: Kernel|
@@ -491,6 +493,7 @@ fn start_mount_ingress_after_wal_recovery<Kernel, Install, Start>(
             _ => true,
         },
         out matches Ok(kernel) ==> {
+            &&& inspect.ensures((&boot_custody, run), Ok(()))
             &&& pending_empty && live_empty
             &&& start.ensures((&kernel,), ())
             &&& exists|state: u64, writer: Option<u64>|
@@ -503,7 +506,10 @@ fn start_mount_ingress_after_wal_recovery<Kernel, Install, Start>(
                 }
         },
 {
-    let recovered = boot_mount_volume_after_wal_checkpoint(volume, replay, checkpoint)?;
+    let recovered = boot_mount_volume_after_wal_checkpoint(volume, replay, checkpoint);
+    let (recovered, _) = crate::native_recovered_store::require_inspection_after_recovery(
+        recovered, boot_custody, run, inspect,
+    )?;
     let tables = crate::storage_lease_requester::confirm_fresh_tables(
         pending, live,
         |_: &u64| -> (empty: bool) ensures empty == pending_empty { pending_empty },

@@ -8,6 +8,16 @@ from .common import replace_once
 def defects():
     return [
         (
+            "retained WAL startup skips projection inspection",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "    let (recovered, _) = crate::native_recovered_store::require_inspection_after_recovery(\n"
+                "        recovered, boot_custody, run, inspect,\n    )?;",
+                "    let recovered = recovered?;",
+            ),
+        ),
+        (
             "mount bind failure abandons resource cleanup",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
             lambda text: replace_once(text, "        cleanup(error);", "        let _ = error;"),

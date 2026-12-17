@@ -4,6 +4,15 @@ This chapter is part of the [security contract for hosted Astrid](hosted-securit
 
 The shipped native daemon opens `RuntimePrincipalStore` with `DurableEnginePolicy::default()`. That policy disables new transaction-WAL writes: acknowledged root transactions take the ordered arena-sync, root-journal and container-sync path in `DurableEngine::persist_group_legacy`. Recovery still replays an existing transaction WAL even when new WAL writes are disabled. The restart proof must therefore establish the default journal path first and also cover a previously enabled WAL that can remain on disk. The WAL writer/readback lemmas below do not by themselves discharge the default daemon's acknowledged-marker guarantee.
 
+The retained-WAL startup composition uses the same checked retained
+projection inspection as native boot. Replay and checkpoint errors
+stop before a recovered store can reach kernel installation. A serving
+candidate requires successful projection inspection under the original
+boot custody and empty pending and live mount tables. The store state
+and checkpointed writer supplied to installation remain those selected
+by recovery. Physical persistence of the replayed and checkpointed
+bytes is a separate premise.
+
 ### Native persistence assumptions for hosted reclaim
 
 The installed volume adapter flushes the original container before acknowledging a journal update. Reclaim writes and flushes a separate rebuilt file before moving its name. On Unix it then syncs the parent directory. On Windows it uses same-volume write-through moves and flushes the retained file handle before deleting the predecessor. These operations impose distinct obligations on file contents and namespace recovery. The normal hosted commit now uses the checked footer-preparation and flush sequence. Success requires preparing the file and successfully flushing the same borrowed file handle before setting the confirmed state. A preparation or flush error preserves the previous confirmation state. The public volume sync also uses a checked sequence for namespace
