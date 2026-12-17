@@ -848,6 +848,37 @@ fn read_recovered_overlay<M:crate::hosted_volume_reclaim_region::ExtentInput>(
     out
 }
 
+/// For a faithful bounded map scan, the native overlay reader returns the
+/// same bytes as if it applied every intersecting extent in the full map.
+fn read_complete_recovered_overlay<M:crate::hosted_volume_reclaim_region::ExtentInput>(
+    media:&M, selected:&[crate::hosted_volume_reclaim_region::ReadExtent],
+    offset:u64,end:u64,buffer:&mut [u8],
+    Ghost(rows):Ghost<Seq<crate::hosted_volume_reclaim_region::ReadExtent>>,
+    Ghost(previous):Ghost<int>, Ghost(first):Ghost<u64>,
+) -> (out:Result<(),crate::hosted_volume_reclaim_region::CopyExtentError<M::Error>>)
+    requires offset<end, end as int-offset<=old(buffer).len(),
+        -1<=previous<rows.len(),
+        previous>=0 ==> rows[previous].start<=offset,
+        forall|i:int| previous<i<rows.len() ==> (#[trigger] rows[i]).start>offset,
+        forall|i:int,j:int| 0<=i<j<rows.len() ==> (#[trigger] rows[i]).stop<=(#[trigger] rows[j]).start,
+        first==if previous>=0 && rows[previous].stop>offset {rows[previous].start} else {offset},
+        selected@==rows.filter(|row:crate::hosted_volume_reclaim_region::ReadExtent| first<=row.start<end)
+            .filter(|row:crate::hosted_volume_reclaim_region::ReadExtent| row.start<end && row.stop>offset),
+        forall|i:int| 0<=i<selected.len() ==> (#[trigger] selected@[i]).start<=selected@[i].stop
+            && selected@[i].physical as int+selected@[i].stop-selected@[i].start<=media.image().len(),
+    ensures out.is_ok() ==> forall|at:int| 0<=at<end as int-offset ==>
+        #[trigger] final(buffer)@[at] == ({
+            let all=rows.filter(|row:crate::hosted_volume_reclaim_region::ReadExtent| row.start<end && row.stop>offset);
+            crate::hosted_volume_reclaim_region::overlay_byte_at(
+                media.image(),all,all.len() as nat,old(buffer)@[at],offset as int+at)
+        }),
+{
+    proof {
+        crate::hosted_volume_reclaim_region::complete_overlap_selection(rows,offset,end,previous,first);
+    }
+    read_recovered_overlay(media,selected,offset,end,buffer)
+}
+
 /// Compose the production copy decision and destination extent with full
 /// readback from the stable rebuilt image for one visited region.
 pub(crate) fn readback_copied_region<K,S,E,C>(
