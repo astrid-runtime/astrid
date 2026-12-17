@@ -319,7 +319,11 @@ An absent store or a backend error produces a refusal, and both permits
 still release before the zero-count drain can be observed. This trace
 models the scheduled worker independently of its waiting handle. The
 native regressions exercise waiter cancellation on either side of effect
-admission. In the checked queued trace, cancellation leaves the callback
+admission. Before handoff, the waiting future owns the callback permit.
+A checked count trace keeps the gate occupied while the caller waits
+for the backing lock and releases that count on cancellation. The native
+regression holds the backing lock through both observations and checks
+that cancelling the future lets the sealed gate drain. In the checked queued trace, cancellation leaves the callback
 count in the worker. If retirement seals before fresh admission, the
 worker's checked acquire-and-run returns no effect result and the sync
 returns its stale error. This trace uses the same queued handoff as the

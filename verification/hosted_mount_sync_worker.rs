@@ -34,6 +34,30 @@ fn mount_sync_receipt_requires_retained_store(
     )
 }
 
+// Before the mutation lock completes, the caller still owns the callback
+// permit. Sealing can observe that permit, and cancellation releases it.
+fn cancel_mount_sync_while_waiting_for_lock<Notify: FnOnce()>(
+    state: &mut State, peers: usize, notify: Notify,
+) -> (drained: bool)
+    requires
+        old(state).parts() == (false, peers),
+        peers < usize::MAX,
+        peers == 0 ==> notify.requires(()),
+    ensures
+        final(state).parts() == (true, peers),
+        drained == (peers == 0),
+        peers == 0 ==> notify.ensures((), ()),
+{
+    let callback = state.admit_permit(|| -> (live: bool) ensures live { true }, || ());
+    assert(callback.is_some());
+    state.close();
+    let before_cancellation = state.observe_drain();
+    assert(before_cancellation.is_none());
+    let released = state.release_and_notify(notify);
+    assert(released.is_some());
+    state.observe_drain().is_some()
+}
+
 // A cancelled administrative sync can still start its queued worker.
 // The original callback keeps the sealed gate occupied until that worker refuses.
 fn refuse_cancelled_queued_mount_sync<E, Notify, Flush>(

@@ -232,6 +232,17 @@ def defects():
             ),
         ),
         (
+            "pre-handoff mount sync cancellation leaks callback admission",
+            Path("verification/hosted_mount_sync_worker.rs"),
+            lambda text: replace_once(
+                text,
+                "    assert(before_cancellation.is_none());\n"
+                "    let released = state.release_and_notify(notify);",
+                "    assert(before_cancellation.is_none());\n"
+                "    let released = Some(());",
+            ),
+        ),
+        (
             "mount sync drain disregards an index checkpoint failure",
             Path("verification/hosted_mount_sync_worker.rs"),
             lambda text: replace_once(
