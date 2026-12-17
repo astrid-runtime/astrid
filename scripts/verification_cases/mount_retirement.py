@@ -256,6 +256,24 @@ def defects():
             ),
         ),
         (
+            "checkpoint leaf reuse ignores a different value slot",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_window.rs"),
+            lambda text: replace_once(
+                text,
+                "            || !same_slot(&a.value, &b.value)\n",
+                "",
+            ),
+        ),
+        (
+            "checkpoint coalescing joins the adjacent windows in reverse order",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_window.rs"),
+            lambda text: replace_once(
+                text,
+                "    extend(&mut out, left);\n    extend(&mut out, right);",
+                "    extend(&mut out, right);\n    extend(&mut out, left);",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

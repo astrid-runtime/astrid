@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use super::super::{
     checkpoint_fold::{self, FoldError},
+    checkpoint_window,
     delta::projection_error,
     projection_record::{self, LoadError},
     validation::validate_composite_key,
@@ -63,7 +64,7 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
                     "sealed KV leaf window is not a leaf",
                 ));
             };
-            if leaf.entries == window {
+            if checkpoint_window::same_rows(&leaf.entries, &window) {
                 rebuilt.push(original);
             } else {
                 rebuilt.extend(self.pack_leaf_entries(window)?);
@@ -101,8 +102,7 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
                 packed.push(leaf);
                 continue;
             }
-            let mut combined = left.entries.clone();
-            combined.extend(right.entries.iter().cloned());
+            let combined = checkpoint_window::join(&left.entries, &right.entries);
             if page_fits(leaf_record(&combined), combined.len(), 1)? {
                 packed.pop();
                 packed.push(self.make_leaf_page(&combined)?);
