@@ -871,6 +871,12 @@ def consumer_defects():
         ),
         frontier,
     )
+    yield (
+        "WAL resume clears the committed prefix",
+        barrier,
+        lambda s: replace_once(s, "resize_buffered(&mut s,length)?;", "resize_buffered(&mut s,0)?;"),
+        barrier,
+    )
     cold_snapshot = Path("verification/hosted_cold_snapshot.rs")
     for label, clause, consumer in [
         ("writer rows", "snapshot::matches_rows(roots@,img@.wire)", cold_snapshot),
