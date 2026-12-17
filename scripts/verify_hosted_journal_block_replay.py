@@ -260,6 +260,28 @@ def evidence_digest(path):
         return file_digest(file, "sha256").hexdigest()
 
 
+def explicit_observations_by_cut(log_path):
+    """Read the two observations under each replay entry in an explicit-flush log."""
+    cases = []
+    for line in log_path.read_text().splitlines():
+        cut = re.fullmatch(r"Replay through entry ([0-9]+): (.+), expect (explicit-flush-\w+)", line)
+        if cut:
+            entry, phase, expectation = cut.groups()
+            cases.append({
+                "entry": int(entry),
+                "phase": phase,
+                "expectation": expectation,
+                "object_present": [],
+            })
+            continue
+        observed = re.fullmatch(r"ASTRID_EXPLICIT_FLUSH_OBJECT_PRESENT=(true|false)", line)
+        if observed:
+            if not cases:
+                raise RuntimeError("explicit flush observation precedes its replay cut")
+            cases[-1]["object_present"].append(observed[1] == "true")
+    return cases
+
+
 def check_coverage(replay_log, trace, report, scenario):
     if report.get("scenario", "default") != scenario:
         raise RuntimeError("coverage report identifies a different crash scenario")
@@ -301,6 +323,7 @@ def main():
     parser.add_argument("replay_log", type=Path)
     parser.add_argument("trace_output", type=Path, help="new file for the retained trace")
     parser.add_argument("--check-coverage", type=Path, metavar="REPORT")
+    parser.add_argument("--check-replay-log", type=Path, metavar="LOG")
     parser.add_argument("--scenario", choices=("default", "retained-wal", "explicit-flush"), default="default")
     args = parser.parse_args()
     if args.check_coverage is not None:
@@ -310,8 +333,15 @@ def main():
         if report["replay_tool_sha256"] != evidence_digest(args.replay_log):
             raise RuntimeError("coverage report identifies a different replay tool")
         check_coverage(args.replay_log, args.trace_output, report, args.scenario)
+        if args.check_replay_log is not None:
+            if args.scenario != "explicit-flush":
+                parser.error("--check-replay-log requires the explicit-flush scenario")
+            if explicit_observations_by_cut(args.check_replay_log) != report["cases"]:
+                raise RuntimeError("explicit flush observations differ from the retained replay log")
         print(f"Verified crash replay artifact coverage: {report['counts']}", flush=True)
         return
+    if args.check_replay_log is not None:
+        parser.error("--check-replay-log requires --check-coverage")
     if not hasattr(os, "uname") or os.uname().sysname != "Linux" or os.geteuid() != 0:
         parser.error("Linux root is required for the scratch loop devices and mounts")
     binary = args.test_binary.resolve(strict=True)

@@ -478,10 +478,15 @@ jobs:
             "$RUNNER_TEMP/journal-replay-evidence/trace.img" --scenario "$JOURNAL_REPLAY_SCENARIO" \
             2>&1 | tee "$RUNNER_TEMP/journal-replay-evidence/replay.log"
 
+          evidence_options=()
+          if [[ "$JOURNAL_REPLAY_SCENARIO" == explicit-flush ]]; then
+            evidence_options+=(--check-replay-log "$RUNNER_TEMP/journal-replay-evidence/replay.log")
+          fi
           python3 scripts/verify_hosted_journal_block_replay.py \
             "$test_binary" "$RUNNER_TEMP/journal-replay-tool/replay-log" \
             "$RUNNER_TEMP/journal-replay-evidence/trace.img" --scenario "$JOURNAL_REPLAY_SCENARIO" \
-            --check-coverage "$RUNNER_TEMP/journal-replay-evidence/trace.img.coverage.json"
+            --check-coverage "$RUNNER_TEMP/journal-replay-evidence/trace.img.coverage.json" \
+            "${evidence_options[@]}"
 
       - name: Retain journal replay evidence
         if: always()
