@@ -337,12 +337,13 @@ pub(in super::super) fn stream_payload_hash<M:positional::Media,H:PayloadHash>(
 /// the header before the caller can use its physical location.
 pub(in super::super) fn verify_streamed_payload<M:positional::Media,H:PayloadHash,E,V>(
     media:&M,span:PayloadSpan,buffer:&mut [u8],hash:&mut H,verify:V,
-) -> (out:Result<(),PayloadReadError<M::Error,E>>)
+) -> (out:Result<PayloadSpan,PayloadReadError<M::Error,E>>)
     where V:FnOnce(&H)->Result<(),E>,
     requires old(buffer).len()>0, span.offset as int+span.length<=u64::MAX,
         forall|context:&H| final_hash_prefix(media,span.offset,span.length,context.added(),old(hash).added())
             ==> #[trigger] verify.requires((context,)),
-    ensures out.is_ok() ==> final_hash_prefix(media,span.offset,span.length,final(hash).added(),old(hash).added())
+    ensures out matches Ok(authenticated) ==> authenticated==span
+        && final_hash_prefix(media,authenticated.offset,authenticated.length,final(hash).added(),old(hash).added())
         && verify.ensures((&*final(hash),),Ok(())),
 {
     let streamed=stream_payload_hash(media,span.offset,span.length,buffer,hash);
@@ -360,7 +361,7 @@ pub(in super::super) fn verify_streamed_payload<M:positional::Media,H:PayloadHas
                 assert(checked==Ok(()));
                 assert(verify.ensures((&*hash,),Ok(())));
             }
-            Ok(())
+            Ok(span)
         },
         Err(mismatch)=>Err(PayloadReadError::Verify(mismatch)),
     }

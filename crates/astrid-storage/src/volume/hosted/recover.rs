@@ -607,6 +607,7 @@ fn verify_tail_write_checksum(
         &mut hasher,
         |context| check_record_hash(header, context.finalize()),
     )
+    .map(|_| ())
     .map_err(|error| match error {
         footer::PayloadReadError::Read(error) => read_error(error),
         footer::PayloadReadError::Verify(error) => error,

@@ -313,10 +313,10 @@ pub(crate) fn authenticate_recovered_write<M,H,E,V,F,O>(
             install.ensures((start,end,payload.offset,length),Ok(()))
         }),
 {
-    let verification=crate::hosted_volume_footer::verify_streamed_payload(media,payload,buffer,hash,verify);
-    if verification.is_err() { return false; }
+    let Ok(authenticated)=crate::hosted_volume_footer::verify_streamed_payload(media,payload,buffer,hash,verify)
+    else { return false; };
     let installation=crate::hosted_volume_region_create::apply_recovered_write(
-        old_length,start,payload,overflow,install,
+        old_length,start,authenticated,overflow,install,
     );
     match installation {
         Ok(value)=>{

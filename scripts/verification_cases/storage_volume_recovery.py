@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume streamed validation returns a different authenticated interval",
+        Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+        lambda s: replace_once(s, "Ok(span)\n        },\n        Err(mismatch)",
+                               "Ok(PayloadSpan {offset:0,length:span.length})\n        },\n        Err(mismatch)"),
+    )
+    yield (
         "volume streamed checksum sees bytes outside the selected payload",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
         lambda s: replace_once(s, "stream_payload_hash(media,span.offset,span.length,buffer,hash)",
