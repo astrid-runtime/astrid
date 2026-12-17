@@ -307,6 +307,16 @@ The constructor accepts no persisted mount data. The checked constructor
 gate returns the original tables only after both
 emptiness observations succeed. Boot fails if either observation fails.
 The native map and its emptiness checks supply those observations.
+The reclaim-restart theorem uses the checked native inspection handoff
+before observing those tables. An inspection error is carried through
+without a management lookup. A successful handoff forwards the exact
+recovered store and singleton before the first lookup in the checked
+empty tables. The native boot regression preserves a projection launch
+and a role receipt and passes the receipt's mount ID to management sync
+on the assembled kernel, where the ID is absent. This evidence covers
+the first management lookup before a fresh publication. It leaves
+native endpoint identity and later allocation to the generation and
+provider-specific proofs.
 The restart test checks the successful management revoke response before
 exiting the old process.
 Its management fixture injects a registered device stamp at the management

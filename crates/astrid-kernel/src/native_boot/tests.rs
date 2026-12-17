@@ -109,9 +109,9 @@ async fn native_boot_refuses_an_uninspectable_projection_root() {
 }
 
 #[cfg(any(unix, windows))]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_boot_preserves_classified_and_unclassified_projection_roots() {
-    let (_directory, home, store, singleton, _ledger) = fixture().await;
+    let (directory, home, store, singleton, _ledger) = fixture().await;
     let process_storage = home.run_dir().join("process-storage");
     astrid_core::platform_fs::ensure_private_directory(&process_storage).unwrap();
     let id = uuid::Uuid::new_v4();
@@ -140,15 +140,49 @@ async fn native_boot_preserves_classified_and_unclassified_projection_roots() {
     }))
     .unwrap();
     astrid_core::platform_fs::atomic_write_private_file(&record, &payload).unwrap();
+    let mount_uuid = uuid::Uuid::new_v4();
+    let provider_receipt = classified.join("provider-workspace.json");
+    let receipt = serde_json::to_vec(&serde_json::json!({
+        "version": 2,
+        "role": "workspace",
+        "projection": id,
+        "root_identity": astrid_core::platform_fs::private_directory_identity(&classified).unwrap(),
+        "mount_id": mount_uuid,
+        "pid": std::process::id(),
+        "start": "retained-provider-instance",
+    }))
+    .unwrap();
+    astrid_core::platform_fs::atomic_write_private_file(&provider_receipt, &receipt).unwrap();
     let unclassified_marker = unclassified.join("marker");
     astrid_core::platform_fs::atomic_write_private_file(&unclassified_marker, b"preserve").unwrap();
     drop(store);
     drop(singleton);
 
-    let (_reopened, _singleton, _origin) = open(&home).await.unwrap();
+    let (kernel, _) = crate::Kernel::boot_configured_in_home(
+        home,
+        astrid_core::SessionId::new(),
+        directory.path().join("workspace"),
+        std::collections::HashMap::new(),
+        WorkspaceLayout::default(),
+        |_| Ok(Default::default()),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(std::fs::read(record).unwrap(), payload);
+    assert_eq!(std::fs::read(provider_receipt).unwrap(), receipt);
     assert_eq!(std::fs::read(unclassified_marker).unwrap(), b"preserve");
+    assert!(kernel.storage_mounts.is_empty());
+    let old_id = astrid_core::storage_provider::StorageMountId::from_uuid(mount_uuid);
+    let caller = astrid_core::PrincipalId::default();
+    let missing = format!("storage mount lease {old_id} was not found");
+    assert_eq!(
+        crate::storage_mount::sync_lease(&kernel, &caller, true, old_id)
+            .await
+            .unwrap_err(),
+        missing
+    );
+    kernel.shutdown(None).await;
 }
 
 fn interrupt_retirement(home: &AstridHome, store: RuntimePrincipalStore, singleton: std::fs::File) {

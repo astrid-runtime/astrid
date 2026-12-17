@@ -122,6 +122,8 @@ jobs:
           test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
             python3 scripts/ci/cargo_test_executable.py astrid_kernel)
           outside_mount_suite=(
+            "native_boot::tests::native_boot_refuses_an_uninspectable_projection_root"
+            "native_boot::tests::native_boot_preserves_classified_and_unclassified_projection_roots"
             "runtime_work::tests::synchronous_reply_poll_holds_work_gate_until_it_returns"
             "kernel_router::admin::storage_mount_handlers::tests::read_authority_inspects_but_cannot_manage_another_lease"
             "kernel_router::admin::storage_mount_handlers::tests::sync_and_revoke_reject_a_changed_requester_with_cross_owner_write_authority"
