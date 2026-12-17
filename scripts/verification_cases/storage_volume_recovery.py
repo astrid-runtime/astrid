@@ -781,6 +781,12 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume metadata batch replay permits unrelated starting namespaces",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
+        lambda s: replace_once(s, "        namespaces_agree(left[0],right[0]), 0<=index<left.len(),",
+                               "        0<=index<left.len(),"),
+    )
+    yield (
         "volume replace replay retains the prior destination region",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
         lambda s: replace_once(

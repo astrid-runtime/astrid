@@ -3,6 +3,9 @@ use super::{
     Extent, ReadExtent, RegionState, overlap_in_scan, push_overlap, push_truncate, replaced_prefix,
     truncate_in_scan, truncate_map_key, truncated_prefix,
 };
+use crate::hosted_volume_metadata_mutation::VolumeMetadataMutation;
+use crate::hosted_volume_region_key::VolumeRegion;
+use crate::hosted_volume_region_move::{metadata_edge, metadata_trace};
 use vstd::prelude::*;
 
 verus! {
@@ -246,6 +249,51 @@ proof fn replayed_move_preserves_namespace_agreement<K,Page>(
             assert(key!=source && before_left.contains_key(key));
             assert(after_left[key]==before_left[key] && after_right[key]==before_right[key]);
         }
+    }
+}
+
+/// A complete pair of successful ordered metadata batches has related
+/// namespaces after every decoded step, even with independent allocations.
+proof fn metadata_replay_preserves_namespace_agreement<Page>(
+    items:Seq<VolumeMetadataMutation>,
+    left:Seq<Map<VolumeRegion,RegionState<Page>>>,
+    right:Seq<Map<VolumeRegion,RegionState<Page>>>,
+    index:int,
+)
+    requires left.len()==items.len()+1, right.len()==items.len()+1,
+        metadata_trace(items,left), metadata_trace(items,right),
+        namespaces_agree(left[0],right[0]), 0<=index<left.len(),
+        forall|a:VolumeRegion,b:VolumeRegion| #[trigger] a.name()==#[trigger] b.name() ==> a==b,
+    ensures namespaces_agree(left[index],right[index]),
+    decreases index,
+{
+    if index>0 {
+        metadata_replay_preserves_namespace_agreement(items,left,right,index-1);
+        let item=&items[index-1];
+        let old_left=left[index-1];
+        let old_right=right[index-1];
+        let new_left=left[index];
+        let new_right=right[index];
+        reveal(metadata_trace);
+        assert(0<=index-1<left.len()-1 && 0<=index-1<right.len()-1);
+        assert(metadata_edge(&items[index-1],left[index-1],left[(index-1)+1]));
+        assert(metadata_edge(&items[index-1],right[index-1],right[(index-1)+1]));
+        let (source,destination)=choose|source:VolumeRegion,destination:VolumeRegion|
+            source.name()==item.fields_spec().1.name()
+            && destination.name()==item.fields_spec().2.name()
+            && old_left.contains_key(source)
+            && old_left.contains_key(destination)==(item.fields_spec().0==2)
+            && new_left==old_left.remove(source).insert(destination,old_left[source]);
+        let (right_source,right_destination)=choose|source:VolumeRegion,destination:VolumeRegion|
+            source.name()==item.fields_spec().1.name()
+            && destination.name()==item.fields_spec().2.name()
+            && old_right.contains_key(source)
+            && old_right.contains_key(destination)==(item.fields_spec().0==2)
+            && new_right==old_right.remove(source).insert(destination,old_right[source]);
+        assert(source==right_source && destination==right_destination);
+        replayed_move_preserves_namespace_agreement(
+            old_left,old_right,new_left,new_right,source,destination,item.fields_spec().0==2,
+        );
     }
 }
 
