@@ -781,6 +781,14 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume buffered observation compares a different physical payload span",
+        Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+        lambda s: replace_once(
+            s, "==replay_observation(right_span,right_fields,right_name@,right_body,right_payload@),",
+            "==replay_observation(right_span,right_fields,right_name@,PayloadSpan {offset:0,length:right_body.length},right_payload@),",
+        ),
+    )
+    yield (
         "volume retained empty commit outcomes drop the matching record premise",
         Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
         lambda s: replace_once(

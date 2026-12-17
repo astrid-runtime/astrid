@@ -214,6 +214,30 @@ proof fn retained_authenticated_payloads_agree<L:positional::Media,R:positional:
     assert(left_payload@ =~= right_payload@);
 }
 
+/// The decoded fields and authenticated bytes that determine journal replay.
+#[cfg(verus_keep_ghost)]
+struct ReplayObservation {
+    start:u64,
+    length:u64,
+    sequence:u64,
+    operation:u8,
+    logical_offset:u64,
+    checksum:Seq<u8>,
+    name:Seq<u8>,
+    payload_span:PayloadSpan,
+    payload:Seq<u8>,
+}
+
+#[cfg(verus_keep_ghost)]
+spec fn replay_observation(
+    span:RecordSpan,fields:RecordFields,name:Seq<u8>,body:PayloadSpan,payload:Seq<u8>,
+) -> ReplayObservation {
+    ReplayObservation {
+        start:span.start,length:span.total,sequence:fields.0,operation:fields.1,
+        logical_offset:fields.2,checksum:fields.3@,name,payload_span:body,payload,
+    }
+}
+
 /// Equality of a retained prefix gives an identical buffered replay record
 /// after both headers and their own authenticated payloads have been read.
 proof fn retained_buffered_records_agree<L:positional::Media,R:positional::Media,E,V,W>(
@@ -244,6 +268,8 @@ proof fn retained_buffered_records_agree<L:positional::Media,R:positional::Media
     ensures left_span.start==right_span.start && left_span.total==right_span.total
         && left_fields==right_fields && left_name@==right_name@ && left_payload@==right_payload@
         && verify_left.ensures((&left_payload,),Ok(())) && verify_right.ensures((&right_payload,),Ok(())),
+        replay_observation(left_span,left_fields,left_name@,left_body,left_payload@)
+            ==replay_observation(right_span,right_fields,right_name@,right_body,right_payload@),
 {
     retained_record_headers_agree(left,right,offset,end,name_limit,left_fixed,right_fixed,
         left_span,right_span,left_name,right_name,left_fields,right_fields);
@@ -512,6 +538,8 @@ proof fn retained_streamed_records_agree<L:positional::Media,R:positional::Media
     ensures left_span.start==right_span.start && left_span.total==right_span.total
         && left_fields==right_fields && left_name@==right_name@ && left_body==right_body
         && left_bytes==right_bytes,
+        replay_observation(left_span,left_fields,left_name@,left_body,left_bytes)
+            ==replay_observation(right_span,right_fields,right_name@,right_body,right_bytes),
 {
     retained_record_headers_agree(left,right,offset,end,name_limit,left_fixed,right_fixed,
         left_span,right_span,left_name,right_name,left_fields,right_fields);
