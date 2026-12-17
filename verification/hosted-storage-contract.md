@@ -56,7 +56,9 @@ its prior state, and the maps may use different allocations. Matching
 removals agree on whether the name exists, remove exactly that name, and
 preserve agreement on every surviving region. Matching creates agree on
 duplicate rejection and otherwise install the same empty logical state
-with no inherited paged data. Matching
+with no inherited paged data. Successful matching renames and replacements
+install the source state at the destination in both views, preserving
+agreement across the rest of the namespace. Matching
 truncations also preserve region agreement when the scan supplies faithful
 rows and covers all affected extents. The retained extents keep their
 physical offsets, and the new logical length cannot increase the existing

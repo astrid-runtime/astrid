@@ -781,6 +781,14 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume replace replay retains the prior destination region",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
+        lambda s: replace_once(
+            s, "after_right==before_right.remove(source).insert(destination,before_right[source]),",
+            "after_right==before_right.remove(source).insert(destination,before_right[destination]),",
+        ),
+    )
+    yield (
         "volume create replay accepts a nonempty initial region",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
         lambda s: replace_once(s, "right.length==0, right.extents@.is_empty(), right.root is None,",
