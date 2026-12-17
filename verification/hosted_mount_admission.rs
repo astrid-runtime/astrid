@@ -141,6 +141,33 @@ pub(super) fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
     receipt
 }
 
+/// A validated cache and a successful rebuild expose the same arena authority.
+fn recover_mount_sync_arena(
+    cached: Option<u64>, scanned: Result<u64, u8>, published: Result<(), u8>, durable_arena: u64,
+) -> (recovered: Result<u64, u8>)
+    requires
+        cached.is_some() ==> cached == Some(durable_arena),
+        scanned.is_ok() ==> scanned == Ok(durable_arena),
+    ensures
+        recovered == if cached.is_some() {
+            Ok(durable_arena)
+        } else {
+            match scanned {
+                Err(error) => Err(error),
+                Ok(_) => match published {
+                    Ok(()) => Ok(durable_arena),
+                    Err(error) => Err(error),
+                },
+            }
+        },
+{
+    crate::checkpoint_rebuild::select(
+        cached,
+        || -> (out: Result<u64, u8>) ensures out == scanned { scanned },
+        |_: &u64| -> (out: Result<(), u8>) ensures out == published { published },
+    )
+}
+
 fn windows_probe_receives_the_selected_lease_endpoint(lease: &(u64, u64)) -> (selection: (&(u64, u64), u64))
     ensures selection == (lease, lease.1),
 {
