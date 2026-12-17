@@ -54,3 +54,28 @@ fn suffix_search_does_not_hide_a_corrupt_later_candidate() {
     let file = File::open(temporary.path()).unwrap();
     assert!(can_discard_tail(&file, 0, 0, bytes.len() as u64).is_err());
 }
+
+#[test]
+fn committed_prefix_requires_an_applied_terminal_commit() {
+    let temporary = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(temporary.path(), VOLUME_MAGIC).unwrap();
+    append_legacy_record(temporary.path(), 1, Operation::Create, b"objects", 0, b"");
+    let file = File::open(temporary.path()).unwrap();
+    let create_end = file.metadata().unwrap().len();
+    let error = replay_committed_namespace(&file, create_end, 1).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(error.to_string().contains("does not end in a Commit"));
+
+    append_legacy_record(
+        temporary.path(),
+        2,
+        Operation::Commit,
+        &super::super::operation::COMMIT_REGION_BYTES,
+        0,
+        b"",
+    );
+    let commit_end = file.metadata().unwrap().len();
+    let recovered = replay_committed_namespace(&file, commit_end, 2).unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert!(recovered.keys().any(|region| region.as_str() == "objects"));
+}

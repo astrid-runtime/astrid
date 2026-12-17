@@ -769,7 +769,7 @@ fn step_tail(offset:u64,previous:u64,length:u64,observed:u64,limit:u64)
     Ok(end)
 }
 
-pub(super) enum PrefixError<E> { Read(E), Truncated, Boundary(TailError), Apply(E), Overrun }
+pub(super) enum PrefixError<E> { Read(E), Truncated, Boundary(TailError), Apply(E), Overrun, Terminal }
 
 pub(super) open spec fn prefix_trace<T,S,E,R,A>(
     trace:Seq<(u64,u64,S)>,first:u64,initial:S,end:u64,read:R,apply:A,
@@ -876,22 +876,31 @@ proof fn committed_prefix_step<T,S,E,R,Q,A>(
     assert(left[i]==right[i]);
 }
 
+type CommittedPrefix<S,T,E> = Result<(u64,S,Ghost<Option<(u64,T,u64)>>),PrefixError<E>>;
+
 /// Replay each record in the committed interval into a private namespace.
-pub(super) fn replay_committed_prefix<T,S,E,R,A>(
-    first:u64,end:u64,initial:S,read:R,apply:A,
-) -> (out:Result<(u64,S),PrefixError<E>>)
-    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>, A:Fn(S,T)->Result<S,E>,
+pub(super) fn replay_committed_prefix<T,S,E,R,A,C>(
+    first:u64,end:u64,initial:S,read:R,apply:A,is_commit:C,
+) -> (out:CommittedPrefix<S,T,E>)
+    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>, A:Fn(S,T)->Result<S,E>, C:Fn(&T)->bool,
     requires
         forall|offset:u64| offset<end ==> #[trigger] read.requires((offset,end)),
         forall|offset:u64,record:T,length:u64,sequence:u64| offset<end
             && #[trigger] read.ensures((offset,end),Ok(Some((record,length,sequence)))) ==> length>0,
+        forall|record:&T| #[trigger] is_commit.requires((record,)),
         forall|state:S,record:T| #[trigger] apply.requires((state,record)),
-    ensures out matches Ok((sequence,state)) ==> exists|trace:Seq<(u64,u64,S)>|
-        #[trigger] prefix_trace(trace,first,initial,end,read,apply) && trace.last()==(end,sequence,state),
+    ensures
+        out matches Ok((sequence,state,_)) ==> exists|trace:Seq<(u64,u64,S)>|
+            #[trigger] prefix_trace(trace,first,initial,end,read,apply) && trace.last()==(end,sequence,state),
+        out matches Ok((sequence,_,terminal)) ==> (first<end ==>
+            (terminal@ matches Some((at,record,length))
+                && read.ensures((at,end),Ok(Some((record,length,sequence))))
+                && at<end && at as int+length==end && is_commit.ensures((&record,),true))),
 {
     let mut offset=first;
     let mut sequence=0u64;
     let mut state=initial;
+    let ghost mut terminal=None::<(u64,T,u64)>;
     let ghost mut trace=seq![(first,0u64,initial)];
     while offset<end
         invariant
@@ -900,6 +909,10 @@ pub(super) fn replay_committed_prefix<T,S,E,R,A>(
             forall|at:u64| at<end ==> #[trigger] read.requires((at,end)),
             forall|at:u64,record:T,length:u64,seq:u64| at<end
                 && #[trigger] read.ensures((at,end),Ok(Some((record,length,seq)))) ==> length>0,
+            offset==end && first<end ==> (terminal matches Some((at,record,length))
+                && read.ensures((at,end),Ok(Some((record,length,sequence))))
+                && at<end && at as int+length==end && is_commit.ensures((&record,),true)),
+            forall|record:&T| #[trigger] is_commit.requires((record,)),
             forall|s:S,r:T| #[trigger] apply.requires((s,r)),
             forall|i:int| 0<=i<trace.len()-1 ==> {
                 let (start,previous,old_state)=#[trigger] trace[i];
@@ -921,6 +934,16 @@ pub(super) fn replay_committed_prefix<T,S,E,R,A>(
             Ok(next)=>next,
             Err(error)=>return Err(PrefixError::Boundary(error)),
         };
+        if next==end {
+            let committed=is_commit(&record);
+            assert(is_commit.ensures((&record,),committed));
+            if !committed {
+                return Err(PrefixError::Terminal);
+            }
+        }
+        proof {
+            if next==end { terminal=Some((offset,record,length)); }
+        }
         let ghost old_state=state;
         state=match apply(state,record) {
             Ok(state)=>state,
@@ -937,7 +960,9 @@ pub(super) fn replay_committed_prefix<T,S,E,R,A>(
         return Err(PrefixError::Overrun);
     }
     assert(prefix_trace(trace,first,initial,end,read,apply));
-    Ok((sequence,state))
+    assert(exists|rows:Seq<(u64,u64,S)>|
+        #[trigger] prefix_trace(rows,first,initial,end,read,apply) && rows.last()==(end,sequence,state));
+    Ok((sequence,state,Ghost(terminal)))
 }
 
 /// Check that the recovered terminal record matches the footer boundary.

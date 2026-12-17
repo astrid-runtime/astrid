@@ -142,7 +142,11 @@ with the recovered bytes, physical record start and sequence. An empty
 Commit preserves the candidate namespace. A successful nonempty application
 installs the decoder result for those exact inputs, and a decode error
 preserves the candidate. The proof assumes the retained image contains the
-emitted record and takes the snapshot decoder as a callback. A checked fallback Commit application keeps
+emitted record and takes the snapshot decoder as a callback. When a torn suffix
+forces a second pass, the committed-prefix replay also requires the final
+record in a nonempty interval to be a Commit ending at the selected boundary.
+The application must still succeed before replay releases the private namespace.
+An empty committed prefix remains valid. A checked fallback Commit application keeps
 the current namespace for an empty Commit. For a nonempty snapshot it
 passes the exact bytes, record offset and sequence to the checkpoint
 decoder and installs only a successful result. An applied Commit installs

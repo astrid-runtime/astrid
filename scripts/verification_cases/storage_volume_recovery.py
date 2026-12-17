@@ -289,6 +289,11 @@ def consumer_defects():
                                "*current=decode(bytes,0,sequence)?;"),
     )
     yield (
+        "volume committed prefix accepts a terminal operation other than Commit",
+        Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
+        lambda s: replace_once(s, "            if !committed {\n                return Err(PrefixError::Terminal);\n            }\n", ""),
+    )
+    yield (
         "volume retained commit applies the snapshot at a different address",
         Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
         lambda s: replace_once(s, "current,Some(bytes),record.start,record.sequence,decode",
@@ -370,8 +375,7 @@ def consumer_defects():
     yield (
         "volume committed prefix replay drops the sequence from its terminal state",
         Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
-        lambda s: replace_once(s, "assert(prefix_trace(trace,first,initial,end,read,apply));\n    Ok((sequence,state))",
-                               "assert(prefix_trace(trace,first,initial,end,read,apply));\n    Ok((0,state))"),
+        lambda s: replace_once(s, "    Ok((sequence,state,Ghost(terminal)))", "    Ok((0,state,Ghost(terminal)))"),
     )
     yield (
         "volume header scan moves its committed frontier on a non-commit record",

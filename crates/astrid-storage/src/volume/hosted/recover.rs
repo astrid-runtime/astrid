@@ -306,7 +306,7 @@ fn replay_committed_namespace(
     committed_end: u64,
     committed_sequence: u64,
 ) -> io::Result<BTreeMap<VolumeRegion, RegionState>> {
-    let (sequence, regions) = footer::replay_committed_prefix(
+    let (sequence, regions, _) = footer::replay_committed_prefix(
         VOLUME_MAGIC.len() as u64,
         committed_end,
         BTreeMap::new(),
@@ -322,10 +322,14 @@ fn replay_committed_namespace(
             apply_record(file, &mut regions, &header, payload.as_deref())?;
             Ok(regions)
         },
+        |header| header.operation == Operation::Commit,
     )
     .map_err(|error| match error {
         footer::PrefixError::Read(error) | footer::PrefixError::Apply(error) => error,
         footer::PrefixError::Truncated => invalid_transition("truncated committed volume prefix"),
+        footer::PrefixError::Terminal => {
+            invalid_transition("committed volume prefix does not end in a Commit")
+        },
         footer::PrefixError::Boundary(footer::TailError::Sequence) => {
             invalid_transition("non-contiguous committed volume prefix")
         },
