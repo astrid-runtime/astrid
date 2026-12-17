@@ -215,7 +215,7 @@ impl HostedFileVolume {
         }
         let (file, recovery) = super::footer::recover_then_repair(
             file,
-            |mut file| {
+            |mut file| -> io::Result<_> {
                 let recovery = recover::recover_container(&mut file)?;
                 Ok((file, recovery))
             },
