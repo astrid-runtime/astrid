@@ -449,6 +449,14 @@ jobs:
           done
           sudo unshare --mount --propagation private -- "$test_binary" \
             "$prefix" --ignored --nocapture --test-threads=1
+          mounted_callback=storage_mount::tests::restart_tests::reopening_with_a_mounted_projection_denies_old_callback_authority
+          discovered=$("$test_binary" --exact "$mounted_callback" --ignored --list)
+          if ! grep -Fxq -- "$mounted_callback: test" <<< "$discovered"; then
+            echo "::error::Required Linux restart test was not discovered: $mounted_callback"
+            exit 1
+          fi
+          sudo unshare --mount --propagation private -- "$test_binary" \
+            --exact "$mounted_callback" --ignored --nocapture
 
   linux-journal-block-replay:
     name: Replay hosted journal block cuts on ext4 (${{ matrix.scenario }})

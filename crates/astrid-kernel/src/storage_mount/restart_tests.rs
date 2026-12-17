@@ -597,6 +597,36 @@ async fn reopening_while_revocation_was_draining_a_cancelled_worker() {
     check_mount_restart_with_revocation(true, "", BeforeExit::WorkerStillDraining).await;
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires a private mount namespace with CAP_SYS_ADMIN"]
+async fn reopening_with_a_mounted_projection_denies_old_callback_authority() {
+    use astrid_core::platform_fs::mount_test_fixtures::{BindMount, require_private_namespace};
+
+    require_private_namespace();
+    check_mount_restart_with_retained_projection(
+        false,
+        "",
+        BeforeExit::Acknowledged,
+        |projection| {
+            let projection = projection.canonicalize().unwrap();
+            let mount_id_at = |path: &Path| {
+                astrid_core::platform_fs::linux_mount_id(&std::fs::File::open(path).unwrap())
+                    .unwrap()
+            };
+            let original_id = mount_id_at(&projection);
+            let mount = BindMount::attach(&projection).unwrap();
+            let mounted_id = mount_id_at(&projection);
+            assert_ne!(mounted_id, original_id);
+            move || {
+                assert_eq!(mount_id_at(&projection), mounted_id);
+                drop(mount);
+            }
+        },
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn delayed_retirement_preserves_a_replaced_registry_entry() {
     let root = tempfile::tempdir().unwrap();
@@ -706,6 +736,17 @@ fn retain_mount_manifest(old: &StorageMountLeaseV1, old_manifest: &Path) {
 }
 
 async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode: BeforeExit) {
+    check_mount_restart_with_retained_projection(system, interrupt, mode, |_| || {}).await;
+}
+
+async fn check_mount_restart_with_retained_projection<Check: FnOnce()>(
+    system: bool,
+    interrupt: &str,
+    mode: BeforeExit,
+    prepare_projection: impl FnOnce(&Path) -> Check,
+) {
+    #[cfg(not(unix))]
+    let _ = prepare_projection;
     let revoke = mode.retired();
     let root = tempfile::tempdir().unwrap();
     let old = run_mount_subprocess(root.path(), system, interrupt, mode);
@@ -715,35 +756,14 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
     let old_manifest = old.resource_path.join(LEASE_MANIFEST_NAME);
     #[cfg(unix)]
     let retained_projection = revoke.then(|| create_unreadable_projection(&home));
+    #[cfg(unix)]
+    let check_retained_projection = retained_projection.as_deref().map(prepare_projection);
     if revoke {
         retain_mount_manifest(&old, &old_manifest);
     }
     let management_sync = matches!(mode, BeforeExit::ManagementSync);
     let kernel = reopen_mount_test_kernel(&home, root.path(), revoke || management_sync).await;
-    if !system && interrupt.is_empty() {
-        assert_eq!(
-            owner_file_root(&kernel).as_slice(),
-            std::fs::read(root.path().join("acknowledged-root")).unwrap(),
-        );
-    }
-    assert!(kernel.storage_mounts.is_empty());
-    assert!(kernel.pending_mount_issues.lock().is_empty());
-    if system {
-        let marker =
-            astrid_storage::ContentName::new("run/.system-mount-file-edit-v1.json").unwrap();
-        assert!(
-            kernel
-                .principal_store
-                .as_ref()
-                .unwrap()
-                .content()
-                .describe(&StateOwner::System, &marker)
-                .unwrap()
-                .is_none(),
-            "the recovered ACTIVE root must not retain the system mount intent"
-        );
-    }
-    assert!(lease_status(&kernel, &PrincipalId::default(), system, old.mount_id).is_err());
+    assert_recovered_mount_state(&kernel, root.path(), system, interrupt, old.mount_id);
     let router = (revoke || management_sync)
         .then(|| crate::kernel_router::spawn_kernel_router(Arc::clone(&kernel)));
     if revoke {
@@ -773,6 +793,13 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
     )
     .await;
     assert_ne!(fresh.mount_id, old.mount_id);
+    assert_ne!(fresh.callback_path, old.callback_path);
+    assert!(
+        astrid_core::local_transport::connect(&old.callback_path)
+            .await
+            .is_err(),
+        "publishing a replacement must not reactivate the old callback address"
+    );
     if let Some(router) = router {
         assert_stale_mount_management(&kernel, old.mount_id).await;
         assert_live_mount_management(&kernel, fresh.mount_id).await;
@@ -803,6 +830,43 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
         .await
         .unwrap();
     cleanup_resource(&old.resource_path, &old.callback_path);
+    #[cfg(unix)]
+    if let Some(check) = check_retained_projection {
+        check();
+    }
+}
+
+fn assert_recovered_mount_state(
+    kernel: &Kernel,
+    root: &Path,
+    system: bool,
+    interrupt: &str,
+    old_mount: StorageMountId,
+) {
+    if !system && interrupt.is_empty() {
+        assert_eq!(
+            owner_file_root(kernel).as_slice(),
+            std::fs::read(root.join("acknowledged-root")).unwrap(),
+        );
+    }
+    assert!(kernel.storage_mounts.is_empty());
+    assert!(kernel.pending_mount_issues.lock().is_empty());
+    if system {
+        let marker =
+            astrid_storage::ContentName::new("run/.system-mount-file-edit-v1.json").unwrap();
+        assert!(
+            kernel
+                .principal_store
+                .as_ref()
+                .unwrap()
+                .content()
+                .describe(&StateOwner::System, &marker)
+                .unwrap()
+                .is_none(),
+            "the recovered ACTIVE root must not retain the system mount intent"
+        );
+    }
+    assert!(lease_status(kernel, &PrincipalId::default(), system, old_mount).is_err());
 }
 
 async fn assert_interrupted_worker_left_no_file(fresh: &StorageMountLeaseV1) {
