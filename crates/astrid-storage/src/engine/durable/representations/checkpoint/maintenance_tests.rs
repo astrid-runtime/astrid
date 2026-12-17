@@ -40,6 +40,27 @@ fn activated_engine(volume: Arc<dyn AstridVolume>) -> Engine {
 }
 
 #[test]
+fn flush_refuses_representation_files_from_another_volume() {
+    let directory = tempfile::tempdir().unwrap();
+    let volume = HostedFileVolume::open(directory.path().join("active.volume")).unwrap();
+    let other: Arc<dyn AstridVolume> =
+        HostedFileVolume::open(directory.path().join("other.volume")).unwrap();
+    let engine = activated_engine(volume);
+    let other_engine = activated_engine(other);
+    engine.flush().unwrap();
+    other_engine.flush().unwrap();
+
+    engine.inner.lock().representations =
+        other_engine.inner.lock().representations.as_ref().cloned();
+    assert!(matches!(
+        engine.flush(),
+        Err(DurableError::InvalidRepresentationState(
+            "authority files disagree with the engine volume"
+        ))
+    ));
+}
+
+#[test]
 fn engine_commit_auto_checkpoints_representation_and_survives_close_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("engine.volume");

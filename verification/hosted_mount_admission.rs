@@ -356,10 +356,10 @@ fn mount_sync_after_direct_barriers(
     guard: u64, live: bool, callback: u64, permit: Option<u64>,
     arena: Result<(), u8>, representations: Result<(), u8>, roots: Result<(), u8>,
     volume: Option<u64>, volume_barrier: Result<(), u8>, checkpoint: Result<(), u8>,
-    arena_matches: bool, roots_match: bool, backing_error: u8,
+    arena_matches: bool, roots_match: bool, representations_match: bool, backing_error: u8,
 ) -> (receipt: Option<Result<u64, u8>>)
     ensures receipt == if live && guard == lock && callback == allocation && permit == Some(allocation) {
-        Some(if !arena_matches || !roots_match { Err(backing_error) } else { match arena {
+        Some(if !arena_matches || !roots_match || !representations_match { Err(backing_error) } else { match arena {
             Err(error) => Err(error),
             Ok(()) => match representations {
                 Err(error) => Err(error),
@@ -375,7 +375,7 @@ fn mount_sync_after_direct_barriers(
     } else { None },
 {
     let backing_result = crate::durable_explicit_flush::validate_authority_backing(
-        arena_matches, roots_match, backing_error,
+        arena_matches, roots_match, representations_match, backing_error,
     );
     let authority = if let Err(error) = backing_result { Err(error) } else {
         crate::durable_explicit_flush::flush_direct_authority(

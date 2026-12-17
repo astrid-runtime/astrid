@@ -242,34 +242,26 @@ where
             )?;
             let mut poison =
                 super::checkpoint_worker::PublicationPoison::armed(self.lifecycle.as_ref());
-            let representation_update =
-                match self.append_pending_direct_update(inner, representations.as_deref_mut(), &[])
-                {
-                    Ok(update) => update,
-                    Err(error) => {
-                        self.mark_requires_recovery(inner);
-                        poison.disarm();
-                        return Err(error);
-                    },
-                };
-            let files = match live_files_mut(&mut inner.files) {
-                Ok(files) => files,
-                Err(error) => {
-                    self.mark_requires_recovery(inner);
-                    poison.disarm();
-                    return Err(error);
-                },
-            };
-            // Keep the representation guard through the container barrier.
             let volume = self.volume.read().as_ref().cloned();
-            let backing = flush::validate_authority_backing(
-                authority_file_matches_volume(&files.arena, volume.as_ref()),
-                authority_file_matches_volume(&files.roots, volume.as_ref()),
-                DurableError::InvalidRepresentationState(
-                    "authority files disagree with the engine volume",
-                ),
-            );
-            let result = backing.and_then(|()| {
+            // Validate the complete backing before staging a representation update.
+            // Keep the representation guard through the container barrier.
+            let result = (|| {
+                let files = live_files_mut(&mut inner.files)?;
+                flush::validate_authority_backing(
+                    authority_file_matches_volume(&files.arena, volume.as_ref()),
+                    authority_file_matches_volume(&files.roots, volume.as_ref()),
+                    representations.as_deref().is_none_or(|store| {
+                        store.authority_files_match(|file| {
+                            authority_file_matches_volume(file, volume.as_ref())
+                        })
+                    }),
+                    DurableError::InvalidRepresentationState(
+                        "authority files disagree with the engine volume",
+                    ),
+                )?;
+                let representation_update =
+                    self.append_pending_direct_update(inner, representations.as_deref_mut(), &[])?;
+                let files = live_files_mut(&mut inner.files)?;
                 flush::flush_direct_authority(
                     || {
                         files
@@ -294,7 +286,7 @@ where
                     },
                     || flush_volume(volume),
                 )
-            });
+            })();
             if result.is_err() {
                 self.mark_requires_recovery(inner);
             }

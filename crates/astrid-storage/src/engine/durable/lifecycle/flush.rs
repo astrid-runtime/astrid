@@ -3,13 +3,13 @@ use vstd::prelude::*;
 
 verus! {
 
-/// Admit a container fence only when both authority files use that backing.
+/// Admit a container fence only when all authority files use that backing.
 pub(super) fn validate_authority_backing<E>(
-    arena_matches: bool, roots_match: bool, mismatch: E,
+    arena_matches: bool, roots_match: bool, representations_match: bool, mismatch: E,
 ) -> (out: Result<(), E>)
-    ensures out == if arena_matches && roots_match { Ok(()) } else { Err(mismatch) },
+    ensures out == if arena_matches && roots_match && representations_match { Ok(()) } else { Err(mismatch) },
 {
-    if arena_matches && roots_match { Ok(()) } else { Err(mismatch) }
+    if arena_matches && roots_match && representations_match { Ok(()) } else { Err(mismatch) }
 }
 
 /// Fence the retained container when the engine is volume-backed.

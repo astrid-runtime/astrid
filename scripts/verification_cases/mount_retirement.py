@@ -337,8 +337,17 @@ def defects():
             Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
             lambda text: replace_once(
                 text,
+                "    if arena_matches && roots_match && representations_match { Ok(()) } else { Err(mismatch) }",
+                "    if arena_matches && representations_match { Ok(()) } else { Err(mismatch) }",
+            ),
+        ),
+        (
+            "direct mount sync accepts unrelated representation files",
+            Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
+            lambda text: replace_once(
+                text,
+                "    if arena_matches && roots_match && representations_match { Ok(()) } else { Err(mismatch) }",
                 "    if arena_matches && roots_match { Ok(()) } else { Err(mismatch) }",
-                "    if arena_matches { Ok(()) } else { Err(mismatch) }",
             ),
         ),
         (
