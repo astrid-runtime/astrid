@@ -200,6 +200,32 @@ pub(crate) fn endpoint_observed<D, E>(endpoint: Result<(), E>, drain: D)
     }
 }
 
+/// Successful native endpoint absence, tied to the probed lease.
+#[cfg(any(windows, verus_keep_ghost))]
+pub(crate) struct EndpointAbsent<L> {
+    lease: L,
+}
+
+#[cfg(any(windows, verus_keep_ghost))]
+impl<L> EndpointAbsent<L> {
+    pub(crate) closed spec fn subject(self) -> L { self.lease }
+
+    pub(crate) fn observe<E>(lease: L, result: Result<(), E>) -> (out: Result<Self, E>)
+        ensures match result {
+            Ok(()) => out matches Ok(absent) && absent.subject() == lease,
+            Err(error) => out == Err(error),
+        },
+    {
+        Ok(Self { lease: endpoint_observed(result, lease)? })
+    }
+
+    pub(crate) fn into_lease(self) -> (lease: L)
+        ensures lease == self.subject(),
+    {
+        self.lease
+    }
+}
+
 /// Keep a failed cleanup or registry removal from becoming a receipt.
 pub(crate) fn retirement_receipt<I, E>(id: I, result: Result<bool, E>) -> (receipt: Result<I, E>)
     ensures receipt == match result { Ok(_) => Ok(id), Err(error) => Err(error) },

@@ -6,6 +6,8 @@ use super::{
     Kernel, MountRevocation, StorageMountId, StorageMountLeaseState, lease_authority,
     remove_mount_resources,
 };
+#[cfg(windows)]
+use lease_authority::retirement::EndpointAbsent;
 #[cfg(any(unix, windows))]
 use lease_authority::retirement::ListenerExited;
 use lease_authority::retirement::{RegistryObservation, SealedLease};
@@ -49,7 +51,7 @@ pub(super) async fn drain_retired_lease(
                 selected.issued.scope.id
             )
         });
-        lease_authority::retirement::endpoint_observed(observed, selected)?
+        EndpointAbsent::observe(selected, observed)?
     };
     remove_retired_lease(
         kernel,
@@ -90,7 +92,7 @@ pub(super) async fn observe_mount_listener_exit<L>(
 
 pub(super) struct MountDrain<'a> {
     #[cfg(windows)]
-    pub(super) endpoint: &'a StorageMountLeaseState,
+    pub(super) endpoint: EndpointAbsent<&'a StorageMountLeaseState>,
     pub(super) callbacks: crate::runtime_work::DrainedWork<'a>,
     #[cfg(any(unix, windows))]
     pub(super) listener: ListenerExited<&'a StorageMountLeaseState>,
@@ -107,7 +109,7 @@ impl MountDrain<'_> {
         #[cfg(any(unix, windows))]
         {
             #[cfg(windows)]
-            let endpoint_matches = std::ptr::eq(self.endpoint, state.as_ref());
+            let endpoint_matches = std::ptr::eq(self.endpoint.into_lease(), state.as_ref());
             #[cfg(unix)]
             let endpoint_matches = true;
             lease_authority::retirement::acknowledge_listener_drain(

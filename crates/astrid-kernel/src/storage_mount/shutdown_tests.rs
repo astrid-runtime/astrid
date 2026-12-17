@@ -267,31 +267,35 @@ async fn another_leases_drain_evidence_cannot_authorize_mount_cleanup() {
         )
         .unwrap()
     };
+    #[cfg(windows)]
+    let endpoint = |lease| {
+        lease_authority::retirement::EndpointAbsent::observe(lease, Ok::<_, ()>(())).unwrap()
+    };
     let foreign_receipts = [
         MountDrain {
             #[cfg(windows)]
-            endpoint: target_state.as_ref(),
+            endpoint: endpoint(target_state.as_ref()),
             callbacks: target_state.callbacks.close_and_drain().await,
             listener: peer_exit,
             connections: target_state.connections.close_and_drain().await,
         },
         MountDrain {
             #[cfg(windows)]
-            endpoint: target_state.as_ref(),
+            endpoint: endpoint(target_state.as_ref()),
             callbacks: peer_state.callbacks.close_and_drain().await,
             listener: target_exit(),
             connections: target_state.connections.close_and_drain().await,
         },
         MountDrain {
             #[cfg(windows)]
-            endpoint: target_state.as_ref(),
+            endpoint: endpoint(target_state.as_ref()),
             callbacks: target_state.callbacks.close_and_drain().await,
             listener: target_exit(),
             connections: peer_state.connections.close_and_drain().await,
         },
         #[cfg(windows)]
         MountDrain {
-            endpoint: peer_state.as_ref(),
+            endpoint: endpoint(peer_state.as_ref()),
             callbacks: target_state.callbacks.close_and_drain().await,
             listener: target_exit(),
             connections: target_state.connections.close_and_drain().await,

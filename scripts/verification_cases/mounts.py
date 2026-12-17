@@ -480,8 +480,8 @@ def defects():
             Path("verification/hosted_mount_admission.rs"),
             lambda text: replace_once(
                 text,
-                "crate::mount_retirement::endpoint_observed(outcome, selected)",
-                "crate::mount_retirement::endpoint_observed(Ok(()), selected)",
+                "crate::mount_retirement::EndpointAbsent::observe(selected, outcome)?",
+                "crate::mount_retirement::EndpointAbsent::observe(selected, Ok(()))?",
             ),
         ),
         (

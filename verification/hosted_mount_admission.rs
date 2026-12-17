@@ -161,7 +161,8 @@ fn windows_endpoint_witness<E>(
     assert(launch.ensures((lease.1,), work));
     let outcome = observe(work);
     assert(observe.ensures((work,), outcome));
-    crate::mount_retirement::endpoint_observed(outcome, selected)
+    let absent = crate::mount_retirement::EndpointAbsent::observe(selected, outcome)?;
+    Ok(absent.into_lease())
 }
 
 // An individual probe cannot authorize removal on presence or error.
