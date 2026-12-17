@@ -347,7 +347,7 @@ def consumer_defects():
         retirement,
         lambda text: replace_once(
             text,
-            "Ok(confirmed) => confirmed == id && cleanup.ensures((lease,), Ok(()))",
+            "Ok(confirmed) => id == confirmed && cleanup.ensures((lease,), Ok(()))",
             "Ok(confirmed) => cleanup.ensures((lease,), Ok(()))",
         ),
         Path("verification/hosted_runtime_work.rs"),

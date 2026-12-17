@@ -440,8 +440,7 @@ fn finish_mount_connections<I, L, Cleanup, Remove>(
     (id, invoked)
 }
 
-// The receipt consumer receives both observations and preserves the
-// exact mount subject passed into cleanup.
+// Keep the retirement subject across both drain observations.
 fn acknowledge_mount_drains<T>(callback_gate: &State, connection_gate: &State, subject: T)
     -> (receipt: Option<T>)
     ensures
@@ -466,8 +465,7 @@ fn refuse_mismatched_mount_drain<T>(callback_gate: &State, connection_gate: &Sta
     connection.acknowledge_matching(callback, connection_matches, callback_matches, subject)
 }
 
-// Follow the native receipt path from the two observed gates through slot
-// identity, cleanup and confirmed removal under the issue lock.
+// Follow both drains through the exact registry observation and removal.
 pub(super) fn native_mount_revocation_receipt<V>(
     callbacks: &State, connections: &State, callback_matches: bool, connection_matches: bool,
     endpoint_matches: bool,
@@ -487,7 +485,7 @@ pub(super) fn native_mount_revocation_receipt<V>(
     },
 {
     use crate::mount_retirement::{
-        ListenerExited, RegistryObservation, cleanup_and_acknowledge, confirm_registry_removal,
+        ListenerExited, RegistryObservation, observe_cleanup_and_acknowledge, confirm_registry_removal,
         retire_after_drain, select_listener_exit,
     };
     let (listener, observed) = select_listener_exit(&listener,
@@ -525,32 +523,35 @@ pub(super) fn native_mount_revocation_receipt<V>(
                 },
         {
             let (confirmed, retired) = selected;
-            let observation = RegistryObservation::observe(current, &retired,
-                |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right)
-                { *left == *right });
             let ghost expected_error = removal_error;
-            cleanup_and_acknowledge(confirmed, &retired, observation, replaced,
-                |selected: &u64| -> (out: Result<(), String>) requires *selected == lease
-                    ensures out == cleanup
-                { cleanup },
-                |receipt_id: &u64, selected: &u64| -> (out: Result<(), String>)
-                    requires *receipt_id == id, *selected == lease
-                    ensures match out { Ok(()) => removed, Err(error) => !removed && error == expected_error }
-                {
-                    confirm_registry_removal(receipt_id, selected,
-                        |key: &u64, allocation: &u64| -> (observed: bool)
-                            requires *key == id, *allocation == lease
-                            ensures observed == removed
-                        { removed },
-                        || -> (error: String) ensures error == expected_error { removal_error })
+            let observe = |key: &u64, allocation: &u64| -> (observation: RegistryObservation)
+                requires (*key, *allocation) == (id, lease),
+                ensures observation == match current {
+                    None => RegistryObservation::Absent,
+                    Some(other) if other == lease => RegistryObservation::Selected,
+                    Some(_) => RegistryObservation::Replacement,
                 },
-            )
+            { RegistryObservation::observe(current, allocation,
+                |left: &u64, right: &u64| -> (matches: bool) ensures matches == (*left == *right) { *left == *right }) };
+            let clean = |selected: &u64| -> (out: Result<(), String>)
+                requires *selected == lease, ensures out == cleanup
+            { cleanup };
+            let remove = |receipt_id: &u64, selected: &u64| -> (out: Result<(), String>)
+                requires (*receipt_id, *selected) == (id, lease),
+                ensures match out { Ok(()) => removed, Err(error) => !removed && error == expected_error }
+            {
+                confirm_registry_removal(receipt_id, selected,
+                    |key: &u64, allocation: &u64| -> (observed: bool)
+                        requires (*key, *allocation) == (id, lease), ensures observed == removed
+                    { removed },
+                    || -> (error: String) ensures error == expected_error { removal_error })
+            };
+            observe_cleanup_and_acknowledge(confirmed, &retired, observe, replaced, clean, remove)
         },
     )
 }
 
-// A mount callback has separate permits for its lifetime and its backend entry.
-// Closing before backend admission rejects the entry even with a retained lease.
+// Closing before backend admission rejects entry even with a retained lease.
 fn close_before_mount_effect(state: &mut State)
     requires old(state).parts() == (false, 0usize),
     ensures final(state).parts() == (true, 0usize),
@@ -594,8 +595,7 @@ fn close_during_mount_effect(state: &mut State)
     assert(drained);
 }
 
-// Other callbacks may finish in any order while this worker retains its
-// callback and effect permits. Their releases cannot produce a drain receipt.
+// Other callbacks cannot drain a worker that still owns its permits.
 fn other_mount_work_cannot_drain_a_held_worker(
     state: &mut State, mut other: usize,
 )

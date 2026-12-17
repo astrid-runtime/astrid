@@ -455,7 +455,16 @@ pub(crate) fn observe_cleanup_and_acknowledge<I,L,Observe,Cleanup,Remove>(
     requires observe.requires((&id,lease)), cleanup.requires((lease,)),
         cleanup.ensures((lease,),Ok(())) ==> remove.requires((&id,lease)),
     ensures exists|observation:RegistryObservation| #[trigger] observe.ensures((&id,lease),observation)
-        && cleanup_and_acknowledge.ensures((id,lease,observation,replaced,cleanup,remove),receipt),
+        && match observation {
+            RegistryObservation::Absent => Ok(id) == receipt,
+            RegistryObservation::Replacement => Err(replaced) == receipt,
+            RegistryObservation::Selected => match receipt {
+                Ok(confirmed) => id == confirmed && cleanup.ensures((lease,), Ok(()))
+                    && remove.ensures((&id, lease), Ok(())),
+                Err(error) => cleanup.ensures((lease,), Err(error))
+                    || cleanup.ensures((lease,), Ok(())) && remove.ensures((&id, lease), Err(error)),
+            },
+        },
 {
     let observation=observe(&id,lease);
     let ghost observed=observation;

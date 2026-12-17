@@ -36,6 +36,15 @@ def defects():
             ),
         ),
         (
+            "mount receipt observes a different registry key",
+            Path("verification/hosted_runtime_work.rs"),
+            lambda text: replace_once(
+                text,
+                "observe_cleanup_and_acknowledge(confirmed, &retired,",
+                "observe_cleanup_and_acknowledge(confirmed.wrapping_add(1), &retired,",
+            ),
+        ),
+        (
             "mount drain disregards the observed listener identity",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(
