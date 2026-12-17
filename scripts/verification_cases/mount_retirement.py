@@ -283,6 +283,15 @@ def defects():
             ),
         ),
         (
+            "cold mount ingress ignores a failed retained launch inspection",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "ensures result == inspected { inspected },",
+                "ensures result == Ok(()) { Ok(()) },",
+            ),
+        ),
+        (
             "native mount ingress starts with a different listener",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(

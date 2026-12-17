@@ -722,4 +722,54 @@ fn first_retired_mount_sync_at_native_ingress<K, Table, Lease, TableOf, Lookup, 
     outcome
 }
 
+/// Derive the retired lookup result from empty table construction at boot.
+/// The sequential witness covers ingress before any intervening issue.
+fn fresh_mount_ingress_denies_retired_sync(
+    recovered: Result<u64, u8>, inspected: Result<(), u8>, claimed: bool,
+    listener: Option<u64>, retired_id: u64, missing: u8, no_listener: u8,
+) -> (out: Result<u64, u8>)
+    ensures out == match recovered {
+        Err(error) => Err(error),
+        Ok(_) => match inspected {
+            Err(error) => Err(error),
+            Ok(()) => if claimed && listener.is_some() { Err(missing) } else { Err(no_listener) },
+        },
+    },
+{
+    use std::collections::HashMap;
+    use vstd::std_specs::hash::hash_map_inv;
+    broadcast use vstd::std_specs::hash::group_hash_axioms;
+
+    let (store, _) = crate::native_recovered_store::require_inspection_after_recovery(
+        recovered, (), &(),
+        |_: &(), _: &()| -> (result: Result<(), u8>) ensures result == inspected { inspected },
+    )?;
+    let tables = crate::storage_lease_requester::initialize_fresh_tables(
+        || -> (out: bool) ensures !out { false },
+        || -> (out: HashMap<u64, u64>) ensures hash_map_inv(&out), out@ == Map::empty() {
+            HashMap::new()
+        },
+        |pending: &bool| -> (out: bool) ensures out == !*pending { !*pending },
+        |live: &HashMap<u64, u64>| -> (out: bool)
+            requires hash_map_inv(live),
+            ensures out == live@.is_empty(),
+        { live.is_empty() },
+    );
+    let (_, live_table) = tables.ok_or(no_listener)?;
+    assert(hash_map_inv(&live_table) && live_table@ == Map::empty());
+    let boot = Ok((store, &live_table));
+    first_retired_mount_sync_at_native_ingress(
+        boot, claimed, listener, no_listener, retired_id, missing, missing,
+        |kernel: &(u64, &HashMap<u64, u64>)| -> (table: &HashMap<u64, u64>)
+            ensures table == kernel.1,
+        { kernel.1 },
+        |table: &&HashMap<u64, u64>, id: &u64| -> (lease: Option<u64>)
+            requires hash_map_inv(*table), !(*table)@.contains_key(*id),
+            ensures lease.is_none(),
+        { table.get(id).copied() },
+        |lease: u64| Ok(lease),
+        |_: &u64| true,
+    )
+}
+
 }
