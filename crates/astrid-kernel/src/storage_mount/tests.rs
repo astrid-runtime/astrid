@@ -14,6 +14,7 @@ use base64::Engine as _;
 
 use super::callback_frame::{CallbackRequest, CallbackResponse, build_response};
 use super::callback_service::dispatch_request;
+use super::filesystem::{CallbackFilesystem, PrefixedFilesystem};
 use super::*;
 
 #[cfg(unix)]

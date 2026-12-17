@@ -293,6 +293,16 @@ observe-and-poll operation used by the native expiry adapter under its
 mutex. A sealed gate leaves the deadline untouched. An expired observation on an open gate
 clears the monotonic cutoff and withholds the reply.
 
+Administrative Sync's native worker passes the lease's selected backing
+to the content projection flush directly. Owner root, workspace branch,
+Fleet shared and principal home all use this engine-wide barrier. Target
+selection still fixes which lease, mutex and permit may authorize the
+request. The workspace branch and filesystem error formats remain
+specific to their respective targets. The native content projection then
+runs the durable engine's authority flush and index checkpoint before the
+worker clears dirty state and renews the same lease. Physical retention
+through each crash cut remains a durability premise.
+
 The listener cancellation regression holds an admitted filesystem mutation
 inside the native worker, drops the serving future and drains its accepted
 connection while the worker is still held. It checks that the worker

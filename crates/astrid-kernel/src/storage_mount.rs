@@ -22,7 +22,7 @@ use astrid_core::storage_provider::{
 };
 use astrid_storage::{
     AstridFilesystem, FilesystemEntry, FilesystemEntryKind, FilesystemError, FilesystemPath,
-    OwnerSubtreeFilesystem, StateOwner, WorkspaceBranchStore,
+    OwnerSubtreeFilesystem, StateOwner, WorkspaceBranchError, WorkspaceBranchStore,
 };
 use serde_json::json;
 #[cfg(test)]
@@ -51,10 +51,7 @@ use drain::{
 };
 use drain::{drain_retired_lease, retire_lease};
 use lease_authority::worker::Queued;
-use lease_authority::{
-    LeaseAuthority, LeaseTarget, resolve_owner,
-    subtree::{BoundSubtree, Subtree},
-};
+use lease_authority::{LeaseAuthority, LeaseTarget, resolve_owner, subtree::Subtree};
 #[cfg(unix)]
 mod private_resources;
 #[cfg(unix)]
@@ -72,7 +69,7 @@ mod filesystem;
 mod lease_token;
 mod volume_info;
 use expiry::LeaseExpiry;
-use filesystem::{CallbackFilesystem, PrefixedFilesystem, execute_blocking};
+use filesystem::execute_blocking;
 use lease_token::generate_lease_token;
 #[cfg(any(unix, windows))]
 mod process_broker;
@@ -559,30 +556,14 @@ fn sync_selected_backing(target: LeaseTarget, backing: &MountBacking) -> Result<
         .store
         .as_ref()
         .ok_or_else(|| "native principal store is unavailable".to_owned())?;
-    match target {
-        LeaseTarget::OwnerRoot(owner) => AstridFilesystem::new(store.content(), owner.into())
-            .sync()
-            .map_err(|error| error.to_string()),
-        LeaseTarget::WorkspaceBranch(owner, workspace) => {
-            WorkspaceBranchStore::new(store.content())
-                .filesystem(owner.into(), workspace)
-                .sync()
-                .map_err(|error| error.to_string())
+    // Sync flushes the selected engine. The lease still controls access to
+    // the owner, branch or subtree for operations that act on its namespace.
+    store.content().flush().map_err(|error| match target {
+        LeaseTarget::WorkspaceBranch(..) => WorkspaceBranchError::from(error).to_string(),
+        LeaseTarget::OwnerRoot(_) | LeaseTarget::Subtree(_) => {
+            FilesystemError::from(error).to_string()
         },
-        LeaseTarget::Subtree(BoundSubtree::FleetShared(uid)) => {
-            AstridFilesystem::new_fleet_shared(store.content(), StateOwner::Fleet(uid))
-                .sync()
-                .map_err(|error| error.to_string())
-        },
-        LeaseTarget::Subtree(BoundSubtree::PrincipalHome(uid)) => {
-            PrefixedFilesystem::principal_home(AstridFilesystem::new(
-                store.content(),
-                StateOwner::Principal(uid),
-            ))
-            .sync()
-            .map_err(|error| error.to_string())
-        },
-    }
+    })
 }
 
 /// The mount selected by a completed explicit revocation.
