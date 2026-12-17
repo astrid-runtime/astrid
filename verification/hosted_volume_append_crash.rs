@@ -361,6 +361,67 @@ pub(crate) fn scan_barriered_record<M:Media>(
         previous,expected,length,name_limit))
 }
 
+/// Replay the earlier committed prefix before examining the new record.
+/// Successful replay supplies the actual predecessor namespace and sequence.
+pub(crate) enum BarrieredScanError<I,E> {
+    Prefix(crate::hosted_volume_footer::PrefixError<E>),
+    Read(crate::positional_read::Error<I>),
+}
+pub(crate) fn replay_before_barriered_record<M:Media,T,S,E,R,A,C>(
+    media:&M,physical_end:u64,first:u64,offset:u64,initial:S,
+    expected:u64,length:u64,name_limit:usize,read:R,apply:A,is_commit:C,
+    cut:Ghost<AppendCut>,prefix:Ghost<Seq<u8>>,record:Ghost<Seq<u8>>,footer:Ghost<Seq<u8>>,
+) -> (out:Result<Option<(S,crate::hosted_volume_footer::RecordProgress)>,BarrieredScanError<M::Error,E>>)
+    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        A:Fn(S,T)->Result<S,E>, C:Fn(&T)->bool,
+    requires physical_end==media.image().len(), offset==prefix@.len(),
+        !(cut@ is WritingRecord), footer@.len()==WIDTH, record@.len()==length,
+        retained_at_append_cut(cut@,prefix@,prefix@+record@,footer@,media.image()),
+        RECORD_FIXED_BYTES<=length, record@.take(8)==RECORD_MAGIC@,
+        crate::hosted_volume_footer::record_word(record@.take(75),8)==length,
+        crate::hosted_volume_footer::record_word(record@.take(75),16)==expected,
+        ({
+            let name=vstd::bytes::spec_u16_from_le_bytes(record@.subrange(25,27));
+            let payload=crate::hosted_volume_footer::record_word(record@.take(75),35);
+            0<name<=name_limit && RECORD_FIXED_BYTES+name as int+payload==length
+        }),
+        first<=offset,
+        forall|at:u64| at<offset ==> #[trigger] read.requires((at,offset)),
+        forall|at:u64,row:T,size:u64,seq:u64| at<offset
+            && #[trigger] read.ensures((at,offset),Ok(Some((row,size,seq)))) ==> size>0,
+        forall|row:&T| #[trigger] is_commit.requires((row,)),
+        forall|state:S,row:T| #[trigger] apply.requires((state,row)),
+    ensures out matches Ok(Some((state,progress))) ==> progress.end as int==offset as int+length
+        && progress.sequence==expected && storage_fields::at(media.image(),offset as int,record@)
+        && exists|trace:Seq<(u64,u64,S)>|
+            #[trigger] crate::hosted_volume_footer::prefix_trace(trace,first,initial,offset,read,apply)
+            && trace.last().0==offset && trace.last().2==state
+            && expected as int==(if trace.last().1==u64::MAX {u64::MAX as int} else {trace.last().1 as int+1}),
+{
+    let (previous,state,_)=match crate::hosted_volume_footer::replay_committed_prefix(
+        first,offset,initial,read,apply,is_commit,
+    ) {
+        Ok(prefix)=>prefix,
+        Err(error)=>return Err(BarrieredScanError::Prefix(error)),
+    };
+    if expected!=previous.saturating_add(1) { return Ok(None); }
+    let progress=match scan_barriered_record(media,physical_end,offset,previous,expected,length,
+        name_limit,cut,prefix,record,footer) {
+        Ok(progress)=>progress,
+        Err(error)=>return Err(BarrieredScanError::Read(error)),
+    };
+    proof {
+        let trace=choose|trace:Seq<(u64,u64,S)>|
+            #[trigger] crate::hosted_volume_footer::prefix_trace(trace,first,initial,offset,read,apply)
+            && trace.last()==(offset,previous,state);
+        assert(exists|rows:Seq<(u64,u64,S)>|
+            #[trigger] crate::hosted_volume_footer::prefix_trace(rows,first,initial,offset,read,apply)
+            && rows.last().0==offset && rows.last().2==state
+            && expected as int==(if rows.last().1==u64::MAX {u64::MAX as int} else {rows.last().1 as int+1}));
+    }
+    Ok(Some((state,progress)))
+}
+
 /// The same physical span supplies the checksum bytes and the installed
 /// extent. The logical write coordinates remain separate from that span.
 pub(crate) fn authenticate_recovered_write<M,H,E,V,F,O>(

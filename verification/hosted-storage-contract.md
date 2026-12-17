@@ -470,7 +470,10 @@ specific record application. If fallback has reached that record's start,
 the positioned fixed-header read drives its real record classification and
 advances the scanner to the emitted record end and sequence. The proof
 assumes successful I/O, an admissible frame and the scanner's arrival at
-that cursor. The composed Commit step advances the committed frontier to
+that cursor. A separate composition runs the production bounded prefix
+replay to the new record's start. It threads the returned private namespace
+and predecessor sequence into the barriered scan, conditional on the prefix
+reader and record application contracts. The composed Commit step advances the committed frontier to
 that checked end and sequence only after successful authentication and
 application. A missing record or failed application preserves the prior
 private namespace. For reclaim, the

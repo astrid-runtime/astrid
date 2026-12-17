@@ -14,6 +14,9 @@ mod prefix;
 
 pub(super) use prefix::{PrefixError, replay_committed_prefix};
 
+#[cfg(verus_keep_ghost)]
+pub(super) use prefix::prefix_trace;
+
 #[path = "footer/record.rs"]
 mod record;
 
