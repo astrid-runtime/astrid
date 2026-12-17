@@ -378,14 +378,27 @@ pub(crate) fn lease_status(
     }))
 }
 
-/// Flush one lease's authoritative owner store.
+/// Flush one lease from the current test requester.
+#[cfg(test)]
 pub(crate) async fn sync_lease(
     kernel: &Kernel,
     caller: &PrincipalId,
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<(), String> {
-    let state = owned_lease(kernel, caller, allow_cross_owner, mount_id)?;
+    let requester = kernel.principal_directory.uid_for(caller).ok();
+    sync_admitted_lease(kernel, caller, requester, allow_cross_owner, mount_id).await
+}
+
+/// Flush one lease selected while the captured requester binding is current.
+pub(crate) async fn sync_admitted_lease(
+    kernel: &Kernel,
+    caller: &PrincipalId,
+    requester: Option<astrid_core::PrincipalUid>,
+    allow_cross_owner: bool,
+    mount_id: StorageMountId,
+) -> Result<(), String> {
+    let state = select_admitted_lease(kernel, caller, requester, allow_cross_owner, mount_id)?;
     let Some(accepted) = AcceptedCallback::try_begin(&state) else {
         return Err("storage mount lease is expired or revoked".to_owned());
     };
@@ -464,7 +477,18 @@ pub(crate) async fn revoke_admitted_lease(
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<(), String> {
-    let state = kernel
+    let state = select_admitted_lease(kernel, caller, requester, allow_cross_owner, mount_id)?;
+    finish_revoke(kernel, state).await
+}
+
+fn select_admitted_lease(
+    kernel: &Kernel,
+    caller: &PrincipalId,
+    requester: Option<astrid_core::PrincipalUid>,
+    allow_cross_owner: bool,
+    mount_id: StorageMountId,
+) -> Result<Arc<StorageMountLeaseState>, String> {
+    kernel
         .principal_directory
         .with_alias_binding(caller, |live| {
             if live != requester {
@@ -472,8 +496,7 @@ pub(crate) async fn revoke_admitted_lease(
             }
             select_lease(kernel, requester, allow_cross_owner, mount_id)
         })?
-        .ok_or_else(|| format!("storage mount lease {mount_id} was not found"))?;
-    finish_revoke(kernel, state).await
+        .ok_or_else(|| format!("storage mount lease {mount_id} was not found"))
 }
 
 /// Revoke a projection lease if it is still recorded.

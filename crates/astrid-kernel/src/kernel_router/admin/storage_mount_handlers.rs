@@ -67,9 +67,15 @@ pub(super) async fn dispatch(
             }
         },
         AdminRequestKind::StorageMountSync { mount_id } => {
-            match crate::storage_mount::sync_lease(
+            let Some(requester) = authorization.and_then(|request| request.mount_requester) else {
+                return AdminResponseBody::Error(
+                    "storage mount sync requires captured requester authorization".to_owned(),
+                );
+            };
+            match crate::storage_mount::sync_admitted_lease(
                 kernel,
                 caller,
+                requester.0,
                 allow_cross_owner_write,
                 mount_id,
             )
@@ -80,8 +86,7 @@ pub(super) async fn dispatch(
             }
         },
         AdminRequestKind::StorageMountRevoke { mount_id } => {
-            let Some(requester) = authorization.and_then(|request| request.mount_revoke_requester)
-            else {
+            let Some(requester) = authorization.and_then(|request| request.mount_requester) else {
                 return AdminResponseBody::Error(
                     "storage mount revoke requires captured requester authorization".to_owned(),
                 );
@@ -106,7 +111,7 @@ pub(super) async fn dispatch(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::kernel_router::{AuthorizedRequest, MountRevokeRequester};
+    use crate::kernel_router::{AuthorizedRequest, MountRequester};
     use astrid_core::{GroupConfig, PrincipalProfile};
 
     fn denied(response: &AdminResponseBody) -> bool {
@@ -148,7 +153,7 @@ mod tests {
             device_key_id: None,
             authenticated_public_key: None,
             profile_state_target: None,
-            mount_revoke_requester: Some(MountRevokeRequester(None)),
+            mount_requester: Some(MountRequester(None)),
         };
         let status = dispatch(
             &kernel,
@@ -188,7 +193,7 @@ mod tests {
         assert!(denied(&revoke));
 
         authorization.principal = owner.clone();
-        authorization.mount_revoke_requester = Some(MountRevokeRequester(
+        authorization.mount_requester = Some(MountRequester(
             kernel.principal_directory.uid_for(&owner).ok(),
         ));
         let self_revoke = dispatch(
@@ -207,7 +212,7 @@ mod tests {
         ));
     }
     #[tokio::test]
-    async fn revoke_rejects_a_changed_requester_even_with_cross_owner_write_authority() {
+    async fn sync_and_revoke_reject_a_changed_requester_with_cross_owner_write_authority() {
         let temporary = tempfile::tempdir().unwrap();
         let home = astrid_core::dirs::AstridHome::from_path(temporary.path().join(".astrid"));
         let kernel = Arc::new(crate::test_kernel_with_home(home).await);
@@ -225,7 +230,7 @@ mod tests {
             device_key_id: None,
             authenticated_public_key: None,
             profile_state_target: None,
-            mount_revoke_requester: Some(MountRevokeRequester(Some(previous))),
+            mount_requester: Some(MountRequester(Some(previous))),
         };
 
         kernel
@@ -253,6 +258,13 @@ mod tests {
         .await
         .unwrap();
 
+        let sync = || AdminRequestKind::StorageMountSync {
+            mount_id: lease.mount_id,
+        };
+        let denied = dispatch(&kernel, &caller, Some(&authorization), sync()).await;
+        assert!(matches!(denied, AdminResponseBody::Error(message)
+            if message == "storage mount requester changed during authorization"));
+
         let request = || AdminRequestKind::StorageMountRevoke {
             mount_id: lease.mount_id,
         };
@@ -261,15 +273,23 @@ mod tests {
             if message == "storage mount requester changed during authorization"));
         assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
 
-        authorization.mount_revoke_requester = None;
+        authorization.mount_requester = None;
         for missing_capture in [None, Some(&authorization)] {
+            let denied = dispatch(&kernel, &caller, missing_capture, sync()).await;
+            assert!(matches!(denied, AdminResponseBody::Error(message)
+                if message == "storage mount sync requires captured requester authorization"));
+
             let denied = dispatch(&kernel, &caller, missing_capture, request()).await;
             assert!(matches!(denied, AdminResponseBody::Error(message)
                 if message == "storage mount revoke requires captured requester authorization"));
             assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
         }
 
-        authorization.mount_revoke_requester = Some(MountRevokeRequester(Some(replacement)));
+        authorization.mount_requester = Some(MountRequester(Some(replacement)));
+        let synced = dispatch(&kernel, &caller, Some(&authorization), sync()).await;
+        assert!(matches!(synced, AdminResponseBody::Success(value)
+            if value["mount_id"] == serde_json::json!(lease.mount_id)));
+
         let allowed = dispatch(&kernel, &caller, Some(&authorization), request()).await;
         assert!(matches!(allowed, AdminResponseBody::Success(value)
             if value["mount_id"] == serde_json::json!(lease.mount_id)));
