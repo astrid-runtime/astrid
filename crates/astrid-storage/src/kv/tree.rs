@@ -51,6 +51,7 @@ mod checkpoint_leaf_record;
 mod checkpoint_leaf_summary;
 mod checkpoint_pack;
 mod checkpoint_page;
+mod checkpoint_partition;
 mod checkpoint_point;
 mod checkpoint_progress;
 mod checkpoint_range;

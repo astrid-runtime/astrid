@@ -656,6 +656,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/kv/tree/checkpoint_leaf_summary.rs"),
     Path("crates/astrid-storage/src/kv/tree/checkpoint_leaf_record.rs"),
     Path("crates/astrid-storage/src/kv/tree/checkpoint_pack.rs"),
+    Path("crates/astrid-storage/src/kv/tree/checkpoint_partition.rs"),
     Path("crates/astrid-storage/src/kv/tree/checkpoint_window.rs"),
     Path("crates/astrid-storage/src/kv/tree/checkpoint_coalesce.rs"),
     Path("crates/astrid-storage/src/kv/tree/checkpoint_record.rs"),

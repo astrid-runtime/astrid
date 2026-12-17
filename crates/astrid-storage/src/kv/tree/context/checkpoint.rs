@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::super::{
     checkpoint_coalesce,
     checkpoint_fold::{self, FoldError},
-    checkpoint_window,
+    checkpoint_partition, checkpoint_window,
     delta::projection_error,
     projection_record::{self, LoadError},
     validation::validate_composite_key,
@@ -43,18 +43,9 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
                 "sealed KV leaf windows are not strictly ordered".to_owned(),
             ));
         }
-        let mut rows = entries.into_iter().peekable();
+        let windows = checkpoint_partition::partition(entries, &leaves);
         let mut rebuilt = Vec::new();
-        for (index, source) in leaves.iter().enumerate() {
-            let upper = leaves
-                .get(index.strict_add(1))
-                .map(|next| next.lower_bound.as_slice());
-            let mut window = Vec::new();
-            while let Some(entry) =
-                rows.next_if(|entry| upper.is_none_or(|bound| entry.key.as_slice() < bound))
-            {
-                window.push(entry);
-            }
+        for (source, window) in leaves.into_iter().zip(windows) {
             if window.is_empty() {
                 continue;
             }
@@ -70,11 +61,6 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
             } else {
                 rebuilt.extend(self.pack_leaf_entries(window)?);
             }
-        }
-        if rows.next().is_some() {
-            return Err(StorageError::Internal(
-                "KV checkpoint left unresolved rows".to_owned(),
-            ));
         }
         let leaves = self.coalesce_checkpoint_leaves(rebuilt)?;
         self.build_leaf_level(leaves)

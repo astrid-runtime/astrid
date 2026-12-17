@@ -283,6 +283,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint partition drops the row at a leaf boundary",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_partition.rs"),
+            lambda text: replace_once(
+                text,
+                "                self.pending = Some(row);",
+                "                self.pending = None;",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
