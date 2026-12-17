@@ -8,6 +8,16 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount first lookup loses the confirmed table handoff",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+            lambda text: replace_once(
+                text,
+                "&& confirm_fresh_tables.ensures((pending,live,pending_empty,live_empty),out),",
+                "&& true,",
+            ),
+            Path("verification/hosted_lease_model.rs"),
+        ),
+        (
             "mount startup returns fresh tables without checking their emptiness",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
             lambda text: replace_once(

@@ -410,8 +410,10 @@ pub(super) fn fresh_boot_mount_lookup<P, Table, K, L, E, PendingEmpty, LiveEmpty
         result.is_none() ==> pending_empty.ensures((&pending,), false)
             || (pending_empty.ensures((&pending,), true) && live_empty.ensures((&live,), false)),
 {
-    let Some((_, table)) = crate::storage_lease_requester::confirm_fresh_tables(
-        pending, live, pending_empty, live_empty,
+    let Some((_, table)) = crate::storage_lease_requester::initialize_fresh_tables(
+        || -> (constructed: P) ensures constructed == pending { pending },
+        || -> (constructed: Table) ensures constructed == live { live },
+        pending_empty, live_empty,
     ) else { return None; };
     let first_lookup = |id: &K| -> (entry: Option<L>)
         requires *id == *old_id,
