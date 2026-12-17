@@ -233,6 +233,28 @@ pub(super) fn read_reference(bytes:&[u8]) -> (out:Option<ReferenceFields>)
     })
 }
 
+pub(super) enum CatalogueRootError { Order, Range }
+
+/// Admit the complete root record before the Commit and inside its region.
+pub(super) fn admit_catalogue_root(
+    location:(u64,u64),record_bytes:u64,commit:(u64,u64),root_end:u64,region_length:u64,
+) -> (out:Result<(),CatalogueRootError>)
+    ensures match out {
+        Ok(())=>location.0 as int+record_bytes<=commit.0 && location.1<commit.1
+            && root_end<=region_length,
+        Err(CatalogueRootError::Order)=>location.0 as int+record_bytes>commit.0
+            || location.1>=commit.1,
+        Err(CatalogueRootError::Range)=>location.0 as int+record_bytes<=commit.0
+            && location.1<commit.1 && root_end>region_length,
+    },
+{
+    if !reference_precedes(location.0,location.1,record_bytes,commit.0,commit.1) {
+        return Err(CatalogueRootError::Order);
+    }
+    if root_end>region_length { return Err(CatalogueRootError::Range); }
+    Ok(())
+}
+
 /// Accept a page only when its full record and sequence precede the parent.
 pub(super) fn reference_precedes(
     offset:u64,sequence:u64,record_bytes:u64,parent_offset:u64,parent_sequence:u64,

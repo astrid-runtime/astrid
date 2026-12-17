@@ -283,6 +283,11 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume paged catalogue admits a root past its region length",
+        Path("crates/astrid-storage/src/volume/hosted/extent_index/checkpoint_wire.rs"),
+        lambda s: replace_once(s, "    if root_end>region_length { return Err(CatalogueRootError::Range); }\n", ""),
+    )
+    yield (
         "volume paged catalogue row discards its root reference",
         Path("crates/astrid-storage/src/volume/hosted/extent_index/checkpoint_wire.rs"),
         lambda s: replace_once(s, "CatalogueRow { name,length,root,end:cursor }",

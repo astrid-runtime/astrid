@@ -39,10 +39,21 @@ impl RegionRoot {
 
     fn validate(self, offset: RecordOffset, sequence: RecordSequence) -> io::Result<()> {
         if let Some(root) = self.root {
-            root.require_before(offset, sequence)?;
-            if root.range().end() > self.length {
-                return Err(invalid("extent-index root extends beyond its region"));
-            }
+            wire::admit_catalogue_root(
+                (root.offset().get(), root.sequence().get()),
+                super::INDEX_PAGE_RECORD_BYTES,
+                (offset.get(), sequence.get()),
+                root.range().end(),
+                self.length,
+            )
+            .map_err(|error| match error {
+                wire::CatalogueRootError::Order => {
+                    invalid("extent-index child does not precede parent")
+                },
+                wire::CatalogueRootError::Range => {
+                    invalid("extent-index root extends beyond its region")
+                },
+            })?;
         }
         Ok(())
     }
