@@ -142,6 +142,71 @@ impl<P,R,B> Accepted<P,R,B> {
 
 type PairPublications<P,R,B,W> = Result<Published<Vec<Accepted<(P,Option<W>),R,B>>>,Vec<Accepted<P,R,B>>>;
 
+/// The authoritative frontier supplies exactly one of these receipts per accepted entry.
+pub(super) enum Publication<J,W> { Journal(J), Wal(W) }
+
+pub(super) enum Publications<J,W> { Journal(Vec<J>), Wal(Vec<W>) }
+
+impl<J,W> Publications<J,W> {
+    pub(super) open spec fn bindings(&self) -> Seq<Publication<J,W>> {
+        match self {
+            Self::Journal(frames) => frames@.map_values(|frame:J| Publication::Journal(frame)),
+            Self::Wal(descriptors) => descriptors@.map_values(|descriptor:W| Publication::Wal(descriptor)),
+        }
+    }
+
+    pub(super) fn into_entries(self) -> (out:Vec<Publication<J,W>>)
+        ensures out@==self.bindings(),
+    {
+        let ghost expected=self.bindings();
+        match self {
+            Self::Journal(frames) => {
+                let ghost raw=frames@;
+                let convert=|frame:J| -> (entry:Publication<J,W>)
+                    ensures entry == Publication::Journal(frame), {Publication::Journal(frame)};
+                let entries=wrap(frames,convert);
+                assert forall|i:int| 0<=i<raw.len() implies entries@[i]==Publication::Journal(#[trigger] raw[i]) by {
+                    assert(convert.ensures((raw[i],),entries@[i]));
+                }
+                assert(entries@ =~= expected);
+                entries
+            },
+            Self::Wal(descriptors) => {
+                let ghost raw=descriptors@;
+                let convert=|descriptor:W| -> (entry:Publication<J,W>)
+                    ensures entry == Publication::Wal(descriptor), {Publication::Wal(descriptor)};
+                let entries=wrap(descriptors,convert);
+                assert forall|i:int| 0<=i<raw.len() implies entries@[i]==Publication::Wal(#[trigger] raw[i]) by {
+                    assert(convert.ensures((raw[i],),entries@[i]));
+                }
+                assert(entries@ =~= expected);
+                entries
+            },
+        }
+    }
+}
+
+fn wrap<T,J,W,F:Fn(T)->Publication<J,W>>(raw:Vec<T>,convert:F) -> (out:Vec<Publication<J,W>>)
+    requires forall|value:T| #[trigger] convert.requires((value,)),
+    ensures out@.len()==raw@.len()
+        && forall|i:int| 0<=i<raw@.len() ==> #[trigger] convert.ensures((raw@[i],),out@[i]),
+{
+    let mut entries=Vec::with_capacity(raw.len());
+    let mut iter=raw.into_iter();
+    let ghost mut i=0int;
+    loop
+        invariant 0<=i<=raw@.len(), entries@.len()==i,iter.remaining()==raw@.skip(i),
+            forall|value:T| #[trigger] convert.requires((value,)),
+            forall|j:int| 0<=j<i ==> #[trigger] convert.ensures((raw@[j],),entries@[j]),
+        decreases raw@.len()-i,
+    {
+        let Some(value)=iter.next() else {return entries;};
+        assert(value==raw@[i]);
+        entries.push(convert(value));
+        proof {i=i+1;};
+    }
+}
+
 /// Pair a checked publication descriptor with its submitting entry before release.
 pub(super) fn pair_publications<P,R,B,W>(
     group:Published<Vec<Accepted<P,R,B>>>, descriptors:Option<Vec<W>>,

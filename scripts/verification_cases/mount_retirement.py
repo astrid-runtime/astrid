@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "durable journal receipts drop the final position before pairing with submitted commits",
+            Path("crates/astrid-storage/src/engine/durable/group/receipt.rs"),
+            lambda text: replace_once(
+                text,
+                "            Self::Journal(frames) => {\n                let ghost raw=frames@;",
+                "            Self::Journal(mut frames) => {\n                frames.pop();\n                let ghost raw=frames@;",
+            ),
+        ),
+        (
             "recovered owner frame takes the first payload rather than the owner's source",
             Path("verification/hosted_recovered_roots.rs"),
             lambda text: replace_once(

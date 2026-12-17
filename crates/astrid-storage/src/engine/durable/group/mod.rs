@@ -210,8 +210,11 @@ impl<'a> PendingRepresentations<'a> {
 
 use receipt::Action as ReceiptAction;
 
-type DurableAcknowledgement =
-    crate::engine::commit_outcome::Acknowledged<super::wal::WalCommitDescriptor>;
+type CommitPublication =
+    receipt::Publication<super::ArenaLocation, super::wal::WalCommitDescriptor>;
+type BatchPublication =
+    receipt::Publications<super::ArenaLocation, super::wal::WalCommitDescriptor>;
+type DurableAcknowledgement = crate::engine::commit_outcome::Acknowledged<CommitPublication>;
 type CommitResult = Result<DurableAcknowledgement, DurableError>;
 
 #[derive(Default)]
@@ -536,14 +539,16 @@ where
             }),
         };
         let published = match published {
-            Ok((group, commits)) => match receipt::pair_publications(group, commits) {
-                Ok(group) => Ok(group),
-                Err(entries) => Err((
-                    entries,
-                    DurableError::InvalidRepresentationState(
-                        "WAL publication receipt count differs from the accepted commit count",
-                    ),
-                )),
+            Ok((group, commits)) => {
+                match receipt::pair_publications(group, Some(commits.into_entries())) {
+                    Ok(group) => Ok(group),
+                    Err(entries) => Err((
+                        entries,
+                        DurableError::InvalidRepresentationState(
+                            "publication receipt count differs from the accepted commit count",
+                        ),
+                    )),
+                }
             },
             Err(failure) => Err(failure),
         };
@@ -595,7 +600,7 @@ where
         &self,
         inner: &mut DurableInner<P>,
         prepared: &mut Prepared<P>,
-        publication: Option<super::wal::WalCommitDescriptor>,
+        publication: Option<CommitPublication>,
     ) -> (
         DurableAcknowledgement,
         Option<crate::kv::RetiredKvProjection>,
@@ -620,17 +625,17 @@ where
         inner: &mut DurableInner<P>,
         arena_len: u64,
         frontier: super::CommitFrontier,
-    ) -> Result<Option<Vec<super::wal::WalCommitDescriptor>>, DurableError> {
+    ) -> Result<BatchPublication, DurableError> {
         match frontier {
             super::CommitFrontier::Wal(commits) => {
                 Self::advance_wal_arena_frontier(inner, arena_len)?;
-                Ok(Some(commits))
+                Ok(BatchPublication::Wal(commits))
             },
             super::CommitFrontier::Journal(receipt) => {
                 super::frontier::finish_root_batch(receipt, || {
                     self.advance_index_frontier(inner, arena_len)
                 })
-                .map(|_| None)
+                .map(|(positions, _)| BatchPublication::Journal(positions))
             },
         }
     }
