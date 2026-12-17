@@ -54,7 +54,9 @@ prior base fields. Applying matching writes to the same named region
 preserves agreement of the complete namespace. Every other region retains
 its prior state, and the maps may use different allocations. Matching
 removals agree on whether the name exists, remove exactly that name, and
-preserve agreement on every surviving region. Matching
+preserve agreement on every surviving region. Matching creates agree on
+duplicate rejection and otherwise install the same empty logical state
+with no inherited paged data. Matching
 truncations also preserve region agreement when the scan supplies faithful
 rows and covers all affected extents. The retained extents keep their
 physical offsets, and the new logical length cannot increase the existing

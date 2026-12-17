@@ -168,6 +168,34 @@ proof fn replayed_region_update_preserves_namespace_agreement<K,Page>(
     }
 }
 
+/// Replay Create inserts the same empty state on both views, or rejects
+/// the same duplicate name and leaves both predecessor namespaces intact.
+proof fn replayed_create_preserves_namespace_agreement<K,Page>(
+    before_left:Map<K,RegionState<Page>>,before_right:Map<K,RegionState<Page>>,
+    after_left:Map<K,RegionState<Page>>,after_right:Map<K,RegionState<Page>>,
+    name:K,left:RegionState<Page>,right:RegionState<Page>,left_created:bool,right_created:bool,
+)
+    requires namespaces_agree(before_left,before_right),
+        left_created==!before_left.contains_key(name),
+        right_created==!before_right.contains_key(name),
+        left.length==0, left.extents@.is_empty(), left.root is None, left.base_limit==0,
+        right.length==0, right.extents@.is_empty(), right.root is None, right.base_limit==0,
+        after_left==if left_created {before_left.insert(name,left)} else {before_left},
+        after_right==if right_created {before_right.insert(name,right)} else {before_right},
+    ensures left_created==right_created,
+        namespaces_agree(after_left,after_right),
+        left_created ==> after_left[name]==left && after_right[name]==right,
+        !left_created ==> after_left==before_left && after_right==before_right,
+{
+    assert(left_created==right_created);
+    if left_created {
+        assert(left.extents@ =~= right.extents@);
+        replayed_region_update_preserves_namespace_agreement(
+            before_left,before_right,after_left,after_right,name,left,right,
+        );
+    }
+}
+
 /// A checked Remove has the same success status on both namespace views
 /// and preserves agreement for every region other than the removed name.
 proof fn replayed_remove_preserves_namespace_agreement<K,Page>(
