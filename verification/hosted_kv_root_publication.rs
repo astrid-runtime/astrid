@@ -465,7 +465,7 @@ proof fn reread_retained_record_at<P: Ord>(
     crate::hosted_recovered_roots::reread_retained_record(recovered, *image, *index, scheme, id, record);
 }
 
-proof fn same_selected_reference(
+pub(super) proof fn same_selected_reference(
     left: Seq<ObjectReference>, right: Seq<ObjectReference>, label: Seq<u8>, lo: int, hi: int,
 )
     requires left.len() == right.len(), 0 <= lo <= hi <= left.len(),

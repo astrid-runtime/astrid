@@ -40,7 +40,7 @@ pub(crate) open spec fn retained<P:Ord>(v:&Loaded<P>,image:Seq<u8>,index:Map<Obj
 
 /// Follow the recovered owner's exact commit through its owning state
 /// and KV links. The selected records all belong to the retained arena.
-proof fn retained_system_kv_chain<P:Ord>(
+pub(super) proof fn retained_system_kv_chain<P:Ord>(
     recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId,ArenaLocation>,
     scheme: root_wire::Scheme, owner: P, state: ObjectId, kv: ObjectId,
 )

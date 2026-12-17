@@ -45,10 +45,10 @@ proof fn certify_head<P: Ord, K, F: Fn(&[u8]) -> Option<K>>(
 spec fn authenticated_chain<P: Ord, K, F: Fn(&[u8]) -> Option<K>>(
     recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId, ArenaLocation>,
     scheme: Scheme, head: ObjectId, tree: Option<ObjectId>, depth: u64,
-    version: ObjectFormatVersion, check: F, updates: &fold::SlotUpdates,
+    version: ObjectFormatVersion, check: F, slots: Map<Seq<u8>, Option<fold::SlotView>>,
     steps: Seq<Step>, end: Option<ObjectId>,
 ) -> bool {
-    fold::chain_slots(steps) == updates.deep_view()
+    fold::chain_slots(steps) == slots
         && steps.len() == depth
         && (steps.len() != 0 ==> steps[0].object == head)
         && (steps.len() == 0 ==> end == Some(head))
@@ -67,7 +67,7 @@ fn collect_retained_checkpoint_slots<P: Ord, E, K, F, Load>(
     recovered: &Loaded<P>, owner: &P, head: ObjectId, tree: Option<ObjectId>, depth: u64,
     version: ObjectFormatVersion, scheme: Scheme, load: Load, check: F,
     Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
-) -> (out: Result<fold::SlotUpdates, fold::FoldError<projection_record::LoadError<E, K>>>)
+) -> (out: Result<(fold::SlotUpdates, Ghost<(Seq<Step>, Option<ObjectId>)>), fold::FoldError<projection_record::LoadError<E, K>>>)
     where F: Fn(&[u8]) -> Option<K> + Copy,
         Load: Fn(&P, ObjectId) -> Result<ObjectRecord, E> + Copy,
     requires
@@ -79,9 +79,9 @@ fn collect_retained_checkpoint_slots<P: Ord, E, K, F, Load>(
         forall|p: &P, id: ObjectId, record: ObjectRecord|
             #[trigger] load.ensures((p, id), Ok(record)) ==> recovered.records@.contains_key(id)
                 && media_record(image, (id, index[id]), scheme, record),
-    ensures out matches Ok(updates) ==> exists|steps: Seq<Step>, end: Option<ObjectId>|
-        #[trigger] authenticated_chain(recovered, image, index, scheme, head, tree, depth,
-            version, check, &updates, steps, end),
+    ensures out matches Ok((updates, witness)) ==>
+        authenticated_chain(recovered, image, index, scheme, head, tree, depth,
+            version, check, updates.deep_view(), witness@.0, witness@.1),
 {
     let ghost stable = &image;
     let ghost locations = &index;
@@ -101,35 +101,140 @@ fn collect_retained_checkpoint_slots<P: Ord, E, K, F, Load>(
         }
         result
     };
-    let out = fold::collect(owner, Some(head), tree, depth, read);
+    let updates = fold::collect(owner, Some(head), tree, depth, read)?;
+    let ghost (steps, end) = choose|steps: Seq<Step>, end: Option<ObjectId>|
+            #[trigger] fold::follows(owner, Some(head), steps, end, read)
+            && fold::ends_at(owner, steps, end, tree, read)
+            && steps.len() == depth && fold::chain_slots(steps) == updates.deep_view();
     proof {
-        if let Ok(updates) = &out {
-            let (steps, end) = choose|steps: Seq<Step>, end: Option<ObjectId>|
-                #[trigger] fold::follows(owner, Some(head), steps, end, read)
-                && fold::ends_at(owner, steps, end, tree, read)
-                && steps.len() == depth && fold::chain_slots(steps) == updates.deep_view();
-            if steps.len() == 0 {
-                delta_chain::empty_end(owner, head, steps, end, read);
-            } else {
-                delta_chain::at(owner, head, steps, end, read, 0);
-            }
-            assert forall|i: int| 0 <= i < steps.len() implies
-                #[trigger] authenticated_head(recovered, image, index, scheme, steps[i].object,
-                    version, check, step_head(steps, end, i)) by {
-                delta_chain::at(owner, head, steps, end, read, i);
-                assert(read.ensures((owner, steps[i].object), Ok(step_head(steps, end, i))));
-            }
-            if let Some(id) = end {
-                let totals = choose|totals: NodeTotals|
-                    #[trigger] read.ensures((owner, id), Ok(Head::Checkpoint { tree, totals }));
-                assert(authenticated_head(recovered, image, index, scheme, id, version,
-                    check, Head::Checkpoint { tree, totals }));
-            }
-            assert(authenticated_chain(recovered, image, index, scheme, head, tree, depth,
-                version, check, updates, steps, end));
+        if steps.len() == 0 {
+            delta_chain::empty_end(owner, head, steps, end, read);
+        } else {
+            delta_chain::at(owner, head, steps, end, read, 0);
         }
+        assert forall|i: int| 0 <= i < steps.len() implies
+            #[trigger] authenticated_head(recovered, image, index, scheme, steps[i].object,
+                version, check, step_head(steps, end, i)) by {
+            delta_chain::at(owner, head, steps, end, read, i);
+            assert(read.ensures((owner, steps[i].object), Ok(step_head(steps, end, i))));
+        }
+        if let Some(id) = end {
+            let totals = choose|totals: NodeTotals|
+                #[trigger] read.ensures((owner, id), Ok(Head::Checkpoint { tree, totals }));
+            assert(authenticated_head(recovered, image, index, scheme, id, version,
+                check, Head::Checkpoint { tree, totals }));
+        }
+        assert(authenticated_chain(recovered, image, index, scheme, head, tree, depth,
+            version, check, updates.deep_view(), steps, end));
     }
-    out
+    Ok((updates, Ghost((steps, end))))
+}
+
+spec fn recovered_kv_head<P: Ord>(recovered: &Loaded<P>, owner: P, head: ObjectId) -> bool {
+    &&& recovered.history@.contains_key(owner)
+    &&& recovered.records@.contains_key(head)
+    &&& exists|state: ObjectId|
+        #[trigger] recovered.records@.contains_key(state)
+        && (crate::header_graph::state_edge(
+            recovered.records@[recovered.history@[owner].0.commit],
+        ) matches Some(edge) && edge.fields() == (
+            crate::header_graph::STATE@, state, crate::ReferenceKind::Owns,
+        ))
+        && (crate::header_graph::kv_edge(recovered.records@[state]) matches Some(edge)
+            && edge.fields() == (crate::header_graph::KV@, head, crate::ReferenceKind::Owns))
+}
+
+type Collected = (ObjectId, fold::SlotUpdates, Ghost<(Seq<Step>, Option<ObjectId>)>);
+
+fn collect_from_recovered_mount_root<P: Ord, E, K, F, Load>(
+    recovered: &Loaded<P>, system: &P, tree: Option<ObjectId>, depth: u64,
+    version: ObjectFormatVersion, scheme: Scheme, load: Load, check: F,
+    Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
+) -> (out: Result<Collected, ()>)
+    where F: Fn(&[u8]) -> Option<K> + Copy,
+        Load: Fn(&P, ObjectId) -> Result<ObjectRecord, E> + Copy,
+    requires
+        hosted_recovered_roots::retained(recovered, image, index, scheme),
+        obeys_cmp::<P>(), obeys_cmp_concrete_eq::<P>(),
+        obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<Vec<u8>>(), obeys_cmp_deep_eq::<Vec<u8>>(),
+        forall|p: &P, id: ObjectId| #[trigger] load.requires((p, id)),
+        forall|key: &[u8]| #[trigger] check.requires((key,)),
+        forall|p: &P, id: ObjectId, record: ObjectRecord|
+            #[trigger] load.ensures((p, id), Ok(record)) ==> recovered.records@.contains_key(id)
+                && media_record(image, (id, index[id]), scheme, record),
+    ensures out matches Ok((head, updates, witness)) ==>
+        recovered_kv_head(recovered, *system, head)
+        && authenticated_chain(recovered, image, index, scheme, head, tree, depth,
+            version, check, updates.deep_view(), witness@.0, witness@.1),
+{
+    let root = *recovered.roots.get(system).ok_or(())?;
+    let ghost stable = &image;
+    let ghost locations = &index;
+    let read = |owner: &P, id: ObjectId| -> (out: Result<std::sync::Arc<ObjectRecord>, E>)
+        ensures out matches Ok(record) ==> recovered.records@.contains_key(id)
+            && record.same_contents(&recovered.records@[id]),
+    {
+        let record = load(owner, id)?;
+        proof {
+            certify_recovered_read(recovered, stable, locations, scheme, id, &record);
+        }
+        Ok(std::sync::Arc::new(record))
+    };
+    let (graph, head) = crate::header_graph::read_kv(system, root, version, read)
+        .map_err(|_| ())?;
+    let head = head.ok_or(())?;
+    proof {
+        use crate::header_graph::{self, KV, STATE};
+        use crate::hosted_kv_root_publication::same_selected_reference;
+        assert(recovered.history@.contains_key(*system));
+        assert(root == recovered.history@[*system].0);
+        assert(read.ensures((system, root.commit), Ok(graph.commit)));
+        assert(read.ensures((system, graph.state_id), Ok(graph.state)));
+        let observed_commit = graph.commit.contents().3;
+        let retained_commit = recovered.records@[root.commit].contents().3;
+        same_selected_reference(observed_commit, retained_commit, STATE@, 0, observed_commit.len() as int);
+        let observed_state = graph.state.contents().3;
+        let retained_state = recovered.records@[graph.state_id].contents().3;
+        same_selected_reference(observed_state, retained_state, KV@, 0, observed_state.len() as int);
+        assert(header_graph::state_edge(recovered.records@[root.commit]) matches Some(edge)
+            && edge.fields() == (STATE@, graph.state_id, crate::ReferenceKind::Owns));
+        assert(header_graph::kv_edge(recovered.records@[graph.state_id]) matches Some(edge)
+            && edge.fields() == (KV@, head, crate::ReferenceKind::Owns));
+        certify_kv_head(recovered, stable, locations, scheme, *system, graph.state_id, head);
+    }
+    let selected = collect_retained_checkpoint_slots(
+        recovered, system, head, tree, depth, version, scheme, load, check, Ghost(image), Ghost(index),
+    );
+    let (updates, witness) = selected.map_err(|_| ())?;
+    Ok((head, updates, witness))
+}
+
+proof fn certify_recovered_read<P: Ord>(
+    recovered: &Loaded<P>, image: &Seq<u8>, index: &Map<ObjectId, ArenaLocation>,
+    scheme: Scheme, id: ObjectId, record: &ObjectRecord,
+)
+    requires hosted_recovered_roots::retained(recovered, *image, *index, scheme),
+        recovered.records@.contains_key(id),
+        media_record(*image, (id, (*index)[id]), scheme, *record),
+    ensures record.same_contents(&recovered.records@[id]),
+{
+    hosted_recovered_roots::reread_retained_record(recovered, *image, *index, scheme, id, record);
+}
+
+proof fn certify_kv_head<P: Ord>(
+    recovered: &Loaded<P>, image: &Seq<u8>, index: &Map<ObjectId, ArenaLocation>,
+    scheme: Scheme, owner: P, state: ObjectId, head: ObjectId,
+)
+    requires hosted_recovered_roots::retained(recovered, *image, *index, scheme),
+        recovered.history@.contains_key(owner), recovered.records@.contains_key(state),
+        crate::header_graph::state_edge(recovered.records@[recovered.history@[owner].0.commit])
+            matches Some(edge) && edge.fields() == (crate::header_graph::STATE@, state, crate::ReferenceKind::Owns),
+        crate::header_graph::kv_edge(recovered.records@[state])
+            matches Some(edge) && edge.fields() == (crate::header_graph::KV@, head, crate::ReferenceKind::Owns),
+    ensures recovered_kv_head(recovered, owner, head),
+{
+    hosted_recovered_roots::retained_system_kv_chain(recovered, *image, *index, scheme, owner, state, head);
 }
 
 }

@@ -211,6 +211,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint compaction walks the state object instead of the selected KV head",
+            Path("verification/hosted_checkpoint_compaction.rs"),
+            lambda text: replace_once(
+                text,
+                "        recovered, system, head, tree, depth, version, scheme, load, check, Ghost(image), Ghost(index),",
+                "        recovered, system, graph.state_id, tree, depth, version, scheme, load, check, Ghost(image), Ghost(index),",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
