@@ -213,6 +213,27 @@ impl PrincipalDirectory {
         Some(result)
     }
 
+    /// Run a synchronous operation while the captured alias binding is current.
+    /// The callback must not re-enter the directory. A missing UID requires
+    /// the alias to remain unregistered.
+    pub fn with_captured_alias<T>(
+        &self,
+        alias: &PrincipalId,
+        expected: Option<PrincipalUid>,
+        operation: impl FnOnce(Option<PrincipalUid>) -> T,
+    ) -> Option<T> {
+        let state = self.inner.read();
+        let result = binding::with_captured_alias(
+            &state.aliases,
+            &state.principals,
+            alias,
+            expected,
+            operation,
+        );
+        drop(state);
+        result
+    }
+
     /// Run a synchronous native operation while this UID remains registered.
     ///
     /// The current alias is borrowed under the directory read lock. Renames,

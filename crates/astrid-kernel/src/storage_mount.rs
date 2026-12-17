@@ -595,7 +595,7 @@ pub(crate) async fn revoke_admitted_lease(
 ) -> Result<MountRevocation, String> {
     let state = kernel
         .principal_directory
-        .with_alias_binding_for(Some((caller, requester)), caller, |observed| {
+        .with_captured_alias(caller, requester, |observed| {
             select_lease(kernel, || observed, allow_cross_owner, mount_id)
         })
         .ok_or_else(|| "storage mount requester changed during authorization".to_owned())?;

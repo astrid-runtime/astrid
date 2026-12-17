@@ -108,6 +108,31 @@ pub(super) fn observations<'a,U:Eq+Hash,A:Eq+Hash>(
     (aliases.get(alias),principals.get(uid))
 }
 
+/// Use the captured binding only when the locked directory still agrees.
+pub(super) fn with_captured_alias<U:Copy+Eq+Hash,A:Eq+Hash,R,F:FnOnce(Option<U>)->R>(
+    aliases:&HashMap<A,U>,principals:&HashMap<U,A>,alias:&A,expected:Option<U>,operation:F,
+) -> (out:Option<R>)
+    requires hash_map_inv(aliases), hash_map_inv(principals),
+        obeys_key_model::<U>(), obeys_concrete_eq::<U>(),
+        obeys_key_model::<A>(), obeys_concrete_eq::<A>(),
+        operation.requires((expected,)),
+    ensures
+        out.is_some() == (aliases@.get(*alias)==expected
+            && (expected matches Some(uid) ==> principals@.get(uid)==Some(*alias))),
+        out matches Some(value) ==> operation.ensures((expected,),value),
+{
+    reveal(obeys_concrete_eq);
+    match (expected, aliases.get(alias)) {
+        (None,None)=>{},
+        (Some(uid),Some(observed)) if U::eq(&uid,observed)=>{
+            let owner=principals.get(&uid)?;
+            if !A::eq(owner,alias) { return None; }
+        },
+        _=>return None,
+    }
+    Some(operation(expected))
+}
+
 /// Select the alias from the reverse map, then confirm its forward UID
 /// before passing that exact alias to an operation under the directory guard.
 pub(super) fn with_live_alias<U:Eq+Hash,A:Eq+Hash,R,F:FnOnce(&A)->R>(
