@@ -210,6 +210,37 @@ fn offer_native_mount_sync_frame<'a, Encode>(
     Some(bytes)
 }
 
+/// Compose one scoped backend poll with the active frame cursor.
+fn poll_mount_sync_segment<Poll>(
+    frame: &mut crate::native_frame_segments::FrameSegments<'_>,
+    scope_live: bool, retired: bool, poll: Poll,
+) -> (status: Option<Result<Option<crate::native_frame_segments::WriteProgress>, u8>>)
+    where Poll: FnOnce() -> Result<Option<usize>, u8>,
+    requires scope_live && !retired ==> poll.requires(()),
+    ensures
+        status.is_some() == (scope_live && !retired),
+        final(frame).remaining() == old(frame).remaining()
+            || (status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced)))),
+        status matches Some(Ok(Some(crate::native_frame_segments::WriteProgress::Advanced))) ==>
+            exists|count: usize| #[trigger] poll.ensures((), Ok(Some(count)))
+                && 0 < count <= old(frame).offered()
+                && final(frame).remaining() == old(frame).remaining().skip(count as int),
+        status matches Some(Ok(None)) ==> poll.ensures((), Ok(None)),
+        status matches Some(Err(error)) ==> poll.ensures((), Err(error)),
+{
+    if !scope_live {
+        return None;
+    }
+    let mut operation = Some(poll);
+    let callback = crate::native_transport_identity::take_poll(&mut operation).unwrap();
+    let result = crate::device_session_phase::poll_live(retired, callback)?;
+    Some(match result {
+        Ok(Some(count)) => Ok(Some(frame.record_write(count))),
+        Ok(None) => Ok(None),
+        Err(error) => Err(error),
+    })
+}
+
 /// Replay completed socket writes using the same transitions as the async writer.
 fn mount_sync_frame_write_history<'a>(
     prefix: &'a [u8; 4], body: &'a [u8], counts: &[usize],
