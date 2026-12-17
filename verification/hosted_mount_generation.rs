@@ -275,6 +275,71 @@ proof fn watermark_bound_at_overlay_step<C>(
     }
 }
 
+// An absent delta leaves the previous slot visible. A tombstone or spill
+// cannot represent an admitted mount watermark.
+spec fn checkpoint_watermark_bound(
+    value: Result<Seq<u8>, (crate::ObjectId, u64)>, namespace: u64, acknowledged: u64,
+) -> bool {
+    value matches Ok(bytes) && exists|seq: u64| seq >= acknowledged
+        && crate::mount_watermark_codec::decoded_mount_watermark(bytes) == Some((namespace, seq))
+}
+
+fn fold_watermark_checkpoint_slot(
+    entries: &mut std::collections::BTreeMap<Vec<u8>, crate::checkpoint_value::ValueSlot>,
+    updates: &mut std::collections::BTreeMap<Vec<u8>, Option<crate::checkpoint_value::ValueSlot>>,
+    key: Vec<u8>, slot: Option<crate::checkpoint_value::ValueSlot>, namespace: u64, acknowledged: u64,
+)
+    requires vstd::std_specs::btree::btree_map_inv(old(entries)),
+        vstd::std_specs::btree::btree_map_inv(old(updates)),
+        vstd::laws_cmp::obeys_cmp::<Vec<u8>>(),
+        vstd::laws_cmp::obeys_cmp_deep_eq::<Vec<u8>>(),
+        key@ == mount_watermark_address(),
+        old(entries).deep_view().contains_key(key@),
+        checkpoint_watermark_bound(old(entries).deep_view()[key@], namespace, acknowledged),
+        slot matches Some(value) ==> checkpoint_watermark_bound(value.deep_view(), namespace, acknowledged),
+        old(updates).deep_view().contains_key(key@) ==> (
+            old(updates).deep_view()[key@] matches Some(value)
+                && checkpoint_watermark_bound(value, namespace, acknowledged)),
+    ensures final(entries).deep_view().contains_key(key@),
+        checkpoint_watermark_bound(final(entries).deep_view()[key@], namespace, acknowledged),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let ghost address_bytes = key@;
+    if let Some(slot) = slot {
+        let address = key.clone();
+        assert(address.deep_view() =~= key.deep_view());
+        crate::checkpoint_fold::retain_latest(updates, address, Some(slot));
+    }
+    assert(updates.deep_view().contains_key(address_bytes) ==> (
+        updates.deep_view()[address_bytes] matches Some(value)
+            && checkpoint_watermark_bound(value, namespace, acknowledged)));
+    assert(key.deep_view() =~= address_bytes);
+    let Some(retained) = updates.get::<Vec<u8>>(&key) else { return; };
+    assert(retained.deep_view() == updates.deep_view()[address_bytes]);
+    let ghost selected = retained.deep_view();
+    assert(selected matches Some(value) && checkpoint_watermark_bound(value, namespace, acknowledged));
+    let Some(original) = retained else {
+        assert(retained.deep_view() is None);
+        assert(false);
+        return;
+    };
+    assert(selected == Some(original.deep_view()));
+    proof { original.view_matches_slot(); }
+    let crate::checkpoint_value::ValueSlot::Inline(bytes) = original else {
+        assert(original.slot_view() is Err);
+        assert(false);
+        return;
+    };
+    assert(original.slot_view() == Ok(bytes@));
+    let cloned = bytes.clone();
+    assert(cloned@ == bytes@);
+    let value = crate::checkpoint_value::ValueSlot::Inline(cloned);
+    proof { value.view_matches_slot(); }
+    assert(value.deep_view() == original.deep_view());
+    assert(checkpoint_watermark_bound(value.deep_view(), namespace, acknowledged));
+    crate::checkpoint_fold::apply_slot(entries, key, Some(value));
+}
+
 fn reserve_observed_mount_watermark<E, Commit>(
     observed: MountWatermark, requested_namespace: u64, rejected: E, exhausted: E, commit: Commit,
 ) -> (out: Result<Option<(u64, u128)>, E>)

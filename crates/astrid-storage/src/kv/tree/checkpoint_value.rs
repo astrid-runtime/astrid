@@ -16,6 +16,25 @@ pub(super) enum ValueSlot {
     Inline(Vec<u8>), Spilled {object:ObjectId,length:u64},
 }
 
+impl DeepView for ValueSlot {
+    type V = Result<Seq<u8>, (ObjectId, u64)>;
+
+    closed spec fn deep_view(&self) -> Self::V { self.slot_view() }
+}
+
+impl ValueSlot {
+    pub(super) proof fn view_matches_slot(&self)
+        ensures self.deep_view() == self.slot_view(),
+    {}
+
+    pub(super) open spec fn slot_view(&self) -> Result<Seq<u8>, (ObjectId, u64)> {
+        match self {
+            ValueSlot::Inline(data) => Ok(data@),
+            ValueSlot::Spilled { object, length } => Err((*object, *length)),
+        }
+    }
+}
+
 pub(super) enum Error { Field(ReadError), Length, Oversized, SmallSpill, Tag, Reference(Rejection) }
 
 pub(super) open spec fn value_length(bytes:Seq<u8>,start:int) -> u64 {

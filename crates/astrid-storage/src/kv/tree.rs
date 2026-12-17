@@ -37,6 +37,7 @@ mod related_selection;
 mod root_capture;
 #[cfg(verus_keep_ghost)]
 use crate::storage_model::ReferenceKind;
+mod checkpoint_fold;
 mod checkpoint_branch;
 mod checkpoint_cache;
 mod checkpoint_child;

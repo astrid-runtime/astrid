@@ -175,6 +175,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint compaction prefers an older slot over the newest slot",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_fold.rs"),
+            lambda text: replace_once(
+                text,
+                "    if !updates.contains_key(&key) {",
+                "    if true {",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

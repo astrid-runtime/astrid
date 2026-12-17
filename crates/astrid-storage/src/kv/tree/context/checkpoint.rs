@@ -156,7 +156,7 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
                 } => {
                     depth = depth.checked_add(1).ok_or_else(arithmetic_overflow)?;
                     for mutation in mutations {
-                        updates.entry(mutation.key).or_insert(mutation.value);
+                        super::super::checkpoint_fold::retain_latest(&mut updates, mutation.key, mutation.value);
                     }
                     cursor = previous;
                 },
@@ -168,14 +168,7 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
             ));
         }
         for (key, value) in updates {
-            match value {
-                Some(value) => {
-                    entries.insert(key, value);
-                },
-                None => {
-                    entries.remove(&key);
-                },
-            }
+            super::super::checkpoint_fold::apply_slot(&mut entries, key, value);
         }
         let resolved = entries
             .into_iter()

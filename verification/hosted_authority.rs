@@ -611,6 +611,8 @@ mod hosted_replay_values;
 mod hosted_record_source;
 #[path = "../crates/astrid-storage/src/kv/tree/checkpoint_entries.rs"]
 mod checkpoint_entries;
+#[path = "../crates/astrid-storage/src/kv/tree/checkpoint_fold.rs"]
+mod checkpoint_fold;
 #[path = "../crates/astrid-storage/src/kv/tree/checkpoint_leaf_summary.rs"]
 mod checkpoint_leaf_summary;
 #[path = "../crates/astrid-storage/src/kv/tree/checkpoint_leaf_record.rs"]
