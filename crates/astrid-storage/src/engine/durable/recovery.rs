@@ -397,14 +397,14 @@ thread_local! {
 }
 
 pub(super) fn checkpoint_recovered_wal<P, I, C>(
-    (recovered, mut wal): RecoveredWal<P, I, C>,
+    (recovered, wal): RecoveredWal<P, I, C>,
 ) -> Result<RecoveredWal<P, I, C>, DurableError>
 where
     P: Clone + Ord,
     I: PersistentObjectIdentity,
     C: PrincipalCodec<P>,
 {
-    if let Some(writer) = &mut wal {
+    super::recovery_barrier::retire_recovered_wal(recovered, wal, |mut writer| {
         #[cfg(test)]
         WAL_RETIREMENT_TEST_HOOK.with(|hook| {
             if let Some(hook) = hook.get() {
@@ -418,8 +418,8 @@ where
                 hook(true);
             }
         });
-    }
-    Ok((recovered, wal))
+        Ok(writer)
+    })
 }
 
 struct CanonicalFiles<'a> {

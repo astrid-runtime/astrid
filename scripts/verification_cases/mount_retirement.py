@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount boot publishes recovered state before checkpointing its WAL",
+            Path("crates/astrid-storage/src/engine/durable/recovery_barrier.rs"),
+            lambda text: replace_once(
+                text,
+                "        Some(writer) => Ok((state, Some(checkpoint(writer)?))),",
+                "        Some(writer) => Ok((state, Some(writer))),",
+            ),
+        ),
+        (
             "direct mount sync skips the root journal barrier",
             Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
             lambda text: replace_once(text, "    let roots_result = roots();", "    let roots_result = Ok(());"),

@@ -71,6 +71,29 @@ pub(super) fn publish_recovered<S, E, Publish: FnOnce(&S) -> Result<(), E>>(
     Ok(state)
 }
 
+/// Release the recovered engine state only after checkpointing its WAL, if any.
+pub(super) fn retire_recovered_wal<S, W, E, Checkpoint>(
+    state: S, wal: Option<W>, checkpoint: Checkpoint,
+) -> (out: Result<(S, Option<W>), E>)
+    where Checkpoint: FnOnce(W) -> Result<W, E>,
+    requires
+        wal matches Some(writer) ==> checkpoint.requires((writer,)),
+    ensures match wal {
+        None => out == Ok((state, None)),
+        Some(writer) => match out {
+            Ok((retained, Some(updated))) => retained == state
+                && checkpoint.ensures((writer,), Ok(updated)),
+            Err(error) => checkpoint.ensures((writer,), Err(error)),
+            _ => false,
+        },
+    },
+{
+    match wal {
+        Some(writer) => Ok((state, Some(checkpoint(writer)?))),
+        None => Ok((state, None)),
+    }
+}
+
 /// Open the two durable recovery inputs on the same selected volume.
 pub(super) fn open_recovery_regions<V,F,E,A,J>(
     volume:&V,open_arena:A,open_journal:J,
@@ -94,8 +117,13 @@ pub(super) fn assemble_recovered_volume<V,S,T,E,Replay,Assemble>(
     requires replay.requires((&volume,)),
         forall|state:S| replay.ensures((&volume,),Ok(state))
             ==> #[trigger] assemble.requires((volume,state)),
-    ensures out.is_ok() ==> exists|state:S| replay.ensures((&volume,),Ok(state))
-        && #[trigger] assemble.ensures((volume,state),out),
+    ensures match out {
+        Ok(_) => exists|state:S| replay.ensures((&volume,),Ok(state))
+            && #[trigger] assemble.ensures((volume,state),out),
+        Err(error) => replay.ensures((&volume,),Err(error))
+            || exists|state:S| replay.ensures((&volume,),Ok(state))
+                && #[trigger] assemble.ensures((volume,state),out),
+    },
 {
     let state=replay(&volume)?;
     assemble(volume,state)

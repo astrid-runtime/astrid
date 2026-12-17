@@ -397,4 +397,46 @@ fn first_mount_lookup_after_recovery<S, C, P, E, Pending, Table, K, L, Inspect,
     })
 }
 
+// The production opening sequence preserves the exact recovered state and
+// optional checkpointed writer when it assembles the engine for that volume.
+fn boot_mount_volume_after_wal_checkpoint(
+    volume: u64, replay: Result<(u64, Option<u64>), u8>, checkpoint: Result<u64, u8>,
+) -> (out: Result<(u64, u64, Option<u64>), u8>)
+    ensures out == match replay {
+        Err(error) => Err(error),
+        Ok((state, None)) => Ok((volume, state, None)),
+        Ok((state, Some(_))) => match checkpoint {
+            Ok(writer) => Ok((volume, state, Some(writer))),
+            Err(error) => Err(error),
+        },
+    },
+{
+    crate::recovery_barrier::assemble_recovered_volume(
+        volume,
+        |selected: &u64| -> (recovered: Result<(u64, Option<u64>), u8>)
+            requires *selected == volume,
+            ensures recovered == match replay {
+                Err(error) => Err(error),
+                Ok((state, None)) => Ok((state, None)),
+                Ok((state, Some(_))) => match checkpoint {
+                    Ok(writer) => Ok((state, Some(writer))),
+                    Err(error) => Err(error),
+                },
+            },
+        {
+            let (state, wal) = replay?;
+            crate::recovery_barrier::retire_recovered_wal(
+                state, wal,
+                |_: u64| -> (result: Result<u64, u8>)
+                    ensures result == checkpoint,
+                { checkpoint },
+            )
+        },
+        |selected: u64, (state, wal): (u64, Option<u64>)|
+            -> (engine: Result<(u64, u64, Option<u64>), u8>)
+            ensures engine == Ok((selected, state, wal)),
+        { Ok((selected, state, wal)) },
+    )
+}
+
 }
