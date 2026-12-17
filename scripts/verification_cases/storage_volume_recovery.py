@@ -234,6 +234,11 @@ def consumer_defects():
                                "        let value=build_region(0,region.extents);"),
     )
     yield (
+        "volume paged leaf skips an overlapping visitor call",
+        Path("crates/astrid-storage/src/volume/hosted/extent_index/range_visit.rs"),
+        lambda s: replace_once(s, "            visitor.visit(item)?;", "            let _ = item;"),
+    )
+    yield (
         "volume legacy checkpoint restores a nonempty paged base limit",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
         lambda s: replace_once(s, "RegionState {length,extents,root:None,base_limit:0}",
