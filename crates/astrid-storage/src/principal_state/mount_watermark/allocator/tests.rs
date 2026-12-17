@@ -41,6 +41,40 @@ async fn native_mount_allocator_retains_sequence_and_owner_across_reopen() {
     assert_eq!(second.as_uuid().as_u128() & 0x3fff_ffff_ffff_ffff, 2);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_reservations_keep_the_same_owner_and_issue_distinct_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let registry = temp.path().join("registry");
+    ensure_private_directory(&registry).unwrap();
+    let home = AstridHome::from_path(temp.path().join("home"));
+    let store = open_runtime_principal_store(&home, unlimited_quota())
+        .await
+        .unwrap();
+    let allocator = std::sync::Arc::new(
+        NativeMountAllocator::open(store, &registry, &home)
+            .await
+            .unwrap(),
+    );
+    allocator.enroll(7).await.unwrap();
+
+    const RESERVATIONS: usize = 16;
+    let start = std::sync::Arc::new(tokio::sync::Barrier::new(RESERVATIONS));
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..RESERVATIONS {
+        let allocator = allocator.clone();
+        let start = start.clone();
+        tasks.spawn(async move {
+            start.wait().await;
+            allocator.reserve().await.unwrap()
+        });
+    }
+    let mut ids = std::collections::HashSet::new();
+    while let Some(result) = tasks.join_next().await {
+        assert!(ids.insert(result.unwrap()));
+    }
+    assert_eq!(ids.len(), RESERVATIONS);
+}
+
 #[test]
 fn native_mount_encoding_preserves_all_namespace_and_sequence_bits() {
     let watermark = MountWatermark {

@@ -14,6 +14,11 @@ const OWNER: &str = "owner-v1.json";
 // The record contains the opaque directory identity and fits in a small file.
 const MAX_OWNER_RECORD_BYTES: u64 = 1024;
 
+// Windows private-file reads take an exclusive, nonblocking transaction lock.
+// Serialize claim observations within the daemon that owns the store singleton.
+#[cfg(windows)]
+static OWNER_RECORD_READ: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A previously provisioned, durable registry shared by a native mount domain.
 pub struct MountNamespaceRegistry {
     root: PathBuf,
@@ -82,6 +87,10 @@ impl MountNamespaceRegistry {
         expected_claim: Option<DirectoryIdentity>,
     ) -> io::Result<()> {
         let path = self.claim_path(namespace)?;
+        #[cfg(windows)]
+        let _read_guard = OWNER_RECORD_READ
+            .lock()
+            .map_err(|_| io::Error::other("mount namespace owner reader stopped"))?;
         let (identity, bytes) =
             read_private_file_with_directory_identity(&path.join(OWNER), MAX_OWNER_RECORD_BYTES)?;
         let stored: DirectoryIdentity = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
