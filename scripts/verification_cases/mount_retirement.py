@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "paired recovery skips boot inspection",
+            Path("verification/hosted_arena_scan.rs"),
+            lambda text: replace_once(
+                text,
+                "    inspect_reopened_volume(Some(volume),(),custody,run,inspect).ok()",
+                "    Some((volume,custody))",
+            ),
+        ),
+        (
             "mount recovery accepts an arena from a different container",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
