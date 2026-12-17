@@ -392,6 +392,10 @@ fn hosted_default_journal_block_replay() {
                 (phase, true)
             },
         );
+    if phase.starts_with("explicit-flush-") {
+        run_explicit_flush_block_phase(path, phase);
+        return;
+    }
     if prepare_block_replay_phase(path, phase) {
         return;
     }
@@ -480,6 +484,58 @@ fn hosted_default_journal_block_replay() {
         assert_block_replay_wal_retired(volume.as_ref(), phase);
     }
     volume.finish_canonical_recovery().unwrap();
+}
+
+#[cfg(unix)]
+fn run_explicit_flush_block_phase(path: &std::path::Path, phase: &str) {
+    use crate::storage_model::{ObjectClass, ObjectFormatVersion, ObjectKind, ObjectRecord};
+
+    let volume = HostedFileVolume::open_existing_canonical(path).unwrap();
+    let engine = DurableEngine::open_volume(
+        volume,
+        TestIdentity,
+        Utf8Codec,
+        limits(),
+        disabled_wal_policy(),
+    )
+    .unwrap();
+    let record = ObjectRecord::new(
+        ObjectKind::Evidence,
+        ObjectFormatVersion::V1,
+        b"explicit durability barrier".to_vec(),
+        Vec::new(),
+        0,
+        ObjectClass::Metadata,
+    )
+    .unwrap();
+    let id = engine.identify(&record);
+    if phase == "explicit-flush-write" {
+        assert!(engine.object(id).unwrap().is_none());
+        assert_eq!(engine.stage_object(&record).unwrap().0, id);
+        engine.flush().unwrap();
+        std::process::exit(PROCESS_CUT_EXIT);
+    }
+    let recovered = engine.object(id).unwrap();
+    match phase {
+        "explicit-flush-before" => assert!(recovered.is_none()),
+        "explicit-flush-during" => assert!(recovered.is_none() || recovered == Some(record)),
+        "explicit-flush-after" => assert_eq!(recovered, Some(record)),
+        _ => panic!("unknown explicit flush block replay phase: {phase}"),
+    }
+    for (owner, bytes) in [
+        ("alice", b"acknowledged".as_slice()),
+        ("bob", b"separate owner".as_slice()),
+    ] {
+        let (commit, _) = kv_transaction(owner, None, bytes);
+        assert_eq!(
+            engine.root(&owner.to_owned()).unwrap(),
+            Some(RootState {
+                generation: RootGeneration::new(0),
+                commit
+            }),
+        );
+        assert_commit_and_child(&engine, commit, bytes);
+    }
 }
 
 #[cfg(unix)]

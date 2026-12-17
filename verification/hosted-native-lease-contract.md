@@ -347,6 +347,14 @@ The named-volume composition takes separate namespace and byte-barrier
 observations. A successful receipt requires both for the selected
 backing, and the recovered certificate follows those bytes. The native
 filesystem and device still supply the persistence observations.
+The ext4 explicit-flush scenario stages a record without a root
+commit and calls the same durable-engine flush used by management sync.
+It captures block prefixes through the flush acknowledgement and checks
+that the staged record is present after acknowledgement and both
+preexisting owner roots remain intact. Each prefix is reopened twice.
+This fixture isolates the storage flush from mount retirement and
+orderly engine drop. The native process-restart test covers the management
+request, permit, and response path separately.
 
 The listener cancellation regression holds an admitted filesystem mutation
 inside the native worker, drops the serving future and drains its accepted

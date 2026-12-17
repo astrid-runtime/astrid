@@ -75,6 +75,7 @@ def fixture(binary, mountpoint, phase):
     )
     expected = 86 if phase in {
         "append", "reclaim", "interrupt-repair", "interrupt-repair-after-write",
+        "explicit-flush-write",
     } else 0
     if result.returncode != expected:
         raise RuntimeError(f"{phase} returned {result.returncode}, expected {expected}")
@@ -101,6 +102,14 @@ def trace_limits(replay_log, trace, scenario):
             yield "wal-retirement", "wal-after-publish", entry + 1
         return
     after = find("--end-mark", AFTER)
+    if scenario == "explicit-flush":
+        if after <= before + 1:
+            raise RuntimeError("trace has no block activity before explicit flush acknowledgement")
+        yield "seed", "explicit-flush-before", before + 1
+        for entry in range(before + 1, after):
+            yield "explicit-flush", "explicit-flush-during", entry + 1
+        yield "acknowledged", "explicit-flush-after", after + 1
+        return
     reclaimed = find("--end-mark", RECLAIMED)
     torn_footer = find("--end-mark", TORN_FOOTER)
     repaired = find("--end-mark", REPAIRED)
@@ -174,6 +183,9 @@ def qualify(binary, replay_log, trace, scratch, scenario):
                     run("dmsetup", "message", name, "0", "mark", WAL_PUBLISHED)
                     fixture(binary, mountpoint, "wal-cut-after-retirement")
                     run("dmsetup", "message", name, "0", "mark", WAL_RETIRED)
+                elif scenario == "explicit-flush":
+                    fixture(binary, mountpoint, "explicit-flush-write")
+                    run("dmsetup", "message", name, "0", "mark", AFTER)
                 else:
                     fixture(binary, mountpoint, "append")
                     run("dmsetup", "message", name, "0", "mark", AFTER)
@@ -249,7 +261,7 @@ def main():
     parser.add_argument("replay_log", type=Path)
     parser.add_argument("trace_output", type=Path, help="new file for the retained trace")
     parser.add_argument("--check-coverage", type=Path, metavar="REPORT")
-    parser.add_argument("--scenario", choices=("default", "retained-wal"), default="default")
+    parser.add_argument("--scenario", choices=("default", "retained-wal", "explicit-flush"), default="default")
     args = parser.parse_args()
     if args.check_coverage is not None:
         report = json.loads(args.check_coverage.read_text())
