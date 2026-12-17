@@ -951,36 +951,33 @@ pub(super) fn tail_complete(offset:u64,sequence:u64,end:u64,expected:u64)
 pub(super) enum PayloadError<E> { Snapshot, Io(E) }
 
 /// Authenticate and load a tail record before releasing its exact payload to replay.
-pub(super) fn tail_payload<T,E,V,R>(
+pub(super) fn tail_payload<T,S,E,V,R>(
     record:&T,commits:bool,verify:V,load:R,
-) -> (out:Result<Option<Vec<u8>>,PayloadError<E>>)
-    where V:FnOnce(&T)->Result<(),E>, R:FnOnce(&T)->Result<Option<Vec<u8>>,E>,
+) -> (out:Result<(S,Option<Vec<u8>>),PayloadError<E>>)
+    where V:FnOnce(&T)->Result<S,E>, R:FnOnce(&T)->Result<Option<Vec<u8>>,E>,
     requires verify.requires((record,)), load.requires((record,)),
     ensures match out {
-        Ok(payload)=>verify.ensures((record,),Ok(())) && load.ensures((record,),Ok(payload))
+        Ok((receipt,payload))=>verify.ensures((record,),Ok(receipt)) && load.ensures((record,),Ok(payload))
             && (commits ==> match payload { None=>true, Some(bytes)=>bytes.len()==0 }),
-        Err(PayloadError::Snapshot)=>commits && verify.ensures((record,),Ok(()))
+        Err(PayloadError::Snapshot)=>commits
+            && (exists|receipt:S| #[trigger] verify.ensures((record,),Ok(receipt)))
             && exists|bytes:Vec<u8>| #[trigger] load.ensures((record,),Ok(Some(bytes))) && bytes.len()>0,
         Err(PayloadError::Io(error))=>verify.ensures((record,),Err(error))
-            || verify.ensures((record,),Ok(())) && load.ensures((record,),Err(error)),
+            || ((exists|receipt:S| #[trigger] verify.ensures((record,),Ok(receipt))) && load.ensures((record,),Err(error))),
     },
 {
-    let verified=verify(record);
-    match verified {
-        Ok(_value)=>{
-            assert(verified==Ok(_value));
-            assert(_value==());
-            assert(verify.ensures((record,),Ok(())));
-        },
+    let receipt=match verify(record) {
+        Ok(receipt)=>receipt,
         Err(error)=>return Err(PayloadError::Io(error)),
-    }
+    };
+    assert(verify.ensures((record,),Ok(receipt)));
     let payload=match load(record) {
         Ok(payload)=>payload,
         Err(error)=>return Err(PayloadError::Io(error)),
     };
     match &payload {
         Some(bytes) if commits && !bytes.is_empty()=>Err(PayloadError::Snapshot),
-        _=>Ok(payload),
+        _=>Ok((receipt,payload)),
     }
 }
 

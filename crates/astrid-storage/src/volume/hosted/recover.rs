@@ -348,8 +348,9 @@ fn apply_write_record(
     regions: &mut BTreeMap<VolumeRegion, RegionState>,
     header: &RecordHeader,
     payload: Option<&[u8]>,
+    selected: footer::PayloadSpan,
 ) -> io::Result<()> {
-    if payload.is_some() || header.payload.length == 0 {
+    if payload.is_some() || selected.length == 0 {
         return Err(invalid_transition("write retained an unexpected payload"));
     }
     let region_state = region_create::select_recovered_region(regions, &header.name)
@@ -357,7 +358,7 @@ fn apply_write_record(
     region_create::apply_recovered_write(
         region_state.length,
         header.logical_offset,
-        header.payload,
+        selected,
         || invalid_transition("write range overflow"),
         |start, end, physical, length| {
             if !region_create::install_first_recovered_extent(region_state, start, end, physical) {
@@ -393,7 +394,7 @@ fn apply_record(
                 }
             }
         },
-        Operation::Write => apply_write_record(regions, header, payload)?,
+        Operation::Write => apply_write_record(regions, header, payload, header.payload)?,
         Operation::Create => {
             if payload.is_some_and(|payload| !payload.is_empty())
                 || !region_create::create_recovered_region(
@@ -598,7 +599,7 @@ fn verify_tail_write_checksum(
     file: &File,
     header: &RecordHeader,
     buffer: &mut [u8],
-) -> io::Result<()> {
+) -> io::Result<footer::PayloadSpan> {
     let mut hasher = record_hasher(header)?;
     footer::verify_streamed_payload(
         &HostedPositionalFile(file),
@@ -607,7 +608,6 @@ fn verify_tail_write_checksum(
         &mut hasher,
         |context| check_record_hash(header, context.finalize()),
     )
-    .map(|_| ())
     .map_err(|error| match error {
         footer::PayloadReadError::Read(error) => read_error(error),
         footer::PayloadReadError::Verify(error) => error,
@@ -688,15 +688,20 @@ fn replay_checkpoint_tail(
                 },
                 regions,
                 |selected| {
-                    // Authenticate write bytes before trusting their physical offsets.
                     if selected.operation == Operation::Write {
-                        verify_tail_write_checksum(file, selected, &mut write_buffer.borrow_mut())?;
+                        verify_tail_write_checksum(file, selected, &mut write_buffer.borrow_mut())
+                            .map(Some)
+                    } else {
+                        Ok(None)
                     }
-                    Ok(())
                 },
                 |selected| read_record_payload(file, selected),
-                |mut regions, record, payload| {
-                    apply_record(file, &mut regions, record, payload.as_deref())?;
+                |mut regions, record, authenticated, payload| {
+                    if let Some(span) = authenticated {
+                        apply_write_record(&mut regions, record, payload.as_deref(), span)?;
+                    } else {
+                        apply_record(file, &mut regions, record, payload.as_deref())?;
+                    }
                     Ok(regions)
                 },
             )

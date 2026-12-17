@@ -573,8 +573,15 @@ def consumer_defects():
             lambda s, a=old, b=new: replace_once(s, a, b),
         )
     yield (
+        "hosted volume tail erases the verification provenance",
+        Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
+        lambda s: replace_once(s, "Ok((receipt,payload))=>verify.ensures((record,),Ok(receipt)) && load.ensures",
+                               "Ok((receipt,payload))=>load.ensures"),
+        Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
+    )
+    yield (
         "hosted volume tail publishes its predecessor without applying the record",
         Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
-        lambda s: replace_once(s, "let result=match apply(state,record,payload) {\n        Ok(result)=>result, Err(error)=>return Err(AuthenticatedReplayError::Apply(error)),\n    };",
+        lambda s: replace_once(s, "let result=match apply(state,record,receipt,payload) {\n        Ok(result)=>result, Err(error)=>return Err(AuthenticatedReplayError::Apply(error)),\n    };",
                                "let result=state;"),
     )
