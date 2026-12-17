@@ -123,6 +123,42 @@ fn resume_committed_prefix<S:crate::group_frontier::ResizeWal,End,Seek,Short>(
     out
 }
 
+/// Use the same terminal boundary as the production scanner when trimming a WAL.
+fn resume_at_scan_boundary<S:crate::group_frontier::ResizeWal,End,Seek,Short>(
+    sink:S,active_begin:Option<u64>,cursor:u64,damaged:bool,
+    end:End,seek:Seek,short:Short,
+) -> (out:Result<S,S::Error>)
+    where End:FnOnce(S)->Result<(S,u64),S::Error>,
+        Seek:FnOnce(S,u64)->Result<S,S::Error>,
+        Short:FnOnce()->S::Error,
+    requires
+        end.requires((sink,)),
+        short.requires(()),
+        forall|s:S,n:u64| #[trigger] seek.requires((s,n)),
+        forall|s:S,len:u64| #[trigger] end.ensures((sink,),Ok((s,len))) ==>
+            len==sink.buffered_image().len()
+            && s.buffered_image()==sink.buffered_image()
+            && s.wal_target()==sink.wal_target(),
+        forall|s:S,n:u64,ready:S| #[trigger] seek.ensures((s,n),Ok(ready)) ==>
+            ready.buffered_image()==s.buffered_image() && ready.wal_target()==s.wal_target(),
+    ensures
+        out matches Ok(ready) ==> {
+            let offset=match active_begin { Some(begin)=>begin, None=>cursor };
+            &&& offset<=sink.buffered_image().len()
+            &&& ready.buffered_image()==sink.buffered_image().take(offset as int)
+            &&& ready.wal_target()==sink.wal_target()
+        },
+{
+    use crate::wal_interior::{self,Boundary};
+    let boundary=wal_interior::boundary(active_begin,cursor,damaged);
+    let offset=match boundary { Boundary::End(end)=>end, Boundary::Tail(start)=>start };
+    let offset=match wal_interior::finished_offset(true,Some(offset)) {
+        Ok(offset)=>offset,
+        Err(_)=>{assert(false); return Err(short());},
+    };
+    resume_committed_prefix(sink,offset,end,seek,short)
+}
+
 /// A completed resize call records its requested length and the canonical images stable at that call.
 spec fn resize_observed<S:crate::group_frontier::ResizeWal>(before:S,after:S) -> bool {
     let stable=if before.volume_wal() {before.canonical_pending()} else {before.canonical_stable()};

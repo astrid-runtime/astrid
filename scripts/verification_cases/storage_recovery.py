@@ -888,6 +888,16 @@ def consumer_defects():
         ),
         scanner_interior,
     )
+    yield (
+        "WAL resume trims at the cursor instead of the active transaction boundary",
+        barrier,
+        lambda s: replace_once(
+            s,
+            "Boundary::End(end)=>end, Boundary::Tail(start)=>start",
+            "Boundary::End(end)=>end, Boundary::Tail(_)=>cursor",
+        ),
+        barrier,
+    )
     cold_snapshot = Path("verification/hosted_cold_snapshot.rs")
     for label, clause, consumer in [
         ("writer rows", "snapshot::matches_rows(roots@,img@.wire)", cold_snapshot),
