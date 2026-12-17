@@ -468,6 +468,63 @@ pub(super) open spec fn painted(
     }
 }
 
+/// The last selected extent covering a byte determines that byte. Holes
+/// retain the byte already supplied by the base and zero-fill layers.
+pub(super) open spec fn overlay_byte_at(
+    image:Seq<u8>,rows:Seq<ReadExtent>,count:nat,base:u8,logical:int,
+) -> u8
+    decreases count,
+{
+    if count==0 {base} else {
+        let row=rows[count-1];
+        if row.start<=logical<row.stop {
+            image[row.physical as int+logical-row.start]
+        } else {
+            overlay_byte_at(image,rows,(count-1) as nat,base,logical)
+        }
+    }
+}
+
+pub(super) proof fn painted_byte_matches_layers(
+    image:Seq<u8>,rows:Seq<ReadExtent>,count:nat,initial:Seq<u8>,
+    offset:u64,end:u64,at:int,
+)
+    requires count<=rows.len(), offset<=end,
+        end as int-offset<=initial.len(), 0<=at<end as int-offset,
+        forall|i:int| 0<=i<count ==> (#[trigger] rows[i]).start<=rows[i].stop
+            && rows[i].physical as int+rows[i].stop-rows[i].start<=image.len(),
+    ensures
+        painted(image,rows,count,initial,offset,end).len()==initial.len(),
+        painted(image,rows,count,initial,offset,end)[at]
+            ==overlay_byte_at(image,rows,count,initial[at],offset as int+at),
+    decreases count,
+{
+    if count==0 {return;}
+    let previous=(count-1) as nat;
+    painted_byte_matches_layers(image,rows,previous,initial,offset,end,at);
+    let before=painted(image,rows,previous,initial,offset,end);
+    let row=rows[previous as int];
+    let first=if row.start>offset {row.start} else {offset};
+    let last=if row.stop<end {row.stop} else {end};
+    let logical=offset as int+at;
+    assert(row.start<=row.stop && row.physical as int+row.stop-row.start<=image.len());
+    if first<last {
+        let prefix=before.take(first as int-offset);
+        let start=row.physical as int+first-row.start;
+        let body=image.subrange(start,start+last-first);
+        let suffix=before.skip(last as int-offset);
+        let painted_now=painted(image,rows,count,initial,offset,end);
+        assert(painted_now==prefix+body+suffix);
+        if logical<first {
+            assert(painted_now[at]==prefix[at]);
+        } else if logical<last {
+            assert(painted_now[at]==body[logical-first]);
+        } else {
+            assert(painted_now[at]==suffix[logical-last]);
+        }
+    }
+}
+
 /// Apply all selected overlay extents in their supplied order.
 pub(super) fn apply_overlay<S:ExtentInput>(source:&S,rows:&[ReadExtent],offset:u64,end:u64,buffer:&mut [u8])
     -> (out:Result<(),CopyExtentError<S::Error>>)

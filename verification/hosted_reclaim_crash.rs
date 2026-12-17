@@ -819,6 +819,35 @@ fn read_reclaimed_journal_and_arena<M:crate::hosted_volume_reclaim_region::Exten
         arena_out,Ghost(bytes.arena))
 }
 
+/// Consume the actual production overlay fold with a certified ordered
+/// selection. A byte is read from the final covering extent or retained
+/// from the already reconstructed base and zero-fill layers.
+fn read_recovered_overlay<M:crate::hosted_volume_reclaim_region::ExtentInput>(
+    media:&M,rows:&[crate::hosted_volume_reclaim_region::ReadExtent],
+    offset:u64,end:u64,buffer:&mut [u8],
+) -> (out:Result<(),crate::hosted_volume_reclaim_region::CopyExtentError<M::Error>>)
+    requires offset<=end, end as int-offset<=old(buffer).len(),
+        forall|i:int| 0<=i<rows.len() ==> (#[trigger] rows@[i]).start<=rows@[i].stop
+            && rows@[i].physical as int+rows@[i].stop-rows@[i].start<=media.image().len(),
+    ensures out.is_ok() ==> forall|at:int| 0<=at<end as int-offset ==>
+        #[trigger] final(buffer)@[at] == crate::hosted_volume_reclaim_region::overlay_byte_at(
+            media.image(),rows@,rows.len() as nat,old(buffer)@[at],offset as int+at),
+{
+    use crate::hosted_volume_reclaim_region::{apply_overlay,painted_byte_matches_layers};
+    let ghost base=buffer@;
+    let out=apply_overlay(media,rows,offset,end,buffer);
+    proof {
+        if out.is_ok() {
+            assert forall|at:int| 0<=at<end as int-offset implies
+                #[trigger] buffer@[at]==crate::hosted_volume_reclaim_region::overlay_byte_at(
+                    media.image(),rows@,rows.len() as nat,base[at],offset as int+at) by {
+                painted_byte_matches_layers(media.image(),rows@,rows.len() as nat,base,offset,end,at);
+            }
+        }
+    }
+    out
+}
+
 /// Compose the production copy decision and destination extent with full
 /// readback from the stable rebuilt image for one visited region.
 pub(crate) fn readback_copied_region<K,S,E,C>(
