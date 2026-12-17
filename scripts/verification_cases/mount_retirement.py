@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount recovery requires the KV chain from a different owner root",
+            Path("verification/hosted_recovered_roots.rs"),
+            lambda text: replace_once(
+                text,
+                "    let commit = recovered.history@[owner].0.commit;",
+                "    let commit = state;",
+            ),
+        ),
+        (
             "content journal preparation accepts an unchecked identity source",
             Path("verification/hosted_wal_writer_trace.rs"),
             lambda text: replace_once(

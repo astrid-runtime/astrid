@@ -38,6 +38,36 @@ pub(crate) open spec fn retained<P:Ord>(v:&Loaded<P>,image:Seq<u8>,index:Map<Obj
     &&& forall|k:ObjectId| #[trigger] v.known@.contains(k) ==> exists|p:P,s:Set<ObjectId>| h.contains_key(p) && #[trigger] journal_closure::admitted(&v.records,h[p].0.commit,s) && s.contains(k)
 }
 
+/// Follow the recovered owner's exact commit through its owning state
+/// and KV links. The selected records all belong to the retained arena.
+proof fn retained_system_kv_chain<P:Ord>(
+    recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId,ArenaLocation>,
+    scheme: root_wire::Scheme, owner: P, state: ObjectId, kv: ObjectId,
+)
+    requires
+        retained(recovered,image,index,scheme), recovered.history@.contains_key(owner),
+        crate::header_graph::state_edge(recovered.records@[recovered.history@[owner].0.commit])
+            matches Some(edge) && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns),
+        crate::header_graph::kv_edge(recovered.records@[state])
+            matches Some(edge) && edge.fields() == (b"kv"@,kv,crate::ReferenceKind::Owns),
+    ensures
+        recovered.records@.contains_key(state), recovered.records@.contains_key(kv),
+        index.contains_key(state), index.contains_key(kv),
+{
+    let commit = recovered.history@[owner].0.commit;
+    let nodes = choose|nodes:Set<ObjectId>|
+        #[trigger] journal_closure::admitted(&recovered.records,commit,nodes)
+        && nodes.subset_of(recovered.known@);
+    assert(recovered.records@.contains_key(commit));
+    assert(recovered.known@.contains(commit));
+    crate::hosted_kv_root_publication::selected_child(recovered.records@[commit],b"state"@,state);
+    assert(crate::journal_preload::outgoing(recovered.records@,commit).subset_of(recovered.known@));
+    assert(recovered.known@.contains(state));
+    crate::hosted_kv_root_publication::selected_child(recovered.records@[state],b"kv"@,kv);
+    assert(crate::journal_preload::outgoing(recovered.records@,state).subset_of(recovered.known@));
+    assert(recovered.known@.contains(kv));
+}
+
 /// Before the first live update, the installed root for this owner is exactly
 /// its recovered journal row. The arena still certifies every reachable object.
 fn publish_retained_root<P:Ord,S,F>(

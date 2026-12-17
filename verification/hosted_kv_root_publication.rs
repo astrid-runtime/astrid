@@ -244,7 +244,7 @@ proof fn owning_child(refs:Seq<ObjectReference>,i:int)
     }
 }
 
-proof fn selected_child(record:ObjectRecord,label:Seq<u8>,id:ObjectId)
+pub(super) proof fn selected_child(record:ObjectRecord,label:Seq<u8>,id:ObjectId)
     requires crate::reference_lookup::selected(record.contents().3,label,0,record.contents().3.len() as int)
         matches Some(e) && e.fields()==(label,id,ReferenceKind::Owns),
     ensures crate::closure_walk::children(record.contents().3).contains(id),
