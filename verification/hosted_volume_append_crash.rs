@@ -60,6 +60,40 @@ pub(crate) proof fn append_cut_preserves_record_bytes(
     }
 }
 
+/// Records already inside the committed prefix remain identical at every
+/// append cut. After the record barrier the new record is also recoverable
+/// at its exact address, independently of the footer outcome.
+pub(crate) proof fn append_cut_retains_positioned_record(
+    cut:AppendCut,previous:Seq<u8>,new_record:Seq<u8>,footer:Seq<u8>,observed:Seq<u8>,
+    selected_start:int,selected:Seq<u8>,
+)
+    requires footer.len()==WIDTH,
+        retained_at_append_cut(cut,previous,previous+new_record,footer,observed),
+        storage_fields::at(previous,selected_start,selected)
+            || (!(cut is WritingRecord) && selected_start==previous.len() && selected==new_record),
+    ensures storage_fields::at(observed,selected_start,selected),
+{
+    broadcast use vstd::seq::group_seq_lemmas;
+    let records=previous+new_record;
+    let confirmed=if cut is WritingRecord { previous } else { records };
+    if cut is FooterSynced {
+        assert(observed==records+footer);
+        assert(observed.take(records.len() as int) =~= records);
+    }
+    assert(retains_prefix(observed,confirmed));
+    if storage_fields::at(previous,selected_start,selected) {
+        if !(cut is WritingRecord) {
+            assert(confirmed.take(previous.len() as int) =~= previous);
+            storage_fields::subfield(observed,0,confirmed,0,previous.len() as int);
+        }
+        storage_fields::subfield(observed,0,previous,selected_start,selected.len() as int);
+        assert(storage_fields::at(observed,selected_start,selected));
+    } else {
+        storage_fields::subfield(observed,0,confirmed,selected_start,selected.len() as int);
+        assert(confirmed.subrange(selected_start,confirmed.len() as int) =~= selected);
+    }
+}
+
 /// The EOF footer probe only admits a checkpoint wholly within retained records.
 pub(crate) proof fn append_footer_cut_keeps_checkpoint_in_records<R,E,H>(
     before:Seq<u8>,start:int,record:Seq<u8>,footer:Seq<u8>,observed:Seq<u8>,

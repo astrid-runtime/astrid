@@ -459,7 +459,11 @@ successful file barrier every subsequently recovered image for that same
 backing keeps the selected record prefix and its file extent. Writes after
 that barrier may alter the footer interval, including leaving a partial or
 absent footer. After confirmation, the recovered image must also expose the
-complete footer unless a later publication supersedes it. For reclaim, the
+complete footer unless a later publication supersedes it. Under these
+retention premises, an exact positioned record in the prior committed
+prefix survives every append cut. The new record becomes available at its
+exact append address after the record barrier, even if the footer is absent
+or torn. For reclaim, the
 separate obligation is preservation of one certified backing through the
 platform namespace changes. These obligations apply to the filesystem,
 mount configuration, backing device and cache in combination. Process-exit

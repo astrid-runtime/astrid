@@ -283,6 +283,13 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume append cut claims that an unbarriered new record is retained",
+        Path("verification/hosted_volume_append_crash.rs"),
+        lambda s: replace_once(s,
+            "|| (!(cut is WritingRecord) && selected_start==previous.len() && selected==new_record),",
+            "|| (selected_start==previous.len() && selected==new_record),"),
+    )
+    yield (
         "volume retained paged witness drops authenticated payload equality",
         Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
         lambda s: replace_once(s, "            recovered@==payload@ && bytes@==recovered@\n            && verify.ensures",
