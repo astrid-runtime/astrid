@@ -12,6 +12,11 @@ boot custody and empty pending and live mount tables. The store state
 and checkpointed writer supplied to installation remain those selected
 by recovery. Physical persistence of the replayed and checkpointed
 bytes is a separate premise.
+The Linux formal workflow explicitly discovers and runs legacy-WAL
+replay under the default writer policy, the process-exit recovery
+matrix, and the synthetic retirement publication prefixes. The
+separate ext4 workload exercises the default journal writer.
+
 
 ### Native persistence assumptions for hosted reclaim
 
