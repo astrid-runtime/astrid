@@ -76,7 +76,10 @@ a validated page is disjoint from the requested range, containment of
 its children proves none can intersect the request. The native traversal now uses
 the checked page-opening sequence. An intersecting reference returns
 a page only after reading and validating that page against the same
-reference. A disjoint reference is pruned before its page is opened.
+reference. A disjoint reference is pruned before its page is opened. The
+leaf selector forwards an intersecting decoded entry to the copy visitor
+with its complete descriptor and propagates the visitor's result. A
+disjoint entry skips the copy.
 
 For the modeled cuts to compose with journal recovery, a selected name must open the same retained file whose synchronized payload carries the journal and reachable-object certificate. The filesystem and device must preserve bytes reported as durable and must not arbitrarily roll back or substitute an earlier valid volume. For buffered journal
 records inside equal retained prefixes, successful positioned reads with

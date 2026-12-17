@@ -385,6 +385,23 @@ pub(super) fn checked_visible_page<T:Copy,P,E,R,V>(
     Ok(Some(page))
 }
 
+/// Offer the exact decoded leaf entry only if it intersects the read range.
+pub(super) fn visit_visible_entry<T,E,Visit>(
+    entry:T,start:u64,end:u64,wanted_start:u64,wanted_end:u64,visit:Visit,
+) -> (out:Result<(),E>)
+    where Visit:FnOnce(T)->Result<(),E>,
+    requires ranges_intersect(start,end,wanted_start,wanted_end) ==> visit.requires((entry,)),
+    ensures
+        ranges_intersect(start,end,wanted_start,wanted_end) ==> visit.ensures((entry,),out),
+        !ranges_intersect(start,end,wanted_start,wanted_end) ==> out==Ok(()),
+{
+    if page_range_intersects(start,end,wanted_start,wanted_end) {
+        visit(entry)
+    } else {
+        Ok(())
+    }
+}
+
 /// A verified child descends exactly one level, stays in its parent's range,
 /// and represents fewer extents.
 pub(super) fn child_summary_matches(
