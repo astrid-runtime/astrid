@@ -133,4 +133,32 @@ pub(super) fn read_at<P,E,K,L:FnOnce(&P,ObjectId)->Result<std::sync::Arc<ObjectR
         Ok(h) => Ok(h),Err(e) => Err(LoadError::Record(id,e)),
     }
 }
+
+/// Fetch and decode an owned record for the exact projection address.
+pub(super) fn read_owned_at<P, E, K, L, F>(
+    owner: &P, id: ObjectId, version: ObjectFormatVersion, label: &[u8], load: L, check: F,
+) -> (out: Result<Head, LoadError<E, K>>)
+    where L: FnOnce(&P, ObjectId) -> Result<ObjectRecord, E>,
+        F: Fn(&[u8]) -> Option<K> + Copy,
+    requires load.requires((owner, id)), forall|key: &[u8]| #[trigger] check.requires((key,)),
+    ensures match out {
+        Err(LoadError::Source(e)) => load.ensures((owner, id), Err(e)),
+        Err(LoadError::Record(bad, e)) => bad == id && exists|record: ObjectRecord|
+            #[trigger] load.ensures((owner, id), Ok(record))
+            && valid(&record, version, label, check, Err(e)),
+        Ok(head) => exists|record: ObjectRecord|
+            #[trigger] load.ensures((owner, id), Ok(record))
+            && valid(&record, version, label, check, Ok(head)),
+    },
+{
+    let record = match load(owner, id) {
+        Ok(record) => record,
+        Err(error) => return Err(LoadError::Source(error)),
+    };
+    match decode(&record, version, label, check) {
+        Ok(head) => Ok(head),
+        Err(error) => Err(LoadError::Record(id, error)),
+    }
+}
+
 }

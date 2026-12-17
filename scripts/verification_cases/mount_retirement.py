@@ -202,6 +202,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint projection reader loads a different object address",
+            Path("crates/astrid-storage/src/kv/tree/projection_record.rs"),
+            lambda text: replace_once(
+                text,
+                "    let record = match load(owner, id) {\n        Ok(record) => record,",
+                "    let record = match load(owner, ObjectId::new([0; 32])) {\n        Ok(record) => record,",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

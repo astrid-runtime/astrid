@@ -551,9 +551,13 @@ where
     }
 
     pub(super) fn record(&self, object: ObjectId) -> StorageResult<ObjectRecord> {
+        self.record_for(self.principal(), object)
+    }
+
+    fn record_for(&self, principal: &P, object: ObjectId) -> StorageResult<ObjectRecord> {
         Self::load_record(
             &self.records,
-            self.principal(),
+            principal,
             object,
             ObjectRecord::owned_record,
             |principal, id| self.engine.load_kv_object_for(principal, id),

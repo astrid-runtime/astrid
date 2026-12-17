@@ -2,12 +2,18 @@
 
 use std::collections::BTreeMap;
 
-use super::super::checkpoint_fold::{self, FoldError};
+use super::super::{
+    checkpoint_fold::{self, FoldError},
+    delta::projection_error,
+    projection_record::{self, LoadError},
+    validation::validate_composite_key,
+};
+use super::FORMAT_VERSION;
 
 use super::{
     ChildPointer, KvProjectionEngine, LeafEntry, NODE_MAX_ENTRIES, Node, NodeHandle,
     NodeTotals, ObjectId, StorageError, StorageResult, TreeContext, TreeHeader,
-    arithmetic_overflow, decode_head, invalid, leaf_record, page_fits,
+    arithmetic_overflow, invalid, leaf_record, page_fits,
 };
 
 struct CheckpointRows {
@@ -142,7 +148,20 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
             header.head,
             header.tree,
             header.delta_depth,
-            |_, object| decode_head(object, &self.record(object)?),
+            |owner, object| {
+                projection_record::read_owned_at(
+                    owner,
+                    object,
+                    FORMAT_VERSION,
+                    projection_record::ROOT_LABEL,
+                    |owner, id| self.record_for(owner, id),
+                    |key| validate_composite_key(object, key).err(),
+                )
+                .map_err(|error| match error {
+                    LoadError::Source(error) => error,
+                    LoadError::Record(id, error) => projection_error(id, error),
+                })
+            },
         )
         .map_err(|error| match error {
             FoldError::Cycle(object) => invalid(object, "KV delta chain contains a cycle"),
