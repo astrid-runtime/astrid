@@ -800,12 +800,6 @@ pub(crate) fn decode_referenced_payload<H,P,E,R,D,V>(
     Ok(page)
 }
 
-/// Reconstruct the start of a record from its payload address and framing.
-pub(crate) fn page_record_start(payload:u64,header:u64,name:u64) -> (out:Option<u64>)
-    ensures out.is_some()==(header as int+name<=payload),
-        out matches Some(offset) ==> offset as int+header+name==payload,
-{
-    payload.checked_sub(header)?.checked_sub(name)
-}
+
 
 }

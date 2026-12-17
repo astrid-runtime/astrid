@@ -3,15 +3,15 @@
 use std::{cell::RefCell, collections::BTreeSet};
 
 use super::super::extent_index::{
-    INDEX_PAGE_RECORD_BYTES, INDEX_PAGE_REGION,
-    checkpoint_wire::{decode_referenced_payload, page_record_start, read_referenced_page},
+    INDEX_PAGE_RECORD_BYTES,
+    checkpoint_wire::{decode_referenced_payload, read_referenced_page},
     codec::{PAGE_BYTES, Page},
     reference::{PageRef, RecordOffset, RecordSequence},
 };
 use super::super::extent_index::{checkpoint, records::RecordReader, traversal};
 use super::{
-    BTreeMap, CheckpointFormat, File, Operation, RECORD_FIXED_BYTES, RecordHeader, RegionState,
-    VolumeRegion, decode_region_snapshot, invalid_transition, io, read_header, read_record_payload,
+    BTreeMap, CheckpointFormat, File, RecordHeader, RegionState, VolumeRegion,
+    decode_region_snapshot, invalid_transition, io, read_header, read_record_payload,
 };
 
 pub(super) fn checkpoint_format(payload: &[u8]) -> CheckpointFormat {
@@ -135,14 +135,8 @@ pub(super) fn validate_index_page(
     require_envelope(header)?;
     let payload = payload.ok_or_else(|| invalid_transition("missing extent-index page payload"))?;
     let page = Page::decode(payload)?;
-    let offset = page_record_start(
-        header.payload.offset,
-        RECORD_FIXED_BYTES as u64,
-        header.name.as_str().len() as u64,
-    )
-    .ok_or_else(|| invalid_transition("extent-index record position underflow"))?;
     page.reference(
-        RecordOffset::new(offset)?,
+        RecordOffset::new(header.start)?,
         RecordSequence::new(header.sequence)?,
         header.checksum,
     )?;
@@ -150,11 +144,13 @@ pub(super) fn validate_index_page(
 }
 
 fn require_envelope(header: &RecordHeader) -> io::Result<()> {
-    if header.operation != Operation::IndexPage
-        || header.name.as_str() != INDEX_PAGE_REGION
-        || header.logical_offset != 0
-        || header.payload.length != PAGE_BYTES as u64
-    {
+    if !super::super::operation::is_index_page_envelope(
+        header.operation,
+        header.name.journal_bytes(),
+        header.logical_offset,
+        header.payload.length,
+        PAGE_BYTES as u64,
+    ) {
         return Err(invalid_transition("invalid extent-index record envelope"));
     }
     Ok(())

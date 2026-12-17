@@ -14,6 +14,19 @@ verus! {
 
 pub(super) const COMMIT_REGION_BYTES: [u8;20] = *b"system/volume-commit";
 
+pub(super) const INDEX_PAGE_REGION_BYTES:[u8;26]=*b"system/volume-extent-index";
+
+/// Admit exactly the canonical index page envelope before decoding its body.
+pub(super) fn is_index_page_envelope(
+    operation:Operation,name:&[u8],logical_offset:u64,payload_length:u64,page_length:u64,
+) -> (valid:bool)
+    ensures valid==(operation is IndexPage && name@==INDEX_PAGE_REGION_BYTES@
+        && logical_offset==0 && payload_length==page_length),
+{
+    operation as u8==Operation::IndexPage as u8 && logical_offset==0 && payload_length==page_length
+        && identical_journal_bytes(name,&INDEX_PAGE_REGION_BYTES)
+}
+
 /// Admit only the canonical Commit operation, name and logical offset.
 pub(super) fn is_commit_boundary(operation:Operation,name:&[u8],logical_offset:u64) -> (valid:bool)
     ensures valid==(operation is Commit && name@==COMMIT_REGION_BYTES@

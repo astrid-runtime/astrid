@@ -11,7 +11,11 @@ pub(super) mod reference;
 pub(super) mod traversal;
 mod update;
 
-pub(super) const INDEX_PAGE_REGION: &str = "system/volume-extent-index";
+pub(super) const INDEX_PAGE_REGION: &str =
+    match std::str::from_utf8(&super::operation::INDEX_PAGE_REGION_BYTES) {
+        Ok(name) => name,
+        Err(_) => panic!("the volume extent-index region must be UTF-8"),
+    };
 // Fixed wire framing, not an aggregate capacity or operator tuning knob.
 pub(super) const INDEX_PAGE_RECORD_BYTES: u64 = (super::RECORD_FIXED_BYTES as u64)
     .strict_add(INDEX_PAGE_REGION.len() as u64)

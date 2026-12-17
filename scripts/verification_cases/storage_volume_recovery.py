@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume index page envelope accepts a nonzero logical offset",
+        Path("crates/astrid-storage/src/volume/hosted/operation.rs"),
+        lambda s: replace_once(s, "&& logical_offset==0 && payload_length==page_length\n        && identical_journal_bytes",
+                               "&& payload_length==page_length\n        && identical_journal_bytes"),
+    )
+    yield (
         "volume page reference constructor receives a substituted sequence",
         Path("crates/astrid-storage/src/volume/hosted/extent_index/checkpoint_wire.rs"),
         lambda s: replace_once(s, "match construct(fields) {",

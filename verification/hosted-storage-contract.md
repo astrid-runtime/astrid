@@ -166,7 +166,10 @@ checks that the referenced page record ends at or before the Commit, its
 sequence is strictly earlier, and its logical end fits in the declared
 region length. The checked page-reference reader passes the exact
 decoded offset, sequence, checksum and recorded extent summary to the
-native typed constructor. Constructor rejection withholds the reference. Recovery
+native typed constructor. Constructor rejection withholds the reference. Native page readback verifies the canonical operation and region, a zero
+logical offset and the exact page payload size before body decoding.
+The native decoder uses the physical start carried by checked record
+framing when validating the page's reference. Recovery
 checks the referenced trees before publishing a namespace. An empty committed prefix remains valid. A checked fallback Commit application keeps
 the current namespace for an empty Commit. For a nonempty snapshot it
 passes the exact bytes, record offset and sequence to the checkpoint
