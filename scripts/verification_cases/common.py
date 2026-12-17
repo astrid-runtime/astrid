@@ -80,6 +80,8 @@ INPUTS = [
     Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
     Path("crates/astrid-kernel/src/session_close.rs"),
     Path("verification/hosted_process_modules.rs"),
+    Path("verification/hosted_profile_modules.rs"),
+    Path("verification/hosted_runtime_work_diagnostic.rs"),
     Path("verification/hosted_restart_snapshot.rs"),
     Path("crates/astrid-audit/src/log/batch_commit.rs"),
     Path("crates/astrid-kernel/src/audit_sink/admission_state.rs"),

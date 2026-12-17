@@ -917,6 +917,7 @@ mod runtime_work_state;
 mod session_close;
 mod hosted_mount_retirement_receipts;
 mod hosted_runtime_work;
+mod hosted_runtime_work_diagnostic;
 mod hosted_sync_drain_trace;
 mod hosted_mount_reply_progress;
 mod hosted_mount_admission;
@@ -973,21 +974,7 @@ mod install_directory_source_snapshot;
 #[path = "../crates/astrid-kernel/src/kernel_router/install/transaction_owner.rs"]
 mod install_transaction_owner;
 
-#[path = "../crates/astrid-kernel/src/kernel_router/admin/profile_state/profile_binding.rs"]
-mod profile_state_binding;
-mod hosted_profile_state_binding;
-
-#[path = "../crates/astrid-kernel/src/kernel_router/admin/handlers/inheritance_journal/decision.rs"]
-mod profile_inheritance_recovery;
-mod hosted_profile_inheritance_recovery;
-
-#[path = "../crates/astrid-capsule/src/engine/wasm/host/ipc_transport_uid.rs"]
-mod ipc_transport_uid;
-mod hosted_ipc_transport_uid;
-
-#[path = "../crates/astrid-audit/src/log/principal_uid.rs"]
-mod audit_principal_uid;
-
+include!("hosted_profile_modules.rs");
 
 include!("hosted_process_modules.rs");
 
