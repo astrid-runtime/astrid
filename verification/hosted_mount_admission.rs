@@ -81,14 +81,15 @@ fn renewing_after_seal_cannot_admit_another_permit<T>(
 fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
     lease: u64, target: u64, backing: u64, backing_lock: u64,
     guard: u64, live: bool, held_callback: u64,
-    permit: Option<u64>, completion: Result<(), E>, complete: Complete,
+    permit: Option<u64>, authority: Result<(), E>, checkpoint: Result<(), E>, complete: Complete,
 ) -> (result: Option<Result<u64, E>>)
-    requires completion.is_ok() ==> complete.requires((&lease,)),
+    requires authority.is_ok() && checkpoint.is_ok() ==> complete.requires((&lease,)),
     ensures
         result.is_some() == (live && guard == backing_lock && held_callback == lease && permit == Some(lease)),
         result == Some(Ok(lease)) ==> complete.ensures((&lease,), ()),
-        result matches Some(receipt) ==> receipt == match completion {
-            Ok(()) => Ok(lease), Err(error) => Err(error),
+        result matches Some(receipt) ==> receipt == match authority {
+            Ok(()) => match checkpoint { Ok(()) => Ok(lease), Err(error) => Err(error) },
+            Err(error) => Err(error),
         },
 {
     use crate::storage_callback::{OperationClass, prepare_worker};
@@ -113,15 +114,26 @@ fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
         |_: &u64, held: &(Option<u64>, u64), destination: ((u64, u64, u64, u64), Op, OperationClass)|
             -> (receipt: Result<u64, E>)
             requires held == &(Some(guard), held_callback), destination.0 == selected
-            ensures receipt == match completion { Ok(()) => Ok(destination.0.0), Err(error) => Err(error) },
+            ensures receipt == match authority {
+                Ok(()) => match checkpoint { Ok(()) => Ok(destination.0.0), Err(error) => Err(error) },
+                Err(error) => Err(error),
+            },
                 receipt.is_ok() ==> complete.ensures((&lease,), ()),
         {
             crate::worker::sync_selected(destination.0.0, &destination.0.0,
                 destination.0.1, destination.0.2,
                 |actual_target: u64, actual_backing: u64| -> (flushed: Result<(), E>)
                     requires actual_target == target, actual_backing == backing
-                    ensures flushed == completion
-                { completion },
+                    ensures flushed == match authority { Ok(()) => checkpoint, Err(error) => Err(error) }
+                {
+                    crate::durable_explicit_flush::authority_then_checkpoint(
+                        authority, (actual_target, actual_backing),
+                        |state: (u64, u64)| -> (out: Result<(), E>)
+                            requires state == (target, backing),
+                            ensures out == checkpoint,
+                        { checkpoint },
+                    )
+                },
                 complete,
             )
         },

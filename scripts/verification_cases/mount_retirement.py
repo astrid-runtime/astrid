@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "administrative sync acknowledges without the index checkpoint",
+            Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
+            lambda text: replace_once(
+                text,
+                "    checkpoint(state)\n",
+                "    Ok(())\n",
+            ),
+        ),
+        (
             "fresh mount publication does not preserve retired key absence",
             Path("verification/hosted_mount_admission.rs"),
             lambda text: replace_once(

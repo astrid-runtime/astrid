@@ -12,6 +12,9 @@ use super::{
     read_indexed_object_with_payload,
 };
 
+#[path = "lifecycle/flush.rs"]
+mod flush;
+
 impl<P, I, C> DurableEngine<P, I, C>
 where
     P: Clone + Ord,
@@ -197,10 +200,10 @@ where
         &self,
         inner: &mut DurableInner<P>,
     ) -> Result<(), DurableError> {
-        if let Err(error) = self
-            .flush_authority(inner)
-            .and_then(|()| self.checkpoint_index(inner, VolumeIndexPersist::RetainDeltas))
-        {
+        let authority = self.flush_authority(inner);
+        if let Err(error) = flush::authority_then_checkpoint(authority, &mut *inner, |state| {
+            self.checkpoint_index(state, VolumeIndexPersist::RetainDeltas)
+        }) {
             self.mark_requires_recovery(inner);
             return Err(error);
         }

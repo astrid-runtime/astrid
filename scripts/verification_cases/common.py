@@ -367,6 +367,7 @@ INPUTS = [
     Path("verification/hosted_cold_journal.rs"),
     Path("crates/astrid-kernel/src/native_boot/recovered_store.rs"),
     Path("verification/hosted_mount_boot_recovery.rs"),
+    Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
     Path("verification/hosted_reclaim_crash.rs"),
     Path("verification/hosted_reclaim_crash/readback.rs"),
     Path("verification/hosted_native_checkpoint.rs"),
