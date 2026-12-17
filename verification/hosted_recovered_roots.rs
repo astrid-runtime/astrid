@@ -124,6 +124,39 @@ pub(crate) proof fn reread_retained_record<P:Ord>(
     );
 }
 
+/// The commit, state, and KV records read from the retained image must
+/// agree with those selected by recovered-root closure validation.
+proof fn reread_retained_system_kv_chain<P:Ord>(
+    recovered: &Loaded<P>, image: Seq<u8>, index: Map<ObjectId,ArenaLocation>,
+    scheme: root_wire::Scheme, owner: P, state: ObjectId, kv: ObjectId,
+    commit_read: ObjectRecord, state_read: ObjectRecord, kv_read: ObjectRecord,
+)
+    requires
+        retained(recovered,image,index,scheme), recovered.history@.contains_key(owner),
+        crate::header_graph::state_edge(recovered.records@[recovered.history@[owner].0.commit])
+            matches Some(edge) && edge.fields() == (b"state"@,state,crate::ReferenceKind::Owns),
+        crate::header_graph::kv_edge(recovered.records@[state])
+            matches Some(edge) && edge.fields() == (b"kv"@,kv,crate::ReferenceKind::Owns),
+        crate::hosted_journal_history::media_record(
+            image,(recovered.history@[owner].0.commit,index[recovered.history@[owner].0.commit]),scheme,commit_read),
+        crate::hosted_journal_history::media_record(image,(state,index[state]),scheme,state_read),
+        crate::hosted_journal_history::media_record(image,(kv,index[kv]),scheme,kv_read),
+    ensures
+        commit_read.same_contents(&recovered.records@[recovered.history@[owner].0.commit]),
+        state_read.same_contents(&recovered.records@[state]),
+        kv_read.same_contents(&recovered.records@[kv]),
+{
+    let commit = recovered.history@[owner].0.commit;
+    retained_system_kv_chain(recovered,image,index,scheme,owner,state,kv);
+    let nodes = choose|nodes:Set<ObjectId>|
+        #[trigger] journal_closure::admitted(&recovered.records,commit,nodes)
+        && nodes.subset_of(recovered.known@);
+    assert(recovered.records@.contains_key(commit));
+    reread_retained_record(recovered,image,index,scheme,commit,commit_read);
+    reread_retained_record(recovered,image,index,scheme,state,state_read);
+    reread_retained_record(recovered,image,index,scheme,kv,kv_read);
+}
+
 /// The production current-generation indexed read agrees with retained recovery.
 fn read_retained_frame<M,H,I>(
     recovered:&Loaded<u64>, reader:&crate::read_admission::Reader<M>, generation:u64,
