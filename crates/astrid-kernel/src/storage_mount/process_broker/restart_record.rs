@@ -579,7 +579,7 @@ fn report_process_lifetime(
 /// Inspect surviving launch records while native boot owns the home singleton.
 /// Resource removal requires separate provider and filesystem evidence.
 #[cfg(any(unix, test))]
-pub(crate) fn inspect_previous_launches(run: &Path) {
+pub(crate) fn inspect_previous_launches(run: &Path) -> io::Result<()> {
     let directory = run.join("process-storage");
     let inspect = || -> io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -675,9 +675,9 @@ pub(crate) fn inspect_previous_launches(run: &Path) {
         }
         Ok(())
     };
-    if let Err(error) = inspect() {
+    inspect().inspect_err(|error| {
         tracing::warn!(%error, "Cannot inspect previous process projection launches");
-    }
+    })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

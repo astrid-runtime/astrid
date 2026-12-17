@@ -727,7 +727,7 @@ fn unix_relocation_waits_for_a_clear_mount_boundary() {
 fn startup_scan_finishes_a_retired_root_through_its_intent_without_a_warning() {
     let root = MovedRoot::already_retired();
     let run = root.run();
-    let events = Events::capture(|| inspect_previous_launches(&run));
+    let events = Events::capture(|| inspect_previous_launches(&run).unwrap());
     assert!(events.at(tracing::Level::WARN).is_empty(), "{events:?}");
     assert!(!root.retired().exists());
     assert!(!root.directory.join(name(root.projection)).exists());
@@ -739,7 +739,7 @@ fn startup_scan_reports_a_retired_root_that_no_intent_names() {
     let root = MovedRoot::already_retired();
     std::fs::remove_file(root.directory.join(name(root.projection))).unwrap();
     let run = root.run();
-    let events = Events::capture(|| inspect_previous_launches(&run));
+    let events = Events::capture(|| inspect_previous_launches(&run).unwrap());
     assert_eq!(
         events.at(tracing::Level::WARN),
         ["Preserving a retired projection root without a reclaim intent"]
