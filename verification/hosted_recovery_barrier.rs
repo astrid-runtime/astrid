@@ -79,6 +79,50 @@ fn checkpoint_resize<M:Files,W:Copy,S:crate::group_frontier::ResizeWal,F:FnOnce(
     Ok((sink,result))
 }
 
+/// Preserve the committed bytes through the same resume and buffered resize used by the writer.
+fn resume_committed_prefix<S:crate::group_frontier::ResizeWal,End,Seek,Short>(
+    sink:S,offset:u64,end:End,seek:Seek,short:Short,
+) -> (out:Result<S,S::Error>)
+    where End:FnOnce(S)->Result<(S,u64),S::Error>,
+        Seek:FnOnce(S,u64)->Result<S,S::Error>,
+        Short:FnOnce()->S::Error,
+    requires
+        end.requires((sink,)),
+        short.requires(()),
+        forall|s:S| #[trigger] seek.requires((s,offset)),
+        forall|s:S,len:u64| #[trigger] end.ensures((sink,),Ok((s,len))) ==>
+            len==sink.buffered_image().len()
+            && s.buffered_image()==sink.buffered_image()
+            && s.wal_target()==sink.wal_target(),
+        forall|s:S,ready:S| #[trigger] seek.ensures((s,offset),Ok(ready)) ==>
+            ready.buffered_image()==s.buffered_image() && ready.wal_target()==s.wal_target(),
+    ensures
+        out matches Ok(ready) ==> offset<=sink.buffered_image().len()
+            && ready.buffered_image()==sink.buffered_image().take(offset as int)
+            && ready.wal_target()==sink.wal_target(),
+{
+    let resize=|mut s:S,length:u64| -> (out:Result<S,S::Error>)
+        ensures out matches Ok(after) ==> after.wal_target()==s.wal_target()
+            && (length<=s.buffered_image().len() ==>
+                after.buffered_image()==s.buffered_image().take(length as int)),
+    {
+        crate::group_frontier::resize_buffered(&mut s,length)?;
+        Ok(s)
+    };
+    let out=crate::group_frontier::resume_wal(sink,offset,end,resize,seek,short);
+    if let Ok(ready)=&out {
+        proof {
+            let (observed,trimmed,len)=choose|observed:S,trimmed:S,len:u64|
+                len>=offset
+                && end.ensures((sink,),Ok((observed,len)))
+                && resize.ensures((observed,offset),Ok(trimmed))
+                && seek.ensures((trimmed,offset),Ok(*ready));
+            assert(offset<=observed.buffered_image().len());
+        }
+    }
+    out
+}
+
 /// A completed resize call records its requested length and the canonical images stable at that call.
 spec fn resize_observed<S:crate::group_frontier::ResizeWal>(before:S,after:S) -> bool {
     let stable=if before.volume_wal() {before.canonical_pending()} else {before.canonical_stable()};
