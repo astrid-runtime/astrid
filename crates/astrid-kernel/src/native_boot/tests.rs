@@ -82,6 +82,32 @@ async fn open(
         .await
 }
 
+#[tokio::test]
+async fn native_boot_refuses_an_uninspectable_projection_root() {
+    let (_directory, home, store, singleton, _ledger) = fixture().await;
+    let projection_root = home.run_dir().join("process-storage");
+    astrid_core::platform_fs::atomic_write_private_file(&projection_root, b"preserve").unwrap();
+    drop(store);
+    drop(singleton);
+
+    let result = open(&home).await;
+    let Err(error) = result else {
+        panic!("boot accepted an invalid projection root");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("inspect retained projection root")
+    );
+    assert_eq!(std::fs::read(&projection_root).unwrap(), b"preserve");
+
+    std::fs::remove_file(projection_root).unwrap();
+    assert!(
+        open(&home).await.is_ok(),
+        "boot did not recover after repair"
+    );
+}
+
 #[cfg(any(unix, windows))]
 #[tokio::test]
 async fn native_boot_preserves_classified_and_unclassified_projection_roots() {

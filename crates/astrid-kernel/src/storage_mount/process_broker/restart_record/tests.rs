@@ -10,7 +10,7 @@ fn windows_recovery_scanner_preserves_an_unclassified_root() {
     let root = directory.join(uuid::Uuid::new_v4().simple().to_string());
     astrid_core::platform_fs::ensure_private_directory(&root).unwrap();
 
-    inspect_previous_launches(run);
+    inspect_previous_launches(run).unwrap();
 
     assert!(root.is_dir());
 }
@@ -448,7 +448,7 @@ async fn startup_scan_retries_after_reclaim_intent_write_fails() {
         let conflict = b"unrecognized intent";
         let launch = std::fs::read(root.join(RECORD_NAME)).unwrap();
         atomic_write_private_file(intent, conflict).unwrap();
-        inspect_previous_launches(run);
+        inspect_previous_launches(run).unwrap();
         assert_eq!(std::fs::read(intent).unwrap(), conflict);
         assert_eq!(std::fs::read(root.join(RECORD_NAME)).unwrap(), launch);
         assert!(workspace.is_dir());
@@ -470,7 +470,7 @@ async fn bind_mount_restart_scan_preserves_mounted_projection() {
             MountTable::read().unwrap().at(workspace),
             MountObservation::Mounted
         );
-        inspect_previous_launches(run);
+        inspect_previous_launches(run).unwrap();
         assert!(root.join(RECORD_NAME).is_file());
         assert!(!intent.exists());
         mount.unmount().unwrap();
@@ -552,19 +552,19 @@ async fn assert_startup_scan_reclaim(before_reclaim: impl FnOnce(&Path, &Path, &
     }
 
     let intent = parent.join(reclaim_intent::name(projection));
-    inspect_previous_launches(run);
+    inspect_previous_launches(run).unwrap();
     assert!(root.is_dir());
     assert!(!intent.exists());
 
     exit(&mut broker).await;
     exit(&mut workspace).await;
-    inspect_previous_launches(run);
+    inspect_previous_launches(run).unwrap();
     assert!(root.is_dir(), "the owner provider is still live");
     assert!(!intent.exists());
 
     exit(&mut owner).await;
     before_reclaim(run, &root, &workspace_mount, &intent);
-    inspect_previous_launches(run);
+    inspect_previous_launches(run).unwrap();
     assert!(
         !root.exists(),
         "the recorded empty projection must be reclaimed"

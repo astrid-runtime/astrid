@@ -96,8 +96,9 @@ fn assemble_after_successful_projection_inspection<S, C, P, E, K, Inspect, Assem
                 && assemble.ensures((store, custody), out)),
     },
 {
-    let store = recovery?;
-    inspect(&custody, run)?;
+    let (store, custody) = crate::native_recovered_store::require_inspection_after_recovery(
+        recovery, custody, run, inspect,
+    )?;
     assemble(store, custody)
 }
 

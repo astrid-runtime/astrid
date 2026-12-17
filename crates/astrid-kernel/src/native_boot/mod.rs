@@ -42,16 +42,11 @@ impl NativeBootAdmission {
         legacy_migration_barrier::LayoutOrigin,
     )> {
         let recovered = open_state(&self.home, quota, principals, self.layout).await;
-        let (store, singleton_lock) = recovered_store::inspect_after_recovery(
+        let (store, singleton_lock) = recovered_store::require_inspection_after_recovery(
             recovered,
             self.singleton_lock,
             &self.home.run_dir(),
-            |_, run| {
-                #[cfg(any(unix, windows))]
-                crate::storage_mount::inspect_previous_launches(run);
-                #[cfg(not(any(unix, windows)))]
-                let _ = run;
-            },
+            |_, run| crate::storage_mount::inspect_previous_launches(run),
         )?;
         Ok((store, singleton_lock, self.layout.origin()))
     }

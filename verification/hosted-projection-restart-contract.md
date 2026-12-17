@@ -213,7 +213,16 @@ and exercises this error through the finalizer. Eventual native cleanup
 after losing that executor remains a refinement obligation.
 
 The Unix daemon holds the home singleton while inspecting retained projection
-launch records. The Windows recovery adapter is exercised by native tests.
+launch records. The checked boot handoff first requires successful store
+recovery, then passes the bound run directory to inspection while retaining
+that singleton. A whole-root inspection error is returned before kernel
+assembly or listener binding. Successful inspection forwards the exact
+recovered store and singleton. An absent root is admitted after checking for
+redirects. An existing root requires a usable mount snapshot on Linux and
+macOS, a private directory and successful enumeration. Individual retained
+records may still be deferred or preserved. The boot handoff does not
+establish stale-authority isolation for those records. The Windows recovery
+adapter is exercised by native tests.
 Production Windows daemon startup is outside the currently supported boot
 paths. The checked identity decision requires version 3, the exact
 UUID parsed from the canonical root name, a daemon PID above 1, a valid

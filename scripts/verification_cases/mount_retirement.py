@@ -67,7 +67,7 @@ def defects():
         ),
         (
             "native boot ignores a failed projection inspection",
-            Path("verification/hosted_mount_boot_recovery.rs"),
+            Path("crates/astrid-kernel/src/native_boot/recovered_store.rs"),
             lambda text: replace_once(
                 text, "    inspect(&custody, run)?;", "    let _ = inspect(&custody, run);",
             ),
