@@ -510,14 +510,18 @@ jobs:
 
   fuel-ledger:
     name: Verify hosted authority transitions
-    needs: [defects, linux-native-containment]
+    needs: [defects, linux-native-containment, linux-journal-block-replay]
     # Report dependency failures while allowing superseded workflow runs to stop.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require verifier shards and live native containment to pass
+      - name: Require verifier shards, native containment and journal replay
         env:
           SHARDS_RESULT: ${{ needs.defects.result }}
           LINUX_NATIVE_RESULT: ${{ needs.linux-native-containment.result }}
-        run: test "$SHARDS_RESULT" = success && test "$LINUX_NATIVE_RESULT" = success
+          JOURNAL_REPLAY_RESULT: ${{ needs.linux-journal-block-replay.result }}
+        run: |
+          test "$SHARDS_RESULT" = success &&
+            test "$LINUX_NATIVE_RESULT" = success &&
+            test "$JOURNAL_REPLAY_RESULT" = success
