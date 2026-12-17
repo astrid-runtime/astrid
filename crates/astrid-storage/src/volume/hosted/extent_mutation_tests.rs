@@ -100,3 +100,57 @@ fn extent_mutations_match_a_byte_address_oracle() {
         assert_eq!(actual, expected, "operation {operation}");
     }
 }
+
+#[test]
+fn bounded_mutation_selections_match_full_extent_scan_at_boundaries() {
+    let extents = [
+        (0, 2, 100),
+        (2, 5, 200),
+        (8, 9, 800),
+        (12, 16, 1_200),
+        (u64::MAX - 2, u64::MAX, 1_600),
+    ]
+    .into_iter()
+    .map(|(start, logical_end, physical_offset)| {
+        (
+            start,
+            Extent {
+                logical_end,
+                physical_offset,
+            },
+        )
+    })
+    .collect::<BTreeMap<_, _>>();
+    let bounds = (0..=17).chain([u64::MAX - 3, u64::MAX - 2, u64::MAX - 1, u64::MAX]);
+    let project = |selected: Vec<reclaim_region::ReadExtent>| {
+        selected
+            .into_iter()
+            .map(|row| (row.start, row.stop, row.physical))
+            .collect::<Vec<_>>()
+    };
+    for start in bounds.clone() {
+        let expected_truncate = extents
+            .iter()
+            .filter(|&(&key, extent)| key >= start || extent.logical_end > start)
+            .map(|(&key, extent)| (key, extent.logical_end, extent.physical_offset))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            project(collect_truncated_extents(&extents, start)),
+            expected_truncate,
+            "truncate at {start}"
+        );
+
+        for end in bounds.clone().filter(|&end| start < end) {
+            let expected_overwrite = extents
+                .iter()
+                .filter(|&(&key, extent)| key < end && extent.logical_end > start)
+                .map(|(&key, extent)| (key, extent.logical_end, extent.physical_offset))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                project(collect_overwrite_extents(&extents, start, end)),
+                expected_overwrite,
+                "overwrite {start}..{end}"
+            );
+        }
+    }
+}
