@@ -8,6 +8,24 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native mount sync pending write advances the frame cursor",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "        Ok(None) => Ok(None),",
+                "        Ok(None) => Ok(Some(frame.record_write(1))),",
+            ),
+        ),
+        (
+            "native mount sync flush ignores unwritten frame bytes",
+            Path("verification/hosted_broker_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "    if frame.next_write().is_some() || !scope_live {",
+                "    if !scope_live {",
+            ),
+        ),
+        (
             "native frame discards a nonempty offered segment",
             Path("crates/astrid-uplink/src/frame_segments.rs"),
             lambda text: replace_once(
