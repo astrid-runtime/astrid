@@ -134,6 +134,13 @@ async fn mount_client_child() {
             assert_retired_mount_is_missing(&mut client, mount_id).await;
             let fresh = issue_mount(&mut client, owner).await;
             assert_ne!(fresh.mount_id, mount_id);
+            assert_ne!(fresh.callback_path, retired.callback_path);
+            assert!(matches!(
+                local_transport::connect_outcome(&retired.callback_path)
+                    .await
+                    .unwrap(),
+                ConnectOutcome::Absent | ConnectOutcome::Stale
+            ));
             assert_retired_mount_is_missing(&mut client, mount_id).await;
             let stale_write = Operation::Write {
                 path: CHECKPOINT_FILE.to_owned(),
