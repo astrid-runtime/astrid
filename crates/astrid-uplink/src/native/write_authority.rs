@@ -1,9 +1,11 @@
 //! Hold the hosted principal's authority during each synchronous socket poll.
 
+use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use astrid_core::profile::device_sessions::DeviceSession;
 use astrid_core::{PrincipalId, PrincipalUid};
@@ -28,11 +30,27 @@ pub type DeviceWriteScope =
 pub type AuditWriteScope =
     Arc<dyn Fn(&PrincipalId, PrincipalUid, DeviceStamp<'_>, &str, &mut dyn FnMut()) + Send + Sync>;
 
+/// Whether a hosted write scope could be sampled for this poll.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WriteScopeOutcome {
+    /// The scope check finished. The callback may have been denied.
+    Checked,
+    /// The exact profile view was temporarily contended and the callback was not run.
+    ProfileContended,
+}
+
+/// A device scope that distinguishes temporary profile contention.
+pub type CheckedDeviceWriteScope = Arc<
+    dyn Fn(&PrincipalId, PrincipalUid, DeviceStamp<'_>, &mut dyn FnMut()) -> WriteScopeOutcome
+        + Send
+        + Sync,
+>;
+
 /// Hosted authority for signed native connections.
 #[derive(Clone)]
 pub struct PrincipalAuthority {
     pub(super) lookup: PrincipalBindingProbe,
-    write: DeviceWriteScope,
+    write: CheckedDeviceWriteScope,
     audit_write: Option<AuditWriteScope>,
 }
 
@@ -51,6 +69,21 @@ impl PrincipalAuthority {
     /// Supply the directory lookup and the guard for the active registration.
     #[must_use]
     pub fn with_device_scope(lookup: PrincipalBindingProbe, write: DeviceWriteScope) -> Self {
+        Self::with_checked_device_scope(
+            lookup,
+            Arc::new(move |principal, uid, stamp, operation| {
+                write(principal, uid, stamp, operation);
+                WriteScopeOutcome::Checked
+            }),
+        )
+    }
+
+    /// Supply a device guard that distinguishes contention from a completed check.
+    #[must_use]
+    pub fn with_checked_device_scope(
+        lookup: PrincipalBindingProbe,
+        write: CheckedDeviceWriteScope,
+    ) -> Self {
         Self {
             lookup,
             write,
@@ -130,7 +163,7 @@ enum WriteAuthority<'a> {
     Bound {
         principal: &'a PrincipalId,
         uid: PrincipalUid,
-        scope: &'a DeviceWriteScope,
+        scope: &'a CheckedDeviceWriteScope,
         audit_scope: Option<&'a AuditWriteScope>,
         stamp: DeviceStamp<'a>,
         device_session: &'a DeviceSession,
@@ -140,6 +173,7 @@ enum WriteAuthority<'a> {
 pub(super) struct ScopedWriter<'a, W> {
     writer: W,
     authority: WriteAuthority<'a>,
+    contention_retry: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl<'a, W> ScopedWriter<'a, W> {
@@ -201,7 +235,11 @@ impl<'a, W> ScopedWriter<'a, W> {
             },
             _ => WriteAuthority::Refused,
         };
-        Self { writer, authority }
+        Self {
+            writer,
+            authority,
+            contention_retry: None,
+        }
     }
 
     pub(super) fn for_prompt<'s>(
@@ -225,24 +263,33 @@ impl<'a, W> ScopedWriter<'a, W> {
 
     fn poll_authorized<T>(
         &mut self,
-        operation: impl FnOnce(&mut W) -> Poll<io::Result<T>>,
+        cx: &mut Context<'_>,
+        operation: impl FnOnce(&mut W, &mut Context<'_>) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
-        self.poll_scoped(None, operation)
+        self.poll_scoped(None, cx, operation)
     }
 
     fn poll_scoped<T>(
         &mut self,
         capability: Option<&str>,
-        operation: impl FnOnce(&mut W) -> Poll<io::Result<T>>,
+        cx: &mut Context<'_>,
+        operation: impl FnOnce(&mut W, &mut Context<'_>) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
+        let retrying = if let Some(delay) = self.contention_retry.as_mut() {
+            std::task::ready!(delay.as_mut().poll(cx));
+            self.contention_retry = None;
+            true
+        } else {
+            false
+        };
         match &self.authority {
             WriteAuthority::Standalone(_) if capability.is_some() => {
                 trace_refusal("standalone audit");
                 refused()
             },
-            WriteAuthority::Standalone(None) => operation(&mut self.writer),
+            WriteAuthority::Standalone(None) => operation(&mut self.writer, cx),
             WriteAuthority::Standalone(Some(session)) => session
-                .with_live_poll(|| operation(&mut self.writer))
+                .with_live_poll(|| operation(&mut self.writer, cx))
                 .unwrap_or_else(|| {
                     trace_refusal("standalone device session");
                     refused()
@@ -263,7 +310,7 @@ impl<'a, W> ScopedWriter<'a, W> {
                 let mut outcome = None;
                 let mut poll = || {
                     if let Some(operation) = transport_identity::take_poll(&mut operation) {
-                        outcome = device_session.with_live_poll(|| operation(&mut self.writer));
+                        outcome = device_session.with_live_poll(|| operation(&mut self.writer, cx));
                     }
                 };
                 if let Some(capability) = capability {
@@ -273,7 +320,21 @@ impl<'a, W> ScopedWriter<'a, W> {
                     };
                     audit_scope(principal, *uid, *stamp, capability, &mut poll);
                 } else {
-                    scope(principal, *uid, *stamp, &mut poll);
+                    let check = scope(principal, *uid, *stamp, &mut poll);
+                    if check == WriteScopeOutcome::ProfileContended
+                        && operation.is_some()
+                        && !retrying
+                    {
+                        // Retry only the untouched socket poll. No authority guard
+                        // or handler execution crosses this asynchronous wait.
+                        // Match the hosted HTTP handoff's one scheduler delay.
+                        let mut delay = Box::pin(tokio::time::sleep(Duration::from_millis(1)));
+                        if delay.as_mut().poll(cx).is_ready() {
+                            cx.waker().wake_by_ref();
+                        }
+                        self.contention_retry = Some(delay);
+                        return Poll::Pending;
+                    }
                 }
                 if outcome.is_none() {
                     trace_refusal(if operation.is_some() {
@@ -295,17 +356,17 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for ScopedWriter<'_, W> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         self.get_mut()
-            .poll_authorized(|writer| Pin::new(writer).poll_write(cx, buf))
+            .poll_authorized(cx, |writer, cx| Pin::new(writer).poll_write(cx, buf))
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.get_mut()
-            .poll_authorized(|writer| Pin::new(writer).poll_flush(cx))
+            .poll_authorized(cx, |writer, cx| Pin::new(writer).poll_flush(cx))
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.get_mut()
-            .poll_authorized(|writer| Pin::new(writer).poll_shutdown(cx))
+            .poll_authorized(cx, |writer, cx| Pin::new(writer).poll_shutdown(cx))
     }
 }
 
@@ -322,20 +383,21 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for AuditWriter<'_, '_, W> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let capability = self.capability;
-        self.writer.poll_scoped(Some(capability), |writer| {
+        self.writer.poll_scoped(Some(capability), cx, |writer, cx| {
             Pin::new(writer).poll_write(cx, buf)
         })
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let capability = self.capability;
-        self.writer
-            .poll_scoped(Some(capability), |writer| Pin::new(writer).poll_flush(cx))
+        self.writer.poll_scoped(Some(capability), cx, |writer, cx| {
+            Pin::new(writer).poll_flush(cx)
+        })
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let capability = self.capability;
-        self.writer.poll_scoped(Some(capability), |writer| {
+        self.writer.poll_scoped(Some(capability), cx, |writer, cx| {
             Pin::new(writer).poll_shutdown(cx)
         })
     }
@@ -352,22 +414,27 @@ pub(super) struct PromptWriter<'s, 'a, W> {
 impl<W> PromptWriter<'_, '_, W> {
     fn poll_prompt<T>(
         &mut self,
-        operation: impl FnOnce(&mut W) -> Poll<io::Result<T>>,
+        cx: &mut Context<'_>,
+        operation: impl FnOnce(&mut W, &mut Context<'_>) -> Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
         let retired_poll = &mut self.retired_poll;
         let lease = self.lease;
-        self.writer.poll_authorized(|writer| {
+        self.writer.poll_authorized(cx, |writer, cx| {
             // Keep the order kernel authority → device session → request.
             let Some(_prompt) = lease.commit_guard() else {
                 *retired_poll = true;
                 return Poll::Ready(Err(prompt_retired()));
             };
-            operation(writer)
+            operation(writer, cx)
         })
     }
 
-    pub(super) fn discarded(&self, retired_while_pending: bool) -> bool {
-        !self.started && (self.retired_poll || retired_while_pending)
+    pub(super) fn discarded(&mut self, retired_while_pending: bool) -> bool {
+        let discarded = !self.started && (self.retired_poll || retired_while_pending);
+        if discarded {
+            self.writer.contention_retry = None;
+        }
+        discarded
     }
 }
 
@@ -377,7 +444,7 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for PromptWriter<'_, '_, W> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let result = self.poll_prompt(|writer| Pin::new(writer).poll_write(cx, buf));
+        let result = self.poll_prompt(cx, |writer, cx| Pin::new(writer).poll_write(cx, buf));
         if matches!(&result, Poll::Ready(Ok(written)) if *written != 0) {
             self.started = true;
         }
@@ -385,7 +452,7 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for PromptWriter<'_, '_, W> {
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.poll_prompt(|writer| Pin::new(writer).poll_flush(cx))
+        self.poll_prompt(cx, |writer, cx| Pin::new(writer).poll_flush(cx))
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

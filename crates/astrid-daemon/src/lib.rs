@@ -442,10 +442,16 @@ async fn run_with_args(
     let lookup_directory = kernel.principal_directory().clone();
     let write_kernel = std::sync::Arc::clone(&kernel);
     let audit_kernel = std::sync::Arc::clone(&kernel);
-    let authority = astrid_uplink::native::PrincipalAuthority::with_device_scope(
+    let authority = astrid_uplink::native::PrincipalAuthority::with_checked_device_scope(
         std::sync::Arc::new(move |principal| lookup_directory.bound_uid(principal, None).ok()),
         std::sync::Arc::new(move |principal, uid, stamp, operation| {
-            write_kernel.with_native_socket_authority(principal, uid, stamp, operation);
+            use astrid_uplink::native::WriteScopeOutcome;
+            match write_kernel.check_native_socket_authority(principal, uid, stamp, operation) {
+                astrid_kernel::GatewayResponseAuthorization::ProfileContended => {
+                    WriteScopeOutcome::ProfileContended
+                },
+                _ => WriteScopeOutcome::Checked,
+            }
         }),
     )
     .with_audit_scope(std::sync::Arc::new(

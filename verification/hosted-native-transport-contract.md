@@ -8,6 +8,15 @@ Principal deletion closes signed session admission under the registry mutex befo
 
 Native queue admission compares the target registration with the registration captured by the receiving socket handshake. A device-addressed message requires the same fingerprint and generation, including the unversioned case. A generation without a target fingerprint is rejected. Principal-only destinations retain their principal, session and connection-owner constraints. The Verus contract on the production recipient selector states these conditions. A registry regression subscribes three sockets with one principal and one fingerprint and confirms that each of two versioned replies and a legacy reply appears only on its corresponding queue. A configured private elicitation resolves its responder in the active profile before publication and stamps that registration on the notification. Enqueue selection is one step in the transport proof. Final socket writes, retirement acknowledgement and durable recovery require their own refinement evidence.
 
+The hosted ordinary writer distinguishes temporary contention when acquiring
+the exact profile snapshot. If the scope left the poll untouched, the writer
+waits once and checks live authority again before polling the socket. The
+delay holds no authority guard and does not re-execute the request handler.
+Denied authority, a retired device session, or contention on the repeat
+check still fail closed. The production writer regression observes both
+attempts and counts the raw socket polls. The timed scheduling step remains
+outside the checked transport model.
+
 The built-in local server in `astrid-uplink/src/native` accepts a socket,
 authenticates it, and subscribes a per-connection queue. Its topic policy uses
 a checked byte-slice search for exact topics and prefixes. A blocked ingress

@@ -94,11 +94,22 @@ impl Kernel {
         device: DeviceStamp<'_>,
         operation: &mut dyn FnMut(),
     ) {
-        if device.fingerprint.is_some() {
-            self.with_gateway_response_authority(principal, Some(uid), device, None, operation);
-        } else {
+        self.check_native_socket_authority(principal, uid, device, operation);
+    }
+
+    /// Distinguish profile contention before an authorized native socket poll.
+    pub fn check_native_socket_authority(
+        &self,
+        principal: &PrincipalId,
+        uid: PrincipalUid,
+        device: DeviceStamp<'_>,
+        operation: &mut dyn FnMut(),
+    ) -> GatewayResponseAuthorization {
+        if device.fingerprint.is_none() {
             tracing::warn!("native response authority refused: missing device fingerprint");
+            return GatewayResponseAuthorization::Refused;
         }
+        self.check_gateway_response_authority(principal, Some(uid), device, None, operation)
     }
 
     /// Select a private elicit result under one snapshot of the owner's
