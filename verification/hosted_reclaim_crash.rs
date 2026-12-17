@@ -879,6 +879,29 @@ fn read_complete_recovered_overlay<M:crate::hosted_volume_reclaim_region::Extent
     read_recovered_overlay(media,selected,offset,end,buffer)
 }
 
+/// The native page and child-bound checks justify skipping an entire branch
+/// for the selected base window, including after a logical truncation.
+fn pruned_page_has_no_visible_child<R:Copy>(
+    root:Option<R>,offset:u64,end:u64,base_limit:u64,
+    parent:(u8,u64,u64,u64),child:(u8,u64,u64,u64),
+) -> (out:Option<bool>)
+    requires child.1<child.2,
+    ensures out==Some(false) ==> exists|stop:u64|
+        offset<stop<=end && stop<=base_limit && (stop==end || stop==base_limit)
+            && !crate::hosted_paged_checkpoint_wire::ranges_intersect(child.1,child.2,offset,stop),
+{
+    use crate::hosted_paged_checkpoint_wire::{child_summary_matches,page_range_intersects};
+    let (_,stop)=crate::hosted_volume_reclaim_region::paged_base_window(root,offset,end,base_limit)?;
+    if !child_summary_matches(parent,child) { return None; }
+    let visit=page_range_intersects(parent.1,parent.2,offset,stop);
+    proof {
+        if !visit {
+            assert(!crate::hosted_paged_checkpoint_wire::ranges_intersect(child.1,child.2,offset,stop));
+        }
+    }
+    Some(visit)
+}
+
 /// Compose the production copy decision and destination extent with full
 /// readback from the stable rebuilt image for one visited region.
 pub(crate) fn readback_copied_region<K,S,E,C>(
