@@ -214,6 +214,45 @@ proof fn retained_authenticated_payloads_agree<L:positional::Media,R:positional:
     assert(left_payload@ =~= right_payload@);
 }
 
+/// Equality of a retained prefix gives an identical buffered replay record
+/// after both headers and their own authenticated payloads have been read.
+proof fn retained_buffered_records_agree<L:positional::Media,R:positional::Media,E,V,W>(
+    left:&L,right:&R,offset:u64,end:u64,name_limit:usize,
+    left_fixed:[u8;75],right_fixed:[u8;75],left_span:RecordSpan,right_span:RecordSpan,
+    left_name:Vec<u8>,right_name:Vec<u8>,
+    left_fields:(u64,u8,u64,[u8;32]),right_fields:(u64,u8,u64,[u8;32]),
+    left_payload:Vec<u8>,right_payload:Vec<u8>,left_body:PayloadSpan,right_body:PayloadSpan,
+    verify_left:V,verify_right:W,
+)
+    where V:FnOnce(&Vec<u8>)->Result<(),E>, W:FnOnce(&Vec<u8>)->Result<(),E>,
+    requires
+        end<=left.image().len(), end<=right.image().len(),
+        left.image().take(end as int)==right.image().take(end as int),
+        offset as int+75<=end,
+        read_fixed_record.ensures((left,offset),Ok(left_fixed)),
+        read_fixed_record.ensures((right,offset),Ok(right_fixed)),
+        record_span.ensures((&left_fixed,offset,end,name_limit),Some(left_span)),
+        record_span.ensures((&right_fixed,offset,end,name_limit),Some(right_span)),
+        read_record_name.ensures((left,&left_span),Ok(left_name)),
+        read_record_name.ensures((right,&right_span),Ok(right_name)),
+        record_fields.ensures((&left_fixed,),left_fields),
+        record_fields.ensures((&right_fixed,),right_fields),
+        RecordSpan::payload.ensures((&left_span,),left_body),
+        RecordSpan::payload.ensures((&right_span,),right_body),
+        read_selected_payload.ensures((left,left_body,verify_left),Ok(left_payload)),
+        read_selected_payload.ensures((right,right_body,verify_right),Ok(right_payload)),
+    ensures left_span.start==right_span.start && left_span.total==right_span.total
+        && left_fields==right_fields && left_name@==right_name@ && left_payload@==right_payload@
+        && verify_left.ensures((&left_payload,),Ok(())) && verify_right.ensures((&right_payload,),Ok(())),
+{
+    retained_record_headers_agree(left,right,offset,end,name_limit,left_fixed,right_fixed,
+        left_span,right_span,left_name,right_name,left_fields,right_fields);
+    assert(left_body.offset==right_body.offset && left_body.length==right_body.length);
+    assert(left_body==right_body);
+    retained_authenticated_payloads_agree(left,right,left_body,end,verify_left,verify_right,
+        left_payload,right_payload);
+}
+
 pub(in super::super) enum PayloadReadError<I,E> { Read(positional::Error<I>), Verify(E) }
 
 pub(in super::super) enum SelectedPayloadError<I,E> {
