@@ -924,6 +924,16 @@ def consumer_defects():
         Path("verification/hosted_runtime_work.rs"),
     )
     yield (
+        "mount sync loses the retained store and flush result",
+        Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+        lambda source: replace_once(
+            source,
+            "Some(retained) => flush.ensures((retained, target), completion),",
+            "Some(_) => true,",
+        ),
+        Path("verification/hosted_runtime_work.rs"),
+    )
+    yield (
         "mount task handoff loses the original owned payload",
         Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
         lambda source: replace_once(source, "ensures spawn.ensures((payload,), handle),", "ensures true,"),

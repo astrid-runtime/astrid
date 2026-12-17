@@ -803,37 +803,52 @@ fn finish_admitted_mount_effect<G, P, E, R, F, Notify>(
 // selected worker even if the requester can no longer receive its result.
 fn finish_sync_before_revocation_drain<E: Copy, Notify: FnOnce(), Complete: FnOnce(&u64)>(
     state: &mut State, peers: usize, mount_id: u64, allocation: u64,
-    guard: u64, target: u64, backing: u64, backend: Result<(), E>,
+    guard: u64, target: u64, store: Option<&u64>, missing: E, backend: Result<(), E>,
     complete: Complete, notify: Notify,
 ) -> (receipt: Result<u64, E>)
     requires
         peers as int + 2 <= usize::MAX,
         !old(state).parts().0,
         old(state).parts().1 as int == peers as int + 1,
-        backend.is_ok() ==> complete.requires((&allocation,)),
+        store.is_some() && backend.is_ok() ==> complete.requires((&allocation,)),
         peers == 0 ==> notify.requires(()),
     ensures
         final(state).parts() == (true, peers),
-        receipt == match backend { Ok(()) => Ok(mount_id), Err(error) => Err(error) },
+        receipt == match store {
+            None => Err(missing),
+            Some(_) => match backend { Ok(()) => Ok(mount_id), Err(error) => Err(error) },
+        },
         receipt == Ok(mount_id) ==> complete.ensures((&allocation,), ()),
         peers == 0 ==> notify.ensures((), ()),
 {
-    let effect = (mount_id, allocation, target, backing);
+    let effect = (mount_id, allocation, target, store);
     finish_admitted_mount_effect(
         state, peers, guard, allocation, effect,
-        |_: &(), retained: &(u64, u64), selected: (u64, u64, u64, u64)|
+        |_: &(), retained: &(u64, u64), selected: (u64, u64, u64, Option<&u64>)|
             -> (result: Result<u64, E>)
             requires *retained == (guard, allocation), selected == effect,
             ensures
-                result == match backend { Ok(()) => Ok(mount_id), Err(error) => Err(error) },
+                result == match store {
+                    None => Err(missing),
+                    Some(_) => match backend { Ok(()) => Ok(mount_id), Err(error) => Err(error) },
+                },
                 result == Ok(mount_id) ==> complete.ensures((&allocation,), ()),
         {
             crate::worker::sync_selected(
                 selected.0, &selected.1, selected.2, selected.3,
-                |selected_target: u64, selected_backing: u64| -> (flushed: Result<(), E>)
-                    requires selected_target == target, selected_backing == backing,
-                    ensures flushed == backend,
-                { backend },
+                |selected_target: u64, selected_store: Option<&u64>| -> (flushed: Result<(), E>)
+                    requires selected_target == target, selected_store == store,
+                    ensures flushed == if store.is_some() { backend } else { Err(missing) },
+                {
+                    crate::worker::flush_retained_store(
+                        selected_store, selected_target,
+                        || -> (error: E) ensures error == missing { missing },
+                        |retained: &u64, actual_target: u64| -> (result: Result<(), E>)
+                            requires Some(retained) == store, actual_target == target,
+                            ensures result == backend,
+                        { backend },
+                    )
+                },
                 complete,
             )
         },

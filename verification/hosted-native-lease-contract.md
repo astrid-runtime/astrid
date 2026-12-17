@@ -307,6 +307,16 @@ flush and index checkpoint before the worker clears dirty state and renews
 the same lease. Physical retention
 through each crash cut remains a durability premise.
 
+The checked admitted-sync trace runs the retained-store flush after the
+gate seals, while both the effect and callback counts still prevent a drain.
+The selected allocation receives bookkeeping only after a successful flush.
+An absent store or a backend error produces a refusal, and both permits
+still release before the zero-count drain can be observed. This trace
+models the scheduled worker independently of its waiting handle. The
+native regressions exercise waiter cancellation on either side of effect
+admission. Executor and destructor correspondence and full cold-recovery
+composition remain open.
+
 The listener cancellation regression holds an admitted filesystem mutation
 inside the native worker, drops the serving future and drains its accepted
 connection while the worker is still held. It checks that the worker
