@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::fskit_name::{fskit_url_safe_symbol, fskit_uuid_index};
+use crate::fskit_name::fskit_uuid_filename_bytes;
 use crate::storage_provider::StorageMountId;
 #[cfg(test)]
 use base64::Engine as _;
@@ -50,9 +50,9 @@ fn socket_in_home(home: &Path, mount_id: StorageMountId) -> Result<PathBuf, Stri
 }
 
 fn callback_filename(mount_id: StorageMountId) -> String {
-    let id = mount_id.as_uuid().as_u128();
-    (0..22)
-        .map(|index| char::from(fskit_url_safe_symbol(fskit_uuid_index(id, index))))
+    fskit_uuid_filename_bytes(mount_id.as_uuid().as_u128())
+        .into_iter()
+        .map(char::from)
         .collect()
 }
 

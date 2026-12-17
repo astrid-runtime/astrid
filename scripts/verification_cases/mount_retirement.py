@@ -8,6 +8,11 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native FSKit filename omits its last ASCII symbol",
+            Path("crates/astrid-core/src/fskit_name.rs"),
+            lambda text: replace_once(text, "    while index < 22", "    while index < 21"),
+        ),
+        (
             "native FSKit encoder discards the final UUID index",
             Path("crates/astrid-core/src/fskit_name.rs"),
             lambda text: replace_once(
