@@ -477,8 +477,10 @@ reader and record application contracts. The composed Commit step advances the c
 that checked end and sequence only after successful authentication and
 application. The composed recovery witness runs prefix replay, the new
 record scan, authenticated application and frontier selection in order.
-It returns the recovered namespace and exact new frontier together and
-takes the earlier replay callbacks and host retention as premises.
+It returns the recovered namespace and exact new frontier together. For
+a nonempty snapshot, the returned namespace is the successful decoder
+result for the authenticated bytes, original offset and original sequence.
+The proof takes the earlier replay callbacks and host retention as premises.
 A missing record or failed application preserves the prior
 private namespace. For reclaim, the
 separate obligation is preservation of one certified backing through the

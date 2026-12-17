@@ -320,6 +320,13 @@ proof fn encoded_commit_scan_fields(
     assert(vstd::bytes::spec_u16_from_le_bytes(record.subrange(25,27))==name_len);
 }
 
+closed spec fn decoded_barriered_namespace<S,E,D>(
+    decode:D,offset:u64,sequence:u64,recovered:Seq<u8>,namespace:S,
+) -> bool where D:FnOnce(&[u8],u64,u64)->Result<S,E> {
+    recovered.len()>0 ==> exists|bytes:&[u8]|
+        #[trigger] decode.ensures((bytes,offset,sequence),Ok(namespace)) && bytes@==recovered
+}
+
 /// Compose bounded prefix replay, the positioned scan, authenticated
 /// application and frontier publication for one post-barrier Commit.
 #[verifier::rlimit(20)]
@@ -353,7 +360,8 @@ fn recover_barriered_commit<M:Media,T,S,E,R,A,C,V,D>(
         out matches Ok(Some((_,frontier,_))) ==> frontier==(end,sequence),
         out matches Ok(Some((_,_,recovered))) ==> recovered@==payload@,
         out matches Ok(Some((_,_,recovered))) ==> verify.ensures((&recovered,),Ok(())),
-
+        out matches Ok(Some((state,_,recovered))) ==>
+            decoded_barriered_namespace(decode,start,sequence,recovered@,state),
 {
     let ghost header=choose|header:[u8;75]|
         #[trigger] encode_record_fixed_header.ensures((total,sequence,Operation::Commit,name_len,0u64,payload_len,checksum),header)
@@ -372,8 +380,15 @@ fn recover_barriered_commit<M:Media,T,S,E,R,A,C,V,D>(
         Ok(Some((frontier,recovered)))=>{
             assert(frontier==(end,sequence));
             assert(recovered@==payload@ && verify.ensures((&recovered,),Ok(())));
-            assert(payload.len()>0 ==> exists|bytes:&[u8]|
-                #[trigger] decode.ensures((bytes,start,sequence),Ok(state)) && bytes@==recovered@);
+            proof {
+                reveal(decoded_barriered_namespace);
+                if payload.len()>0 {
+                    let selected=choose|bytes:&[u8]|
+                        #[trigger] decode.ensures((bytes,start,sequence),Ok(state)) && bytes@==recovered@;
+                    assert(selected@==recovered@);
+                }
+                assert(decoded_barriered_namespace(decode,start,sequence,recovered@,state));
+            }
             Ok(Some((state,frontier,recovered)))
         },
         Ok(None)=>Ok(None),
