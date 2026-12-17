@@ -264,11 +264,14 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
         };
         sequence = progress.sequence;
         offset = progress.end;
-        if is_commit && let Some(payload) = payload.as_ref().filter(|bytes| !bytes.is_empty()) {
-            checkpoint_format = index::checkpoint_format(payload);
-            last_commit_offset = header.start;
-            last_snapshot_end = offset;
-        }
+        (checkpoint_format, last_commit_offset, last_snapshot_end) = footer::scanned_checkpoint(
+            (checkpoint_format, last_commit_offset, last_snapshot_end),
+            is_commit,
+            payload.as_deref(),
+            header.start,
+            progress.end,
+            index::checkpoint_format,
+        );
     }
     // A torn tail requires replay at the exact scanned commit boundary.
     let ((committed_offset, committed_sequence), regions) = footer::select_committed_namespace(

@@ -148,7 +148,11 @@ record in a nonempty interval to be a Commit ending at the selected boundary.
 The recovery witness ties that same terminal record to its successful
 application starting from the private namespace immediately before it.
 The successful application produces the namespace returned by replay.
-An empty committed prefix remains valid. A checked fallback Commit application keeps
+The first scan updates checkpoint metadata only after successful application
+of a Commit with a nonempty payload. Its checked transition derives the
+format from that payload and preserves the selected record's physical start
+and end. Empty commits and other records leave the prior checkpoint metadata
+intact. An empty committed prefix remains valid. A checked fallback Commit application keeps
 the current namespace for an empty Commit. For a nonempty snapshot it
 passes the exact bytes, record offset and sequence to the checkpoint
 decoder and installs only a successful result. An applied Commit installs

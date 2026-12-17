@@ -36,6 +36,25 @@ pub(in super::super) fn apply_scan_record<S,H,P,E,L,A>(
     Ok((applied,super::advance_commit_frontier(committed,progress,is_commit),payload))
 }
 
+/// Update checkpoint metadata from the payload of the applied scan record.
+pub(in super::super) fn scanned_checkpoint<F,C>(
+    previous:(F,u64,u64),is_commit:bool,payload:Option<&[u8]>,start:u64,end:u64,classify:C,
+) -> (out:(F,u64,u64))
+    where C:FnOnce(&[u8])->F,
+    requires forall|bytes:&[u8]| payload==Some(bytes) && is_commit && bytes.len()>0
+        ==> #[trigger] classify.requires((bytes,)),
+    ensures match payload {
+        Some(bytes) if is_commit && bytes.len()>0 =>
+            out.1==start && out.2==end && classify.ensures((bytes,),out.0),
+        _=>out==previous,
+    },
+{
+    if !is_commit { return previous; }
+    let Some(bytes)=payload else { return previous; };
+    if bytes.is_empty() { return previous; }
+    (classify(bytes),start,end)
+}
+
 /// Empty commits retain the accumulated namespace. A snapshot decodes from
 /// its authenticated bytes at the exact Commit address and sequence.
 pub(in super::super) fn apply_commit_payload<S,E,D>(
