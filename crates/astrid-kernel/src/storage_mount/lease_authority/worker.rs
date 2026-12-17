@@ -21,10 +21,25 @@ pub(crate) struct Queued<P, C> {
 impl<P, C> Queued<P, C> {
     pub(crate) closed spec fn binding(self) -> (P, C) { (self.payload, self.callback) }
 
-    pub(crate) fn new(payload: P, callback: C) -> (work: Self)
+    fn new(payload: P, callback: C) -> (work: Self)
         ensures work.binding() == (payload, callback),
     {
         Self { payload, callback }
+    }
+
+    /// Transfer the exact resources and counted permit as one scheduled value.
+    pub(crate) fn schedule<H, Spawn>(payload: P, callback: C, spawn: Spawn) -> (handle: H)
+        where Spawn: FnOnce(Self) -> H,
+        requires forall|work: Self| work.binding() == (payload, callback)
+            ==> #[trigger] spawn.requires((work,)),
+        ensures exists|work: Self| work.binding() == (payload, callback)
+            && #[trigger] spawn.ensures((work,), handle),
+    {
+        let work = Self::new(payload, callback);
+        let ghost queued = work;
+        let handle = handoff(work, spawn);
+        assert(spawn.ensures((queued,), handle));
+        handle
     }
 
     /// Keep the counted permit until the owned worker call returns or unwinds.

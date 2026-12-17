@@ -26,7 +26,7 @@ fn started_mount_worker_receives_queued_pair<P, C, R, Run>(payload: P, callback:
     requires run.requires((payload, &callback)),
     ensures run.ensures((payload, &callback), result),
 {
-    crate::worker::handoff(crate::worker::Queued::new(payload, callback),
+    crate::worker::Queued::schedule(payload, callback,
         |work: crate::worker::Queued<P, C>| -> (result: R)
             requires run.requires((work.binding().0, &work.binding().1))
             ensures run.ensures((work.binding().0, &work.binding().1), result)

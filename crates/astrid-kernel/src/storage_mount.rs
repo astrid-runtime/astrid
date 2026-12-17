@@ -131,7 +131,7 @@ where
     P: Send + 'static,
     R: Send + 'static,
 {
-    lease_authority::worker::handoff(Queued::new(payload, callback), |work| {
+    Queued::schedule(payload, callback, |work| {
         tokio::task::spawn_blocking(move || work.run(run))
     })
 }

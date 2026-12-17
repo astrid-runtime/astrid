@@ -22,6 +22,16 @@ def defects():
     destination = Path("crates/astrid-kernel/src/storage_mount/lease_authority/destination.rs")
     return [
         (
+            "mount scheduling loses the queued pair provenance",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/worker.rs"),
+            lambda text: replace_once(
+                text,
+                "        ensures exists|work: Self| work.binding() == (payload, callback)\n            && #[trigger] spawn.ensures((work,), handle),",
+                "        ensures true,",
+            ),
+            Path("verification/hosted_runtime_work.rs"),
+        ),
+        (
             "mount revoke hands off a lease before sealing it",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/retirement.rs"),
             lambda text: replace_once(text, "        seal(&lease);", "        let _ = seal;"),
