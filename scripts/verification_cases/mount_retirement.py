@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount recovery can inspect prior launches but skip fresh authority",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "        Some(result) => Some((boot, result)),",
+                "        Some(_) => None,",
+            ),
+        ),
+        (
             "mount first lookup loses the confirmed table handoff",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
             lambda text: replace_once(

@@ -53,4 +53,38 @@ fn inspect_after_reclaim_restart<S, C, P, E, K, R, O, Inspect>(
     inspect_after_recovery(recovered, custody, run, inspect)
 }
 
+/// Successful recovery and retained-launch inspection preserve custody into
+/// the first management lookup on the same freshly initialized live table.
+fn first_mount_lookup_after_recovery<S, C, P, E, K, L, Inspect, Lookup, Authorize>(
+    recovered: Result<S, E>, custody: C, run: &P, inspect: Inspect,
+    pending_count: u64, live_count: u64, old_id: &K, lookup: Lookup, authorize: Authorize,
+) -> (out: Result<Option<((S, C), Result<Option<L>, E>)>, E>)
+    where Inspect: FnOnce(&C, &P), Lookup: FnOnce(&u64, &K) -> Option<L>,
+        Authorize: FnOnce(L) -> Result<L, E>,
+    requires
+        recovered.is_ok() ==> inspect.requires((&custody, run)),
+        live_count == 0 ==> lookup.requires((&live_count, old_id)),
+        live_count == 0 ==> forall|entry: L| !lookup.ensures((&live_count, old_id), Some(entry)),
+    ensures out == match recovered {
+        Err(error) => Err(error),
+        Ok(store) => if pending_count == 0 && live_count == 0 {
+            Ok(Some(((store, custody), Ok(None))))
+        } else {
+            Ok(None)
+        },
+    }, out.is_ok() ==> inspect.ensures((&custody, run), ()),
+{
+    let boot = inspect_after_recovery(recovered, custody, run, inspect)?;
+    let first_lookup = crate::lease_model::fresh_boot_mount_lookup(
+        pending_count, live_count, old_id,
+        |pending: &u64| -> (empty: bool) ensures empty == (*pending == 0) { *pending == 0 },
+        |live: &u64| -> (empty: bool) ensures empty == (*live == 0) { *live == 0 },
+        lookup, authorize,
+    );
+    Ok(match first_lookup {
+        Some(result) => Some((boot, result)),
+        None => None,
+    })
+}
+
 }
