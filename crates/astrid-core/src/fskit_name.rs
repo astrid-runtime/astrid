@@ -76,4 +76,115 @@ pub(crate) fn fskit_uuid_filename_bytes(id: u128) -> (out: Vec<u8>)
     bytes
 }
 
+// The alphabet is reversible even when the native filesystem folds ASCII case
+// only if it preserves the case of socket names as distinct. This lemma is
+// about exact filename bytes, before the native namespace interpretation.
+proof fn equal_symbols_have_equal_indices(a: u8, b: u8)
+    requires a < 64, b < 64, url_safe_symbol(a) == url_safe_symbol(b),
+    ensures a == b,
+{
+}
+
+proof fn equal_indices_have_equal_uuid(a: u128, b: u128)
+    requires
+        uuid_index(a, 0) == uuid_index(b, 0),
+        uuid_index(a, 1) == uuid_index(b, 1),
+        uuid_index(a, 2) == uuid_index(b, 2),
+        uuid_index(a, 3) == uuid_index(b, 3),
+        uuid_index(a, 4) == uuid_index(b, 4),
+        uuid_index(a, 5) == uuid_index(b, 5),
+        uuid_index(a, 6) == uuid_index(b, 6),
+        uuid_index(a, 7) == uuid_index(b, 7),
+        uuid_index(a, 8) == uuid_index(b, 8),
+        uuid_index(a, 9) == uuid_index(b, 9),
+        uuid_index(a, 10) == uuid_index(b, 10),
+        uuid_index(a, 11) == uuid_index(b, 11),
+        uuid_index(a, 12) == uuid_index(b, 12),
+        uuid_index(a, 13) == uuid_index(b, 13),
+        uuid_index(a, 14) == uuid_index(b, 14),
+        uuid_index(a, 15) == uuid_index(b, 15),
+        uuid_index(a, 16) == uuid_index(b, 16),
+        uuid_index(a, 17) == uuid_index(b, 17),
+        uuid_index(a, 18) == uuid_index(b, 18),
+        uuid_index(a, 19) == uuid_index(b, 19),
+        uuid_index(a, 20) == uuid_index(b, 20),
+        uuid_index(a, 21) == uuid_index(b, 21),
+    ensures a == b,
+{
+    assert(a == b) by (bit_vector) requires
+        (((a >> 122) & 0x3f) as u8) == (((b >> 122) & 0x3f) as u8),
+        (((a >> 116) & 0x3f) as u8) == (((b >> 116) & 0x3f) as u8),
+        (((a >> 110) & 0x3f) as u8) == (((b >> 110) & 0x3f) as u8),
+        (((a >> 104) & 0x3f) as u8) == (((b >> 104) & 0x3f) as u8),
+        (((a >> 98) & 0x3f) as u8) == (((b >> 98) & 0x3f) as u8),
+        (((a >> 92) & 0x3f) as u8) == (((b >> 92) & 0x3f) as u8),
+        (((a >> 86) & 0x3f) as u8) == (((b >> 86) & 0x3f) as u8),
+        (((a >> 80) & 0x3f) as u8) == (((b >> 80) & 0x3f) as u8),
+        (((a >> 74) & 0x3f) as u8) == (((b >> 74) & 0x3f) as u8),
+        (((a >> 68) & 0x3f) as u8) == (((b >> 68) & 0x3f) as u8),
+        (((a >> 62) & 0x3f) as u8) == (((b >> 62) & 0x3f) as u8),
+        (((a >> 56) & 0x3f) as u8) == (((b >> 56) & 0x3f) as u8),
+        (((a >> 50) & 0x3f) as u8) == (((b >> 50) & 0x3f) as u8),
+        (((a >> 44) & 0x3f) as u8) == (((b >> 44) & 0x3f) as u8),
+        (((a >> 38) & 0x3f) as u8) == (((b >> 38) & 0x3f) as u8),
+        (((a >> 32) & 0x3f) as u8) == (((b >> 32) & 0x3f) as u8),
+        (((a >> 26) & 0x3f) as u8) == (((b >> 26) & 0x3f) as u8),
+        (((a >> 20) & 0x3f) as u8) == (((b >> 20) & 0x3f) as u8),
+        (((a >> 14) & 0x3f) as u8) == (((b >> 14) & 0x3f) as u8),
+        (((a >> 8) & 0x3f) as u8) == (((b >> 8) & 0x3f) as u8),
+        (((a >> 2) & 0x3f) as u8) == (((b >> 2) & 0x3f) as u8),
+        (((a & 3) << 4) as u8) == (((b & 3) << 4) as u8),
+    ;
+}
+
+/// Equality of the complete Base64 spelling determines the original UUID.
+pub(crate) proof fn equal_fskit_filenames_have_equal_uuid(a: u128, b: u128, name: Seq<u8>)
+    requires
+        name.len() == 22,
+        forall|i: int| 0 <= i < 22 ==> #[trigger] name[i] == url_safe_symbol(uuid_index(a, i)),
+        forall|i: int| 0 <= i < 22 ==> #[trigger] name[i] == url_safe_symbol(uuid_index(b, i)),
+    ensures a == b,
+{
+    assert forall|i: int| 0 <= i < 22 implies #[trigger] uuid_index(a, i) == uuid_index(b, i) by {
+        assert(name[i] == url_safe_symbol(uuid_index(a, i)));
+        assert(name[i] == url_safe_symbol(uuid_index(b, i)));
+        let left = uuid_index(a, i);
+        let right = uuid_index(b, i);
+        let index = i as usize;
+        assert(index as int == i);
+        let shift = (122 - 6 * i) as u32;
+        assert(left < 64 && right < 64) by (bit_vector)
+            requires
+                left == if index == 21 { ((a & 3) << 4) as u8 }
+                    else { ((a >> shift) & 0x3f) as u8 },
+                right == if index == 21 { ((b & 3) << 4) as u8 }
+                    else { ((b >> shift) & 0x3f) as u8 },
+        ;
+        equal_symbols_have_equal_indices(left, right);
+    }
+    assert(uuid_index(a, 0) == uuid_index(b, 0));
+    assert(uuid_index(a, 1) == uuid_index(b, 1));
+    assert(uuid_index(a, 2) == uuid_index(b, 2));
+    assert(uuid_index(a, 3) == uuid_index(b, 3));
+    assert(uuid_index(a, 4) == uuid_index(b, 4));
+    assert(uuid_index(a, 5) == uuid_index(b, 5));
+    assert(uuid_index(a, 6) == uuid_index(b, 6));
+    assert(uuid_index(a, 7) == uuid_index(b, 7));
+    assert(uuid_index(a, 8) == uuid_index(b, 8));
+    assert(uuid_index(a, 9) == uuid_index(b, 9));
+    assert(uuid_index(a, 10) == uuid_index(b, 10));
+    assert(uuid_index(a, 11) == uuid_index(b, 11));
+    assert(uuid_index(a, 12) == uuid_index(b, 12));
+    assert(uuid_index(a, 13) == uuid_index(b, 13));
+    assert(uuid_index(a, 14) == uuid_index(b, 14));
+    assert(uuid_index(a, 15) == uuid_index(b, 15));
+    assert(uuid_index(a, 16) == uuid_index(b, 16));
+    assert(uuid_index(a, 17) == uuid_index(b, 17));
+    assert(uuid_index(a, 18) == uuid_index(b, 18));
+    assert(uuid_index(a, 19) == uuid_index(b, 19));
+    assert(uuid_index(a, 20) == uuid_index(b, 20));
+    assert(uuid_index(a, 21) == uuid_index(b, 21));
+    equal_indices_have_equal_uuid(a, b);
+}
+
 }

@@ -245,4 +245,18 @@ fn fskit_native_suffix(id: u128) -> (suffix: (u8, u8))
     (fskit_uuid_index(id, 20), fskit_uuid_index(id, 21))
 }
 
+fn fskit_recovered_filename_pair(a: u128, b: u128) -> (names: (Vec<u8>, Vec<u8>))
+    requires a != b,
+    ensures names.0@ != names.1@,
+{
+    let old = crate::fskit_name::fskit_uuid_filename_bytes(a);
+    let fresh = crate::fskit_name::fskit_uuid_filename_bytes(b);
+    proof {
+        if old@ == fresh@ {
+            crate::fskit_name::equal_fskit_filenames_have_equal_uuid(a, b, old@);
+        }
+    }
+    (old, fresh)
+}
+
 }
