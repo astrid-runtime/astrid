@@ -71,7 +71,9 @@ and the affected-row filter. The native scan and the verified fold now
 share the same checked selection step. It includes the predecessor
 when that extent crosses the new logical end. Native truncate and replay
 use the same checked update to apply the selected extent changes, set the
-logical length, and cap visibility without changing the paged root. The committed-prefix trace theorem now carries a specified state relation
+logical length, and cap visibility without changing the paged root.
+Given complete, faithful selections and the same decoded region key,
+applying that update preserves agreement across the entire namespace. The committed-prefix trace theorem now carries a specified state relation
 through consecutive replay steps. With matching record observations and
 per-step preservation of that relation, both traces end at the same
 cursor and sequence with related namespaces. The native selection

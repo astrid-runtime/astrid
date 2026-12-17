@@ -806,6 +806,11 @@ def consumer_defects():
                                "        after_right==before_right,"),
     )
     yield (
+        "volume truncate namespace replay loses the checked right-side update",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
+        lambda s: replace_once(s, "        recovered_truncate(before_right[name],right,right_selection,length),\n", ""),
+    )
+    yield (
         "volume truncate state update keeps the old base visibility",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region/state_update.rs"),
         lambda s: replace_once(s, "    state.base_limit=truncate_base(state.base_limit,length);\n", ""),

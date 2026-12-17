@@ -1,4 +1,5 @@
 //! Extent selection and namespace agreement during journal replay.
+use super::state_update::recovered_truncate;
 use super::{
     Extent, ReadExtent, RegionState, overlap_in_scan, push_overlap, push_truncate,
     recovered_overlay, replaced_prefix, truncate_in_scan, truncate_map_key, truncated_prefix,
@@ -591,5 +592,32 @@ proof fn recovered_truncations_agree<Page>(
     }
     assert(l =~= r);
 }
+
+/// Apply the two checked truncation results to the same decoded key and
+/// retain agreement on every other region in the namespace.
+proof fn replayed_truncate_keeps_namespace_agreement<K,Page>(
+    before_left:Map<K,RegionState<Page>>,before_right:Map<K,RegionState<Page>>,
+    after_left:Map<K,RegionState<Page>>,after_right:Map<K,RegionState<Page>>,
+    name:K,left:RegionState<Page>,right:RegionState<Page>,
+    left_selection:Seq<ReadExtent>,right_selection:Seq<ReadExtent>,length:u64,
+)
+    requires namespaces_agree(before_left,before_right), before_left.contains_key(name),
+        selects_truncate_rows(before_left[name].extents@,left_selection,length),
+        selects_truncate_rows(before_right[name].extents@,right_selection,length),
+        recovered_truncate(before_left[name],left,left_selection,length),
+        recovered_truncate(before_right[name],right,right_selection,length),
+        after_left==before_left.insert(name,left),
+        after_right==before_right.insert(name,right),
+    ensures namespaces_agree(after_left,after_right),
+{
+    assert(regions_agree(before_left[name],before_right[name]));
+    recovered_truncations_agree(
+        before_left[name],before_right[name],left,right,left_selection,right_selection,length,
+    );
+    replayed_region_update_preserves_namespace_agreement(
+        before_left,before_right,after_left,after_right,name,left,right,
+    );
+}
+
 
 }

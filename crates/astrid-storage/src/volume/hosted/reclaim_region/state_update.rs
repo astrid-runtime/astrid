@@ -23,6 +23,14 @@ pub(in super::super) fn install_recovered_overlay<Page>(
     state.length=length;
 }
 
+pub(in super::super) open spec fn recovered_truncate<Page>(
+    before:RegionState<Page>,after:RegionState<Page>,selected:Seq<ReadExtent>,length:u64,
+) -> bool {
+    &&& after.extents@==truncated_prefix(before.extents@,selected,selected.len() as nat,length)
+    &&& after.root==before.root && after.length==length
+    &&& after.base_limit==if before.base_limit<length {before.base_limit} else {length}
+}
+
 /// Update the selected extents and cap visibility at the new logical length.
 pub(in super::super) fn install_truncate<Page>(
     state:&mut RegionState<Page>,selected:&[ReadExtent],length:u64,
@@ -31,9 +39,7 @@ pub(in super::super) fn install_truncate<Page>(
         vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
         forall|i:int| 0<=i<selected.len() ==> (#[trigger] selected@[i]).start<selected@[i].stop,
     ensures vstd::std_specs::btree::btree_map_inv(&final(state).extents),
-        final(state).extents@==truncated_prefix(old(state).extents@,selected@,selected.len() as nat,length),
-        final(state).root==old(state).root, final(state).length==length,
-        final(state).base_limit==if old(state).base_limit<length {old(state).base_limit} else {length},
+        recovered_truncate(*old(state),*final(state),selected@,length),
 {
     truncate_selected(&mut state.extents,selected,length);
     state.base_limit=truncate_base(state.base_limit,length);
