@@ -4,7 +4,7 @@ use std::io;
 use std::num::NonZeroU64;
 
 pub(in crate::volume::hosted) use super::checkpoint_wire::PAGE_REFERENCE_BYTES;
-use super::checkpoint_wire::{child_summary_matches, read_reference, reference_precedes};
+use super::checkpoint_wire::{child_summary_matches, decode_reference, reference_precedes};
 
 /// A byte inside application payload, distinct from a record-header identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -222,16 +222,17 @@ impl PageRef {
     }
 
     pub(in crate::volume::hosted) fn decode(bytes: &[u8]) -> io::Result<Self> {
-        let fields = read_reference(bytes)
-            .ok_or_else(|| invalid("invalid extent-index reference framing"))?;
-        Self::new(
-            RecordOffset::new(fields.offset)?,
-            RecordSequence::new(fields.sequence)?,
-            fields.checksum,
-            ExtentRange::new(fields.start, fields.end)?,
-            ExtentCount::new(fields.count)?,
-            PageLevel::new(fields.level)?,
-        )
+        decode_reference(bytes, |fields| {
+            Self::new(
+                RecordOffset::new(fields.offset)?,
+                RecordSequence::new(fields.sequence)?,
+                fields.checksum,
+                ExtentRange::new(fields.start, fields.end)?,
+                ExtentCount::new(fields.count)?,
+                PageLevel::new(fields.level)?,
+            )
+        })?
+        .ok_or_else(|| invalid("invalid extent-index reference framing"))
     }
 }
 

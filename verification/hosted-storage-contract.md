@@ -164,7 +164,9 @@ and next cursor to one contiguous wire row. The native decoder validates
 name order and each decoded root reference. The production root admission
 checks that the referenced page record ends at or before the Commit, its
 sequence is strictly earlier, and its logical end fits in the declared
-region length. Recovery
+region length. The checked page-reference reader passes the exact
+decoded offset, sequence, checksum and recorded extent summary to the
+native typed constructor. Constructor rejection withholds the reference. Recovery
 checks the referenced trees before publishing a namespace. An empty committed prefix remains valid. A checked fallback Commit application keeps
 the current namespace for an empty Commit. For a nonempty snapshot it
 passes the exact bytes, record offset and sequence to the checkpoint

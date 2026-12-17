@@ -233,6 +233,29 @@ pub(super) fn read_reference(bytes:&[u8]) -> (out:Option<ReferenceFields>)
     })
 }
 
+/// Construct a page reference from the same fields admitted by the wire reader.
+pub(super) fn decode_reference<T,E,D>(
+    bytes:&[u8],construct:D,
+) -> (out:Result<Option<T>,E>)
+    where D:FnOnce(ReferenceFields)->Result<T,E>,
+    requires forall|fields:ReferenceFields| #[trigger] construct.requires((fields,)),
+    ensures match out {
+        Ok(None)=>read_reference.ensures((bytes,),None),
+        Ok(Some(reference))=>exists|fields:ReferenceFields|
+            #[trigger] read_reference.ensures((bytes,),Some(fields))
+            && construct.ensures((fields,),Ok(reference)),
+        Err(error)=>exists|fields:ReferenceFields|
+            #[trigger] read_reference.ensures((bytes,),Some(fields))
+            && construct.ensures((fields,),Err(error)),
+    },
+{
+    let Some(fields)=read_reference(bytes) else { return Ok(None); };
+    match construct(fields) {
+        Ok(reference)=>Ok(Some(reference)),
+        Err(error)=>Err(error),
+    }
+}
+
 pub(super) enum CatalogueRootError { Order, Range }
 
 /// Admit the complete root record before the Commit and inside its region.
