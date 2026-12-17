@@ -11,7 +11,7 @@ use tracing::warn;
 use super::audit_handlers;
 use super::profile_state::{ProfileChanges, ProfileStateTarget};
 use crate::kernel_router::{
-    AdminAuditEntry, AuthorizedRequest, MountRevokeRequester, admit_management_request,
+    AdminAuditEntry, AuthorizedRequest, MountRequester, admit_management_request,
     record_admin_audit,
 };
 
@@ -134,13 +134,17 @@ fn capture_profile_operation(
     }
 }
 
-fn capture_mount_revoke_requester(
+fn capture_mount_requester(
     kernel: &crate::Kernel,
     context: &AdminAuthorizationContext<'_>,
     kind: &AdminRequestKind,
-) -> Option<MountRevokeRequester> {
-    matches!(kind, AdminRequestKind::StorageMountRevoke { .. }).then(|| {
-        MountRevokeRequester(
+) -> Option<MountRequester> {
+    matches!(
+        kind,
+        AdminRequestKind::StorageMountSync { .. } | AdminRequestKind::StorageMountRevoke { .. }
+    )
+    .then(|| {
+        MountRequester(
             context
                 .expected_uid
                 .or_else(|| kernel.principal_directory.uid_for(context.caller).ok()),
@@ -163,11 +167,11 @@ pub(super) async fn authorize_admin_request(
     }
     // Capture the requested incarnation before an asynchronous policy check.
     let profile_capture = capture_profile_operation(kernel, context, kind);
-    let mount_revoke_requester = capture_mount_revoke_requester(kernel, context, kind);
+    let mount_requester = capture_mount_requester(kernel, context, kind);
     let mut authorization = match admit_management_request(
         kernel,
         context.caller,
-        mount_revoke_requester
+        mount_requester
             .and_then(|requester| requester.0)
             .or(context.expected_uid),
         context.device,
@@ -183,7 +187,7 @@ pub(super) async fn authorize_admin_request(
         },
     };
 
-    authorization.mount_revoke_requester = mount_revoke_requester;
+    authorization.mount_requester = mount_requester;
     match profile_capture {
         Ok(ProfileCapture::Other) => {},
         Ok(ProfileCapture::Enabled(target)) => authorization.profile_state_target = Some(target),

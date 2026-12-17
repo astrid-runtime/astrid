@@ -465,14 +465,32 @@ pub(crate) fn lease_status(
     .ok_or_else(|| STALE_LEASE.to_owned())
 }
 
-/// Flush one lease's authoritative owner store.
+/// Flush one lease from the current test requester.
+#[cfg(test)]
 pub(crate) async fn sync_lease(
     kernel: &Kernel,
     caller: &PrincipalId,
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<StorageMountId, String> {
-    let state = owned_lease(kernel, caller, allow_cross_owner, mount_id)?;
+    let requester = kernel.principal_directory.uid_for(caller).ok();
+    sync_admitted_lease(kernel, caller, requester, allow_cross_owner, mount_id).await
+}
+
+/// Flush one lease selected while the captured requester binding is current.
+pub(crate) async fn sync_admitted_lease(
+    kernel: &Kernel,
+    caller: &PrincipalId,
+    requester: Option<astrid_core::PrincipalUid>,
+    allow_cross_owner: bool,
+    mount_id: StorageMountId,
+) -> Result<StorageMountId, String> {
+    let state = lease_authority::require_live_entry(
+        select_admitted_lease(kernel, caller, requester, allow_cross_owner, mount_id),
+        || format!("storage mount lease {mount_id} was not found"),
+        STALE_LEASE.to_owned(),
+        |lease: &Arc<StorageMountLeaseState>| lease.is_live(),
+    )?;
     let callback = state
         .accept_callback()
         .ok_or_else(|| STALE_LEASE.to_owned())?;
@@ -598,12 +616,7 @@ pub(crate) async fn revoke_admitted_lease(
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<MountRevocation, String> {
-    let state = kernel
-        .principal_directory
-        .with_captured_alias(caller, requester, |observed| {
-            select_lease(kernel, || observed, allow_cross_owner, mount_id)
-        })
-        .ok_or_else(|| "storage mount requester changed during authorization".to_owned())?;
+    let state = select_admitted_lease(kernel, caller, requester, allow_cross_owner, mount_id);
     let state = lease_authority::retirement::seal_retirement_target(
         state,
         || format!("storage mount lease {mount_id} was not found"),
@@ -676,6 +689,21 @@ fn lookup_lease(
         allow_cross_owner,
         mount_id,
     )
+}
+
+fn select_admitted_lease(
+    kernel: &Kernel,
+    caller: &PrincipalId,
+    requester: Option<astrid_core::PrincipalUid>,
+    allow_cross_owner: bool,
+    mount_id: StorageMountId,
+) -> Result<Option<Arc<StorageMountLeaseState>>, String> {
+    kernel
+        .principal_directory
+        .with_captured_alias(caller, requester, |observed| {
+            select_lease(kernel, || observed, allow_cross_owner, mount_id)
+        })
+        .ok_or_else(|| "storage mount requester changed during authorization".to_owned())?
 }
 
 fn select_lease(

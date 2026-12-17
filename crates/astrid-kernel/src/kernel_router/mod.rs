@@ -791,14 +791,14 @@ enum DeviceRevocation {
 
 /// Captured storage identity, including a profile-only operator.
 #[derive(Clone, Copy, Debug)]
-struct MountRevokeRequester(Option<astrid_core::PrincipalUid>);
+struct MountRequester(Option<astrid_core::PrincipalUid>);
 
 /// Authorization inputs pinned at the request's policy decision point.
 #[derive(Debug)]
 struct AuthorizedRequest {
     principal: PrincipalId,
     expected_uid: Option<astrid_core::identity::PrincipalUid>,
-    mount_revoke_requester: Option<MountRevokeRequester>,
+    mount_requester: Option<MountRequester>,
     effect_target: Option<(PrincipalId, astrid_core::PrincipalUid)>,
     device_revocation: Option<DeviceRevocation>,
     profile_state_target: Option<admin::profile_state::ProfileStateTarget>,
@@ -927,7 +927,7 @@ fn authorize_with(
         effect_target: None,
         device_revocation: None,
         profile_state_target: None,
-        mount_revoke_requester: None,
+        mount_requester: None,
         profile_modify_target: None,
         profile,
         groups,
