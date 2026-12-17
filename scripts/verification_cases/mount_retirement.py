@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount watermark decoder uses the namespace bytes as the sequence",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "    let sequence = read_watermark_u64_be(vstd::slice::slice_subrange(bytes, 8, 16));",
+                "    let sequence = read_watermark_u64_be(vstd::slice::slice_subrange(bytes, 0, 8));",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
