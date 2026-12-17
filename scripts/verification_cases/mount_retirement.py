@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount watermark recovery asks for a different control key",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                '    let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");',
+                '    let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v2");',
+            ),
+        ),
+        (
             "mount watermark decoder uses the namespace bytes as the sequence",
             Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
             lambda text: replace_once(
@@ -21,8 +30,8 @@ def defects():
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(
                 text,
-                "    read(root)\n}",
-                "    read(crate::RootState { generation: crate::RootGeneration::new(0), ..root })\n}",
+                "decode_recovered_mount_row(read(root, key), absent, malformed)",
+                "decode_recovered_mount_row(read(crate::RootState { generation: crate::RootGeneration::new(0), ..root }, key), absent, malformed)",
             ),
         ),
         (

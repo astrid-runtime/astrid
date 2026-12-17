@@ -142,12 +142,16 @@ proof fn recovered_mount_watermark_covers_acknowledged_row(
 
 // Carry the exact owner's installed root into the row read. The reader
 // supplies the projection and decoding contract for that root and key.
+spec fn mount_watermark_address() -> Seq<u8> {
+    b"system:control:mount-watermark"@ + seq![0u8] + b"sequence-v1"@
+}
+
 fn read_recovered_mount_watermark<P: Ord, E, Read>(
-    recovered: &crate::hosted_recovered_roots::Loaded<P>,
-    system: &P, missing: E, read: Read,
-    Ghost(history_rows): Ghost<Map<crate::RootState, MountWatermark>>,
+    recovered: &crate::hosted_recovered_roots::Loaded<P>, system: &P,
+    missing: E, absent: E, malformed: E, read: Read,
+    Ghost(history_rows): Ghost<Map<crate::RootState, Seq<u8>>>,
 ) -> (out: Result<MountWatermark, E>)
-    where Read: FnOnce(crate::RootState) -> Result<MountWatermark, E>,
+    where Read: FnOnce(crate::RootState, Vec<u8>) -> Result<Option<Vec<u8>>, E>,
     requires
         vstd::std_specs::btree::btree_map_inv(&recovered.roots),
         vstd::laws_cmp::obeys_cmp::<P>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<P>(),
@@ -157,19 +161,26 @@ fn read_recovered_mount_watermark<P: Ord, E, Read>(
         recovered.history@.contains_key(*system) ==> {
             let root = recovered.history@[*system].0;
             &&& history_rows.contains_key(root)
-            &&& read.requires((root,))
-            &&& forall|row: MountWatermark| #[trigger] read.ensures((root,), Ok(row))
-                ==> row == history_rows[root]
+            &&& forall|key: Vec<u8>| key@ == mount_watermark_address()
+                ==> #[trigger] read.requires((root, key))
+            &&& forall|key: Vec<u8>, row: Vec<u8>|
+                key@ == mount_watermark_address()
+                && #[trigger] read.ensures((root, key), Ok(Some(row)))
+                ==> row@ == history_rows[root]
         },
     ensures
         !recovered.history@.contains_key(*system) ==> out == Err(missing),
         out matches Ok(value) ==> {
             &&& recovered.history@.contains_key(*system)
-            &&& value == history_rows[recovered.history@[*system].0]
+            &&& crate::mount_watermark_codec::decoded_mount_watermark(
+                history_rows[recovered.history@[*system].0],
+            ) == Some((value.namespace, value.sequence))
         },
 {
     let root = *recovered.roots.get(system).ok_or(missing)?;
-    read(root)
+    let key = crate::encoding::composite(b"system:control:mount-watermark", b"sequence-v1");
+    assert(key@ == mount_watermark_address());
+    decode_recovered_mount_row(read(root, key), absent, malformed)
 }
 
 fn reserve_observed_mount_watermark<E, Commit>(
