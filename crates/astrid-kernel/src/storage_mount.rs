@@ -44,7 +44,12 @@ mod listener_preparation;
 use listener_preparation::bind_private_listener;
 mod lease_authority;
 use lease_authority::callback::{Issued, prepare_worker};
-use lease_authority::retirement::{RegistryObservation, SealedLease};
+mod drain;
+#[cfg(all(test, any(unix, windows)))]
+use drain::{
+    MountDrain, observe_mount_listener_exit, remove_retired_lease, wait_for_mount_listener_exit,
+};
+use drain::{drain_retired_lease, retire_lease};
 use lease_authority::worker::Queued;
 use lease_authority::{
     LeaseAuthority, LeaseTarget, resolve_owner,
@@ -777,180 +782,6 @@ pub(crate) use lease_authority::shutdown::projection_cleanup_result;
 
 #[cfg(windows)]
 mod endpoint_retirement;
-
-async fn retire_lease(
-    kernel: Option<&Kernel>,
-    state: &Arc<StorageMountLeaseState>,
-) -> Result<MountRevocation, String> {
-    let sealed = SealedLease::seal(state, |lease| lease.seal_callbacks());
-    drain_retired_lease(kernel, sealed).await
-}
-
-async fn drain_retired_lease(
-    kernel: Option<&Kernel>,
-    sealed: SealedLease<impl std::borrow::Borrow<Arc<StorageMountLeaseState>>>,
-) -> Result<MountRevocation, String> {
-    let lease = sealed.into_lease();
-    let state = lease.borrow();
-    // A callback waiting for the mutation lock still owns its lease permit.
-    // Drain without either the mutation lock or the issue reservation lock.
-    let callbacks = state.callbacks.close_and_drain().await;
-    #[cfg(any(unix, windows))]
-    let (listener, connections) = {
-        let listener = wait_for_mount_listener_exit(state.as_ref()).await;
-        let connections = state.connections.close_and_drain().await;
-        (listener, connections)
-    };
-    #[cfg(windows)]
-    let endpoint = {
-        let (selected, probe) = lease_authority::retirement::select_endpoint_probe(
-            state.as_ref(),
-            |lease: &StorageMountLeaseState| lease.callback_path.clone(),
-            |path| async move { endpoint_retirement::wait_until_absent(&path).await },
-        );
-        let observed = probe.await.map_err(|error| {
-            format!(
-                "wait for storage mount {} endpoint: {error}",
-                selected.issued.scope.id
-            )
-        });
-        lease_authority::retirement::endpoint_observed(observed, selected)?
-    };
-    remove_retired_lease(
-        kernel,
-        state,
-        MountDrain {
-            #[cfg(windows)]
-            endpoint,
-            callbacks,
-            #[cfg(any(unix, windows))]
-            listener,
-            #[cfg(any(unix, windows))]
-            connections,
-        },
-    )
-}
-
-#[cfg(any(unix, windows))]
-async fn wait_for_mount_listener_exit(state: &StorageMountLeaseState) -> &StorageMountLeaseState {
-    let (state, receiver) = lease_authority::retirement::select_listener_exit(
-        state,
-        |lease: &StorageMountLeaseState| lease.listener_exit.clone(),
-    );
-    observe_mount_listener_exit(state, receiver).await
-}
-
-#[cfg(any(unix, windows))]
-async fn observe_mount_listener_exit<L>(lease: L, mut exit: watch::Receiver<()>) -> L {
-    // Only sender closure witnesses listener exit. Values carry no evidence.
-    let observation = exit.wait_for(|()| false).await.map_err(|_| ());
-    lease_authority::retirement::observe_listener_exit(lease, &observation)
-        .expect("a false listener exit predicate cannot observe a successful value")
-}
-
-struct MountDrain<'a> {
-    #[cfg(windows)]
-    endpoint: &'a StorageMountLeaseState,
-    callbacks: crate::runtime_work::DrainedWork<'a>,
-    #[cfg(any(unix, windows))]
-    listener: &'a StorageMountLeaseState,
-    #[cfg(any(unix, windows))]
-    connections: crate::runtime_work::DrainedWork<'a>,
-}
-
-impl MountDrain<'_> {
-    fn acknowledge(
-        self,
-        state: &Arc<StorageMountLeaseState>,
-    ) -> Option<(StorageMountId, &Arc<StorageMountLeaseState>)> {
-        let subject = (state.issued.scope.id, state);
-        #[cfg(any(unix, windows))]
-        {
-            #[cfg(windows)]
-            let endpoint_matches = std::ptr::eq(self.endpoint, state.as_ref());
-            #[cfg(unix)]
-            let endpoint_matches = true;
-            lease_authority::retirement::acknowledge_listener_drain(
-                std::ptr::eq(self.listener, state.as_ref()),
-                endpoint_matches,
-                subject,
-                |subject| {
-                    self.connections.acknowledge_matching(
-                        &state.connections,
-                        self.callbacks,
-                        &state.callbacks,
-                        subject,
-                    )
-                },
-            )
-        }
-        #[cfg(not(any(unix, windows)))]
-        Some(self.callbacks.acknowledge(&state.callbacks, subject))
-    }
-}
-
-fn remove_retired_lease(
-    kernel: Option<&Kernel>,
-    state: &Arc<StorageMountLeaseState>,
-    drained: MountDrain<'_>,
-) -> Result<MountRevocation, String> {
-    lease_authority::retirement::retire_after_drain(
-        drained.acknowledge(state),
-        || "mount retirement received drain evidence for another lease".to_owned(),
-        |(id, selected)| remove_drained_lease(kernel, id, selected),
-    )
-}
-
-fn remove_drained_lease(
-    kernel: Option<&Kernel>,
-    id: StorageMountId,
-    state: &Arc<StorageMountLeaseState>,
-) -> Result<MountRevocation, String> {
-    // Keep path cleanup ordered against reserving the same mount ID again.
-    let _issues = kernel.map(|kernel| kernel.pending_mount_issues.lock());
-    let observation = match kernel {
-        None => RegistryObservation::Selected,
-        Some(kernel) => {
-            let current = kernel.storage_mounts.get(&id);
-            RegistryObservation::observe(
-                current.as_ref().map(dashmap::mapref::one::Ref::value),
-                &state,
-                |left, right| Arc::ptr_eq(left, right),
-            )
-        },
-    };
-    lease_authority::retirement::cleanup_and_acknowledge(
-        id,
-        state,
-        observation,
-        format!("storage mount {id} was replaced during retirement"),
-        |retired| {
-            lease_authority::retirement::remove_selected_paths(
-                retired,
-                |lease| (lease.resource_path.as_path(), lease.callback_path.as_path()),
-                remove_mount_resources,
-            )
-            .map_err(|error| format!("clean up storage mount {id}: {error}"))
-        },
-        |id, retired| {
-            let Some(kernel) = kernel else {
-                return Ok(());
-            };
-            lease_authority::retirement::confirm_registry_removal(
-                id,
-                retired,
-                |key, selected| {
-                    kernel
-                        .storage_mounts
-                        .remove_if(key, |_, current| Arc::ptr_eq(current, selected))
-                        .is_some()
-                },
-                || format!("storage mount {id} removal was not confirmed"),
-            )
-        },
-    )
-    .map(|mount_id| MountRevocation { mount_id })
-}
 
 #[cfg(test)]
 async fn pause_worker_for_test(gate: &std::sync::Mutex<Option<Arc<WorkerTestGate>>>) {

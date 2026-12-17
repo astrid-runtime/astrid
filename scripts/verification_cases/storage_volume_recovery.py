@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from . import storage_volume_footer
 from .common import replace_once
 
 
@@ -978,39 +979,4 @@ def consumer_defects():
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
         lambda s: replace_once(s, "        start:offset,", "        start:0,"),
     )
-    yield (
-        "volume footer decodes a checkpoint at a different offset",
-        footer,
-        lambda s: replace_once(s, "    let value=decode(boundary.checkpoint,header,payload)?;",
-                               "    let value=decode(boundary.end,header,payload)?;"),
-    )
-    for label, old, new in [
-        ("position", " || boundary.end!=offset", ""),
-        ("checkpoint extent", " || boundary.checkpoint>=boundary.end", ""),
-        ("checksum", "footer[32..]!=digest || ", ""),
-        ("published frontier sequence", "write(sink,&Boundary {checkpoint,end,sequence},hash)", "write(sink,&Boundary {checkpoint,end,sequence:0},hash)"),
-        ("write position", "sink.seek_to(boundary.end)?;", "sink.seek_to(0)?;"),
-        ("written checksum", "let result=sink.write_bytes(&digest);", "let result=sink.write_bytes(&prefix);"),
-        ("flush failure", "flush(backing)?;", "let _=flush(backing);"),
-        ("read offset", "let bytes=read_at(offset)?;", "let bytes=read_at(0)?;"),
-        ("tail sequence", "if observed!=previous.saturating_add(1) {\n        return Err(TailError::Sequence);", "if observed<previous.saturating_add(1) {\n        return Err(TailError::Sequence);"),
-        ("tail extent", "if end>limit {", "if end<limit {"),
-        ("tail snapshot refusal", "Some(bytes) if commits && !bytes.is_empty()", "Some(bytes) if !commits && !bytes.is_empty()"),
-    ]:
-        yield (
-            f"hosted volume footer loses {label}", footer,
-            lambda s, a=old, b=new: replace_once(s, a, b),
-        )
-    yield (
-        "hosted volume tail erases the verification provenance",
-        Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
-        lambda s: replace_once(s, "Ok((receipt,payload))=>verify.ensures((record,),Ok(receipt)) && load.ensures",
-                               "Ok((receipt,payload))=>load.ensures"),
-        Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
-    )
-    yield (
-        "hosted volume tail publishes its predecessor without applying the record",
-        Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
-        lambda s: replace_once(s, "let result=match apply(state,record,receipt,payload) {\n        Ok(result)=>result, Err(error)=>return Err(AuthenticatedReplayError::Apply(error)),\n    };",
-                               "let result=state;"),
-    )
+    yield from storage_volume_footer.consumer_defects()
