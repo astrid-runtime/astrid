@@ -9,7 +9,7 @@ use std::io::{self, Seek, SeekFrom, Write};
 use super::{
     CheckpointFormat, MAX_REGION_NAME_BYTES, METADATA_TRANSACTION_REGION, Operation,
     RECORD_FIXED_BYTES, RECORD_MAGIC, RegionState, VOLUME_MAGIC, VolumeRegion, invalid_transition,
-    metadata_apply_error, metadata_decode_error, metadata_replay, truncate_extents,
+    metadata_apply_error, metadata_decode_error, metadata_replay, truncate_region,
 };
 
 mod index;
@@ -408,12 +408,7 @@ fn apply_record(
             }
             let region_state = region_create::select_recovered_region(regions, &header.name)
                 .ok_or_else(|| invalid_transition("truncate before create"))?;
-            truncate_extents(&mut region_state.extents, header.logical_offset);
-            region_state.base_limit = super::reclaim_region::truncate_base(
-                region_state.base_limit,
-                header.logical_offset,
-            );
-            region_state.length = header.logical_offset;
+            truncate_region(region_state, header.logical_offset);
         },
         Operation::Remove => {
             if payload.is_some_and(|payload| !payload.is_empty())

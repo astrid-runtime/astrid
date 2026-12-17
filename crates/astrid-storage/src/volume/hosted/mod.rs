@@ -538,9 +538,7 @@ impl AstridVolume for HostedFileVolume {
             .regions
             .get_mut(region)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, region.as_str()))?;
-        truncate_extents(&mut region_state.extents, length);
-        region_state.base_limit = reclaim_region::truncate_base(region_state.base_limit, length);
-        region_state.length = length;
+        truncate_region(region_state, length);
         Ok(())
     }
 
@@ -841,7 +839,21 @@ fn collect_overwrite_extents(
     overlapping
 }
 
+fn truncate_region(state: &mut RegionState, length: u64) {
+    let affected = collect_truncated_extents(&state.extents, length);
+    reclaim_region::install_truncate(state, &affected, length);
+}
+
+#[cfg(test)]
 fn truncate_extents(extents: &mut BTreeMap<u64, Extent>, length: u64) {
+    let affected = collect_truncated_extents(extents, length);
+    reclaim_region::truncate_selected(extents, &affected, length);
+}
+
+fn collect_truncated_extents(
+    extents: &BTreeMap<u64, Extent>,
+    length: u64,
+) -> Vec<reclaim_region::ReadExtent> {
     let first = mutation_start(extents, length);
     let mut affected = Vec::new();
     for (start, extent) in extents.range(first..) {
@@ -856,7 +868,7 @@ fn truncate_extents(extents: &mut BTreeMap<u64, Extent>, length: u64) {
             length,
         );
     }
-    reclaim_region::truncate_selected(extents, &affected, length);
+    affected
 }
 
 fn mutation_start(extents: &BTreeMap<u64, Extent>, offset: u64) -> u64 {

@@ -6,6 +6,11 @@ use vstd::prelude::*;
 #[path = "reclaim_region/overlay_replay.rs"]
 mod overlay_replay;
 
+#[path = "reclaim_region/state_update.rs"]
+mod state_update;
+
+pub(super) use state_update::{install_recovered_overlay, install_truncate};
+
 verus! {
 
 /// Complete publication only after the active name is durable and cleanup succeeds.
@@ -243,23 +248,6 @@ pub(super) open spec fn recovered_overlay<Page>(
         .insert(write.start,Extent{logical_end:write.stop,physical_offset:write.physical})
     &&& after.length==length
     &&& after.root==before.root && after.base_limit==before.base_limit
-}
-
-/// Apply the selected overwrite and its checked resulting length together.
-pub(super) fn install_recovered_overlay<Page>(
-    state:&mut RegionState<Page>,selected:&[ReadExtent],write:ReadExtent,length:u64,
-)
-    requires vstd::std_specs::btree::btree_map_inv(&old(state).extents),
-        vstd::laws_cmp::obeys_cmp::<u64>(), vstd::laws_cmp::obeys_cmp_concrete_eq::<u64>(),
-        write.start<write.stop,
-        length==if old(state).length>write.stop {old(state).length} else {write.stop},
-        forall|i:int| 0<=i<selected.len() ==> (#[trigger] selected@[i]).start<write.stop
-            && write.start<selected@[i].stop,
-    ensures vstd::std_specs::btree::btree_map_inv(&final(state).extents),
-        recovered_overlay(*old(state),*final(state),selected@,write,length),
-{
-    install_overlay(&mut state.extents,selected,write);
-    state.length=length;
 }
 
 pub(super) open spec fn covers(row:ReadExtent,at:int) -> bool {

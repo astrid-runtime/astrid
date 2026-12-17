@@ -806,8 +806,13 @@ def consumer_defects():
                                "        after_right==before_right,"),
     )
     yield (
+        "volume truncate state update keeps the old base visibility",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/state_update.rs"),
+        lambda s: replace_once(s, "    state.base_limit=truncate_base(state.base_limit,length);\n", ""),
+    )
+    yield (
         "volume recovered overwrite stores a length that drops earlier data",
-        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/state_update.rs"),
         lambda s: replace_once(s, "install_overlay(&mut state.extents,selected,write);\n    state.length=length;",
                                "install_overlay(&mut state.extents,selected,write);\n    state.length=write.stop;"),
     )
