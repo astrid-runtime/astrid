@@ -35,7 +35,8 @@ def consumer_defects():
     yield (
         "volume truncate misses the extent crossing the new end",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
-        lambda s: replace_once(s, "    start>=length || stop>length\n", "    start>=length && stop>length\n"),
+        lambda s: replace_once(s, "    if row.start>=length || row.stop>length {\n",
+                               "    if row.start>=length {\n"),
     )
     yield (
         "volume truncate keeps a selected suffix entry",
@@ -777,6 +778,12 @@ def consumer_defects():
         Path("crates/astrid-storage/src/volume/metadata_mutation.rs"),
         lambda s: replace_once(s, "            1=>Some(Self::Rename {source,destination}),",
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
+    )
+    yield (
+        "volume truncate filter drops extents starting after the new end",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region.rs"),
+        lambda s: replace_once(s, "if row.start>=length || row.stop>length {\n        rows.push(row);",
+                               "if row.start<length && row.stop>length {\n        rows.push(row);"),
     )
     yield (
         "volume truncate scan excludes its overlapping predecessor",

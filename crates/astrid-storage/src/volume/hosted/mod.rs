@@ -831,18 +831,19 @@ fn overlay_extent(extents: &mut BTreeMap<u64, Extent>, start: u64, end: u64, phy
 
 fn truncate_extents(extents: &mut BTreeMap<u64, Extent>, length: u64) {
     let first = mutation_start(extents, length);
-    let affected = extents
-        .range(first..)
-        .inspect(|_| record_mutation_extent_visit())
-        .filter(|(start, extent)| {
-            reclaim_region::truncate_affects(**start, extent.logical_end, length)
-        })
-        .map(|(start, extent)| reclaim_region::ReadExtent {
-            start: *start,
-            stop: extent.logical_end,
-            physical: extent.physical_offset,
-        })
-        .collect::<Vec<_>>();
+    let mut affected = Vec::new();
+    for (start, extent) in extents.range(first..) {
+        record_mutation_extent_visit();
+        reclaim_region::push_truncate(
+            &mut affected,
+            reclaim_region::ReadExtent {
+                start: *start,
+                stop: extent.logical_end,
+                physical: extent.physical_offset,
+            },
+            length,
+        );
+    }
     reclaim_region::truncate_selected(extents, &affected, length);
 }
 

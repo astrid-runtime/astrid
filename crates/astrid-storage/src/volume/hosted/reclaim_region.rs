@@ -80,10 +80,13 @@ pub(super) struct ReadExtent {
     pub(super) physical:u64,
 }
 
-pub(super) fn truncate_affects(start:u64,stop:u64,length:u64) -> (affected:bool)
-    ensures affected==(start>=length || stop>length),
+/// Retain exactly the observed extents affected by the new logical end.
+pub(super) fn push_truncate(rows:&mut Vec<ReadExtent>,row:ReadExtent,length:u64)
+    ensures final(rows)@==if row.start>=length || row.stop>length {old(rows)@.push(row)} else {old(rows)@},
 {
-    start>=length || stop>length
+    if row.start>=length || row.stop>length {
+        rows.push(row);
+    }
 }
 
 /// The predecessor bound admits all affected rows from a nonoverlapping map.

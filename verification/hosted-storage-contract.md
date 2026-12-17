@@ -58,7 +58,8 @@ rows and covers all affected extents. The retained extents keep their
 physical offsets, and the new logical length cannot increase the existing
 paged base visibility. The truncate selection theorem derives scan
 coverage and source fidelity from the inclusive native suffix projection
-and the affected-row filter. In particular, it includes the predecessor
+and the affected-row filter. The native scan and the verified fold now
+share the same checked selection step. It includes the predecessor
 when that extent crosses the new logical end. The committed-prefix trace theorem now carries a specified state relation
 through consecutive replay steps. With matching record observations and
 per-step preservation of that relation, both traces end at the same

@@ -1,6 +1,6 @@
 //! Extent selection and namespace agreement during journal replay.
 use super::{
-    Extent, ReadExtent, RegionState, overlap_in_scan, push_overlap, replaced_prefix,
+    Extent, ReadExtent, RegionState, overlap_in_scan, push_overlap, push_truncate, replaced_prefix,
     truncate_in_scan, truncate_map_key, truncated_prefix,
 };
 use vstd::prelude::*;
@@ -310,6 +310,33 @@ fn collect_overlay_observations(observed:&[ReadExtent],write:ReadExtent)
             old.lemma_filter_push(row,|r:ReadExtent| r.start<write.stop && write.start<r.stop);
             assert(old.push(row).filter(|r:ReadExtent| r.start<write.stop && write.start<r.stop)
                 =~= selected@);
+        }
+        index=index.saturating_add(1);
+    }
+    assert(observed@.take(index as int) =~= observed@);
+    selected
+}
+
+/// Fold the same selection step as native truncation over a supplied suffix.
+fn collect_truncate_observations(observed:&[ReadExtent],length:u64) -> (out:Vec<ReadExtent>)
+    ensures out@==observed@.filter(|row:ReadExtent| row.start>=length || row.stop>length),
+{
+    let mut selected=Vec::new();
+    let mut index=0usize;
+    while index<observed.len()
+        invariant index<=observed.len(),
+            selected@==observed@.take(index as int).filter(
+                |row:ReadExtent| row.start>=length || row.stop>length),
+        decreases observed.len()-index,
+    {
+        let row=observed[index];
+        push_truncate(&mut selected,row,length);
+        proof {
+            let old=observed@.take(index as int);
+            let affected=|r:ReadExtent| r.start>=length || r.stop>length;
+            assert(observed@.take(index as int+1) =~= old.push(row));
+            old.lemma_filter_push(row,affected);
+            assert(old.push(row).filter(affected) =~= selected@);
         }
         index=index.saturating_add(1);
     }
