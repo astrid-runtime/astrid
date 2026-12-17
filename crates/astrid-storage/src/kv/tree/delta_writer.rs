@@ -18,7 +18,7 @@ use vstd::prelude::*;
 use vstd::{
     laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq},
     laws_eq::obeys_concrete_eq,
-    std_specs::btree::btree_map_inv,
+    std_specs::{btree::btree_map_inv, iter::IteratorSpec},
 };
 
 verus! {
@@ -89,6 +89,111 @@ pub(super) struct DeltaPredecessor {
     pub(super) head: Option<ObjectId>,
     pub(super) depth: u64,
     pub(super) bytes: u64,
+}
+
+pub(super) type RebaseBatch = (Vec<Mutation>, NodeTotals);
+
+#[derive(Clone,Copy)]
+pub(super) struct RebaseHead {
+    pub(super) id: ObjectId,
+    pub(super) depth: u64,
+    pub(super) bytes: u64,
+    pub(super) totals: NodeTotals,
+}
+
+pub(super) open spec fn ordered_rebase<S,E,Step:Fn(S,RebaseHead,RebaseBatch)->Result<(S,ObjectId),E>>(
+    states:Seq<S>, heads:Seq<RebaseHead>, batches:Seq<RebaseBatch>, step:Step,
+) -> bool {
+    &&& states.len() == heads.len() && heads.len() == batches.len()+1
+    &&& forall|i:int| 0 <= i < batches.len() ==> {
+        let next = #[trigger] heads[i+1];
+        let rows = batches[i].0;
+        &&& step.ensures((states[i],heads[i],batches[i]),Ok((states[i+1],next.id)))
+        &&& next.depth == heads[i].depth + 1
+        &&& next.bytes == heads[i].bytes + delta_batch::usage(rows@,rows@.len()).0
+        &&& next.totals == batches[i].1
+    }
+}
+
+/// Follow the complete decoded tail in order from the newly staged checkpoint.
+pub(super) fn rebase<S,E,Step,Overflow>(
+    initial:S, checkpoint:ObjectId, totals:NodeTotals, batches:Vec<RebaseBatch>,
+    step:Step, overflow:Overflow,
+) -> (out:Result<(S,RebaseHead),E>)
+    where Step:Fn(S,RebaseHead,RebaseBatch)->Result<(S,ObjectId),E>,
+        Overflow:Fn()->E,
+    requires forall|s:S,h:RebaseHead,b:RebaseBatch| #[trigger] step.requires((s,h,b)),
+        overflow.requires(()),
+    ensures out matches Ok((last,final_head)) ==> exists|states:Seq<S>,heads:Seq<RebaseHead>|
+        #[trigger] ordered_rebase(states,heads,batches@,step)
+        && states.first() == initial && states.last() == last
+        && heads.first() == (RebaseHead {id:checkpoint,depth:0,bytes:0,totals})
+        && heads.last() == final_head,
+{
+    let mut state = initial;
+    let mut head = RebaseHead {id:checkpoint,depth:0,bytes:0,totals};
+    let ghost mut states = seq![state];
+    let ghost mut heads = seq![head];
+    let mut iter = batches.into_iter();
+    let ghost mut n:int = 0;
+    loop
+        invariant
+            0 <= n <= batches@.len(), iter.remaining() == batches@.skip(n),
+            ordered_rebase(states,heads,batches@.take(n),step),
+            states.first() == initial && states.last() == state,
+            heads.first() == (RebaseHead {id:checkpoint,depth:0,bytes:0,totals}) && heads.last() == head,
+            forall|s:S,h:RebaseHead,b:RebaseBatch| #[trigger] step.requires((s,h,b)),
+            overflow.requires(()),
+        decreases batches@.len()-n,
+    {
+        let Some(batch) = iter.next() else {
+            assert(n == batches@.len());
+            assert(batches@.take(n) =~= batches@);
+            assert(ordered_rebase(states,heads,batches@,step));
+            assert(exists|finished:Seq<S>, chain:Seq<RebaseHead>|
+                #[trigger] ordered_rebase(finished,chain,batches@,step)
+                && finished.first() == initial && finished.last() == state
+                && chain.first() == (RebaseHead {id:checkpoint,depth:0,bytes:0,totals})
+                && chain.last() == head);
+            return Ok((state,head));
+        };
+        let ghost prior = head;
+        let ghost rows = batch.0@;
+        let measured = delta_batch::measure(&batch.0);
+        let totals = batch.1;
+        let (new_state,id) = step(state,head,batch)?;
+        let depth = head.depth.checked_add(1).ok_or_else(&overflow)?;
+        let charge = measured.ok_or_else(&overflow)?.0;
+        let bytes = head.bytes.checked_add(charge).ok_or_else(&overflow)?;
+        head = RebaseHead {id,depth,bytes,totals};
+        proof {
+            assert(batch == batches@[n]);
+            assert(step.ensures((states.last(),prior,batches@[n]),Ok((new_state,id))));
+            let earlier_heads = heads;
+            let earlier_states = states;
+            heads = heads.push(head);
+            states = states.push(new_state);
+            assert forall|i:int| 0 <= i < n+1 implies {
+                let next = #[trigger] heads[i+1];
+                let b = batches@.take(n+1)[i];
+                &&& step.ensures((states[i],heads[i],b),Ok((states[i+1],next.id)))
+                &&& next.depth == heads[i].depth+1
+                &&& next.bytes == heads[i].bytes+delta_batch::usage(b.0@,b.0@.len()).0
+                &&& next.totals == b.1
+            } by {
+                assert(batches@.take(n+1)[i] == batches@[i]);
+                if i < n {
+                    assert(batches@.take(n)[i] == batches@[i]);
+                    assert(heads[i+1] == earlier_heads[i+1]);
+                    assert(states[i+1] == earlier_states[i+1]);
+                } else {
+                    assert(rows == batches@[n].0@);
+                }
+            }
+            n = n+1;
+        }
+        state = new_state;
+    }
 }
 
 pub(super) enum StageError { Encode(EncodeError), Collision(ObjectId) }

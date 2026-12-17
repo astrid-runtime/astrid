@@ -8,6 +8,7 @@ use crate::storage_model::{ModelError, ObjectId, ObjectRecord};
 
 use super::FORMAT_VERSION;
 use super::delta::{Head, Projection, decode_head, mutation_payload_bytes};
+use super::delta_writer::{self, DeltaPredecessor, RebaseBatch, RebaseHead, StageError};
 use super::header::TreeHeader;
 use super::node::{
     ChildPointer, INLINE_VALUE_MAX, LeafEntry, NODE_MAX_ENTRIES, NODE_MAX_RETAINED_BYTES, Node,
@@ -398,55 +399,57 @@ where
         }
         tail.reverse();
 
-        let mut head = self.stage_checkpoint(tree, checkpoint_totals)?;
-        let mut overlay = super::overlay::OverlayMap::default();
-        let mut depth = 0_u64;
-        let mut delta_bytes = 0_u64;
-        let mut totals = checkpoint_totals;
-        for (mutations, declared_totals) in tail {
-            use super::delta_writer::{self, DeltaPredecessor, StageError};
-            let identity_session = self.identity_session;
-            let engine = self.engine;
-            head = delta_writer::stage_rebased(
-                &mut self.records,
-                FORMAT_VERSION,
-                &DeltaPredecessor {
-                    head: Some(head),
-                    depth,
-                    bytes: delta_bytes,
-                },
-                &mutations,
-                declared_totals,
-                |record| match identity_session {
-                    Some(session) => session.identify(record),
-                    None => engine.identify_kv_object(record),
-                },
-            )
-            .map_err(|error| match error {
-                StageError::Encode(cause) => super::delta::delta_encode_error(&cause),
-                StageError::Collision(id) => map_engine(&ModelError::ObjectCollision(id).into()),
-            })?;
-            depth = depth.checked_add(1).ok_or_else(arithmetic_overflow)?;
-            delta_bytes = delta_bytes
-                .checked_add(mutation_payload_bytes(&mutations)?)
-                .ok_or_else(arithmetic_overflow)?;
-            for mutation in mutations {
-                let value = mutation
-                    .value
-                    .as_ref()
-                    .map(|value| self.value_bytes(value))
-                    .transpose()?;
-                overlay.insert(mutation.key, value);
-            }
-            totals = declared_totals;
-        }
+        let checkpoint = self.stage_checkpoint(tree, checkpoint_totals)?;
+        let ((_, overlay), head) = delta_writer::rebase(
+            (&mut self, super::overlay::OverlayMap::default()),
+            checkpoint,
+            checkpoint_totals,
+            tail,
+            |(context, mut overlay): (&mut Self, super::overlay::OverlayMap),
+             prior: RebaseHead,
+             (mutations, declared_totals): RebaseBatch| {
+                let identity_session = context.identity_session;
+                let engine = context.engine;
+                let id = delta_writer::stage_rebased(
+                    &mut context.records,
+                    FORMAT_VERSION,
+                    &DeltaPredecessor {
+                        head: Some(prior.id),
+                        depth: prior.depth,
+                        bytes: prior.bytes,
+                    },
+                    &mutations,
+                    declared_totals,
+                    |record| match identity_session {
+                        Some(session) => session.identify(record),
+                        None => engine.identify_kv_object(record),
+                    },
+                )
+                .map_err(|error| match error {
+                    StageError::Encode(cause) => super::delta::delta_encode_error(&cause),
+                    StageError::Collision(id) => {
+                        map_engine(&ModelError::ObjectCollision(id).into())
+                    },
+                })?;
+                for mutation in mutations {
+                    let value = mutation
+                        .value
+                        .as_ref()
+                        .map(|value| context.value_bytes(value))
+                        .transpose()?;
+                    overlay.insert(mutation.key, value);
+                }
+                Ok(((context, overlay), id))
+            },
+            arithmetic_overflow,
+        )?;
         let projection = Projection {
-            head: Some(head),
+            head: Some(head.id),
             tree,
             overlay,
-            depth,
-            delta_bytes,
-            totals,
+            depth: head.depth,
+            delta_bytes: head.bytes,
+            totals: head.totals,
             boundary: Some(certificate).filter(|certificate| certificate.matches_tree(tree)),
         };
         let transaction = self.finish_projection(header, &projection)?;

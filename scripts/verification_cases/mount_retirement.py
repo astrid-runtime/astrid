@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "checkpoint rebase restarts the predecessor chain at every batch",
+            Path("crates/astrid-storage/src/kv/tree/delta_writer.rs"),
+            lambda text: replace_once(
+                text,
+                "        let (new_state,id) = step(state,head,batch)?;",
+                "        let (new_state,id) = step(state,RebaseHead {id:checkpoint,depth:0,bytes:0,totals},batch)?;",
+            ),
+        ),
+        (
             "rebased projection delta loses its predecessor reference",
             Path("crates/astrid-storage/src/kv/tree/delta_writer.rs"),
             lambda text: replace_once(
