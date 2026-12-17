@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "recovered mount issue would publish the retired UUID",
+            Path("verification/hosted_mount_id_history.rs"),
+            lambda text: replace_once(
+                text,
+                "    publish_mount_without_reviving_retired_id(live, retired, issued, allocation, pending)",
+                "    publish_mount_without_reviving_retired_id(live, retired, retired, allocation, pending)",
+            ),
+        ),
+        (
             "native mount issue substitutes an unreserved ID",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(text, "    admit(store, id)", "    admit(store, 0)"),

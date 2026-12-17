@@ -7,10 +7,9 @@ verus! {
 
 broadcast use vstd::std_specs::hash::group_hash_axioms;
 
-// An issued ID is sampled outside this theorem. Native UUID freshness
-// must supply the inequality with the retired ID at each reservation.
+// ID issuance supplies inequality with the retired full-width UUID.
 fn publish_mount_without_reviving_retired_id(
-    live: &mut HashMap<u64, u64>, retired: u64, issued: u64,
+    live: &mut HashMap<u128, u64>, retired: u128, issued: u128,
     allocation: u64, pending: bool,
 ) -> (published: bool)
     requires
@@ -27,7 +26,7 @@ fn publish_mount_without_reviving_retired_id(
 {
     let available = crate::mount_reservation::mount_id_available(
         &issued, pending,
-        |key: &u64| -> (present: bool)
+        |key: &u128| -> (present: bool)
             requires *key == issued,
             ensures present == live@.contains_key(issued),
         { live.contains_key(key) },
@@ -41,7 +40,7 @@ fn publish_mount_without_reviving_retired_id(
 // Repeated unrelated publications preserve the missing row that the
 // recovered registry's sync lookup uses. Holds through skipped issues.
 fn publish_mount_history_without_reviving_retired_id(
-    live: &mut HashMap<u64, u64>, retired: u64, admissions: &[(u64, u64, bool)],
+    live: &mut HashMap<u128, u64>, retired: u128, admissions: &[(u128, u64, bool)],
 )
     requires
         hash_map_inv(old(live)),
@@ -61,6 +60,27 @@ fn publish_mount_history_without_reviving_retired_id(
         publish_mount_without_reviving_retired_id(live, retired, id, allocation, pending);
         i += 1;
     }
+}
+
+// A recovered allocator advances past the retired sequence on every
+// successful issue. Keep the full UUID when intersecting with the live map.
+fn publish_after_recovering_mount_sequence(
+    live: &mut HashMap<u128, u64>, retired: u128, retired_sequence: u64,
+    recovered: u64, next: u64, issued: u128, allocation: u64, pending: bool,
+) -> (published: bool)
+    requires
+        hash_map_inv(old(live)), !old(live)@.contains_key(retired),
+        retired_sequence <= recovered, recovered < next,
+        (retired & 0x3fff_ffff_ffff_ffff) | (((retired >> 64) & 3) << 62)
+            == retired_sequence as u128,
+        (issued & 0x3fff_ffff_ffff_ffff) | (((issued >> 64) & 3) << 62)
+            == next as u128,
+    ensures
+        hash_map_inv(final(live)), !final(live)@.contains_key(retired),
+        published ==> issued != retired && final(live)@.contains_key(issued),
+{
+    assert(issued != retired);
+    publish_mount_without_reviving_retired_id(live, retired, issued, allocation, pending)
 }
 
 }
