@@ -3,6 +3,13 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Reject a WAL on any backing other than the canonical files' backing.
+pub(super) fn validate_wal_backing<E>(matches: bool, mismatch: E) -> (out: Result<(), E>)
+    ensures out == if matches { Ok(()) } else { Err(mismatch) },
+{
+    if matches { Ok(()) } else { Err(mismatch) }
+}
+
 /// Admit a container fence only when all authority files use that backing.
 pub(super) fn validate_authority_backing<E>(
     arena_matches: bool, roots_match: bool, representations_match: bool, mismatch: E,

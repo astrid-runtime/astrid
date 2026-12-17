@@ -61,9 +61,10 @@ fn restart_after_folding_interleaved_owner_generations() {
             engine.lifecycle.as_ref(),
         )
         .unwrap();
-        let _stabilized = engine
-            .fold_pending_wal(&mut inner, representations.as_deref_mut(), &engine.wal)
+        let stabilized = engine
+            .fold_pending_wal(&mut inner, representations.as_deref_mut())
             .unwrap();
+        drop(stabilized);
         drop(representations);
         drop(inner);
         if std::env::var_os(SUCCESSOR).is_some() {

@@ -311,7 +311,7 @@ pub(super) fn retire_live_fold<S,A,R,J,V,Seek>(initial:S,arena:A,representations
 /// Every successful live flush has reset the writer carried through the
 /// four canonical phases and published with the guard returned by that reset.
 fn finish_live_checkpoint<W,G,T,E,A,R,J,V,U,I>(
-    initial:W,arena:A,representations:R,roots:J,volume:V,reset:U,index:I,
+    initial:W,wal_matches:bool,mismatch:E,arena:A,representations:R,roots:J,volume:V,reset:U,index:I,
 ) -> (out:Result<T,E>)
     where A:FnOnce(W)->Result<W,E>,R:FnOnce(W)->Result<W,E>,
         J:FnOnce(W)->Result<W,E>,V:FnOnce(W)->Result<W,E>,
@@ -322,7 +322,8 @@ fn finish_live_checkpoint<W,G,T,E,A,R,J,V,U,I>(
         forall|w:W| #[trigger] volume.requires((w,)),
         forall|w:W| #[trigger] reset.requires((w,)),
         forall|g:&G| #[trigger] index.requires((g,)),
-    ensures out matches Ok(result) ==> (exists|a:W,r:W,j:W,w:W,g:G|
+    ensures !wal_matches ==> out == Err(mismatch),
+    out matches Ok(result) ==> wal_matches && (exists|a:W,r:W,j:W,w:W,g:G|
         #[trigger] arena.ensures((initial,),Ok(a)) &&
         #[trigger] representations.ensures((a,),Ok(r)) &&
         #[trigger] roots.ensures((r,),Ok(j)) &&
@@ -330,6 +331,7 @@ fn finish_live_checkpoint<W,G,T,E,A,R,J,V,U,I>(
         #[trigger] reset.ensures((w,),Ok(g)) &&
         index.ensures((&g,),Ok(result))),
 {
+    crate::durable_explicit_flush::validate_wal_backing(wal_matches,mismatch)?;
     let prepared=barrier::stabilize_fold(initial,arena,representations,roots,volume)?;
     prepared.checkpoint(reset,index)
 }

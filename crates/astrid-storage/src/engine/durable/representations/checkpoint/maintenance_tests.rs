@@ -50,8 +50,8 @@ fn flush_refuses_representation_files_from_another_volume() {
     engine.flush().unwrap();
     other_engine.flush().unwrap();
 
-    engine.inner.lock().representations =
-        other_engine.inner.lock().representations.as_ref().cloned();
+    let unrelated = other_engine.inner.lock().representations.clone();
+    engine.inner.lock().representations = unrelated;
     assert!(matches!(
         engine.flush(),
         Err(DurableError::InvalidRepresentationState(

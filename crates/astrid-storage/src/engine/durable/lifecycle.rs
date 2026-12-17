@@ -16,12 +16,29 @@ use super::{
 #[path = "lifecycle/flush.rs"]
 mod flush;
 
+type WalGuard<'a, P, I, C> = parking_lot::MutexGuard<'a, Option<super::DurableWal<P, I, C>>>;
+
 fn authority_file_matches_volume(file: &File, volume: Option<&Arc<dyn AstridVolume>>) -> bool {
     match (file, volume) {
         (File::Native(_), None) => true,
         (File::Volume(file), Some(volume)) => file.shares_container(volume),
         _ => false,
     }
+}
+
+fn validate_flush_backing(
+    files: &super::DurableFiles,
+    representations: Option<&super::representations::RepresentationStore>,
+    volume: Option<&Arc<dyn AstridVolume>>,
+) -> Result<(), DurableError> {
+    flush::validate_authority_backing(
+        authority_file_matches_volume(&files.arena, volume),
+        authority_file_matches_volume(&files.roots, volume),
+        representations.is_none_or(|store| {
+            store.authority_files_match(|file| authority_file_matches_volume(file, volume))
+        }),
+        DurableError::InvalidRepresentationState("authority files disagree with the engine volume"),
+    )
 }
 
 fn flush_volume(volume: Option<Arc<dyn AstridVolume>>) -> Result<(), DurableError> {
@@ -246,18 +263,10 @@ where
             // Validate the complete backing before staging a representation update.
             // Keep the representation guard through the container barrier.
             let result = (|| {
-                let files = live_files_mut(&mut inner.files)?;
-                flush::validate_authority_backing(
-                    authority_file_matches_volume(&files.arena, volume.as_ref()),
-                    authority_file_matches_volume(&files.roots, volume.as_ref()),
-                    representations.as_deref().is_none_or(|store| {
-                        store.authority_files_match(|file| {
-                            authority_file_matches_volume(file, volume.as_ref())
-                        })
-                    }),
-                    DurableError::InvalidRepresentationState(
-                        "authority files disagree with the engine volume",
-                    ),
+                validate_flush_backing(
+                    live_files_mut(&mut inner.files)?,
+                    representations.as_deref(),
+                    volume.as_ref(),
                 )?;
                 let representation_update =
                     self.append_pending_direct_update(inner, representations.as_deref_mut(), &[])?;
@@ -315,10 +324,9 @@ where
         let mut poison =
             super::checkpoint_worker::PublicationPoison::armed(self.lifecycle.as_ref());
         let result = (|| {
-            let folded = self.fold_pending_wal(inner, representations.as_deref_mut(), &self.wal)?;
+            let folded = self.fold_pending_wal(inner, representations.as_deref_mut())?;
             folded.checkpoint(
-                |wal| {
-                    let mut guard = wal.lock();
+                |mut guard| {
                     guard
                         .as_mut()
                         .ok_or(DurableError::RequiresRecovery)?
@@ -337,12 +345,25 @@ where
         result
     }
 
-    fn fold_pending_wal<W>(
-        &self,
+    fn fold_pending_wal<'a>(
+        &'a self,
         inner: &mut DurableInner<P>,
         mut representations: Option<&mut super::representations::RepresentationStore>,
-        wal: W,
-    ) -> Result<super::recovery_barrier::Prepared<W>, DurableError> {
+    ) -> Result<super::recovery_barrier::Prepared<WalGuard<'a, P, I, C>>, DurableError> {
+        let volume = self.volume.read().as_ref().cloned();
+        validate_flush_backing(
+            live_files_mut(&mut inner.files)?,
+            representations.as_deref(),
+            volume.as_ref(),
+        )?;
+        let wal = self.wal.lock();
+        let writer = wal.as_ref().ok_or(DurableError::RequiresRecovery)?;
+        flush::validate_wal_backing(
+            authority_file_matches_volume(writer.backing().get_ref(), volume.as_ref()),
+            DurableError::InvalidRepresentationState(
+                "transaction WAL disagrees with the engine volume",
+            ),
+        )?;
         let pending = inner.pending_wal.take();
         let mut new_ids = Vec::new();
         let mut new_payloads = Vec::new();
@@ -425,7 +446,7 @@ where
                 Ok(wal)
             },
             |wal| {
-                self.sync_volume()?;
+                flush_volume(volume)?;
                 Ok(wal)
             },
         )

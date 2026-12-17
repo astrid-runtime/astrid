@@ -70,6 +70,30 @@ fn open_volume(
 }
 
 #[test]
+fn flush_refuses_a_wal_from_another_volume() {
+    let directory = tempfile::tempdir().unwrap();
+    let other_directory = tempfile::tempdir().unwrap();
+    let (_, engine) = open_volume(&directory);
+    let (_, other_engine) = open_volume(&other_directory);
+    let (_, transaction) = kv_transaction("alice", None, b"other volume");
+    other_engine.commit(transaction).unwrap();
+    let other_writer = other_engine.wal.lock().take().unwrap();
+    let before = other_writer.backing().get_ref().metadata().unwrap().len();
+    assert!(before > 0);
+    *engine.wal.lock() = Some(other_writer);
+
+    assert!(matches!(
+        engine.flush(),
+        Err(DurableError::InvalidRepresentationState(
+            "transaction WAL disagrees with the engine volume"
+        ))
+    ));
+    let guard = engine.wal.lock();
+    let writer = guard.as_ref().unwrap();
+    assert_eq!(writer.backing().get_ref().metadata().unwrap().len(), before);
+}
+
+#[test]
 fn failed_recovery_root_flush_preserves_committed_wal_for_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let volume: Arc<dyn AstridVolume> =

@@ -351,6 +351,15 @@ def defects():
             ),
         ),
         (
+            "WAL-enabled mount sync accepts an unrelated writer backing",
+            Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
+            lambda text: replace_once(
+                text,
+                "    if matches { Ok(()) } else { Err(mismatch) }",
+                "    Ok(())",
+            ),
+        ),
+        (
             "sync revocation acknowledges a different allocation",
             Path("verification/hosted_sync_drain_trace.rs"),
             lambda text: replace_once(
