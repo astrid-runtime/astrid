@@ -212,6 +212,17 @@ remains an assumption.
 The runtime binds the drain observation to the specific gate, and removal
 requires the observation for the lease being retired. The administrative
 success response takes its mount ID from the completed revocation receipt.
+Explicit revoke captures the requester's storage identity before management
+admission. A signed request retains the transport UID. Under one directory
+read guard, verified map selection requires the captured UID to match both
+directory maps, or the captured profile-only alias to remain unregistered.
+Lease selection uses that observation and retains the matching registry
+allocation. The shared drain entry takes a sealed lease value produced by
+calling the seal operation for that allocation. The blocking scheduler
+receives the exact resources and counted callback permit in one queued
+value. Its worker borrows the permit while it acts. The directory and
+registry adapters, Tokio scheduling and Rust destruction semantics still
+carry obligations beyond the checked control flow.
 The receipt proof carries the selected listener's raw channel observation
 through exit classification and both drain checks. On Windows the same
 checked decision requires the endpoint absence witness to name the retired
@@ -391,6 +402,14 @@ proof obtains the installed digest from the checked issuance helper, then
 follows the original V2 request ID, credential and operation through
 decoding and admission. Distinct digest bytes yield an unauthorized result
 on the live replacement before dispatch chooses an operation.
+The interrupted-drain regression exits the test process after revocation
+seals the mount while an aborted caller's worker is paused before backend
+effect admission. On reopen, the old ID and credential are refused,
+earlier synced data is present, and the interrupted worker's file is
+absent. The replacement lease completes a new write. The test covers
+principal and system mounts at this process-exit point. The fixture leaves
+provider metadata behind. Power-loss qualification and all native
+schedules remain separate proof obligations.
 
 The Unix and Windows restart consumers carry the confirmed mount identifier from the corresponding
 listener, callback and connection drain and exact registry cleanup
