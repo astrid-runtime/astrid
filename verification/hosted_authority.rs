@@ -151,6 +151,7 @@ mod hosted_header_components;
 mod hosted_kv_root_publication;
 mod hosted_checkpoint_compaction;
 mod hosted_checkpoint_leaf_roundtrip;
+mod hosted_checkpoint_cold_slot;
 mod hosted_workspace_references;
 #[path = "../crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"]
 mod process_storage_cleanup_guard;

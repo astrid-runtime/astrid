@@ -238,6 +238,15 @@ def defects():
             ),
         ),
         (
+            "cold checkpoint lookup accepts a different terminal leaf",
+            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            lambda text: replace_once(
+                text,
+                "    selected.same(&expected)\n}",
+                "    true\n}",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

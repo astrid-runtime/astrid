@@ -66,14 +66,21 @@ pub(super) fn value_record(bytes: Vec<u8>) -> ObjectRecord {
 }
 
 pub(super) fn leaf_record(entries: &[LeafEntry]) -> StorageResult<ObjectRecord> {
-    use super::{checkpoint_leaf_record::{self, EncodeError}, checkpoint_value::WriteError};
+    use super::{
+        checkpoint_leaf_record::{self, EncodeError},
+        checkpoint_value::WriteError,
+    };
 
     checkpoint_leaf_record::encode(entries, FORMAT_VERSION).map_err(|error| match error {
         EncodeError::Count => serialization("invalid KV leaf entry count"),
         EncodeError::Overflow | EncodeError::Value(WriteError::Overflow) => arithmetic_overflow(),
         EncodeError::Value(WriteError::Oversized) => serialization("oversized inline KV value"),
-        EncodeError::Value(WriteError::SmallSpill) => serialization("small KV value was not inlined"),
-        EncodeError::References => model_error(&crate::storage_model::ModelError::NonCanonicalReferences),
+        EncodeError::Value(WriteError::SmallSpill) => {
+            serialization("small KV value was not inlined")
+        },
+        EncodeError::References => {
+            model_error(&crate::storage_model::ModelError::NonCanonicalReferences)
+        },
     })
 }
 

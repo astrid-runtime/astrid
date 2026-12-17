@@ -11,7 +11,7 @@ use vstd::prelude::*;
 
 verus! {
 
-spec fn same_row(source: Row, parsed: Row) -> bool {
+pub(super) open spec fn same_row(source: Row, parsed: Row) -> bool {
     source.key@ == parsed.key@ && source.value.slot_view() == parsed.value.slot_view()
 }
 
@@ -177,36 +177,53 @@ fn decode_written_leaf<E, F>(
     let bytes_view = object.canonical_bytes();
     let refs_view = object.references();
     let out = record::read(bytes_view, refs_view, validate);
+    assert(object.contents().2.len() == bytes_view.len());
+    assert(object.contents().3.len() == refs_view.len());
     proof {
         if let Ok(leaf) = &out {
-            let bytes = object.contents().2;
-            let refs = object.contents().3;
-            assert(bytes.len() == bytes_view.len());
-            assert(refs.len() == refs_view.len());
-            let totals = choose|totals: NodeTotals|
-                bytes == header::wire(Kind::Leaf, Header { level: 0, count: source.len() as usize, totals })
-                    + record::wire_prefix(source, source.len())
-                && totals.entries == source.len()
-                && crate::checkpoint_leaf_summary::usage(source, source.len())
-                    == (totals.logical_bytes as nat, totals.quota_bytes as nat);
-            let written = Header { level: 0, count: source.len() as usize, totals };
-            let (parsed, start) = choose|parsed: Header, start: usize|
-                #[trigger] header::present(bytes, Kind::Leaf, parsed, start)
-                && record::body(bytes, refs, start, parsed, validate, Ok(*leaf));
-            let prefix = header::wire(Kind::Leaf, written);
-            vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
-            assert(written.totals.wire().len() == 24);
-            assert(parsed.totals.wire().len() == 24);
-            assert(prefix.len() == header::wire(Kind::Leaf, parsed).len());
-            assert(bytes.take(start as int) =~= prefix);
-            crate::hosted_checkpoint_header::unique(Kind::Leaf, written, parsed);
-            let path = choose|path: Seq<(usize, usize)>|
-                #[trigger] entries::layout(bytes, refs, start,
-                    (bytes.len() as usize, refs.len() as usize), leaf.entries@, path, validate);
-            decoded_prefix(bytes, refs, prefix, source, leaf.entries@, path, start, validate, source.len());
+            written_rows(object, version, source, *leaf, validate);
         }
     }
     out
+}
+
+
+/// Bind an admitted production leaf to the rows used by the writer.
+pub(super) proof fn written_rows<E, F: Fn(&[u8]) -> Result<(), E>>(
+    object: &ObjectRecord, version: ObjectFormatVersion, source: Seq<Row>,
+    leaf: DecodedLeaf, validate: F,
+)
+    requires record::encoded(*object, version, source),
+        object.contents().2.len() <= usize::MAX, object.contents().3.len() <= usize::MAX,
+        exists|parsed: Header, start: usize|
+            #[trigger] header::present(object.contents().2, Kind::Leaf, parsed, start)
+            && record::body(object.contents().2, object.contents().3, start, parsed, validate, Ok(leaf)),
+    ensures leaf.entries@.len() == source.len()
+        && forall|i: int| 0 <= i < source.len() ==> #[trigger] same_row(source[i], leaf.entries@[i]),
+{
+    let bytes = object.contents().2;
+    let refs = object.contents().3;
+    let totals = choose|totals: NodeTotals|
+        bytes == header::wire(Kind::Leaf, Header { level: 0, count: source.len() as usize, totals })
+            + record::wire_prefix(source, source.len())
+        && totals.entries == source.len()
+        && crate::checkpoint_leaf_summary::usage(source, source.len())
+            == (totals.logical_bytes as nat, totals.quota_bytes as nat);
+    let written = Header { level: 0, count: source.len() as usize, totals };
+    let (parsed, start) = choose|parsed: Header, start: usize|
+        #[trigger] header::present(bytes, Kind::Leaf, parsed, start)
+        && record::body(bytes, refs, start, parsed, validate, Ok(leaf));
+    let prefix = header::wire(Kind::Leaf, written);
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    assert(written.totals.wire().len() == 24);
+    assert(parsed.totals.wire().len() == 24);
+    assert(prefix.len() == header::wire(Kind::Leaf, parsed).len());
+    assert(bytes.take(start as int) =~= prefix);
+    crate::hosted_checkpoint_header::unique(Kind::Leaf, written, parsed);
+    let path = choose|path: Seq<(usize, usize)>|
+        #[trigger] entries::layout(bytes, refs, start,
+            (bytes.len() as usize, refs.len() as usize), leaf.entries@, path, validate);
+    decoded_prefix(bytes, refs, prefix, source, leaf.entries@, path, start, validate, source.len());
 }
 
 }

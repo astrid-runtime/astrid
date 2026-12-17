@@ -1,6 +1,4 @@
 //! Assemble the persisted leaf only after every byte, owning reference and advertised total agrees.
-#[cfg(verus_keep_ghost)]
-use super::{ObjectId, ReferenceKind, checkpoint_entries::Row, checkpoint_reference::{self as edge, Relation}};
 use super::{
     ObjectClass, ObjectFormatVersion, ObjectKind, ObjectRecord, ObjectReference,
     checkpoint_branch::{Header, NODE_MAX_ENTRIES},
@@ -12,6 +10,12 @@ use super::{
     checkpoint_page::Leaf,
     checkpoint_totals::NodeTotals,
     checkpoint_value::{self as value, ValueSlot},
+};
+#[cfg(verus_keep_ghost)]
+use super::{
+    ObjectId, ReferenceKind,
+    checkpoint_entries::Row,
+    checkpoint_reference::{self as edge, Relation},
 };
 use vstd::prelude::*;
 

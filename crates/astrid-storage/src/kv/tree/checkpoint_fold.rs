@@ -1,7 +1,7 @@
 //! Select the visible value slot when compacting a checkpoint and its deltas.
-use super::{ObjectId, checkpoint_value::ValueSlot, delta_chain::Head, delta_mutation::Mutation};
 #[cfg(verus_keep_ghost)]
 use super::delta_chain;
+use super::{ObjectId, checkpoint_value::ValueSlot, delta_chain::Head, delta_mutation::Mutation};
 use std::collections::{BTreeMap, BTreeSet};
 use vstd::prelude::*;
 
