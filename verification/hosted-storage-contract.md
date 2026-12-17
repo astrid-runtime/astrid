@@ -475,7 +475,11 @@ replay to the new record's start. It threads the returned private namespace
 and predecessor sequence into the barriered scan, conditional on the prefix
 reader and record application contracts. The composed Commit step advances the committed frontier to
 that checked end and sequence only after successful authentication and
-application. A missing record or failed application preserves the prior
+application. The composed recovery witness runs prefix replay, the new
+record scan, authenticated application and frontier selection in order.
+It returns the recovered namespace and exact new frontier together and
+takes the earlier replay callbacks and host retention as premises.
+A missing record or failed application preserves the prior
 private namespace. For reclaim, the
 separate obligation is preservation of one certified backing through the
 platform namespace changes. These obligations apply to the filesystem,

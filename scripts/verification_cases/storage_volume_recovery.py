@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume composed barriered recovery reports the previous frontier",
+        Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
+        lambda s: replace_once(s, "            Ok(Some((state,frontier,recovered)))",
+                               "            Ok(Some((state,(start,0),recovered)))"),
+    )
+    yield (
         "volume fallback scans the barriered record without checking the replay sequence",
         Path("verification/hosted_volume_append_crash.rs"),
         lambda s: replace_once(s, "    if expected!=previous.saturating_add(1) { return Ok(None); }\n", ""),

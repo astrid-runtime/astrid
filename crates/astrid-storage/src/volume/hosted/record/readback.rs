@@ -293,6 +293,95 @@ fn publish_barriered_commit<M:Media,S,E,V,D>(
     Ok(Some((frontier,recovered)))
 }
 
+proof fn encoded_commit_scan_fields(
+    header:[u8;75],total:u64,sequence:u64,name:&[u8],name_len:u16,payload:&[u8],
+    payload_len:u64,checksum:&[u8;32],
+)
+    requires name_len==name.len(), payload_len==payload.len(),
+        encode_record_fixed_header.ensures((total,sequence,Operation::Commit,name_len,0u64,payload_len,checksum),header),
+    ensures ({
+        let record=header@+name@+payload@;
+        &&& record.len()==75+name_len as int+payload_len
+        &&& record.take(8)==RECORD_MAGIC@
+        &&& crate::hosted_volume_footer::record_word(record.take(75),8)==total
+        &&& crate::hosted_volume_footer::record_word(record.take(75),16)==sequence
+        &&& vstd::bytes::spec_u16_from_le_bytes(record.subrange(25,27))==name_len
+        &&& crate::hosted_volume_footer::record_word(record.take(75),35)==payload_len
+    }),
+{
+    let record=header@+name@+payload@;
+    broadcast use vstd::seq::group_seq_lemmas;
+    vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+    vstd::bytes::lemma_auto_spec_u16_to_from_le_bytes();
+    assert(record.take(75) =~= header@);
+    assert(record.take(75).len()==75);
+    assert(record.take(8) =~= RECORD_MAGIC@);
+    assert(record.subrange(25,27) =~= header@.subrange(25,27));
+    assert(vstd::bytes::spec_u16_from_le_bytes(record.subrange(25,27))==name_len);
+}
+
+/// Compose bounded prefix replay, the positioned scan, authenticated
+/// application and frontier publication for one post-barrier Commit.
+#[verifier::rlimit(20)]
+fn recover_barriered_commit<M:Media,T,S,E,R,A,C,V,D>(
+    media:&M,physical_end:u64,first:u64,start:u64,end:u64,total:u64,sequence:u64,
+    initial:S,name:&[u8],name_len:u16,payload:&[u8],payload_len:u64,
+    checksum:&[u8;32],name_limit:usize,read:R,apply:A,is_commit:C,verify:V,decode:D,
+    cut:Ghost<crate::hosted_volume_append_crash::AppendCut>,previous:Ghost<Seq<u8>>,footer:Ghost<Seq<u8>>,
+) -> (out:Result<Option<(S,(u64,u64),Vec<u8>)>,crate::hosted_volume_append_crash::BarrieredScanError<M::Error,E>>)
+    where R:Fn(u64,u64)->Result<Option<(T,u64,u64)>,E>,
+        A:Fn(S,T)->Result<S,E>, C:Fn(&T)->bool,
+        V:FnOnce(&Vec<u8>)->Result<(),E>, D:FnOnce(&[u8],u64,u64)->Result<S,E>,
+    requires physical_end==media.image().len(), first<=start, start==previous@.len(),
+        name@==crate::hosted_volume_operation::COMMIT_REGION_BYTES@,
+        0<name_len<=name_limit, name_len==name.len(), payload_len==payload.len(),
+        total as int==75+name_len+payload_len, start as int+total==end,
+        !(cut@ is WritingRecord), footer@.len()==crate::hosted_volume_footer::WIDTH,
+        forall|at:u64| at<start ==> #[trigger] read.requires((at,start)),
+        forall|at:u64,row:T,size:u64,seq:u64| at<start
+            && #[trigger] read.ensures((at,start),Ok(Some((row,size,seq)))) ==> size>0,
+        forall|row:&T| #[trigger] is_commit.requires((row,)),
+        forall|state:S,row:T| #[trigger] apply.requires((state,row)),
+        forall|buf:Vec<u8>| buf.len()==payload.len() ==> #[trigger] verify.requires((&buf,)),
+        forall|bytes:&[u8]| bytes@==payload@ && bytes.len()>0
+            ==> #[trigger] decode.requires((bytes,start,sequence)),
+        exists|header:[u8;75]|
+            #[trigger] encode_record_fixed_header.ensures((total,sequence,Operation::Commit,name_len,0u64,payload_len,checksum),header)
+            && crate::hosted_volume_append_crash::retained_at_append_cut(
+                cut@,previous@,previous@+(header@+name@+payload@),footer@,media.image()),
+    ensures
+        out matches Ok(Some((_,frontier,_))) ==> frontier==(end,sequence),
+        out matches Ok(Some((_,_,recovered))) ==> recovered@==payload@,
+        out matches Ok(Some((_,_,recovered))) ==> verify.ensures((&recovered,),Ok(())),
+
+{
+    let ghost header=choose|header:[u8;75]|
+        #[trigger] encode_record_fixed_header.ensures((total,sequence,Operation::Commit,name_len,0u64,payload_len,checksum),header)
+        && crate::hosted_volume_append_crash::retained_at_append_cut(
+            cut@,previous@,previous@+(header@+name@+payload@),footer@,media.image());
+    let ghost record=header@+name@+payload@;
+    proof { encoded_commit_scan_fields(header,total,sequence,name,name_len,payload,payload_len,checksum); }
+    let Some((mut state,progress))=crate::hosted_volume_append_crash::replay_before_barriered_record(
+        media,physical_end,first,start,initial,sequence,total,name_limit,read,apply,is_commit,
+        cut,previous,Ghost(record),footer,
+    )? else { return Ok(None); };
+    assert(progress.end==end && progress.sequence==sequence);
+    let published=publish_barriered_commit(&mut state,media,start,end,total,sequence,name,name_len,
+        payload,payload_len,checksum,name_limit,verify,decode,cut,previous,footer,&progress,(start,0));
+    match published {
+        Ok(Some((frontier,recovered)))=>{
+            assert(frontier==(end,sequence));
+            assert(recovered@==payload@ && verify.ensures((&recovered,),Ok(())));
+            assert(payload.len()>0 ==> exists|bytes:&[u8]|
+                #[trigger] decode.ensures((bytes,start,sequence),Ok(state)) && bytes@==recovered@);
+            Ok(Some((state,frontier,recovered)))
+        },
+        Ok(None)=>Ok(None),
+        Err(error)=>Err(crate::hosted_volume_append_crash::BarrieredScanError::Prefix(
+            crate::hosted_volume_footer::PrefixError::Apply(error))),
+    }
+}
+
 /// A successfully applied retained paged snapshot came from the same
 /// authenticated bytes and Commit boundary in both decoder stages.
 proof fn retained_paged_commit_uses_validated_catalogue<C,N,E,V,D,T,P>(
