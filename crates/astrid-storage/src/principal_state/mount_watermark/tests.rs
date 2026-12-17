@@ -5,7 +5,7 @@ use astrid_core::dirs::AstridHome;
 #[tokio::test]
 async fn mount_watermark_compares_namespace_and_survives_reopen() {
     let directory = tempfile::tempdir().unwrap();
-    let home = AstridHome::from_path(directory.path());
+    let home = AstridHome::from_path(directory.path().join("home"));
     let store = open_runtime_principal_store(&home, unlimited_quota())
         .await
         .unwrap();
