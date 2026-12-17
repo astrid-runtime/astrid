@@ -124,7 +124,7 @@ jobs:
           outside_mount_suite=(
             "runtime_work::tests::synchronous_reply_poll_holds_work_gate_until_it_returns"
             "kernel_router::admin::storage_mount_handlers::tests::read_authority_inspects_but_cannot_manage_another_lease"
-            "kernel_router::admin::storage_mount_handlers::tests::revoke_rejects_a_changed_requester_even_with_cross_owner_write_authority"
+            "kernel_router::admin::storage_mount_handlers::tests::sync_and_revoke_reject_a_changed_requester_with_cross_owner_write_authority"
             "kernel_router::admin::storage_mount_handlers::tests::owner_revoke_reports_cleanup_failure_then_confirms_removal"
           )
           required=(
