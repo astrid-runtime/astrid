@@ -176,24 +176,24 @@ where
     }
 
     fn pack_leaf_entries(&mut self, entries: Vec<LeafEntry>) -> StorageResult<Vec<NodeHandle>> {
-        let mut leaves = Vec::new();
-        let mut current = Vec::new();
-        for entry in entries {
-            current.push(entry);
-            if current.len() > 1 && !page_fits(leaf_record(&current), current.len(), 1)? {
-                let overflow = current.pop().ok_or_else(|| {
-                    StorageError::Internal("KV bulk leaf lost its overflow entry".to_owned())
-                })?;
-                let completed = std::mem::take(&mut current);
-                leaves.push(self.make_leaf_page(&completed)?);
-                current.push(overflow);
-            }
-        }
-        if !current.is_empty() {
-            leaves.push(self.make_leaf_page(&current)?);
-        }
+        use super::checkpoint_pack::{self, Error};
 
-        Ok(leaves)
+        checkpoint_pack::pack(
+            self,
+            entries,
+            |candidate| page_fits(leaf_record(candidate), candidate.len(), 1),
+            |context: &mut Self, rows| {
+                let leaf = context.make_leaf_page(rows)?;
+                Ok((context, leaf))
+            },
+        )
+        .map(|(_, leaves, _)| leaves)
+        .map_err(|error| match error {
+            Error::Source(error) => error,
+            Error::MissingOverflow => {
+                StorageError::Internal("KV bulk leaf lost its overflow entry".to_owned())
+            },
+        })
     }
 
     fn build_leaf_level(&mut self, leaves: Vec<NodeHandle>) -> StorageResult<Option<ObjectId>> {

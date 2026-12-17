@@ -247,6 +247,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint page packing drops the overflow row instead of carrying it forward",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_pack.rs"),
+            lambda text: replace_once(
+                text,
+                "            current = vec![overflow];",
+                "            current = Vec::new();",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

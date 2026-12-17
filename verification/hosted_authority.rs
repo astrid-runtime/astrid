@@ -149,9 +149,7 @@ mod header_components;
 mod component_labels;
 mod hosted_header_components;
 mod hosted_kv_root_publication;
-mod hosted_checkpoint_compaction;
-mod hosted_checkpoint_leaf_roundtrip;
-mod hosted_checkpoint_cold_slot;
+include!("hosted_checkpoint_modules.rs");
 mod hosted_workspace_references;
 #[path = "../crates/astrid-capsule/src/context/process_storage_mount/cleanup_guard.rs"]
 mod process_storage_cleanup_guard;
@@ -597,8 +595,6 @@ mod replay_values;
 #[path = "../crates/astrid-storage/src/kv/tree/record_source.rs"]
 mod record_source;
 mod hosted_projection_record;
-mod hosted_checkpoint_point;
-mod hosted_checkpoint_descent;
 mod hosted_spill_record;
 #[path = "../crates/astrid-storage/src/kv/tree/delta_batch.rs"]
 mod delta_batch;
@@ -620,19 +616,10 @@ mod checkpoint_fold;
 mod checkpoint_leaf_summary;
 #[path = "../crates/astrid-storage/src/kv/tree/checkpoint_leaf_record.rs"]
 mod checkpoint_leaf_record;
-mod hosted_checkpoint_leaf_record;
-mod hosted_checkpoint_record;
-mod hosted_checkpoint_entries;
-mod hosted_checkpoint_value;
+#[path = "../crates/astrid-storage/src/kv/tree/checkpoint_pack.rs"]
+mod checkpoint_pack;
 mod hosted_checkpoint_header;
-mod hosted_checkpoint_summary;
-mod hosted_checkpoint_branch;
-mod hosted_checkpoint_child;
-mod hosted_checkpoint_key_field;
 mod hosted_checkpoint_totals;
-mod hosted_checkpoint_reference;
-mod hosted_checkpoint_page;
-mod hosted_checkpoint_leaf;
 mod storage_model { pub(crate) use crate::{ObjectClass, ObjectFormatVersion, ObjectId, ObjectKind, RootState}; }
 #[path = "../crates/astrid-storage/src/kv/tree/commit_receipt.rs"]
 mod kv_commit_receipt;
@@ -642,8 +629,6 @@ mod mutation_ack;
 mod checkpoint_progress;
 #[path = "../crates/astrid-storage/src/kv/tree/checkpoint_walk.rs"]
 mod checkpoint_walk;
-mod hosted_checkpoint_walk;
-mod hosted_checkpoint_membership;
 #[path = "../crates/astrid-storage/src/kv/tree/overlay/traversal.rs"]
 mod traversal;
 #[path = "../crates/astrid-storage/src/kv/tree/overlay/snapshot.rs"]
