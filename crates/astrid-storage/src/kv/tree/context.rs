@@ -457,35 +457,37 @@ where
     }
 
     fn finish_head(
-        mut self,
+        self,
         header: TreeHeader<P>,
         head: ObjectId,
     ) -> StorageResult<RootTransaction<P>> {
-        use crate::storage_model::header_writer::{StageError, stage_headers};
-        let (_, commit) = stage_headers(
-            &mut self,
+        use crate::storage_model::header_writer::{StageError, stage_objects};
+        let identity_session = self.identity_session;
+        let engine = self.engine;
+        let (records, commit) = stage_objects(
+            self.records,
             header.preserved_state,
             header.preserved_commit,
             head,
             header.root,
             FORMAT_VERSION,
-            |context, record| {
-                let id = context.insert(record)?;
-                Ok((context, id))
+            |record| match identity_session {
+                Some(session) => session.identify(record),
+                None => engine.identify_kv_object(record),
             },
         )
         .map_err(|error| match error {
             StageError::State | StageError::Commit => {
                 model_error(&ModelError::NonCanonicalReferences)
             },
-            StageError::Insert(error) => error,
+            StageError::Insert(id) => map_engine(&ModelError::ObjectCollision(id).into()),
         })?;
         Ok(RootTransaction::from_staged(
             header.owner,
             header.root,
             commit,
-            self.records,
-            self.identity_session,
+            records,
+            identity_session,
         ))
     }
 

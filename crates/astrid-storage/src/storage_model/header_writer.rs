@@ -3,7 +3,18 @@ use super::{
     ObjectClass, ObjectFormatVersion, ObjectId, ObjectKind, ObjectRecord, ObjectReference,
     ReferenceKind, ReferenceLabel, RootState, header_graph,
 };
+#[cfg(not(verus_keep_ghost))]
+use crate::engine::transaction_records;
+#[cfg(verus_keep_ghost)]
+use crate::transaction_records;
+use std::collections::BTreeMap;
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::{
+    laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq},
+    laws_eq::obeys_concrete_eq,
+    std_specs::btree::btree_map_inv,
+};
 
 verus! {
 
@@ -134,6 +145,7 @@ pub(crate) open spec fn insert_error<S,E,F:Fn(S,ObjectRecord)->Result<(S,ObjectI
 
 /// Stage the state and commit in order on the same transaction context.
 /// The commit owns the state object returned by the first insertion.
+#[cfg(verus_keep_ghost)]
 pub(crate) fn stage_headers<S,E,F>(initial:S,state_refs:Vec<ObjectReference>,commit_refs:Vec<ObjectReference>,
     head:ObjectId,prior:Option<RootState>,v:ObjectFormatVersion,insert:F)
     -> (out:Result<(S,ObjectId),StageError<E>>)
@@ -171,6 +183,56 @@ pub(crate) fn stage_headers<S,E,F>(initial:S,state_refs:Vec<ObjectReference>,com
             Err(StageError::Insert(e))
         },
     }
+}
+
+/// Bind the encoded publication headers to the object IDs kept in native staging.
+pub(crate) fn stage_objects<F:Fn(&ObjectRecord)->ObjectId+Copy>(
+    initial:BTreeMap<ObjectId,ObjectRecord>, state_refs:Vec<ObjectReference>,
+    commit_refs:Vec<ObjectReference>, head:ObjectId, prior:Option<RootState>,
+    version:ObjectFormatVersion, identify:F,
+) -> (out:Result<(BTreeMap<ObjectId,ObjectRecord>,ObjectId),StageError<ObjectId>>)
+    requires btree_map_inv(&initial), obeys_cmp::<ObjectReference>(),
+        obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(), obeys_concrete_eq::<ObjectRecord>(),
+        forall|r:&ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok((rows,id)) ==> btree_map_inv(&rows) && rows@.contains_key(id)
+        && (forall|key:ObjectId| #[trigger] initial@.contains_key(key) ==> rows@[key] == initial@[key])
+        && (exists|sid:ObjectId| rows@.contains_key(sid)
+            && #[trigger] staged_edges(rows@[sid],rows@[id],head,sid,prior,version,state_refs@,commit_refs@)
+            && identify.ensures((&rows@[sid],),sid) && identify.ensures((&rows@[id],),id)
+            && rows@ == initial@.insert(sid,rows@[sid]).insert(id,rows@[id])),
+{
+    let ghost original = initial@;
+    let mut records = initial;
+    let Some(state) = kv_state(state_refs,head,version) else { return Err(StageError::State); };
+    let sid = match transaction_records::stage(&mut records,state,identify) {
+        Ok(sid) => sid,
+        Err(id) => return Err(StageError::Insert(id)),
+    };
+    let Some(publication) = commit(commit_refs,prior,sid,version) else { return Err(StageError::Commit); };
+    let ghost before = records@;
+    let id = match transaction_records::stage(&mut records,publication,identify) {
+        Ok(id) => id,
+        Err(id) => return Err(StageError::Insert(id)),
+    };
+    proof {
+        assert(records@[sid] == state);
+        assert(records@[id] == publication);
+        assert(staged_edges(state,publication,head,sid,prior,version,state_refs@,commit_refs@));
+        assert forall|key:ObjectId| #[trigger] original.contains_key(key) implies records@[key] == original[key] by {
+            if key == sid { assert(state == original[sid]); }
+            if key == id { assert(publication == before[id]); }
+        }
+        assert(records@ =~= original.insert(sid,state).insert(id,publication));
+        assert(identify.ensures((&records@[sid],),sid));
+        assert(identify.ensures((&records@[id],),id));
+        assert(records@.contains_key(sid));
+        assert(staged_edges(records@[sid],records@[id],head,sid,prior,version,state_refs@,commit_refs@));
+        assert(exists|state_id:ObjectId| records@.contains_key(state_id)
+            && #[trigger] staged_edges(records@[state_id],records@[id],head,state_id,prior,version,state_refs@,commit_refs@)
+            && identify.ensures((&records@[state_id],),state_id) && identify.ensures((&records@[id],),id)
+            && records@ == original.insert(state_id,records@[state_id]).insert(id,records@[id]));
+    }
+    Ok((records,id))
 }
 
 }

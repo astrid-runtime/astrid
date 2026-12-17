@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "native KV publication uses the projection head as the commit state",
+            Path("crates/astrid-storage/src/storage_model/header_writer.rs"),
+            lambda text: replace_once(
+                text,
+                "    let Some(publication) = commit(commit_refs,prior,sid,version)",
+                "    let Some(publication) = commit(commit_refs,prior,head,version)",
+            ),
+        ),
+        (
             "checkpoint rebase restarts the predecessor chain at every batch",
             Path("crates/astrid-storage/src/kv/tree/delta_writer.rs"),
             lambda text: replace_once(
