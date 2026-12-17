@@ -329,7 +329,9 @@ into the new kernel's management lookup. The Verus trace connects the
 empty-table check to refusal before publication.
 The native boot sequence acquires the home singleton, opens recovered
 storage and inspects retained process launch records before binding the
-local management endpoint. The OS can queue a connection before kernel
+local management endpoint. The checked recovery handoff returns the same
+store and singleton handle after inspection. On a failed recovery the
+handoff returns the error without invoking the scanner. The OS can queue a connection before kernel
 assembly finishes. The shipped daemon claims the listener and starts its
 accept task only after the kernel has installed the fresh tables and returned.
 An integration test starts that binary twice and uses signed management

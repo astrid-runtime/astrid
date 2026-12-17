@@ -1,6 +1,7 @@
 //! Singleton-owned native storage acquisition with authenticated retry.
 
 mod kernel;
+mod recovered_store;
 
 use std::{io, sync::Arc};
 
@@ -40,10 +41,19 @@ impl NativeBootAdmission {
         std::fs::File,
         legacy_migration_barrier::LayoutOrigin,
     )> {
-        let store = open_state(&self.home, quota, principals, self.layout).await?;
-        #[cfg(any(unix, windows))]
-        crate::storage_mount::inspect_previous_launches(&self.home.run_dir());
-        Ok((store, self.singleton_lock, self.layout.origin()))
+        let recovered = open_state(&self.home, quota, principals, self.layout).await;
+        let (store, singleton_lock) = recovered_store::inspect_after_recovery(
+            recovered,
+            self.singleton_lock,
+            &self.home.run_dir(),
+            |_, run| {
+                #[cfg(any(unix, windows))]
+                crate::storage_mount::inspect_previous_launches(run);
+                #[cfg(not(any(unix, windows)))]
+                let _ = run;
+            },
+        )?;
+        Ok((store, singleton_lock, self.layout.origin()))
     }
 }
 
