@@ -111,19 +111,28 @@ jobs:
 
       - name: Check native mount revocation, cancellation and restart
         run: |
-          daemon_test=native_mount_restart::shipped_daemon_rejects_a_revoked_mount_at_first_ingress_after_restart
+          daemon_tests=(
+            "native_mount_restart::shipped_daemon_rejects_a_revoked_mount_at_first_ingress_after_restart"
+            "unreadable_consumption_marker_prevents_daemon_readiness_and_allows_repair"
+            "malformed_packed_policy_fails_closed_then_recovers_after_correction"
+            "unresolved_containment_refuses_boot_before_opening_shared_services"
+          )
           discovered=$(cargo test --locked -p astrid-daemon --test admitted_boot -- --list)
-          if ! grep -Fxq -- "$daemon_test: test" <<< "$discovered"; then
-            echo "Missing required daemon restart test: $daemon_test" >&2
-            exit 1
-          fi
-          cargo test --locked -p astrid-daemon --test admitted_boot -- "$daemon_test" --exact
+          for daemon_test in "${daemon_tests[@]}"; do
+            if ! grep -Fxq -- "$daemon_test: test" <<< "$discovered"; then
+              echo "Missing required daemon restart test: $daemon_test" >&2
+              exit 1
+            fi
+            cargo test --locked -p astrid-daemon --test admitted_boot -- "$daemon_test" --exact
+          done
 
           test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
             python3 scripts/ci/cargo_test_executable.py astrid_kernel)
           outside_mount_suite=(
             "native_boot::tests::native_boot_refuses_an_uninspectable_projection_root"
             "native_boot::tests::native_boot_preserves_classified_and_unclassified_projection_roots"
+            "native_boot::tests::native_boot_keeps_the_recovered_principal_fences"
+            "native_boot::tests::native_boot_refuses_to_publish_authority_from_an_invalid_graph"
             "runtime_work::tests::synchronous_reply_poll_holds_work_gate_until_it_returns"
             "kernel_router::admin::storage_mount_handlers::tests::read_authority_inspects_but_cannot_manage_another_lease"
             "kernel_router::admin::storage_mount_handlers::tests::sync_and_revoke_reject_a_changed_requester_with_cross_owner_write_authority"
