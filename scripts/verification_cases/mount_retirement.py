@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "System content commit attaches its prior root instead of its staged state",
+            Path("verification/hosted_header_components.rs"),
+            lambda text: replace_once(
+                text,
+                "Ok(crate::commit_candidate::Candidate::new(owner,Some(expected),prior,state))",
+                "Ok(crate::commit_candidate::Candidate::new(owner,Some(expected),prior,expected.commit))",
+            ),
+        ),
+        (
             "native metadata sort discards a reference before staging",
             Path("crates/astrid-storage/src/content/store/commit_candidate.rs"),
             lambda text: replace_once(

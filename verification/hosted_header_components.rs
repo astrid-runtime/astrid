@@ -83,6 +83,35 @@ fn stage_content_state_with_kv<F:FnOnce(&crate::ObjectRecord)->ObjectId>(
     Ok(id)
 }
 
+/// The candidate submitted from this attempt points to the staged state
+/// whose references include the original owning KV edge.
+fn stage_content_candidate_with_kv<P,F:FnOnce(&crate::ObjectRecord)->ObjectId>(
+    records: &mut std::collections::BTreeMap<ObjectId,crate::ObjectRecord>,
+    owner: P, expected: RootState, prior: Vec<ObjectReference>,
+    version: crate::ObjectFormatVersion, refs: Vec<ObjectReference>,
+    edge: ObjectReference, identify: F,
+) -> (out: Result<crate::commit_candidate::Candidate<P>,crate::commit_candidate::MetadataError>)
+    requires
+        vstd::std_specs::btree::btree_map_inv(old(records)),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::laws_eq::obeys_concrete_eq::<crate::ObjectRecord>(),
+        vstd::laws_cmp::obeys_cmp::<ObjectReference>(), refs@.contains(edge),
+        edge.fields().0 == b"kv"@,
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok(candidate) ==> {
+        let (p, root, links) = candidate.parts();
+        let state = links@.last().fields().1;
+        &&& p == owner && root == Some(expected)
+        &&& links@.last().fields() == (crate::commit_candidate::STATE@,state,ReferenceKind::Owns)
+        &&& final(records)@.contains_key(state)
+        &&& final(records)@[state].contents().3.contains(edge)
+    },
+{
+    let state = stage_content_state_with_kv(records,version,refs,edge,identify)?;
+    Ok(crate::commit_candidate::Candidate::new(owner,Some(expected),prior,state))
+}
+
 fn decode_one<P,C,E,F,Q>(owner:&P,root:RootState,refs:&[ObjectReference],catalog:F,charge:Q)
     -> (out:Result<c::Components<C>,c::Error<E>>)
     where F:Fn(&P,ObjectId,RootState)->Result<C,E>,Q:Fn(&P,c::Charge,&ObjectReference,RootState)->Result<u64,E>,
