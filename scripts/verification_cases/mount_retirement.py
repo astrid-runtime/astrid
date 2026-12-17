@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "gateway remaps the successful mount sync receipt to another ID",
+            Path("verification/hosted_gateway_admin_reply.rs"),
+            lambda text: replace_once(
+                text,
+                "            (actual_id, receipt),",
+                "            (actual_id, receipt.wrapping_add(1)),",
+            ),
+        ),
+        (
             "administrative sync acknowledges without the index checkpoint",
             Path("crates/astrid-storage/src/engine/durable/lifecycle/flush.rs"),
             lambda text: replace_once(

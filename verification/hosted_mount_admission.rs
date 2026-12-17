@@ -78,7 +78,7 @@ fn renewing_after_seal_cannot_admit_another_permit<T>(
 
 // Administrative sync checks the backing lock, then obtains a fresh permit
 // for the same lease before it can produce a completion receipt.
-fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
+pub(super) fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
     lease: u64, target: u64, backing: u64, backing_lock: u64,
     guard: u64, live: bool, held_callback: u64,
     permit: Option<u64>, authority: Result<(), E>, checkpoint: Result<(), E>, complete: Complete,

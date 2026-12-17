@@ -34,4 +34,32 @@ fn admin_body_with_exact_response_context(
     )
 }
 
+/// A successful mount sync remains the selected receipt through gateway
+/// correlation. Serialization and live transport delivery are separate steps.
+fn gateway_mount_sync_reply(
+    lease: u64, target: u64, backing: u64, lock: u64, guard: u64,
+    live: bool, callback: u64, permit: Option<u64>,
+    authority: Result<(), u8>, checkpoint: Result<(), u8>,
+    configured: u64, publisher: Option<u64>, source: u128, topic: &str,
+    request_id: &str, actual_source: u128, actual_topic: &str, actual_id: Option<&str>,
+) -> (response: Option<u64>)
+    ensures response == if live && guard == lock && callback == lease && permit == Some(lease)
+        && authority.is_ok() && checkpoint.is_ok() && publisher == Some(configured)
+        && source == actual_source && topic@ == actual_topic@
+        && (actual_id matches Some(id) && id@ == request_id@) {
+        Some(lease)
+    } else { None },
+{
+    match crate::hosted_mount_admission::administrative_sync_receipt(
+        lease, target, backing, lock, guard, live, callback, permit,
+        authority, checkpoint, |_| (),
+    ) {
+        Some(Ok(receipt)) => admin_body_with_exact_response_context(
+            configured, publisher, source, topic, request_id, actual_source, actual_topic,
+            (actual_id, receipt),
+        ),
+        _ => None,
+    }
+}
+
 }
