@@ -5,12 +5,17 @@ pub(super) fn bind_private_listener(
     resource_path: &Path,
     callback_path: &Path,
 ) -> Result<LocalListener, String> {
-    let bound = local_transport::bind(callback_path)
-        .map_err(|error| format!("bind private mount callback endpoint: {error}"));
-    let bound = lease_authority::reservation::finish_endpoint_bind(bound, |_| {
-        // This issue attempt owns the empty directory. It has no bound handle.
-        let _ = std::fs::remove_dir(resource_path);
-    });
+    let bound = lease_authority::reservation::bind_endpoint(
+        callback_path,
+        |path: &Path| {
+            local_transport::bind_exclusive(path)
+                .map_err(|error| format!("bind private mount callback endpoint: {error}"))
+        },
+        |_| {
+            // Without a bound handle, this attempt owns only its empty directory.
+            let _ = std::fs::remove_dir(resource_path);
+        },
+    );
     let (listener, ()) = lease_authority::reservation::prepare_publication(
         bound,
         callback_path,

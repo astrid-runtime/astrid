@@ -344,8 +344,8 @@ async fn issue_bound_lease(
     #[cfg(not(unix))]
     let callback_path = resource_path.join("control.endpoint");
     let expiry = LeaseExpiry::new()?;
-    astrid_core::platform_fs::ensure_private_directory(&resource_path)
-        .map_err(|error| format!("create private mount resource: {error}"))?;
+    reserve_mount_resource(&resource_path)
+        .map_err(|error| format!("reserve private mount resource: {error}"))?;
     let state = Arc::new(StorageMountLeaseState {
         view,
         issued: Issued {
@@ -843,6 +843,14 @@ fn rollback_private_listener(listener: LocalListener, resource_path: &Path, call
         drop,
         |(root, endpoint), ()| cleanup_resource(root, endpoint),
     );
+}
+
+fn reserve_mount_resource(path: &Path) -> io::Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "mount resource has no parent")
+    })?;
+    astrid_core::platform_fs::ensure_private_directory(parent)?;
+    astrid_core::platform_fs::create_private_directory(path)
 }
 
 fn cleanup_resource(resource_path: &Path, callback_path: &Path) {

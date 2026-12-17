@@ -123,6 +123,17 @@ pub fn bind(path: &Path) -> io::Result<LocalListener> {
     backend::bind(path)
 }
 
+/// Bind a fresh host-local endpoint without removing an existing entry.
+/// # Errors
+/// Returns the platform bind error if the endpoint is unavailable.
+#[cfg(any(unix, windows))]
+pub fn bind_exclusive(path: &Path) -> io::Result<LocalListener> {
+    #[cfg(unix)]
+    return backend::bind_exclusive(path);
+    #[cfg(windows)]
+    backend::bind(path)
+}
+
 /// Accept one connection from a host-local listener.
 ///
 /// Backend-specific address metadata is intentionally discarded: callers
@@ -273,6 +284,16 @@ mod backend {
         let listener = listener.inspect_err(|_error| {
             let _ = std::fs::remove_file(path);
         })?;
+        restrict_bound_endpoint(path, listener)
+    }
+
+    pub(super) fn bind_exclusive(path: &Path) -> io::Result<LocalListener> {
+        validate_bind_path_length(path)?;
+        let listener = tokio::net::UnixListener::bind(path)?;
+        restrict_bound_endpoint(path, listener)
+    }
+
+    fn restrict_bound_endpoint(path: &Path, listener: LocalListener) -> io::Result<LocalListener> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).inspect_err(
             |_error| {
                 let _ = std::fs::remove_file(path);
@@ -326,7 +347,7 @@ mod backend {
         Ok(peer_uid == nix::unistd::geteuid().as_raw())
     }
 
-    fn prepare_endpoint_for_bind(path: &Path) -> io::Result<()> {
+    fn validate_bind_path_length(path: &Path) -> io::Result<()> {
         let path_len = path.as_os_str().as_encoded_bytes().len();
         if path_len >= MAX_ENDPOINT_PATH_LEN {
             return Err(io::Error::other(format!(
@@ -336,6 +357,11 @@ mod backend {
             )));
         }
 
+        Ok(())
+    }
+
+    fn prepare_endpoint_for_bind(path: &Path) -> io::Result<()> {
+        validate_bind_path_length(path)?;
         let metadata = match std::fs::symlink_metadata(path) {
             Ok(metadata) => Some(metadata),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -493,6 +519,21 @@ mod tests {
         peer_is_current_user, probe, remove_endpoint, split, unsupported_backend_error,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn exclusive_bind_preserves_a_retained_socket() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let endpoint = directory.path().join("retained.sock");
+        // A dropped std listener leaves its pathname with no active listener.
+        drop(std::os::unix::net::UnixListener::bind(&endpoint).unwrap());
+        let before = std::fs::symlink_metadata(&endpoint).unwrap();
+
+        super::bind_exclusive(&endpoint).expect_err("retained pathname must remain reserved");
+        let after = std::fs::symlink_metadata(&endpoint).unwrap();
+        assert_eq!((before.dev(), before.ino()), (after.dev(), after.ino()));
+    }
 
     #[tokio::test]
     async fn bind_connect_accept_preserves_byte_stream_and_peer_identity() {

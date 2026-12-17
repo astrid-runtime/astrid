@@ -339,6 +339,14 @@ It derives distinct durable names and passes the retired resource and
 endpoint to the same cleanup path selector used by the kernel. This
 establishes which endpoint cleanup requests under the same-directory
 name model. Native binding and removal must still refine that model.
+Mount preparation passes the exact callback path to the native
+exclusive binder. The checked call preserves its listener or error,
+and the failure continuation receives that exact error. On Unix the
+native bind leaves an already occupied path in place. On Windows the
+first pipe instance already claims an exclusive name. The failed-bind
+continuation cleans only the attempted lease's resource directory.
+The socket still needs native identity evidence through later
+connection and retirement.
 The restart test checks the successful management revoke response before
 exiting the old process.
 Its management fixture injects a registered device stamp at the management

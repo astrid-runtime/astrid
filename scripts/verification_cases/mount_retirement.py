@@ -8,6 +8,11 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount bind failure abandons resource cleanup",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/reservation.rs"),
+            lambda text: replace_once(text, "        cleanup(error);", "        let _ = error;"),
+        ),
+        (
             "FSKit retirement cleanup substitutes the replacement endpoint",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

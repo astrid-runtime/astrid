@@ -154,15 +154,19 @@ pub(crate) fn publish_prepared<L, P, E, Install, Rollback>(
 }
 
 /// A failed bind has no owned endpoint. Only its directory cleanup runs.
-pub(crate) fn finish_endpoint_bind<L, E, Cleanup>(
-    bound: Result<L, E>, cleanup: Cleanup,
+pub(crate) fn bind_endpoint<P: ?Sized, L, E, Bind, Cleanup>(
+    endpoint: &P, bind: Bind, cleanup: Cleanup,
 ) -> (candidate: Result<L, E>)
-    where Cleanup: FnOnce(&E),
-    requires match bound { Err(ref error) => cleanup.requires((error,)), Ok(_) => true },
+    where Bind: FnOnce(&P) -> Result<L, E>, Cleanup: FnOnce(&E),
+    requires
+        bind.requires((endpoint,)),
+        forall|error: E| #[trigger] bind.ensures((endpoint,), Err(error))
+            ==> cleanup.requires((&error,)),
     ensures
-        candidate == bound,
-        match bound { Err(ref error) => cleanup.ensures((error,), ()), Ok(_) => true },
+        bind.ensures((endpoint,), candidate),
+        match candidate { Err(ref error) => cleanup.ensures((error,), ()), Ok(_) => true },
 {
+    let bound = bind(endpoint);
     if let Err(ref error) = bound {
         cleanup(error);
     }
