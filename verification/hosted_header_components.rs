@@ -173,6 +173,35 @@ fn declare_content_root<P>(
     crate::root_declaration::Declaration::untrusted(owner,expected,commit,rows)
 }
 
+/// For the native full-row submission, retain the exact sealed
+/// commit and staged state records under their original IDs.
+proof fn declared_content_metadata_keeps_watermark_edge<P>(
+    proposal: &crate::root_declaration::Declaration<P,std::sync::Arc<()>>,
+    staged: Map<ObjectId,crate::ObjectRecord>, state: ObjectId, kv: ObjectReference,
+)
+    requires
+        crate::transaction_records::represents(staged,proposal.payload().records@),
+        staged.contains_key(proposal.payload().commit), staged.contains_key(state),
+        crate::header_graph::state_edge(staged[proposal.payload().commit]) matches Some(edge)
+            && edge.fields() == (crate::commit_candidate::STATE@,state,ReferenceKind::Owns),
+        staged[state].contents().3.contains(kv), kv.fields().0 == b"kv"@,
+    ensures exists|commit_row:int,state_row:int|
+        0 <= commit_row < proposal.payload().records.len()
+        && 0 <= state_row < proposal.payload().records.len()
+        && #[trigger] proposal.payload().records@[commit_row].0 == proposal.payload().commit
+        && #[trigger] proposal.payload().records@[state_row].0 == state
+        && (crate::header_graph::state_edge(proposal.payload().records@[commit_row].1)
+            matches Some(edge) && edge.fields() == (crate::commit_candidate::STATE@,state,ReferenceKind::Owns))
+        && proposal.payload().records@[state_row].1.contents().3.contains(kv),
+{
+    let rows = proposal.payload().records@;
+    let commit = proposal.payload().commit;
+    let c = choose|i:int| 0 <= i < rows.len() && #[trigger] rows[i].0 == commit;
+    let s = choose|i:int| 0 <= i < rows.len() && #[trigger] rows[i].0 == state;
+    assert(rows[c].1 == staged[commit]);
+    assert(rows[s].1 == staged[state]);
+}
+
 fn decode_one<P,C,E,F,Q>(owner:&P,root:RootState,refs:&[ObjectReference],catalog:F,charge:Q)
     -> (out:Result<c::Components<C>,c::Error<E>>)
     where F:Fn(&P,ObjectId,RootState)->Result<C,E>,Q:Fn(&P,c::Charge,&ObjectReference,RootState)->Result<u64,E>,

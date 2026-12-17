@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "content root declaration drops all sealed rows",
+            Path("verification/hosted_header_components.rs"),
+            lambda text: replace_once(
+                text,
+                "    crate::root_declaration::Declaration::untrusted(owner,expected,commit,rows)",
+                "    crate::root_declaration::Declaration::untrusted(owner,expected,commit,Vec::new())",
+            ),
+        ),
+        (
             "content journal preparation discards the declared object rows",
             Path("verification/hosted_wal_writer_trace.rs"),
             lambda text: replace_once(
