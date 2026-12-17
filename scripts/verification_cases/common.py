@@ -56,6 +56,7 @@ INPUTS = [
     Path("crates/astrid-storage/src/volume/hosted/record/mod.rs"),
     Path("crates/astrid-storage/src/volume/hosted/record/write.rs"),
     Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
+    Path("crates/astrid-storage/src/volume/hosted/footer/prefix.rs"),
     Path("crates/astrid-storage/src/volume/hosted/footer/replay.rs"),
     Path("crates/astrid-storage/src/volume/hosted/extent_index/checkpoint_wire.rs"),
     Path("crates/astrid-storage/src/volume/hosted/recover/paged_catalogue.rs"),

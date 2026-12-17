@@ -317,13 +317,13 @@ def consumer_defects():
     )
     yield (
         "volume terminal commit substitutes the initial namespace for its predecessor",
-        Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
+        Path("crates/astrid-storage/src/volume/hosted/footer/prefix.rs"),
         lambda s: replace_once(s, "terminal=Some((offset,record,length,old_state));",
                                "terminal=Some((offset,record,length,initial));"),
     )
     yield (
         "volume committed prefix accepts a terminal operation other than Commit",
-        Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
+        Path("crates/astrid-storage/src/volume/hosted/footer/prefix.rs"),
         lambda s: replace_once(s, "            if !committed {\n                return Err(PrefixError::Terminal);\n            }\n", ""),
     )
     yield (
@@ -407,7 +407,7 @@ def consumer_defects():
     )
     yield (
         "volume committed prefix replay drops the sequence from its terminal state",
-        Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
+        Path("crates/astrid-storage/src/volume/hosted/footer/prefix.rs"),
         lambda s: replace_once(s, "    Ok((sequence,state,Ghost(terminal)))", "    Ok((0,state,Ghost(terminal)))"),
     )
     yield (
@@ -484,7 +484,7 @@ def consumer_defects():
     )
     yield (
         "volume committed-prefix replay leaves its cursor behind",
-        footer,
+        Path("crates/astrid-storage/src/volume/hosted/footer/prefix.rs"),
         lambda s: replace_once(s, "        offset=next;\n        sequence=observed;",
                                "        sequence=observed;"),
     )
