@@ -1,7 +1,7 @@
 //! Administrative mount sync across queued cancellation and revocation.
 use crate::hosted_runtime_work::{
     cancelled_mount_waiter_keeps_queued_admission, finish_admitted_mount_effect,
-    refuse_queued_mount_effect,
+    started_mount_worker_receives_queued_pair,
 };
 use crate::runtime_work_state::State;
 use vstd::prelude::*;
@@ -54,14 +54,26 @@ fn refuse_cancelled_queued_mount_sync<E, Notify, Flush>(
     let (guard, (id, allocation, target, backing)) = cancelled_mount_waiter_keeps_queued_admission(
         state, peers, (guard, (id, allocation, target, backing)), (),
     );
-    let receipt = refuse_queued_mount_effect(
-        state, guard, allocation, (id, allocation, target, backing),
-        |_: &(), _: &(u64, u64), selected: (u64, u64, u64, u64)|
-            -> (out: Result<u64, E>)
-            requires selected == (id, allocation, target, backing),
+    let permit = state.admit_permit(|| -> (live: bool) ensures live { true }, || ());
+    assert(permit.is_none());
+    let receipt = started_mount_worker_receives_queued_pair(
+        (guard, (id, allocation, target, backing)),
+        allocation,
+        |work: (u64, (u64, u64, u64, u64)), callback: &u64| -> (receipt: Option<Result<u64, E>>)
+            requires work == (guard, (id, allocation, target, backing)), *callback == allocation,
+            ensures receipt.is_none(),
         {
-            crate::worker::sync_selected(selected.0, &selected.1, selected.2, selected.3,
-                flush, |_| ())
+            crate::worker::Worker::new(work.0, work.1).retain(*callback).acquire_and_run(
+                |_: &(u64, u64, u64, u64)| -> (admission: Option<()>) ensures admission == permit { permit },
+                |_, _| true,
+                |_: &(), _: &(u64, u64), selected: (u64, u64, u64, u64)|
+                    -> (out: Result<u64, E>)
+                    requires selected == (id, allocation, target, backing),
+                {
+                    crate::worker::sync_selected(selected.0, &selected.1, selected.2, selected.3,
+                        flush, |_| ())
+                },
+            ).1
         },
     );
     let released = state.release_and_notify(notify);

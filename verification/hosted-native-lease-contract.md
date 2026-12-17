@@ -322,7 +322,9 @@ native regressions exercise waiter cancellation on either side of effect
 admission. In the checked queued trace, cancellation leaves the callback
 count in the worker. If retirement seals before fresh admission, the
 worker's checked acquire-and-run returns no effect result and the sync
-returns its stale error. The retained callback must then release before
+returns its stale error. This trace uses the same queued handoff as the
+production wrapper, moving the exact lock and destination together and
+borrowing its callback permit while handling the refusal. The retained callback must then release before
 drain can be observed. Executor and destructor correspondence and full
 cold-recovery composition remain open. The acknowledged-revocation restart regression
 now obtains the management sync receipt through the native kernel router
