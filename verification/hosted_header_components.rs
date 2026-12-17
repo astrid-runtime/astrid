@@ -157,6 +157,22 @@ fn seal_content_candidate<P,F:FnOnce(&crate::ObjectRecord)->ObjectId>(
     })
 }
 
+/// The underlying content transaction declares the same owner, CAS
+/// predecessor, commit and staged rows that leave candidate sealing.
+fn declare_content_root<P>(
+    sealed: (P,Option<RootState>,ObjectId,Vec<(ObjectId,crate::ObjectRecord)>),
+) -> (out: crate::root_declaration::Declaration<P,std::sync::Arc<()>>)
+    ensures
+        out.payload().principal == sealed.0,
+        out.payload().expected == sealed.1,
+        out.payload().commit == sealed.2,
+        out.payload().records@ == sealed.3@,
+        out.proof_source() is Untrusted,
+{
+    let (owner,expected,commit,rows) = sealed;
+    crate::root_declaration::Declaration::untrusted(owner,expected,commit,rows)
+}
+
 fn decode_one<P,C,E,F,Q>(owner:&P,root:RootState,refs:&[ObjectReference],catalog:F,charge:Q)
     -> (out:Result<c::Components<C>,c::Error<E>>)
     where F:Fn(&P,ObjectId,RootState)->Result<C,E>,Q:Fn(&P,c::Charge,&ObjectReference,RootState)->Result<u64,E>,
