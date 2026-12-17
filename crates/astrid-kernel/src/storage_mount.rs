@@ -552,18 +552,21 @@ pub(crate) async fn sync_admitted_lease(
 }
 
 fn sync_selected_backing(target: LeaseTarget, backing: &MountBacking) -> Result<(), String> {
-    let store = backing
-        .store
-        .as_ref()
-        .ok_or_else(|| "native principal store is unavailable".to_owned())?;
-    // Sync flushes the selected engine. The lease still controls access to
-    // the owner, branch or subtree for operations that act on its namespace.
-    store.content().flush().map_err(|error| match target {
-        LeaseTarget::WorkspaceBranch(..) => WorkspaceBranchError::from(error).to_string(),
-        LeaseTarget::OwnerRoot(_) | LeaseTarget::Subtree(_) => {
-            FilesystemError::from(error).to_string()
+    lease_authority::worker::flush_retained_store(
+        backing.store.as_ref(),
+        target,
+        || "native principal store is unavailable".to_owned(),
+        |store, target| {
+            // Sync flushes the selected engine. The target determines the
+            // error type because branch operations use a distinct wrapper.
+            store.content().flush().map_err(|error| match target {
+                LeaseTarget::WorkspaceBranch(..) => WorkspaceBranchError::from(error).to_string(),
+                LeaseTarget::OwnerRoot(_) | LeaseTarget::Subtree(_) => {
+                    FilesystemError::from(error).to_string()
+                },
+            })
         },
-    })
+    )
 }
 
 /// The mount selected by a completed explicit revocation.

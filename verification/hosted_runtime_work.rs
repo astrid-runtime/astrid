@@ -56,6 +56,32 @@ fn mount_sync_selects_backing(id: u64, lease: &u64, target: u64, backing: u64, o
     )
 }
 
+// A successful receipt requires the flush of the selected backing's store.
+fn mount_sync_receipt_requires_retained_store(
+    id: u64, lease: &u64, target: u64, store: Option<&u64>, flushed: Result<(), u8>,
+) -> (receipt: Result<u64, u8>)
+    ensures receipt == match store {
+        Some(_) => match flushed { Ok(()) => Ok(id), Err(error) => Err(error) },
+        None => Err(0),
+    },
+{
+    crate::worker::sync_selected(id, lease, target, store,
+        |actual_target: u64, actual_store: Option<&u64>| -> (out: Result<(), u8>)
+            requires actual_target == target, actual_store == store,
+            ensures out == if store.is_some() { flushed } else { Err(0) },
+        {
+            crate::worker::flush_retained_store(actual_store, actual_target,
+                || -> (error: u8) ensures error == 0 { 0 },
+                |retained: &u64, selected: u64| -> (out: Result<(), u8>)
+                    requires Some(retained) == store, selected == target,
+                    ensures out == flushed,
+                { flushed },
+            )
+        },
+        |_| (),
+    )
+}
+
 // The same lease reaches the backend and completion callback, and only
 // after the worker's final gate accepts the retained effect.
 fn admitted_mount_sync<G, P, L, I: Copy, E, Compare, Sync, Complete>(

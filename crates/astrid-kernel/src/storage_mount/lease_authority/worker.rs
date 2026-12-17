@@ -70,6 +70,25 @@ pub(crate) fn sync_receipt<I, E, Lease, Complete>(
     }
 }
 
+/// Flush the retained store, refusing a backing without one.
+pub(crate) fn flush_retained_store<S, T, E, Missing, Flush>(
+    store: Option<&S>, target: T, missing: Missing, flush: Flush,
+) -> (completion: Result<(), E>)
+    where Missing: FnOnce() -> E, Flush: FnOnce(&S, T) -> Result<(), E>,
+    requires
+        store matches Some(retained) ==> flush.requires((retained, target)),
+        store.is_none() ==> missing.requires(()),
+    ensures match store {
+        Some(retained) => flush.ensures((retained, target), completion),
+        None => completion matches Err(error) && missing.ensures((), error),
+    },
+{
+    match store {
+        Some(retained) => flush(retained, target),
+        None => Err(missing()),
+    }
+}
+
 /// Flush the exact target and backing selected for this lease.
 pub(crate) fn sync_selected<I, E, Lease, Target, Backing, Flush, Complete>(
     id: I, lease: &Lease, target: Target, backing: Backing, flush: Flush, complete: Complete,
