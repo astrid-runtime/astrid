@@ -296,6 +296,7 @@ fn inspect_mount_sync_from_volume<P: Ord, R: crate::frame_repair::FrameReader,
     requires
         old(journal).position() == 0, protected <= end == old(journal).image().len(),
         !old(journal_region).syncs_file(),
+        old(journal_region).bytes() == old(journal_region).durable(),
         arena.target().0 == container, old(journal_region).target().0 == container,
         arena.target().1.map_values(|byte: u8| byte as char) == "objects.arena"@,
         old(journal_region).target().1.map_values(|byte: u8| byte as char) == "roots.journal"@,
@@ -322,10 +323,13 @@ fn inspect_mount_sync_from_volume<P: Ord, R: crate::frame_repair::FrameReader,
                     history, final(journal_region).bytes(), at, journal_limit, format.scheme,
                     decode, recode, hash,
                 ) && protected <= at <= end
-                    && (at < end ==> (volume matches Some(stable)
-                        && stable.container_id() == arena.target().0
-                        && stable.region_id() == old(journal).target().1
-                        && stable.durable_image() == final(journal_region).bytes()))
+                    && final(journal_region).bytes() == old(journal).image().take(at as int)
+                    && match volume {
+                        None => at == end && final(journal_region).bytes() == final(journal_region).durable(),
+                        Some(stable) => at < end && stable.container_id() == arena.target().0
+                            && stable.region_id() == old(journal).target().1
+                            && stable.durable_image() == final(journal_region).bytes(),
+                    }
                     && roots@ == history.map_values(|entry: (crate::RootState, u64)| entry.0),
 {
     use crate::hosted_journal_scan::{self, VolumeRecovery};
@@ -340,6 +344,7 @@ fn inspect_mount_sync_from_volume<P: Ord, R: crate::frame_repair::FrameReader,
         VolumeRecovery::Persisted(at, history, stable) => (history, at, Some(stable)),
         _ => return Err(()),
     };
+    assert(journal_region.bytes() =~= old(journal).image().take(at as int));
     let (roots, retained) = inspect_mount_sync_from_arena(
         index, &history, arena, span_target, format, hash, identify, candidate,
         custody, run, inspect,
