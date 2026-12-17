@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "replacement FSKit filename uses the retired UUID",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "    let fresh = crate::fskit_name::fskit_durable_filename_bytes(b);",
+                "    let fresh = crate::fskit_name::fskit_durable_filename_bytes(a);",
+            ),
+        ),
+        (
             "native durable FSKit filename omits the final Base32 digit",
             Path("crates/astrid-core/src/fskit_name.rs"),
             lambda text: replace_once(text, "    while index < 26", "    while index < 25"),

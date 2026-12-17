@@ -245,4 +245,81 @@ pub(crate) fn fskit_durable_filename_bytes(id: u128) -> (out: Vec<u8>)
     bytes
 }
 
+/// Every complete durable spelling selects one UUID.
+#[cfg(verus_keep_ghost)]
+pub(crate) proof fn equal_durable_fskit_names_have_equal_uuid(a: u128, b: u128, name: Seq<u8>)
+    requires
+        name.len() == 26,
+        forall|i: int| 0 <= i < 26 ==> #[trigger] name[i] == durable_uuid_symbol(durable_uuid_digit(a, i)),
+        forall|i: int| 0 <= i < 26 ==> #[trigger] name[i] == durable_uuid_symbol(durable_uuid_digit(b, i)),
+    ensures a == b,
+{
+    assert forall|i: int| 0 <= i < 26 implies #[trigger] durable_uuid_digit(a, i) == durable_uuid_digit(b, i) by {
+        let left = durable_uuid_digit(a, i);
+        let right = durable_uuid_digit(b, i);
+        let shift = (125 - 5 * i) as u32;
+        assert(left < 32 && right < 32) by (bit_vector) requires
+            left == (((a >> shift) & 31) as u8),
+            right == (((b >> shift) & 31) as u8),
+        ;
+        assert(name[i] == durable_uuid_symbol(left));
+        assert(name[i] == durable_uuid_symbol(right));
+    }
+    // Instantiate each group at a concrete shift for the bit-vector solver.
+    assert(durable_uuid_digit(a, 0) == durable_uuid_digit(b, 0));
+    assert(durable_uuid_digit(a, 1) == durable_uuid_digit(b, 1));
+    assert(durable_uuid_digit(a, 2) == durable_uuid_digit(b, 2));
+    assert(durable_uuid_digit(a, 3) == durable_uuid_digit(b, 3));
+    assert(durable_uuid_digit(a, 4) == durable_uuid_digit(b, 4));
+    assert(durable_uuid_digit(a, 5) == durable_uuid_digit(b, 5));
+    assert(durable_uuid_digit(a, 6) == durable_uuid_digit(b, 6));
+    assert(durable_uuid_digit(a, 7) == durable_uuid_digit(b, 7));
+    assert(durable_uuid_digit(a, 8) == durable_uuid_digit(b, 8));
+    assert(durable_uuid_digit(a, 9) == durable_uuid_digit(b, 9));
+    assert(durable_uuid_digit(a, 10) == durable_uuid_digit(b, 10));
+    assert(durable_uuid_digit(a, 11) == durable_uuid_digit(b, 11));
+    assert(durable_uuid_digit(a, 12) == durable_uuid_digit(b, 12));
+    assert(durable_uuid_digit(a, 13) == durable_uuid_digit(b, 13));
+    assert(durable_uuid_digit(a, 14) == durable_uuid_digit(b, 14));
+    assert(durable_uuid_digit(a, 15) == durable_uuid_digit(b, 15));
+    assert(durable_uuid_digit(a, 16) == durable_uuid_digit(b, 16));
+    assert(durable_uuid_digit(a, 17) == durable_uuid_digit(b, 17));
+    assert(durable_uuid_digit(a, 18) == durable_uuid_digit(b, 18));
+    assert(durable_uuid_digit(a, 19) == durable_uuid_digit(b, 19));
+    assert(durable_uuid_digit(a, 20) == durable_uuid_digit(b, 20));
+    assert(durable_uuid_digit(a, 21) == durable_uuid_digit(b, 21));
+    assert(durable_uuid_digit(a, 22) == durable_uuid_digit(b, 22));
+    assert(durable_uuid_digit(a, 23) == durable_uuid_digit(b, 23));
+    assert(durable_uuid_digit(a, 24) == durable_uuid_digit(b, 24));
+    assert(durable_uuid_digit(a, 25) == durable_uuid_digit(b, 25));
+    assert(a == b) by (bit_vector) requires
+        ((a >> 125) & 31) as u8 == ((b >> 125) & 31) as u8,
+        ((a >> 120) & 31) as u8 == ((b >> 120) & 31) as u8,
+        ((a >> 115) & 31) as u8 == ((b >> 115) & 31) as u8,
+        ((a >> 110) & 31) as u8 == ((b >> 110) & 31) as u8,
+        ((a >> 105) & 31) as u8 == ((b >> 105) & 31) as u8,
+        ((a >> 100) & 31) as u8 == ((b >> 100) & 31) as u8,
+        ((a >> 95) & 31) as u8 == ((b >> 95) & 31) as u8,
+        ((a >> 90) & 31) as u8 == ((b >> 90) & 31) as u8,
+        ((a >> 85) & 31) as u8 == ((b >> 85) & 31) as u8,
+        ((a >> 80) & 31) as u8 == ((b >> 80) & 31) as u8,
+        ((a >> 75) & 31) as u8 == ((b >> 75) & 31) as u8,
+        ((a >> 70) & 31) as u8 == ((b >> 70) & 31) as u8,
+        ((a >> 65) & 31) as u8 == ((b >> 65) & 31) as u8,
+        ((a >> 60) & 31) as u8 == ((b >> 60) & 31) as u8,
+        ((a >> 55) & 31) as u8 == ((b >> 55) & 31) as u8,
+        ((a >> 50) & 31) as u8 == ((b >> 50) & 31) as u8,
+        ((a >> 45) & 31) as u8 == ((b >> 45) & 31) as u8,
+        ((a >> 40) & 31) as u8 == ((b >> 40) & 31) as u8,
+        ((a >> 35) & 31) as u8 == ((b >> 35) & 31) as u8,
+        ((a >> 30) & 31) as u8 == ((b >> 30) & 31) as u8,
+        ((a >> 25) & 31) as u8 == ((b >> 25) & 31) as u8,
+        ((a >> 20) & 31) as u8 == ((b >> 20) & 31) as u8,
+        ((a >> 15) & 31) as u8 == ((b >> 15) & 31) as u8,
+        ((a >> 10) & 31) as u8 == ((b >> 10) & 31) as u8,
+        ((a >> 5) & 31) as u8 == ((b >> 5) & 31) as u8,
+        ((a >> 0) & 31) as u8 == ((b >> 0) & 31) as u8,
+    ;
+}
+
 }

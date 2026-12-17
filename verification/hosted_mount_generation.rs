@@ -281,4 +281,32 @@ proof fn equal_durable_fskit_digits_preserve_uuid(
 {
 }
 
+
+fn fskit_durable_recovered_filename_pair(a: u128, b: u128) -> (names: (Vec<u8>, Vec<u8>))
+    requires a != b,
+    ensures names.0@ != names.1@,
+        forall|i: int| 0 <= i < 26 ==> (48 <= #[trigger] names.0@[i] <= 57 || 97 <= names.0@[i] <= 118),
+        forall|i: int| 0 <= i < 26 ==> (48 <= #[trigger] names.1@[i] <= 57 || 97 <= names.1@[i] <= 118),
+{
+    let old = crate::fskit_name::fskit_durable_filename_bytes(a);
+    let fresh = crate::fskit_name::fskit_durable_filename_bytes(b);
+    proof {
+        if old@ == fresh@ {
+            crate::fskit_name::equal_durable_fskit_names_have_equal_uuid(a, b, old@);
+        }
+    }
+    (old, fresh)
+}
+
+// ASCII case folding preserves the lengths, so a retained legacy name
+// and a new durable name also remain distinct within one namespace.
+fn fskit_legacy_and_durable_filename_pair(a: u128, b: u128) -> (names: (Vec<u8>, Vec<u8>))
+    ensures names.0@.len() == 22, names.1@.len() == 26, names.0@ != names.1@,
+{
+    (
+        crate::fskit_name::fskit_uuid_filename_bytes(a),
+        crate::fskit_name::fskit_durable_filename_bytes(b),
+    )
+}
+
 }

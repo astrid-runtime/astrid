@@ -317,6 +317,13 @@ on the assembled kernel, where the ID is absent. This evidence covers
 the first management lookup before a fresh publication. It leaves
 native endpoint identity and later allocation to the generation and
 provider-specific proofs.
+For FSKit, the production durable encoder uses 26 ASCII digits and
+lowercase letters. Equality of its complete output implies equality of
+all 128 UUID bits. ASCII case folding leaves those outputs unchanged.
+A retained legacy name has 22 bytes, preserving separation from a
+durable name in the same directory under ASCII case folding. The native
+adapter still has to bind the compared directory and name to the
+filesystem entry at bind, lookup and retirement.
 The restart test checks the successful management revoke response before
 exiting the old process.
 Its management fixture injects a registered device stamp at the management
