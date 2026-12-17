@@ -69,7 +69,11 @@ response bytes still come from the native adapter. For nonoverlapping
 ordered overlay rows, the bounded predecessor scan followed by the
 overlap filter selects the same ordered rows as filtering the entire
 table. This result assumes the native map supplies that bounded range
-and its exact predecessor.
+and its exact predecessor. Composing that selection with the native
+overlay fold yields the same byte as applying the full set of intersecting
+extents. Paged base traversal also uses a checked overlap predicate. When
+a validated page is disjoint from the requested range, containment of
+its children proves none can intersect the request.
 
 For the modeled cuts to compose with journal recovery, a selected name must open the same retained file whose synchronized payload carries the journal and reachable-object certificate. The filesystem and device must preserve bytes reported as durable and must not arbitrarily roll back or substitute an earlier valid volume. For buffered journal
 records inside equal retained prefixes, successful positioned reads with

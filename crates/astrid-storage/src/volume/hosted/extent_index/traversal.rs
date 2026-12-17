@@ -3,7 +3,7 @@
 use std::io;
 
 use super::checkpoint_wire::{
-    CountPage, TreeCountError, checked_traversal_page, verify_counted_tree,
+    CountPage, TreeCountError, checked_traversal_page, page_range_intersects, verify_counted_tree,
 };
 use super::codec::{IndexedExtent, Page};
 use super::reference::{ExtentRange, PageRef};
@@ -112,7 +112,7 @@ fn visit(
 }
 
 fn overlaps(left: ExtentRange, right: ExtentRange) -> bool {
-    left.start() < right.end() && right.start() < left.end()
+    page_range_intersects(left.start(), left.end(), right.start(), right.end())
 }
 
 fn invalid(message: &'static str) -> io::Error {

@@ -324,6 +324,22 @@ pub(crate) fn read_referenced_page<H,P,E,R,D,M>(
     decode(header)
 }
 
+pub(super) open spec fn ranges_intersect(start:u64,end:u64,wanted_start:u64,wanted_end:u64) -> bool {
+    start<wanted_end && wanted_start<end
+}
+
+/// A disjoint page cannot contain any intersecting child extent.
+pub(super) fn page_range_intersects(start:u64,end:u64,wanted_start:u64,wanted_end:u64)
+    -> (out:bool)
+    ensures
+        out==ranges_intersect(start,end,wanted_start,wanted_end),
+        !out ==> forall|child_start:u64,child_end:u64|
+            start<=child_start<=child_end<=end ==>
+                !#[trigger] ranges_intersect(child_start,child_end,wanted_start,wanted_end),
+{
+    start<wanted_end && wanted_start<end
+}
+
 /// Release only the page read and validated against the same reference.
 pub(super) fn checked_traversal_page<T:Copy,P,E,R,V>(
     reference:T,read:R,validate:V,
