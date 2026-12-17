@@ -48,7 +48,7 @@ async fn open_store(home: &AstridHome) -> astrid_storage::principal_state::Runti
     .unwrap()
 }
 
-async fn seed_identity(
+pub(super) async fn seed_identity(
     home: &AstridHome,
     principal: &astrid_core::PrincipalId,
     key: &astrid_crypto::KeyPair,
@@ -68,7 +68,7 @@ async fn seed_identity(
         .uid
 }
 
-fn write_signing_key(
+pub(super) fn write_signing_key(
     home: &AstridHome,
     principal: &astrid_core::PrincipalId,
     key: &astrid_crypto::KeyPair,
@@ -87,7 +87,7 @@ fn write_signing_key(
         .unwrap();
 }
 
-fn save_device_profile(
+pub(super) fn save_device_profile(
     home: &AstridHome,
     principal: &astrid_core::PrincipalId,
     key: &astrid_crypto::KeyPair,
@@ -240,7 +240,7 @@ fn send_failing_revoke(home: &AstridHome, workspace: &std::path::Path, device: &
     );
 }
 
-fn kill_owned_daemon(home: &AstridHome, daemon: &mut super::OwnedDaemon) {
+pub(super) fn kill_owned_daemon(home: &AstridHome, daemon: &mut super::OwnedDaemon) {
     use std::os::unix::process::ExitStatusExt;
     daemon.0.kill().unwrap();
     assert!(daemon.0.wait().unwrap().signal().is_some());

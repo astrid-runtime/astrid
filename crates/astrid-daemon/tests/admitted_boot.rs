@@ -1003,3 +1003,6 @@ mod deferred_mcp;
 
 #[path = "admitted_boot/native_device_fence.rs"]
 mod native_device_fence;
+
+#[path = "admitted_boot/native_mount_restart.rs"]
+mod native_mount_restart;

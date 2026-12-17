@@ -111,6 +111,14 @@ jobs:
 
       - name: Check native mount revocation, cancellation and restart
         run: |
+          daemon_test=native_mount_restart::shipped_daemon_rejects_a_revoked_mount_at_first_ingress_after_restart
+          discovered=$(cargo test --locked -p astrid-daemon --test admitted_boot -- --list)
+          if ! grep -Fxq -- "$daemon_test: test" <<< "$discovered"; then
+            echo "Missing required daemon restart test: $daemon_test" >&2
+            exit 1
+          fi
+          cargo test --locked -p astrid-daemon --test admitted_boot -- "$daemon_test" --exact
+
           test_binary=$(cargo test --locked -p astrid-kernel --lib --no-run --message-format=json |
             python3 scripts/ci/cargo_test_executable.py astrid_kernel)
           outside_mount_suite=(
