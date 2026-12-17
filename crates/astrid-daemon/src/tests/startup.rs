@@ -358,6 +358,10 @@ fn listener_handoff_enables_protected_ephemeral_mode() -> Result<()> {
         .await?;
         let _listener = claim_daemon_listener(&kernel, true)?;
         ensure!(
+            claim_daemon_listener(&kernel, false).is_err(),
+            "a second handoff must not receive the native listener"
+        );
+        ensure!(
             kernel.ephemeral.load(Ordering::Relaxed),
             "listener handoff did not enable ephemeral mode"
         );

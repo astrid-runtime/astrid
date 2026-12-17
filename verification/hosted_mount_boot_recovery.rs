@@ -513,4 +513,31 @@ fn claim_listener_after_mount_boot<K>(
     Ok((kernel, endpoint))
 }
 
+// Start the native accept loop with the listener and authority from the
+// same successful boot. A reserved socket can exist before either step.
+fn spawn_mount_ingress_with_boot_authority<K, Task, Start>(
+    boot: Result<K, u8>, claimed: bool, listener: Option<u64>, missing: u8, start: Start,
+) -> (out: Result<(Task, Ghost<(K, u64)>), u8>)
+    where Start: FnOnce(K, u64) -> Task,
+    requires
+        forall|kernel: K, endpoint: u64| boot == Ok(kernel) && claimed
+            && listener == Some(endpoint) ==> #[trigger] start.requires((kernel, endpoint)),
+    ensures
+        boot matches Err(error) ==> out == Err(error),
+        boot.is_ok() && (!claimed || listener.is_none()) ==> out == Err(missing),
+        out matches Ok((task, selected)) ==> {
+            &&& claimed
+            &&& boot == Ok(selected@.0)
+            &&& listener == Some(selected@.1)
+            &&& start.ensures(selected@, task)
+        },
+{
+    let (kernel, endpoint) = claim_listener_after_mount_boot(boot, claimed, listener, missing)?;
+    assert(boot == Ok(kernel) && claimed && listener == Some(endpoint));
+    let ghost selected = kernel;
+    let task = start(kernel, endpoint);
+    assert(start.ensures((selected, endpoint), task));
+    Ok((task, Ghost((selected, endpoint))))
+}
+
 }

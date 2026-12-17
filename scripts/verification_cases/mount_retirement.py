@@ -8,6 +8,13 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native mount ingress starts with a different listener",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text, "    let task = start(kernel, endpoint);", "    let task = start(kernel, 0);",
+            ),
+        ),
+        (
             "native mount ingress reads the listener without claiming it",
             Path("crates/astrid-kernel/src/native_listener_claim.rs"),
             lambda text: replace_once(
