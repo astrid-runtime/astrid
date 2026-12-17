@@ -377,6 +377,14 @@ fn import_page(
     entries: &[crate::KvEntry],
     expected: &mut BTreeMap<StateOwner, MigrationDigest>,
 ) -> StorageResult<()> {
+    if entries
+        .iter()
+        .any(|entry| entry.namespace == "system:control:mount-watermark")
+    {
+        return Err(StorageError::InvalidKey(
+            "legacy KV contains the reserved native mount watermark namespace".to_owned(),
+        ));
+    }
     let mut start = 0;
     while start < entries.len() {
         let owner = resolver.resolve(&entries[start].namespace)?;
