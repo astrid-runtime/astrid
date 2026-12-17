@@ -28,9 +28,10 @@ mod tests {
 
     #[test]
     fn recovery_failure_does_not_inspect_retained_launches() {
-        let result = inspect_after_recovery(Err::<(), _>("recovery failed"), (), &(), |_, _| {
-            panic!("failed recovery must not inspect retained launches");
-        });
+        let result =
+            inspect_after_recovery(Err::<(), _>("recovery failed"), (), &(), |&(), &()| {
+                panic!("failed recovery must not inspect retained launches");
+            });
         assert_eq!(result, Err("recovery failed"));
     }
 }
