@@ -539,6 +539,22 @@ pub(super) trait RegionLayers {
                 (#[trigger] final(buffer)@[at]) == self.overlay_byte(at).unwrap_or(old(buffer)@[at]);
 }
 
+/// Select the logical interval read from a region, clamped to EOF and the
+/// caller's capacity. The caller leaves bytes beyond this interval untouched.
+pub(super) fn region_read_window(length:u64,offset:u64,capacity:usize)
+    -> (out:Option<(usize,u64)>)
+    ensures
+        out.is_none() == (offset>=length || capacity==0),
+        out matches Some((count,end)) ==> offset<end<=length
+            && count as int==end as int-offset && count<=capacity
+            && (end==length || count==capacity),
+{
+    if offset>=length || capacity==0 { return None; }
+    let remaining=length-offset;
+    let count=if remaining as u128 <= capacity as u128 { remaining as usize } else { capacity };
+    Some((count,offset+count as u64))
+}
+
 /// Assemble sparse bytes, giving the overlay priority over the base.
 pub(super) fn read_layers<S:RegionLayers>(source:&S,buffer:&mut [u8])
     -> (out:Result<(),S::Error>)
