@@ -117,6 +117,16 @@ pub(super) fn state_with_catalog(mut refs:Vec<ObjectReference>, catalog:Option<O
     refs
 }
 
+/// Canonical metadata staging uses the same references, in label order.
+pub(super) fn sort_metadata_references(mut refs: Vec<ObjectReference>)
+    -> (sorted: Vec<ObjectReference>)
+    requires obeys_cmp::<ObjectReference>(),
+    ensures sorted@.to_multiset() == refs@.to_multiset(),
+{
+    refs.as_mut_slice().sort();
+    refs
+}
+
 impl<P> Candidate<P> {
     pub(super) closed spec fn parts(&self) -> (P,Option<RootState>,Vec<ObjectReference>) {
         (self.owner,self.expected,self.refs)

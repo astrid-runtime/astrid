@@ -365,11 +365,11 @@ where
         for (_, record) in catalog_records {
             self.insert(&mut records, record)?;
         }
-        let mut state_references = super::commit_candidate::state_with_catalog(
+        let state_references = super::commit_candidate::state_with_catalog(
             header.preserved_state,
             header.catalog.map(|catalog| catalog.object),
         );
-        state_references.sort();
+        let state_references = super::commit_candidate::sort_metadata_references(state_references);
         let state =
             self.stage_metadata(&mut records, ObjectKind::PrincipalState, state_references)?;
 
@@ -379,8 +379,8 @@ where
             header.preserved_commit,
             state,
         )
-        .seal(|mut references| {
-            references.sort();
+        .seal(|references| {
+            let references = super::commit_candidate::sort_metadata_references(references);
             let commit = self.stage_metadata(&mut records, ObjectKind::Commit, references)?;
             Ok::<_, PrincipalContentError>((commit, records.into_iter().collect()))
         })?;
