@@ -109,6 +109,23 @@ jobs:
           cargo test --locked -p astrid-mcp --lib \
             reinstalled_package_withholds_release_from_the_previous_installation
 
+      - name: Check native request identity before mount management dispatch
+        run: |
+          test_binary=$(cargo test --locked -p astrid-uplink --lib --no-run --message-format=json |
+            python3 scripts/ci/cargo_test_executable.py astrid_uplink)
+          discovered=$("$test_binary" --list)
+          tests=(
+            "native::tests::native_ingress_uses_the_uid_captured_by_the_signed_connection"
+            "native::tests::native_ingress_rechecks_the_device_after_waiting_for_capacity"
+          )
+          for test in "${tests[@]}"; do
+            if ! grep -Fxq -- "$test: test" <<< "$discovered"; then
+              echo "::error::Required native request identity test was not discovered: $test"
+              exit 1
+            fi
+            "$test_binary" --exact "$test"
+          done
+
       - name: Check native mount revocation, cancellation and restart
         run: |
           daemon_tests=(
