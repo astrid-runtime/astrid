@@ -92,6 +92,16 @@ The gateway registers 57 explicit method and path pairs. Of these, 50 require a 
 
 The gateway integration tests compare the route declarations in `astrid-gateway/src/routes/mod.rs` with OpenAPI and the scenario manifest, including chained HTTP methods on session resources. A dispatch test checks the methods advertised by the composed router for each registered path. A separate test checks refusal without credentials on every bearer route, including implicit HEAD requests to protected GET routes. With no bearer, the five public GET routes reach their public responses, and the two redemption routes reach JSON extraction. Successful redemption and token checks have separate obligations. The configured CORS layer can serve preflights. The endpoint count excludes those framework behaviors. Authentication at dispatch is one boundary. Authorizing the actual downstream effect still requires tracing kernel requests, local workspace reads and writes, token redemption, and each disclosure or publication across a long-lived stream.
 
+Before releasing protected HTTP headers, the gateway can defer delivery once
+when the exact profile snapshot is contended. It retains the handler's
+response and scoped body source, drops the authority guards, and checks the
+original caller's lifetime and delivery authority again after a short delay.
+It runs the handler only once. Revocation or continued contention withholds
+the response. Body frames still require their own authority check. A gateway
+regression exercises transient contention, revocation before retry and
+persistent contention. Scheduler timing and transport writes remain outside
+this regression.
+
 The gateway's historical audit endpoint matches v2 self rows to both the
 authenticated alias and the signed principal UID on the row. A signed row
 for another UID, or a v2 entry lacking a UID, requires current firehose

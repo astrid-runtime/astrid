@@ -67,7 +67,7 @@ pub(crate) mod revocation_ack;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use astrid_core::PrincipalId;
 use astrid_core::identity::PrincipalUid;
@@ -642,20 +642,20 @@ pub async fn require_session(
     if let Some(acknowledgement) = admission.take_acknowledgement(&mut response) {
         return Ok(acknowledgement);
     }
-    protect_response(&state, &caller, response, Some(&admission), wake)
+    protect_response(&state, &caller, response, Some(&admission), wake).await
 }
 
 /// Return a newly issued bearer only through its authenticated delivery scope.
-pub(crate) fn protect_issued_bearer(
+pub(crate) async fn protect_issued_bearer(
     state: &Arc<GatewayState>,
     bearer: &str,
     response: Response,
 ) -> Result<Response, GatewayError> {
     let caller = verify_bearer(state, bearer)?;
-    protect_response(state, &caller, response, None, None)
+    protect_response(state, &caller, response, None, None).await
 }
 
-fn protect_response(
+async fn protect_response(
     state: &Arc<GatewayState>,
     caller: &CallerContext,
     mut response: Response,
@@ -677,18 +677,35 @@ fn protect_response(
     if scoped.is_some() && capability.is_some() {
         return Err(GatewayError::Unauthorized);
     }
-    let protected = caller.release_response(state, capability.as_ref(), || {
-        response.map(|body| {
-            response_body::bind(
-                body,
-                Arc::clone(state),
-                caller.clone(),
-                capability.clone(),
-                scoped,
-                is_event_stream,
-            )
+    let mut held = Some((response, scoped));
+    let mut release = || {
+        held.take().map(|(response, scoped)| {
+            response.map(|body| {
+                response_body::bind(
+                    body,
+                    Arc::clone(state),
+                    caller.clone(),
+                    capability.clone(),
+                    scoped,
+                    is_event_stream,
+                )
+            })
         })
-    })?;
+    };
+    let first = caller.try_release_response(state, capability.as_ref(), &mut release);
+    let protected = match first {
+        Ok(response) => response,
+        Err(ResponseReleaseError::ProfileContended) => {
+            // Contention is returned only if the release callback was not
+            // consumed. The handler is already finished, so retry delivery
+            // of the same response after all authority guards are dropped.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            caller.check_lifetime(state)?;
+            caller.release_response(state, capability.as_ref(), release)?
+        },
+        Err(ResponseReleaseError::Denied(error)) => return Err(error),
+    }
+    .ok_or(GatewayError::Unauthorized)?;
     if !is_event_stream {
         return Ok(protected);
     }

@@ -177,7 +177,7 @@ pub async fn post_redeem(
         session_token: session_token.clone(),
         session_expires_at_epoch,
     });
-    protect_issued_bearer(&state, &session_token, reply.into_response())
+    protect_issued_bearer(&state, &session_token, reply.into_response()).await
 }
 
 /// Handler: reflect the verified caller back to the dashboard.
@@ -459,7 +459,7 @@ pub async fn post_pair_device_redeem(
         session_token: issued.token.clone(),
         session_expires_at_epoch: issued.expires_at_epoch,
     });
-    protect_issued_bearer(&state, &issued.token, reply.into_response())
+    protect_issued_bearer(&state, &issued.token, reply.into_response()).await
 }
 
 /// Handler: `POST /api/auth/refresh`. Issues a new bearer for the

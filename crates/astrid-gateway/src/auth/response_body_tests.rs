@@ -50,6 +50,57 @@ async fn rejects_headers_if_the_handler_outlives_authority() {
 }
 
 #[tokio::test]
+async fn contended_response_headers_recheck_authority_without_repeating_handler() {
+    use crate::state::ResponseAuthorization;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for (revoked, contention_persists) in [(false, false), (true, false), (false, true)] {
+        let mut state = test_state();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&attempts);
+        let revocations = Arc::clone(&state.revoked_at);
+        Arc::get_mut(&mut state).unwrap().response_authority =
+            Some(Arc::new(move |_, _, release| {
+                let attempt = observed.fetch_add(1, Ordering::Relaxed);
+                if attempt == 0 && revoked {
+                    revocations
+                        .write()
+                        .unwrap()
+                        .insert(PrincipalId::new("alice").unwrap(), u64::MAX);
+                }
+                if attempt == 0 || contention_persists {
+                    return ResponseAuthorization::ProfileContended;
+                }
+                release();
+                ResponseAuthorization::Complete
+            }));
+
+        let invoked = Arc::clone(&calls);
+        let reply = response(state, move || async move {
+            invoked.fetch_add(1, Ordering::Relaxed);
+            ([(header::ETAG, "\"private\"")], "private")
+        })
+        .await;
+
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            attempts.load(Ordering::Relaxed),
+            if revoked { 1 } else { 2 }
+        );
+        if revoked || contention_persists {
+            assert_eq!(reply.status(), StatusCode::UNAUTHORIZED);
+            assert!(!reply.headers().contains_key(header::ETAG));
+        } else {
+            assert_eq!(reply.status(), StatusCode::OK);
+            assert_eq!(reply.headers()[header::ETAG], "\"private\"");
+            let body = axum::body::to_bytes(reply.into_body(), 1024).await.unwrap();
+            assert_eq!(body, "private");
+        }
+    }
+}
+
+#[tokio::test]
 async fn revocation_between_headers_and_data_fails_a_fixed_length_body() {
     let state = test_state();
     let mut reply = response(Arc::clone(&state), || async { "private" }).await;
@@ -258,7 +309,9 @@ async fn issued_credential_body_is_withheld_after_owner_replacement() {
     Arc::get_mut(&mut state).unwrap().principal_directory = Some(directory.clone());
     let token = crate::auth::mint_principal_bearer(&state.signing.signer, &alias, Some(uid), 600);
     let response = axum::response::Response::new(Body::from(token.clone()));
-    let response = crate::auth::protect_issued_bearer(&state, &token, response).unwrap();
+    let response = crate::auth::protect_issued_bearer(&state, &token, response)
+        .await
+        .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
 
     directory
