@@ -11,7 +11,7 @@ pub(super) mod subtree;
 pub(super) mod worker;
 pub(super) use requester::{
     authorize_management_lease, initialize_fresh_tables, render_status, require_live_entry,
-    resolve_live_entry,
+    resolve_from_live_table,
 };
 use subtree::{BoundSubtree, Owner, Subtree};
 

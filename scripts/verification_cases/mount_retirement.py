@@ -37,6 +37,15 @@ def defects():
             ),
         ),
         (
+            "mount management lookup skips the kernel table observation",
+            Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
+            lambda text: replace_once(
+                text,
+                "        { lookup(table, key) },",
+                "        { None },",
+            ),
+        ),
+        (
             "mount first lookup loses the confirmed table handoff",
             Path("crates/astrid-kernel/src/storage_mount/lease_authority/requester.rs"),
             lambda text: replace_once(

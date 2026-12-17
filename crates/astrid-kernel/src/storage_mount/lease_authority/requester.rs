@@ -69,6 +69,33 @@ pub(crate) fn initialize_fresh_tables<P,L,NewPending,NewLive,PendingEmpty,LiveEm
     out
 }
 
+/// Resolve the requested mount from the same live table supplied by the kernel.
+pub(crate) fn resolve_from_live_table<Table, K, L, E, Lookup, Authorize>(
+    table: &Table, id: &K, lookup: Lookup, authorize: Authorize,
+) -> (result: Result<Option<L>, E>)
+    where Lookup: FnOnce(&Table, &K) -> Option<L>, Authorize: FnOnce(L) -> Result<L, E>,
+    requires
+        lookup.requires((table, id)),
+        forall|lease: L| lookup.ensures((table, id), Some(lease)) ==> authorize.requires((lease,)),
+    ensures
+        (forall|lease: L| !lookup.ensures((table, id), Some(lease))) ==> result == Ok(None),
+        result == Ok(None) ==> lookup.ensures((table, id), None),
+        result matches Ok(Some(lease)) ==> exists|observed: L|
+            #[trigger] lookup.ensures((table, id), Some(observed))
+            && authorize.ensures((observed,), Ok(lease)),
+        result matches Err(error) ==> exists|observed: L|
+            #[trigger] lookup.ensures((table, id), Some(observed))
+            && authorize.ensures((observed,), Err(error)),
+{
+    resolve_live_entry(id,
+        |key: &K| -> (entry: Option<L>)
+            requires *key == *id,
+            ensures lookup.ensures((table, key), entry),
+        { lookup(table, key) },
+        authorize,
+    )
+}
+
 /// Consult requester authority only for the exact entry found in the live registry.
 pub(crate) fn resolve_live_entry<K, L, E, Lookup, Authorize>(
     id: &K, lookup: Lookup, authorize: Authorize,

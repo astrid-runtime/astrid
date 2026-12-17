@@ -684,14 +684,10 @@ fn select_lease(
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<Option<Arc<StorageMountLeaseState>>, String> {
-    lease_authority::resolve_live_entry(
+    lease_authority::resolve_from_live_table(
+        &kernel.storage_mounts,
         &mount_id,
-        |id: &StorageMountId| {
-            kernel
-                .storage_mounts
-                .get(id)
-                .map(|entry| Arc::clone(entry.value()))
-        },
+        |table, id: &StorageMountId| table.get(id).map(|entry| Arc::clone(entry.value())),
         |state: Arc<StorageMountLeaseState>| {
             let issued = state
                 .issued

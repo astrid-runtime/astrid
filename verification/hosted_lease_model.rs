@@ -416,21 +416,9 @@ pub(super) fn fresh_boot_mount_lookup<P, Table, K, L, E, PendingEmpty, LiveEmpty
         || -> (constructed: Table) ensures constructed == live { live },
         pending_empty, live_empty,
     ) else { return None; };
-    let first_lookup = |id: &K| -> (entry: Option<L>)
-        requires *id == *old_id,
-        ensures entry.is_none(), lookup.ensures((&table, id), entry),
-    {
-        let entry = lookup(&table, id);
-        proof {
-            if let Some(ref value) = entry {
-                assert(lookup.ensures((&table, id), Some(*value)));
-                assert(false);
-            }
-        }
-        entry
-    };
-    let selected = crate::storage_lease_requester::resolve_live_entry(old_id, first_lookup, authorize);
-    assert(first_lookup.ensures((old_id,), None));
+    let selected = crate::storage_lease_requester::resolve_from_live_table(
+        &table, old_id, lookup, authorize,
+    );
     Some(selected)
 }
 
