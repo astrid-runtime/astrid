@@ -427,20 +427,28 @@ pub(crate) fn replay_before_barriered_record<M:Media,T,S,E,R,A,C>(
 pub(crate) fn authenticate_recovered_write<M,H,E,V,F,O>(
     media:&M,payload:crate::hosted_volume_footer::PayloadSpan,buffer:&mut [u8],hash:&mut H,
     old_length:u64,start:u64,verify:V,overflow:O,install:F,
-) -> (installed:bool)
+    span:Ghost<crate::hosted_volume_footer::RecordSpan>,fields:Ghost<(u64,u8,u64,[u8;32])>,
+    name:Ghost<Seq<u8>>,
+) -> (installed:Option<Ghost<ReplayObservation>>)
     where M:Media, H:crate::hosted_volume_footer::PayloadHash,
         V:FnOnce(&H)->Result<(),E>, O:FnOnce()->E, F:FnOnce(u64,u64,u64,u64)->Result<(),E>,
     requires old(buffer).len()>0, payload.offset as int+payload.length<=u64::MAX,
-        overflow.requires(()),
+        overflow.requires(()), payload.length>0,
+        crate::hosted_volume_footer::RecordSpan::payload.ensures((&span@,),payload),
+        fields@.1==crate::hosted_volume_operation::Operation::Write as u8 && start==fields@.2,
         forall|context:&H| crate::hosted_volume_footer::final_hash_prefix(
             media,payload.offset,payload.length,context.added(),old(hash).added())
             ==> #[trigger] verify.requires((context,)),
         forall|end:u64,length:u64| end as int==start as int+payload.length
             && length==if old_length>end {old_length} else {end}
             ==> #[trigger] install.requires((start,end,payload.offset,length)),
-    ensures installed ==> crate::hosted_volume_footer::final_hash_prefix(
+    ensures installed matches Some(observation) ==> crate::hosted_volume_footer::final_hash_prefix(
             media,payload.offset,payload.length,final(hash).added(),old(hash).added())
         && verify.ensures((&*final(hash),),Ok(()))
+        && observation@==crate::hosted_volume_footer::replay_observation(
+            span@,fields@,name@,payload,
+            media.image().subrange(payload.offset as int,payload.offset as int+payload.length))
+        && final(hash).added()==old(hash).added()+observation@.payload
         && start as int+payload.length<=u64::MAX
         && ({
             let end=(start as int+payload.length) as u64;
@@ -449,7 +457,7 @@ pub(crate) fn authenticate_recovered_write<M,H,E,V,F,O>(
         }),
 {
     let Ok(authenticated)=crate::hosted_volume_footer::verify_streamed_payload(media,payload,buffer,hash,verify)
-    else { return false; };
+    else { return None; };
     let installation=crate::hosted_volume_region_create::apply_recovered_write(
         old_length,start,authenticated,overflow,install,
     );
@@ -457,9 +465,14 @@ pub(crate) fn authenticate_recovered_write<M,H,E,V,F,O>(
         Ok(value)=>{
             assert(value==());
             assert(installation==Ok(()));
-            true
+            let ghost bytes=media.image().subrange(
+                authenticated.offset as int,authenticated.offset as int+authenticated.length,
+            );
+            Some(Ghost(crate::hosted_volume_footer::replay_observation(
+                span@,fields@,name@,authenticated,bytes,
+            )))
         },
-        Err(_)=>false,
+        Err(_)=>None,
     }
 }
 

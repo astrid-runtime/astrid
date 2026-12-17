@@ -781,6 +781,12 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume streamed installation witness replaces authenticated bytes",
+        Path("verification/hosted_volume_append_crash.rs"),
+        lambda s: replace_once(s, "span@,fields@,name@,authenticated,bytes,",
+                               "span@,fields@,name@,authenticated,Seq::empty(),"),
+    )
+    yield (
         "volume streamed observation starts one byte beyond its framed payload",
         Path("verification/hosted_volume_append_crash.rs"),
         lambda s: replace_once(
