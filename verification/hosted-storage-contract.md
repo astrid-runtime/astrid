@@ -924,4 +924,25 @@ The production point-address encoder in `kv/encoding.rs` proves its output is th
 
 These results still depend on correct invocation provenance, the directory lookup, and backend confinement of each operation to its selected owner and key or prefix. An operation which already obtained its owner may finish against that owner. Serialization with deletion and reclamation, lifecycle retirement tracking, and the neutral system fallback remain runtime refinement obligations.
 
+### WAL resume after an incomplete transaction
+
+The production scanner releases a resume offset only after a terminal
+scan, with its original reader, identity and codec. The scanner selects
+the active transaction's Begin offset for a torn tail, or its current
+scan position if no transaction is active. The checked writer step
+observes the backing length, refuses a shorter image, and uses that
+same offset for buffered resize and repositioning. A failed length
+read, resize or seek returns an error without releasing a usable writer.
+
+The composition preserves the exact selected prefix on the original
+WAL target under the backing length, resize and seek contracts. The
+native process-cut regression exits immediately after resizing and
+compares the committed bytes before reopening the engine. The ext4
+torn-tail scenario independently retains and hashes those expected
+bytes and checks the committed root across two opens after every
+captured cut. Hosted execution is pending. Its result applies to the
+captured stack and workload. The native scanner's actual read
+observations, filesystem/device persistence laws and mount-authority readiness composition are separate
+proof obligations.
+
 The [acknowledged root and journal readback contract](hosted-storage-journal-readback.md) records publication, replay and the related audit recovery obligations.
