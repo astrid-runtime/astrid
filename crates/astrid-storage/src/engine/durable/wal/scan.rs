@@ -602,12 +602,10 @@ fn has_valid_physical_after<R: Read + Seek>(
         (reader, probe)
     });
     let found = result.map_err(|(_, error)| error)?;
-    reader
-        .seek(SeekFrom::Start(saved))
-        .map_err(|source| WalError::Io {
-            operation: "restore ASTWAL2 cursor",
-            source,
-        })?;
+    seek_start_exact(reader, saved).map_err(|source| WalError::Io {
+        operation: "restore ASTWAL2 cursor",
+        source,
+    })?;
     Ok(found.is_some())
 }
 
@@ -618,12 +616,10 @@ fn probe_candidate<R: Read + Seek>(
     limits: WalLimits,
 ) -> Result<super::interior::Probe, WalError> {
     use super::interior::Probe;
-    reader
-        .seek(SeekFrom::Start(candidate))
-        .map_err(|source| WalError::Io {
-            operation: "seek ASTWAL2 interior candidate",
-            source,
-        })?;
+    seek_start_exact(reader, candidate).map_err(|source| WalError::Io {
+        operation: "seek ASTWAL2 interior candidate",
+        source,
+    })?;
     let mut header = [0u8; PHYSICAL_HEADER_LEN];
     if !read_probe(reader, &mut header[..1], "read ASTWAL2 interior candidate")? {
         return Ok(Probe::End);

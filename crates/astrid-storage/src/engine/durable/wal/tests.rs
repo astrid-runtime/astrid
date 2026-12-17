@@ -232,6 +232,7 @@ impl WalSink for DiscardSink {
 struct FailingProbeReader {
     inner: Cursor<Vec<u8>>,
     fail_from: u64,
+    misreport_seek_at: Option<u64>,
 }
 
 impl Read for FailingProbeReader {
@@ -252,7 +253,11 @@ impl Read for FailingProbeReader {
 
 impl Seek for FailingProbeReader {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        self.inner.seek(position)
+        let actual = self.inner.seek(position)?;
+        if matches!(position, SeekFrom::Start(offset) if Some(offset) == self.misreport_seek_at) {
+            return Ok(actual.checked_add(1).unwrap());
+        }
+        Ok(actual)
     }
 }
 
@@ -1119,6 +1124,35 @@ fn incomplete_claimed_payload_before_later_record_is_interior_corruption() {
 }
 
 #[test]
+fn interior_probe_refuses_a_seek_that_reports_the_wrong_offset() {
+    let (mut image, _) = writer_with_transaction(1, None);
+    let candidate = u64::try_from(image.len()).unwrap().checked_add(1).unwrap();
+    image.extend_from_slice(&[0xff; super::codec::PHYSICAL_HEADER_LEN]);
+    let reader = FailingProbeReader {
+        inner: Cursor::new(image),
+        fail_from: u64::MAX,
+        misreport_seek_at: Some(candidate),
+    };
+    let mut scanner = WalScanner::new(
+        reader,
+        TestIdentity,
+        TestCodec,
+        RecoveryLimits::process_addressable(),
+    )
+    .unwrap();
+    loop {
+        match scanner.next_event() {
+            Ok(Some(_)) => {},
+            Err(WalError::Io {
+                operation: "seek ASTWAL2 interior candidate",
+                ..
+            }) => break,
+            outcome => panic!("expected the scanner to refuse a mismatched seek, got {outcome:?}"),
+        }
+    }
+}
+
+#[test]
 fn interior_probe_propagates_non_eof_read_error() {
     let (first, _) = writer_with_transaction(1, None);
     let (later, _) = writer_with_transaction(2, None);
@@ -1139,6 +1173,7 @@ fn interior_probe_propagates_non_eof_read_error() {
     let reader = FailingProbeReader {
         inner: Cursor::new(image),
         fail_from,
+        misreport_seek_at: None,
     };
     let mut scanner = WalScanner::new(
         reader,
