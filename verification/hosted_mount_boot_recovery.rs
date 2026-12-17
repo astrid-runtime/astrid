@@ -77,6 +77,30 @@ fn lookup_after_reclaim_restart<S, C, P, E, K, R, O, Pending, Table, MountId, Le
     )
 }
 
+/// A whole-root inspection error withholds assembly under the original
+/// boot custody. Recovery and inspection errors keep their original values.
+fn assemble_after_successful_projection_inspection<S, C, P, E, K, Inspect, Assemble>(
+    recovery: Result<S, E>, custody: C, run: &P, inspect: Inspect, assemble: Assemble,
+) -> (out: Result<K, E>)
+    where Inspect: FnOnce(&C, &P) -> Result<(), E>,
+        Assemble: FnOnce(S, C) -> Result<K, E>,
+    requires
+        recovery.is_ok() ==> inspect.requires((&custody, run)),
+        forall|store: S| recovery == Ok(store) && inspect.ensures((&custody, run), Ok(()))
+            ==> #[trigger] assemble.requires((store, custody)),
+    ensures match recovery {
+        Err(error) => out == Err(error),
+        Ok(store) => (exists|error: E|
+            #[trigger] inspect.ensures((&custody, run), Err(error)) && out == Err(error))
+            || (inspect.ensures((&custody, run), Ok(()))
+                && assemble.ensures((store, custody), out)),
+    },
+{
+    let store = recovery?;
+    inspect(&custody, run)?;
+    assemble(store, custody)
+}
+
 /// Withhold native boot inspection when the selected arena or root recovery fails.
 fn inspect_mount_sync_after_index_recovery<C, P, S, Recover, Inspect>(
     cached: Option<u64>, scanned: Result<u64, u8>, published: Result<(), u8>,

@@ -8,6 +8,13 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native boot ignores a failed projection inspection",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text, "    inspect(&custody, run)?;", "    let _ = inspect(&custody, run);",
+            ),
+        ),
+        (
             "mount listener accepts a reservation for a different resource",
             Path("verification/hosted_lease_model.rs"),
             lambda text: replace_once(
