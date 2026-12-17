@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native mount recovery projects journal roots without validating their closure",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "    let known = crate::journal_closure::validate(history, preload).ok()?;",
+                "    let known = std::collections::BTreeSet::new();",
+            ),
+        ),
+        (
             "native startup substitutes an unrelated arena",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(
