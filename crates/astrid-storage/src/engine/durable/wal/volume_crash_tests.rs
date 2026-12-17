@@ -430,6 +430,10 @@ fn hosted_default_journal_block_replay() {
     let path = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_VOLUME").unwrap();
     let path = std::path::Path::new(&path);
     let requested_phase = std::env::var("ASTRID_TEST_BLOCK_REPLAY_PHASE").unwrap();
+    if let Some(phase) = requested_phase.strip_prefix("tail-trim-") {
+        run_tail_trim_block_phase(path, phase);
+        return;
+    }
     if requested_phase.starts_with("explicit-flush-") {
         let (phase, settled) = requested_phase
             .strip_suffix("-settled")
@@ -529,6 +533,76 @@ fn hosted_default_journal_block_replay() {
 }
 
 #[cfg(unix)]
+fn run_tail_trim_block_phase(path: &std::path::Path, phase: &str) {
+    let prefix_path = std::env::var_os("ASTRID_TEST_BLOCK_REPLAY_PREFIX").unwrap();
+    let wal = VolumeRegion::new(WAL_FILE).unwrap();
+    let owner = "alice".to_owned();
+    let (committed, first) = kv_transaction(&owner, None, b"retained committed prefix");
+    let expected = RootState {
+        generation: RootGeneration::new(0),
+        commit: committed,
+    };
+    let (incomplete, second) = kv_transaction(&owner, Some(expected), b"incomplete suffix");
+    let volume: Arc<dyn AstridVolume> = HostedFileVolume::open(path).unwrap();
+    if phase == "prepare" {
+        let engine = DurableEngine::open_volume(
+            Arc::clone(&volume),
+            TestIdentity,
+            Utf8Codec,
+            limits(),
+            wal_policy(),
+        )
+        .unwrap();
+        assert_eq!(engine.commit(first).unwrap().root(), expected);
+        let committed_len = volume.region_len(&wal).unwrap();
+        assert!(committed_len > 0);
+        let mut prefix = vec![0; usize::try_from(committed_len).unwrap()];
+        assert_eq!(
+            volume.read_region_at(&wal, 0, &mut prefix).unwrap(),
+            prefix.len()
+        );
+        std::fs::write(prefix_path, prefix).unwrap();
+        engine.commit(second).unwrap();
+        drop(engine);
+        let tail = volume
+            .region_len(&wal)
+            .unwrap()
+            .checked_sub(committed_len)
+            .unwrap()
+            / 2;
+        assert!(tail > 0);
+        volume
+            .set_region_len(&wal, committed_len.checked_add(tail).unwrap())
+            .unwrap();
+        volume.sync().unwrap();
+        return;
+    }
+    assert!(matches!(phase, "publish" | "recover" | "settled"));
+    if phase == "settled" {
+        assert_eq!(volume.region_len(&wal).unwrap(), 0);
+    } else {
+        let prefix = std::fs::read(prefix_path).unwrap();
+        assert!(!prefix.is_empty());
+        let mut retained = vec![0; prefix.len()];
+        assert_eq!(
+            volume.read_region_at(&wal, 0, &mut retained).unwrap(),
+            prefix.len()
+        );
+        assert_eq!(retained, prefix);
+    }
+    if phase == "publish" {
+        volume.sync().unwrap();
+        return;
+    }
+    let engine =
+        DurableEngine::open_volume(volume, TestIdentity, Utf8Codec, limits(), wal_policy())
+            .unwrap();
+    assert_eq!(engine.root(&owner).unwrap(), Some(expected));
+    assert_commit_and_child(&engine, committed, b"retained committed prefix");
+    assert!(engine.object(incomplete).unwrap().is_none());
+}
+
+#[cfg(unix)]
 fn journal_replay_reopen_phase(requested_phase: &str) -> (&str, bool) {
     requested_phase
         .strip_suffix("-settled")
@@ -619,7 +693,10 @@ fn assert_block_replay_wal_retired(volume: &dyn AstridVolume, phase: &str) {
 fn prepare_block_replay_phase(path: &std::path::Path, phase: &str) -> bool {
     if let Some(mode) = phase.strip_prefix("wal-cut-") {
         assert!(path.is_file(), "the acknowledged volume name must survive");
-        assert!(matches!(mode, "published" | "after-retirement"));
+        assert!(matches!(
+            mode,
+            "published" | "after-retirement" | "after-tail-trim"
+        ));
         run_hosted_wal_process_cut(path, mode);
         return true;
     }

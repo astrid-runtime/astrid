@@ -464,7 +464,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [default, retained-wal, explicit-flush]
+        scenario: [default, retained-wal, explicit-flush, torn-wal-tail]
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     env:

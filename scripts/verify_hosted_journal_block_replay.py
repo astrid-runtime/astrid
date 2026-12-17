@@ -22,6 +22,7 @@ TORN_FOOTER = "astrid-torn-footer"
 REPAIRED = "astrid-repaired"
 WAL_PUBLISHED = "astrid-wal-published"
 WAL_RETIRED = "astrid-wal-retired"
+WAL_TAIL_TRIMMED = "astrid-wal-tail-trimmed"
 
 
 def run(*args, **kwargs):
@@ -63,7 +64,7 @@ def log_mapping(name, device, log_device):
         run("dmsetup", "remove", name)
 
 
-def fixture(binary, mountpoint, phase):
+def fixture(binary, mountpoint, phase, *, prefix=None):
     observe = phase.startswith("explicit-flush-") and phase != "explicit-flush-write"
     args = [binary, "--ignored", "--exact", TEST]
     if observe:
@@ -74,6 +75,7 @@ def fixture(binary, mountpoint, phase):
             os.environ,
             ASTRID_TEST_BLOCK_REPLAY_VOLUME=str(mountpoint / "astrid.volume"),
             ASTRID_TEST_BLOCK_REPLAY_PHASE=phase,
+            ASTRID_TEST_BLOCK_REPLAY_PREFIX=str(prefix) if prefix is not None else "",
         ),
         stdout=subprocess.PIPE if observe else None,
         text=True,
@@ -108,6 +110,14 @@ def trace_limits(replay_log, trace, scenario):
         return int(result.split("@", 1)[0])
 
     before = find("--end-mark", BEFORE)
+    if scenario == "torn-wal-tail":
+        trimmed = find("--end-mark", WAL_TAIL_TRIMMED)
+        if trimmed <= before + 1:
+            raise RuntimeError("trace has no block activity during WAL tail replacement")
+        yield "seed", "tail-trim-recover", before + 1
+        for entry in range(before + 1, trimmed + 1):
+            yield "wal-tail-trim", "tail-trim-recover", entry + 1
+        return
     if scenario == "retained-wal":
         published = find("--end-mark", WAL_PUBLISHED)
         retired = find("--end-mark", WAL_RETIRED)
@@ -179,7 +189,7 @@ def sparse_file(path, size):
         file.truncate(size)
 
 
-def qualify(binary, replay_log, trace, scratch, scenario):
+def qualify(binary, replay_log, trace, scratch, scenario, prefix):
     source = scratch / "source.img"
     copy = scratch / "replay.img"
     mountpoint = scratch / "mount"
@@ -193,10 +203,18 @@ def qualify(binary, replay_log, trace, scratch, scenario):
                 "nodiscard,lazy_itable_init=0,lazy_journal_init=0", mapped,
             )
             with mounted(mapped, mountpoint, report=True):
-                fixture(binary, mountpoint, "seed")
+                if scenario == "torn-wal-tail":
+                    fixture(binary, mountpoint, "tail-trim-prepare", prefix=prefix)
+                else:
+                    fixture(binary, mountpoint, "seed")
                 run("sync", "-f", mountpoint)
                 run("dmsetup", "message", name, "0", "mark", BEFORE)
-                if scenario == "retained-wal":
+                if scenario == "torn-wal-tail":
+                    fixture(binary, mountpoint, "wal-cut-after-tail-trim")
+                    fixture(binary, mountpoint, "tail-trim-publish", prefix=prefix)
+                    run("sync", "-f", mountpoint)
+                    run("dmsetup", "message", name, "0", "mark", WAL_TAIL_TRIMMED)
+                elif scenario == "retained-wal":
                     fixture(binary, mountpoint, "wal-cut-published")
                     run("dmsetup", "message", name, "0", "mark", WAL_PUBLISHED)
                     fixture(binary, mountpoint, "wal-cut-after-retirement")
@@ -235,15 +253,17 @@ def qualify(binary, replay_log, trace, scratch, scenario):
                         with mounted(device, mountpoint):
                             fixture(binary, mountpoint, interruption)
                 with mounted(device, mountpoint):
-                    first = fixture(binary, mountpoint, expectation)
+                    first = fixture(binary, mountpoint, expectation, prefix=prefix)
                 if expectation.startswith(("wal-", "explicit-flush-")):
                     reopened = f"{expectation}-settled"
+                elif expectation == "tail-trim-recover":
+                    reopened = "tail-trim-settled"
                 elif expectation == "after":
                     reopened = "reopen-settled"
                 else:
                     reopened = expectation
                 with mounted(device, mountpoint):
-                    second = fixture(binary, mountpoint, reopened)
+                    second = fixture(binary, mountpoint, reopened, prefix=prefix)
                 if first != second:
                     raise RuntimeError(f"{phase} changed its recovered object across reopens")
             case = {"entry": limit - 1, "phase": phase, "expectation": expectation}
@@ -307,6 +327,10 @@ def check_coverage(replay_log, trace, report, scenario):
     ]
     if report["trace_sha256"] != evidence_digest(trace):
         raise RuntimeError("coverage report identifies a different block trace")
+    if scenario == "torn-wal-tail":
+        prefix = trace.with_name(f"{trace.name}.wal-prefix.bin")
+        if not prefix.stat().st_size or report["wal_prefix_sha256"] != evidence_digest(prefix):
+            raise RuntimeError("coverage report identifies a different committed WAL prefix")
     cases = report["cases"]
     if scenario == "explicit-flush":
         for case in cases:
@@ -339,7 +363,7 @@ def main():
     parser.add_argument("trace_output", type=Path, help="new file for the retained trace")
     parser.add_argument("--check-coverage", type=Path, metavar="REPORT")
     parser.add_argument("--check-replay-log", type=Path, metavar="LOG")
-    parser.add_argument("--scenario", choices=("default", "retained-wal", "explicit-flush"), default="default")
+    parser.add_argument("--scenario", choices=("default", "retained-wal", "explicit-flush", "torn-wal-tail"), default="default")
     args = parser.parse_args()
     if args.check_coverage is not None:
         report = json.loads(args.check_coverage.read_text())
@@ -365,8 +389,11 @@ def main():
     run("dmsetup", "targets")
     run("uname", "-srmo")
     sparse_file(trace, 256 * MIB)
+    prefix = trace.with_name(f"{trace.name}.wal-prefix.bin") if args.scenario == "torn-wal-tail" else None
+    if prefix is not None and prefix.exists():
+        parser.error("the retained WAL prefix path must be new")
     with tempfile.TemporaryDirectory(prefix="astrid-block-") as scratch:
-        completed = qualify(binary, replay_log, trace, Path(scratch), args.scenario)
+        completed = qualify(binary, replay_log, trace, Path(scratch), args.scenario, prefix)
     report = {
         "kernel": os.uname().release,
         "filesystem": "ext4",
@@ -378,6 +405,8 @@ def main():
         "counts": dict(Counter(case["phase"] for case in completed)),
         "cases": completed,
     }
+    if prefix is not None:
+        report["wal_prefix_sha256"] = evidence_digest(prefix)
     check_coverage(replay_log, trace, report, args.scenario)
     with trace.with_name(f"{trace.name}.coverage.json").open("x") as file:
         json.dump(report, file, indent=2)

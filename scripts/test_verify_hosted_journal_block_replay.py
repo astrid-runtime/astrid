@@ -4,8 +4,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from scripts.verify_hosted_journal_block_replay import check_replay_log
+from scripts.verify_hosted_journal_block_replay import check_coverage, check_replay_log, evidence_digest
 
 
 class ReplayLogTests(unittest.TestCase):
@@ -13,6 +14,7 @@ class ReplayLogTests(unittest.TestCase):
         scenarios = (
             ("default", "append", "during-publish"),
             ("retained-wal", "wal-publication", "wal-during-publish"),
+            ("torn-wal-tail", "wal-tail-trim", "tail-trim-recover"),
             ("explicit-flush", "explicit-flush", "explicit-flush-during"),
         )
         with TemporaryDirectory() as scratch:
@@ -38,6 +40,30 @@ class ReplayLogTests(unittest.TestCase):
                         path.write_text(invalid)
                         with self.assertRaisesRegex(RuntimeError, "completed cuts differ"):
                             check_replay_log(path, cases, scenario)
+
+    def test_torn_tail_coverage_binds_the_retained_prefix(self):
+        scenario = "torn-wal-tail"
+        cases = [{"entry": 12, "phase": "seed", "expectation": "tail-trim-recover"}]
+        with TemporaryDirectory() as scratch:
+            trace = Path(scratch) / "trace.img"
+            prefix = trace.with_name(f"{trace.name}.wal-prefix.bin")
+            trace.write_bytes(b"trace")
+            prefix.write_bytes(b"committed WAL")
+            report = {
+                "scenario": scenario,
+                "trace_sha256": evidence_digest(trace),
+                "wal_prefix_sha256": evidence_digest(prefix),
+                "reopens_per_case": 2,
+                "cases": cases,
+                "counts": {"seed": 1},
+            }
+            with patch("scripts.verify_hosted_journal_block_replay.trace_limits", return_value=[
+                ("seed", "tail-trim-recover", 13),
+            ]):
+                check_coverage("unused", trace, report, scenario)
+                prefix.write_bytes(b"substituted WAL")
+                with self.assertRaisesRegex(RuntimeError, "different committed WAL prefix"):
+                    check_coverage("unused", trace, report, scenario)
 
     def test_explicit_receipt_must_match_the_native_observations(self):
         case = {
