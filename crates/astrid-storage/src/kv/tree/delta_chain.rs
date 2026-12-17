@@ -114,7 +114,7 @@ pub(super) open spec fn stopped<P,E,L:Fn(&P,ObjectId)->Result<Head,E>>(owner:&P,
     }
 }
 
-proof fn extend<P,E,L:Fn(&P,ObjectId)->Result<Head,E>>(owner:&P,head:ObjectId,steps:Seq<Step>,r:Step,prev:Option<ObjectId>,read:L)
+pub(super) proof fn extend<P,E,L:Fn(&P,ObjectId)->Result<Head,E>>(owner:&P,head:ObjectId,steps:Seq<Step>,r:Step,prev:Option<ObjectId>,read:L)
     requires follows(owner,head,steps,Some(r.object),read),!ids(steps).contains(r.object),
         read.ensures((owner,r.object),Ok(Head::Delta {previous:prev,depth:r.depth,delta_bytes:r.delta_bytes,mutations:r.mutations,totals:r.totals})),
     ensures follows(owner,head,steps.push(r),prev,read),ids(steps.push(r)).to_set() == ids(steps).to_set().insert(r.object),

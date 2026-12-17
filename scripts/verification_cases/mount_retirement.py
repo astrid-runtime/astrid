@@ -193,6 +193,15 @@ def defects():
             ),
         ),
         (
+            "checkpoint compaction accepts a different terminal tree",
+            Path("crates/astrid-storage/src/kv/tree/checkpoint_fold.rs"),
+            lambda text: replace_once(
+                text,
+                "if !same_tree(tree, expected_tree) || depth != expected_depth {",
+                "if depth != expected_depth {",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

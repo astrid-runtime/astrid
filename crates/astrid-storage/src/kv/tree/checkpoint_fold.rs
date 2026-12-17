@@ -1,12 +1,17 @@
 //! Select the visible value slot when compacting a checkpoint and its deltas.
-use super::{checkpoint_value::ValueSlot, delta_mutation::Mutation};
-use std::collections::BTreeMap;
+use super::{ObjectId, checkpoint_value::ValueSlot, delta_chain::Head, delta_mutation::Mutation};
+#[cfg(verus_keep_ghost)]
+use super::delta_chain;
+use std::collections::{BTreeMap, BTreeSet};
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 use vstd::{
-    laws_cmp::{obeys_cmp, obeys_cmp_deep_eq},
-    std_specs::{btree::btree_map_inv, iter::IteratorSpec},
+    laws_cmp::{obeys_cmp, obeys_cmp_concrete_eq, obeys_cmp_deep_eq},
+    std_specs::{
+        btree::{btree_map_inv, btree_set_inv},
+        iter::IteratorSpec,
+    },
 };
 
 verus! {
@@ -115,6 +120,142 @@ pub(super) fn retain_delta(
             processed = processed + 1;
             assert(retain_prefix(before, original, processed) == updates.deep_view());
         };
+    }
+}
+
+pub(super) type SlotUpdates = BTreeMap<Vec<u8>, Option<ValueSlot>>;
+
+pub(super) enum FoldError<E> {
+    Cycle(ObjectId),
+    Source(E),
+    Overflow,
+    Boundary,
+}
+
+pub(super) open spec fn chain_slots(steps: Seq<delta_chain::Step>)
+    -> Map<Seq<u8>, Option<SlotView>>
+    decreases steps.len(),
+{
+    if steps.len() == 0 {
+        Map::empty()
+    } else {
+        let rows = steps.last().mutations@;
+        retain_prefix(chain_slots(steps.drop_last()), rows, rows.len())
+    }
+}
+
+pub(super) open spec fn follows<P, E, L: Fn(&P, ObjectId) -> Result<Head, E>>(
+    owner: &P, head: Option<ObjectId>, steps: Seq<delta_chain::Step>,
+    cursor: Option<ObjectId>, read: L,
+) -> bool {
+    match head {
+        Some(head) => delta_chain::follows(owner, head, steps, cursor, read),
+        None => steps.len() == 0 && cursor.is_none(),
+    }
+}
+
+pub(super) open spec fn ends_at<P, E, L: Fn(&P, ObjectId) -> Result<Head, E>>(
+    owner: &P, steps: Seq<delta_chain::Step>, cursor: Option<ObjectId>,
+    tree: Option<ObjectId>, read: L,
+) -> bool {
+    match cursor {
+        Some(id) => !delta_chain::ids(steps).contains(id)
+            && exists|totals| #[trigger] read.ensures((owner, id), Ok(Head::Checkpoint { tree, totals })),
+        None => tree.is_none(),
+    }
+}
+
+fn same_tree(actual: Option<ObjectId>, expected: Option<ObjectId>) -> (same: bool)
+    ensures same == (actual == expected),
+{
+    match (actual, expected) {
+        (Some(actual), Some(expected)) => actual.same(&expected),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Stream the exact owner-scoped predecessor chain without retaining decoded
+/// batches after their slots have been folded.
+pub(super) fn collect<P, E, L: Fn(&P, ObjectId) -> Result<Head, E>>(
+    owner: &P, head: Option<ObjectId>, expected_tree: Option<ObjectId>, expected_depth: u64, read: L,
+) -> (out: Result<SlotUpdates, FoldError<E>>)
+    requires
+        obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+        obeys_cmp::<Vec<u8>>(), obeys_cmp_deep_eq::<Vec<u8>>(),
+        forall|p: &P, id: ObjectId| #[trigger] read.requires((p, id)),
+    ensures out matches Ok(updates) ==> btree_map_inv(&updates)
+        && exists|steps: Seq<delta_chain::Step>, end: Option<ObjectId>|
+            #[trigger] follows(owner, head, steps, end, read)
+            && ends_at(owner, steps, end, expected_tree, read)
+            && steps.len() == expected_depth
+            && updates.deep_view() == chain_slots(steps),
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut updates = BTreeMap::new();
+    let mut cursor = head;
+    let mut visited = BTreeSet::new();
+    let mut depth = 0u64;
+    let ghost mut steps = Seq::<delta_chain::Step>::empty();
+    proof {
+        vstd::std_specs::btree::lemma_btree_map_deepview_dom(updates);
+        assert(updates.deep_view().dom() =~= Set::<Seq<u8>>::empty());
+        assert(updates.deep_view() =~= Map::<Seq<u8>, Option<SlotView>>::empty());
+    }
+    loop
+        invariant
+            obeys_cmp::<ObjectId>(), obeys_cmp_concrete_eq::<ObjectId>(),
+            obeys_cmp::<Vec<u8>>(), obeys_cmp_deep_eq::<Vec<u8>>(),
+            forall|p: &P, id: ObjectId| #[trigger] read.requires((p, id)),
+            btree_map_inv(&updates), btree_set_inv(&visited),
+            visited@ == delta_chain::ids(steps).to_set(), depth == steps.len(),
+            follows(owner, head, steps, cursor, read),
+            updates.deep_view() == chain_slots(steps),
+        decreases u64::MAX - depth,
+    {
+        let Some(id) = cursor else {
+            if expected_tree.is_some() || depth != expected_depth {
+                return Err(FoldError::Boundary);
+            }
+            assert(ends_at(owner, steps, cursor, expected_tree, read));
+            return Ok(updates);
+        };
+        if !visited.insert(id) {
+            return Err(FoldError::Cycle(id));
+        }
+        let decoded = match read(owner, id) {
+            Ok(decoded) => decoded,
+            Err(error) => return Err(FoldError::Source(error)),
+        };
+        match decoded {
+            Head::Checkpoint { tree, totals: _totals } => {
+                if !same_tree(tree, expected_tree) || depth != expected_depth {
+                    return Err(FoldError::Boundary);
+                }
+                assert(read.ensures((owner, id), Ok(Head::Checkpoint { tree, totals: _totals })));
+                assert(tree == expected_tree);
+                assert(ends_at(owner, steps, cursor, expected_tree, read));
+                return Ok(updates);
+            },
+            Head::Delta { previous, depth: _row_depth, delta_bytes: _delta_bytes, mutations, totals: _totals } => {
+                let Some(next_depth) = depth.checked_add(1) else {
+                    return Err(FoldError::Overflow);
+                };
+                let ghost step = delta_chain::Step {
+                    object: id, depth: _row_depth, delta_bytes: _delta_bytes, mutations, totals: _totals,
+                };
+                retain_delta(&mut updates, mutations);
+                proof {
+                    reveal_with_fuel(chain_slots, 2);
+                    assert(steps.push(step).drop_last() =~= steps);
+                    let start = head.unwrap();
+                    delta_chain::extend(owner, start, steps, step, previous, read);
+                    steps = steps.push(step);
+                }
+                cursor = previous;
+                depth = next_depth;
+            },
+        }
     }
 }
 

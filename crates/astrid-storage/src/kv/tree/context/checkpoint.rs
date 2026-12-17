@@ -1,9 +1,11 @@
 //! Reuse sealed leaf partitions while folding a checked KV projection.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+
+use super::super::checkpoint_fold::{self, FoldError};
 
 use super::{
-    ChildPointer, Head, KvProjectionEngine, LeafEntry, NODE_MAX_ENTRIES, Node, NodeHandle,
+    ChildPointer, KvProjectionEngine, LeafEntry, NODE_MAX_ENTRIES, Node, NodeHandle,
     NodeTotals, ObjectId, StorageError, StorageResult, TreeContext, TreeHeader,
     arithmetic_overflow, decode_head, invalid, leaf_record, page_fits,
 };
@@ -135,38 +137,23 @@ impl<P: Ord, E: KvProjectionEngine<P>> TreeContext<'_, P, E> {
 
         // Latest occurrence wins. Values are immutable slots from the exact
         // authoritative delta chain, rather than reconstructed overlay bytes.
-        let mut updates = BTreeMap::new();
-        let mut cursor = header.head;
-        let mut visited = BTreeSet::new();
-        let mut depth = 0_u64;
-        let mut checkpoint_tree = None;
-        while let Some(object) = cursor {
-            if !visited.insert(object) {
-                return Err(invalid(object, "KV delta chain contains a cycle"));
-            }
-            match decode_head(object, &self.record(object)?)? {
-                Head::Checkpoint { tree, .. } => {
-                    checkpoint_tree = tree;
-                    break;
-                },
-                Head::Delta {
-                    previous,
-                    mutations,
-                    ..
-                } => {
-                    depth = depth.checked_add(1).ok_or_else(arithmetic_overflow)?;
-                    super::super::checkpoint_fold::retain_delta(&mut updates, mutations);
-                    cursor = previous;
-                },
-            }
-        }
-        if checkpoint_tree != header.tree || depth != header.delta_depth {
-            return Err(StorageError::Serialization(
+        let updates = checkpoint_fold::collect(
+            self.principal(),
+            header.head,
+            header.tree,
+            header.delta_depth,
+            |_, object| decode_head(object, &self.record(object)?),
+        )
+        .map_err(|error| match error {
+            FoldError::Cycle(object) => invalid(object, "KV delta chain contains a cycle"),
+            FoldError::Source(error) => error,
+            FoldError::Overflow => arithmetic_overflow(),
+            FoldError::Boundary => StorageError::Serialization(
                 "KV checkpoint source disagrees with validated projection".to_owned(),
-            ));
-        }
+            ),
+        })?;
         for (key, value) in updates {
-            super::super::checkpoint_fold::apply_slot(&mut entries, key, value);
+            checkpoint_fold::apply_slot(&mut entries, key, value);
         }
         let resolved = entries
             .into_iter()
