@@ -48,6 +48,39 @@ fn replace_catalog_preserving_kv<P,C,E,F,Q>(
     Ok(edges)
 }
 
+/// A canonical permutation preserves the selected edge when the
+/// production metadata stager builds the immutable state record.
+fn stage_content_state_with_kv<F:FnOnce(&crate::ObjectRecord)->ObjectId>(
+    records: &mut std::collections::BTreeMap<ObjectId,crate::ObjectRecord>,
+    version: crate::ObjectFormatVersion, refs: Vec<ObjectReference>,
+    Ghost(before): Ghost<Seq<ObjectReference>>, edge: ObjectReference, identify: F,
+) -> (out: Result<ObjectId,crate::commit_candidate::MetadataError>)
+    requires
+        vstd::std_specs::btree::btree_map_inv(old(records)),
+        vstd::laws_cmp::obeys_cmp::<ObjectId>(),
+        vstd::laws_cmp::obeys_cmp_concrete_eq::<ObjectId>(),
+        vstd::laws_eq::obeys_concrete_eq::<crate::ObjectRecord>(),
+        refs@.to_multiset() == before.to_multiset(), before.contains(edge),
+        edge.fields().0 == b"kv"@,
+        forall|r:&crate::ObjectRecord| #[trigger] identify.requires((r,)),
+    ensures out matches Ok(id) ==>
+        final(records)@.contains_key(id)
+        && final(records)@[id].contents().3.contains(edge),
+{
+    let ghost sorted = refs@;
+    let id = crate::commit_candidate::stage_metadata(
+        records,crate::ObjectKind::PrincipalState,version,refs,identify,
+    )?;
+    proof {
+        broadcast use vstd::seq_lib::group_to_multiset_ensures;
+        assert(before.to_multiset().count(edge) > 0);
+        assert(sorted.to_multiset().count(edge) > 0);
+        assert(sorted.contains(edge));
+        assert(records@[id].contents().3 == sorted);
+    }
+    Ok(id)
+}
+
 fn decode_one<P,C,E,F,Q>(owner:&P,root:RootState,refs:&[ObjectReference],catalog:F,charge:Q)
     -> (out:Result<c::Components<C>,c::Error<E>>)
     where F:Fn(&P,ObjectId,RootState)->Result<C,E>,Q:Fn(&P,c::Charge,&ObjectReference,RootState)->Result<u64,E>,
