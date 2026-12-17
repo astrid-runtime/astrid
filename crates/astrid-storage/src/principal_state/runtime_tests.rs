@@ -454,6 +454,87 @@ async fn audit_lane_control_projection_is_writable() {
     assert_eq!(lane.get("lane").await.unwrap(), Some(b"marker".to_vec()));
 }
 
+// A mount sequence allocator can release a reservation only after the
+// acknowledged host-control update survives loss of the writing process.
+#[test]
+fn host_control_cas_survives_abrupt_exit() {
+    const CHILD_ROOT: &str = "ASTRID_HOST_CONTROL_CAS_FIXTURE_ROOT";
+    const ACKNOWLEDGED: i32 = 77;
+    const KEY: &str = "durable-cas-fixture";
+    const OLD: [u8; 8] = 1_u64.to_be_bytes();
+    const NEW: [u8; 8] = 2_u64.to_be_bytes();
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    if let Some(root) = std::env::var_os(CHILD_ROOT) {
+        runtime.block_on(async {
+            let home = AstridHome::from_path(Path::new(&root));
+            let store = open_runtime_principal_store(&home, unlimited_quota())
+                .await
+                .unwrap();
+            let lane = store.system_control_kv("audit-lane").unwrap();
+            assert!(
+                lane.compare_and_swap(KEY, None, OLD.to_vec())
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                lane.compare_and_swap(KEY, Some(&OLD), NEW.to_vec())
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !lane
+                    .compare_and_swap(KEY, Some(&OLD), OLD.to_vec())
+                    .await
+                    .unwrap()
+            );
+            std::process::exit(ACKNOWLEDGED);
+        });
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(
+            concat!(module_path!(), "::host_control_cas_survives_abrupt_exit")
+                .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+                .unwrap(),
+        )
+        .env(CHILD_ROOT, directory.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(ACKNOWLEDGED),
+        "CAS subprocess stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    runtime.block_on(async {
+        let home = AstridHome::from_path(directory.path());
+        let store = open_runtime_principal_store(&home, unlimited_quota())
+            .await
+            .unwrap();
+        let lane = store.system_control_kv("audit-lane").unwrap();
+        assert_eq!(lane.get(KEY).await.unwrap(), Some(NEW.to_vec()));
+        assert!(
+            !lane
+                .compare_and_swap(KEY, Some(&OLD), OLD.to_vec())
+                .await
+                .unwrap()
+        );
+        assert!(
+            lane.compare_and_swap(KEY, Some(&NEW), 3_u64.to_be_bytes().to_vec())
+                .await
+                .unwrap()
+        );
+    });
+}
+
 #[cfg(feature = "legacy-surrealkv")]
 #[tokio::test]
 async fn first_boot_migrates_verifies_and_preserves_legacy_state() {
