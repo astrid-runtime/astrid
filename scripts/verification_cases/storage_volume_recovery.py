@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume retained commit readback substitutes a decoded logical offset",
+        Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
+        lambda s: replace_once(s, "logical_offset:fields.2,",
+                               "logical_offset:1,"),
+    )
+    yield (
         "volume recovery admits a commit at a nonzero logical offset",
         Path("crates/astrid-storage/src/volume/hosted/operation.rs"),
         lambda s: replace_once(s, " || logical_offset!=0 {",

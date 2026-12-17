@@ -135,7 +135,9 @@ for tail classification. An application failure aborts recovery. Only
 successful application advances the frontier.
 The shared Commit boundary check admits the Commit tag, canonical
 region name and zero logical offset. Native fallback application and
-checkpoint selection use this same check. An applied Commit installs
+checkpoint selection use this same check. The retained record proof
+applies it to the decoded identity from the same readback that returned
+the authenticated payload. An applied Commit installs
 its exact end and sequence. For a contiguous
 successful trace ending in that Commit, the checked composition preserves
 the exact payload and private-state transition at each step and identifies
