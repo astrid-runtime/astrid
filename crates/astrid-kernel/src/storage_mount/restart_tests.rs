@@ -390,6 +390,8 @@ async fn mount_request_through_router(
     .with_origin(MessageOrigin::LocalSocket);
     message.device_key_id = Some(device.key_id.clone());
     message.device_registration_id = registration;
+    let caller_uid = kernel.principal_directory.uid_for(&caller).unwrap();
+    message.transport_principal_uid = Some(*caller_uid.as_bytes());
     let _ = kernel.event_bus.publish(AstridEvent::Ipc {
         message,
         metadata: EventMetadata::new("mount-restart-test"),
@@ -404,6 +406,10 @@ async fn mount_request_through_router(
     };
     assert_eq!(message.request_owner, Some(owner));
     assert_eq!(message.principal.as_deref(), Some(caller.as_str()));
+    assert_eq!(
+        message.transport_principal_uid,
+        Some(*caller_uid.as_bytes())
+    );
     assert_eq!(
         message.device_key_id.as_deref(),
         Some(device.key_id.as_str())
