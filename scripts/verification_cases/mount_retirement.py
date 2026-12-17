@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount sync substitutes the public ID for the selected allocation",
+            Path("verification/hosted_mount_admission.rs"),
+            lambda text: replace_once(
+                text,
+                "        mount_id, allocation, target, backing, lock, guard, live, held_callback,",
+                "        mount_id, mount_id, target, backing, lock, guard, live, held_callback,",
+            ),
+        ),
+        (
             "mount sync selects against an unrelated requester alias",
             Path("verification/hosted_mount_admission.rs"),
             lambda text: replace_once(

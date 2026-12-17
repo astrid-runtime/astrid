@@ -143,9 +143,29 @@ pub(super) fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
             Err(error) => Err(error),
         },
 {
+    sync_receipt_for_allocation(
+        lease, lease, target, backing, backing_lock, guard, live, held_callback,
+        permit, authority, checkpoint, complete,
+    )
+}
+
+fn sync_receipt_for_allocation<E: Copy, Complete: FnOnce(&u64)>(
+    mount_id: u64, allocation: u64, target: u64, backing: u64, backing_lock: u64,
+    guard: u64, live: bool, held_callback: u64,
+    permit: Option<u64>, authority: Result<(), E>, checkpoint: Result<(), E>, complete: Complete,
+) -> (result: Option<Result<u64, E>>)
+    requires authority.is_ok() && checkpoint.is_ok() ==> complete.requires((&allocation,)),
+    ensures
+        result.is_some() == (live && guard == backing_lock && held_callback == allocation && permit == Some(allocation)),
+        result == Some(Ok(mount_id)) ==> complete.ensures((&allocation,), ()),
+        result matches Some(receipt) ==> receipt == match authority {
+            Ok(()) => match checkpoint { Ok(()) => Ok(mount_id), Err(error) => Err(error) },
+            Err(error) => Err(error),
+        },
+{
     use crate::storage_callback::{OperationClass, prepare_worker};
     use crate::storage_filesystem::StorageFilesystemOperationV1 as Op;
-    let selected = (lease, target, backing, backing_lock);
+    let selected = (allocation, target, backing, backing_lock);
     let worker = prepare_worker(Some(guard), live, selected, Op::Sync,
         |held: &u64, destination: &(u64, u64, u64, u64)| -> (matches: bool)
             ensures matches == (*held == destination.3)
@@ -166,12 +186,12 @@ pub(super) fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
             -> (receipt: Result<u64, E>)
             requires held == &(Some(guard), held_callback), destination.0 == selected
             ensures receipt == match authority {
-                Ok(()) => match checkpoint { Ok(()) => Ok(destination.0.0), Err(error) => Err(error) },
+                Ok(()) => match checkpoint { Ok(()) => Ok(mount_id), Err(error) => Err(error) },
                 Err(error) => Err(error),
             },
-                receipt.is_ok() ==> complete.ensures((&lease,), ()),
+                receipt.is_ok() ==> complete.ensures((&allocation,), ()),
         {
-            crate::worker::sync_selected(destination.0.0, &destination.0.0,
+            crate::worker::sync_selected(mount_id, &destination.0.0,
                 destination.0.1, destination.0.2,
                 |actual_target: u64, actual_backing: u64| -> (flushed: Result<(), E>)
                     requires actual_target == target, actual_backing == backing
@@ -190,6 +210,82 @@ pub(super) fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
         },
     );
     receipt
+}
+
+// Consume the exact authorized table row. Its public ID and allocation
+// identity remain distinct even when an ID is reused by a later allocation.
+fn sync_selected_row<E: Copy, Complete: FnOnce(&u64)>(
+    selection: Option<Result<Option<(u64, u64, u64, u64, u64)>, E>>,
+    guard: u64, live: bool, held_callback: u64, permit: Option<u64>,
+    authority: Result<(), E>, checkpoint: Result<(), E>, complete: Complete,
+) -> (out: Option<Result<u64, E>>)
+    requires
+        authority.is_ok() && checkpoint.is_ok() ==> match selection {
+            Some(Ok(Some((_, allocation, _, _, _)))) => complete.requires((&allocation,)),
+            _ => true,
+        },
+    ensures match selection {
+        Some(Ok(Some((mount_id, allocation, _, _, lock)))) => {
+            &&& out.is_some() == (live && guard == lock
+                && held_callback == allocation && permit == Some(allocation))
+            &&& (out == Some(Ok(mount_id)) ==> complete.ensures((&allocation,), ()))
+            &&& (out matches Some(receipt) ==> receipt == match authority {
+                Ok(()) => match checkpoint { Ok(()) => Ok(mount_id), Err(error) => Err(error) },
+                Err(error) => Err(error),
+            })
+        },
+        _ => out.is_none(),
+    },
+{
+    let Some(Ok(Some((mount_id, allocation, target, backing, lock)))) = selection
+        else { return None; };
+    sync_receipt_for_allocation(
+        mount_id, allocation, target, backing, lock, guard, live, held_callback,
+        permit, authority, checkpoint, complete,
+    )
+}
+
+// A successful receipt has the provenance of the exact authorized table row.
+fn sync_from_live_registry<Table, Lookup, Authorize, Complete>(
+    aliases: &std::collections::HashMap<u64, u64>,
+    principals: &std::collections::HashMap<u64, u64>,
+    alias: &u64, requester: Option<u64>, table: &Table, id: &u64,
+    lookup: Lookup, authorize: Authorize, complete: Complete,
+    guard: u64, live: bool, held_callback: u64, permit: Option<u64>,
+    authority: Result<(), u8>, checkpoint: Result<(), u8>,
+) -> (out: Option<Result<u64, u8>>)
+    where Lookup: FnOnce(&Table, &u64) -> Option<(u64, u64, u64, u64, u64)>,
+        Authorize: FnOnce(Option<u64>, (u64, u64, u64, u64, u64))
+            -> Result<(u64, u64, u64, u64, u64), u8>,
+        Complete: FnOnce(&u64),
+    requires
+        vstd::std_specs::hash::hash_map_inv(aliases),
+        vstd::std_specs::hash::hash_map_inv(principals),
+        lookup.requires((table, id)),
+        forall|row: (u64, u64, u64, u64, u64)| lookup.ensures((table, id), Some(row))
+            ==> authorize.requires((requester, row)),
+        forall|row: (u64, u64, u64, u64, u64)| #[trigger] lookup.ensures((table, id), Some(row))
+            ==> row.0 == *id,
+        forall|row: (u64, u64, u64, u64, u64), allowed: (u64, u64, u64, u64, u64)|
+            #[trigger] authorize.ensures((requester, row), Ok(allowed)) ==> allowed == row,
+        forall|row: (u64, u64, u64, u64, u64)| lookup.ensures((table, id), Some(row))
+            && authority.is_ok() && checkpoint.is_ok() ==> complete.requires((&row.1,)),
+    ensures out matches Some(Ok(mount_id)) ==> {
+        &&& aliases@.get(*alias) == requester
+        &&& (requester matches Some(uid) ==> principals@.get(uid) == Some(*alias))
+        &&& mount_id == *id
+        &&& authority.is_ok() && checkpoint.is_ok() && live
+        &&& exists|row: (u64, u64, u64, u64, u64)|
+            #[trigger] lookup.ensures((table, id), Some(row))
+            && authorize.ensures((requester, row), Ok(row))
+            && guard == row.4 && held_callback == row.1 && permit == Some(row.1)
+            && complete.ensures((&row.1,), ())
+    },
+{
+    let selection = select_sync_under_captured_requester(
+        aliases, principals, alias, requester, table, id, lookup, authorize,
+    );
+    sync_selected_row(selection, guard, live, held_callback, permit, authority, checkpoint, complete)
 }
 
 /// A validated cache and a successful rebuild expose the same arena authority.
