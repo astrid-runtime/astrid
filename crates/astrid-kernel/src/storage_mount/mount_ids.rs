@@ -85,8 +85,12 @@ fn registry_parent(_: &AstridHome) -> io::Result<PathBuf> {
 
 #[cfg(all(windows, not(test)))]
 fn registry_parent(_: &AstridHome) -> io::Result<PathBuf> {
-    astrid_core::platform_fs::default_astrid_home_root()?
+    let default_home = astrid_core::platform_fs::default_astrid_home_root()?;
+    // A custom runtime home can exist before the default Astrid directory.
+    // The platform helper has already validated the existing LocalAppData root.
+    default_home
         .parent()
+        .and_then(std::path::Path::parent)
         .map(std::path::Path::to_owned)
         .ok_or_else(|| io::Error::other("mount namespace registry has no per-user parent"))
 }
