@@ -541,6 +541,8 @@ pub(super) trait RegionLayers {
 
 /// Select the logical interval read from a region, clamped to EOF and the
 /// caller's capacity. The caller leaves bytes beyond this interval untouched.
+// The proof bounds subtraction, the narrowing conversions and the final end.
+#[allow(clippy::arithmetic_side_effects, clippy::cast_possible_truncation, clippy::cast_lossless)]
 pub(super) fn region_read_window(length:u64,offset:u64,capacity:usize)
     -> (out:Option<(usize,u64)>)
     ensures
