@@ -44,7 +44,7 @@ mod listener_preparation;
 use listener_preparation::bind_private_listener;
 mod lease_authority;
 use lease_authority::callback::{Issued, prepare_worker};
-use lease_authority::retirement::RegistryObservation;
+use lease_authority::retirement::{RegistryObservation, SealedLease};
 use lease_authority::worker::Queued;
 use lease_authority::{
     LeaseAuthority, LeaseTarget, resolve_owner,
@@ -606,7 +606,7 @@ pub(crate) async fn revoke_admitted_lease(
     )?;
     lease_authority::shutdown::check_retirement(
         &mount_id,
-        drain_retired_lease(Some(kernel), &state).await,
+        drain_retired_lease(Some(kernel), state).await,
         |receipt| receipt.mount_id,
         || format!("storage mount {mount_id} retirement returned a different identity"),
     )
@@ -782,14 +782,16 @@ async fn retire_lease(
     kernel: Option<&Kernel>,
     state: &Arc<StorageMountLeaseState>,
 ) -> Result<MountRevocation, String> {
-    state.seal_callbacks();
-    drain_retired_lease(kernel, state).await
+    let sealed = SealedLease::seal(state, |lease| lease.seal_callbacks());
+    drain_retired_lease(kernel, sealed).await
 }
 
 async fn drain_retired_lease(
     kernel: Option<&Kernel>,
-    state: &Arc<StorageMountLeaseState>,
+    sealed: SealedLease<impl std::borrow::Borrow<Arc<StorageMountLeaseState>>>,
 ) -> Result<MountRevocation, String> {
+    let lease = sealed.into_lease();
+    let state = lease.borrow();
     // A callback waiting for the mutation lock still owns its lease permit.
     // Drain without either the mutation lock or the issue reservation lock.
     let callbacks = state.callbacks.close_and_drain().await;

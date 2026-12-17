@@ -225,22 +225,44 @@ pub(crate) fn retirement_target<L, E, Missing>(
     }
 }
 
+/// The only constructor seals the carried lease before returning it.
+pub(crate) struct SealedLease<L> {
+    lease: L,
+}
+
+impl<L> SealedLease<L> {
+    pub(crate) closed spec fn selected(self) -> L { self.lease }
+
+    pub(crate) fn seal<Seal: FnOnce(&L)>(lease: L, seal: Seal) -> (sealed: Self)
+        requires seal.requires((&lease,)),
+        ensures sealed.selected() == lease, seal.ensures((&lease,),()),
+    {
+        seal(&lease);
+        Self { lease }
+    }
+
+    pub(crate) fn into_lease(self) -> (lease: L)
+        ensures lease == self.selected(),
+    {
+        self.lease
+    }
+}
+
 /// Seal the selected allocation before handing it to asynchronous drain.
 pub(crate) fn seal_retirement_target<L,E,Missing,Seal>(
     selected: Result<Option<L>,E>, missing: Missing, seal: Seal,
-) -> (target: Result<L,E>)
+) -> (target: Result<SealedLease<L>,E>)
     where Missing: FnOnce()->E, Seal: FnOnce(&L),
     requires selected == Ok(None) ==> missing.requires(()),
         selected matches Ok(Some(lease)) ==> seal.requires((&lease,)),
     ensures match selected {
-        Ok(Some(lease)) => target == Ok(lease) && seal.ensures((&lease,),()),
+        Ok(Some(lease)) => target matches Ok(sealed) && sealed.selected() == lease && seal.ensures((&lease,),()),
         Ok(None) => target matches Err(error) && missing.ensures((),error),
         Err(error) => target == Err(error),
     },
 {
     let lease = retirement_target(selected,missing)?;
-    seal(&lease);
-    Ok(lease)
+    Ok(SealedLease::seal(lease,seal))
 }
 
 /// A registry lookup distinguishes a completed removal from a replacement.
