@@ -60,8 +60,8 @@ with no inherited paged data. Successful matching renames and replacements
 install the source state at the destination in both views, preserving
 agreement across the rest of the namespace. The ordered metadata batch
 proof carries that agreement through every decoded move in a complete
-successful batch, assuming equal canonical names identify the same map
-key in the verifier's model. Matching
+successful batch when the descriptors return matching typed keys and
+operation tags. The native key-copy contract must still supply that match. Matching
 truncations also preserve region agreement when the scan supplies faithful
 rows and covers all affected extents. The retained extents keep their
 physical offsets, and the new logical length cannot increase the existing
