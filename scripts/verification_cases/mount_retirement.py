@@ -8,6 +8,11 @@ from .common import replace_once
 def defects():
     return [
         (
+            "native mount issue substitutes an unreserved ID",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(text, "    admit(store, id)", "    admit(store, 0)"),
+        ),
+        (
             "mount watermark does not compare the observed namespace",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

@@ -132,6 +132,27 @@ fn reserve_observed_mount_watermark<E, Commit>(
     reserve_mount_sequence(observed.sequence, requested_namespace, exhausted, commit_record)
 }
 
+// The native issuer must use the receipt returned by the exact allocator
+// it opened. A failed reservation never hands an ID to lease admission.
+fn admit_mount_with_durable_id<E, Lease, Reserve, Admit>(
+    store: u64, reserve: Reserve, admit: Admit,
+) -> (out: Result<Lease, E>)
+    where Reserve: FnOnce(u64) -> Result<u128, E>,
+        Admit: FnOnce(u64, u128) -> Result<Lease, E>,
+    requires
+        reserve.requires((store,)),
+        forall|id: u128| reserve.ensures((store,), Ok(id))
+            ==> #[trigger] admit.requires((store, id)),
+    ensures
+        (exists|id: u128| #[trigger] reserve.ensures((store,), Ok(id))
+            && admit.ensures((store, id), out))
+        || (exists|error: E| #[trigger] reserve.ensures((store,), Err(error))
+            && out == Err(error)),
+{
+    let id = reserve(store)?;
+    admit(store, id)
+}
+
 // If recovery retains at least the last committed watermark, both the
 // old acknowledged UUID and any legacy UUID v4 differ from the new ID.
 proof fn acknowledged_mount_id_cannot_recur(
