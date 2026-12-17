@@ -74,6 +74,25 @@ pub(super) fn encode_record_fixed_header(
     header
 }
 
+/// The checksum prefix uses exactly the fixed-header semantic fields followed
+/// by the stored name. The magic, physical record length and checksum slot
+/// are governed separately by framing and checksum verification.
+#[cfg(verus_keep_ghost)]
+proof fn encoded_header_checksum_prefix(
+    header:[u8;RECORD_FIXED_BYTES],total:u64,sequence:u64,operation:Operation,
+    name_len:u16,logical:u64,payload_len:u64,checksum:&[u8;32],name:Seq<u8>,
+)
+    requires encode_record_fixed_header.ensures((total,sequence,operation,name_len,logical,payload_len,checksum),header),
+    ensures hosted_volume_footer::record_checksum_prefix(
+        sequence,operation as u8,name_len,logical,payload_len,name,
+    )==header@.subrange(16,43)+name,
+{
+    assert(header@.subrange(24,25) =~= seq![operation as u8]);
+    assert(header@.subrange(16,43) =~= header@.subrange(16,24)+header@.subrange(24,25)
+        +header@.subrange(25,27)+header@.subrange(27,35)+header@.subrange(35,43));
+}
+
+
 fn put(header:&mut [u8;75],start:usize,field:&[u8])
     requires start+field.len()<=75,
     ensures final(header)@==old(header)@.take(start as int)+field@+old(header)@.skip(start as int+field.len()),

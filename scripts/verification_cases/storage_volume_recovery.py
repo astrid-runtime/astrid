@@ -781,6 +781,12 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume checksum header binding shifts the semantic field window",
+        Path("crates/astrid-storage/src/volume/hosted/record/mod.rs"),
+        lambda s: replace_once(s, ")==header@.subrange(16,43)+name,",
+                               ")==header@.subrange(17,43)+name,"),
+    )
+    yield (
         "volume checksum prefix omits the logical write address",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
         lambda s: replace_once(s, "    hash.add(&crate::storage_words::little_endian(logical));\n", ""),

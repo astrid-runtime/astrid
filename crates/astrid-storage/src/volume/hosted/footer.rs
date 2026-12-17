@@ -28,8 +28,8 @@ pub(super) use record::{
 
 #[cfg(verus_keep_ghost)]
 pub(super) use record::{
-    ReplayObservation, final_hash_prefix, record_fields, record_span, record_word,
-    replay_observation,
+    ReplayObservation, final_hash_prefix, record_checksum_prefix, record_fields, record_span,
+    record_word, replay_observation,
 };
 
 #[path = "footer/replay.rs"]
