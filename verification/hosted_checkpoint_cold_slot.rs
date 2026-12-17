@@ -63,6 +63,12 @@ spec fn contains_watermark(rows: Seq<Row>, namespace: u64, minimum: u64) -> bool
     exists|i: int| 0 <= i < rows.len() && #[trigger] watermark_at(rows[i], namespace, minimum)
 }
 
+spec fn watermark_value(row: Row, namespace: u64, sequence: u64) -> bool {
+    row.key@ == mount_watermark_address()
+    && (row.value matches ValueSlot::Inline(bytes)
+        && mount_watermark_codec::decoded_mount_watermark(bytes@) == Some((namespace, sequence)))
+}
+
 proof fn selected_watermark<E, F: Fn(&[u8]) -> Result<(), E>>(
     record: &ObjectRecord, version: ObjectFormatVersion, rows: Seq<Row>,
     handle: descent::Loaded, slot: Option<ValueSlot>, validate: F,
@@ -76,13 +82,19 @@ proof fn selected_watermark<E, F: Fn(&[u8]) -> Result<(), E>>(
         contains_watermark(rows, namespace, minimum),
     ensures slot matches Some(ValueSlot::Inline(value))
         && mount_watermark_codec::decoded_mount_watermark(value@) matches Some((owner, sequence))
-        && owner == namespace && sequence >= minimum,
+        && owner == namespace && sequence >= minimum
+        && (exists|i: int| 0 <= i < rows.len() && #[trigger] watermark_value(rows[i], owner, sequence)),
 {
     let leaf = handle.node->Leaf_0;
     written_rows(record, version, rows, leaf, validate);
     let i = choose|i: int| 0 <= i < rows.len() && #[trigger] watermark_at(rows[i], namespace, minimum);
     assert(same_row(rows[i], leaf.entries@[i]));
     assert(slot == Some(leaf.entries@[i].value));
+    let sequence = mount_watermark_codec::decoded_mount_watermark(
+        rows[i].value->Inline_0@,
+    ).unwrap().1;
+    assert(watermark_value(rows[i], namespace, sequence));
+    assert(exists|j: int| 0 <= j < rows.len() && #[trigger] watermark_value(rows[j], namespace, sequence));
 }
 
 fn matches_terminal_leaf(selected: ObjectId, expected: ObjectId) -> (matches: bool)
@@ -112,7 +124,8 @@ fn read_retained_mount_slot<P: Ord, E, K, Load, F>(
                 && record.contents().0 == crate::ObjectKind::KvLeaf ==>
                 checkpoint_leaf_record::encoded(record, version, source)
                 && contains_watermark(source, namespace, minimum),
-    ensures out matches Ok((owner, sequence)) ==> owner == namespace && sequence >= minimum,
+    ensures out matches Ok((owner, sequence)) ==> owner == namespace && sequence >= minimum
+        && (exists|i: int| 0 <= i < source.len() && #[trigger] watermark_value(source[i], owner, sequence)),
 {
     let ghost stable = &image;
     let ghost locations = &index;
@@ -159,6 +172,64 @@ fn read_retained_mount_slot<P: Ord, E, K, Load, F>(
     }
     let Some(ValueSlot::Inline(bytes)) = slot else { return Err(()); };
     mount_watermark_codec::read_mount_watermark_bytes(&bytes).ok_or(())
+}
+
+/// A retained checkpoint value must reach the same ingress boundary as a delta value.
+fn deny_retired_sync_from_checkpoint<P: Ord, E, K, Load, F>(
+    recovered: &Loaded<P>, system: &P, root: ObjectId, expected_leaf: ObjectId, key: &[u8],
+    version: ObjectFormatVersion, scheme: Scheme, load: Load, validate: F,
+    Ghost(image): Ghost<Seq<u8>>, Ghost(index): Ghost<Map<ObjectId, ArenaLocation>>,
+    Ghost(source): Ghost<Seq<Row>>, namespace: u64, retired_id: u128, retired_sequence: u64,
+    inspected: Result<(), u8>, claimed: bool, listener: Option<u64>,
+    admissions: &[(u64, u128, u64, bool)], recovery_failed: u8, missing: u8, no_listener: u8,
+) -> (out: Result<u64, u8>)
+    where Load: Fn(&P, ObjectId) -> Result<ObjectRecord, E> + Copy,
+        F: Fn(&[u8]) -> Result<(), K> + Copy,
+    requires
+        hosted_recovered_roots::retained(recovered, image, index, scheme),
+        key@ == mount_watermark_address(),
+        forall|p: &P, id: ObjectId| #[trigger] load.requires((p, id)),
+        forall|key: &[u8]| #[trigger] validate.requires((key,)),
+        forall|p: &P, id: ObjectId, record: ObjectRecord|
+            #[trigger] load.ensures((p, id), Ok(record)) ==> recovered.records@.contains_key(id)
+                && media_record(image, (id, index[id]), scheme, record),
+        forall|record: ObjectRecord|
+            #[trigger] retained_page(recovered, image, index, scheme, expected_leaf, record)
+                && record.contents().0 == crate::ObjectKind::KvLeaf ==>
+                checkpoint_leaf_record::encoded(record, version, source)
+                && contains_watermark(source, namespace, retired_sequence),
+        (retired_id & 0x3fff_ffff_ffff_ffff) | (((retired_id >> 64) & 3) << 62)
+            == retired_sequence as u128,
+        forall|i: int, row: int, sequence: u64|
+            0 <= i < admissions@.len() && 0 <= row < source.len()
+            && #[trigger] watermark_value(source[row], namespace, sequence) ==>
+            (#[trigger] admissions@[i]).0 > sequence,
+        forall|i: int| 0 <= i < admissions@.len() ==>
+            (((#[trigger] admissions@[i]).1 & 0x3fff_ffff_ffff_ffff)
+                | (((admissions@[i].1 >> 64) & 3) << 62)) == admissions@[i].0 as u128,
+    ensures out == Err(recovery_failed) || out == match inspected {
+        Err(error) => Err(error),
+        Ok(()) => if claimed && listener.is_some() { Err(missing) } else { Err(no_listener) },
+    },
+{
+    let watermark = read_retained_mount_slot::<P, E, K, Load, F>(
+        recovered, system, root, expected_leaf, key, version, scheme, load, validate,
+        Ghost(image), Ghost(index), Ghost(source), namespace, retired_sequence,
+    );
+    let (_, sequence) = match watermark {
+        Ok(value) => value,
+        Err(()) => return Err(recovery_failed),
+    };
+    proof {
+        let row = choose|i: int| 0 <= i < source.len() && #[trigger] watermark_value(source[i], namespace, sequence);
+        assert forall|i: int| 0 <= i < admissions@.len() implies (#[trigger] admissions@[i]).0 > sequence by {
+            assert(watermark_value(source[row], namespace, sequence));
+        }
+    }
+    crate::hosted_mount_boot_recovery::fresh_mount_ingress_denies_retired_sync(
+        Ok(sequence), inspected, claimed, listener, retired_id, retired_sequence,
+        admissions, missing, no_listener,
+    )
 }
 
 }

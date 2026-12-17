@@ -8,6 +8,15 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "checkpoint-backed mount lookup substitutes an unverified watermark",
+            Path("verification/hosted_checkpoint_cold_slot.rs"),
+            lambda text: replace_once(
+                text,
+                "        Ok(sequence), inspected, claimed, listener, retired_id, retired_sequence,",
+                "        Ok(0), inspected, claimed, listener, retired_id, retired_sequence,",
+            ),
+        ),
+        (
             "first post-restart mount lookup substitutes an unverified watermark",
             Path("verification/hosted_kv_root_publication.rs"),
             lambda text: replace_once(
