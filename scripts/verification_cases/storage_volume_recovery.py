@@ -181,7 +181,7 @@ def consumer_defects():
     yield (
         "volume cold replay installs a different physical offset",
         Path("crates/astrid-storage/src/volume/hosted/recover/region_create.rs"),
-        lambda s: replace_once(s, "    install(start,end,physical,length)",
+        lambda s: replace_once(s, "    install(start,end,payload.offset,length)",
                                "    install(start,end,0,length)"),
     )
     yield (

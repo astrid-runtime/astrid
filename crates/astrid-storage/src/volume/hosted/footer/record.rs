@@ -354,9 +354,9 @@ pub(in super::super) fn verify_streamed_payload<M:positional::Media,H:PayloadHas
     let checked=verify(&*hash);
     assert(verify.ensures((&*hash,),checked));
     match checked {
-        Ok(value)=>{
+        Ok(_value)=>{
             proof {
-                assert(value==());
+                assert(_value==());
                 assert(checked==Ok(()));
                 assert(verify.ensures((&*hash,),Ok(())));
             }

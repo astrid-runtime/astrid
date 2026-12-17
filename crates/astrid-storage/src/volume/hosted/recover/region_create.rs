@@ -1,8 +1,12 @@
 //! Checked region updates during container replay.
 #[cfg(not(verus_keep_ghost))]
+use super::super::footer::PayloadSpan;
+#[cfg(not(verus_keep_ghost))]
 use super::super::reclaim_region::{
     Extent, RegionState, install_reclaimed_extent, legacy_region_state,
 };
+#[cfg(verus_keep_ghost)]
+use crate::hosted_volume_footer::PayloadSpan;
 #[cfg(verus_keep_ghost)]
 use crate::hosted_volume_reclaim_region::{
     Extent, RegionState, install_reclaimed_extent, legacy_region_state,
@@ -50,20 +54,20 @@ pub(super) fn recovered_write_bounds(
 /// The update is given the decoded logical and physical offsets, checked
 /// range end, and resulting logical length as a single operation.
 pub(super) fn apply_recovered_write<E,F,O>(
-    old_length:u64,start:u64,width:u64,physical:u64,overflow:O,install:F,
+    old_length:u64,start:u64,payload:PayloadSpan,overflow:O,install:F,
 ) -> (out:Result<(),E>)
     where F:FnOnce(u64,u64,u64,u64)->Result<(),E>, O:FnOnce()->E,
     requires overflow.requires(()), forall|end:u64,length:u64|
-        end as int==start as int+width && length==if old_length>end {old_length} else {end}
-        ==> #[trigger] install.requires((start,end,physical,length)),
-    ensures if start as int+width>u64::MAX {out matches Err(error) && overflow.ensures((),error)} else {
-        let end=(start as int+width) as u64;
+        end as int==start as int+payload.length && length==if old_length>end {old_length} else {end}
+        ==> #[trigger] install.requires((start,end,payload.offset,length)),
+    ensures if start as int+payload.length>u64::MAX {out matches Err(error) && overflow.ensures((),error)} else {
+        let end=(start as int+payload.length) as u64;
         let length=if old_length>end {old_length} else {end};
-        install.ensures((start,end,physical,length),out)
+        install.ensures((start,end,payload.offset,length),out)
     },
 {
-    let (end,length)=recovered_write_bounds(old_length,start,width).ok_or_else(overflow)?;
-    install(start,end,physical,length)
+    let (end,length)=recovered_write_bounds(old_length,start,payload.length).ok_or_else(overflow)?;
+    install(start,end,payload.offset,length)
 }
 
 /// A first write from zero reconstructs the exact extent of a freshly

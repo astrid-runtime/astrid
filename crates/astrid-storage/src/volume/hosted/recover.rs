@@ -357,8 +357,7 @@ fn apply_write_record(
     region_create::apply_recovered_write(
         region_state.length,
         header.logical_offset,
-        header.payload.length,
-        header.payload.offset,
+        header.payload,
         || invalid_transition("write range overflow"),
         |start, end, physical, length| {
             if !region_create::install_first_recovered_extent(region_state, start, end, physical) {

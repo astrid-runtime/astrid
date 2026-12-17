@@ -119,6 +119,9 @@ the selected physical interval. Write records are handled by the
 streaming checksum path during checkpoint-tail recovery. Its checked
 checksum step uses the typed payload interval from the header and calls
 verification only after streaming the bytes of that interval in order.
+The checked extent installer takes that same typed span. The composed
+write proof ties the streamed checksum input to the physical offset passed
+to installation and to the decoded write length within the logical range.
 The native digest implementation and positioned I/O supply the media
 and hashing contracts. The fallback writer check is being delivered
 separately for the shared runtime branch. A payload-read failure keeps the original namespace

@@ -287,6 +287,47 @@ pub(crate) fn retained_fixed_header_scan_progress(
     retained_record_scan_progress(marker,physical_end,offset,image,previous,observed,span.total)
 }
 
+/// The same physical span supplies the checksum bytes and the installed
+/// extent. The logical write coordinates remain separate from that span.
+pub(crate) fn authenticate_recovered_write<M,H,E,V,F,O>(
+    media:&M,payload:crate::hosted_volume_footer::PayloadSpan,buffer:&mut [u8],hash:&mut H,
+    old_length:u64,start:u64,verify:V,overflow:O,install:F,
+) -> (installed:bool)
+    where M:Media, H:crate::hosted_volume_footer::PayloadHash,
+        V:FnOnce(&H)->Result<(),E>, O:FnOnce()->E, F:FnOnce(u64,u64,u64,u64)->Result<(),E>,
+    requires old(buffer).len()>0, payload.offset as int+payload.length<=u64::MAX,
+        overflow.requires(()),
+        forall|context:&H| crate::hosted_volume_footer::final_hash_prefix(
+            media,payload.offset,payload.length,context.added(),old(hash).added())
+            ==> #[trigger] verify.requires((context,)),
+        forall|end:u64,length:u64| end as int==start as int+payload.length
+            && length==if old_length>end {old_length} else {end}
+            ==> #[trigger] install.requires((start,end,payload.offset,length)),
+    ensures installed ==> crate::hosted_volume_footer::final_hash_prefix(
+            media,payload.offset,payload.length,final(hash).added(),old(hash).added())
+        && verify.ensures((&*final(hash),),Ok(()))
+        && start as int+payload.length<=u64::MAX
+        && ({
+            let end=(start as int+payload.length) as u64;
+            let length=if old_length>end {old_length} else {end};
+            install.ensures((start,end,payload.offset,length),Ok(()))
+        }),
+{
+    let verification=crate::hosted_volume_footer::verify_streamed_payload(media,payload,buffer,hash,verify);
+    if verification.is_err() { return false; }
+    let installation=crate::hosted_volume_region_create::apply_recovered_write(
+        old_length,start,payload,overflow,install,
+    );
+    match installation {
+        Ok(value)=>{
+            assert(value==());
+            assert(installation==Ok(()));
+            true
+        },
+        Err(_)=>false,
+    }
+}
+
 /// Each trace row records the private namespace and frontier returned by
 /// one consecutive load-and-apply step of the native fallback scanner.
 pub(crate) proof fn applied_prefix_reaches_terminal_commit<S,H,P,E,L,A>(
