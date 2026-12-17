@@ -130,15 +130,24 @@ async fn exit_with_a_published_mount() {
         lease_status(&kernel, &PrincipalId::default(), system, lease.mount_id).unwrap()["dirty"],
         true
     );
-    assert!(matches!(
-        callback(
-            &lease,
-            &lease.lease_token,
-            StorageFilesystemOperationV1::Sync
-        )
-        .await,
-        StorageFilesystemOutcomeV1::Success(_)
-    ));
+    let revocation_mode = std::env::var(CHILD_REVOKE);
+    let router = if revocation_mode.as_deref() == Ok("yes") {
+        seed_operator(&kernel).await;
+        let router = crate::kernel_router::spawn_kernel_router(Arc::clone(&kernel));
+        assert_mount_sync_through_router(&kernel, lease.mount_id).await;
+        Some(router)
+    } else {
+        assert!(matches!(
+            callback(
+                &lease,
+                &lease.lease_token,
+                StorageFilesystemOperationV1::Sync
+            )
+            .await,
+            StorageFilesystemOutcomeV1::Success(_)
+        ));
+        None
+    };
     assert_eq!(
         lease_status(&kernel, &PrincipalId::default(), system, lease.mount_id).unwrap()["dirty"],
         false
@@ -146,7 +155,7 @@ async fn exit_with_a_published_mount() {
     if system {
         assert_eq!(std::fs::read(home.root().join(FILE)).unwrap(), BYTES);
     }
-    match std::env::var(CHILD_REVOKE).as_deref() {
+    match revocation_mode.as_deref() {
         Ok("yes") => save_and_revoke_mount(&kernel, &root, system, &lease).await,
         Ok("cancelled") => {
             cancel_revocation_and_wait_for_listener(&kernel, &root, system, &lease).await;
@@ -156,6 +165,9 @@ async fn exit_with_a_published_mount() {
         },
         Ok("no") => {},
         _ => panic!("mount restart subprocess requires a revocation mode"),
+    }
+    if let Some(router) = router {
+        router.abort();
     }
     std::process::exit(ISSUED);
 }
@@ -231,7 +243,7 @@ fn owner_file_root(kernel: &Kernel) -> [u8; 40] {
 }
 
 async fn save_and_revoke_mount(
-    kernel: &Arc<Kernel>,
+    kernel: &Kernel,
     root: &Path,
     system: bool,
     lease: &StorageMountLeaseV1,
@@ -242,8 +254,6 @@ async fn save_and_revoke_mount(
     )
     .unwrap();
 
-    seed_operator(kernel).await;
-    let router = crate::kernel_router::spawn_kernel_router(Arc::clone(kernel));
     let reply = mount_request_through_router(
         kernel,
         AdminRequestKind::StorageMountRevoke {
@@ -251,7 +261,6 @@ async fn save_and_revoke_mount(
         },
     )
     .await;
-    router.abort();
     let AdminResponseBody::Success(value) = reply else {
         panic!("expected acknowledgement for the revoked mount, got {reply:?}");
     };
@@ -404,6 +413,17 @@ async fn mount_request_through_router(
     let reply: AdminKernelResponse = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(reply.request_id.as_deref(), Some(request_id.as_str()));
     reply.body
+}
+
+async fn assert_mount_sync_through_router(kernel: &Kernel, id: StorageMountId) {
+    let reply =
+        mount_request_through_router(kernel, AdminRequestKind::StorageMountSync { mount_id: id })
+            .await;
+    assert!(
+        matches!(reply, AdminResponseBody::Success(ref value)
+            if value["mount_id"] == serde_json::json!(id)),
+        "{reply:?}"
+    );
 }
 
 async fn assert_stale_mount_management(kernel: &Arc<Kernel>, old_id: StorageMountId) {
@@ -737,6 +757,9 @@ async fn check_mount_restart_with_revocation(system: bool, interrupt: &str, mode
     if let Some(router) = router {
         assert_stale_mount_management(&kernel, old.mount_id).await;
         assert_live_mount_management(&kernel, fresh.mount_id).await;
+        if matches!(mode, BeforeExit::Acknowledged) {
+            assert_mount_sync_through_router(&kernel, fresh.mount_id).await;
+        }
         router.abort();
     }
     check_replacement_mount_authority(&old, &fresh, revoke).await;

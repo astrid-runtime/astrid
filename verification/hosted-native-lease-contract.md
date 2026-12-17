@@ -319,7 +319,13 @@ count in the worker. If retirement seals before fresh admission, the
 worker's checked acquire-and-run returns no effect result and the sync
 returns its stale error. The retained callback must then release before
 drain can be observed. Executor and destructor correspondence and full
-cold-recovery composition remain open.
+cold-recovery composition remain open. The acknowledged-revocation restart regression
+now obtains the management sync receipt through the native kernel router
+before retirement and process exit. It checks recovered bytes, refusal of
+the old mount ID before and after replacement, and a management sync
+receipt for the fresh ID. This is process-restart evidence for principal
+and system-owner mounts. Later retirement also runs before process exit,
+so this fixture does not isolate the earlier sync barrier from retirement.
 
 The listener cancellation regression holds an admitted filesystem mutation
 inside the native worker, drops the serving future and drains its accepted
