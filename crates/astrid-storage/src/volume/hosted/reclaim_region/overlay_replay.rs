@@ -1,5 +1,5 @@
 //! Determinism and coverage of extent selections used by write replay.
-use super::{Extent, ReadExtent, overlap_in_scan, replaced_prefix};
+use super::{Extent, ReadExtent, overlap_in_scan, push_overlap, replaced_prefix};
 use vstd::prelude::*;
 
 verus! {
@@ -134,4 +134,33 @@ proof fn bounded_overlay_scan_covers(
         assert(selected[found].start==key);
     }
 }
+/// Fold the production filter over ordered range observations. It preserves
+/// the order and contains exactly those observed rows that overlap.
+fn collect_overlay_observations(observed:&[ReadExtent],write:ReadExtent)
+    -> (out:Vec<ReadExtent>)
+    ensures out@==observed@.filter(|row:ReadExtent| row.start<write.stop && write.start<row.stop),
+{
+    let mut selected=Vec::new();
+    let mut index=0usize;
+    while index<observed.len()
+        invariant index<=observed.len(),
+            selected@==observed@.take(index as int).filter(
+                |row:ReadExtent| row.start<write.stop && write.start<row.stop),
+        decreases observed.len()-index,
+    {
+        let row=observed[index];
+        push_overlap(&mut selected,row,write.start,write.stop);
+        proof {
+            let old=observed@.take(index as int);
+            assert(observed@.take(index as int+1) =~= old.push(row));
+            old.lemma_filter_push(row,|r:ReadExtent| r.start<write.stop && write.start<r.stop);
+            assert(old.push(row).filter(|r:ReadExtent| r.start<write.stop && write.start<r.stop)
+                =~= selected@);
+        }
+        index=index.saturating_add(1);
+    }
+    assert(observed@.take(index as int) =~= observed@);
+    selected
+}
+
 }

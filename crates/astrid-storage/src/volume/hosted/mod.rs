@@ -804,16 +804,20 @@ fn overlay_extent(extents: &mut BTreeMap<u64, Extent>, start: u64, end: u64, phy
     // Extents never overlap, so only the predecessor can cross `start`.
     // All earlier extents are irrelevant even when this is a pure append.
     let first = mutation_start(extents, start);
-    let overlapping = extents
-        .range(first..end)
-        .inspect(|_| record_mutation_extent_visit())
-        .filter(|(_, extent)| extent.logical_end > start)
-        .map(|(offset, extent)| reclaim_region::ReadExtent {
-            start: *offset,
-            stop: extent.logical_end,
-            physical: extent.physical_offset,
-        })
-        .collect::<Vec<_>>();
+    let mut overlapping = Vec::new();
+    for (offset, extent) in extents.range(first..end) {
+        record_mutation_extent_visit();
+        reclaim_region::push_overlap(
+            &mut overlapping,
+            reclaim_region::ReadExtent {
+                start: *offset,
+                stop: extent.logical_end,
+                physical: extent.physical_offset,
+            },
+            start,
+            end,
+        );
+    }
     reclaim_region::install_overlay(
         extents,
         &overlapping,

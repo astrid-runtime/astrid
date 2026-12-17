@@ -283,6 +283,11 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume bounded overlay filter drops a scanned row",
+        Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
+        lambda s: replace_once(s, "        push_overlap(&mut selected,row,write.start,write.stop);\n", ""),
+    )
+    yield (
         "volume bounded overlay scan permits skipping the overlapping predecessor",
         Path("crates/astrid-storage/src/volume/hosted/reclaim_region/overlay_replay.rs"),
         lambda s: replace_once(s, "        first==if previous>=0 && source[previous].stop>write.start {source[previous].start} else {write.start},",
