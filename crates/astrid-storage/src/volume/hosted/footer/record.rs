@@ -389,6 +389,27 @@ pub(in super::super) trait PayloadHash {
         ensures final(self).added()==old(self).added()+bytes@;
 }
 
+/// Feed the existing on-disk checksum grammar before adding payload bytes.
+pub(in super::super) fn add_record_checksum_prefix<H:PayloadHash>(
+    hash:&mut H,sequence:u64,operation:u8,name_len:u16,logical:u64,payload_len:u64,name:&[u8],
+)
+    ensures final(hash).added()==old(hash).added()
+        +vstd::bytes::spec_u64_to_le_bytes(sequence)+seq![operation]
+        +vstd::bytes::spec_u16_to_le_bytes(name_len)+vstd::bytes::spec_u64_to_le_bytes(logical)
+        +vstd::bytes::spec_u64_to_le_bytes(payload_len)+name@,
+{
+    proof {
+        vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes();
+        vstd::bytes::lemma_auto_spec_u16_to_from_le_bytes();
+    }
+    hash.add(&crate::storage_words::little_endian(sequence));
+    hash.add(&[operation]);
+    hash.add(&vstd::bytes::u16_to_le_bytes(name_len));
+    hash.add(&crate::storage_words::little_endian(logical));
+    hash.add(&crate::storage_words::little_endian(payload_len));
+    hash.add(name);
+}
+
 /// Stream the exact media interval to the checksum in order, filling any
 /// short read before consuming that chunk.
 pub(in super::super) fn stream_payload_hash<M:positional::Media,H:PayloadHash>(

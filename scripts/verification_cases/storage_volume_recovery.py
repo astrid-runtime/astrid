@@ -781,6 +781,11 @@ def consumer_defects():
                                "            1=>Some(Self::Rename {source:destination,destination:source}),"),
     )
     yield (
+        "volume checksum prefix omits the logical write address",
+        Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
+        lambda s: replace_once(s, "    hash.add(&crate::storage_words::little_endian(logical));\n", ""),
+    )
+    yield (
         "volume write installation accepts checksum evidence for a different length",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
         lambda s: replace_once(s, "span.offset!=expected.offset || span.length!=expected.length",

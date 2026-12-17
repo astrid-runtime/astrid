@@ -578,15 +578,18 @@ fn read_record_payload(file: &File, header: &RecordHeader) -> io::Result<Option<
 
 fn record_hasher(header: &RecordHeader) -> io::Result<blake3::Hasher> {
     let mut hasher = blake3::Hasher::new_derive_key("astrid volume record v1");
-    hasher.update(&header.sequence.to_le_bytes());
-    hasher.update(&[header.operation as u8]);
     let name = header.name.as_str().as_bytes();
     let name_len =
         u16::try_from(name.len()).map_err(|_| invalid_transition("region name too long"))?;
-    hasher.update(&name_len.to_le_bytes());
-    hasher.update(&header.logical_offset.to_le_bytes());
-    hasher.update(&header.payload.length.to_le_bytes());
-    hasher.update(name);
+    footer::add_record_checksum_prefix(
+        &mut hasher,
+        header.sequence,
+        header.operation as u8,
+        name_len,
+        header.logical_offset,
+        header.payload.length,
+        name,
+    );
     Ok(hasher)
 }
 

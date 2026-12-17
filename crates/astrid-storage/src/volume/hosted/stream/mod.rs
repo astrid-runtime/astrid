@@ -163,12 +163,15 @@ fn append_from_inner(
     }
 
     let mut hasher = blake3::Hasher::new_derive_key("astrid volume record v1");
-    hasher.update(&next_sequence.to_le_bytes());
-    hasher.update(&[operation as u8]);
-    hasher.update(&name_len.to_le_bytes());
-    hasher.update(&offset.to_le_bytes());
-    hasher.update(&payload_len.to_le_bytes());
-    hasher.update(name);
+    super::footer::add_record_checksum_prefix(
+        &mut hasher,
+        next_sequence,
+        operation as u8,
+        name_len,
+        offset,
+        payload_len,
+        name,
+    );
 
     // Discard a previous physical tail only when the process-local proof says
     // one may exist. A failed stream leaves footer_pending set so the next sync

@@ -294,12 +294,15 @@ impl HostedFileVolume {
             .and_then(|total| total.checked_add(payload_len))
             .ok_or_else(|| io::Error::other("volume record length overflow"))?;
         let mut hasher = blake3::Hasher::new_derive_key("astrid volume record v1");
-        hasher.update(&next_sequence.to_le_bytes());
-        hasher.update(&[operation as u8]);
-        hasher.update(&name_len.to_le_bytes());
-        hasher.update(&offset.to_le_bytes());
-        hasher.update(&payload_len.to_le_bytes());
-        hasher.update(name);
+        footer::add_record_checksum_prefix(
+            &mut hasher,
+            next_sequence,
+            operation as u8,
+            name_len,
+            offset,
+            payload_len,
+            name,
+        );
         hasher.update(payload);
         let checksum = *hasher.finalize().as_bytes();
 

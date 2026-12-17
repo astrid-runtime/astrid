@@ -113,6 +113,9 @@ positioned fixed header, its name and payload spans, and the bytes the
 stream added to the checksum input. The checked stream-and-install
 composition returns this witness only when authentication and installation
 both succeed, using the same authenticated span for installation.
+The native buffered and streamed append paths and native recovery share
+the verified checksum-prefix encoder for sequence, operation, lengths,
+logical offset and name. The BLAKE3 adapter remains a trusted boundary.
 Native checkpoint-tail replay also checks that the authenticated span
 matches the selected header in both offset and length before installation.
 
