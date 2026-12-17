@@ -250,6 +250,7 @@ def qualify(binary, replay_log, trace, scratch, scenario):
             if scenario == "explicit-flush":
                 case["object_present"] = [first == "true", second == "true"]
             completed.append(case)
+            print(f"ASTRID_REPLAY_COMPLETED={json.dumps(case, sort_keys=True)}", flush=True)
         finally:
             copy.unlink()
     return completed
@@ -258,6 +259,20 @@ def qualify(binary, replay_log, trace, scratch, scenario):
 def evidence_digest(path):
     with path.open("rb") as file:
         return file_digest(file, "sha256").hexdigest()
+
+
+def completed_cases_from_log(log_path):
+    """Collect receipts emitted after both native opens complete."""
+    prefix = "ASTRID_REPLAY_COMPLETED="
+    with log_path.open() as log:
+        return [json.loads(line[len(prefix):]) for line in log if line.startswith(prefix)]
+
+
+def check_replay_log(log_path, cases, scenario):
+    if completed_cases_from_log(log_path) != cases:
+        raise RuntimeError("completed cuts differ from the retained replay log")
+    if scenario == "explicit-flush" and explicit_observations_by_cut(log_path) != cases:
+        raise RuntimeError("explicit flush observations differ from the retained replay log")
 
 
 def explicit_observations_by_cut(log_path):
@@ -334,10 +349,7 @@ def main():
             raise RuntimeError("coverage report identifies a different replay tool")
         check_coverage(args.replay_log, args.trace_output, report, args.scenario)
         if args.check_replay_log is not None:
-            if args.scenario != "explicit-flush":
-                parser.error("--check-replay-log requires the explicit-flush scenario")
-            if explicit_observations_by_cut(args.check_replay_log) != report["cases"]:
-                raise RuntimeError("explicit flush observations differ from the retained replay log")
+            check_replay_log(args.check_replay_log, report["cases"], args.scenario)
         print(f"Verified crash replay artifact coverage: {report['counts']}", flush=True)
         return
     if args.check_replay_log is not None:
