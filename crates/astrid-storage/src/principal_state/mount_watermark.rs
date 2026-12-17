@@ -3,6 +3,11 @@
 use super::RuntimePrincipalStore;
 use crate::error::{StorageError, StorageResult};
 
+#[cfg(any(unix, windows))]
+mod namespace;
+#[cfg(any(unix, windows))]
+pub use namespace::MountNamespaceRegistry;
+
 const SCOPE: &str = "mount-watermark";
 const KEY: &str = "sequence-v1";
 const NAMESPACE_LIMIT: u64 = 1 << 58;

@@ -65,6 +65,8 @@ pub use legacy_snapshot::{
     resume_staged_legacy_retirement, with_legacy_kv_snapshot,
 };
 mod mount_watermark;
+#[cfg(any(unix, windows))]
+pub use mount_watermark::MountNamespaceRegistry;
 pub use mount_watermark::MountWatermark;
 mod native_io;
 #[cfg(test)]
