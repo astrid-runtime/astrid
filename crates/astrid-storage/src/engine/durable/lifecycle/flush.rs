@@ -3,6 +3,23 @@ use vstd::prelude::*;
 
 verus! {
 
+/// Fence the retained container when the engine is volume-backed.
+pub(super) fn flush_selected_volume<V, E, Sync>(
+    volume: Option<V>, sync: Sync,
+) -> (out: Result<(), E>)
+    where Sync: FnOnce(V) -> Result<(), E>,
+    requires volume matches Some(selected) ==> sync.requires((selected,)),
+    ensures match volume {
+        Some(selected) => sync.ensures((selected,), out),
+        None => out == Ok(()),
+    },
+{
+    match volume {
+        Some(selected) => sync(selected),
+        None => Ok(()),
+    }
+}
+
 /// Carry the state that completed the authority barrier into checkpointing.
 pub(super) fn flush_then_checkpoint<S, E, Authority, Checkpoint>(
     state: S, authority: Authority, checkpoint: Checkpoint,

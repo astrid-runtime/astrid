@@ -355,7 +355,7 @@ fn mount_sync_after_direct_barriers(
     mount_id: u64, allocation: u64, target: u64, backing: u64, lock: u64,
     guard: u64, live: bool, callback: u64, permit: Option<u64>,
     arena: Result<(), u8>, representations: Result<(), u8>, roots: Result<(), u8>,
-    volume: Result<(), u8>, checkpoint: Result<(), u8>,
+    volume: Option<u64>, volume_barrier: Result<(), u8>, checkpoint: Result<(), u8>,
 ) -> (receipt: Option<Result<u64, u8>>)
     ensures receipt == if live && guard == lock && callback == allocation && permit == Some(allocation) {
         Some(match arena {
@@ -364,7 +364,7 @@ fn mount_sync_after_direct_barriers(
                 Err(error) => Err(error),
                 Ok(()) => match roots {
                     Err(error) => Err(error),
-                    Ok(()) => match volume {
+                    Ok(()) => match if volume.is_some() { volume_barrier } else { Ok(()) } {
                         Err(error) => Err(error),
                         Ok(()) => match checkpoint { Ok(()) => Ok(mount_id), Err(error) => Err(error) },
                     },
@@ -377,7 +377,17 @@ fn mount_sync_after_direct_barriers(
         || -> (out: Result<(), u8>) ensures out == arena { arena },
         || -> (out: Result<(), u8>) ensures out == representations { representations },
         || -> (out: Result<(), u8>) ensures out == roots { roots },
-        || -> (out: Result<(), u8>) ensures out == volume { volume },
+        || -> (out: Result<(), u8>)
+            ensures out == if volume.is_some() { volume_barrier } else { Ok(()) },
+        {
+            crate::durable_explicit_flush::flush_selected_volume(
+                volume,
+                |selected: u64| -> (result: Result<(), u8>)
+                    requires volume == Some(selected),
+                    ensures result == volume_barrier,
+                { volume_barrier },
+            )
+        },
     );
     sync_receipt_for_allocation(
         mount_id, allocation, target, backing, lock, guard, live, callback,

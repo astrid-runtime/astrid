@@ -277,12 +277,12 @@ where
     }
 
     pub(super) fn sync_volume(&self) -> Result<(), DurableError> {
-        let Some(volume) = self.volume.read().as_ref().cloned() else {
-            return Ok(());
-        };
-        volume
-            .sync()
-            .map_err(|source| io_error("flush volume container", source))
+        let volume = self.volume.read().as_ref().cloned();
+        flush::flush_selected_volume(volume, |selected| {
+            selected
+                .sync()
+                .map_err(|source| io_error("flush volume container", source))
+        })
     }
 
     pub(in crate::engine::durable) fn checkpoint_transaction_wal(
