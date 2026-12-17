@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume fallback reads the barriered record at a different offset",
+        Path("verification/hosted_volume_append_crash.rs"),
+        lambda s: replace_once(s, "let fixed=crate::hosted_volume_footer::read_fixed_record(media,offset)?;",
+                               "let fixed=crate::hosted_volume_footer::read_fixed_record(media,0)?;"),
+    )
+    yield (
         "volume retained Commit application drops the record barrier requirement",
         Path("crates/astrid-storage/src/volume/hosted/record/readback.rs"),
         lambda s: replace_once(s, "        !(cut@ is WritingRecord), start==previous@.len(),",

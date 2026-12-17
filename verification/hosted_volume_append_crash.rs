@@ -321,6 +321,46 @@ pub(crate) fn retained_fixed_header_scan_progress(
     retained_record_scan_progress(marker,physical_end,offset,image,previous,observed,span.total)
 }
 
+/// If fallback has reached the new record after its barrier, positioned
+/// reads drive the real framing and cursor checks without a usable footer.
+pub(crate) fn scan_barriered_record<M:Media>(
+    media:&M,physical_end:u64,offset:u64,previous:u64,expected:u64,length:u64,name_limit:usize,
+    cut:Ghost<AppendCut>,prefix:Ghost<Seq<u8>>,record:Ghost<Seq<u8>>,footer:Ghost<Seq<u8>>,
+) -> (out:Result<crate::hosted_volume_footer::RecordProgress,crate::positional_read::Error<M::Error>>)
+    requires physical_end==media.image().len(), offset==prefix@.len(),
+        !(cut@ is WritingRecord), footer@.len()==WIDTH, record@.len()==length,
+        retained_at_append_cut(cut@,prefix@,prefix@+record@,footer@,media.image()),
+        RECORD_FIXED_BYTES<=length, record@.take(8)==RECORD_MAGIC@,
+        crate::hosted_volume_footer::record_word(record@.take(75),8)==length,
+        crate::hosted_volume_footer::record_word(record@.take(75),16)==expected,
+        expected as int==(if previous==u64::MAX {u64::MAX as int} else {previous as int+1}),
+        ({
+            let name=vstd::bytes::spec_u16_from_le_bytes(record@.subrange(25,27));
+            let payload=crate::hosted_volume_footer::record_word(record@.take(75),35);
+            0<name<=name_limit && RECORD_FIXED_BYTES+name as int+payload==length
+        }),
+    ensures out matches Ok(progress) ==> progress.end as int==offset as int+length
+        && progress.sequence==expected && storage_fields::at(media.image(),offset as int,record@),
+{
+    proof {
+        append_cut_retains_positioned_record(
+            cut@,prefix@,record@,footer@,media.image(),offset as int,record@,
+        );
+        storage_fields::subfield(media.image(),offset as int,record@,0,75);
+        storage_fields::subfield(media.image(),offset as int,record@,0,8);
+    }
+    let fixed=crate::hosted_volume_footer::read_fixed_record(media,offset)?;
+    let mut marker=[0u8;8];
+    marker.copy_from_slice(&fixed[..8]);
+    proof {
+        assert(fixed@ =~= record@.take(75));
+        assert(marker@ =~= record@.take(8));
+        assert(record@.take(75).subrange(25,27) =~= record@.subrange(25,27));
+    }
+    Ok(retained_fixed_header_scan_progress(marker,&fixed,physical_end,offset,Ghost(media.image()),
+        previous,expected,length,name_limit))
+}
+
 /// The same physical span supplies the checksum bytes and the installed
 /// extent. The logical write coordinates remain separate from that span.
 pub(crate) fn authenticate_recovered_write<M,H,E,V,F,O>(

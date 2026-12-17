@@ -466,7 +466,11 @@ exact append address after the record barrier, even if the footer is absent
 or torn. The retained Commit proof now derives its positioned record
 premise from that append cut and then calls authenticated readback and
 snapshot application. It does not require a readable footer for this
-specific record application. For reclaim, the
+specific record application. If fallback has reached that record's start,
+the positioned fixed-header read drives its real record classification and
+advances the scanner to the emitted record end and sequence. The proof
+assumes successful I/O, an admissible frame and the scanner's arrival at
+that cursor. For reclaim, the
 separate obligation is preservation of one certified backing through the
 platform namespace changes. These obligations apply to the filesystem,
 mount configuration, backing device and cache in combination. Process-exit
