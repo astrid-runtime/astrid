@@ -196,6 +196,7 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
     let physical_len = file.metadata()?.len();
     let mut offset = VOLUME_MAGIC.len() as u64;
     let mut sequence = 0_u64;
+    let mut write_buffer = vec![0; RECOVERY_BUFFER_BYTES];
     let mut regions = BTreeMap::new();
     let mut committed_sequence = 0_u64;
     let mut committed_offset = offset;
@@ -243,7 +244,7 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
             &progress,
             (committed_offset, committed_sequence),
             is_commit,
-            |header| read_record_payload(file, header),
+            |header| read_scanned_payload(file, header, &mut write_buffer),
             |mut regions, header, payload| {
                 apply_record(file, &mut regions, header, payload.as_deref())?;
                 Ok::<_, io::Error>(regions)
@@ -309,6 +310,7 @@ fn replay_committed_namespace(
     committed_end: u64,
     committed_sequence: u64,
 ) -> io::Result<BTreeMap<VolumeRegion, RegionState>> {
+    let write_buffer = std::cell::RefCell::new(vec![0; RECOVERY_BUFFER_BYTES]);
     let (sequence, regions, _) = footer::replay_committed_prefix(
         VOLUME_MAGIC.len() as u64,
         committed_end,
@@ -324,7 +326,7 @@ fn replay_committed_namespace(
             footer::load_and_apply_record(
                 regions,
                 &header,
-                |selected| read_record_payload(file, selected),
+                |selected| read_scanned_payload(file, selected, &mut write_buffer.borrow_mut()),
                 |mut regions, selected, payload| {
                     apply_record(file, &mut regions, selected, payload.as_deref())?;
                     Ok(regions)
@@ -556,6 +558,21 @@ fn handle_bad_length(
         io::ErrorKind::InvalidData,
         format!("invalid Astrid volume record length at {offset}"),
     ))
+}
+
+fn read_scanned_payload(
+    file: &File,
+    header: &RecordHeader,
+    write_buffer: &mut [u8],
+) -> io::Result<Option<Vec<u8>>> {
+    if header.operation == Operation::Write {
+        let authenticated = verify_tail_write_checksum(file, header, write_buffer)?;
+        footer::select_tail_write_span(true, header.payload, Some(authenticated))
+            .map_err(|error| tail_write_span_error(&error))?;
+        Ok(None)
+    } else {
+        read_record_payload(file, header)
+    }
 }
 
 fn read_record_payload(file: &File, header: &RecordHeader) -> io::Result<Option<Vec<u8>>> {
