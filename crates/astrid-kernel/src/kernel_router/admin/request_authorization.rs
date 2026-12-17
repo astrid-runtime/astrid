@@ -235,3 +235,6 @@ pub(super) async fn record_pair_issue_outcome(
         },
     }
 }
+
+#[cfg(test)]
+mod tests;
