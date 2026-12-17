@@ -45,7 +45,11 @@ The durable engine opener passes that same volume into replay and then
 moves it into engine assembly with the replayed state and checkpointed WAL.
 The checked handoff preserves that pairing. Native decoding and the
 correspondence between the recovered bytes and the restored store's logical
-roots remain separate obligations.
+roots remain separate obligations. Given the existing retained-journal and
+arena evidence, checked root installation and the first sample agree with
+the exact recovered row for the requested owner. Each returned root has a
+validated reachable object closure in the retained arena. An absent row
+stays absent at this sample, before live slot updates.
 
 For the modeled cuts to compose with journal recovery, a selected name must open the same retained file whose synchronized payload carries the journal and reachable-object certificate. The filesystem and device must preserve bytes reported as durable and must not arbitrarily roll back or substitute an earlier valid volume. For buffered journal
 records inside equal retained prefixes, successful positioned reads with

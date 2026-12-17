@@ -38,6 +38,45 @@ pub(crate) open spec fn retained<P:Ord>(v:&Loaded<P>,image:Seq<u8>,index:Map<Obj
     &&& forall|k:ObjectId| #[trigger] v.known@.contains(k) ==> exists|p:P,s:Set<ObjectId>| h.contains_key(p) && #[trigger] journal_closure::admitted(&v.records,h[p].0.commit,s) && s.contains(k)
 }
 
+/// Before the first live update, the installed root for this owner is exactly
+/// its recovered journal row. The arena still certifies every reachable object.
+fn publish_retained_root<P:Ord,S,F>(
+    recovered:&Loaded<P>, arena:Ghost<Seq<u8>>, index:Ghost<Map<ObjectId,ArenaLocation>>,
+    scheme:Ghost<root_wire::Scheme>, slots:BTreeMap<P,S>, owner:&P, read:F,
+    value:Ghost<spec_fn(S)->RootState>,
+) -> (out:Result<Option<RootState>,()>)
+    where F:Fn(&S)->RootState+Copy,
+    requires retained(recovered,arena@,index@,scheme@),btree_map_inv(&slots),
+        obeys_cmp::<P>(),obeys_cmp_concrete_eq::<P>(),
+        forall|s:&S| #[trigger] read.requires((s,)),
+        forall|s:&S,r:RootState| #[trigger] read.ensures((s,),r) ==> r == (value@)(*s),
+    ensures out matches Ok(root) ==> root == recovered.history@.map_values(|row:(RootState,u64)| row.0).get(*owner),
+        out matches Ok(Some(root)) ==> exists|nodes:Set<ObjectId>|
+            #[trigger] journal_closure::admitted(&recovered.records,root.commit,nodes)
+            && nodes.subset_of(recovered.known@),
+{
+    let out=crate::hosted_batch_slots::installed_sample(&recovered.roots,slots,owner,read,value);
+    proof {
+        if let Ok(root) = out {
+            let h=recovered.history@;
+            assert(root==recovered.roots@.get(*owner));
+            if let Some(served) = root {
+                assert(recovered.roots@.contains_key(*owner));
+                assert(h.contains_key(*owner));
+                assert(served==h[*owner].0);
+                let nodes=choose|nodes:Set<ObjectId>|
+                    #[trigger] journal_closure::admitted(&recovered.records,h[*owner].0.commit,nodes)
+                    && nodes.subset_of(recovered.known@);
+                assert(journal_closure::admitted(&recovered.records,served.commit,nodes));
+                assert(exists|closure:Set<ObjectId>|
+                    #[trigger] journal_closure::admitted(&recovered.records,served.commit,closure)
+                    && closure.subset_of(recovered.known@));
+            }
+        }
+    }
+    out
+}
+
 /// Re-reading a retained object's same indexed frame preserves its contents.
 pub(crate) proof fn reread_retained_record<P:Ord>(
     recovered:&Loaded<P>,image:Seq<u8>,index:Map<ObjectId,ArenaLocation>,

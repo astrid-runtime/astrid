@@ -671,4 +671,4 @@ fn complete<R,E,F>(plan:&[child_range::Visit],read:F)
 
 #[path = "hosted_cache_reads.rs"]
 mod cache_reads;
-pub(crate) use cache_reads::{attached_cache_read_preserves_record,cold_projection_table};
+pub(crate) use cache_reads::{attached_cache_read_preserves_record,cold_projection_table,installed_sample};

@@ -426,7 +426,7 @@ fn extended_slots<P:Ord>(slots:&std::collections::BTreeMap<P,u64>,candidate:std:
 
 /// Follow an unpublished candidate through the installation callback and
 /// the first reader of that snapshot, before any in-place slot update.
-fn installed_sample<P:Ord,S,F:Fn(&S)->crate::RootState+Copy>(roots:&std::collections::BTreeMap<P,crate::RootState>,
+pub(crate) fn installed_sample<P:Ord,S,F:Fn(&S)->crate::RootState+Copy>(roots:&std::collections::BTreeMap<P,crate::RootState>,
     slots:std::collections::BTreeMap<P,S>,owner:&P,read:F,value:Ghost<spec_fn(S)->crate::RootState>)
     -> (out:Result<Option<crate::RootState>,()>)
     requires vstd::std_specs::btree::btree_map_inv(roots),vstd::std_specs::btree::btree_map_inv(&slots),
