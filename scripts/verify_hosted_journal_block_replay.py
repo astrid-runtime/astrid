@@ -2,7 +2,9 @@
 """Capture and replay ext4 durability boundaries on disposable Linux loop devices."""
 
 import argparse
+from collections import Counter
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import re
@@ -94,16 +96,21 @@ def trace_limits(replay_log, trace):
         raise RuntimeError("trace has no block activity creating a torn footer")
     if repaired <= torn_footer + 1:
         raise RuntimeError("trace has no block activity repairing the torn footer")
-    yield "before", before + 1
+    yield "seed", "before", before + 1
     # Include every logged entry, including writes adjacent to a barrier.
     # Enumerating every prefix also avoids treating an absent search result
     # for either flush or FUA as success after a trace-reading error.
     for entry in range(before + 1, after):
-        yield "during", entry + 1
-    # After acknowledgement, no interrupted replacement may roll that root back.
-    for entry in range(after, repaired + 1):
-        yield "after", entry + 1
-    yield "interrupted repair", after + 1
+        yield "append", "during", entry + 1
+    # After acknowledgement all three phases must retain the successor.
+    for phase, first, last in (
+        ("reclaim", after, reclaimed),
+        ("tear-footer", reclaimed + 1, torn_footer),
+        ("repair", torn_footer + 1, repaired),
+    ):
+        for entry in range(first, last + 1):
+            yield phase, "after", entry + 1
+    yield "interrupted repair", "after", after + 1
 
 
 def replay_prefix(replay_log, trace, device, limit):
@@ -156,8 +163,9 @@ def qualify(binary, replay_log, trace, scratch):
                 run("dmsetup", "message", name, "0", "mark", REPAIRED)
 
     run(replay_log, "--log", trace)
-    for phase, limit in trace_limits(replay_log, trace):
-        print(f"Replay through entry {limit - 1}: {phase}", flush=True)
+    completed = []
+    for phase, expectation, limit in trace_limits(replay_log, trace):
+        print(f"Replay through entry {limit - 1}: {phase}, expect {expectation}", flush=True)
         sparse_file(copy, source.stat().st_size)
         try:
             with loop_device(copy) as device:
@@ -168,12 +176,13 @@ def qualify(binary, replay_log, trace, scratch):
                     for _ in range(2):
                         with mounted(device, mountpoint):
                             fixture(binary, mountpoint, "interrupt-repair")
-                    phase = "after"
                 for _ in range(2):
                     with mounted(device, mountpoint):
-                        fixture(binary, mountpoint, phase)
+                        fixture(binary, mountpoint, expectation)
+            completed.append({"entry": limit - 1, "phase": phase, "expectation": expectation})
         finally:
             copy.unlink()
+    return completed
 
 
 def main():
@@ -194,7 +203,18 @@ def main():
     run("uname", "-srmo")
     sparse_file(trace, 256 * MIB)
     with tempfile.TemporaryDirectory(prefix="astrid-block-") as scratch:
-        qualify(binary, replay_log, trace, Path(scratch))
+        completed = qualify(binary, replay_log, trace, Path(scratch))
+    report = {
+        "kernel": os.uname().release,
+        "filesystem": "ext4",
+        "reopens_per_case": 2,
+        "counts": dict(Counter(case["phase"] for case in completed)),
+        "cases": completed,
+    }
+    with trace.with_name(f"{trace.name}.coverage.json").open("x") as file:
+        json.dump(report, file, indent=2)
+        file.write("\n")
+    print(f"Completed crash replay cases: {report['counts']}", flush=True)
 
 
 if __name__ == "__main__":
