@@ -100,6 +100,15 @@ def defects():
             ),
         ),
         (
+            "native watermark advance changes the observed namespace",
+            Path("crates/astrid-storage/src/principal_state/mount_watermark/codec.rs"),
+            lambda text: replace_once(
+                text,
+                "        Some(next) => Some((namespace, next)),",
+                "        Some(next) => Some((0, next)),",
+            ),
+        ),
+        (
             "mount watermark read substitutes a different recovered root",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

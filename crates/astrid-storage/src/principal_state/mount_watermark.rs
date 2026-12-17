@@ -55,7 +55,7 @@ impl MountWatermark {
     }
 
     fn encode(self) -> Vec<u8> {
-        [self.namespace.to_be_bytes(), self.sequence.to_be_bytes()].concat()
+        codec::encode_mount_watermark_bytes(self.namespace, self.sequence)
     }
 
     fn decode(bytes: &[u8]) -> StorageResult<Self> {
@@ -108,13 +108,12 @@ impl RuntimePrincipalStore {
         &self,
         observed: MountWatermark,
     ) -> StorageResult<Option<MountWatermark>> {
-        let sequence = observed
-            .sequence
-            .checked_add(1)
-            .ok_or_else(|| StorageError::Internal("mount sequence exhausted".to_owned()))?;
+        let (namespace, sequence) =
+            codec::next_mount_watermark(observed.namespace, observed.sequence)
+                .ok_or_else(|| StorageError::Internal("mount sequence exhausted".to_owned()))?;
         let next = MountWatermark {
+            namespace,
             sequence,
-            ..observed
         };
         let expected = observed.encode();
         let committed = self

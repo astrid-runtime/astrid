@@ -162,6 +162,39 @@ fn reserve_observed_mount_watermark<E, Commit>(
     reserve_mount_sequence(observed.sequence, requested_namespace, exhausted, commit_record)
 }
 
+/// The async adapter gives CAS the exact current and next row bytes.
+/// An ID becomes available only after CAS confirms that replacement.
+fn reserve_from_native_watermark_rows<E, Commit>(
+    namespace: u64, sequence: u64, exhausted: E, commit: Commit,
+) -> (out: Result<Option<u128>, E>)
+    where Commit: FnOnce(Vec<u8>, Vec<u8>) -> Result<bool, E>,
+    requires namespace < (1u64 << 58),
+        forall|expected: Vec<u8>, replacement: Vec<u8>|
+            crate::mount_watermark_codec::decoded_mount_watermark(expected@) == Some((namespace, sequence))
+            && crate::mount_watermark_codec::decoded_mount_watermark(replacement@)
+                == Some((namespace, (sequence + 1) as u64))
+            ==> #[trigger] commit.requires((expected, replacement)),
+    ensures sequence == u64::MAX ==> out == Err(exhausted),
+        out matches Ok(Some(id)) ==> {
+            &&& sequence < u64::MAX
+            &&& (id & 0x3fff_ffff_ffff_ffff) | (((id >> 64) & 3) << 62) == (sequence + 1) as u128
+            &&& exists|expected: Vec<u8>, replacement: Vec<u8>|
+                #[trigger] commit.ensures((expected, replacement), Ok(true))
+                && crate::mount_watermark_codec::decoded_mount_watermark(expected@) == Some((namespace, sequence))
+                && crate::mount_watermark_codec::decoded_mount_watermark(replacement@)
+                    == Some((namespace, (sequence + 1) as u64))
+        },
+{
+    let (same_namespace, next) = crate::mount_watermark_codec::next_mount_watermark(namespace, sequence)
+        .ok_or(exhausted)?;
+    let expected = crate::mount_watermark_codec::encode_mount_watermark_bytes(namespace, sequence);
+    let replacement = crate::mount_watermark_codec::encode_mount_watermark_bytes(same_namespace, next);
+    let ghost rows = (expected, replacement);
+    if !commit(expected, replacement)? { return Ok(None); }
+    assert(commit.ensures(rows, Ok(true)));
+    Ok(Some(mount_namespaced_uuid(next, same_namespace)))
+}
+
 // The native issuer must use the receipt returned by the exact allocator
 // it opened. A failed reservation never hands an ID to lease admission.
 fn admit_mount_with_durable_id<E, Lease, Reserve, Admit>(

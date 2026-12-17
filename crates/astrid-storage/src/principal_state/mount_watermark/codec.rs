@@ -83,6 +83,32 @@ pub(crate) closed spec fn decoded_mount_watermark(bytes: Seq<u8>) -> Option<(u64
     }
 }
 
+/// Encode the exact namespace and sequence compared by the watermark CAS.
+pub(crate) fn encode_mount_watermark_bytes(namespace: u64, sequence: u64) -> (row: Vec<u8>)
+    requires namespace < (1u64 << 58),
+    ensures decoded_mount_watermark(row@) == Some((namespace, sequence)),
+{
+    proof { vstd::bytes::lemma_auto_spec_u64_to_from_le_bytes(); }
+    let n = crate::storage_words::little_endian(namespace);
+    let s = crate::storage_words::little_endian(sequence);
+    let row = vec![n[7], n[6], n[5], n[4], n[3], n[2], n[1], n[0],
+                  s[7], s[6], s[5], s[4], s[3], s[2], s[1], s[0]];
+    assert(row.len() == 16);
+    assert(Seq::new(8, |i: int| row@.subrange(0, 8)[7 - i]) =~= vstd::bytes::spec_u64_to_le_bytes(namespace));
+    assert(Seq::new(8, |i: int| row@.subrange(8, 16)[7 - i]) =~= vstd::bytes::spec_u64_to_le_bytes(sequence));
+    row
+}
+
+/// Advance within the observed namespace. Overflow cannot yield a reservation.
+pub(crate) fn next_mount_watermark(namespace: u64, sequence: u64) -> (next: Option<(u64, u64)>)
+    ensures next == if sequence == u64::MAX { None } else { Some((namespace, (sequence + 1) as u64)) },
+{
+    match sequence.checked_add(1) {
+        Some(next) => Some((namespace, next)),
+        None => None,
+    }
+}
+
 #[allow(
     clippy::arithmetic_side_effects,
     reason = "Verus checks that i < 8 at both arithmetic operations"
