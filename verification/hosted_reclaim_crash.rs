@@ -902,6 +902,48 @@ fn pruned_page_has_no_visible_child<R:Copy>(
     Some(visit)
 }
 
+/// Copy one checked paged entry into the visible base window while preserving
+/// bytes past the recovered truncation boundary.
+fn read_visible_paged_entry<M:crate::hosted_volume_reclaim_region::ExtentInput,R:Copy>(
+    media:&M,root:Option<R>,offset:u64,end:u64,base_limit:u64,
+    entry:crate::hosted_volume_reclaim_region::ReadExtent,buffer:&mut [u8],
+) -> (out:Result<(),crate::hosted_volume_reclaim_region::CopyExtentError<M::Error>>)
+    requires offset<=end, end as int-offset<=old(buffer).len(),
+        entry.start<=entry.stop,
+        entry.physical as int+entry.stop-entry.start<=media.image().len(),
+    ensures out.is_ok() ==> forall|at:int| 0<=at<end as int-offset ==>
+        #[trigger] final(buffer)@[at] == (
+            if root.is_some() && offset as int+at<base_limit
+                && entry.start<=offset as int+at<entry.stop
+            {media.image()[entry.physical as int+offset+at-entry.start]}
+            else {old(buffer)@[at]}),
+{
+    use crate::hosted_volume_reclaim_region::{paged_base_window,read_extent,ReadExtent,painted_byte_matches_layers};
+    let Some((_,base_end))=paged_base_window(root,offset,end,base_limit) else {return Ok(());};
+    let stop=if entry.stop<base_end {entry.stop} else {base_end};
+    let ghost initial=buffer@;
+    let result=read_extent(media,entry.start,stop,entry.physical,offset,end,buffer);
+    proof {
+        if result.is_ok() {
+            if stop<=entry.start {
+                assert(buffer@==initial);
+            } else {
+                let clipped=ReadExtent{start:entry.start,stop,physical:entry.physical};
+                let rows=seq![clipped];
+                assert forall|at:int| 0<=at<end as int-offset implies
+                    #[trigger] buffer@[at] == (
+                        if root.is_some() && offset as int+at<base_limit
+                            && entry.start<=offset as int+at<entry.stop
+                        {media.image()[entry.physical as int+offset+at-entry.start]}
+                        else {initial[at]}) by {
+                    painted_byte_matches_layers(media.image(),rows,1,initial,offset,end,at);
+                }
+            }
+        }
+    }
+    result
+}
+
 /// Compose the production copy decision and destination extent with full
 /// readback from the stable rebuilt image for one visited region.
 pub(crate) fn readback_copied_region<K,S,E,C>(
