@@ -17,6 +17,17 @@ def defects():
             ),
         ),
         (
+            "mount reclaim handoff loses the acknowledged journal certificate",
+            Path("verification/hosted_mount_boot_recovery.rs"),
+            lambda text: replace_once(
+                text,
+                "            hosted_reclaim_crash::recover_journal_after_restarts(\n"
+                "                cut, trace, selected, stable, reopened, decode, roots, objects, certifies,\n"
+                "            );\n",
+                "",
+            ),
+        ),
+        (
             "mount recovery can inspect prior launches but skip fresh authority",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(

@@ -90,13 +90,12 @@ def defects():
             ),
         ),
         (
-            "fresh boot lookup permits an error despite an empty registry",
+            "fresh boot lookup refuses publication despite both tables being empty",
             Path("verification/hosted_lease_model.rs"),
             lambda text: replace_once(
-                replace_once(text, "    pending: P, live: Table, old_id: &K,",
-                             "    pending: P, live: Table, old_id: &K, error: E,"),
+                text,
                 "    Some(selected)",
-                "    Some(Err(error))",
+                "    None",
             ),
         ),
         (
