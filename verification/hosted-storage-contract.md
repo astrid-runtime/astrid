@@ -133,7 +133,10 @@ and hashing contracts. The fallback writer check is being delivered
 separately for the shared runtime branch. A payload-read failure keeps the original namespace
 for tail classification. An application failure aborts recovery. Only
 successful application advances the frontier.
-An applied Commit installs its exact end and sequence. For a contiguous
+The shared Commit boundary check admits the Commit tag, canonical
+region name and zero logical offset. Native fallback application and
+checkpoint selection use this same check. An applied Commit installs
+its exact end and sequence. For a contiguous
 successful trace ending in that Commit, the checked composition preserves
 the exact payload and private-state transition at each step and identifies
 the terminal committed boundary. Other operations preserve the previous

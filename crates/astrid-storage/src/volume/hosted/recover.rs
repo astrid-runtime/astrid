@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
 
 use super::{
-    COMMIT_REGION, CheckpointFormat, MAX_REGION_NAME_BYTES, METADATA_TRANSACTION_REGION, Operation,
+    CheckpointFormat, MAX_REGION_NAME_BYTES, METADATA_TRANSACTION_REGION, Operation,
     RECORD_FIXED_BYTES, RECORD_MAGIC, RegionState, VOLUME_MAGIC, VolumeRegion, invalid_transition,
     metadata_apply_error, metadata_decode_error, metadata_replay, overlay_extent, truncate_extents,
 };
@@ -18,6 +18,7 @@ mod region_create;
 mod snapshot;
 use super::footer::{self, Boundary};
 use super::metadata_wire::metadata_payload_fits;
+use super::operation::is_commit_boundary;
 use snapshot::decode_region_snapshot;
 pub(super) use snapshot::{encode_region_snapshot, snapshot_bytes};
 
@@ -378,7 +379,11 @@ fn apply_record(
 ) -> io::Result<()> {
     match header.operation {
         Operation::Commit => {
-            if header.name.as_str() != COMMIT_REGION || header.logical_offset != 0 {
+            if !is_commit_boundary(
+                header.operation,
+                header.name.journal_bytes(),
+                header.logical_offset,
+            ) {
                 return Err(invalid_transition("invalid volume commit boundary"));
             }
             if let Some(payload) = payload.filter(|payload| !payload.is_empty()) {
@@ -632,10 +637,11 @@ fn read_checkpoint(
     let Some(header) = read_header(file, offset, durable_len)? else {
         return Ok(None);
     };
-    if header.operation != Operation::Commit
-        || header.name.as_str() != COMMIT_REGION
-        || header.logical_offset != 0
-    {
+    if !is_commit_boundary(
+        header.operation,
+        header.name.journal_bytes(),
+        header.logical_offset,
+    ) {
         return Ok(None);
     }
     let payload = read_record_payload(file, &header)?.unwrap_or_default();
@@ -762,10 +768,11 @@ pub(super) fn legacy_reader_accepts_terminal_snapshot(
     let Some(header) = read_header(file, last_commit_offset, durable_len)? else {
         return Ok(false);
     };
-    if header.operation != Operation::Commit
-        || header.name.as_str() != COMMIT_REGION
-        || header.logical_offset != 0
-        || header.sequence != sequence
+    if !is_commit_boundary(
+        header.operation,
+        header.name.journal_bytes(),
+        header.logical_offset,
+    ) || header.sequence != sequence
         || header.total_len != durable_len.saturating_sub(last_commit_offset)
     {
         return Ok(false);

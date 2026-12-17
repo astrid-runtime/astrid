@@ -1,7 +1,31 @@
 //! Wire tags for records in the hosted volume.
+#[cfg(verus_keep_ghost)]
+use crate::hosted_volume_region_key::identical_journal_bytes;
+#[cfg(not(verus_keep_ghost))]
+use crate::volume::identical_journal_bytes;
 use vstd::prelude::*;
 
+pub(super) const COMMIT_REGION: &str = match std::str::from_utf8(&COMMIT_REGION_BYTES) {
+    Ok(name) => name,
+    Err(_) => panic!("the volume commit region must be UTF-8"),
+};
+
 verus! {
+
+pub(super) const COMMIT_REGION_BYTES: [u8;20] = *b"system/volume-commit";
+
+/// Admit only the canonical Commit operation, name and logical offset.
+pub(super) fn is_commit_boundary(operation:Operation,name:&[u8],logical_offset:u64) -> (valid:bool)
+    ensures valid==(operation is Commit && name@==COMMIT_REGION_BYTES@
+        && logical_offset==0),
+{
+    if operation as u8!=Operation::Commit as u8 || logical_offset!=0 {
+        return false;
+    }
+    let matched=identical_journal_bytes(name,&COMMIT_REGION_BYTES);
+    assert(matched==(name@==COMMIT_REGION_BYTES@));
+    matched
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

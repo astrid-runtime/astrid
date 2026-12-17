@@ -328,6 +328,24 @@ pub(crate) fn authenticate_recovered_write<M,H,E,V,F,O>(
     }
 }
 
+/// A retained emitted Commit with the canonical key and zero logical
+/// offset passes the same boundary admission used by native recovery.
+pub(crate) fn admit_retained_commit(
+    tag:u8,name:&[u8],logical_offset:u64,
+) -> (admitted:bool)
+    requires tag==crate::hosted_volume_operation::Operation::Commit as u8,
+        name@==crate::hosted_volume_operation::COMMIT_REGION_BYTES@,
+        logical_offset==0,
+    ensures admitted,
+{
+    let Some(operation)=crate::hosted_volume_operation::Operation::decode(tag) else {
+        assert(false);
+        return false;
+    };
+    assert(operation==crate::hosted_volume_operation::Operation::Commit);
+    crate::hosted_volume_operation::is_commit_boundary(operation,name,logical_offset)
+}
+
 /// Each trace row records the private namespace and frontier returned by
 /// one consecutive load-and-apply step of the native fallback scanner.
 pub(crate) proof fn applied_prefix_reaches_terminal_commit<S,H,P,E,L,A>(

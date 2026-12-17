@@ -283,6 +283,12 @@ def consumer_defects():
                                "AppendCut::WritingFooter=>retains_prefix(observed,previous)"),
     )
     yield (
+        "volume recovery admits a commit at a nonzero logical offset",
+        Path("crates/astrid-storage/src/volume/hosted/operation.rs"),
+        lambda s: replace_once(s, " || logical_offset!=0 {",
+                               " {"),
+    )
+    yield (
         "volume checkpoint tail accepts a write without checksum evidence",
         Path("crates/astrid-storage/src/volume/hosted/footer/record.rs"),
         lambda s: replace_once(s, "(true,None)=>Err(TailWriteSpanError::Missing),",

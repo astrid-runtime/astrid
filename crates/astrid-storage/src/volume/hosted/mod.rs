@@ -48,7 +48,7 @@ const VOLUME_MAGIC: [u8; 8] = *b"ASTVOL1\0";
 // prefix shorter than the fixed header cannot be mistaken for a new record.
 const _: () = assert!(RECORD_FIXED_BYTES > recover::FOOTER_BYTES);
 const METADATA_TRANSACTION_REGION: &str = "system/volume-metadata-transaction";
-const COMMIT_REGION: &str = "system/volume-commit";
+use operation::COMMIT_REGION;
 
 struct AppendedRecord {
     payload_offset: u64,
