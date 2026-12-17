@@ -8,6 +8,16 @@ from .common import edit_function, replace_once
 def defects():
     return [
         (
+            "startup root history visits every decoded frame at journal offset zero",
+            Path("crates/astrid-storage/src/engine/durable/journal_visitor.rs"),
+            lambda text: replace_once(
+                text,
+                "Result<(),VisitError> {self.add(at,bytes)}",
+                "Result<(),VisitError> {self.add(0,bytes)}",
+            ),
+            Path("crates/astrid-storage/src/engine/durable/frame_scan.rs"),
+        ),
+        (
             "default root journal frontier drops its persisted frame positions",
             Path("crates/astrid-storage/src/engine/durable/frontier.rs"),
             lambda text: replace_once(

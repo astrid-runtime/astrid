@@ -141,6 +141,41 @@ pub(super) open spec fn step<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>>(data:Se
     exists|r:Record| #[trigger] accepted(r,data,at,scheme,before,after,decode,recode) && dispatched(r,data,scheme)
 }
 
+/// An accepted frame can introduce or replace an owner row only at its own physical offset.
+pub(super) proof fn changed_at<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>>(
+    data:Seq<u8>,at:u64,scheme:root_wire::Scheme,before:Map<P,(RootState,u64)>,
+    after:Map<P,(RootState,u64)>,decode:D,recode:C,owner:P,
+)
+    requires step(data,at,scheme,before,after,decode,recode), after.contains_key(owner),
+        !before.contains_key(owner) || after[owner]!=before[owner],
+    ensures after[owner].1==at,
+{
+    let record=choose|r:Record| #[trigger] accepted(r,data,at,scheme,before,after,decode,recode)
+        && dispatched(r,data,scheme);
+    match record {
+        Record::Transition(row) => {
+            let (name,key)=choose|name:&[u8],key:P|
+                name@==row.principal@ && #[trigger] transition::named(name,key,decode,recode) && {
+                    let actual=if before.contains_key(key) {Some(before[key].0)} else {None};
+                    &&& actual==row.expected && row.replacement.generation.value()==match actual {
+                        None=>0int,Some(root)=>root.generation.value() as int+1,
+                    }
+                    &&& after==before.insert(key,(row.replacement,at))
+                };
+            assert(key==owner);
+        },
+        Record::Snapshot(rows) => {
+            let ids=choose|ids:Seq<P>| ids.len()==rows@.len() && #[trigger] snapshot::image(rows@,ids,after)
+                && forall|i:int| 0<=i<ids.len() ==> #[trigger] bound_name(rows@[i].0@,ids[i],decode,recode);
+            assert(at==0);
+            assert(ids.to_set().contains(owner));
+            let i=ids.index_of(owner);
+            assert(ids[i]==owner && after.get(ids[i])==Some((rows@[i].1,0u64)));
+            assert(after[owner].1==0);
+        },
+    }
+}
+
 /// Refusals carry the decoder's wire evidence or a byte-bound decoded record
 /// and the predicate that caused its application to fail against the prior map.
 pub(super) open spec fn refusal<P,D:Fn(&[u8])->Option<P>,C:Fn(&P)->Vec<u8>>(data:Seq<u8>,at:u64,
