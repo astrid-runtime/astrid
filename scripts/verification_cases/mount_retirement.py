@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount generation discards its store namespace",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "    Ok(Some((next, mount_namespaced_uuid(next, namespace))))",
+                "    Ok(Some((next, mount_namespaced_uuid(next, 0))))",
+            ),
+        ),
+        (
             "mount generation releases an ID after a rejected watermark update",
             Path("verification/hosted_mount_generation.rs"),
             lambda text: replace_once(

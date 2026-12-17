@@ -10,6 +10,8 @@ fn mount_sequence_uuid(sequence: u64) -> (encoded: u128)
         (encoded >> 76) & 0xf == 8,
         (encoded >> 62) & 3 == 2,
         (encoded & 0x3fff_ffff_ffff_ffff) | (((encoded >> 64) & 3) << 62) == sequence as u128,
+        (encoded >> 80) == 0,
+        (encoded >> 66) & 0x3ff == 0,
 {
     let low = (sequence & 0x3fff_ffff_ffff_ffff) as u128;
     let high = (sequence >> 62) as u128;
@@ -18,6 +20,8 @@ fn mount_sequence_uuid(sequence: u64) -> (encoded: u128)
         ((encoded >> 76) & 0xf == 8)
         && ((encoded >> 62) & 3 == 2)
         && ((encoded & 0x3fff_ffff_ffff_ffff) | (((encoded >> 64) & 3) << 62) == sequence as u128)
+        && (encoded >> 80) == 0
+        && ((encoded >> 66) & 0x3ff) == 0
     ) by (bit_vector) requires
         low == (sequence & 0x3fff_ffff_ffff_ffffu64) as u128,
         high == (sequence >> 62) as u128,
@@ -26,19 +30,53 @@ fn mount_sequence_uuid(sequence: u64) -> (encoded: u128)
     encoded
 }
 
+// The remaining 58 payload bits distinguish stores that share a native
+// resource namespace. The adapter must establish namespace uniqueness.
+fn mount_namespaced_uuid(sequence: u64, namespace: u64) -> (encoded: u128)
+    requires namespace < (1u64 << 58),
+    ensures
+        (encoded >> 76) & 0xf == 8,
+        (encoded >> 62) & 3 == 2,
+        (encoded & 0x3fff_ffff_ffff_ffff) | (((encoded >> 64) & 3) << 62) == sequence as u128,
+        (((encoded >> 80) << 10) | ((encoded >> 66) & 0x3ff)) == namespace as u128,
+{
+    let base = mount_sequence_uuid(sequence);
+    let payload = namespace as u128;
+    let encoded = base | ((payload & 0x3ff) << 66) | ((payload >> 10) << 80);
+    assert(
+        ((encoded >> 76) & 0xf == 8)
+        && ((encoded >> 62) & 3 == 2)
+        && ((encoded & 0x3fff_ffff_ffff_ffff) | (((encoded >> 64) & 3) << 62) == sequence as u128)
+        && ((((encoded >> 80) << 10) | ((encoded >> 66) & 0x3ff)) == namespace as u128)
+    ) by (bit_vector) requires
+        namespace < (1u64 << 58),
+        payload == namespace as u128,
+        (base >> 76) & 0xf == 8,
+        (base >> 62) & 3 == 2,
+        (base & 0x3fff_ffff_ffff_ffff) | (((base >> 64) & 3) << 62) == sequence as u128,
+        (base >> 80) == 0,
+        (base >> 66) & 0x3ff == 0,
+        encoded == (base | ((payload & 0x3ff) << 66) | ((payload >> 10) << 80)),
+    ;
+    encoded
+}
+
 // A native adapter must provide a durable compare-and-swap on the same
 // system key. A mismatch or failed or ambiguous write releases no ID.
 fn reserve_mount_sequence<E, Commit>(
-    watermark: u64, exhausted: E, commit: Commit,
+    watermark: u64, namespace: u64, exhausted: E, commit: Commit,
 ) -> (out: Result<Option<(u64, u128)>, E>)
     where Commit: FnOnce(u64, u64) -> Result<bool, E>,
-    requires watermark < u64::MAX ==> commit.requires((watermark, (watermark + 1) as u64)),
+    requires
+        namespace < (1u64 << 58),
+        watermark < u64::MAX ==> commit.requires((watermark, (watermark + 1) as u64)),
     ensures
         watermark == u64::MAX ==> out == Err(exhausted),
         out matches Ok(Some((next, wire))) ==> {
             &&& next as int == watermark as int + 1
             &&& commit.ensures((watermark, next), Ok(true))
             &&& (wire >> 76) & 0xf == 8
+            &&& (((wire >> 80) << 10) | ((wire >> 66) & 0x3ff)) == namespace as u128
             &&& (wire & 0x3fff_ffff_ffff_ffff) | (((wire >> 64) & 3) << 62) == next as u128
         },
         out == Ok(None) ==> watermark < u64::MAX
@@ -46,7 +84,7 @@ fn reserve_mount_sequence<E, Commit>(
 {
     let next = watermark.checked_add(1).ok_or(exhausted)?;
     if !commit(watermark, next)? { return Ok(None); }
-    Ok(Some((next, mount_sequence_uuid(next))))
+    Ok(Some((next, mount_namespaced_uuid(next, namespace))))
 }
 
 // If recovery retains at least the last committed watermark, both the
