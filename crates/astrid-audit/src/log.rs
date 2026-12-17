@@ -917,3 +917,7 @@ mod tests;
 #[cfg(test)]
 #[path = "log/v2_tests.rs"]
 mod v2_tests;
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[path = "log/pinned_restart_tests.rs"]
+mod pinned_restart_tests;
