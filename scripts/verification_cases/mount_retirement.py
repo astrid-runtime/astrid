@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount recovery publishes the arena after an index replacement error",
+            Path("verification/hosted_mount_admission.rs"),
+            lambda text: replace_once(
+                text,
+                "        |_: &u64| -> (out: Result<(), u8>) ensures out == published { published },",
+                "        |_: &u64| -> (out: Result<(), u8>) ensures out == Ok(()) { Ok(()) },",
+            ),
+        ),
+        (
             "native mount sync pending write advances the frame cursor",
             Path("verification/hosted_broker_reply.rs"),
             lambda text: replace_once(
