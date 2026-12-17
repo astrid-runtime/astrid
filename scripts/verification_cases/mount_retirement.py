@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount sync selects against an unrelated requester alias",
+            Path("verification/hosted_mount_admission.rs"),
+            lambda text: replace_once(
+                text,
+                "        aliases, principals, alias, expected,",
+                "        aliases, principals, &0, expected,",
+            ),
+        ),
+        (
             "boot starts mount ingress without confirming fresh tables",
             Path("verification/hosted_arena_scan.rs"),
             lambda text: replace_once(

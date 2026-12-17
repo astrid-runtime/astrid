@@ -76,6 +76,57 @@ fn renewing_after_seal_cannot_admit_another_permit<T>(
     mount_gate_admits_only_a_live_deadline(state, sampled, true, Some(0), selected)
 }
 
+// Compose the guarded requester observation with the exact live-table dispatch.
+fn select_sync_under_captured_requester<Table, L, E, Lookup, Authorize>(
+    aliases: &std::collections::HashMap<u64, u64>,
+    principals: &std::collections::HashMap<u64, u64>,
+    alias: &u64, expected: Option<u64>, table: &Table, mount_id: &u64,
+    lookup: Lookup, authorize: Authorize,
+) -> (out: Option<Result<Option<L>, E>>)
+    where Lookup: FnOnce(&Table, &u64) -> Option<L>,
+        Authorize: FnOnce(Option<u64>, L) -> Result<L, E>,
+    requires
+        vstd::std_specs::hash::hash_map_inv(aliases),
+        vstd::std_specs::hash::hash_map_inv(principals),
+        lookup.requires((table, mount_id)),
+        forall|lease: L| lookup.ensures((table, mount_id), Some(lease))
+            ==> authorize.requires((expected, lease)),
+    ensures
+        out.is_some() == (aliases@.get(*alias) == expected
+            && (expected matches Some(uid) ==> principals@.get(uid) == Some(*alias))),
+        out == Some(Ok(None)) ==> lookup.ensures((table, mount_id), None),
+        out matches Some(Ok(Some(lease))) ==> exists|observed: L|
+            #[trigger] lookup.ensures((table, mount_id), Some(observed))
+                && authorize.ensures((expected, observed), Ok(lease)),
+        out matches Some(Err(error)) ==> exists|observed: L|
+            #[trigger] lookup.ensures((table, mount_id), Some(observed))
+                && authorize.ensures((expected, observed), Err(error)),
+{
+    broadcast use vstd::std_specs::hash::group_hash_axioms;
+    crate::principal_binding::with_captured_alias(
+        aliases, principals, alias, expected,
+        |requester: Option<u64>| -> (selected: Result<Option<L>, E>)
+            requires requester == expected,
+            ensures
+                selected == Ok(None) ==> lookup.ensures((table, mount_id), None),
+                selected matches Ok(Some(lease)) ==> exists|observed: L|
+                    #[trigger] lookup.ensures((table, mount_id), Some(observed))
+                        && authorize.ensures((requester, observed), Ok(lease)),
+                selected matches Err(error) ==> exists|observed: L|
+                    #[trigger] lookup.ensures((table, mount_id), Some(observed))
+                        && authorize.ensures((requester, observed), Err(error)),
+        {
+            crate::storage_lease_requester::resolve_from_live_table(
+                table, mount_id, lookup,
+                |observed: L| -> (selected: Result<L, E>)
+                    requires lookup.ensures((table, mount_id), Some(observed)),
+                    ensures authorize.ensures((requester, observed), selected),
+                { authorize(requester, observed) },
+            )
+        },
+    )
+}
+
 // Administrative sync checks the backing lock, then obtains a fresh permit
 // for the same lease before it can produce a completion receipt.
 pub(super) fn administrative_sync_receipt<E: Copy, Complete: FnOnce(&u64)>(
