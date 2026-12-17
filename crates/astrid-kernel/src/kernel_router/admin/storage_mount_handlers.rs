@@ -261,6 +261,14 @@ mod tests {
             if message == "storage mount requester changed during authorization"));
         assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
 
+        authorization.mount_revoke_requester = None;
+        for missing_capture in [None, Some(&authorization)] {
+            let denied = dispatch(&kernel, &caller, missing_capture, request()).await;
+            assert!(matches!(denied, AdminResponseBody::Error(message)
+                if message == "storage mount revoke requires captured requester authorization"));
+            assert!(kernel.storage_mounts.contains_key(&lease.mount_id));
+        }
+
         authorization.mount_revoke_requester = Some(MountRevokeRequester(Some(replacement)));
         let allowed = dispatch(&kernel, &caller, Some(&authorization), request()).await;
         assert!(matches!(allowed, AdminResponseBody::Success(value)

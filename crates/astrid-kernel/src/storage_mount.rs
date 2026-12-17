@@ -452,9 +452,8 @@ pub(crate) async fn revoke_lease(
     allow_cross_owner: bool,
     mount_id: StorageMountId,
 ) -> Result<(), String> {
-    let state = lookup_lease(kernel, caller, allow_cross_owner, mount_id)?
-        .ok_or_else(|| format!("storage mount lease {mount_id} was not found"))?;
-    finish_revoke(kernel, state).await
+    let requester = kernel.principal_directory.uid_for(caller).ok();
+    revoke_admitted_lease(kernel, caller, requester, allow_cross_owner, mount_id).await
 }
 
 /// Select a lease while the binding captured by management admission is current.
