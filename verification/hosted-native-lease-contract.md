@@ -294,17 +294,17 @@ mutex. A sealed gate leaves the deadline untouched. An expired observation on an
 clears the monotonic cutoff and withholds the reply.
 
 Administrative Sync's native worker passes the lease's selected backing
-to the content projection flush directly. The checked store handoff
-refuses an absent store and forwards the retained reference and target to
-the flush adapter. The receipt consumer composes that handoff with the
-checked success decision. The native adapter clones the retained store's
-content projection Arc, which holds a durable engine Arc. Owner root,
-workspace branch, Fleet shared and principal home all use this engine-wide barrier. Target
-selection still fixes which lease, mutex and permit may authorize the
-request. The workspace branch and filesystem error formats remain
-specific to their respective targets. The native content projection then
-runs the durable engine's authority flush and index checkpoint before the
-worker clears dirty state and renews the same lease. Physical retention
+to the checked store handoff. It refuses an absent store and forwards the
+retained reference and target to the flush adapter. The receipt consumer
+composes that handoff with the checked success decision. The native adapter
+borrows the durable engine directly from the retained runtime store. Store
+assembly and finalization construct the content and KV projections from
+clones of that engine. Owner root, workspace branch, Fleet shared and
+principal home all use this engine-wide barrier. The target still identifies
+the lease, mutex and permit that authorize the request and selects the
+workspace or filesystem error format. The durable engine runs its authority
+flush and index checkpoint before the worker clears dirty state and renews
+the same lease. Physical retention
 through each crash cut remains a durability premise.
 
 The listener cancellation regression holds an admitted filesystem mutation

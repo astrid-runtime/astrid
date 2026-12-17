@@ -725,6 +725,16 @@ impl RuntimePrincipalStore {
         Arc::clone(&self.content)
     }
 
+    /// Flush this store's authoritative engine and its index checkpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns the content projection error from the durable engine.
+    pub fn flush_authoritative(&self) -> Result<(), crate::content::PrincipalContentError> {
+        crate::engine::PrincipalProjectionEngine::flush_projection(self.engine.as_ref())
+            .map_err(Into::into)
+    }
+
     /// Admit the durable native runtime tree into the system-owned catalog.
     ///
     /// The source is walked without following redirects. The live runtime

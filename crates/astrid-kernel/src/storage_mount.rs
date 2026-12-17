@@ -559,7 +559,7 @@ fn sync_selected_backing(target: LeaseTarget, backing: &MountBacking) -> Result<
         |store, target| {
             // Sync flushes the selected engine. The target determines the
             // error type because branch operations use a distinct wrapper.
-            store.content().flush().map_err(|error| match target {
+            store.flush_authoritative().map_err(|error| match target {
                 LeaseTarget::WorkspaceBranch(..) => WorkspaceBranchError::from(error).to_string(),
                 LeaseTarget::OwnerRoot(_) | LeaseTarget::Subtree(_) => {
                     FilesystemError::from(error).to_string()
