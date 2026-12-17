@@ -788,6 +788,13 @@ def consumer_defects():
                                "        Ok((_,payload))=>load.ensures((header,),Ok(payload)),"),
     )
     yield (
+        "volume footer recovery publishes without confirming the repaired backing",
+        Path("verification/hosted_volume_append_crash.rs"),
+        lambda s: replace_once(s,
+                               "        &mut state,&backing,barrier,prepare,flush_footer,\n    )?;",
+                               "        &mut state,&backing,barrier,prepare,flush_footer,\n    ).ok();"),
+    )
+    yield (
         "volume recovered tail repair also truncates a retained footer",
         Path("crates/astrid-storage/src/volume/hosted/footer.rs"),
         lambda s: replace_once(s, "    if footer_present || physical==selected {",

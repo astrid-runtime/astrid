@@ -196,7 +196,9 @@ before the repair footer write and after the write but before its final flush.
 Canonical open uses a checked tail repair dispatcher. A retained footer
 or an already exact physical length returns the existing backing. A
 footerless length mismatch resizes to the selected end and flushes that
-same backing before open proceeds. Each pass opens the already-existing canonical
+same backing before open proceeds. The composed recovery contract carries
+that selected backing into the record barrier, footer preparation and
+final flush. A failed step withholds successful recovery. Each pass opens the already-existing canonical
 volume through the same native open used by daemon recovery, checks the
 expected roots and object bytes, then invokes the artifact cleanup that
 follows successful recovery. The fixture exercises the volume and engine

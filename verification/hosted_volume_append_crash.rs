@@ -570,6 +570,43 @@ proof fn observe_streamed_write<M:Media,H,E,V>(
     crate::hosted_volume_footer::replay_observation(span,fields,name@,body,payload)
 }
 
+/// Carry the exact backing returned by native tail repair into the
+/// record barrier, footer write, and final flush.
+fn settle_recovered_footer<S,E,T,F,B,P,C>(
+    original:S,physical:u64,selected:u64,truncate:T,flush_tail:F,
+    barrier:B,prepare:P,flush_footer:C,
+) -> (out:Result<S,E>)
+    where T:FnOnce(S,u64)->Result<S,E>, F:FnOnce(&S)->Result<(),E>,
+        B:FnOnce(&S)->Result<(),E>, P:FnOnce(&S)->Result<(),E>, C:FnOnce(&S)->Result<(),E>,
+    requires physical!=selected ==> truncate.requires((original,selected)),
+        forall|shortened:S| truncate.ensures((original,selected),Ok(shortened))
+            ==> #[trigger] flush_tail.requires((&shortened,)),
+        forall|backing:S| #[trigger] crate::hosted_volume_footer::repair_recovered_tail.ensures(
+            (original,physical,selected,false,truncate,flush_tail),Ok(backing))
+            ==> barrier.requires((&backing,)),
+        forall|backing:S| #[trigger] barrier.ensures((&backing,),Ok(()))
+            ==> prepare.requires((&backing,)),
+        forall|backing:S| #[trigger] prepare.ensures((&backing,),Ok(()))
+            ==> flush_footer.requires((&backing,)),
+    ensures out matches Ok(backing) ==> {
+        &&& (physical==selected ==> backing==original)
+        &&& (physical!=selected ==> truncate.ensures((original,selected),Ok(backing))
+            && flush_tail.ensures((&backing,),Ok(())))
+        &&& barrier.ensures((&backing,),Ok(()))
+        &&& prepare.ensures((&backing,),Ok(()))
+        &&& flush_footer.ensures((&backing,),Ok(()))
+    },
+{
+    let backing=crate::hosted_volume_footer::repair_recovered_tail(
+        original,physical,selected,false,truncate,flush_tail,
+    )?;
+    let mut state=crate::hosted_volume_footer::FlushState::Required;
+    crate::hosted_volume_footer::confirm_prepared(
+        &mut state,&backing,barrier,prepare,flush_footer,
+    )?;
+    Ok(backing)
+}
+
 /// Matching authenticated write intervals and predecessor lengths drive
 /// the same logical and physical installation on both recovered views.
 pub(crate) proof fn retained_write_installations_agree<E,F,G,O,Q>(
