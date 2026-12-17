@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "mount watermark recovery accepts a root before the acknowledged row",
+            Path("verification/hosted_mount_generation.rs"),
+            lambda text: replace_once(
+                text,
+                "    recovered_mount_watermark_covers_acknowledged_row(rows, acknowledged, recovered);",
+                "    recovered_mount_watermark_covers_acknowledged_row(rows, recovered, acknowledged);",
+            ),
+        ),
+        (
             "retained WAL startup skips projection inspection",
             Path("verification/hosted_mount_boot_recovery.rs"),
             lambda text: replace_once(

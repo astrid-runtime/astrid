@@ -97,6 +97,31 @@ struct MountWatermark {
     sequence: u64,
 }
 
+// A recovered root selects one row from this owner's committed history.
+// Unrelated root commits may preserve the row without advancing it.
+proof fn recovered_mount_watermark_covers_acknowledged_row(
+    rows: Seq<MountWatermark>, acknowledged: int, recovered: int,
+)
+    requires
+        0 <= acknowledged <= recovered < rows.len(),
+        forall|i: int| 0 <= i < rows.len() - 1 ==> {
+            &&& (#[trigger] rows[i]).namespace == rows[i + 1].namespace
+            &&& rows[i].sequence <= rows[i + 1].sequence
+        },
+    ensures
+        rows[acknowledged].namespace == rows[recovered].namespace,
+        rows[acknowledged].sequence <= rows[recovered].sequence,
+    decreases recovered - acknowledged,
+{
+    if acknowledged < recovered {
+        recovered_mount_watermark_covers_acknowledged_row(
+            rows, acknowledged, recovered - 1,
+        );
+        assert(rows[recovered - 1].namespace == rows[recovered].namespace);
+        assert(rows[recovered - 1].sequence <= rows[recovered].sequence);
+    }
+}
+
 fn reserve_observed_mount_watermark<E, Commit>(
     observed: MountWatermark, requested_namespace: u64, rejected: E, exhausted: E, commit: Commit,
 ) -> (out: Result<Option<(u64, u128)>, E>)
@@ -167,6 +192,32 @@ proof fn acknowledged_mount_id_cannot_recur(
         (legacy >> 76) & 0xf == 4,
     ensures prior_wire != new_wire, legacy != new_wire,
 {
+}
+
+proof fn replacement_id_differs_after_recovering_committed_rows(
+    rows: Seq<MountWatermark>, acknowledged: int, recovered: int,
+    replacement: u64, retired_wire: u128, replacement_wire: u128, legacy: u128,
+)
+    requires
+        0 <= acknowledged <= recovered < rows.len(),
+        forall|i: int| 0 <= i < rows.len() - 1 ==> {
+            &&& (#[trigger] rows[i]).namespace == rows[i + 1].namespace
+            &&& rows[i].sequence <= rows[i + 1].sequence
+        },
+        rows[recovered].sequence < replacement,
+        (retired_wire & 0x3fff_ffff_ffff_ffff)
+            | (((retired_wire >> 64) & 3) << 62) == rows[acknowledged].sequence as u128,
+        (replacement_wire & 0x3fff_ffff_ffff_ffff)
+            | (((replacement_wire >> 64) & 3) << 62) == replacement as u128,
+        (replacement_wire >> 76) & 0xf == 8,
+        (legacy >> 76) & 0xf == 4,
+    ensures retired_wire != replacement_wire, legacy != replacement_wire,
+{
+    recovered_mount_watermark_covers_acknowledged_row(rows, acknowledged, recovered);
+    acknowledged_mount_id_cannot_recur(
+        rows[acknowledged].sequence, rows[recovered].sequence,
+        replacement, retired_wire, replacement_wire, legacy,
+    );
 }
 
 // Resolve the success receipt into an endpoint only if it preserves the
