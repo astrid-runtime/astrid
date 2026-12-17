@@ -8,6 +8,15 @@ from .common import replace_once
 def defects():
     return [
         (
+            "sync revocation acknowledges a different allocation",
+            Path("verification/hosted_sync_drain_trace.rs"),
+            lambda text: replace_once(
+                text,
+                "        id, lease, listener, exit, current, drain_error, replaced, cleanup, removed, removal_error,",
+                "        id, listener, listener, exit, current, drain_error, replaced, cleanup, removed, removal_error,",
+            ),
+        ),
+        (
             "dropping the sync waiter releases a worker permit",
             Path("verification/hosted_sync_drain_trace.rs"),
             lambda text: replace_once(
