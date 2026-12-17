@@ -246,7 +246,7 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
             is_commit,
             |header| read_scanned_payload(file, header, &mut write_buffer),
             |mut regions, header, payload| {
-                apply_record(file, &mut regions, header, payload.as_deref())?;
+                apply_scanned_record(file, &mut regions, header, payload)?;
                 Ok::<_, io::Error>(regions)
             },
         );
@@ -268,7 +268,7 @@ fn recover_from_headers(file: &File) -> io::Result<Recovery> {
         (checkpoint_format, last_commit_offset, last_snapshot_end) = footer::scanned_checkpoint(
             (checkpoint_format, last_commit_offset, last_snapshot_end),
             is_commit,
-            payload.as_deref(),
+            payload.buffered(),
             header.start,
             progress.end,
             index::checkpoint_format,
@@ -328,7 +328,7 @@ fn replay_committed_namespace(
                 &header,
                 |selected| read_scanned_payload(file, selected, &mut write_buffer.borrow_mut()),
                 |mut regions, selected, payload| {
-                    apply_record(file, &mut regions, selected, payload.as_deref())?;
+                    apply_scanned_record(file, &mut regions, selected, payload)?;
                     Ok(regions)
                 },
             )
@@ -370,6 +370,8 @@ fn apply_write_record(
     payload: Option<&[u8]>,
     selected: footer::PayloadSpan,
 ) -> io::Result<()> {
+    footer::select_tail_write_span(true, header.payload, Some(selected))
+        .map_err(|error| tail_write_span_error(&error))?;
     if payload.is_some() || selected.length == 0 {
         return Err(invalid_transition("write retained an unexpected payload"));
     }
@@ -413,7 +415,7 @@ fn apply_record(
                 |bytes, offset, sequence| index::decode_checkpoint(file, bytes, offset, sequence),
             )?;
         },
-        Operation::Write => apply_write_record(regions, header, payload, header.payload)?,
+        Operation::Write => return Err(invalid_transition("write replay lacks checksum evidence")),
         Operation::Create => {
             if payload.is_some_and(|payload| !payload.is_empty())
                 || !region_create::create_recovered_region(
@@ -560,18 +562,48 @@ fn handle_bad_length(
     ))
 }
 
+enum ScannedPayload {
+    Write(footer::PayloadSpan),
+    Buffered(Option<Vec<u8>>),
+}
+
+impl ScannedPayload {
+    fn buffered(&self) -> Option<&[u8]> {
+        match self {
+            Self::Write(_) => None,
+            Self::Buffered(payload) => payload.as_deref(),
+        }
+    }
+}
+
 fn read_scanned_payload(
     file: &File,
     header: &RecordHeader,
     write_buffer: &mut [u8],
-) -> io::Result<Option<Vec<u8>>> {
+) -> io::Result<ScannedPayload> {
     if header.operation == Operation::Write {
-        let authenticated = verify_tail_write_checksum(file, header, write_buffer)?;
-        footer::select_tail_write_span(true, header.payload, Some(authenticated))
-            .map_err(|error| tail_write_span_error(&error))?;
-        Ok(None)
+        verify_tail_write_checksum(file, header, write_buffer).map(ScannedPayload::Write)
     } else {
-        read_record_payload(file, header)
+        read_record_payload(file, header).map(ScannedPayload::Buffered)
+    }
+}
+
+fn apply_scanned_record(
+    file: &File,
+    regions: &mut BTreeMap<VolumeRegion, RegionState>,
+    header: &RecordHeader,
+    payload: &ScannedPayload,
+) -> io::Result<()> {
+    match payload {
+        ScannedPayload::Write(span) if header.operation == Operation::Write => {
+            apply_write_record(regions, header, None, *span)
+        },
+        ScannedPayload::Write(_) => Err(tail_write_span_error(
+            &footer::TailWriteSpanError::Unexpected,
+        )),
+        ScannedPayload::Buffered(payload) => {
+            apply_record(file, regions, header, payload.as_deref())
+        },
     }
 }
 
